@@ -11,7 +11,7 @@ use poorgit_git::{
 
 use crate::app::{
     Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees,
-    PatchToggle, RebaseOp, SyncOp,
+    PatchToggle, RebaseOp, StashOp, SyncOp,
 };
 use crate::consumers::ConsumersPopup;
 use crate::list::Listed;
@@ -227,9 +227,7 @@ pub enum Confirmed {
         lease: Lease,
         target: PushTarget,
     },
-    StashApply(usize),
-    StashPop(usize),
-    StashDrop(usize),
+    Stash(StashOp),
     /// Checks out a commit of the reflog, detaching `HEAD`.
     CheckoutCommit(String),
     Checkout(Checkout),

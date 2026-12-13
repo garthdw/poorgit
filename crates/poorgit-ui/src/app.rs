@@ -4458,24 +4458,24 @@ impl App {
                 else {
                     return vec![];
                 };
-                let (title, prompt, then) = match action {
+                let (title, prompt, op) = match action {
                     Action::StashApply if self.config.gui.skip_stash_warning => {
                         return self.change_stash(StashOp::Apply(index));
                     }
                     Action::StashApply => (
                         "Stash apply",
                         "Are you sure you want to apply this stash entry?",
-                        Confirmed::StashApply(index),
+                        StashOp::Apply(index),
                     ),
                     Action::StashPop => (
                         "Stash pop",
                         "Are you sure you want to pop this stash entry?",
-                        Confirmed::StashPop(index),
+                        StashOp::Pop(index),
                     ),
                     Action::StashDrop => (
                         "Stash drop",
                         "Are you sure you want to drop the selected stash entry(ies)?",
-                        Confirmed::StashDrop(index),
+                        StashOp::Drop(index),
                     ),
                     _ => {
                         self.popup = Some(Popup::Prompt {
@@ -4489,7 +4489,7 @@ impl App {
                 self.popup = Some(Popup::Confirm {
                     title: title.into(),
                     prompt: prompt.into(),
-                    then,
+                    then: Confirmed::Stash(op),
                 });
             }
             Action::Fetch => return self.sync(SyncOp::Fetch),
@@ -7962,9 +7962,7 @@ impl App {
                             return_here: false,
                             open_on: Some(OpenOn::LocalBranches),
                         }],
-                        Confirmed::StashApply(index) => self.change_stash(StashOp::Apply(index)),
-                        Confirmed::StashPop(index) => self.change_stash(StashOp::Pop(index)),
-                        Confirmed::StashDrop(index) => self.change_stash(StashOp::Drop(index)),
+                        Confirmed::Stash(op) => self.change_stash(op),
                         Confirmed::ForcePush {
                             branch,
                             lease,
