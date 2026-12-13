@@ -555,7 +555,7 @@ impl Repo {
     fn checkout_for(&self, to: &str, reflog_action: &str) -> Result<()> {
         self.with_auto_stash(&undo::stash_message(to), || {
             self.git_stdout_with(
-                &["checkout", to, "--"],
+                &["checkout", "--no-overwrite-ignore", to, "--"],
                 &[("GIT_REFLOG_ACTION", reflog_action)],
             )?;
             Ok(())
@@ -606,27 +606,55 @@ impl Repo {
         popped
     }
 
-    /// Checks out local branch `name`.
-    pub fn checkout(&self, name: &str) -> Result<()> {
-        self.run_checkout(&["checkout", name, "--"])
+    /// Checks out local branch `name`, or what else it names, unless that would lose more than is
+    /// `accepted`, as the others here that check something out.
+    pub fn checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
+        let branch = format!("refs/heads/{name}");
+        let to = if self.resolves(&branch) {
+            &branch
+        } else {
+            name
+        };
+        self.run_checkout(&[name, "--"], to, accepted)
     }
 
-    /// Runs `git checkout` as `args` say, in English, to tell `ChangesInTheWay` apart. The
-    /// line lazygit's `IsSwitchBranchUncommittedChangesError` looks for is advice, which
-    /// `advice.commitBeforeMerge` turns off.
-    fn run_checkout(&self, args: &[&str]) -> Result<()> {
+    /// Runs `git checkout` of `to`, with `args`, in English, to tell `WouldLose` and
+    /// `ChangesInTheWay` apart. The line lazygit's `IsSwitchBranchUncommittedChangesError` looks
+    /// for is advice, which `advice.commitBeforeMerge` turns off.
+    fn run_checkout(&self, args: &[&str], to: &str, accepted: &[DiscardLoss]) -> Result<()> {
+        let overwrites =
+            !accepted.is_empty() && !loses_more(&self.losses_checking_out(to)?, accepted);
+        let ignored = if overwrites {
+            "--overwrite-ignore"
+        } else {
+            "--no-overwrite-ignore"
+        };
         let english = [("LANG", "C"), ("LC_ALL", "C"), ("LC_MESSAGES", "C")];
-        match self.git_stdout_with(args, &english) {
-            Ok(_) => Ok(()),
-            Err(error)
-                if format!("{error:#}").contains(
-                    "Your local changes to the following files would be overwritten by checkout",
-                ) =>
-            {
-                Err(ChangesInTheWay(format!("{error:#}")).into())
+        let args = [&["checkout", ignored], args].concat();
+        let Err(error) = self.git_stdout_with(&args, &english) else {
+            return Ok(());
+        };
+        let said = format!("{error:#}");
+        // git says everything that is in the way at once.
+        if !overwrites
+            && [
+                "untracked working tree files would be overwritten by checkout",
+                "would lose untracked files in them",
+            ]
+            .iter()
+            .any(|reason| said.contains(reason))
+        {
+            let losses = self.losses_checking_out(to)?;
+            if !losses.is_empty() {
+                return Err(WouldLose(losses).into());
             }
-            Err(error) => Err(error),
         }
+        if said
+            .contains("Your local changes to the following files would be overwritten by checkout")
+        {
+            return Err(ChangesInTheWay(said).into());
+        }
+        Err(error)
     }
 
     /// Whether `name` names a commit, as a branch, tag or hash does.
@@ -644,32 +672,45 @@ impl Repo {
 
     /// Checks out what was checked out before, as lazygit's `CheckoutPreviousRef`: by its name
     /// if it was a local branch, so that `HEAD` is on it, else detached at it, as `-` does.
-    pub fn checkout_previous(&self) -> Result<()> {
+    pub fn checkout_previous(&self, accepted: &[DiscardLoss]) -> Result<()> {
         let previous = self.git_stdout(&["rev-parse", "--symbolic-full-name", "@{-1}"]);
         match previous
             .as_deref()
             .map(|name| name.trim().strip_prefix(b"refs/heads/"))
         {
-            Ok(Some(branch)) => self.checkout(&branch.to_str_lossy()),
-            _ => self.checkout("-"),
+            Ok(Some(branch)) => self.checkout(&branch.to_str_lossy(), accepted),
+            _ => self.run_checkout(&["-", "--"], "@{-1}", accepted),
         }
     }
 
     /// Checks out remote-tracking branch `remote_branch`, such as `origin/main`, as a new local
     /// branch that tracks it.
-    pub fn checkout_remote_branch(&self, remote_branch: &str) -> Result<()> {
+    pub fn checkout_remote_branch(
+        &self,
+        remote_branch: &str,
+        accepted: &[DiscardLoss],
+    ) -> Result<()> {
         let reference = format!("refs/remotes/{remote_branch}");
-        self.run_checkout(&["checkout", "--track", &reference, "--"])
+        self.run_checkout(&["--track", &reference, "--"], &reference, accepted)
     }
 
     /// Creates branch `name` at `base`, or at `HEAD`, and checks it out, as lazygit's
     /// `NewBranch`.
-    pub fn create_branch(&self, name: &str, base: Option<&str>) -> Result<()> {
-        let mut args = vec!["checkout", "-b", name];
-        args.extend(base);
-        args.push("--");
-        self.git_stdout(&args)?;
-        Ok(())
+    pub fn create_branch(
+        &self,
+        name: &str,
+        base: Option<&str>,
+        accepted: &[DiscardLoss],
+    ) -> Result<()> {
+        match base {
+            Some(base) => self.run_checkout(&["-b", name, base, "--"], base, accepted),
+            // Writes no files, which git looks for what is in the way of where told not to
+            // overwrite any.
+            None => {
+                self.git_stdout(&["checkout", "-b", name, "--"])?;
+                Ok(())
+            }
+        }
     }
 
     pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
@@ -1580,6 +1621,18 @@ impl fmt::Display for ChangesInTheWay {
 }
 
 impl std::error::Error for ChangesInTheWay {}
+
+/// git refused as it would lose these, which weren't accepted.
+#[derive(Debug)]
+pub struct WouldLose(pub Vec<DiscardLoss>);
+
+impl fmt::Display for WouldLose {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "this would lose {:?}", self.0)
+    }
+}
+
+impl std::error::Error for WouldLose {}
 
 /// `hash` abbreviated for a message, as lazygit's `ShortHash`.
 pub fn short_hash(hash: &str) -> &str {
@@ -3506,11 +3559,11 @@ mod tests {
     fn creates_checks_out_renames_and_deletes_branches() -> Result<()> {
         let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
         let repo = Repo::open(clone.path())?;
-        repo.create_branch("topic", Some("main"))?;
+        repo.create_branch("topic", Some("main"), &[])?;
         assert_eq!(repo.head()?, Head::Branch("topic".into()));
         assert!(repo.is_merged("main")?, "main is on topic");
         assert!(!repo.is_merged("feature")?, "feature's commits aren't");
-        repo.checkout("feature")?;
+        repo.checkout("feature", &[])?;
         repo.rename_branch("topic", "renamed")?;
         repo.delete_branches(&["renamed".into()])?;
         let names: Vec<String> = repo
@@ -3520,7 +3573,7 @@ mod tests {
             .collect();
         assert!(!names.contains(&"renamed".to_owned()) && !names.contains(&"topic".to_owned()));
         clone.git(&["branch", "-D", "main"])?;
-        repo.checkout_remote_branch("origin/main")?;
+        repo.checkout_remote_branch("origin/main", &[])?;
         let main = repo
             .branches(&repo.refs()?)?
             .into_iter()
@@ -3565,7 +3618,7 @@ mod tests {
         let missing = upstreams(&|repo| repo.set_upstream(Some("main"), &upstream("missing")));
         assert!(missing.is_err_and(|error| error.to_string().contains("does not exist")));
         clone.git(&["branch", "-D", "main"])?;
-        repo.checkout_remote_branch("origin/main")?;
+        repo.checkout_remote_branch("origin/main", &[])?;
         assert_eq!(repo.head()?, Head::Branch("main".into()));
         Ok(())
     }
@@ -3578,7 +3631,7 @@ mod tests {
         let branches = repo.branches(&repo.refs()?)?;
         let main = branches.iter().find(|branch| branch.name == "main");
         let revision = main.and_then(Branch::revision).context("no revision")?;
-        repo.create_branch("topic", Some(&revision))?;
+        repo.create_branch("topic", Some(&revision), &[])?;
         assert_eq!(repo.commits(&repo.refs()?, 1, &[])?[0].subject, "one");
         Ok(())
     }
@@ -3667,7 +3720,7 @@ mod tests {
         let url = upstream.path().display().to_string();
         scratch.git(&["remote", "add", "origin", &url])?;
         let repo = Repo::open(scratch.path())?;
-        repo.create_branch("next", None)?;
+        repo.create_branch("next", None, &[])?;
         assert_eq!(repo.head()?, Head::Branch("next".into()));
         repo.pull_command(Some(&NewUpstream {
             remote: "origin".into(),
@@ -4084,14 +4137,14 @@ mod tests {
         for advises in ["true", "false"] {
             scratch.git(&["config", "advice.commitBeforeMerge", advises])?;
             let refused = Repo::open(scratch.path())?
-                .checkout("topic")
+                .checkout("topic", &[])
                 .err()
                 .context("checked out over them")?;
             assert!(refused.is::<ChangesInTheWay>(), "{advises}: {refused:#}");
         }
         let repo = Repo::open(scratch.path())?;
         repo.with_auto_stash("Auto-stashing changes for checking out topic", || {
-            repo.checkout("topic")
+            repo.checkout("topic", &[])
         })?;
         assert_eq!(head_name(scratch.path())?, "topic");
         assert_eq!(
@@ -4100,8 +4153,111 @@ mod tests {
         );
         assert_eq!(git(scratch.path(), &["stash", "list"])?, "");
 
-        let other = repo.checkout("nope").err().context("checked out nothing")?;
+        let other = repo
+            .checkout("nope", &[])
+            .err()
+            .context("checked out nothing")?;
         assert!(!other.is::<ChangesInTheWay>(), "{other:#}");
+        Ok(())
+    }
+
+    /// What was said would be lost, if it was for that that `refused` failed.
+    fn would_lose(refused: Result<()>) -> Vec<DiscardLoss> {
+        refused
+            .err()
+            .and_then(|error| error.downcast::<WouldLose>().ok())
+            .map_or_else(Vec::new, |WouldLose(losses)| losses)
+    }
+
+    #[test]
+    fn asks_before_a_checkout_overwrites_ignored_files() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        scratch.write("a", "one\n")?;
+        scratch.commit_all("one")?;
+        scratch.git(&["switch", "-q", "-c", "topic"])?;
+        scratch.write("a", "two\n")?;
+        scratch.write("local.conf", "theirs\n")?;
+        scratch.write("dir/file", "theirs\n")?;
+        scratch.write("out", "theirs\n")?;
+        scratch.commit_all("two")?;
+        scratch.git(&["update-ref", "refs/remotes/origin/theirs", "topic"])?;
+        scratch.git(&["config", "remote.origin.url", "."])?;
+        scratch.git(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ])?;
+        scratch.git(&["switch", "-q", "main"])?;
+        scratch.write(".git/info/exclude", "local.conf\ndir\nout\n")?;
+        scratch.write("local.conf", "mine\n")?;
+        scratch.write("dir", "mine\n")?;
+        scratch.write("out/log", "mine\n")?;
+        scratch.write("a", "mine\n")?;
+        let repo = Repo::open(scratch.path())?;
+        let lost = vec![DiscardLoss::Ignored(vec![
+            "dir".into(),
+            "local.conf".into(),
+            "out/log".into(),
+        ])];
+        assert_eq!(would_lose(repo.checkout("topic", &[])), lost);
+        assert_eq!(would_lose(repo.checkout_previous(&[])), lost);
+        assert_eq!(
+            would_lose(repo.checkout_remote_branch("origin/theirs", &[])),
+            lost
+        );
+        assert_eq!(
+            would_lose(repo.create_branch("new", Some("topic"), &[])),
+            lost
+        );
+        // `git checkout` takes a name for the branch's first, unlike other commands.
+        scratch.git(&["tag", "topic", "main"])?;
+        let less = [DiscardLoss::Ignored(vec!["local.conf".into()])];
+        assert_eq!(would_lose(repo.checkout("topic", &less)), lost);
+        // The changes to `a`, which stashing them sees to, are asked about after.
+        let undone = repo.checkout_for("refs/heads/topic", "[lazygit undo]");
+        assert!(undone.is_err(), "undo refuses, rather than ask");
+        let refused = repo
+            .checkout("topic", &lost)
+            .err()
+            .context("checked out over changes")?;
+        assert!(refused.is::<ChangesInTheWay>(), "{refused:#}");
+        assert_eq!(head_name(scratch.path())?, "main");
+        assert_eq!(
+            std::fs::read_to_string(scratch.path().join("local.conf"))?,
+            "mine\n"
+        );
+        scratch.git(&["checkout", "-q", "--", "a"])?;
+
+        scratch.write("untracked", "mine\n")?;
+        repo.create_branch("beside", None, &[])?;
+        repo.checkout("topic", &lost)?;
+        assert_eq!(head_name(scratch.path())?, "heads/topic");
+        assert_eq!(
+            std::fs::read_to_string(scratch.path().join("local.conf"))?,
+            "theirs\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn leaves_untracked_files_in_the_way_to_the_user() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        scratch.write("a", "one\n")?;
+        scratch.commit_all("one")?;
+        scratch.git(&["switch", "-q", "-c", "topic"])?;
+        scratch.write("new", "theirs\n")?;
+        scratch.commit_all("two")?;
+        scratch.git(&["switch", "-q", "main"])?;
+        scratch.write("new", "mine\n")?;
+        let repo = Repo::open(scratch.path())?;
+        for accepted in [&[][..], &[DiscardLoss::Ignored(vec!["new".into()])]] {
+            let refused = repo
+                .checkout("topic", accepted)
+                .err()
+                .context("checked out over it")?;
+            assert!(!refused.is::<WouldLose>(), "git can't be told to");
+            assert!(format!("{refused:#}").contains("new"), "{refused:#}");
+        }
         Ok(())
     }
 
@@ -4114,13 +4270,13 @@ mod tests {
             assert_eq!(repo.resolves(name), resolves, "{name}");
         }
         assert!(!repo.resolves("nope"));
-        repo.checkout_previous()?;
+        repo.checkout_previous(&[])?;
         assert_eq!(head_name(clone.path())?, "feature");
-        repo.checkout_previous()?;
+        repo.checkout_previous(&[])?;
         assert_eq!(head_name(clone.path())?, "main");
         clone.git(&["checkout", "-q", "--detach", "v3"])?;
         clone.git(&["switch", "-q", "main"])?;
-        repo.checkout_previous()?;
+        repo.checkout_previous(&[])?;
         assert!(
             Repo::open(clone.path())?
                 .git_stdout(&["symbolic-ref", "-q", "HEAD"])

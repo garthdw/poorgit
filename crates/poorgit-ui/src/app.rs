@@ -1005,16 +1005,30 @@ pub enum LeftWorktrees {
     },
 }
 
+/// A checkout as the questions about it were answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkout {
+    pub op: BranchOp,
+    /// Whether the changes to tracked files are stashed around it, as lazygit's `CheckoutRef` once
+    /// asked.
+    pub stashes: bool,
+    /// What it may lose.
+    pub accepted: Vec<DiscardLoss>,
+}
+
 /// Why a change to the branches didn't happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BranchFailure {
     /// The branch to check out doesn't exist.
     NotFound,
-    /// Checking out would overwrite changes to tracked files.
-    ChangesInTheWay,
+    /// Checking out, with no more lost than was `accepted`, would overwrite changes to tracked
+    /// files.
+    ChangesInTheWay {
+        accepted: Vec<DiscardLoss>,
+    },
     /// The branch to delete has commits that would be lost.
     NotMerged,
-    /// Removing the worktrees would lose these, which weren't accepted.
+    /// Removing the worktrees, or checking out, would lose these, which weren't accepted.
     Losing(Vec<DiscardLoss>),
     Failed(String),
 }
@@ -1478,9 +1492,7 @@ pub enum Effect {
     SetGithubBaseRemote(String),
     /// Opens a link with the platform's opener.
     OpenLink(String),
-    /// Checks out as the op says, with the changes to tracked files stashed around it, as
-    /// lazygit's `CheckoutRef` once asked.
-    StashAndCheckout(BranchOp),
+    Checkout(Checkout),
     /// Copies the custom patch to the clipboard.
     CopyPatch(CustomPatch),
     /// Copies `text`, which is `what`, such as `Pull request URL`, to the clipboard.
@@ -2401,6 +2413,7 @@ impl App {
                     BranchOp::Checkout(_)
                         | BranchOp::CheckoutPrevious
                         | BranchOp::CheckoutRemote(_)
+                        | BranchOp::Create { .. }
                 ) {
                     self.statuses.stop(CHECKING_OUT);
                 }
@@ -2434,23 +2447,27 @@ impl App {
                             then: Confirmed::Branch(BranchOp::Create { name, base }),
                         });
                     }
-                    (Err(BranchFailure::ChangesInTheWay), op) => {
+                    (Err(BranchFailure::Losing(accepted)), op) => {
+                        self.confirm_losing(Confirmed::Checkout(Checkout {
+                            op,
+                            stashes: false,
+                            accepted,
+                        }));
+                    }
+                    (Err(BranchFailure::ChangesInTheWay { accepted }), op) => {
                         self.open(Popup::Confirm {
                             title: "Autostash?".into(),
                             prompt: "You must stash and pop your changes to bring them across. \
                                      Do this automatically? (enter/esc)"
                                 .into(),
-                            then: Confirmed::StashAndCheckout(op),
+                            then: Confirmed::Checkout(Checkout {
+                                op,
+                                stashes: true,
+                                accepted,
+                            }),
                         });
                     }
-                    (
-                        Err(
-                            BranchFailure::NotFound
-                            | BranchFailure::NotMerged
-                            | BranchFailure::Losing(_),
-                        ),
-                        _,
-                    ) => {}
+                    (Err(BranchFailure::NotFound | BranchFailure::NotMerged), _) => {}
                     (Err(BranchFailure::Failed(error)), _) => {
                         self.alert(error);
                     }
@@ -7351,7 +7368,7 @@ impl App {
                 self.confirm_losing(Confirmed::DeleteBranches(deletion));
             }
             // Only checkouts fail so.
-            BranchFailure::NotFound | BranchFailure::ChangesInTheWay => {}
+            BranchFailure::NotFound | BranchFailure::ChangesInTheWay { .. } => {}
             BranchFailure::Failed(error) => self.alert(error),
         }
     }
@@ -7922,8 +7939,10 @@ impl App {
                             vec![Effect::Branch(BranchOp::SetUpstream { branch, upstream })]
                         }
                         Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
-                        Confirmed::StashAndCheckout(op) => {
-                            self.checkout_as(op, Effect::StashAndCheckout)
+                        Confirmed::Checkout(checkout) => {
+                            let mut effects = self.show_checking_out(&checkout.op);
+                            effects.push(Effect::Checkout(checkout));
+                            effects
                         }
                         Confirmed::DeleteTag(name) => {
                             self.start_on(DELETING, vec![Item::Tag(name.clone())]);
@@ -9115,11 +9134,13 @@ impl App {
     /// there is one, as lazygit's `CheckoutRef`, which first focuses the local branches for the
     /// status to show there.
     fn checkout(&mut self, op: BranchOp) -> Vec<Effect> {
-        self.checkout_as(op, Effect::Branch)
+        let mut effects = self.show_checking_out(&op);
+        effects.push(Effect::Branch(op));
+        effects
     }
 
-    /// Checks out as `op` says through the effect `run` makes of it.
-    fn checkout_as(&mut self, op: BranchOp, run: fn(BranchOp) -> Effect) -> Vec<Effect> {
+    /// Shows that checking out as `op` says is under way.
+    fn show_checking_out(&mut self, op: &BranchOp) -> Vec<Effect> {
         self.branches_tab = BranchesTab::Local;
         self.remote_branches = None;
         self.branch_commits = None;
@@ -9129,7 +9150,7 @@ impl App {
         let mut effects = self.focus_side_panel(Panel::Branches);
         // Focusing renders only a changed selection, not what the tab shows in place of another.
         effects.extend(self.show_selected_diff());
-        let local = match &op {
+        let local = match op {
             BranchOp::Checkout(name)
                 if self
                     .branches
@@ -9142,7 +9163,6 @@ impl App {
             _ => Vec::new(),
         };
         self.start_on(CHECKING_OUT, local);
-        effects.push(run(op));
         effects
     }
 
@@ -10734,6 +10754,10 @@ fn losing_popup(then: Confirmed) -> Popup {
                 "Rebasing discards the following for good.",
             )
         }
+        Confirmed::Checkout(_) => (
+            "Checkout branch",
+            "Checking this out discards the following for good.",
+        ),
         Confirmed::DeleteBranches(_) => (
             "Remove worktree",
             "Removing the worktrees discards the following for good.",
@@ -17646,7 +17670,8 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn offers_to_stash_changes_in_the_way_of_a_checkout() {
+    fn asks_about_what_is_in_the_way_of_a_checkout() {
+        let accepted = vec![DiscardLoss::Ignored(vec!["local.conf".into()])];
         let mut app = app_with_local_branches(vec![branch("main", true), branch("topic", false)]);
         key(&mut app, "3");
         key(&mut app, "j");
@@ -17654,7 +17679,27 @@ diff --git a/file1 b/file1
         key(&mut app, "<space>");
         app.update(Message::BranchDone {
             op: checkout.clone(),
-            result: Err(BranchFailure::ChangesInTheWay),
+            result: Err(BranchFailure::Losing(accepted.clone())),
+        });
+        assert_eq!(app.branch_operation("topic"), None);
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Confirm { title, prompt, .. })
+                if title == "Checkout branch" && prompt.ends_with("- ignored: local.conf")
+        ));
+        let answered = |stashes| {
+            Effect::Checkout(Checkout {
+                op: checkout.clone(),
+                stashes,
+                accepted: accepted.clone(),
+            })
+        };
+        assert_eq!(key(&mut app, "<enter>").last(), Some(&answered(false)));
+        app.update(Message::BranchDone {
+            op: checkout.clone(),
+            result: Err(BranchFailure::ChangesInTheWay {
+                accepted: accepted.clone(),
+            }),
         });
         assert_eq!(app.branch_operation("topic"), None);
         assert!(matches!(
@@ -17664,10 +17709,7 @@ diff --git a/file1 b/file1
                     && prompt == "You must stash and pop your changes to bring them across. \
                                   Do this automatically? (enter/esc)"
         ));
-        assert_eq!(
-            key(&mut app, "<enter>").last(),
-            Some(&Effect::StashAndCheckout(checkout.clone()))
-        );
+        assert_eq!(key(&mut app, "<enter>").last(), Some(&answered(true)));
         assert_eq!(app.branch_operation("topic"), Some("Checking out"));
         app.update(Message::BranchDone {
             op: checkout,

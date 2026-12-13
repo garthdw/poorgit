@@ -267,6 +267,17 @@ impl Repo {
         self.ignored_losses(&in_the_way)
     }
 
+    /// What checking out commit `to` in place of `HEAD` would lose for good of the ignored files in
+    /// its way. git refuses to lose other untracked ones.
+    pub(crate) fn losses_checking_out(&self, to: &str) -> Result<Vec<DiscardLoss>> {
+        // What an unborn branch has in the way is left to git's error.
+        if !self.has_commits()? {
+            return Ok(Vec::new());
+        }
+        let written = self.deleted_between(to, "HEAD")?;
+        self.ignored_losses(&self.in_the_way(&written)?)
+    }
+
     /// What would be lost for good of the ignored files, and submodules, at `in_the_way`.
     fn ignored_losses(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
         let lost = self.git_on_paths(&LIST_IGNORED, in_the_way)?;

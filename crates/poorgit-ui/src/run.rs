@@ -25,7 +25,7 @@ use poorgit_git::command_log::Logged;
 use poorgit_git::{
     ChangesInTheWay, Commands, DiscardLoss, Discards, GitCommand, MergeVariant, Operation,
     OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand, TodoEdit,
-    loses_more,
+    WouldLose, loses_more,
 };
 use poorgit_hosting::github;
 use poorgit_renderer::{
@@ -39,7 +39,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::app::{
-    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, DiffRequest,
+    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, DiffRequest,
     DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message, Mouse, OfDiff,
     PaneFile, RebaseFailure, RebaseOp, RemoteOp, Snapshot, Source, StagedFile, StashOp,
     SyncFailure, SyncOp, TagOp, Version, commit_status,
@@ -724,16 +724,25 @@ impl Runner {
                 let result = change_branches(repo, &op);
                 Message::BranchDone { op, result }
             }),
-            Effect::StashAndCheckout(op) => self.with_repo(move |repo, _| {
+            Effect::Checkout(Checkout {
+                op,
+                stashes,
+                accepted,
+            }) => self.with_repo(move |repo, _| {
                 let target = match &op {
-                    BranchOp::Checkout(name) | BranchOp::CheckoutRemote(name) => name,
+                    BranchOp::Checkout(name)
+                    | BranchOp::CheckoutRemote(name)
+                    | BranchOp::Create { name, .. } => name,
                     _ => "the previous branch",
                 };
-                // lazygit's `AutoStashForCheckout`.
-                let message = format!("Auto-stashing changes for checking out {target}");
-                let result = repo
-                    .with_auto_stash(&message, || checkout(repo, &op))
-                    .map_err(branch_failure);
+                let result = if stashes {
+                    // lazygit's `AutoStashForCheckout`.
+                    let message = format!("Auto-stashing changes for checking out {target}");
+                    repo.with_auto_stash(&message, || checkout(repo, &op, &accepted))
+                } else {
+                    checkout(repo, &op, &accepted)
+                };
+                let result = result.map_err(|error| branch_failure(error, accepted));
                 Message::BranchDone { op, result }
             }),
             Effect::LoadConflicts(path) => {
@@ -2031,11 +2040,11 @@ fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> {
     let failed = |error: anyhow::Error| BranchFailure::Failed(format!("{error:#}"));
     match op {
         BranchOp::Checkout(name) if !repo.resolves(name) => Err(BranchFailure::NotFound),
-        BranchOp::Checkout(_) | BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) => {
-            checkout(repo, op).map_err(branch_failure)
-        }
-        BranchOp::Create { name, base } => {
-            repo.create_branch(name, base.as_deref()).map_err(failed)
+        BranchOp::Checkout(_)
+        | BranchOp::CheckoutPrevious
+        | BranchOp::CheckoutRemote(_)
+        | BranchOp::Create { .. } => {
+            checkout(repo, op, &[]).map_err(|error| branch_failure(error, Vec::new()))
         }
         BranchOp::Rename { from, to } => repo.rename_branch(from, to).map_err(failed),
         BranchOp::SetUpstream { branch, upstream } => {
@@ -2046,22 +2055,25 @@ fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> {
     }
 }
 
-/// Checks out as `op` says, if it is a checkout.
-fn checkout(repo: &Repo, op: &BranchOp) -> anyhow::Result<()> {
+/// Checks out as `op` says, if it is a checkout, unless that would lose more than is `accepted`.
+fn checkout(repo: &Repo, op: &BranchOp, accepted: &[DiscardLoss]) -> anyhow::Result<()> {
     match op {
-        BranchOp::Checkout(name) => repo.checkout(name),
-        BranchOp::CheckoutPrevious => repo.checkout_previous(),
-        BranchOp::CheckoutRemote(name) => repo.checkout_remote_branch(name),
+        BranchOp::Checkout(name) => repo.checkout(name, accepted),
+        BranchOp::CheckoutPrevious => repo.checkout_previous(accepted),
+        BranchOp::CheckoutRemote(name) => repo.checkout_remote_branch(name, accepted),
+        BranchOp::Create { name, base } => repo.create_branch(name, base.as_deref(), accepted),
         _ => anyhow::bail!("{op:?} isn't a checkout"),
     }
 }
 
-/// Why a checkout failed, telling changes in its way apart.
-fn branch_failure(error: anyhow::Error) -> BranchFailure {
+/// Why a checkout that could lose what is `accepted` failed, telling what is in its way apart.
+fn branch_failure(error: anyhow::Error, accepted: Vec<DiscardLoss>) -> BranchFailure {
     if error.is::<ChangesInTheWay>() {
-        BranchFailure::ChangesInTheWay
-    } else {
-        BranchFailure::Failed(format!("{error:#}"))
+        return BranchFailure::ChangesInTheWay { accepted };
+    }
+    match error.downcast() {
+        Ok(WouldLose(losses)) => BranchFailure::Losing(losses),
+        Err(error) => BranchFailure::Failed(format!("{error:#}")),
     }
 }
 
@@ -2786,13 +2798,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stashes_changes_in_the_way_of_a_checkout_when_asked() -> Result<()> {
+    async fn checks_out_over_what_is_in_the_way_once_asked() -> Result<()> {
         let (dir, repo) = repo_with("1\n2\n3\n4\n5\n", "1\n2\n3\n4\n5\n")?;
         let path = dir.path();
         git(path, &["switch", "-q", "-c", "topic"])?;
         std::fs::write(path.join("file1"), "topic\n2\n3\n4\n5\n")?;
-        git(path, &["commit", "-q", "-am", "two"])?;
+        std::fs::write(path.join("local.conf"), "theirs\n")?;
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "two"])?;
         git(path, &["switch", "-q", "main"])?;
+        std::fs::write(path.join(".git/info/exclude"), "local.conf\n")?;
+        std::fs::write(path.join("local.conf"), "mine\n")?;
         std::fs::write(path.join("file1"), "1\n2\n3\n4\nmine\n")?;
         let (channel, mut messages) = mpsc::unbounded_channel();
         let runner = Runner {
@@ -2800,12 +2816,26 @@ mod tests {
             ..runner(repo)
         };
         let checkout = BranchOp::Checkout("topic".into());
+        let ignored = DiscardLoss::Ignored(vec!["local.conf".into()]);
+        let answered = |stashes| {
+            Effect::Checkout(Checkout {
+                op: checkout.clone(),
+                stashes,
+                accepted: vec![ignored.clone()],
+            })
+        };
         for (effect, expected) in [
             (
                 Effect::Branch(checkout.clone()),
-                Err(BranchFailure::ChangesInTheWay),
+                Err(BranchFailure::Losing(vec![ignored.clone()])),
             ),
-            (Effect::StashAndCheckout(checkout.clone()), Ok(())),
+            (
+                answered(false),
+                Err(BranchFailure::ChangesInTheWay {
+                    accepted: vec![ignored.clone()],
+                }),
+            ),
+            (answered(true), Ok(())),
         ] {
             runner.run(effect);
             let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());

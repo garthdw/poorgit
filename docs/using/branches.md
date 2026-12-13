@@ -16,7 +16,7 @@ Press `3` to focus the branches panel. Its tabs hold local branches, remotes and
 - Press `-` to go back to the previous one.
 - Press `n` to create a branch from the selected one.
 
-If your changes are in the way, poorgit offers to stash them, check out and put them back. If another worktree has the branch checked out, poorgit offers to switch to that worktree.
+If your changes are in the way, poorgit offers to stash them, check out and put them back. If an ignored file is in the way of one that the branch has, poorgit names it and asks before git overwrites it. If another worktree has the branch checked out, poorgit offers to switch to that worktree.
 
 To check out a remote's branch, go to the Remotes tab, press `<enter>` on the remote, and press `<space>` on the branch.
 

@@ -15,6 +15,8 @@ Every checkout, from whichever panel, first focuses the local branches tab, clos
 
 Where git refuses a checkout as it would overwrite changes to tracked files, poorgit asks to stash them, check out and pop them, as lazygit's `CheckoutRef` does, stashing them as `Auto-stashing changes for checking out <name>`. It stashes as undo does (`Repo::with_auto_stash`): only if nothing untracked would be lost, popping with `--index`, and saying where the changes are if they don't apply. lazygit recognises the refusal by git's English message, so checkouts run git in English.
 
+git overwrites ignored files in the way of a checkout without a word. poorgit gives it `--no-overwrite-ignore`, so that it refuses and nothing is lost between looking and checking out. Only then does it find which files those are (`Repo::losses_checking_out`), to ask, and the answer checks out again with `--overwrite-ignore` if no more would be lost by now. git says everything that is in the way at once, so ignored files are asked about first, then changes to tracked files. Creating a branch from another does the same. Undoing a checkout doesn't ask, but fails with git's error.
+
 Space refuses to check out another local branch while the checked-out one is pulled or fast-forwarded, as lazygit's `notPulling` does.
 
 git refuses to check out a branch another worktree has checked out, so space on one offers to switch to that worktree instead, as lazygit does, or switches without asking with `gui.skipSwitchWorktreeOnCheckoutWarning`.

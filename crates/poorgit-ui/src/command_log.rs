@@ -9,7 +9,7 @@ use poorgit_git::{
 };
 
 use crate::app::{
-    BranchOp, DiscardOp, Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label,
+    BranchOp, Checkout, DiscardOp, Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label,
 };
 
 /// What the command log shows, oldest first.
@@ -188,7 +188,7 @@ impl CommandLog {
 /// no git command that changes anything.
 pub fn action(effect: &Effect) -> Option<String> {
     let label = match effect {
-        Effect::Branch(op) => match op {
+        Effect::Branch(op) | Effect::Checkout(Checkout { op, .. }) => match op {
             BranchOp::Checkout(_) | BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) => {
                 "Checkout branch"
             }

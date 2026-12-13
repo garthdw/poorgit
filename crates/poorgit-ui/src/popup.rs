@@ -10,7 +10,7 @@ use poorgit_git::{
 };
 
 use crate::app::{
-    Action, AmendTarget, BranchDeletion, BranchOp, CommitsOf, DiscardOp, LeftWorktrees,
+    Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees,
     PatchToggle, RebaseOp, SyncOp,
 };
 use crate::consumers::ConsumersPopup;
@@ -232,8 +232,7 @@ pub enum Confirmed {
     StashDrop(usize),
     /// Checks out a commit of the reflog, detaching `HEAD`.
     CheckoutCommit(String),
-    /// Checks out as the op says, with the changes in the way stashed around it.
-    StashAndCheckout(BranchOp),
+    Checkout(Checkout),
     DeleteTag(String),
     RemoveRemote(String),
     Sync(SyncOp),
@@ -286,6 +285,7 @@ impl Confirmed {
     pub fn losses(&self) -> &[DiscardLoss] {
         match self {
             Confirmed::Discard { accepted, .. }
+            | Confirmed::Checkout(Checkout { accepted, .. })
             | Confirmed::LosingRebase { accepted, .. }
             | Confirmed::DeleteBranches(BranchDeletion {
                 worktrees: LeftWorktrees::Remove { accepted, .. },
