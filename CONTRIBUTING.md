@@ -52,6 +52,8 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 scripts/docs            # if you changed the docs
 ```
 
+With [just](https://just.systems) installed, `just check` runs the first line as CI does, and `just docs` the second. `just` lists the other recipes.
+
 ## Send it
 
 - Branch from `main`, with one change per pull request.
