@@ -2,17 +2,26 @@ name: docs
 
 on:
   pull_request:
-    paths: [docs/**, docs-site/**, .github/workflows/docs.yml]
+    # What `scripts/docs` reads, and the script itself.
+    paths: &paths
+      - docs/**
+      - docs-site/**
+      - "*.md"
+      - .claude/skills/**
+      - .vale.ini
+      - .vale/**
+      - scripts/docs
+      - scripts/check_docs_links.py
+      - .github/workflows/docs.yml
   push:
     branches: [main]
-    paths: [docs/**, docs-site/**, .github/workflows/docs.yml]
+    paths: *paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  # Fails on a link to a page or heading that doesn't exist. `scripts/docs` also lints the text.
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -27,7 +36,18 @@ jobs:
           echo "$HUGO_SHA256  hugo.tar.gz" | sha256sum --check
           sudo tar -xzf hugo.tar.gz -C /usr/local/bin hugo
 
-      - run: hugo build --source docs-site --destination ../target/docs-site
+      - env:
+          VALE_VERSION: 3.31.0
+          VALE_SHA256: 78a1eb4c3ba135e90867cad31d4c3833aa14fb996a1ac1c8c15b1bdadf95c407
+        run: |
+          curl -fsSLo vale.tar.gz "https://github.com/errata-ai/vale/releases/download/v$VALE_VERSION/vale_${VALE_VERSION}_Linux_64-bit.tar.gz"
+          echo "$VALE_SHA256  vale.tar.gz" | sha256sum --check
+          sudo tar -xzf vale.tar.gz -C /usr/local/bin vale
+
+      # mermaid-cli draws in Chrome, whose sandbox needs the user namespaces that Ubuntu restricts.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - run: scripts/docs
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

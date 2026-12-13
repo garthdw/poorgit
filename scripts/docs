@@ -5,7 +5,7 @@
 #                         check links and Mermaid diagrams, and build the site
 #                         into target/docs-site. Fails on errors and prints
 #                         warnings, of which there are none
-#   scripts/docs serve    preview at http://localhost:1313, rebuilding on save
+#   scripts/docs serve    preview at http://localhost:1313/poorgit/, rebuilding on save
 #
 # Needs vale, hugo, go and npx (`brew install vale hugo go node`).
 set -euo pipefail
@@ -17,7 +17,7 @@ for tool in vale hugo go npx; do
 done
 
 if [[ "${1:-}" == serve ]]; then
-  exec hugo server --source docs-site
+  exec hugo server --source docs-site --renderToMemory
 fi
 
 vale docs

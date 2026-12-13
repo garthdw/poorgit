@@ -79,6 +79,6 @@ The `#` heading repeats the title for readers on GitHub. The site hides it.
 ## Check a change
 
 1. Run `scripts/docs`. It lints the pages, checks the links and diagrams, and builds the site. The docs have no warnings, so fix any that it prints.
-2. Run `scripts/docs serve`, and read the page at `http://localhost:1313`.
+2. Run `scripts/docs serve`, and read the page at `http://localhost:1313/poorgit/`.
 
-`docs-site/` holds the [Hugo](https://gohugo.io) project that builds the site, with the [Hextra](https://imfing.github.io/hextra/) theme. The `docs` workflow publishes the site to GitHub Pages after each change on `main`.
+`docs-site/` holds the [Hugo](https://gohugo.io) project that builds the site, with the [Hextra](https://imfing.github.io/hextra/) theme. The `docs` workflow runs `scripts/docs` on each pull request that changes the docs, and publishes the site to GitHub Pages after each change on `main`.
