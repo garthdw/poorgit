@@ -18,14 +18,35 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # `main` requires this job for each OS, so a change to only the docs skips its steps: a pull
+      # request whose required job never starts can't be merged. A test reads the keybindings page.
+      - id: changes
+        env:
+          # A push can bring several commits. A pull request is checked out merged into its base.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- . ':!docs' ':!docs-site' ':!.claude' ':!.vale' ':!.vale.ini' ':(exclude,glob)*.md' &&
+            git diff --quiet "$BASE" HEAD -- docs/keybindings.md; then
+            echo "Only the docs changed"
+          else
+            echo "code=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.changes.outputs.code
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # libghostty-vt builds with zig.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - if: steps.changes.outputs.code
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
 
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --no-fail-fast
+      - if: steps.changes.outputs.code
+        run: cargo fmt --check
+      - if: steps.changes.outputs.code
+        run: cargo clippy --all-targets -- -D warnings
+      - if: steps.changes.outputs.code
+        run: cargo test --no-fail-fast

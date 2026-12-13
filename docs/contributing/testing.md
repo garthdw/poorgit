@@ -9,6 +9,8 @@ weight: 40
 
 Run everything with `cargo test`. The tests make their own repositories in temporary folders, and need only git.
 
+CI skips the tests when a change touches only the docs. A change to [Keybindings](../keybindings.md) still runs them, as a test reads that page.
+
 ## Choose a test
 
 | To test | Write |
