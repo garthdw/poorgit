@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, bail};
 use gix::bstr::ByteSlice;
 
 use crate::rebase::rebased_branch_in;
-use crate::{DiscardLoss, Head, Repo};
+use crate::{DiscardLoss, Head, Repo, loses_more};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
@@ -151,7 +151,7 @@ impl Repo {
     /// Fails if removing the linked worktree at `path` would lose more than is `accepted`.
     fn check_losses(&self, path: &Path, accepted: &[DiscardLoss]) -> Result<()> {
         let losses = self.worktree_losses(path)?;
-        if !losses.iter().all(|loss| loss.is_among(accepted)) {
+        if loses_more(&losses, accepted) {
             bail!("{} has changed since it was checked", path.display());
         }
         Ok(())

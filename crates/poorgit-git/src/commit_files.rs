@@ -15,6 +15,16 @@ use crate::{DiscardLoss, File, PatchStep, RebaseStop, Repo, TodoCommand, TodoEdi
 /// `Repo::deleted`.
 pub(crate) const DELETED: [&str; 4] = ["--raw", "-z", "--no-renames", "--diff-filter=DT"];
 
+/// Lists the ignored files at the paths that follow.
+const LIST_IGNORED: [&str; 6] = [
+    "ls-files",
+    "-z",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--",
+];
+
 /// Has diffs of a file add up, whichever `diff.algorithm` is set.
 const MYERS: &str = "--diff-algorithm=myers";
 
@@ -246,8 +256,7 @@ impl Repo {
             ..written
         }));
         let in_the_way = self.in_the_way(&written)?;
-        let untracked = ["ls-files", "-z", "--others"];
-        let refused = [&untracked[..], &["--exclude-standard", "--"]].concat();
+        let refused = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
         if let Some(path) = nul_separated(&self.git_on_paths(&refused, &in_the_way)?).next() {
             bail!(
                 "{} is untracked, and the rebase would overwrite it. You need to move, commit or \
@@ -255,7 +264,12 @@ impl Repo {
                 path.as_bstr()
             );
         }
-        let lost = self.git_on_paths(&[&untracked[..], &["--"]].concat(), &in_the_way)?;
+        self.ignored_losses(&in_the_way)
+    }
+
+    /// What would be lost for good of the ignored files, and submodules, at `in_the_way`.
+    fn ignored_losses(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
+        let lost = self.git_on_paths(&LIST_IGNORED, in_the_way)?;
         let lost: BTreeSet<&[u8]> = nul_separated(&lost).collect();
         let mut lost_paths = lost
             .iter()
@@ -304,9 +318,7 @@ impl Repo {
         }
         let paths: Vec<&BStr> = staged.iter().copied().collect();
         // Those staged to be deleted but kept on disk, which git refuses to stash if not ignored.
-        let ignored = ["ls-files", "-z", "--others", "--ignored"];
-        let ignored = [&ignored[..], &["--exclude-standard", "--"]].concat();
-        let ignored = self.git_on_paths(&ignored, &paths)?;
+        let ignored = self.git_on_paths(&LIST_IGNORED, &paths)?;
         let mut lost: BTreeSet<String> = nul_separated(&ignored)
             .filter(|path| staged.contains(path.as_bstr()))
             .map(|path| path.to_str_lossy().into_owned())

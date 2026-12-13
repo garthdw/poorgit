@@ -74,7 +74,7 @@ pub mod test_support {
 pub use conflicts::{
     Conflict, MARKER_SIZE, MergeStrategy, Resolution, find_conflicts, has_conflict_markers,
 };
-pub use discard::{DiscardLoss, DiscardPlan, Discards};
+pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
 pub use history::{
     Branch, Commit, CommitChanges, CommitStatus, ReflogEntry, Refs, Remote, RemoteBranch, Tag,
     TodoAction, Upstream, UpstreamStatus, amended_versions, short_ref_name, stack_branch_heads,

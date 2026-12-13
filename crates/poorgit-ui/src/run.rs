@@ -25,6 +25,7 @@ use poorgit_git::command_log::Logged;
 use poorgit_git::{
     ChangesInTheWay, Commands, DiscardLoss, Discards, GitCommand, MergeVariant, Operation,
     OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand, TodoEdit,
+    loses_more,
 };
 use poorgit_hosting::github;
 use poorgit_renderer::{
@@ -1586,11 +1587,6 @@ fn line_now(commands: &Commands, path: &Path, line: u32, diff: &OfDiff) -> u32 {
         // Where git can't say, such as in a submodule, the file opens all the same.
         .map_or(line, |changes| poorgit_diff::line_after(&changes, line))
         .max(1)
-}
-
-/// Whether some of `losses` aren't among those `accepted`.
-fn loses_more(losses: &[DiscardLoss], accepted: &[DiscardLoss]) -> bool {
-    !losses.iter().all(|loss| loss.is_among(accepted))
 }
 
 /// Does `op`, saying so with `started`, unless it would lose more than is `accepted`, giving what
