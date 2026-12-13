@@ -141,7 +141,7 @@ impl Repo {
 mod tests {
     use super::*;
     use crate::test_support::{ISOLATED, git};
-    use crate::{Operation, OperationStep, Ran};
+    use crate::{Diverged, Operation, OperationStep, Ran, Reconcile};
     use pretty_assertions::assert_eq;
 
     fn run(repo: &Repo, mut command: GitCommand) -> Result<Ran> {
@@ -255,7 +255,7 @@ mod tests {
                 let path = dir.path();
                 git(path, &["branch", "-q", "--set-upstream-to=topic"])?;
                 git(path, &["config", "pull.rebase", rebases])?;
-                let mut pull = repo.pull_command(None);
+                let mut pull = repo.pull_command(None, None);
                 pull.env
                     .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
                 // While it asks for credentials, say.
@@ -274,6 +274,33 @@ mod tests {
                     assert_eq!(git(path, &["show", &staged])?, "staged\n");
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn asks_how_to_pull_a_diverged_branch_then_does_so() -> Result<()> {
+        for (reconcile, merges) in [(Reconcile::Merge, "1\n"), (Reconcile::Rebase, "0\n")] {
+            let (dir, repo) = with_topic(false)?;
+            let path = dir.path();
+            std::fs::write(path.join("other"), "main\n")?;
+            git(path, &["add", "other"])?;
+            git(path, &["commit", "-q", "-m", "main"])?;
+            git(path, &["branch", "-q", "--set-upstream-to=topic"])?;
+            let pull = |reconcile| {
+                let mut pull = repo.pull_command(None, reconcile);
+                pull.env
+                    .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
+                repo.pulled(pull.run_with_credentials(|_| None))
+            };
+            let refused = pull(None).err().context("pulled without being told how")?;
+            assert!(refused.is::<Diverged>(), "{refused:#}");
+            pull(Some(reconcile))?;
+            git(path, &["merge-base", "--is-ancestor", "topic", "HEAD"])?;
+            assert_eq!(
+                git(path, &["rev-list", "--count", "--merges", "HEAD"])?,
+                merges
+            );
         }
         Ok(())
     }

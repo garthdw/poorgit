@@ -27,6 +27,10 @@ Whether such an upstream, or one just entered, has moved on is known only once i
 
 git is given upstreams by their full names, so that no tag is taken for one.
 
+## Pulling a diverged branch
+
+With neither `pull.rebase` nor `pull.ff` set, git refuses to pull a branch that has diverged from its upstream. lazygit shows git's error. poorgit tells it by the error's text (`Diverged`), as git has no exit code for it, and offers to pull again with `--no-rebase` or `--rebase`. It asks each time rather than writing to git's config.
+
 ## Divergence
 
 How two branches diverged shows in place of the branches, as another branch's commits do (`View::BranchCommits`, [merges.md](merges.md#copying-and-pasting-commits)), with the same keys: first the commits only the other branch has (`↓`), then those only the selected one has (`↑`), under headings that stay where a side has none. Unlike lazygit, each side has its own limit, so that one with many commits doesn't hide the other's. A refresh keeps the same commits selected, as those fetched come in above the local ones.
