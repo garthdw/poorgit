@@ -1,0 +1,52 @@
+name: docs
+
+on:
+  pull_request:
+    paths: [docs/**, docs-site/**, .github/workflows/docs.yml]
+  push:
+    branches: [main]
+    paths: [docs/**, docs-site/**, .github/workflows/docs.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Fails on a link to a page or heading that doesn't exist. `scripts/docs` also lints the text.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - env:
+          HUGO_VERSION: 0.172.2
+          HUGO_SHA256: 8f27e562529248dad36756f6f21a9b9564bf0bfa0e6e1c7157c35c8469e32980
+        run: |
+          curl -fsSLo hugo.tar.gz "https://github.com/gohugoio/hugo/releases/download/v$HUGO_VERSION/hugo_${HUGO_VERSION}_linux-amd64.tar.gz"
+          echo "$HUGO_SHA256  hugo.tar.gz" | sha256sum --check
+          sudo tar -xzf hugo.tar.gz -C /usr/local/bin hugo
+
+      - run: hugo build --source docs-site --destination ../target/docs-site
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: target/docs-site
+
+  publish:
+    needs: build
+    # GitHub Pages sites are public, even those of a private repository.
+    if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

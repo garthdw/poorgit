@@ -1,0 +1,11 @@
+[1mdiff --git a/lib.rs b/lib.rs[m
+[1mindex 6ee4c0f..fe9cee9 100644[m
+[1m--- a/lib.rs[m
+[1m+++ b/lib.rs[m
+[36m@@ -7,5 +7,5 @@[m [mfn tax(x: u32) -> u32 {[m
+ }[m
+ [m
+ fn total(x: u32) -> u32 {[m
+[31m-    price(x) + tax(x)[m
+[32m+[m[32m    price(x).checked_add(tax(x)).expect("the price of everything in the basket, with its tax and its delivery") / 2[m
+ }[m

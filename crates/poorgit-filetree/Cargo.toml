@@ -1,0 +1,17 @@
+[package]
+name = "poorgit-filetree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The files panel's tree of changed files, as lazygit builds it"
+
+[lib]
+path = "src/poorgit_filetree.rs"
+
+[dependencies]
+poorgit-git.workspace = true
+poorgit-search.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

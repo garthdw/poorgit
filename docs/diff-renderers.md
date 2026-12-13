@@ -1,0 +1,105 @@
+---
+title: Diff renderers
+description: How to configure the program that draws the diff, and what poorgit passes to it.
+page_type: reference
+weight: 80
+---
+
+# Diff renderers
+
+A diff renderer draws the diff in place of git. List yours under `git.diffRenderers`. poorgit starts with the first, and `|` goes to the next.
+
+```yaml
+git:
+  diffRenderers:
+    - name: semdiff
+      colorArg: never
+      command: semdiff --pager --color=always --theme={{ colorScheme }} --width={{ width }}
+      entityPatchCommand: >-
+        semdiff patch --entity {{ entity }}
+        {% if units %}--unit {{ units }}{% endif %}
+        {% if staged %}--staged --reverse{% endif %}
+        -- {{ path }} {{ oldPath }}
+      consumersCommand: semdiff impact --entity {{ entity }} --depth {{ depth }} --json
+    - type: extDiff
+      command: difft --color=always --background={{ colorScheme }} --context={{ diffContext }}
+    - command: delta --{{ colorScheme }} --paging=never
+  focusedDiffRenderer: delta
+```
+
+## Settings of a renderer
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `type` | `stdinFilter` | How poorgit runs it. See the next table. |
+| `name` | first word of the command | What poorgit calls it. |
+| `command` | none | The command, as a [template](#template-values). |
+| `colorArg` | `always` | For `stdinFilter`, git's `--color` argument. Use `never` for a renderer that git's colours confuse. |
+| `args` | none | For `rawGit`, more arguments for `git diff`. |
+| `entityPatchCommand` | none | Prints the patch that stages an [entity](#entity-staging). |
+| `consumersCommand` | none | Lists what uses an entity. See [Consumers](#consumers). |
+
+| Type | What the command does |
+|------|-----------------------|
+| `stdinFilter` | Reads git's diff on standard input, as a pager does. delta works this way. |
+| `extDiff` | Compares the files itself, as git's `diff.external`. difftastic works this way. Without a command, poorgit uses the one set in git. |
+| `rawGit` | Nothing: git draws its own diff, with `args` such as `--color-words`. |
+
+## Template values
+
+Commands are [minijinja](https://docs.rs/minijinja) templates, and run in your shell. poorgit quotes the values.
+
+| Value | Meaning |
+|-------|---------|
+| `width` | Width of the pane. |
+| `colorScheme` | `dark` or `light`, to match the terminal's background. |
+| `columnWidth` | Width of one side of a side-by-side layout. For `stdinFilter` only. |
+| `diffContext` | Lines of context, which `{` and `}` change. For `extDiff` only. |
+
+The renderer runs in a pseudo-terminal with `TERM=dumb`, `COLUMNS` set to the pane's width and `OSC1717=V1`.
+
+## Staging from a renderer
+
+To stage from a renderer's output, poorgit has to know what each row shows. A renderer says so with [OSC 1717](https://github.com/stefanhaller/diff-line-metadata-spec), in records that terminals ignore.
+
+| Renderer says | You can stage |
+|---------------|---------------|
+| Nothing | Nothing. poorgit shows another diff while the pane has focus. |
+| Which line each row shows | Lines and hunks. |
+| Which entity each row belongs to, with [osc1717e](https://github.com/garthdw/osc1717e) | Change units and entities too. |
+
+poorgit asks each renderer once, by running it on empty input. If it says nothing, a focused diff uses `git.focusedDiffRenderer`, or git's own diff.
+
+## Entity staging
+
+`entityPatchCommand` prints a patch that `git apply --cached` can apply:
+
+| Value | Meaning |
+|-------|---------|
+| `entity` | The entity's id, from the records. |
+| `units` | Numbers of the change units, separated by spaces. Empty for the whole entity. |
+| `path` | The file, relative to the repository. |
+| `oldPath` | Its path before a rename, when you unstage a staged rename. |
+| `staged`, `reverse` | `true` when you unstage. The patch must then be the reverse one. |
+
+- The command runs in the root of the repository.
+- If it fails, poorgit shows what it printed to standard error.
+- If it succeeds, poorgit shows the lines of standard error that start with `warning: `.
+
+## Consumers
+
+`consumersCommand` lists what depends on an entity. It gets `entity`, `path` and `depth`: `1` for direct users, `2` for their users as well, and `0` for all.
+
+It prints JSON with `schemaVersion: 1`. [semdiff's JSON output](https://github.com/garthdw/semdiff/blob/main/docs/json.md) shows the format.
+
+## Links
+
+A renderer can make any text a link, with OSC 8. Click one to open it:
+
+| Link | Opens |
+|------|-------|
+| `poorgit-edit://path:line` | The file in your editor, at the line. |
+| `poorgit-diff-file://path` | The file's diff, in the diff of a commit. |
+| Any other | The address in your browser. |
+
+The same links with `lazygit-` in place of `poorgit-` work too. For delta, pass `--hyperlinks --hyperlinks-file-link-format='poorgit-edit://{path}:{line}'`.

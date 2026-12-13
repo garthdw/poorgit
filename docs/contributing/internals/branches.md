@@ -1,0 +1,34 @@
+---
+title: Branches
+description: Checking out, deleting and fast-forwarding branches, also where other worktrees have them checked out.
+page_type: concept
+weight: 70
+---
+
+# Branches
+
+`v`, or shift and an arrow, selects a range of local branches, or of a remote's branches, as in lazygit. Deleting (`d`) and fast-forwarding (`f`) act on all of them; the other branch actions refuse a range.
+
+## Checking out
+
+Every checkout, from whichever panel, first focuses the local branches tab, closing a remote's branches, a branch's commits or a commit's files there, as lazygit's `CheckoutRef` does. A checkout of a local branch then shows `Checking out` on it, as a push does ([upstreams](upstreams.md)); any other shows it in the footer.
+
+Where git refuses a checkout as it would overwrite changes to tracked files, poorgit asks to stash them, check out and pop them, as lazygit's `CheckoutRef` does, stashing them as `Auto-stashing changes for checking out <name>`. It stashes as undo does (`Repo::with_auto_stash`): only if nothing untracked would be lost, popping with `--index`, and saying where the changes are if they don't apply. lazygit recognises the refusal by git's English message, so checkouts run git in English.
+
+Space refuses to check out another local branch while the checked-out one is pulled or fast-forwarded, as lazygit's `notPulling` does.
+
+git refuses to check out a branch another worktree has checked out, so space on one offers to switch to that worktree instead, as lazygit does, or switches without asking with `gui.skipSwitchWorktreeOnCheckoutWarning`.
+
+`c` checks out a branch, tag or commit by name, as lazygit's `checkoutByName`. A name that starts with a remote's, such as `origin/main`, is that remote branch, checked out as the local branch of its name if there is one, as space on a remote branch does, or else as a new one tracking it. A name that names nothing offers to create a branch of that name off the selected one; poorgit asks git whether the name resolves, where lazygit reads git's English error. `-` checks out what was checked out before: by its name if it was a local branch, else detached, as `git checkout -`.
+
+## Deleting
+
+`d` offers lazygit's menu: delete the selected branches (`c`), their remote branches (`r`) or both (`b`). Deleting them asks only as lazygit's "Force delete branch", if any has commits that neither `HEAD` nor its upstream has (`Repo::is_merged`). The checked-out branch can't be deleted, alone or in a range, though its remote branch can.
+
+Deleting remote branches asks first, then pushes `--delete` to each remote, a command for each, asking for credentials as fetching and pushing do. It is refused unless every branch has an upstream on a remote that isn't gone. Unlike lazygit, an upstream that is another local branch doesn't count: pushing `--delete` to `.` would delete that local branch. Deleting both asks first, then checks the local branches as deleting them does, asking again before anything is deleted, then deletes the remote branches, so that the local ones are kept if that fails, and then the local ones. `d` in a remote's branches deletes the selected ones from it.
+
+A branch checked out in another worktree can't be deleted as it is, so deleting it, or both, offers lazygit's menu instead: remove the worktree, or detach it at the commit it is on, keeping its changes, then delete the branch. Unlike lazygit, which asks to delete such branches one by one, a range with several of them gets one menu, naming each branch and its worktree, that removes or detaches them all. Removing asks first about what it would lose for good, as removing a worktree from the worktrees tab does (`Repo::worktree_losses`). Detaching is refused where a rebase or bisect is under way in one of the worktrees, as it would move the detached `HEAD` that belongs to it, as fast-forwarding is; removing is still offered. The merge check comes before any worktree is touched.
+
+## Fast-forwarding
+
+`f` brings the selected branches to their upstreams, as lazygit's `FastForwardBranches`: one fetch for each remote, then each branch is checked before any moves, so that one that can't be brought there leaves the others alone too. One that fails to move, as a worktree's changes can make it, doesn't stop the rest; their errors are shown together. A range in which any branch has no upstream, one not stored locally, or only commits to push is refused as a whole.

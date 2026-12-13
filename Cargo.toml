@@ -1,0 +1,75 @@
+[workspace]
+members = [
+    "crates/poorgit",
+    "crates/poorgit-config",
+    "crates/poorgit-diff",
+    "crates/poorgit-filetree",
+    "crates/poorgit-graph",
+    "crates/poorgit-git",
+    "crates/poorgit-hosting",
+    "crates/poorgit-renderer",
+    "crates/poorgit-search",
+    "crates/poorgit-term",
+    "crates/poorgit-ui",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+crossterm = { version = "0.29.0", features = ["event-stream"] }
+dirs = "7.0.0"
+emojis = "0.9.1"
+futures = "0.3.34"
+gix = { version = "0.91.0", default-features = false, features = ["status", "revision", "sha1", "sha256", "max-performance"] }
+hsluv = "0.3.1"
+insta = "1.49.0"
+libc = "0.2.191"
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c", default-features = false }
+md-5 = "0.11.0"
+minijinja = "3.1.0"
+osc1717e = { git = "https://github.com/garthdw/osc1717e", tag = "v0.2.0" }
+poorgit-config = { path = "crates/poorgit-config" }
+poorgit-diff = { path = "crates/poorgit-diff" }
+poorgit-filetree = { path = "crates/poorgit-filetree" }
+poorgit-git = { path = "crates/poorgit-git" }
+poorgit-hosting = { path = "crates/poorgit-hosting" }
+poorgit-graph = { path = "crates/poorgit-graph" }
+poorgit-renderer = { path = "crates/poorgit-renderer" }
+poorgit-search = { path = "crates/poorgit-search" }
+poorgit-term = { path = "crates/poorgit-term" }
+poorgit-ui = { path = "crates/poorgit-ui" }
+portable-pty = "0.9.0"
+pretty_assertions = "1.4.1"
+regex = "1.13.2"
+ratatui = "0.30.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "3.0.0"
+serde_ignored = "0.1.14"
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+terminal-colorsaurus = "1.0.3"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+unicode-width = "0.2.3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Cargo passes `DEBUG=true` when any debug info is on, which builds libghostty in Zig's Debug mode.
+[profile.release.package.libghostty-vt-sys]
+debug = false
+
+# Release speed with symbols, for samply.
+[profile.profiling]
+inherits = "release"
+strip = false
+debug = true

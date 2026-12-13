@@ -1,0 +1,19 @@
+[package]
+name = "poorgit-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The diff pane's terminal: renderer output to rows of styled text with their OSC 8 links and OSC 1717 records"
+
+[lib]
+path = "src/poorgit_term.rs"
+
+[dependencies]
+anyhow.workspace = true
+libghostty-vt.workspace = true
+osc1717e.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+pretty_assertions.workspace = true

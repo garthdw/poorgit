@@ -1,0 +1,155 @@
+---
+source: crates/poorgit-term/tests/golden.rs
+expression: "describe(\"delta-side-by-side-long-lines.ansi\")"
+---
+  0 
+  1 Δ lib.rs
+      record 0: Line(Line { kind: FileHeader, new_line: None, old_line: None, path: "lib.rs" })
+      0..8 fg=palette(4) record=0
+  2 ────────────────────────────────────────────────────────────────────────────────────────────────────
+      record 0: Line(Line { kind: FileHeader, new_line: None, old_line: None, path: "lib.rs" })
+      0..100 fg=palette(4) record=0
+  3 
+  4 ─────────────────────────────┐
+      record 0: Line(Line { kind: HunkHeader, new_line: Some(7), old_line: None, path: "lib.rs" })
+      0..30 fg=palette(4) record=0
+  5 • 7: fn tax(x: u32) -> u32 { │
+      record 0: Line(Line { kind: HunkHeader, new_line: Some(7), old_line: None, path: "lib.rs" })
+      0..1 fg=palette(4) record=0
+      1..2 record=0
+      2..3 fg=palette(4) record=0
+      3..4 record=0
+      4..5 fg=#f8f8f2 record=0
+      5..7 fg=#66d9ef record=0
+      7..8 fg=#f8f8f2 record=0
+      8..11 fg=#a6e22e record=0
+      11..12 fg=#f8f8f2 record=0
+      12..13 fg=#fd971f record=0
+      13..15 fg=#f8f8f2 record=0
+      15..18 fg=#66d9ef record=0
+      18..23 fg=#f8f8f2 record=0
+      23..26 fg=#66d9ef record=0
+      26..29 fg=#f8f8f2 record=0
+      29..30 fg=palette(4) record=0
+  6 ─────────────────────────────┘
+      record 0: Line(Line { kind: HunkHeader, new_line: Some(7), old_line: None, path: "lib.rs" })
+      0..30 fg=palette(4) record=0
+  7 │  7 │}                                           │  7 │}
+      record 0: Line(Line { kind: Context, new_line: Some(7), old_line: None, path: "lib.rs" })
+      0..1 fg=palette(4) record=0
+      1..5 fg=#444444 record=0
+      5..6 fg=palette(4) record=0
+      6..7 fg=#f8f8f2 record=0
+      7..50 record=0
+      50..51 fg=palette(4) record=0
+      51..55 fg=#444444 record=0
+      55..56 fg=palette(4) record=0
+      56..57 fg=#f8f8f2 record=0
+  8 │  8 │                                            │  8 │
+      record 0: Line(Line { kind: Context, new_line: Some(8), old_line: None, path: "lib.rs" })
+      0..1 fg=palette(4) record=0
+      1..5 fg=#444444 record=0
+      5..6 fg=palette(4) record=0
+      6..50 record=0
+      50..51 fg=palette(4) record=0
+      51..55 fg=#444444 record=0
+      55..56 fg=palette(4) record=0
+  9 │  9 │fn total(x: u32) -> u32 {                   │  9 │fn total(x: u32) -> u32 {
+      record 0: Line(Line { kind: Context, new_line: Some(9), old_line: None, path: "lib.rs" })
+      0..1 fg=palette(4) record=0
+      1..5 fg=#444444 record=0
+      5..6 fg=palette(4) record=0
+      6..8 fg=#66d9ef record=0
+      8..9 fg=#f8f8f2 record=0
+      9..14 fg=#a6e22e record=0
+      14..15 fg=#f8f8f2 record=0
+      15..16 fg=#fd971f record=0
+      16..18 fg=#f8f8f2 record=0
+      18..21 fg=#66d9ef record=0
+      21..26 fg=#f8f8f2 record=0
+      26..29 fg=#66d9ef record=0
+      29..31 fg=#f8f8f2 record=0
+      31..50 record=0
+      50..51 fg=palette(4) record=0
+      51..55 fg=#444444 record=0
+      55..56 fg=palette(4) record=0
+      56..58 fg=#66d9ef record=0
+      58..59 fg=#f8f8f2 record=0
+      59..64 fg=#a6e22e record=0
+      64..65 fg=#f8f8f2 record=0
+      65..66 fg=#fd971f record=0
+      66..68 fg=#f8f8f2 record=0
+      68..71 fg=#66d9ef record=0
+      71..76 fg=#f8f8f2 record=0
+      76..79 fg=#66d9ef record=0
+      79..81 fg=#f8f8f2 record=0
+ 10 │ 10 │    price(x) + tax(x)                       │    │
+      record 0: Line(Line { kind: Deleted, new_line: Some(10), old_line: Some(10), path: "lib.rs" })
+      0..1 fg=palette(4) record=0
+      1..5 fg=palette(88) record=0
+      5..6 fg=palette(4) record=0
+      6..10 fg=#f8f8f2 bg=#3f0001 record=0
+      10..15 fg=#66d9ef bg=#3f0001 record=0
+      15..19 fg=#f8f8f2 bg=#3f0001 record=0
+      19..20 fg=#f92672 bg=#3f0001 record=0
+      20..21 fg=#f8f8f2 bg=#3f0001 record=0
+      21..24 fg=#66d9ef bg=#3f0001 record=0
+      24..27 fg=#f8f8f2 bg=#3f0001 record=0
+      27..50 bg=#3f0001 record=0
+      50..51 fg=palette(4) record=0
+      51..55 fg=#444444 record=0
+      55..56 fg=palette(4) record=0
+ 11 │    │                                            │ 10 │    price(x).checked_add(tax(x)).expect("th↵
+      record 0: Line(Line { kind: Added, new_line: Some(10), old_line: None, path: "lib.rs" })
+      0..1 fg=palette(4)
+      1..5 fg=#444444
+      5..6 fg=palette(4)
+      50..51 fg=palette(4) record=0
+      51..55 fg=palette(28) record=0
+      55..56 fg=palette(4) record=0
+      56..60 fg=#f8f8f2 bg=#002800 record=0
+      60..65 fg=#66d9ef bg=#002800 record=0
+      65..69 fg=#f8f8f2 bg=#002800 record=0
+      69..80 fg=#66d9ef bg=#002800 record=0
+      80..81 fg=#f8f8f2 bg=#002800 record=0
+      81..84 fg=#66d9ef bg=#002800 record=0
+      84..89 fg=#f8f8f2 bg=#002800 record=0
+      89..95 fg=#66d9ef bg=#002800 record=0
+      95..96 fg=#f8f8f2 bg=#002800 record=0
+      96..99 fg=#e6db74 bg=#002800 record=0
+      99..100 fg=palette(4) bg=#002800 record=0
+ 12 │    │                                            │    │e price of everything in the basket, with i↵
+      record 0: Line(Line { kind: Added, new_line: Some(10), old_line: None, path: "lib.rs" })
+      0..1 fg=palette(4)
+      1..5 fg=#444444
+      5..6 fg=palette(4)
+      50..51 fg=palette(4) record=0
+      51..55 fg=palette(28) record=0
+      55..56 fg=palette(4) record=0
+      56..99 fg=#e6db74 bg=#002800 record=0
+      99..100 fg=palette(4) bg=#002800 record=0
+ 13 │    │                                            │    │ts tax and its delivery") / 2
+      record 0: Line(Line { kind: Added, new_line: Some(10), old_line: None, path: "lib.rs" })
+      0..1 fg=palette(4)
+      1..5 fg=#444444
+      5..6 fg=palette(4)
+      50..51 fg=palette(4) record=0
+      51..55 fg=palette(28) record=0
+      55..56 fg=palette(4) record=0
+      56..80 fg=#e6db74 bg=#002800 record=0
+      80..82 fg=#f8f8f2 bg=#002800 record=0
+      82..83 fg=#f92672 bg=#002800 record=0
+      83..84 fg=#f8f8f2 bg=#002800 record=0
+      84..85 fg=#be84ff bg=#002800 record=0
+      85..100 bg=#002800 record=0
+ 14 │ 11 │}                                           │ 11 │}
+      record 0: Line(Line { kind: Context, new_line: Some(11), old_line: None, path: "lib.rs" })
+      0..1 fg=palette(4) record=0
+      1..5 fg=#444444 record=0
+      5..6 fg=palette(4) record=0
+      6..7 fg=#f8f8f2 record=0
+      7..50 record=0
+      50..51 fg=palette(4) record=0
+      51..55 fg=#444444 record=0
+      55..56 fg=palette(4) record=0
+      56..57 fg=#f8f8f2 record=0

@@ -1,0 +1,71 @@
+---
+title: Diff renderers
+description: Probing renderers, wrapping their rows, and staging entities from them.
+page_type: concept
+weight: 10
+---
+
+# Diff renderers
+
+[Diff renderers](../../diff-renderers.md) is the reference for their settings and commands. The model is the lazygit fork's (`docs-master/Custom_DiffRenderers.md` there), and so are the config keys.
+
+## Lines wider than the pane
+
+A line the renderer leaves wider than the pane wraps where lazygit would wrap it: at the last space that fits, or after the last hyphen, or else at the edge. It stays one row to everything that selects, stages or reads the diff, so staging or clicking on any part of it acts on the whole line; only scrolling and drawing count the lines it takes on screen. A renderer that lays its own lines out to the view's width, such as difftastic or delta side by side, leaves nothing to wrap.
+
+With `gui.wrapLinesInDiffView` off, such a line runs past the edge instead, and `H` and `L` scroll the focused diff sideways by a third of its width, until focus leaves it, its content changes or another file is jumped to. A branch's log wraps either way, and a file with merge conflicts never does, as in lazygit.
+
+## The probe
+
+To stage from a rendering, poorgit must know what each row shows, so it asks each renderer whether it speaks [OSC 1717](https://github.com/stefanhaller/diff-line-metadata-spec). It runs the renderer on empty input with `OSC1717=V1` set and looks for the handshake in its output.
+
+- A `stdinFilter` is run as a shell command.
+- An `extDiff` is given git's seven positional arguments over two empty files.
+- A `rawGit` is run as `git diff --no-index` over two empty files.
+
+An `extDiff` without a command is assumed not to speak the protocol. Results are cached per renderer.
+
+When the main view is focused and the renderer can't be acted on, git's own diff is shown instead, or the renderer named by `git.focusedDiffRenderer` if it speaks the protocol. Leaving the main view switches back.
+
+## Links
+
+A renderer can make any text a link with OSC 8. With `gui.mouseEvents` on, clicking one in the main pane opens it, as in lazygit:
+
+- `lazygit-edit://path:line` and `poorgit-edit://path:line` open the file in the editor (`os.editAtLine`, or `os.edit` without a line), the path taken from the working tree unless it is absolute. In the diff of a commit or of what is staged, the line is followed to where it is in the working tree now, and a commit of a branch that another worktree has checked out opens there. poorgit steps aside while an editor that runs in the terminal has it.
+- Anything else goes to `os.openLink`.
+
+The `lazygit-` prefix keeps delta's `--hyperlinks-file-link-format` set up for lazygit working.
+
+Commands run in the user's shell (`$SHELL`), with values quoted as lazygit quotes them. `lazygit-diff-file://path` and `poorgit-diff-file://path` links, which a commit's diffstat makes, jump to that file's diff.
+
+## Entity staging
+
+A renderer that sends `s` records may have an `entityPatchCommand`, which prints a patch that `git apply --cached` applies as it is:
+
+- Values are shell-quoted for you.
+- Unstaging asks for the reversed patch; poorgit never passes `--reverse` to git for it.
+- The command runs in the repo's root. The renderer that drew the pane is asked.
+- A non-zero exit is reported with its stderr.
+- On success, stderr lines starting with `warning: ` are shown in the options bar.
+- A patch holding every change of the file on that side stages the whole file instead, so new, deleted and renamed files are staged as such.
+- Several entities are asked for one after the other, each once the one before is applied, since the renderer numbers units from the index as it then is.
+
+In a diff pane, `stageEntity` (`s`) stages the entities of the selected rows, and `stageChangeUnit` (`u`) their units; a row in no unit, such as an entity's header, stands for its whole entity. In the staged pane they unstage. With a unit or entity selected, `select` (space) does the same through the command, and with lines selected it stages the lines. Under a renderer without the command, `s` and `u` say so.
+
+### Selecting units and entities
+
+Under a renderer that sends `s` records, a hunk is a change unit:
+
+- Focusing a diff pane selects the first unit on screen, whatever `gui.useHunkModeInDiffView` says.
+- The select toggle (`a`) steps line → change unit → entity, and the options bar names the mode. Without `s` records it switches between line and hunk, as before.
+- Up and down step from unit to unit, or entity to entity, a unit that is only a span included. An entity's header is no stop of its own in unit mode while it has units below it.
+- In a file shown without entities, such as a line diff, a hunk is a run of change rows, an edited line shown as one `e` row included.
+- Shift grows a range by a unit or an entity at a time.
+- The focused pane's title names the entity of the selected unit or entity, from `b` records, but not of a selected line.
+- Switching panes keeps entity mode where the other pane's renderer states entities too.
+
+## Consumers
+
+`consumersCommand` lists what depends on the selected row's entity, given `entity`, `path` and `depth` (1, then 2, then 0 for all). It prints JSON with `schemaVersion: 1`; the fork's `Custom_DiffRenderers.md` describes the fields. Only the fields shown are read, so a renderer may print more.
+
+In a diff pane, `showConsumers` (`i`) runs it for the entity of the selected row and lists the dependents, nearest first, then the tests. A report that isn't complete lists its possible callers under an `INCOMPLETE` heading, and one found by name says it is approximate. `enter` opens the selected one in the editor at its line, a possible caller with one site at that site; `d` asks again at depth 1, 2, then all; `esc` closes it. A failing command is reported with the first line of its stderr.

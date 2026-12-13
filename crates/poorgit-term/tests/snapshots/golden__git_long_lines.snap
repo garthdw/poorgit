@@ -1,0 +1,23 @@
+---
+source: crates/poorgit-term/tests/golden.rs
+expression: "describe(\"git-long-lines.ansi\")"
+---
+  0 diff --git a/lib.rs b/lib.rs
+      0..28 bold
+  1 index 6ee4c0f..fe9cee9 100644
+      0..29 bold
+  2 --- a/lib.rs
+      0..12 bold
+  3 +++ b/lib.rs
+      0..12 bold
+  4 @@ -7,5 +7,5 @@ fn tax(x: u32) -> u32 {
+      0..15 fg=palette(6)
+  5  }
+  6 
+  7  fn total(x: u32) -> u32 {
+  8 -    price(x) + tax(x)
+      0..22 fg=palette(1)
+  9 +    price(x).checked_add(tax(x)).expect("the price of everything in the basket, with its tax and its delivery") / 2
+      wrapped [0..97, 98..116]
+      0..116 fg=palette(2)
+ 10  }

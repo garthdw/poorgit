@@ -1,0 +1,42 @@
+---
+title: The diff
+description: Stage lines and hunks from the diff, and change how it looks.
+page_type: guide
+weight: 20
+---
+
+# The diff
+
+The diff of the selected file shows its unstaged and staged changes in a pane each.
+
+## Stage lines and hunks
+
+1. Press `0` to focus the diff.
+2. Select what to stage:
+   - Press `<up>` and `<down>` to move, or `<left>` and `<right>` to go from hunk to hunk.
+   - Press `a` to switch between selecting hunks and lines.
+   - Press `v`, or `<shift+down>`, to select a range.
+3. Press `<space>` to stage it.
+
+Press `<tab>` to go to the staged pane, where `<space>` unstages. You can commit with `c` without leaving the diff.
+
+With semdiff, you can also [stage functions and statements](../semdiff.md).
+
+## Move between files
+
+Select a folder to see the diff of everything in it. Press `n` and `N` in the diff to go to the next and previous file.
+
+## Open the line in your editor
+
+Press `e` to open the file at the selected line. In the diff of an old commit, poorgit finds where the line is now.
+
+## Change how it looks
+
+| Key | Effect |
+|-----|--------|
+| `\|` | Use the next [diff renderer](../diff-renderers.md). |
+| `{`, `}` | Show less or more context. |
+| `<ctrl+w>` | Ignore whitespace, or stop ignoring it. |
+| `H`, `L` | Scroll sideways, when `gui.wrapLinesInDiffView` is off. |
+
+If the renderer can't tell poorgit what its rows stand for, poorgit shows git's own diff while the pane has focus. To pick another renderer for that, set `git.focusedDiffRenderer`.

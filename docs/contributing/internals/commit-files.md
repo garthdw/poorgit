@@ -1,0 +1,26 @@
+---
+title: A commit's files
+description: Checking out, discarding and editing the files of a commit.
+page_type: concept
+weight: 40
+---
+
+# A commit's files
+
+Enter on a commit, a branch's commit, a reflog entry or a stash entry shows the files it changes from its first parent, as lazygit's commit files panel. `v`, or shift and an arrow, selects a range of them, as in the files panel. A commit that is amended while its files are shown, as poorgit also does to reword it, discard from it or take a patch out of it, has them read again. Which commit it became is what git's reflog of `HEAD` records of the amending (`amended_versions`), on the branch it was opened from; a repository with a reftable doesn't give it. A commit that was only rebased onto others isn't followed, as nothing there says which it became: its files stay as they were, and discarding from it is refused. Its custom patch is kept if it is still of the same changes; otherwise it is reset, with a notice.
+
+Space and `a` build a custom patch from them ([patches.md](patches.md)).
+
+## Checking out
+
+`c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `Repo::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.
+
+## Discarding
+
+`d` takes the changes to the selected files out of the commit, by a rebase that stops at it, has those files be as in its first parent, amends it and continues, as lazygit's `DiscardOldFileChanges`. It is for the current branch's commits, outside a merge or rebase, and stops for conflicts as any rebase does. The custom patch is reset, unless nothing was discarded.
+
+`Repo::discard_steps` are steps as a custom patch's ([patches.md](patches.md)), so one that fails aborts the rebase, where lazygit leaves it stopped. The files go back in a temporary index first, which fails rather than discard others too, such as a file added where a directory was. Uncommitted changes are stashed by the rebase, as in any; but git overwrites an ignored file, such as `.env`, with one that a commit the rebase goes through deleted, and a directory of ignored files, nested repositories or a submodule with uncommitted changes likewise. `--autostash` deletes what has taken the place of a tracked directory, or a directory that of a tracked file, and forgets what is staged of a file that has changed on disk since. `Repo::rebase_losses` finds all these, and they are asked about first; lazygit loses them. An untracked file in the way that isn't ignored is refused, as git would unless an older `.gitignore` has it ignored.
+
+## Editing and opening
+
+`e` opens the selected files in the editor (`os.edit`, [Configuration](../../configuration.md)), leaving out directories, and files that aren't in the working tree. Those of a branch that another worktree has checked out open from there, unless its directory is missing, as lazygit's `otherWorktreeOfDiff`. `o` opens the selected file or directory in its default program (`os.open`) from the same place.

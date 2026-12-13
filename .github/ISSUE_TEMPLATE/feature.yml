@@ -1,0 +1,22 @@
+name: Feature
+description: Something poorgit should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: The task, and what makes it hard today
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: How could poorgit help?
+  - type: dropdown
+    id: lazygit
+    attributes:
+      label: Does lazygit do this?
+      options: ["Yes", "No", "Yes, but differently", "I don't know"]
+    validations:
+      required: true

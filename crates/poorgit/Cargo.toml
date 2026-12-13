@@ -1,0 +1,26 @@
+[package]
+name = "poorgit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A terminal UI for git, ported in part from lazygit"
+repository = "https://github.com/garthdw/poorgit"
+homepage = "https://docs.dewet.dev/poorgit/"
+
+[[bin]]
+name = "poorgit"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+poorgit-config.workspace = true
+poorgit-git.workspace = true
+poorgit-ui.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+poorgit-git = { workspace = true, features = ["test-support"] }
+portable-pty.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true

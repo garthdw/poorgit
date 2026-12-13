@@ -1,0 +1,712 @@
+//! Applying a custom patch, and the plumbing that moves one between commits, as lazygit's
+//! `PatchCommands`.
+
+use anyhow::{Context as _, Result, bail};
+use gix::bstr::{BStr, BString, ByteSlice as _};
+
+use std::path::PathBuf;
+
+use crate::{DiffOptions, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit};
+
+/// A step of moving a custom patch between commits, as lazygit's `PatchCommands` take them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchStep {
+    /// Stashes every change with this message.
+    Stash(String),
+    StashPop,
+    /// Starts an interactive rebase onto `base`, or from the root, changing its todos as `edit`
+    /// says, keeping commits that become empty if `keep_emptied`.
+    Rebase {
+        base: Option<String>,
+        edit: TodoEdit,
+        keep_emptied: bool,
+    },
+    /// Makes the stopped rebase pick, in place of commit `hash`, a copy of it whose parent has
+    /// `patch` applied.
+    PickCopyWithPatch {
+        hash: String,
+        patch: String,
+    },
+    /// Applies a patch to the index and working tree, three-way, reversed if `reverse`.
+    Apply {
+        patch: PatchText,
+        reverse: bool,
+    },
+    /// Amends `HEAD` with the index.
+    AmendHead,
+    Commit {
+        summary: String,
+        description: String,
+    },
+    /// Takes the diff from `HEAD` to commit `hash`, for a later `PatchText::Taken`.
+    TakeDiffTo(String),
+    /// Continues the stopped rebase.
+    Continue,
+    /// Continues the stopped rebase without the commit it stopped at.
+    Skip,
+    /// Has `HEAD` be commit `hash`, which the step before continued the rebase to, for the steps
+    /// after to change. Where it conflicted, it is first committed `onto` what was `HEAD` then,
+    /// even if nothing is left of it: git would go on past it, or drop it.
+    ChangeCommit {
+        hash: String,
+        onto: Option<String>,
+    },
+    /// Has the files at `paths` be as they were before commit `hash`, which the rebase stopped at.
+    TakeBack {
+        hash: String,
+        paths: Vec<BString>,
+    },
+}
+
+/// Where a rebase stops to change the commits: onto `base`, or from the root, with its todos
+/// changed as `edit` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseStop {
+    pub base: Option<String>,
+    pub edit: TodoEdit,
+}
+
+/// What to do with the custom patch, with the rebase stops worked out from the commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchOp {
+    /// Applies it to the index and working tree, reversed if `reverse`, staging `stage` first.
+    Apply { reverse: bool, stage: Vec<String> },
+    /// Takes it out of its commit, stopped at.
+    Remove(RebaseStop),
+    /// Takes it out of its commit, stopped at, into the index, stashing the changes there
+    /// around it with this message if any.
+    IntoIndex {
+        stop: RebaseStop,
+        stash: Option<String>,
+    },
+    /// Takes it out of its commit, stopped at, into a new commit after it.
+    NewCommit {
+        stop: RebaseStop,
+        summary: String,
+        description: String,
+    },
+    /// Takes it out of its commit into a new one before it, stopping at its parent.
+    NewCommitBefore {
+        stop: RebaseStop,
+        summary: String,
+        description: String,
+    },
+    /// Moves it into an older commit, stopped at.
+    MoveDown(RebaseStop),
+    /// Moves it into a newer commit, `target`, stopping at both.
+    MoveUp { stop: RebaseStop, target: String },
+}
+
+impl PatchOp {
+    /// Where the rebase that does this stops first, if it takes one.
+    pub fn stop(&self) -> Option<&RebaseStop> {
+        match self {
+            PatchOp::Apply { .. } => None,
+            PatchOp::Remove(stop)
+            | PatchOp::IntoIndex { stop, .. }
+            | PatchOp::NewCommit { stop, .. }
+            | PatchOp::NewCommitBefore { stop, .. }
+            | PatchOp::MoveDown(stop)
+            | PatchOp::MoveUp { stop, .. } => Some(stop),
+        }
+    }
+
+    /// lazygit's `PatchCommands` for this on the patch of commit `hash`, as steps: `forward` is
+    /// the patch's text to apply, `reverse` to take it out with.
+    pub fn steps(&self, hash: &str, forward: String, reverse: String) -> Vec<PatchStep> {
+        let rebase = |stop: &RebaseStop, keep_emptied| PatchStep::Rebase {
+            base: stop.base.clone(),
+            edit: stop.edit.clone(),
+            keep_emptied,
+        };
+        let take_out = |stop: &RebaseStop, keep_emptied| {
+            vec![
+                rebase(stop, keep_emptied),
+                PatchStep::Apply {
+                    patch: PatchText::Text(reverse.clone()),
+                    reverse: true,
+                },
+                PatchStep::AmendHead,
+            ]
+        };
+        // Taken out of its commit, the patch is applied again as the diff from `HEAD` to the
+        // commit as it was, which a patch of only some of a run of added lines doesn't conflict
+        // with itself in.
+        let take = PatchStep::TakeDiffTo(hash.to_owned());
+        let apply_taken = PatchStep::Apply {
+            patch: PatchText::Taken,
+            reverse: false,
+        };
+        // Put into an earlier commit, the rebase picks a copy of the patch's own commit whose
+        // parent has the patch in it already.
+        let put_before = |stop: &RebaseStop| {
+            vec![
+                rebase(stop, true),
+                PatchStep::PickCopyWithPatch {
+                    hash: hash.to_owned(),
+                    patch: forward.clone(),
+                },
+                PatchStep::Apply {
+                    patch: PatchText::Text(forward.clone()),
+                    reverse: false,
+                },
+            ]
+        };
+        let commit = |summary: &String, description: &String| PatchStep::Commit {
+            summary: summary.clone(),
+            description: description.clone(),
+        };
+        let mut steps = Vec::new();
+        match self {
+            PatchOp::Apply { .. } => {}
+            PatchOp::Remove(stop) => {
+                steps = take_out(stop, false);
+                steps.push(PatchStep::Continue);
+            }
+            PatchOp::IntoIndex { stop, stash } => {
+                steps.extend(stash.clone().map(PatchStep::Stash));
+                steps.extend(take_out(stop, false));
+                steps.extend([take, PatchStep::Continue, apply_taken]);
+                steps.extend(stash.as_ref().map(|_| PatchStep::StashPop));
+            }
+            PatchOp::NewCommit {
+                stop,
+                summary,
+                description,
+            } => {
+                steps = take_out(stop, false);
+                steps.extend([
+                    take,
+                    apply_taken,
+                    commit(summary, description),
+                    PatchStep::Continue,
+                ]);
+            }
+            PatchOp::NewCommitBefore {
+                stop,
+                summary,
+                description,
+            } => {
+                steps = put_before(stop);
+                steps.extend([commit(summary, description), PatchStep::Continue]);
+            }
+            PatchOp::MoveDown(stop) => {
+                steps = put_before(stop);
+                steps.extend([PatchStep::AmendHead, PatchStep::Continue]);
+            }
+            PatchOp::MoveUp { stop, target } => {
+                // The commit to move it into may be left empty until it is there.
+                steps = take_out(stop, true);
+                steps.extend([
+                    take,
+                    PatchStep::Continue,
+                    PatchStep::ChangeCommit {
+                        hash: target.clone(),
+                        onto: None,
+                    },
+                    apply_taken,
+                    PatchStep::AmendHead,
+                    PatchStep::Continue,
+                ]);
+            }
+        }
+        steps
+    }
+}
+
+/// A patch to apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchText {
+    Text(String),
+    /// The diff the last `TakeDiffTo` took.
+    Taken,
+}
+
+impl Repo {
+    /// The diffs of the files at `paths` in commit `hash`, from its first parent or from
+    /// nothing for a root commit, as git prints them for patches to be built from. A file the
+    /// commit renamed is diffed along with its previous path, so that git diffs it as the rename
+    /// the commit's diffs show, whose lines a patch is built from. A path the commit doesn't
+    /// change, such as a stash entry's untracked file, is an error.
+    pub fn commit_plain_diffs(
+        &self,
+        hash: &str,
+        paths: &[&BStr],
+        options: &DiffOptions,
+    ) -> Result<Vec<String>> {
+        let changes = self.commit_files(hash, options.rename_threshold)?;
+        paths
+            .iter()
+            .map(|&path| {
+                let file = changes
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .with_context(|| {
+                        format!(
+                            "{path} isn't among the files {} changes from its first parent",
+                            crate::short_hash(hash)
+                        )
+                    })?;
+                let paths: Vec<&BStr> =
+                    [Some(path), file.previous_path.as_ref().map(|p| p.as_bstr())]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                let command = self.commands().commit_diff_command(
+                    hash,
+                    changes.parent.as_deref(),
+                    &paths,
+                    &options.plain(),
+                )?;
+                let output = self.git_stdout(&command.args)?;
+                String::from_utf8(output)
+                    .context("can't build a patch from a diff that isn't UTF-8")
+            })
+            .collect()
+    }
+
+    /// Applies `patch` to the index and the working tree, three-way so that what doesn't apply
+    /// cleanly leaves conflicts, or with `reverse` takes it out of them.
+    pub fn apply_patch(&self, patch: &str, reverse: bool) -> Result<()> {
+        let mut args = vec!["apply", "--index", "--3way"];
+        if reverse {
+            args.push("--reverse");
+        }
+        args.push("-");
+        self.git_with_stdin(&args, patch, &[])?;
+        Ok(())
+    }
+
+    /// The diff from `HEAD` to commit `hash`, to apply as a patch.
+    pub fn diff_head_to(&self, hash: &str) -> Result<String> {
+        let range = format!("HEAD..{hash}");
+        let output = self.git_stdout(&[
+            "-c",
+            "diff.noprefix=false",
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            range.as_ref(),
+        ])?;
+        String::from_utf8(output).context("can't move a patch whose diff isn't UTF-8")
+    }
+
+    /// A copy of commit `hash`, of the same tree, author and message, whose parent is its own
+    /// parent with `patch` applied, made without touching the index or working tree, as
+    /// lazygit's `copyCommitWithPatchInParent`. A rebase picking it rather than the commit
+    /// doesn't have to tell that the patch, applied before it, is in it already.
+    pub fn copy_commit_with_patch_in_parent(&self, hash: &str, patch: &str) -> Result<String> {
+        let commit = self
+            .repo
+            .find_commit(gix::ObjectId::from_hex(hash.as_bytes())?)?;
+        let parent = commit
+            .parent_ids()
+            .next()
+            .with_context(|| format!("{hash} has no parent to apply the patch to"))?
+            .to_string();
+        let tree = self.changed_tree(&parent, &["apply", "--cached", "-"], patch)?;
+        let object = self.git_stdout(&["cat-file", "commit", hash])?;
+        let object = object.to_str_lossy();
+        let parent = self.write_commit(&with_header(&object, "tree", &tree))?;
+        self.write_commit(&with_header(&object, "parent", &parent))
+    }
+
+    /// The tree that commit `from` would have once git with `args`, given `input`, has changed the
+    /// index, made without touching the repository's own.
+    pub(crate) fn changed_tree(&self, from: &str, args: &[&str], input: &str) -> Result<String> {
+        let index = tempfile::tempdir().context("couldn't make a directory for an index")?;
+        let index_file = index.path().join("index");
+        let index_file = index_file.to_string_lossy();
+        let env = [("GIT_INDEX_FILE", index_file.as_ref())];
+        self.git_stdout_with(&["read-tree", from], &env)?;
+        self.git_with_stdin(args, input, &env)?;
+        let tree = self.git_stdout_with(&["write-tree"], &env)?;
+        Ok(tree.to_str_lossy().trim().to_owned())
+    }
+
+    /// Runs `steps`, with what `editor` finds, poorgit's executable, as the sequence editor of a
+    /// rebase they start, leaving in it
+    /// those still to run: none once all have, or if one stops for conflicts, the steps for once
+    /// they are resolved, which begin by continuing the rebase where git stopped it. A step that
+    /// fails is left to run again, unless the steps start the rebase themselves: that is aborted,
+    /// as lazygit does, leaving the commits as they were, and no steps are left.
+    pub fn run_patch_steps(
+        &self,
+        editor: impl Fn() -> Result<PathBuf>,
+        steps: &mut Vec<PatchStep>,
+    ) -> Result<Ran> {
+        let starts = steps
+            .iter()
+            .any(|step| matches!(step, PatchStep::Rebase { .. }));
+        let mut started = false;
+        while let Some((step, later)) = steps.split_first_mut() {
+            let rebases = matches!(step, PatchStep::Rebase { .. });
+            match self.run_patch_step(&editor, step, later) {
+                Ok(Ran::Done) => {
+                    steps.remove(0);
+                }
+                Ok(Ran::Conflicts) => {
+                    // A rebase stopped for conflicts goes on with `--continue` once they are
+                    // resolved, unless in the commit to change; a patch applied with conflicts,
+                    // with the steps after it.
+                    if let Some(PatchStep::ChangeCommit { hash, onto }) = later.first_mut()
+                        && self.rebase_reached(hash)
+                    {
+                        *onto = Some(self.head_hash()?);
+                        steps.remove(0);
+                    } else if rebases || matches!(step, PatchStep::Continue | PatchStep::Skip) {
+                        *step = PatchStep::Continue;
+                    } else {
+                        steps.remove(0);
+                    }
+                    return Ok(Ran::Conflicts);
+                }
+                Err(error) => {
+                    if *step == PatchStep::Skip {
+                        *step = PatchStep::Continue;
+                    }
+                    if starts {
+                        steps.clear();
+                    }
+                    if started && self.operation() == Some(Operation::Rebase) {
+                        self.operation_command(Operation::Rebase, OperationStep::Abort)
+                            .run()
+                            .context("couldn't abort the rebase after a step failed")?;
+                    }
+                    return Err(error);
+                }
+            }
+            started |= rebases;
+        }
+        Ok(Ran::Done)
+    }
+
+    /// Runs `step`, filling in what it takes for the steps `later`.
+    fn run_patch_step(
+        &self,
+        editor: impl Fn() -> Result<PathBuf>,
+        step: &PatchStep,
+        later: &mut [PatchStep],
+    ) -> Result<Ran> {
+        match step {
+            PatchStep::Stash(message) => self.stash_push(StashKind::Tracked, message)?,
+            PatchStep::StashPop => self.stash_pop(0)?,
+            PatchStep::Rebase {
+                base,
+                edit,
+                keep_emptied,
+            } => {
+                let editor = editor()?;
+                let command = if *keep_emptied {
+                    self.rebase_keeping_emptied_command(&editor, base.as_deref(), edit)?
+                } else {
+                    self.rebase_command(&editor, base.as_deref(), edit)?
+                };
+                return self.run_to_conflicts(command);
+            }
+            PatchStep::PickCopyWithPatch { hash, patch } => {
+                let copy = self.copy_commit_with_patch_in_parent(hash, patch)?;
+                self.replace_rebase_todo_commit(hash, &copy)?;
+            }
+            PatchStep::Apply { patch, reverse } => {
+                let patch = match patch {
+                    PatchText::Text(patch) => patch.as_str(),
+                    PatchText::Taken => bail!("no diff was taken to apply"),
+                };
+                if let Err(error) = self.apply_patch(patch, *reverse) {
+                    if format!("{error:#}").contains("with conflicts") {
+                        return Ok(Ran::Conflicts);
+                    }
+                    return Err(error);
+                }
+            }
+            PatchStep::AmendHead => self.amend_command().run()?,
+            PatchStep::Commit {
+                summary,
+                description,
+            } => self.commit_command(summary, description, false).run()?,
+            PatchStep::TakeDiffTo(hash) => {
+                let diff = self.diff_head_to(hash)?;
+                for step in later {
+                    if let PatchStep::Apply { patch, .. } = step
+                        && *patch == PatchText::Taken
+                    {
+                        *patch = PatchText::Text(diff.clone());
+                    }
+                }
+            }
+            PatchStep::Continue | PatchStep::Skip => {
+                let go_on = match step {
+                    PatchStep::Skip => OperationStep::Skip,
+                    _ => OperationStep::Continue,
+                };
+                if let Some(PatchStep::ChangeCommit { hash, .. }) = later.first() {
+                    return self.go_on_to_edit(go_on, hash);
+                }
+                return match go_on {
+                    OperationStep::Continue => self.continue_rebase(),
+                    _ => self.run_to_conflicts(self.operation_command(Operation::Rebase, go_on)),
+                };
+            }
+            PatchStep::TakeBack { hash, paths } => self.take_back(hash, paths)?,
+            PatchStep::ChangeCommit { hash, onto } => {
+                if !self.rebase_reached(hash) {
+                    bail!("the rebase isn't at the commit the patch is being moved into");
+                }
+                if *onto == Some(self.head_hash()?) {
+                    // As a rebase commits, without the hooks that could refuse it.
+                    self.git_stdout(&[
+                        "commit",
+                        "--no-verify",
+                        "--allow-empty",
+                        "--allow-empty-message",
+                        "-C",
+                        hash,
+                    ])?;
+                }
+            }
+        }
+        Ok(Ran::Done)
+    }
+
+    /// Writes `object`, a commit as `git cat-file` prints it, giving its hash.
+    fn write_commit(&self, object: &str) -> Result<String> {
+        let hash = self.git_with_stdin(
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            object,
+            &[],
+        )?;
+        Ok(hash.to_str_lossy().trim().to_owned())
+    }
+}
+
+/// `object`, a commit as `git cat-file` prints it, with header `name` set to `value`, and its
+/// signature dropped since it no longer matches.
+fn with_header(object: &str, name: &str, value: &str) -> String {
+    let (headers, message) = object.split_once("\n\n").unwrap_or((object, ""));
+    let mut kept = Vec::new();
+    let mut in_signature = false;
+    for line in headers.lines() {
+        // A header's continuation lines start with a space.
+        if in_signature && line.starts_with(' ') {
+            continue;
+        }
+        in_signature = line.starts_with("gpgsig ") || line.starts_with("gpgsig-sha256 ");
+        if in_signature {
+            continue;
+        }
+        match line.strip_prefix(name) {
+            Some(rest) if rest.starts_with(' ') => kept.push(format!("{name} {value}")),
+            _ => kept.push(line.to_owned()),
+        }
+    }
+    format!("{}\n\n{message}", kept.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DiffSide;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn sets_a_header_and_drops_the_signature() {
+        let object = "tree t1\nparent p1\nauthor a\ngpgsig -----BEGIN\n line\n -----END\ncommitter c\n\nmessage\n";
+        assert_eq!(
+            with_header(object, "parent", "p2"),
+            "tree t1\nparent p2\nauthor a\ncommitter c\n\nmessage\n"
+        );
+    }
+
+    #[test]
+    fn applies_a_patch_of_a_commit_back_out_and_in_again() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let git = |args: &[&str]| crate::test_support::git(dir.path(), args);
+        git(&["init", "-q", "-b", "main"])?;
+        std::fs::write(dir.path().join("a"), "one\n")?;
+        git(&["add", "a"])?;
+        git(&["commit", "-q", "-m", "one"])?;
+        std::fs::write(dir.path().join("a"), "one\ntwo\n")?;
+        git(&["commit", "-q", "-am", "two"])?;
+        let repo = Repo::open(dir.path())?;
+        let head = repo.head_hash()?;
+        let options = DiffOptions {
+            color: false,
+            ext_diff: false,
+            context: 3,
+            rename_threshold: 50,
+            ignore_whitespace: false,
+            extra_args: Vec::new(),
+        };
+        let diff = repo
+            .commit_plain_diffs(&head, &[b"a".as_bstr()], &options)?
+            .concat();
+        assert!(diff.ends_with("@@ -1 +1,2 @@\n one\n+two\n"), "{diff}");
+        repo.apply_patch(&diff, true)?;
+        assert_eq!(std::fs::read_to_string(dir.path().join("a"))?, "one\n");
+        let staged = repo.plain_diff(&[b"a".as_bstr()], DiffSide::Staged, &options)?;
+        assert!(staged.contains("-two"), "into the index too");
+        git(&["commit", "-q", "--amend", "--no-edit", "--allow-empty"])?;
+        assert!(
+            repo.diff_head_to(&head)?
+                .ends_with("@@ -1 +1,2 @@\n one\n+two\n")
+        );
+        let copy = repo.copy_commit_with_patch_in_parent(&head, &diff)?;
+        assert_eq!(git(&["show", &format!("{copy}^:a")])?, "one\ntwo\n");
+        Ok(())
+    }
+
+    #[test]
+    fn diffs_a_renamed_file_as_a_rename() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let git = |args: &[&str]| crate::test_support::git(dir.path(), args);
+        git(&["init", "-q", "-b", "main"])?;
+        std::fs::write(dir.path().join("a"), "one\ntwo\nthree\nfour\n")?;
+        git(&["add", "a"])?;
+        git(&["commit", "-q", "-m", "one"])?;
+        git(&["mv", "a", "b"])?;
+        std::fs::write(dir.path().join("b"), "one\ntwo\nthree\nfour\nfive\n")?;
+        git(&["commit", "-q", "-am", "two"])?;
+        let repo = Repo::open(dir.path())?;
+        let options = DiffOptions {
+            color: false,
+            ext_diff: false,
+            context: 3,
+            rename_threshold: 50,
+            ignore_whitespace: false,
+            extra_args: Vec::new(),
+        };
+        let head = repo.head_hash()?;
+        let diffs = repo.commit_plain_diffs(&head, &[b"b".as_bstr()], &options)?;
+        let diff = diffs.concat();
+        assert!(diff.contains("rename from a\nrename to b\n"), "{diff}");
+        assert!(diff.ends_with(" four\n+five\n"), "{diff}");
+        let unchanged = repo.commit_plain_diffs(&head, &[b"c".as_bstr()], &options);
+        assert!(
+            unchanged.is_err_and(|error| error.to_string().starts_with("c isn't among the files")),
+            "a path the commit doesn't change"
+        );
+        Ok(())
+    }
+
+    fn stop() -> RebaseStop {
+        RebaseStop {
+            base: Some("base".into()),
+            edit: TodoEdit::Break(Vec::new()),
+        }
+    }
+
+    fn rebase_step(keep_emptied: bool) -> PatchStep {
+        PatchStep::Rebase {
+            base: Some("base".into()),
+            edit: TodoEdit::Break(Vec::new()),
+            keep_emptied,
+        }
+    }
+
+    fn apply(patch: &str, reverse: bool) -> PatchStep {
+        PatchStep::Apply {
+            patch: PatchText::Text(patch.into()),
+            reverse,
+        }
+    }
+
+    const TAKEN: PatchStep = PatchStep::Apply {
+        patch: PatchText::Taken,
+        reverse: false,
+    };
+
+    #[test]
+    fn plans_each_move_of_a_patch_as_lazygit_does() {
+        let steps = |op: PatchOp| op.steps("c1", "fwd".into(), "rev".into());
+        let take_out = [rebase_step(false), apply("rev", true), PatchStep::AmendHead];
+        assert_eq!(
+            steps(PatchOp::Remove(stop())),
+            [&take_out[..], &[PatchStep::Continue]].concat()
+        );
+        assert_eq!(
+            steps(PatchOp::IntoIndex {
+                stop: stop(),
+                stash: Some("stashed".into())
+            }),
+            [
+                &[PatchStep::Stash("stashed".into())][..],
+                &take_out,
+                &[
+                    PatchStep::TakeDiffTo("c1".into()),
+                    PatchStep::Continue,
+                    TAKEN,
+                    PatchStep::StashPop
+                ]
+            ]
+            .concat()
+        );
+        let commit = PatchStep::Commit {
+            summary: "s".into(),
+            description: "d".into(),
+        };
+        assert_eq!(
+            steps(PatchOp::NewCommit {
+                stop: stop(),
+                summary: "s".into(),
+                description: "d".into()
+            }),
+            [
+                &take_out[..],
+                &[
+                    PatchStep::TakeDiffTo("c1".into()),
+                    TAKEN,
+                    commit.clone(),
+                    PatchStep::Continue
+                ]
+            ]
+            .concat()
+        );
+        let put_before = [
+            rebase_step(true),
+            PatchStep::PickCopyWithPatch {
+                hash: "c1".into(),
+                patch: "fwd".into(),
+            },
+            apply("fwd", false),
+        ];
+        assert_eq!(
+            steps(PatchOp::NewCommitBefore {
+                stop: stop(),
+                summary: "s".into(),
+                description: "d".into()
+            }),
+            [&put_before[..], &[commit, PatchStep::Continue]].concat()
+        );
+        assert_eq!(
+            steps(PatchOp::MoveDown(stop())),
+            [
+                &put_before[..],
+                &[PatchStep::AmendHead, PatchStep::Continue]
+            ]
+            .concat()
+        );
+        assert_eq!(
+            steps(PatchOp::MoveUp {
+                stop: stop(),
+                target: "c0".into()
+            }),
+            [
+                &[rebase_step(true), apply("rev", true), PatchStep::AmendHead][..],
+                &[
+                    PatchStep::TakeDiffTo("c1".into()),
+                    PatchStep::Continue,
+                    PatchStep::ChangeCommit {
+                        hash: "c0".into(),
+                        onto: None
+                    },
+                    TAKEN,
+                    PatchStep::AmendHead,
+                    PatchStep::Continue
+                ]
+            ]
+            .concat()
+        );
+    }
+}

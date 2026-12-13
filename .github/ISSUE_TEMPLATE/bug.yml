@@ -1,0 +1,44 @@
+name: Bug
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you expected instead, and a screenshot if it's about how something looks. Remove anything private.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Commands that make a small repository with the problem help the most.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `poorgit --version` and `git --version`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and terminal
+      placeholder: macOS 27, Ghostty, inside tmux
+    validations:
+      required: true
+  - type: input
+    id: renderer
+    attributes:
+      label: Diff renderer
+      description: If it's about the diff, the renderer and its version
+      placeholder: semdiff 0.1.0
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: The parts of your `config.yml` that matter
+      render: yaml

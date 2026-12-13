@@ -1,0 +1,17 @@
+[package]
+name = "poorgit-diff"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What each row of a diff stands for, and the patches that stage it"
+
+[lib]
+path = "src/poorgit_diff.rs"
+
+[dependencies]
+osc1717e.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

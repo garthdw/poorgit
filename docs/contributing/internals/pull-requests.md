@@ -1,0 +1,42 @@
+---
+title: Pull requests
+description: Fetching pull requests through `gh`, and building the URLs of hosting services.
+page_type: concept
+weight: 110
+---
+
+# Pull requests
+
+## Creating one
+
+As in lazygit, `o` on a local branch opens the page that creates its pull request into the default branch, `O` offers where it goes, and `ctrl+y` copies the URL `o` opens. A pull request is made from the branch's upstream, by the upstream's name on its remote, so a branch with no upstream, or one that tracks another local branch, is refused.
+
+`O` offers, for the selected branch, the default branch or a branch picked from a remote, and the same for the checked-out branch when it is another, after the checked-out branch into the selected one. lazygit asks for the remote and the branch in prompts that suggest them; poorgit, whose prompts don't suggest, offers them as menus, which `/` filters. With one remote, its branches come at once. As in lazygit, the page is on `origin`'s hosting service even when the branch was picked from another remote.
+
+## GitHub's pull requests
+
+As lazygit's `refreshGithubPullRequests`, poorgit fetches the pull requests of the local branches whose upstream is on a remote, through `gh api graphql`: up to five of the newest from each upstream's name, ten branches or more to a request and up to five requests at a time, each given 10 seconds. A pull request belongs to a branch whose upstream is its head: the same name, on a remote whose repository's owner, ignoring case, is the head repository's, a fork's for a pull request from one. The newest wins.
+
+The remotes asked about are those on GitHub, by `poorgit-hosting`, whose host gh is logged in to (`gh auth token --hostname`). gh is found as `$GH_PATH`, else on `PATH`. Without it, or logged out, there are none, and nothing is said. Pull requests go into the base remote's repository: the remote `gh repo set-default` chose (`remote.<name>.gh-resolved`), else the only one, else `upstream`. Where that leaves none, a menu asks, once a session, and writes the answer as gh does.
+
+lazygit fetches them with each refresh of the branches, but its timer refreshes only the files; poorgit's timer reads everything. So poorgit fetches at startup, on a refresh asked for (`R`), after each fetch, pull or push, the background fetch included, and when a refresh finds a branch's upstream or a remote's URL changed, never two at once. A failed fetch is logged in the command log rather than interrupting. The next fetch asked for tries again; the timed refresh doesn't, as it would fill the log every few seconds while the network is down.
+
+The pull requests are cached by repository path in `github_pull_requests.json` in poorgit's directory of the platform's cache directory (`~/Library/Caches/poorgit/` on macOS, `$XDG_CACHE_HOME/poorgit/` elsewhere), and shown from it at startup until a fetch answers. Each save drops the entries of repositories whose path no longer exists.
+
+## Showing them
+
+As in lazygit, a branch's pull request is shown between its recency and its name: its service's icon with Nerd Fonts, else `●`, in GitHub's colour for its state, or for an open one whose checks have run, their state's `✓`, `●`, `✗`, `!` or `○`. Once any branch has one, every line has the column. A branch in `git.mainBranches` shows only an open or draft pull request, as one that is merged or closed is taken for a mistake.
+
+Above the selected branch's log is lazygit's header: the state, badged with Nerd Fonts, the checks' state, and the title and number, each an OSC 8 link to the pull request, the checks' to its checks, with a rule under it. The runner writes it to the log's terminal before the log, as lazygit's `PrefixForWidth` prefixes its task's output, and the log is rendered again when pull requests read from a fetch or the cache change its header.
+
+## Opening one
+
+As in lazygit, `G` opens the selected branch's pull request in the branches panel, and the checked-out branch's in the commits panel. It is refused, and left out of the options bar, where the branch has none: "No pull request found for this branch". Unlike their column and header, it opens a main branch's merged or closed pull request too, as lazygit's does. Once a branch has a pull request, `ctrl+y` copies its URL rather than that of the page that creates one.
+
+Focused on the diff of commits, from the commits panel, a local branch's commits or the files of a commit of either, `G` opens the pull request's `/changes/` page for those commits at the selected line, as the fork's `openPullRequestAtSelectedLine` does. A single commit is named by its hash, and a range as the commit it starts after, or `BASE` where it starts where the pull request does, then its newest commit. The line is `#diff-<SHA-256 of the path>`, then `R` and the new file's line for an added or unchanged line or a hunk header, or `L` and the old file's for a deleted one; a row that is no line of the file, such as the header naming it, opens the file. In a stack of branches, each with a pull request, the commits are in the pull request of the branch the newest of them is on. `G` is refused for commits in several pull requests, a branch with none, and commits the pull request doesn't hold: those not pushed. It isn't offered over other diffs, such as the working tree's, which no pull request shows. lazygit also refuses it in diffing mode and over the custom patch, which poorgit doesn't have or doesn't show.
+
+## Hosting services
+
+`poorgit-hosting` ports lazygit's `hosting_service`. It finds the service by the first domain the remote's URL contains: those lazygit knows (`github.com`, `bitbucket.org`, `gitlab.com`, `dev.azure.com`, `try.gitea.io`, `codeberg.org`), then those of `services`. `services` maps a domain in remote URLs, such as an SSH alias, to `provider:webDomain`. The provider is one of `github`, `bitbucket`, `gitlab`, `azuredevops`, `bitbucketServer`, `gitea` and `codeberg`, and the web domain may have a port. Branch names are escaped as Go's `url.QueryEscape` escapes them, so the URLs match lazygit's.
+
+lazygit logs a malformed `services` entry and goes on without it. poorgit also goes on without it, and names it in the error when no service matches the remote, as the entry may be the one meant for it.

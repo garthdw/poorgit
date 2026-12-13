@@ -1,0 +1,74 @@
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            cargo: build
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            cargo: zigbuild
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            cargo: zigbuild
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - run: rustup target add ${{ matrix.target }}
+
+      # libghostty-vt builds with zig, and cargo-zigbuild links against musl with it.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - if: matrix.cargo == 'zigbuild'
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: cargo-zigbuild
+
+      # Matches goreleaser's `.Version`, which strips the tag's `v`.
+      - run: POORGIT_VERSION="${GITHUB_REF_NAME#v}" cargo ${{ matrix.cargo }} --release --bin=poorgit --target=${{ matrix.target }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: poorgit-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/poorgit
+          if-no-files-found: error
+
+  goreleaser:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: prebuilt
+
+      # The binaries link these statically, and their licences ask for a copy.
+      - run: cargo install cargo-about --version 0.9.3 --locked --features cli
+      - run: cargo about generate --locked --fail about.hbs -o THIRD-PARTY-LICENSES
+
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: latest
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}

@@ -1,0 +1,20 @@
+---
+title: The command log
+description: See the git commands that poorgit runs to make each change.
+page_type: guide
+weight: 100
+---
+
+# The command log
+
+The log under the diff shows every git command that changes something, under the name of the action that ran it. It also shows what git prints when you commit, fetch, pull or push.
+
+poorgit leaves out commands that only read, and the fetches that it makes in the background.
+
+## Show, hide and scroll it
+
+Press `@` for a menu that hides the log, shows it, or focuses it. A focused log is taller, and scrolls with the keys of a list. Press `<esc>` to leave it.
+
+poorgit remembers whether you hid the log. A hidden log still appears while a `pre-commit` or `pre-push` hook runs, so that you can see what it waits for.
+
+To change the log's height, or turn off the tips, see [Configuration](../configuration.md#panels-and-layout).

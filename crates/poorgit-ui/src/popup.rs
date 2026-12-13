@@ -1,0 +1,497 @@
+//! What is shown over everything else, taking the keys until it closes.
+
+use std::path::PathBuf;
+
+use poorgit_config::Key;
+use poorgit_git::bstr::BString;
+use poorgit_git::{
+    Credential, DiscardLoss, Lease, MergeStrategy, NewUpstream, Operation, OperationStep,
+    PushTarget, Resolution, StashKind,
+};
+
+use crate::app::{
+    Action, AmendTarget, BranchDeletion, BranchOp, CommitsOf, DiscardOp, LeftWorktrees,
+    PatchToggle, RebaseOp, SyncOp,
+};
+use crate::consumers::ConsumersPopup;
+use crate::list::Listed;
+use crate::text_input::TextInput;
+use poorgit_git::undo;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Popup {
+    /// The consumers of an entity.
+    Consumers(ConsumersPopup),
+    /// A question to answer before going on.
+    Confirm {
+        title: String,
+        prompt: String,
+        then: Confirmed,
+    },
+    /// An error, such as what a failing hook printed, to read and close.
+    Alert {
+        title: String,
+        message: String,
+        /// The first line shown, of a message too long for the popup.
+        offset: usize,
+    },
+    CommitMessage(CommitMessage),
+    /// A line of text to type, such as a branch's name.
+    Prompt {
+        title: String,
+        input: TextInput,
+        then: Prompted,
+    },
+    /// What git, or ssh under it, asks for as it fetches, pulls or pushes.
+    Credential {
+        credential: Credential,
+        input: TextInput,
+    },
+    Menu(Menu),
+}
+
+/// lazygit's menu: choices to pick from, each perhaps with a key that picks it at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Menu {
+    pub title: String,
+    pub items: Listed<MenuItem>,
+    /// How many columns the items are scrolled sideways.
+    pub left: usize,
+    /// Whether a printable key filters the items, as lazygit's `FilterAsYouType`, rather than
+    /// picking the item it is the key of; and a filter starting with `@` looks through their
+    /// keys, as the fork's keybindings menu.
+    pub filters_as_typed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    pub label: String,
+    /// The keys that pick it, as lazygit's `Keys`: the first is shown.
+    pub keys: Vec<Key>,
+    pub then: Chosen,
+    /// The heading of the items this one is among.
+    pub section: Option<&'static str>,
+}
+
+/// What picking a menu item goes on to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chosen {
+    /// Does what a key would where focus is.
+    Act(Action),
+    /// Starts a rebase.
+    Rebase(RebaseOp),
+    /// Discards changes in the working tree.
+    Discard(DiscardOp),
+    /// Commits, once there is something staged to commit.
+    Commit(Commit),
+    /// Opens the message of commit `hash` for `then`.
+    EditMessage {
+        hash: String,
+        then: MessageFor,
+    },
+    /// Says why it can't be done.
+    Refused(String),
+    /// Asks for text, titled `title`, for `then`.
+    Prompt {
+        title: String,
+        then: Prompted,
+    },
+    /// Resolves the conflicted file at the path as a whole.
+    MergeFile(String, MergeStrategy),
+    /// Resolves the conflict in the file at the path, which has no markers.
+    ResolveConflict {
+        path: BString,
+        resolution: Resolution,
+    },
+    /// Runs `git mergetool` in the terminal.
+    MergeTool,
+    /// Lists commits in place of the branches.
+    ViewCommits(CommitsOf),
+    /// Changes the branches.
+    Branch(BranchOp),
+    /// Deletes the selected local branches, after these remote branches.
+    DeleteBranches(Vec<NewUpstream>),
+    /// Asks before deleting these remote branches.
+    DeleteRemoteBranches(Vec<NewUpstream>),
+    /// Asks for the upstream to give a local branch.
+    SetUpstream(String),
+    /// Opens the page that creates local branch `from`'s pull request into `into`.
+    CreatePullRequest {
+        from: String,
+        into: PullRequestInto,
+    },
+    /// Offers the remotes, then their branches, for local branch `from`'s pull request to go
+    /// into.
+    PickPullRequestRemote {
+        from: String,
+    },
+    /// Offers the branches of `remote` for local branch `from`'s pull request to go into.
+    PickPullRequestBranch {
+        from: String,
+        remote: String,
+    },
+    /// Makes this remote's repository the one pull requests go into.
+    SetGithubBaseRemote(String),
+    /// Offers to reset the checked-out branch to `reference`, shown as `name`.
+    ResetTo {
+        name: String,
+        reference: String,
+    },
+    /// Offers to rebase the checked-out branch onto `reference`, shown as `name`.
+    RebaseOnto {
+        name: String,
+        reference: String,
+    },
+    /// Does this with the custom patch.
+    Patch(PatchAction),
+    /// Continues, skips or aborts what is under way.
+    Step(Operation, OperationStep),
+    /// Shows the files, with their conflicts.
+    ViewConflicts,
+    /// Shows or hides the command log.
+    ToggleCommandLog,
+    FocusCommandLog,
+}
+
+/// The branch a pull request goes into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullRequestInto {
+    /// The repository's default branch.
+    DefaultBranch,
+    /// The upstream of this local branch.
+    UpstreamOf(String),
+    /// This branch, by its name on the remote.
+    Branch(String),
+}
+
+/// What confirming a `Popup::Prompt` does with the text typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prompted {
+    /// Creates a branch of that name at `base`, or at `HEAD`.
+    NewBranch { base: Option<String> },
+    /// Checks out the branch, remote branch, tag or commit of that name.
+    CheckoutByName,
+    /// Renames branch `from` to it.
+    RenameBranch { from: String },
+    /// Pushes the checked-out branch `branch` to it, as `<remote> <branch>`.
+    PushUpstream { branch: String },
+    /// Makes it the checked-out branch's upstream, as `<remote> <branch>`, then pulls.
+    PullUpstream,
+    /// Makes it `branch`'s upstream, as `<remote> <branch>`.
+    SetUpstream { branch: String },
+    /// Stashes the changes the kind takes with it as the message.
+    Stash(StashKind),
+    /// Gives stash entry `index` it as its message.
+    RenameStash { index: usize },
+    /// Pushes `tag` to the remote it names.
+    PushTag { tag: String },
+    /// Names a new remote, whose URL is asked for next.
+    NewRemoteName,
+    /// Adds remote `name` at it.
+    NewRemoteUrl { name: String },
+    /// Renames remote `name` to it, then asks for its URL.
+    EditRemoteName { name: String },
+    /// Points remote `name`, to be called `new_name`, at it.
+    EditRemoteUrl { name: String, new_name: String },
+    /// Names the branch a new worktree checks out: an existing one, a remote one to track,
+    /// or a new one made from the branch checked out.
+    NewWorktreeBranch,
+    /// Adds a worktree at it, checking out `base`, or a new branch `branch` made from it.
+    NewWorktreePath {
+        base: String,
+        branch: Option<String>,
+    },
+    /// Makes it, `Name <email>`, the author of `target`'s commits, or a co-author if
+    /// `co_author`.
+    Author {
+        co_author: bool,
+        target: AmendTarget,
+    },
+}
+
+/// What confirming a `Popup::Confirm` goes on to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirmed {
+    /// Commits, once there is something staged to commit.
+    Commit(Commit),
+    /// Stages everything, then commits.
+    StageAllThen(Commit),
+    DeleteBranches(BranchDeletion),
+    SetUpstream {
+        branch: String,
+        upstream: NewUpstream,
+    },
+    /// Pushes the checked-out branch to `target`, replacing what `lease` says is there.
+    ForcePush {
+        branch: String,
+        lease: Lease,
+        target: PushTarget,
+    },
+    StashApply(usize),
+    StashPop(usize),
+    StashDrop(usize),
+    /// Checks out a commit of the reflog, detaching `HEAD`.
+    CheckoutCommit(String),
+    /// Checks out as the op says, with the changes in the way stashed around it.
+    StashAndCheckout(BranchOp),
+    DeleteTag(String),
+    RemoveRemote(String),
+    Sync(SyncOp),
+    /// Opens the worktree at the path.
+    SwitchWorktree(PathBuf),
+    Branch(BranchOp),
+    /// Undoes, or redoes, as `step` says.
+    Undo {
+        step: undo::Step,
+        redo: bool,
+    },
+    /// Starts a rebase that drops or squashes commits.
+    Rebase(RebaseOp),
+    /// Rewords the commit at this index of the commits panel in git's editor.
+    RewordInEditor(usize),
+    /// Continues what is under way.
+    Continue(Operation),
+    /// Continues what is under way, its conflicts resolved.
+    ContinueAfterConflicts(Operation),
+    /// Stages the files at `stage`, then continues what is under way.
+    StageAndContinue {
+        operation: Operation,
+        stage: Vec<BString>,
+    },
+    /// Discards changes in the working tree, losing what is `accepted`.
+    Discard {
+        op: DiscardOp,
+        accepted: Vec<DiscardLoss>,
+    },
+    /// Takes the changes to the files at `paths` out of commit `hash`.
+    DiscardFromCommit {
+        hash: String,
+        paths: Vec<BString>,
+    },
+    /// Does `op`, losing what is `accepted`, if `HEAD` is still at commit `head`.
+    LosingRebase {
+        op: RebaseOp,
+        accepted: Vec<DiscardLoss>,
+        head: Option<String>,
+    },
+    /// Discards the custom patch of another commit, to toggle this in a new one.
+    DiscardPatch(PatchToggle),
+    /// Does this with the custom patch, once the files it touches are staged, or the changes
+    /// stashed.
+    Patch(PatchAction),
+}
+
+impl Confirmed {
+    /// What it loses for good, that had to be asked about.
+    pub fn losses(&self) -> &[DiscardLoss] {
+        match self {
+            Confirmed::Discard { accepted, .. }
+            | Confirmed::LosingRebase { accepted, .. }
+            | Confirmed::DeleteBranches(BranchDeletion {
+                worktrees: LeftWorktrees::Remove { accepted, .. },
+                ..
+            }) => accepted,
+            _ => &[],
+        }
+    }
+}
+
+/// What the patch options menu does with the custom patch, as lazygit's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchAction {
+    Reset,
+    /// Applies it to the index and working tree, reversed if `reverse`.
+    Apply {
+        reverse: bool,
+    },
+    /// Takes it out of its commit.
+    Remove,
+    /// Takes it out of its commit into the index.
+    IntoIndex,
+    /// Takes it out of its commit into a new one after it, or `before` it.
+    NewCommit {
+        before: bool,
+    },
+    /// Moves it into the commit at this index of the commits panel.
+    MoveTo(usize),
+    /// Copies it to the clipboard.
+    Copy,
+}
+
+/// A way of committing the staged changes. Commits of the commits panel are by index, which
+/// staging everything first leaves as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Commit {
+    /// With a message typed into the commit message popup, skipping the hooks whatever the
+    /// summary says if `skip_hooks`.
+    Message { skip_hooks: bool },
+    /// Into the last commit, keeping its message.
+    Amend,
+    /// With a message written in git's editor.
+    InEditor,
+    /// Into the commit at this index, as lazygit's amend-to.
+    AmendTo(usize),
+    /// As a `fixup!` of the commit at this index.
+    Fixup(usize),
+    /// As an `amend!` of the commit at this index, with a new message for it.
+    AmendOf(usize),
+}
+
+/// What a commit's message is opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageFor {
+    Reword,
+    /// An `amend!` commit, taking the index's changes along if `with_changes`.
+    Amend {
+        with_changes: bool,
+    },
+}
+
+/// lazygit's commit message panel: a summary, and a description under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitMessage {
+    pub summary: TextInput,
+    pub description: TextInput,
+    pub in_description: bool,
+    pub purpose: Purpose,
+    /// The message the popup opened with, so that closing it preserves only a changed one.
+    pub initial: (String, String),
+}
+
+/// What the message is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purpose {
+    /// A commit, which skips the hooks whatever the summary says if `skip_hooks`.
+    Commit { skip_hooks: bool },
+    /// A tag of `at`, or of `HEAD`: its name, and the message that makes it annotated.
+    Tag { at: Option<String> },
+    /// A new message for commit `hash`.
+    Reword { hash: String },
+    /// An `amend!` of commit `hash`, whose subject is `original_subject`.
+    AmendCommit {
+        hash: String,
+        original_subject: String,
+        with_changes: bool,
+    },
+    /// A commit of the custom patch, after the one it is taken out of, or `before` it.
+    PatchCommit { before: bool },
+}
+
+impl CommitMessage {
+    pub fn new(summary: &str, description: &str, purpose: Purpose) -> Self {
+        Self {
+            summary: TextInput::new(summary, false),
+            description: TextInput::new(description, true),
+            in_description: false,
+            purpose,
+            initial: (summary.to_owned(), description.to_owned()),
+        }
+    }
+
+    /// The titles of the summary and the description.
+    pub fn titles(&self) -> (&'static str, &'static str) {
+        match self.purpose {
+            Purpose::Commit { .. } => ("Commit summary", "Commit description"),
+            Purpose::Tag { .. } => ("Tag name", "Tag description"),
+            Purpose::Reword { .. } => ("Reword commit", "Commit description"),
+            Purpose::AmendCommit { .. } => ("Create \"amend!\" commit", "Commit description"),
+            Purpose::PatchCommit { .. } => ("Commit summary", "Commit description"),
+        }
+    }
+
+    pub fn message(&self) -> (String, String) {
+        (
+            self.summary.text().to_owned(),
+            self.description.text().to_owned(),
+        )
+    }
+
+    /// Whether the commit skips the hooks: when asked to, or as lazygit does when the summary
+    /// starts with `git.skipHookPrefix`.
+    pub fn skips_hooks(&self, prefix: &str) -> bool {
+        match self.purpose {
+            Purpose::Commit { skip_hooks } => {
+                skip_hooks || (!prefix.is_empty() && self.summary.text().starts_with(prefix))
+            }
+            Purpose::Tag { .. }
+            | Purpose::Reword { .. }
+            | Purpose::AmendCommit { .. }
+            | Purpose::PatchCommit { .. } => false,
+        }
+    }
+
+    pub fn focused_mut(&mut self) -> &mut TextInput {
+        if self.in_description {
+            &mut self.description
+        } else {
+            &mut self.summary
+        }
+    }
+
+    /// Types pasted text, as lazygit does: into the summary up to its first line break, with
+    /// the rest going on into the description, minus the blank line that separates a whole
+    /// pasted message's summary from its body.
+    pub fn paste(&mut self, text: &str) {
+        // Terminals paste line breaks as carriage returns.
+        let text = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', "    ");
+        let rest = if self.in_description {
+            text.as_str()
+        } else {
+            let Some((summary, rest)) = text.split_once('\n') else {
+                self.summary.insert(&text);
+                return;
+            };
+            self.summary.insert(summary);
+            self.in_description = true;
+            rest
+        };
+        let rest = if self.description.text().is_empty() {
+            rest.trim_start_matches('\n')
+        } else {
+            rest
+        };
+        self.description.insert(rest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn pastes_a_whole_message_into_the_summary_and_description() {
+        let mut popup = CommitMessage::new("", "", Purpose::Commit { skip_hooks: false });
+        popup.paste("subject\r\n\r\nbody line 1\rbody\tline 2");
+        assert_eq!(
+            popup.message(),
+            ("subject".into(), "body line 1\nbody    line 2".into())
+        );
+        assert!(popup.in_description);
+    }
+
+    #[test]
+    fn pastes_one_line_into_the_summary() {
+        let mut popup = CommitMessage::new("fix: ", "", Purpose::Commit { skip_hooks: false });
+        popup.paste("the bug");
+        assert_eq!(popup.message(), ("fix: the bug".into(), String::new()));
+        assert!(!popup.in_description);
+    }
+
+    #[test]
+    fn skips_hooks_by_prefix_or_when_asked_to() {
+        let popup = CommitMessage::new("WIP: try", "", Purpose::Commit { skip_hooks: false });
+        assert!(popup.skips_hooks("WIP"));
+        assert!(!popup.skips_hooks(""));
+        assert!(
+            !CommitMessage::new("try", "", Purpose::Commit { skip_hooks: false })
+                .skips_hooks("WIP")
+        );
+        assert!(
+            CommitMessage::new("try", "", Purpose::Commit { skip_hooks: true }).skips_hooks("WIP")
+        );
+    }
+}

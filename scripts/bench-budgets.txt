@@ -1,0 +1,20 @@
+# The most each benchmark may take, in milliseconds, on the bench repository (zed) on an Apple
+# M-series laptop: a little over what it takes, so that a change that slows it shows.
+# scripts/bench.sh fails when a mean is over its budget. See docs/contributing/performance.md.
+refresh/snapshot     25
+refresh/status       20
+refresh/refs          6
+refresh/commits       5
+refresh/branches      8
+refresh/remotes       8
+refresh/tags          8
+refresh/reflog        1
+refresh/stash         1
+refresh/worktrees     1
+refresh/submodules    1
+refresh/reopen        1
+render/large_diff   100
+graph/pipes           8
+graph/deep_rows       0.1
+stage/line          100
+startup/first_frame  70

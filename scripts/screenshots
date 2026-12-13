@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Makes the screenshots in docs/media: poorgit in tmux, with semdiff, on a made-up shopping cart.
+# Needs semdiff, tmux, python3 and rsvg-convert (`brew install tmux librsvg`).
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+work="$(cd "$(mktemp -d)" && pwd -P)"
+session="poorgit-screenshots-$$"
+trap 'tmux kill-session -t "$session" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+cargo build -q --manifest-path "$root/Cargo.toml"
+
+mkdir -p "$work/shop/src" "$work/config"
+cat >"$work/config/config.yml" <<'YAML'
+gui:
+  showCommandLog: false
+  sidePanelWidth: 0.28
+git:
+  autoFetch: false
+  diffRenderers:
+    - name: semdiff
+      colorArg: never
+      command: semdiff --pager --color=always --theme=dark --width={{ width }}
+      entityPatchCommand: semdiff patch --entity {{ entity }} {% if units %}--unit {{ units }}{% endif %} {% if staged %}--staged --reverse{% endif %} -- {{ path }} {{ oldPath }}
+      consumersCommand: semdiff impact --entity {{ entity }} --depth {{ depth }} --json
+YAML
+
+cd "$work/shop"
+git init -q -b main
+git config user.name "Ada Example"
+git config user.email ada@example.com
+git config commit.gpgSign false
+
+cat >src/cart.ts <<'TS'
+import { Item } from "./item";
+
+export class Cart {
+  private items: Item[] = [];
+
+  addItem(item: Item): void {
+    this.items.push(item);
+  }
+
+  removeItem(id: string): void {
+    this.items = this.items.filter((item) => item.id !== id);
+  }
+
+  total(): number {
+    return this.items.reduce((sum, item) => sum + item.price, 0);
+  }
+}
+TS
+cat >src/item.ts <<'TS'
+export interface Item {
+  id: string;
+  price: number;
+}
+TS
+git add . && git commit -qm "Add a shopping cart"
+cat >src/checkout.ts <<'TS'
+import { Cart } from "./cart";
+
+export function checkout(cart: Cart): string {
+  return `You owe ${cart.total()}`;
+}
+
+export function receipt(cart: Cart): string {
+  return `${checkout(cart)}. Thank you!`;
+}
+TS
+cat >src/checkout.test.ts <<'TS'
+import { Cart } from "./cart";
+import { checkout } from "./checkout";
+
+test("says what an empty cart costs", () => {
+  expect(checkout(new Cart())).toBe("You owe 0");
+});
+TS
+git add . && git commit -qm "Check out a cart"
+echo "# Shop" >README.md
+git add . && git commit -qm "Say what the shop is"
+git branch gift-cards HEAD~1
+git branch faster-search
+
+cat >src/cart.ts <<'TS'
+import { Item } from "./item";
+
+export class Cart {
+  private items: Item[] = [];
+
+  addItem(item: Item): void {
+    if (item.quantity < 1) {
+      throw new Error(`no ${item.id} to add`);
+    }
+    this.items.push(item);
+  }
+
+  deleteItem(id: string): void {
+    this.items = this.items.filter((item) => item.id !== id);
+  }
+
+  total(): number {
+    return this.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  }
+
+  isEmpty(): boolean {
+    return this.items.length === 0;
+  }
+}
+TS
+cat >src/item.ts <<'TS'
+export interface Item {
+  id: string;
+  price: number;
+  quantity: number;
+}
+TS
+printf '\nA small shop.\n' >>README.md
+git add README.md
+
+wait_for() {
+  for _ in $(seq 100); do
+    if tmux capture-pane -p -t "$session" | grep -qF -- "$1"; then return; fi
+    sleep 0.1
+  done
+  echo "the screen never showed: $1" >&2
+  tmux capture-pane -p -t "$session" >&2
+  exit 1
+}
+
+shoot() {
+  sleep 1 # Let the renderer finish.
+  tmux capture-pane -p -e -t "$session" >"$work/$1.txt"
+  python3 -I "$root/scripts/ansi2svg.py" "$work/$1.txt" "$work/$1.svg" poorgit
+  rsvg-convert -z 1.5 "$work/$1.svg" -o "$root/docs/media/$1.png"
+}
+
+tmux new-session -d -s "$session" -x 130 -y 36 -c "$work/shop" \
+  "$root/target/debug/poorgit --use-config-dir $work/config"
+wait_for cart.ts
+for key in j j; do tmux send-keys -t "$session" "$key"; sleep 0.3; done
+wait_for deleteItem
+shoot main
+
+tmux send-keys -t "$session" 0
+wait_for "Selecting change units"
+tmux send-keys -t "$session" a
+wait_for "Selecting entities"
+shoot entity
+
+until tmux capture-pane -p -t "$session" | head -1 | grep -qF "Cart › total"; do
+  tmux send-keys -t "$session" Down
+  sleep 0.3
+done
+tmux send-keys -t "$session" i
+wait_for checkout
+shoot consumers

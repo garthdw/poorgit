@@ -1,0 +1,58 @@
+---
+title: Coming from lazygit
+description: What carries over from lazygit, what poorgit does differently, and what it doesn't have.
+page_type: concept
+weight: 40
+---
+
+# Coming from lazygit
+
+poorgit follows lazygit, and in particular a [fork of it](https://github.com/garthdw/lazygit) that can stage from any diff renderer. The panels, keys, menus and settings are lazygit's. This page covers the exceptions.
+
+poorgit is a separate project. Report its bugs to [poorgit](https://github.com/garthdw/poorgit/issues), not to lazygit.
+
+## What carries over
+
+- **Keys.** The defaults are the same, and `?` lists them.
+- **Settings.** poorgit reads its own `config.yml`, with lazygit's names and defaults, so you can copy sections from your lazygit file. It skips settings for features that it doesn't have.
+- **Links.** Renderers set up to print `lazygit-edit://` links work as they are.
+
+To start from your lazygit configuration, copy it to the [folder poorgit reads](configuration.md#where-the-file-is). Then rewrite the templates in `git.diffRenderers`. lazygit uses Go templates, and poorgit uses [minijinja](https://docs.rs/minijinja): `{{.width}}` becomes `{{ width }}`.
+
+## What is missing
+
+poorgit doesn't have these features of lazygit:
+
+| Area | Missing |
+|------|---------|
+| Diff | Discarding selected lines, comparing any two refs, larger screen modes, the external diff tool |
+| Files | Ignoring a file, filtering by status, stashing only staged or only unstaged changes |
+| Commits | Bisect, checking out a commit or branching from it, filtering the log by path or author, finding the commit to fix up |
+| Branches | Forced checkout, moving commits to a new branch, the log of all branches |
+| Submodules | Adding, updating and removing them |
+| Everywhere | Copying hashes, names and paths to the clipboard, custom commands, running a shell command, recent repositories, suspending with `ctrl+z`, git-flow, translations, Windows |
+
+[The issues](https://github.com/garthdw/poorgit/issues) track the planned ones.
+
+## What poorgit asks first
+
+poorgit often asks before it loses something that git has no copy of. lazygit, or git itself, loses these without a word:
+
+- An ignored file, such as `.env`, in the way of a file that a reset or rebase writes, or that you check out from a commit. poorgit doesn't ask when you check out a branch, merge or pull.
+- A staged change that is no longer in the file on disk, when a rebase stashes your changes.
+- Commits on no branch, or ignored files, in a worktree or nested repository that you remove.
+
+It also asks before the items of the reset menu that discard unstaged, staged or untracked changes.
+
+## Other differences
+
+- **Staging.** One nested repository doesn't stop you staging the other files. Unstaging a rename unstages both of its paths.
+- **Stashing.** `S` can also stash a snapshot of your changes and leave them in place.
+- **Conflicts.** A binary file or link in conflict stays in conflict until you choose a side. lazygit stages your side.
+- **Forced pushes.** To an upstream that isn't stored locally, poorgit pushes with a lease on the commit that is there now.
+- **Deleting branches.** A range with branches checked out in other worktrees gets one menu for all of them.
+- **Undo.** Undoing a hard reset doesn't leave the commits it dropped behind as staged changes.
+- **Searching.** A search of the commits goes on past those already read, and finds a match that wraps onto another line.
+- **Command log.** A hidden log shows itself while a `pre-commit` or `pre-push` hook runs.
+
+The notes for contributors go into [each area in detail](contributing/internals/_index.md).

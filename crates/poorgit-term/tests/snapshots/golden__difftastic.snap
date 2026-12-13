@@ -1,0 +1,104 @@
+---
+source: crates/poorgit-term/tests/golden.rs
+expression: "describe(\"difftastic.ansi\")"
+---
+  0 lib.rs --- Rust
+      0..6 fg=palette(11) bold
+      6..15 faint
+  1 1 fn price(x: u32) -> u32 {   1 fn price(x: u32) -> u32 {
+      0..2 faint
+      2..4 bold
+      14..17 bold
+      22..25 bold
+      29..32 faint
+      32..34 bold
+      44..47 bold
+      52..55 bold
+  2 2     x * 2                   2     x * 3 + 1
+      0..2 fg=palette(9) bold
+      8..9 bold
+      10..11 fg=palette(9) bold
+      29..32 fg=palette(10) bold
+      38..39 bold
+      40..41 fg=palette(10) bold
+      42..43 fg=palette(10)
+      44..45 fg=palette(10) bold
+  3 3 }                           3 }
+      0..2 faint
+      29..32 faint
+  4 4                             4
+      0..2 faint
+      29..32 faint
+  5 5 fn tax(x: u32) -> u32 {     5 fn tax(x: u32) -> u32 {
+      0..2 faint
+      2..4 bold
+      12..15 bold
+      20..23 bold
+      29..32 faint
+      32..34 bold
+      42..45 bold
+      50..53 bold
+  6 6     x / 10                  6     x / 5
+      0..2 fg=palette(9) bold
+      10..12 fg=palette(9) bold
+      29..32 fg=palette(10) bold
+      40..41 fg=palette(10) bold
+  7 7 }                           7 }
+      0..2 faint
+      29..32 faint
+  8                               8
+      0..2 faint
+      29..32 fg=palette(10) bold
+  9                               9 fn total(x: u32) -> u32 {
+      0..2 faint
+      29..34 fg=palette(10) bold
+      35..40 fg=palette(10)
+      40..41 fg=palette(10) bold
+      41..43 fg=palette(10)
+      44..48 fg=palette(10) bold
+      49..51 fg=palette(10)
+      52..55 fg=palette(10) bold
+      56..57 fg=palette(10) bold
+ 10                              10     price(x) + tax(x)
+      0..2 faint
+      29..32 fg=palette(10) bold
+      36..41 fg=palette(10)
+      41..42 fg=palette(10) bold
+      42..43 fg=palette(10)
+      43..44 fg=palette(10) bold
+      45..46 fg=palette(10)
+      47..50 fg=palette(10)
+      50..51 fg=palette(10) bold
+      51..52 fg=palette(10)
+      52..53 fg=palette(10) bold
+ 11                              11 }
+      0..2 faint
+      29..33 fg=palette(10) bold
+ 12 
+ 13 new name.txt --- Text
+      0..12 fg=palette(11) bold
+      12..21 faint
+ 14 Renamed from old name.txt to new name.txt
+      0..41 faint
+ 15  7 7                           7 7
+      0..3 faint
+      30..33 faint
+ 16  8 8                           8 8
+      0..3 faint
+      30..33 faint
+ 17  9 9                           9 9
+      0..3 faint
+      30..33 faint
+ 18 10 10                         10 ten
+      0..5 fg=palette(9) bold
+      30..36 fg=palette(10) bold
+ 19 11 11                         11 11
+      0..3 faint
+      30..33 faint
+ 20 12 12                         12 12
+      0..3 faint
+      30..33 faint
+ 21 13 13                         13 13
+      0..3 faint
+      30..33 faint
+ 22

@@ -1,0 +1,50 @@
+version: 2
+
+builds:
+  - id: poorgit
+    builder: rust
+    binary: poorgit
+    # The release workflow builds each target in parallel; this only stages them.
+    tool: ./scripts/prebuilt-cargo.sh
+    command: build
+    # Required in a workspace, though the shim ignores it.
+    flags:
+      - --package=poorgit
+    targets:
+      - aarch64-apple-darwin
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+
+archives:
+  - id: poorgit
+    formats: [tar.gz]
+    files:
+      - README.md
+      - LICENSE
+      - THIRD-PARTY-LICENSES
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+
+brews:
+  - name: poorgit
+    repository:
+      owner: garthdw
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: "https://github.com/garthdw/poorgit"
+    description: "Terminal UI for git, ported in part from lazygit"
+    license: "MIT"
+    commit_author:
+      name: Garth de Wet
+      email: garth@dewet.dev
+    install: |
+      bin.install "poorgit"
+      prefix.install "THIRD-PARTY-LICENSES"
+    test: |
+      assert_match version.to_s, shell_output("#{bin}/poorgit --version")

@@ -1,0 +1,44 @@
+---
+source: crates/poorgit-term/tests/golden.rs
+expression: "describe(\"semdiff-long-lines.ansi\")"
+---
+  0 lib.rs · Rust · 1 entity
+      record 0: Line(Line { kind: FileHeader, new_line: None, old_line: None, path: "lib.rs" })
+      0..6 bold record=0
+      6..24 faint record=0
+  1 
+  2    total
+  3 
+  4 ── lib.rs › total L9–11
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::total", path: "lib.rs" })
+      record 1: Breadcrumb(Breadcrumb { id: "lib.rs::function::total", breadcrumb: "total", path: "lib.rs" })
+      record 2: Span(Span { new_lines: Some(10..=10), old_lines: Some(10..=10), path: "lib.rs" })
+      0..12 faint record=2
+      12..17 bold record=2
+      17..23 faint record=2
+  5        fn total(x: u32) -> u32 {
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::total", path: "lib.rs" })
+      record 1: Line(Line { kind: Context, new_line: Some(9), old_line: Some(9), path: "lib.rs" })
+      0..32 faint record=1
+  6 u1 ┌ -     price(x) + tax(x)
+      record 0: Entity(Entity { unit: Some(1), id: "lib.rs::function::total", path: "lib.rs" })
+      record 1: Line(Line { kind: Deleted, new_line: Some(10), old_line: Some(10), path: "lib.rs" })
+      0..5 faint record=1
+      5..6 fg=#ff6e5e record=1
+      6..19 record=1
+      19..21 fg=#ff6e5e record=1
+      21..28 record=1
+  7    └ +     price(x).checked_add(tax(x)).expect("the price of everything in the basket, with its tax and its delivery") / 2
+      record 0: Entity(Entity { unit: Some(1), id: "lib.rs::function::total", path: "lib.rs" })
+      record 1: Line(Line { kind: Added, new_line: Some(10), old_line: None, path: "lib.rs" })
+      wrapped [0..99, 100..122]
+      0..5 faint record=1
+      5..6 fg=#5eff6c record=1
+      6..19 record=1
+      19..32 fg=#5eff6c record=1
+      32..38 record=1
+      38..122 fg=#5eff6c record=1
+  8        }
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::total", path: "lib.rs" })
+      record 1: Line(Line { kind: Context, new_line: Some(11), old_line: Some(11), path: "lib.rs" })
+      0..8 faint record=1

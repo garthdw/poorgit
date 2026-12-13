@@ -1,0 +1,34 @@
+---
+title: Upstreams
+description: Pushing to upstreams that aren't stored locally, and showing divergence.
+page_type: concept
+weight: 100
+---
+
+# Upstreams
+
+A local branch shows where it stands against its upstream, as lazygit has it, with `?` while the upstream isn't stored locally: its remote is a URL, as `gh pr checkout` leaves it.
+
+While it is pushed, pulled or fast-forwarded, the branch shows that in cyan with a spinner in place of where it stands, as lazygit's `BranchStatus`: `Pushing`, `Pulling` or `Fast-forwarding`. As lazygit's `WithInlineStatus`, this happens only if the first of the branches it changes is in sight in the local branches tab as it starts; otherwise the status shows in the footer for as long as it runs.
+
+A remote being fetched shows `Fetching` after its branch count in the same way, as lazygit's `getRemoteDisplayStrings`, if it is in sight in the remotes tab, and a tag being pushed or deleted shows `Pushing` or `Deleting` before its message, as lazygit's `getTagDisplayStrings`, if it is in sight in the tags tab.
+
+## Pushing
+
+An upstream that isn't stored here is pushed to by its remote and full name, as `git push` refuses where the names differ; with `push.default=current`, or where the branch is pushed to another remote than it is pulled from, git decides. One that isn't a branch, such as `refs/pull/1/head`, takes no pushes, so poorgit asks for another.
+
+Whether such an upstream, or one just entered, has moved on is known only once it rejects a push. poorgit then asks, as lazygit does, before forcing it. Where lazygit uses plain `--force`, since a lease on a branch that isn't stored is always stale, poorgit finds the commit there with `git ls-remote` and leases that (`Repo::push`), so what is pushed there meanwhile isn't lost.
+
+## Upstream options
+
+`u` on a local branch opens lazygit's `viewUpstreamOptions`: see how it diverged from its upstream or its base branch (`Repo::base_branch`, [rebase.md](rebase.md)), unset its upstream (also one that is gone), set it, or reset or rebase onto it. As in lazygit, it is the checked-out branch that is reset or rebased, onto the selected one's upstream; unlike there, each item names the branch it changes. The last two open the menus of [resets](reset.md) and [rebases](rebase.md).
+
+`u` on a remote branch makes it the checked-out branch's upstream, once confirmed.
+
+git is given upstreams by their full names, so that no tag is taken for one.
+
+## Divergence
+
+How two branches diverged shows in place of the branches, as another branch's commits do (`View::BranchCommits`, [merges.md](merges.md#copying-and-pasting-commits)), with the same keys: first the commits only the other branch has (`↓`), then those only the selected one has (`↑`), under headings that stay where a side has none. Unlike lazygit, each side has its own limit, so that one with many commits doesn't hide the other's. A refresh keeps the same commits selected, as those fetched come in above the local ones.
+
+A range that spans both sides shows only the selected commit's diff, since the sides have none in common.

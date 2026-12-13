@@ -1,0 +1,32 @@
+[package]
+name = "poorgit-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Repository access for poorgit: gix reads, git CLI writes"
+
+[lib]
+path = "src/poorgit_git.rs"
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+gix.workspace = true
+libc.workspace = true
+portable-pty.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "refresh"
+harness = false

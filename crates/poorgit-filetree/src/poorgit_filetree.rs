@@ -1,0 +1,963 @@
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashSet};
+use std::ops::RangeInclusive;
+
+use poorgit_git::File;
+use poorgit_git::bstr::{BStr, BString, ByteSlice};
+use poorgit_search::Filter;
+
+/// lazygit's `gui.fileTreeSortOrder`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortOrder {
+    #[default]
+    Mixed,
+    FilesFirst,
+    FoldersFirst,
+}
+
+/// lazygit's file tree settings, with its defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// `gui.showFileTree`: a tree rather than a flat list.
+    pub show_tree: bool,
+    /// `gui.showRootItemInFileTree`: a `.` directory above everything.
+    pub show_root_item: bool,
+    /// `gui.fileTreeSortOrder`.
+    pub sort_order: SortOrder,
+    /// `gui.fileTreeSortCaseSensitive`.
+    pub sort_case_sensitive: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            show_tree: true,
+            show_root_item: true,
+            sort_order: SortOrder::Mixed,
+            sort_case_sensitive: true,
+        }
+    }
+}
+
+/// A file, or a directory of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    /// Prefixed with `./` under the root item, so that the root item has a path of its own.
+    internal_path: BString,
+    /// `None` for a directory.
+    pub file: Option<File>,
+    /// The untracked file at the path of a `file` staged as deleted.
+    replacement: Option<File>,
+    pub children: Vec<Node>,
+    /// How many directories with a single directory in them are squashed into this one, so that
+    /// `a/b/` takes one row rather than two.
+    pub compression_level: usize,
+}
+
+impl Node {
+    fn directory(internal_path: BString) -> Self {
+        Self {
+            internal_path,
+            file: None,
+            replacement: None,
+            children: Vec::new(),
+            compression_level: 0,
+        }
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// The path from the repository's root, for display and git commands.
+    pub fn path(&self) -> &BStr {
+        without_root_item(self.internal_path.as_bstr())
+    }
+
+    /// The paths of the directories this node stands for: its own, then those squashed into it.
+    /// The root item's is `.`.
+    pub fn paths(&self) -> Vec<&BStr> {
+        let mut path = self.internal_path.as_bstr();
+        let mut paths = vec![without_root_item(path)];
+        for _ in 0..self.compression_level {
+            let Some(slash) = path.rfind_byte(b'/') else {
+                break;
+            };
+            path = path[..slash].as_bstr();
+            paths.push(without_root_item(path));
+        }
+        paths
+    }
+
+    fn sort(&mut self, cmp: &impl Fn(&Node, &Node) -> Ordering) {
+        self.children.sort_by(cmp);
+        for child in &mut self.children {
+            child.sort(cmp);
+        }
+    }
+
+    fn compress(&mut self) {
+        for child in &mut self.children {
+            while let [grandchild] = child.children.as_mut_slice()
+                && !grandchild.is_file()
+            {
+                let compression_level = child.compression_level + 1;
+                *child = std::mem::replace(grandchild, Node::directory(BString::default()));
+                child.compression_level = compression_level;
+            }
+            child.compress();
+        }
+    }
+
+    /// The files in this node: those at its path if it is one, or those under it.
+    pub fn files(&self) -> Box<dyn Iterator<Item = &File> + '_> {
+        match &self.file {
+            Some(_) => Box::new(self.files_at_path()),
+            None => Box::new(self.children.iter().flat_map(Node::files_within)),
+        }
+    }
+
+    /// A deleted file has others under it where a directory has taken its place.
+    fn files_within(&self) -> Box<dyn Iterator<Item = &File> + '_> {
+        let under = self.children.iter().flat_map(Node::files_within);
+        Box::new(self.files_at_path().chain(under))
+    }
+
+    fn files_at_path(&self) -> impl Iterator<Item = &File> {
+        self.file.iter().chain(&self.replacement)
+    }
+
+    fn into_leaves(self, leaves: &mut Vec<Node>) {
+        if self.is_file() {
+            leaves.push(self);
+        } else {
+            for child in self.children {
+                child.into_leaves(leaves);
+            }
+        }
+    }
+
+    fn push_rows<'a>(
+        &'a self,
+        depth: usize,
+        directory_segments: usize,
+        collapsed: &HashSet<BString>,
+        rows: &mut Vec<Row<'a>>,
+    ) {
+        rows.push(Row {
+            node: self,
+            depth,
+            name: self.name(directory_segments),
+        });
+        if !collapsed.contains(&self.internal_path) {
+            let directory_segments = segments(self.internal_path.as_bstr()).len();
+            for child in &self.children {
+                child.push_rows(depth + 1, directory_segments, collapsed, rows);
+            }
+        }
+    }
+
+    /// The node's path less the first `directory_segments` segments, its directory's, as
+    /// lazygit's `fileNameAtDepth` has it.
+    fn name(&self, directory_segments: usize) -> BString {
+        let parts = segments(self.internal_path.as_bstr());
+        let mut skip = directory_segments;
+        if skip == 0 && parts.first() == Some(&b".".as_bstr()) {
+            if parts.len() == 1 {
+                return "/".into();
+            }
+            skip = 1;
+        }
+        let name = join(parts.get(skip..).unwrap_or_default());
+        let Some(previous_path) = self
+            .file
+            .as_ref()
+            .and_then(|file| file.previous_path.as_ref())
+        else {
+            return name;
+        };
+        let show_root_item = self.internal_path.starts_with(b"./");
+        let previous_internal_path = internal_path(previous_path.as_bstr(), show_root_item);
+        let previous_parts = segments(previous_internal_path.as_bstr());
+        // Renamed within its directory, the previous path loses that directory too.
+        let same_directory =
+            previous_parts.len() == parts.len() && previous_parts.get(..skip) == parts.get(..skip);
+        let previous_name = if same_directory {
+            join(previous_parts.get(skip..).unwrap_or_default())
+        } else {
+            previous_path.clone()
+        };
+        [previous_name.as_slice(), " → ".as_bytes(), name.as_slice()]
+            .concat()
+            .into()
+    }
+}
+
+/// A row of the files panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row<'a> {
+    pub node: &'a Node,
+    /// How far to indent the row. A compressed directory counts once.
+    pub depth: usize,
+    /// What the row shows: its path less its directory's, or `old → new` for a rename.
+    pub name: BString,
+}
+
+/// The files panel's tree of changed files, with its collapsed directories.
+#[derive(Debug)]
+pub struct FileTree {
+    options: Options,
+    files: Vec<File>,
+    /// The paths of the files shown, if not all of them, as lazygit's display filters have it.
+    shown_only: Option<HashSet<BString>>,
+    /// What the paths of the files shown match.
+    filter: Option<Filter>,
+    root: Node,
+    collapsed: HashSet<BString>,
+}
+
+impl FileTree {
+    pub fn new(options: Options) -> Self {
+        Self {
+            options,
+            files: Vec::new(),
+            shown_only: None,
+            filter: None,
+            root: Node::directory(BString::default()),
+            collapsed: HashSet::new(),
+        }
+    }
+
+    /// Shows only the files of `paths`, or all of them.
+    pub fn show_only(&mut self, paths: Option<HashSet<BString>>) {
+        self.shown_only = paths;
+        self.rebuild();
+    }
+
+    pub fn shown_only(&self) -> Option<&HashSet<BString>> {
+        self.shown_only.as_ref()
+    }
+
+    /// Shows only the files whose path matches `filter`, or all of them.
+    pub fn set_filter(&mut self, filter: Option<Filter>) {
+        self.filter = filter;
+        self.rebuild();
+    }
+
+    pub fn filter(&self) -> Option<&Filter> {
+        self.filter.as_ref()
+    }
+
+    /// Whether files may be hidden, so that what is done to a directory is done to its files
+    /// shown.
+    pub fn hides_files(&self) -> bool {
+        self.shown_only.is_some() || self.filter.is_some()
+    }
+
+    pub fn set_files(&mut self, files: Vec<File>) {
+        self.files = files;
+        self.rebuild();
+    }
+
+    /// Every changed file, collapsed or hidden or not.
+    pub fn files(&self) -> &[File] {
+        &self.files
+    }
+
+    pub fn show_tree(&self) -> bool {
+        self.options.show_tree
+    }
+
+    pub fn toggle_show_tree(&mut self) {
+        self.options.show_tree = !self.options.show_tree;
+        self.rebuild();
+    }
+
+    fn rebuild(&mut self) {
+        let mut files: Vec<&File> = self.files.iter().collect();
+        if let Some(paths) = &self.shown_only {
+            files.retain(|file| paths.contains(&file.path));
+        }
+        if let Some(filter) = &self.filter {
+            let paths = files.iter().map(|file| file.path.to_string());
+            files = filter
+                .matches(paths)
+                .into_iter()
+                .filter_map(|index| files.get(index).copied())
+                .collect();
+        }
+        self.root = if self.options.show_tree {
+            build_tree(&files, &self.options)
+        } else {
+            build_flat_tree(&files, &self.options)
+        };
+    }
+
+    /// The directory every file shown is in, whether or not it has a row.
+    pub fn root(&self) -> &Node {
+        &self.root
+    }
+
+    /// The visible rows, top to bottom.
+    pub fn rows(&self) -> Vec<Row<'_>> {
+        let mut rows = Vec::new();
+        for child in &self.root.children {
+            child.push_rows(0, 0, &self.collapsed, &mut rows);
+        }
+        rows
+    }
+
+    /// The nodes of `rows`, less those inside a directory among them, as lazygit's
+    /// `normalisedSelectedNodes`.
+    pub fn nodes(&self, rows: RangeInclusive<usize>) -> Vec<&Node> {
+        let mut nodes = Vec::new();
+        let mut directory_depth = None;
+        let rows = self
+            .rows()
+            .into_iter()
+            .take(rows.end() + 1)
+            .skip(*rows.start());
+        for row in rows {
+            if directory_depth.is_some_and(|depth| row.depth > depth) {
+                continue;
+            }
+            directory_depth = (!row.node.is_file()).then_some(row.depth);
+            nodes.push(row.node);
+        }
+        nodes
+    }
+
+    /// The paths to limit a diff of `node` to, with both ends of each rename, as git only pairs
+    /// them up if it is given both.
+    pub fn diff_paths(&self, node: &Node) -> Vec<BString> {
+        if let Some(file) = &node.file {
+            return ends(file).map(ToOwned::to_owned).collect();
+        }
+        let directory = node.path();
+        let touches = |file: &&File| ends(file).any(|path| is_in(path, directory));
+        if self.hides_files() {
+            let mut shown: Vec<&File> = self.root.files().filter(touches).collect();
+            // Renames first, for both ends to be in one batch if there are too many paths for one
+            // command.
+            shown.sort_by_key(|file| file.previous_path.is_none());
+            let paths = shown.into_iter().flat_map(ends);
+            return paths.map(ToOwned::to_owned).collect();
+        }
+        // Whatever a directory outside this one has that isn't in the diff anyway, as lazygit's
+        // `collapseToDirs`: another can stand in for the paths in it, which may be too many for a
+        // command line.
+        let has_more: HashSet<&BStr> = self
+            .files
+            .iter()
+            .filter(|file| !touches(file))
+            .flat_map(ends)
+            .flat_map(parents)
+            .collect();
+        let mut paths: BTreeSet<&BStr> = self
+            .files
+            .iter()
+            .filter(touches)
+            .flat_map(ends)
+            .filter(|path| !is_in(path, directory))
+            .map(|path| {
+                parents(path)
+                    .take_while(|parent| !has_more.contains(parent))
+                    .last()
+                    .unwrap_or(path)
+            })
+            .collect();
+        paths.insert(directory);
+        paths
+            .iter()
+            .filter(|path| !parents(path).any(|parent| paths.contains(parent)))
+            .map(|&path| path.to_owned())
+            .collect()
+    }
+
+    pub fn is_collapsed(&self, node: &Node) -> bool {
+        self.collapsed.contains(&node.internal_path)
+    }
+
+    pub fn toggle_collapsed(&mut self, node: &Node) {
+        if !self.collapsed.remove(&node.internal_path) {
+            self.collapsed.insert(node.internal_path.clone());
+        }
+    }
+
+    /// Expands the directories that `row` is in. It may show while one is collapsed, as a chain of
+    /// directories with nothing else in them is one row.
+    pub fn expand_to(&mut self, row: usize) {
+        let rows = self.rows();
+        let Some(path) = rows.get(row).map(|row| row.node.internal_path.clone()) else {
+            return;
+        };
+        for directory in parents(path.as_bstr()) {
+            self.collapsed.remove(directory);
+        }
+    }
+
+    pub fn collapse_all(&mut self) {
+        let directories: Vec<_> = self
+            .rows()
+            .iter()
+            .filter(|row| !row.node.is_file())
+            .map(|row| row.node.internal_path.clone())
+            .collect();
+        self.collapsed.extend(directories);
+    }
+
+    pub fn expand_all(&mut self) {
+        self.collapsed.clear();
+    }
+}
+
+fn build_tree(files: &[&File], options: &Options) -> Node {
+    let mut files: Vec<_> = files
+        .iter()
+        .map(|&file| {
+            (
+                internal_path(file.path.as_bstr(), options.show_root_item),
+                file,
+            )
+        })
+        .collect();
+    // Sorted, a directory's contents are contiguous, so a path's directories are each the last
+    // child added. A stable sort keeps the order of the two entries git reports for one path (staged
+    // as deleted, then untracked), of which lazygit shows the first.
+    files.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let only_file = files.len() == 1;
+
+    let mut root = Node::directory(BString::default());
+    for (path, file) in files {
+        let segments: Vec<_> = path.split_str("/").collect();
+        let mut current = &mut root;
+        for index in 0..segments.len() {
+            let is_file = index == segments.len() - 1;
+            let prefix = BString::from(segments[..=index].join(&b'/'));
+            // A lone file at the top needs no root item above it.
+            if index == 0 && only_file && segments.len() == 2 {
+                continue;
+            }
+            let exists = current
+                .children
+                .last()
+                .is_some_and(|child| child.internal_path == prefix);
+            if !exists {
+                let mut child = Node::directory(prefix);
+                if is_file {
+                    child.file = Some(file.clone());
+                }
+                current.children.push(child);
+            }
+            let Some(child) = current.children.last_mut() else {
+                break;
+            };
+            if exists && is_file {
+                child.replacement = Some(file.clone());
+            }
+            current = child;
+        }
+    }
+
+    root.sort(&comparator(options));
+    root.compress();
+    root
+}
+
+/// The tree's files without their directories, conflicts first and untracked files last.
+fn build_flat_tree(files: &[&File], options: &Options) -> Node {
+    let mut leaves = Vec::new();
+    build_tree(files, options).into_leaves(&mut leaves);
+    leaves.sort_by_key(|leaf| {
+        let file = leaf.file.as_ref();
+        (
+            !file.is_some_and(File::has_merge_conflicts),
+            !file.is_some_and(File::is_tracked),
+        )
+    });
+    Node {
+        children: leaves,
+        ..Node::directory(BString::default())
+    }
+}
+
+/// The path of `file`, and the one it was renamed from.
+fn ends(file: &File) -> impl Iterator<Item = &BStr> {
+    [Some(&file.path), file.previous_path.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|path| path.as_bstr())
+}
+
+/// The directories `path` is in, the innermost first, less the repository's root.
+fn parents(path: &BStr) -> impl Iterator<Item = &BStr> {
+    path.rfind_iter("/").map(|slash| path[..slash].as_bstr())
+}
+
+fn is_in(path: &BStr, directory: &BStr) -> bool {
+    directory == "." || parents(path).any(|parent| parent == directory)
+}
+
+fn internal_path(path: &BStr, show_root_item: bool) -> BString {
+    if show_root_item {
+        [b"./".as_slice(), path.as_bytes()].concat().into()
+    } else {
+        path.to_owned()
+    }
+}
+
+fn segments(path: &BStr) -> Vec<&BStr> {
+    path.split_str("/").map(ByteSlice::as_bstr).collect()
+}
+
+fn join(segments: &[&BStr]) -> BString {
+    let segments: Vec<&[u8]> = segments.iter().map(|segment| segment.as_bytes()).collect();
+    BString::from(segments.join(&b'/'))
+}
+
+fn without_root_item(internal_path: &BStr) -> &BStr {
+    internal_path
+        .strip_prefix(b"./")
+        .map_or(internal_path, ByteSlice::as_bstr)
+}
+
+fn comparator(options: &Options) -> impl Fn(&Node, &Node) -> Ordering {
+    let case_sensitive = options.sort_case_sensitive;
+    let directories = match options.sort_order {
+        SortOrder::Mixed => None,
+        SortOrder::FoldersFirst => Some(Ordering::Less),
+        SortOrder::FilesFirst => Some(Ordering::Greater),
+    };
+    move |a, b| {
+        if let Some(directories) = directories
+            && a.is_file() != b.is_file()
+        {
+            return if a.is_file() {
+                directories.reverse()
+            } else {
+                directories
+            };
+        }
+        if case_sensitive {
+            a.internal_path.cmp(&b.internal_path)
+        } else {
+            a.internal_path
+                .to_lowercase()
+                .cmp(&b.internal_path.to_lowercase())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn shows_only_the_files_asked_for() {
+        let mut tree = FileTree::new(Options::default());
+        tree.set_files(vec![file(b"UU", "a/x"), file(b"M ", "b")]);
+        tree.show_only(Some(HashSet::from([BString::from("a/x")])));
+        let paths: Vec<String> = tree
+            .rows()
+            .iter()
+            .map(|row| row.node.path().to_string())
+            .collect();
+        assert_eq!(paths, ["a", "a/x"]);
+        assert_eq!(tree.files().len(), 2, "files() has them all");
+        tree.show_only(None);
+        let paths: Vec<String> = tree
+            .rows()
+            .iter()
+            .map(|row| row.node.path().to_string())
+            .collect();
+        assert_eq!(
+            paths,
+            [".", "a", "a/x", "b"],
+            "with the root, for two at the top"
+        );
+    }
+
+    #[test]
+    fn shows_only_the_files_that_match_the_filter() {
+        let mut tree = tree(Options::default(), &["a/x", "a/y", "b/X", "c"]);
+        tree.set_filter(Some(Filter {
+            text: "x".into(),
+            fuzzy: false,
+        }));
+        assert_eq!(
+            render(&tree),
+            ["./", "  ./a/", "    ./a/x", "  ./b/", "    ./b/X"]
+        );
+        tree.set_files(vec![file(b" M", "a/xy"), file(b" M", "a/y")]);
+        assert_eq!(
+            render(&tree),
+            ["./a/", "  ./a/xy"],
+            "of those read since too"
+        );
+        tree.set_filter(None);
+        assert_eq!(render(&tree), ["./a/", "  ./a/xy", "  ./a/y"]);
+    }
+
+    /// lazygit's `TestDiffPathsForNode`.
+    #[test]
+    fn limits_a_diff_to_whole_renames() {
+        let renamed = |path: &str, from: &str| File {
+            previous_path: Some(from.into()),
+            ..file(b"R ", path)
+        };
+        let diff_paths = |files: &[File], path: &str, shown: Option<&[&str]>| -> Vec<String> {
+            let mut tree = FileTree::new(Options::default());
+            tree.set_files(files.to_vec());
+            tree.show_only(shown.map(|paths| paths.iter().map(|&path| path.into()).collect()));
+            let rows = tree.rows();
+            let row = rows.iter().find(|row| row.node.path() == path);
+            let mut paths: Vec<String> = row
+                .into_iter()
+                .flat_map(|row| tree.diff_paths(row.node))
+                .map(|path| path.to_string())
+                .collect();
+            paths.sort();
+            paths
+        };
+        let files = [
+            renamed("dir/file1", "file1"),
+            renamed("dir/file2-renamed", "dir/file2"),
+            file(b"M ", "dir/sub/file3"),
+            renamed("file4", "dir/sub/file4"),
+            file(b"M ", "file5"),
+        ];
+        assert_eq!(diff_paths(&files, "dir/sub/file3", None), ["dir/sub/file3"]);
+        assert_eq!(
+            diff_paths(&files, "dir/file1", None),
+            ["dir/file1", "file1"]
+        );
+        assert_eq!(diff_paths(&files, "dir", None), ["dir", "file1", "file4"]);
+        assert_eq!(diff_paths(&files, "dir/sub", None), ["dir/sub", "file4"]);
+        assert_eq!(diff_paths(&files, ".", None), ["."]);
+        assert_eq!(
+            diff_paths(
+                &files,
+                "dir",
+                Some(&["dir/file1", "dir/sub/file3", "file4", "file5"])
+            ),
+            [
+                "dir/file1",
+                "dir/sub/file3",
+                "dir/sub/file4",
+                "file1",
+                "file4"
+            ],
+            "only the files shown"
+        );
+
+        let moved = [
+            renamed("dir/a", "src/a"),
+            renamed("dir/b", "src/nested/b"),
+            renamed("dir/c", "src/nested/c"),
+            file(b"M ", "unrelated"),
+        ];
+        assert_eq!(diff_paths(&moved, "dir", None), ["dir", "src"]);
+        let moved_down = [
+            renamed("a/b/c", "a/c"),
+            file(b"M ", "a/b/d"),
+            file(b"M ", "unrelated"),
+        ];
+        assert_eq!(diff_paths(&moved_down, "a/b", None), ["a"]);
+        let partly_moved = [
+            renamed("dir/a", "src/a"),
+            renamed("dir/b", "src/nested/b"),
+            file(b"M ", "src/nested/c"),
+        ];
+        assert_eq!(
+            diff_paths(&partly_moved, "dir", None),
+            ["dir", "src/a", "src/nested/b"]
+        );
+    }
+
+    #[test]
+    fn has_the_files_in_what_replaced_a_file() {
+        let tree = tree(Options::default(), &["x", "x/mine"]);
+        let files = |row: usize| -> Vec<String> {
+            let files = tree.rows()[row].node.files();
+            files.map(|file| file.path.to_string()).collect()
+        };
+        assert_eq!(files(0), ["x", "x/mine"]);
+        assert_eq!(files(1), ["x"]);
+    }
+
+    #[test]
+    fn has_a_deleted_file_and_the_new_one_at_its_path() {
+        for show_tree in [true, false] {
+            let mut tree = FileTree::new(Options {
+                show_tree,
+                ..Options::default()
+            });
+            let files = [file(b"D ", "a/x"), file(b"??", "a/x"), file(b"??", "b")];
+            tree.set_files(files.to_vec());
+            let rows = tree.rows();
+            let row = rows.iter().find(|row| row.node.path() == "a/x");
+            let found: Vec<&File> = row.into_iter().flat_map(|row| row.node.files()).collect();
+            assert_eq!(found, [&files[0], &files[1]]);
+            assert_eq!(rows[0].node.files().count(), if show_tree { 3 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn leaves_out_rows_inside_a_directory_also_chosen() {
+        let tree = tree(Options::default(), &["a/x", "a/y", "b/z", "c"]);
+        let paths = |rows| -> Vec<String> {
+            let nodes = tree.nodes(rows);
+            nodes.iter().map(|node| node.path().to_string()).collect()
+        };
+        // ., a, a/x, a/y, b, b/z, c
+        assert_eq!(paths(0..=6), ["."]);
+        assert_eq!(paths(1..=5), ["a", "b"]);
+        assert_eq!(paths(2..=4), ["a/x", "a/y", "b"]);
+        assert_eq!(paths(3..=3), ["a/y"]);
+        assert_eq!(paths(6..=9), ["c"]);
+    }
+
+    fn file(status: &[u8; 2], path: &str) -> File {
+        File {
+            path: path.into(),
+            previous_path: None,
+            short_status: *status,
+            conflict_marker_size: poorgit_git::MARKER_SIZE,
+        }
+    }
+
+    fn tree(options: Options, paths: &[&str]) -> FileTree {
+        let mut tree = FileTree::new(options);
+        tree.set_files(paths.iter().map(|path| file(b" M", path)).collect());
+        tree
+    }
+
+    /// Each visible row as its indentation, path, and a `/` for a directory.
+    fn render(tree: &FileTree) -> Vec<String> {
+        tree.rows()
+            .iter()
+            .map(|row| {
+                let slash = if row.node.is_file() { "" } else { "/" };
+                format!(
+                    "{}{}{slash}",
+                    "  ".repeat(row.depth),
+                    row.node.internal_path
+                )
+            })
+            .collect()
+    }
+
+    fn without_root_item() -> Options {
+        Options {
+            show_root_item: false,
+            ..Options::default()
+        }
+    }
+
+    #[test]
+    fn builds_nothing_from_no_files() {
+        assert_eq!(render(&tree(Options::default(), &[])), Vec::<String>::new());
+    }
+
+    #[test]
+    fn squashes_the_root_item_into_its_only_directory() {
+        let tree = tree(Options::default(), &["dir1/a", "dir1/b"]);
+        assert_eq!(render(&tree), ["./dir1/", "  ./dir1/a", "  ./dir1/b"]);
+        assert_eq!(tree.rows()[0].node.compression_level, 1);
+        assert_eq!(tree.rows()[0].node.paths(), ["dir1", "."]);
+    }
+
+    #[test]
+    fn builds_files_in_one_directory_without_a_root_item() {
+        let tree = tree(without_root_item(), &["dir1/a", "dir1/b"]);
+        assert_eq!(render(&tree), ["dir1/", "  dir1/a", "  dir1/b"]);
+        assert_eq!(tree.rows()[0].node.compression_level, 0);
+    }
+
+    #[test]
+    fn compresses_directories_with_one_directory_in_them() {
+        let tree = tree(Options::default(), &["dir1/dir3/a", "dir2/dir4/b"]);
+        assert_eq!(
+            render(&tree),
+            [
+                "./",
+                "  ./dir1/dir3/",
+                "    ./dir1/dir3/a",
+                "  ./dir2/dir4/",
+                "    ./dir2/dir4/b"
+            ]
+        );
+        assert_eq!(tree.rows()[1].node.compression_level, 1);
+        assert_eq!(tree.rows()[1].node.paths(), ["dir1/dir3", "dir1"]);
+    }
+
+    #[test]
+    fn compresses_directories_without_a_root_item() {
+        let tree = tree(without_root_item(), &["dir1/dir3/a", "dir2/dir4/b"]);
+        assert_eq!(
+            render(&tree),
+            ["dir1/dir3/", "  dir1/dir3/a", "dir2/dir4/", "  dir2/dir4/b"]
+        );
+    }
+
+    #[test]
+    fn leaves_out_the_root_item_above_a_lone_file() {
+        assert_eq!(render(&tree(Options::default(), &["a"])), ["./a"]);
+    }
+
+    #[test]
+    fn sorts_by_path_in_tree_mode_even_with_conflicts() {
+        let mut tree = FileTree::new(Options::default());
+        tree.set_files(vec![file(b" M", "b"), file(b"UU", "z"), file(b" M", "a")]);
+        assert_eq!(render(&tree), ["./", "  ./a", "  ./b", "  ./z"]);
+    }
+
+    #[test]
+    fn sorts_by_the_configured_order() {
+        let paths = ["B", "a/x", "c"];
+        let render_sorted = |sort_order, sort_case_sensitive| {
+            let options = Options {
+                sort_order,
+                sort_case_sensitive,
+                ..without_root_item()
+            };
+            render(&tree(options, &paths))
+        };
+        assert_eq!(
+            render_sorted(SortOrder::Mixed, true),
+            ["B", "a/", "  a/x", "c"]
+        );
+        assert_eq!(
+            render_sorted(SortOrder::Mixed, false),
+            ["a/", "  a/x", "B", "c"]
+        );
+        assert_eq!(
+            render_sorted(SortOrder::FoldersFirst, true),
+            ["a/", "  a/x", "B", "c"]
+        );
+        assert_eq!(
+            render_sorted(SortOrder::FilesFirst, true),
+            ["B", "c", "a/", "  a/x"]
+        );
+    }
+
+    #[test]
+    fn lists_conflicts_then_tracked_then_untracked_files_when_flat() {
+        let mut tree = FileTree::new(Options {
+            show_tree: false,
+            ..Options::default()
+        });
+        tree.set_files(vec![
+            file(b"??", "a2"),
+            file(b"??", "a1"),
+            file(b"UU", "c2"),
+            file(b"UU", "c1"),
+            file(b" M", "dir/b2"),
+            file(b" M", "b1"),
+        ]);
+        assert_eq!(
+            render(&tree),
+            ["./c1", "./c2", "./b1", "./dir/b2", "./a1", "./a2"]
+        );
+    }
+
+    #[test]
+    fn toggles_between_a_tree_and_a_flat_list() {
+        let mut tree = tree(without_root_item(), &["dir/a", "b"]);
+        tree.toggle_show_tree();
+        assert!(!tree.show_tree());
+        assert_eq!(render(&tree), ["b", "dir/a"]);
+        tree.toggle_show_tree();
+        assert_eq!(render(&tree), ["b", "dir/", "  dir/a"]);
+    }
+
+    #[test]
+    fn shows_one_entry_for_a_path_git_reports_twice() {
+        let mut tree = FileTree::new(without_root_item());
+        tree.set_files(vec![file(b"D ", "a"), file(b"??", "a")]);
+        let rows = tree.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].node.file, Some(file(b"D ", "a")));
+    }
+
+    #[test]
+    fn collapses_and_expands_directories() {
+        let mut tree = tree(without_root_item(), &["dir1/a", "dir1/sub/b", "dir2/c"]);
+        let dir1 = tree.rows()[0].node.clone();
+        tree.toggle_collapsed(&dir1);
+        assert!(tree.is_collapsed(&dir1));
+        assert_eq!(render(&tree), ["dir1/", "dir2/", "  dir2/c"]);
+        tree.toggle_collapsed(&dir1);
+        assert_eq!(
+            render(&tree),
+            [
+                "dir1/",
+                "  dir1/a",
+                "  dir1/sub/",
+                "    dir1/sub/b",
+                "dir2/",
+                "  dir2/c"
+            ]
+        );
+        tree.collapse_all();
+        assert_eq!(render(&tree), ["dir1/", "dir2/"]);
+        tree.expand_all();
+        assert_eq!(render(&tree).len(), 6);
+    }
+
+    #[test]
+    fn keeps_directories_collapsed_across_status_refreshes() {
+        let mut tree = tree(without_root_item(), &["dir/a", "dir/b"]);
+        let dir = tree.rows()[0].node.clone();
+        tree.toggle_collapsed(&dir);
+        tree.set_files(vec![file(b" M", "dir/a"), file(b" M", "dir/c")]);
+        assert_eq!(render(&tree), ["dir/"]);
+    }
+
+    fn names(tree: &FileTree) -> Vec<String> {
+        tree.rows().iter().map(|row| row.name.to_string()).collect()
+    }
+
+    #[test]
+    fn names_rows_by_what_their_directory_leaves_out() {
+        let with_root_item = tree(Options::default(), &["dir1/dir3/a", "dir2/b", "c"]);
+        assert_eq!(
+            names(&with_root_item),
+            ["/", "c", "dir1/dir3", "a", "dir2", "b"]
+        );
+        let without = tree(without_root_item(), &["dir1/a", "dir1/b"]);
+        assert_eq!(names(&without), ["dir1", "a", "b"]);
+    }
+
+    #[test]
+    fn names_the_squashed_root_item_by_its_directory() {
+        assert_eq!(
+            names(&tree(Options::default(), &["dir1/a", "dir1/b"])),
+            ["dir1", "a", "b"]
+        );
+    }
+
+    #[test]
+    fn names_flat_rows_by_their_whole_path() {
+        let options = Options {
+            show_tree: false,
+            ..Options::default()
+        };
+        assert_eq!(names(&tree(options, &["dir/a", "b"])), ["b", "dir/a"]);
+    }
+
+    #[test]
+    fn names_a_rename_by_both_paths() {
+        let mut tree = FileTree::new(without_root_item());
+        let renamed = |path: &str, previous_path: &str| File {
+            previous_path: Some(previous_path.into()),
+            ..file(b"R ", path)
+        };
+        tree.set_files(vec![
+            renamed("dir/new", "dir/old"),
+            renamed("dir/moved", "elsewhere"),
+        ]);
+        assert_eq!(names(&tree), ["dir", "elsewhere → moved", "old → new"]);
+    }
+}

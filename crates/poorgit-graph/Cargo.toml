@@ -1,0 +1,20 @@
+[package]
+name = "poorgit-graph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The commit graph of poorgit's commits panel, as lazygit draws it"
+
+[lib]
+path = "src/poorgit_graph.rs"
+
+[dev-dependencies]
+anyhow.workspace = true
+criterion.workspace = true
+poorgit-git.workspace = true
+pretty_assertions.workspace = true
+
+[[bench]]
+name = "graph"
+harness = false

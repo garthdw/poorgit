@@ -1,0 +1,47 @@
+---
+source: crates/poorgit-term/tests/golden.rs
+expression: "describe(\"difftastic-long-lines.ansi\")"
+---
+  0 lib.rs --- Rust
+      0..6 fg=palette(11) bold
+      6..15 faint
+  1  7 }                                                7 }
+      0..3 faint
+      51..54 faint
+  2  8                                                  8
+      0..3 faint
+      51..54 faint
+  3  9 fn total(x: u32) -> u32 {                        9 fn total(x: u32) -> u32 {
+      0..3 faint
+      3..5 bold
+      15..18 bold
+      23..26 bold
+      51..54 faint
+      54..56 bold
+      66..69 bold
+      74..77 bold
+  4 10     price(x) + tax(x)                           10     price(x).checked_add(tax(x)).expect("the p
+      0..3 fg=palette(9) bold
+      16..17 fg=palette(9)
+      51..54 fg=palette(10) bold
+      66..78 fg=palette(10)
+      78..79 fg=palette(10) bold
+      85..86 fg=palette(10) bold
+      86..93 fg=palette(10)
+      93..94 fg=palette(10) bold
+      94..100 fg=palette(10)
+  5 ..                                                 .. rice of everything in the basket, with its tax
+      0..3 fg=palette(9) bold faint
+      51..54 fg=palette(10) bold faint
+      54..100 fg=palette(10)
+  6 ..                                                 ..  and its delivery") / 2
+      0..3 fg=palette(9) bold faint
+      51..54 fg=palette(10) bold faint
+      54..72 fg=palette(10)
+      72..73 fg=palette(10) bold
+      74..75 fg=palette(10)
+      76..77 fg=palette(10) bold
+  7 11 }                                               11 }
+      0..3 faint
+      51..54 faint
+  8

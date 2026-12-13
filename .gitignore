@@ -1,0 +1,5 @@
+/target
+/dist
+/prebuilt
+/THIRD-PARTY-LICENSES
+/docs-site/.hugo_build.lock

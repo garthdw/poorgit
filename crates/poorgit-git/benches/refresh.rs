@@ -1,0 +1,91 @@
+//! What a refresh reads, in the repository `scripts/bench-repo.sh` makes, as `scripts/bench.sh`
+//! runs it: each read, and all of them as a refresh does them one after the other.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use poorgit_git::Repo;
+
+/// lazygit's defaults, as poorgit reads with them.
+const RENAME_THRESHOLD: u32 = 50;
+const COMMIT_LIMIT: usize = 300;
+
+fn main_branches() -> Vec<String> {
+    vec!["master".into(), "main".into()]
+}
+
+fn refresh(c: &mut Criterion) {
+    let Some(path) = std::env::var_os("POORGIT_BENCH_REPO").map(PathBuf::from) else {
+        eprintln!("POORGIT_BENCH_REPO isn't set; run scripts/bench.sh");
+        return;
+    };
+    let mut repo = match Repo::open(&path) {
+        Ok(repo) => repo,
+        Err(error) => {
+            eprintln!("{error:#}");
+            return;
+        }
+    };
+    let mut group = c.benchmark_group("refresh");
+    group
+        .sample_size(10)
+        .measurement_time(Duration::from_secs(5));
+    let refs = match repo.refs() {
+        Ok(refs) => refs,
+        Err(error) => {
+            eprintln!("{error:#}");
+            return;
+        }
+    };
+    group.bench_function("status", |b| b.iter(|| repo.status(RENAME_THRESHOLD)));
+    group.bench_function("refs", |b| b.iter(|| repo.refs()));
+    group.bench_function("commits", |b| {
+        b.iter(|| repo.commits(&refs, COMMIT_LIMIT, &main_branches()))
+    });
+    group.bench_function("branches", |b| b.iter(|| repo.branches(&refs)));
+    group.bench_function("remotes", |b| b.iter(|| repo.remotes(&refs)));
+    group.bench_function("tags", |b| b.iter(|| repo.tags()));
+    group.bench_function("reflog", |b| b.iter(|| repo.reflog("HEAD")));
+    group.bench_function("stash", |b| b.iter(|| repo.reflog("refs/stash")));
+    group.bench_function("worktrees", |b| b.iter(|| repo.worktrees()));
+    group.bench_function("submodules", |b| b.iter(|| repo.submodules()));
+    group.bench_function("reopen", |b| b.iter(|| repo.reopen()));
+    // As the UI's `read_snapshot` reads them: status beside the rest.
+    group.bench_function("snapshot", |b| {
+        b.iter(|| -> anyhow::Result<()> {
+            repo.reopen()?;
+            let workdir = repo.workdir().to_owned();
+            std::thread::scope(|scope| -> anyhow::Result<()> {
+                let status = scope.spawn(|| Repo::open(&workdir)?.status(RENAME_THRESHOLD));
+                read_the_rest(&repo)?;
+                status
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("reading the status panicked"))??;
+                Ok(())
+            })
+        })
+    });
+    group.finish();
+}
+
+fn read_the_rest(repo: &Repo) -> anyhow::Result<()> {
+    repo.head()?;
+    let refs = repo.refs()?;
+    repo.commits(&refs, COMMIT_LIMIT, &main_branches())?;
+    repo.branches(&refs)?;
+    repo.remotes(&refs)?;
+    repo.pushes_to_current();
+    repo.reflog("refs/stash")?;
+    repo.reflog("HEAD")?;
+    repo.tags()?;
+    repo.operation();
+    repo.rebased_branch();
+    repo.rebasing_commits()?;
+    repo.worktrees()?;
+    repo.submodules()?;
+    Ok(())
+}
+
+criterion_group!(benches, refresh);
+criterion_main!(benches);

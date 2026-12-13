@@ -1,0 +1,72 @@
+---
+title: Commits
+description: Make commits, then reword, squash, reorder and rebase them.
+page_type: guide
+weight: 30
+---
+
+# Commits
+
+## Make a commit
+
+Press `c` in the files panel or the diff, type a summary, and press `<enter>`. Press `<tab>` in the popup to write a description.
+
+- Press `C` to write the message in your editor.
+- Press `w` to skip the `pre-commit` hook.
+- Press `A` to amend the last commit with the staged changes.
+
+A message that you cancel comes back the next time you press `c`.
+
+## Change older commits
+
+Press `4` to focus the commits panel, and select a commit. Press `v` and move to select several.
+
+| Key | What it does |
+|-----|--------------|
+| `r`, `R` | Reword the commit, here or in your editor. |
+| `s` | Squash it into the commit below, and keep both messages. |
+| `f` | Squash it into the commit below, and choose which of the two messages to keep. |
+| `d` | Drop it. |
+| `A` | Amend it with the staged changes. |
+| `a` | Change its author, or add a co-author. |
+| `<ctrl+j>`, `<ctrl+k>` | Move it down or up. You can also drag it with the mouse. |
+| `t` | Make a commit that reverts it. |
+
+Each one is a git rebase, with your uncommitted changes stashed around it. If the rebase would lose a change, such as a staged one that you since changed on disk, poorgit asks first.
+
+If git signs your commits, poorgit refuses those that stop the rebase to commit, such as rewording an older commit, because gpg couldn't ask for a passphrase. If yours doesn't need to ask, set `git.overrideGpg`.
+
+## Use fixup commits
+
+1. Stage the fix, select the commit it belongs to, and press `F`.
+2. When you are ready, press `S`. Press `b` to squash every fixup in the branch into its commit, or `a` for only those above the selected commit.
+
+## Rebase step by step
+
+1. Select a commit and press `e` to stop the rebase there, or press `i` to start one of the whole branch.
+2. Mark the commits above with `s`, `f`, `d`, `e` or `p` (pick), and move them.
+3. Press `m` and choose to continue, skip or abort.
+
+To rebase onto another branch, see [Branches](branches.md#rebase-onto-a-branch).
+
+## Copy commits to another branch
+
+1. Select the commits, and press `C`.
+2. Check out the other branch.
+3. Press `V` in the commits panel to cherry-pick them.
+
+Press `<ctrl+r>` to forget the copied commits.
+
+## Look inside a commit
+
+Press `<enter>` on a commit to list its files. There you can:
+
+- Press `c` to check out a file as it was in the commit.
+- Press `d` to take its changes out of the commit.
+- Press `<space>` to add it to a [custom patch](patches.md).
+
+Press `T` to tag a commit.
+
+## Work with stacked branches
+
+With git's `rebase.updateRefs` on, a rebase also moves the branches in the middle of your stack. A cyan `*` marks the newest commit of each one. When you move a commit past a mark, it joins the branch on the other side.

@@ -1,0 +1,3713 @@
+use std::cell::LazyCell;
+use std::ops::Range;
+
+use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
+use poorgit_config::Keybinding;
+use poorgit_diff::FileInPatch;
+use poorgit_filetree::Row;
+use poorgit_git::{Credential, File, Head};
+use poorgit_renderer::Consumer;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::border;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{
+    Action, App, BranchesTab, CommitFiles, CommitRow, CommitsTab, FilesTab, Mode, Panel, View,
+    first_row_shown, operation_words,
+};
+use crate::branches;
+use crate::command_log::Entry;
+use crate::commits;
+use crate::consumers::{self, ConsumersPopup, Item};
+use crate::emoji::emojize;
+use crate::icons::{self, FileKind};
+use crate::list::{List, ListState, StashEntry};
+use crate::merge_conflicts::MergeView;
+use crate::pane::PaneId;
+use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup};
+use crate::search::{SearchPrompt, Searched};
+use crate::status;
+use crate::text_input::TextInput;
+
+/// lazygit's thresholds for squashing the side panels, at its default five.
+const MIN_HEIGHT_FOR_NORMAL_LAYOUT: u16 = 28;
+const MIN_HEIGHT_FOR_TALL_SQUASHED_PANELS: u16 = 21;
+/// lazygit shares the width out in 120ths, so its default `gui.sidePanelWidth` of 0.3333 gives
+/// the side panels 40 of them.
+const WIDTH_WEIGHTS: f64 = 120.0;
+const EXPANDED_ARROW: &str = "▼";
+const COLLAPSED_ARROW: &str = "▶";
+
+pub struct Areas {
+    pub side: [Rect; 5],
+    pub main: Rect,
+    /// The command log's window, under the diff panes, while it shows.
+    pub extras: Option<Rect>,
+    pub footer: Rect,
+}
+
+impl Areas {
+    pub fn panel(&self, panel: Panel) -> Rect {
+        self.side.get(panel.index()).copied().unwrap_or_default()
+    }
+}
+
+/// lazygit's default window arrangement: side panels on the left, the main pane on the right,
+/// and the options bar along the bottom. Diff panes `side_by_side` take the side panels' room.
+pub fn areas(
+    area: Rect,
+    focused: Panel,
+    gui: &poorgit_config::Gui,
+    side_by_side: bool,
+    extras_height: Option<u16>,
+) -> Areas {
+    let side_panel_width = gui.side_panel_width.clamp(0.0, 1.0);
+    // Clamped to 0–1, both weights fit a u16.
+    let side_weight = (WIDTH_WEIGHTS * side_panel_width).round() as u16;
+    let main_weight = if side_by_side {
+        side_weight.saturating_mul(5)
+    } else {
+        (WIDTH_WEIGHTS * (1.0 - side_panel_width)).round() as u16
+    };
+    let [body, footer] = split(area, Direction::Vertical, [Size::Weight(1), Size::Fixed(1)]);
+    let [side, main] = split(
+        body,
+        Direction::Horizontal,
+        [Size::Weight(side_weight), Size::Weight(main_weight)],
+    );
+    let expanded = gui
+        .expand_focused_side_panel
+        .then_some(gui.expanded_side_panel_weight);
+    let sizes = Panel::ALL.map(|panel| side_size(panel, focused, expanded, side.height));
+    let (main, extras) = match extras_height {
+        Some(height) => {
+            let [main, extras] = split(
+                main,
+                Direction::Vertical,
+                [Size::Weight(1), Size::Fixed(height)],
+            );
+            (main, Some(extras))
+        }
+        None => (main, None),
+    };
+    Areas {
+        side: split(side, Direction::Vertical, sizes),
+        main,
+        extras,
+        footer,
+    }
+}
+
+/// `panel`'s height in lazygit's side panel arrangement, the `focused` one weighing `expanded`
+/// where it is set, as `gui.expandFocusedSidePanel` has it.
+fn side_size(panel: Panel, focused: Panel, expanded: Option<u16>, height: u16) -> Size {
+    if height >= MIN_HEIGHT_FOR_NORMAL_LAYOUT {
+        return match panel {
+            Panel::Status => Size::Fixed(3),
+            Panel::Stash if panel != focused => Size::Fixed(3),
+            _ if panel == focused => Size::Weight(expanded.unwrap_or(1)),
+            _ => Size::Weight(1),
+        };
+    }
+    if panel == focused {
+        Size::Weight(1)
+    } else if height >= MIN_HEIGHT_FOR_TALL_SQUASHED_PANELS {
+        Size::Fixed(3)
+    } else {
+        Size::Fixed(1)
+    }
+}
+
+/// A window's size in lazygit's boxlayout: fixed, or a weight of the room the fixed ones leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    Fixed(u16),
+    Weight(u16),
+}
+
+/// `area` cut along `direction` into `boxes`, as boxlayout's `ArrangeWindows` does.
+pub fn split<const N: usize>(area: Rect, direction: Direction, boxes: [Size; N]) -> [Rect; N] {
+    let space = match direction {
+        Direction::Horizontal => area.width,
+        Direction::Vertical => area.height,
+    };
+    let mut offset = 0u16;
+    box_sizes(boxes, space).map(|size| {
+        let rect = match direction {
+            Direction::Horizontal => {
+                Rect::new(area.x.saturating_add(offset), area.y, size, area.height)
+            }
+            Direction::Vertical => {
+                Rect::new(area.x, area.y.saturating_add(offset), area.width, size)
+            }
+        };
+        offset = offset.saturating_add(size);
+        // Fixed sizes can add up to more than there is room for.
+        rect.intersection(area)
+    })
+}
+
+/// boxlayout's `calcSizes`: fixed boxes take their size, as far as there is room, and weighted
+/// ones share what is left by their weights in lowest terms, the remainder handed out a cell at
+/// a time from the first, each taking at most its weight, rather than rounded.
+fn box_sizes<const N: usize>(boxes: [Size; N], space: u16) -> [u16; N] {
+    fn gcd(a: u32, b: u32) -> u32 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let weight = |size: Size| match size {
+        Size::Weight(weight) => u32::from(weight),
+        Size::Fixed(_) => 0,
+    };
+    let divisor = boxes
+        .iter()
+        .map(|&size| weight(size))
+        .filter(|&weight| weight > 0)
+        .reduce(gcd)
+        .unwrap_or(1);
+    let mut weights = boxes.map(|size| weight(size) / divisor);
+    let reserved: u32 = boxes
+        .iter()
+        .map(|size| match size {
+            Size::Fixed(fixed) => u32::from(*fixed),
+            Size::Weight(_) => 0,
+        })
+        .sum();
+    let total: u32 = weights.iter().sum();
+    let room = u32::from(space).saturating_sub(reserved);
+    let unit = room.checked_div(total).unwrap_or(0);
+    let mut extra = room.checked_rem(total).unwrap_or(0);
+    let mut sizes = boxes.map(|size| match size {
+        Size::Fixed(fixed) => u32::from(fixed.min(space)),
+        Size::Weight(_) => 0,
+    });
+    for (size, weight) in sizes.iter_mut().zip(&weights) {
+        if *weight > 0 {
+            *size = unit * weight;
+        }
+    }
+    // The remainder is less than the weights' total, so this hands it all out.
+    while extra > 0 {
+        for (size, weight) in sizes.iter_mut().zip(weights.iter_mut()) {
+            if *weight > 0 && extra > 0 {
+                *size += 1;
+                *weight -= 1;
+                extra -= 1;
+            }
+        }
+    }
+    sizes.map(|size| u16::try_from(size).unwrap_or(u16::MAX))
+}
+
+/// The area inside a panel's border.
+pub fn inner(area: Rect) -> Rect {
+    Block::bordered().inner(area)
+}
+
+pub fn draw(frame: &mut Frame, app: &App) {
+    let areas = app.areas();
+    for panel in Panel::ALL {
+        let area = areas.panel(panel);
+        let border = panel_border(app, panel);
+        let height = usize::from(inner(area).height);
+        let lines = match app.view(panel) {
+            View::Status => vec![status_line(app)],
+            View::Files => file_lines(app, height),
+            View::Worktrees => worktree_lines(app, height),
+            View::Submodules => app
+                .submodules
+                .visible(height)
+                .map(|submodule| Line::styled(submodule.name.clone(), app.theme.default_text))
+                .collect(),
+            View::Commits | View::BranchCommits => commit_lines(app, panel, height),
+            View::CommitFiles => app
+                .commit_files
+                .as_ref()
+                .map(|commit_files| commit_file_lines(app, commit_files, area))
+                .unwrap_or_default(),
+            View::Reflog => reflog_lines(app, height),
+            View::LocalBranches | View::Remotes | View::RemoteBranches | View::Tags => {
+                branch_lines(app, height)
+            }
+            View::Stash => stash_lines(app, height),
+        };
+        let left = if app.focused == panel {
+            app.side_left
+        } else {
+            0
+        };
+        let width = inner(area).width.into();
+        let scrolled_lines: Vec<Line> = lines
+            .iter()
+            .map(|line| scrolled(line, left, width))
+            .collect();
+        let text = Paragraph::new(scrolled_lines).style(app.theme.default_text);
+        frame.render_widget(text.block(panel_block(border, area.height)), area);
+        draw_title(frame, area, panel_title(app, panel), border);
+        if app.view(panel) == View::Files && app.files.shown_only().is_some() {
+            draw_subtitle(frame, area, "(only conflicting)", border);
+        }
+        if let Some(list) = app.list(panel) {
+            let len = app.list_len(panel);
+            let index = if len == 0 { 0 } else { list.selected + 1 };
+            draw_list_footer(frame, area, &format!("{index} of {len}"), border);
+            let rows = app.commit_rows(panel).map_or(len, |rows| rows.len());
+            draw_scrollbar(frame, area, rows, list.offset, border);
+            if has_rows(app, panel) {
+                highlight_selected(frame, app, panel, list, inner(area));
+            }
+        }
+        if let Some((search, cursor)) = app.search(Searched::View(app.view(panel))) {
+            let current = search.current(cursor);
+            for (y, (line, area)) in lines.iter().zip(inner(area).rows()).enumerate() {
+                let Some(row) = app.item_at(panel, y) else {
+                    continue;
+                };
+                let text: String = line.spans.iter().map(|span| &*span.content).collect();
+                let marks = search.marks(row, &text, current);
+                highlight_matches(frame, app, area, left, &text, marks.into_iter());
+            }
+        }
+    }
+    for pane in PaneId::ALL {
+        if let Some(area) = app.pane_area(pane) {
+            draw_pane(frame, app, pane, area);
+            draw_title(frame, area, pane_title(app, pane), pane_border(app, pane));
+            // As the fork's `IgnoringWhitespaceSubTitle`, on whatever diff the pane shows.
+            if app.config.git.ignore_whitespace_in_diff_view && app.shown_merge().is_none() {
+                draw_subtitle(frame, area, "(ignoring whitespace)", pane_border(app, pane));
+            }
+            draw_pane_scrollbar(frame, app, pane, area);
+        }
+    }
+    if let Some(area) = app.areas().extras {
+        draw_command_log(frame, app, area);
+    }
+    // As lazygit's information view: the mode under way, else the version.
+    let information_line =
+        mode_status(app).unwrap_or_else(|| Line::styled(crate::VERSION, app.theme.default_text));
+    let version_width = u16::try_from(information_line.width()).unwrap_or_default();
+    let [options, information] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(version_width)])
+            .spacing(1)
+            .areas(areas.footer);
+    let mut footer: Vec<Span> = Vec::new();
+    if let Some(shown) = app.statuses.shown() {
+        let palette = app.theme.palette;
+        let (text, color) = match shown.kind {
+            status::Kind::Waiting => (format!("{} {}", shown.message, spinner()), palette.cyan),
+            status::Kind::Toast => (shown.message.clone(), palette.cyan),
+            status::Kind::ErrorToast => (shown.message.clone(), palette.red),
+        };
+        footer.extend([Span::styled(text, Style::new().fg(color)), Span::raw(" ")]);
+    }
+    let hints_width = usize::from(options.width).saturating_sub(Line::from(footer.clone()).width());
+    match &app.notice {
+        Some(notice) => footer.extend([
+            Span::styled(notice.as_str(), Style::new().fg(app.theme.palette.red)),
+            Span::raw(" "),
+        ]),
+        None if app.menu_filter().is_some() => footer.extend(hints(app, hints_width)),
+        None if app.prompt.is_some() => {}
+        None => footer.extend(search_status(app).unwrap_or_else(|| hints(app, hints_width))),
+    }
+    let footer = Line::from(footer);
+    if let Some(prompt) = app.prompt.as_ref().filter(|_| app.menu_filter().is_none()) {
+        let width = u16::try_from(footer.width()).unwrap_or(u16::MAX);
+        let [status, input] = Layout::horizontal([Constraint::Length(width), Constraint::Min(30)])
+            .areas(areas.footer);
+        frame.render_widget(footer, status);
+        draw_search_prompt(frame, app, prompt, input);
+    } else {
+        frame.render_widget(footer, options);
+        frame.render_widget(Paragraph::new(information_line), information);
+    }
+    let body = app.body_area();
+    match &app.popup {
+        Some(Popup::Consumers(popup)) => draw_consumers(frame, app, popup, body),
+        Some(Popup::Confirm { title, prompt, .. }) => {
+            draw_message(frame, app, title, prompt, 0, body);
+        }
+        Some(Popup::Alert {
+            title,
+            message,
+            offset,
+        }) => draw_message(frame, app, title, message, *offset, body),
+        Some(Popup::CommitMessage(popup)) => draw_commit_message(frame, app, popup, body),
+        Some(Popup::Prompt { title, input, .. }) => {
+            draw_prompt(frame, app, title, input, false, body);
+        }
+        Some(Popup::Credential { credential, input }) => {
+            let title = match credential {
+                Credential::Username => "Username",
+                Credential::Password => "Password",
+                Credential::Passphrase => "Enter passphrase for SSH key",
+                Credential::Pin => "Enter PIN for SSH key",
+                Credential::Token => "Enter Token for SSH key",
+            };
+            draw_prompt(frame, app, title, input, credential.is_secret(), body);
+        }
+        Some(Popup::Menu(menu)) => draw_menu(frame, app, menu, body),
+        None => {}
+    }
+}
+
+/// How often lazygit's default `gui.spinner` turns.
+pub const SPINNER_RATE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// What is under way on an item of a list, as lazygit's `ItemOperationToString`, with a spinner.
+fn operation_span(app: &App, operation: &str) -> Span<'static> {
+    Span::styled(
+        format!("{operation} {}", spinner()),
+        Style::new().fg(app.theme.palette.cyan),
+    )
+}
+
+/// lazygit's default `gui.spinner` frame for now.
+fn spinner() -> char {
+    const FRAMES: [char; 4] = ['|', '/', '-', '\\'];
+    let ticks = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() / SPINNER_RATE.as_millis());
+    FRAMES[usize::try_from(ticks % 4).unwrap_or_default()]
+}
+
+fn first(binding: &Keybinding) -> Option<String> {
+    binding.first().map(ToString::to_string)
+}
+
+/// lazygit's options bar, naming each action's first key, cut after the last hint that fits in
+/// `width`.
+fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
+    let keys = &app.config.keybinding;
+    let hints: Vec<(&str, Option<String>)> = match &app.popup {
+        Some(Popup::Consumers(_)) => vec![
+            ("Open", first(&keys.universal.confirm)),
+            ("Change depth", Some("d".to_owned())),
+            ("Close", first(&keys.universal.return_)),
+        ],
+        Some(Popup::Confirm { .. }) => vec![
+            ("Confirm", first(&keys.universal.confirm)),
+            ("Cancel", first(&keys.universal.return_)),
+        ],
+        Some(Popup::Alert { .. }) => vec![("Close", first(&keys.universal.return_))],
+        Some(Popup::Menu(_)) => vec![
+            ("Execute", first(&keys.universal.confirm)),
+            ("Close", first(&keys.universal.return_)),
+        ],
+        Some(Popup::Prompt { .. } | Popup::Credential { .. }) => vec![
+            ("Confirm", first(&keys.universal.confirm)),
+            ("Close", first(&keys.universal.return_)),
+        ],
+        Some(Popup::CommitMessage(popup)) => vec![
+            (
+                "Commit",
+                first(if popup.in_description {
+                    &keys.universal.confirm_in_editor
+                } else {
+                    &keys.universal.confirm
+                }),
+            ),
+            ("Toggle focus", first(&keys.universal.toggle_panel)),
+            ("Close", first(&keys.universal.return_)),
+        ],
+        None => focused_hints(app)
+            .into_iter()
+            .chain([("Keybindings", first(&keys.universal.option_menu))])
+            .collect(),
+    };
+    let style = app.theme.options_text;
+    let hints: Vec<Span> = mode_hints(app)
+        .into_iter()
+        .chain(hints.into_iter().map(|(action, key)| (action, key, style)))
+        .filter_map(|(action, key, style)| Some(Span::styled(format!("{action}: {}", key?), style)))
+        .collect();
+    fit_hints(hints, style, width)
+}
+
+/// The keys for what is under way, coloured to stand out, as lazygit's mode-specific keybindings.
+/// They do nothing in a popup, so unlike lazygit's they don't show over one.
+fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
+    if app.popup.is_some() {
+        return Vec::new();
+    }
+    let keys = &app.config.keybinding;
+    let palette = app.theme.palette;
+    let pastes = !app.main_focused
+        && !app.command_log.focused
+        && app.view(app.focused) == View::Commits
+        && !app.copied.shown().is_empty();
+    [
+        app.patch.is_some().then_some((
+            "View custom patch options",
+            &keys.universal.create_patch_options_menu,
+            palette.yellow,
+        )),
+        app.operation.map(|operation| {
+            (
+                operation_words(operation).view_options,
+                &keys.universal.create_rebase_options_menu,
+                palette.yellow,
+            )
+        }),
+        pastes.then_some((
+            "Paste (cherry-pick)",
+            &keys.commits.paste_commits,
+            palette.cyan,
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(hint, binding, color)| (hint, first(binding), Style::new().fg(color)))
+    .collect()
+}
+
+/// The hints that fit in `width`, as lazygit's `formatBindingInfos` joins them, ending in `| …`
+/// where some are left out. Unlike lazygit's, it leaves room for that ellipsis, which would
+/// otherwise run past the edge itself.
+fn fit_hints(hints: Vec<Span<'static>>, style: Style, width: usize) -> Vec<Span<'static>> {
+    const SEPARATOR: &str = " | ";
+    const MORE: &str = " | …";
+    let count = hints.len();
+    let mut used = 0;
+    let mut fitted = Vec::new();
+    for (index, hint) in hints.into_iter().enumerate() {
+        let more = Span::styled(MORE, style);
+        let reserve = if index + 1 < count { more.width() } else { 0 };
+        if index > 0 {
+            if used + SEPARATOR.len() + hint.width() + reserve > width {
+                fitted.push(more);
+                break;
+            }
+            fitted.push(Span::styled(SEPARATOR, style));
+            used += SEPARATOR.len();
+        }
+        used += hint.width();
+        fitted.push(hint);
+    }
+    fitted
+}
+
+/// The bindings lazygit shows on screen for the focused panel or diff, those poorgit has, in
+/// lazygit's order; left out where they wouldn't do anything, as lazygit leaves out disabled
+/// ones.
+fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
+    let keys = &app.config.keybinding;
+    let universal = &keys.universal;
+    if app.main_focused {
+        if app.shown_merge().is_some() {
+            return vec![
+                ("Pick hunk", first(&universal.select)),
+                ("Pick both hunks", first(&keys.main.pick_both_hunks)),
+                ("Previous hunk", first(&universal.prev_item)),
+                ("Next hunk", first(&universal.next_item)),
+                ("Previous conflict", first(&keys.main.prev_hunk)),
+                ("Next conflict", first(&keys.main.next_hunk)),
+                ("Undo", first(&universal.undo)),
+                ("Edit file", first(&universal.edit)),
+                (
+                    "View merge conflict options",
+                    first(&keys.files.open_merge_options),
+                ),
+            ];
+        }
+        let pane = app.pane(app.focused_pane);
+        let staging = app.diffs_files();
+        let has_entities = crate::selection::has_entities(&pane.select_rows());
+        let entities = staging && has_entities;
+        let consumers = has_entities
+            && pane
+                .shown
+                .as_ref()
+                .and_then(|shown| shown.request.renderer)
+                .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
+                .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty());
+        let stage = (staging || app.patch_source(PaneId::Main).is_some())
+            .then(|| app.describe(Action::Stage))
+            .flatten();
+        let entity_hint = |action| entities.then(|| app.describe(action)).flatten();
+        return [
+            (
+                app.shows(PaneId::Secondary).then_some("Switch diff pane"),
+                first(&universal.toggle_panel),
+            ),
+            (app.select_mode_hint(), first(&keys.main.toggle_select_hunk)),
+            (stage, first(&universal.select)),
+            (
+                entity_hint(Action::StageEntity),
+                first(&keys.main.stage_entity),
+            ),
+            (
+                entity_hint(Action::StageChangeUnit),
+                first(&keys.main.stage_change_unit),
+            ),
+            (
+                consumers.then_some("Show consumers"),
+                first(&keys.main.show_consumers),
+            ),
+            (app.escape_hint(), first(&universal.return_)),
+        ]
+        .into_iter()
+        .filter_map(|(action, key)| Some((action?, key)))
+        .collect();
+    }
+    app.view_hints()
+        .into_iter()
+        .map(|(hint, binding)| (hint, first(binding)))
+        .collect()
+}
+
+fn panel_border(app: &App, panel: Panel) -> Style {
+    if app.focused == panel && !app.main_focused {
+        focused_border(app, Searched::View(app.view(panel)))
+    } else {
+        app.theme.inactive_border
+    }
+}
+
+/// The border of what has focus, as lazygit's while it is `searched` or not.
+fn focused_border(app: &App, searched: Searched) -> Style {
+    if app.filter(searched).is_some() || app.search(searched).is_some() {
+        app.theme.searching_border
+    } else {
+        app.theme.active_border
+    }
+}
+
+/// lazygit's status of the filter or search of what has focus, with the keys it takes.
+fn search_status(app: &App) -> Option<Vec<Span<'static>>> {
+    let searched = app.searched()?;
+    let keys = &app.config.keybinding.universal;
+    let (status, hints) = if let Some(filter) = app.filter(searched) {
+        (
+            format!("Filter: matches for '{}' ", filter.text),
+            vec![(&keys.return_, "Exit filter mode")],
+        )
+    } else {
+        let (search, cursor) = app.search(searched)?;
+        let exit = (&keys.return_, "Exit search mode");
+        match search.len() {
+            0 => (
+                format!("Search: No matches for '{}' ", search.text),
+                vec![exit],
+            ),
+            count => (
+                format!(
+                    "Search: matches for '{}' ({} of {count}) ",
+                    search.text,
+                    search.current(cursor) + 1
+                ),
+                vec![
+                    (&keys.next_match, "Next match"),
+                    (&keys.prev_match, "Previous match"),
+                    exit,
+                ],
+            ),
+        }
+    };
+    let hints: Vec<String> = hints
+        .into_iter()
+        .filter_map(|(binding, hint)| Some(format!("{}: {hint}", first(binding)?)))
+        .collect();
+    Some(vec![
+        Span::styled(status, Style::new().fg(app.theme.palette.cyan)),
+        Span::styled(hints.join(", "), app.theme.options_text),
+    ])
+}
+
+fn draw_search_prompt(frame: &mut Frame, app: &App, prompt: &SearchPrompt, area: Rect) {
+    let prefix = if prompt.searched.is_filtered() {
+        "Filter: "
+    } else {
+        "Search: "
+    };
+    let [label, input] =
+        Layout::horizontal([Constraint::Length(8), Constraint::Fill(1)]).areas(area);
+    let cyan = Style::new().fg(app.theme.palette.cyan);
+    frame.render_widget(Line::styled(prefix, cyan), label);
+    draw_text_input(frame, app, &prompt.input, input, true);
+}
+
+/// Highlights the `marks` in `text`, which `area` shows from column `left`: what was found, in
+/// order, and whether it is current. They are drawn over the selection, as the match gone to is
+/// selected.
+fn highlight_matches(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    left: usize,
+    text: &str,
+    marks: impl Iterator<Item = (Range<usize>, bool)>,
+) {
+    let width = |range| text.get(range).map_or(0, str::width);
+    let right = left + usize::from(area.width);
+    // Where the last match ends, and on which column: a line can have thousands.
+    let (mut measured, mut column) = (0, 0);
+    for (found, is_current) in marks {
+        let start = column + width(measured..found.start);
+        if start >= right {
+            break;
+        }
+        measured = found.end;
+        column = start + width(found);
+        let columns = start.max(left)..column.min(right);
+        if columns.is_empty() {
+            continue;
+        }
+        let palette = app.theme.palette;
+        let color = if is_current {
+            palette.cyan
+        } else {
+            palette.yellow
+        };
+        if let (Ok(x), Ok(width)) = (
+            u16::try_from(columns.start - left),
+            u16::try_from(columns.len()),
+        ) {
+            let cells = Rect::new(area.x + x, area.y, width, 1);
+            let style = Style::new().fg(Color::Black).bg(color);
+            frame
+                .buffer_mut()
+                .set_style(cells, style.remove_modifier(Modifier::REVERSED));
+        }
+    }
+}
+
+fn panel_block(border: Style, height: u16) -> Block<'static> {
+    // A squashed panel is only its title row, drawn as gocui draws a frame with no inside.
+    let block = if height == 1 {
+        Block::new()
+            .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)
+            .border_set(border::Set {
+                top_left: "╶",
+                top_right: "╴",
+                ..border::ROUNDED
+            })
+    } else {
+        Block::bordered().border_type(BorderType::Rounded)
+    };
+    block.border_style(border)
+}
+
+/// Draws `subtitle` on `area`'s top border as gocui's `drawSubtitle` does: five columns short of
+/// the corner, over the end of a title too long for both.
+fn draw_subtitle(frame: &mut Frame, area: Rect, subtitle: &str, border: Style) {
+    let width = u16::try_from(Span::raw(subtitle).width()).unwrap_or(u16::MAX);
+    // gocui's `x1 - 5 - width`, `x1` being the corner's column.
+    let Some(start) = area.right().checked_sub(6 + width).filter(|&x| x >= area.x) else {
+        return;
+    };
+    let row = Rect::new(start, area.y, width, 1);
+    frame.render_widget(Paragraph::new(subtitle).style(border), row);
+}
+
+/// Draws `title` on `area`'s top border as gocui does: after a line, and cut a column short of
+/// the corner so that a line is left before it.
+fn draw_title(frame: &mut Frame, area: Rect, title: Line<'static>, border: Style) {
+    if area.width < 4 || area.height == 0 {
+        return;
+    }
+    let mut spans = vec![Span::raw("─")];
+    spans.extend(title.spans);
+    let row = Rect::new(area.x + 1, area.y, area.width - 3, 1);
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(border), row);
+}
+
+/// gocui's list footer, such as `1 of 7`, on `area`'s bottom border, ending a column short of the
+/// corner; on a squashed panel's only row, that is over its title.
+fn draw_list_footer(frame: &mut Frame, area: Rect, footer: &str, border: Style) {
+    let width = u16::try_from(Span::raw(footer).width()).unwrap_or(u16::MAX);
+    let Some(x) = area
+        .right()
+        .checked_sub(width.saturating_add(2))
+        .filter(|&x| x >= area.x)
+    else {
+        return;
+    };
+    let row = Rect::new(x, area.bottom().saturating_sub(1), width, 1);
+    frame.render_widget(Paragraph::new(footer).style(border), row);
+}
+
+/// gocui's `calcScrollbar`: where the thumb starts in a scroll area `area` rows tall, and how
+/// tall it is, for a view `page` rows tall at `position` in `list` rows.
+fn scrollbar(list: usize, page: usize, position: usize, area: usize) -> (usize, usize) {
+    let height = if page >= list {
+        area
+    } else {
+        (page as f64 / list as f64 * area as f64) as usize
+    };
+    let max_position = list.saturating_sub(page);
+    if max_position == 0 {
+        return (0, height);
+    }
+    if position >= max_position {
+        return (area.saturating_sub(height), height);
+    }
+    // Ceil, over a range a row short, so that the thumb reaches the end only at the end.
+    let range = area.saturating_sub(height + 1) as f64;
+    let start = (position as f64 / max_position as f64 * range).ceil() as usize;
+    (start, height)
+}
+
+/// gocui's scrollbar: `▐` on the rows of `area`'s right border that show where in `content` rows
+/// a view scrolled to `offset` is.
+fn draw_scrollbar(frame: &mut Frame, area: Rect, content: usize, offset: usize, border: Style) {
+    let inner = inner(area);
+    let height = usize::from(inner.height);
+    if height < 2 || height >= content {
+        return;
+    }
+    let (start, size) = scrollbar(content, height, offset, height - 1);
+    let x = area.right().saturating_sub(1);
+    // As gocui's, the thumb takes a row more than its height.
+    for row in (start..=start + size).take_while(|&row| row < height) {
+        let Ok(row) = u16::try_from(row) else {
+            break;
+        };
+        if let Some(cell) = frame.buffer_mut().cell_mut((x, inner.y + row)) {
+            cell.set_symbol("▐").set_style(border);
+        }
+    }
+}
+
+/// The scrollbar of a diff pane, or of the merge view in it.
+fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
+    let border = pane_border(app, id);
+    if let Some(merge) = app.shown_merge().filter(|_| id == PaneId::Main) {
+        draw_scrollbar(frame, area, merge.lines().len(), merge.offset, border);
+        return;
+    }
+    let pane = app.pane(id);
+    let rows = pane.shown.as_ref().map_or(0, |shown| shown.height());
+    // A diff scrolls until its last row is at the top, as lazygit's default
+    // `gui.scrollPastBottom` lets it, so there is a page more to scroll through than its rows.
+    let page = usize::from(inner(area).height);
+    let content = (rows + page).saturating_sub(1);
+    draw_scrollbar(frame, area, content, pane.offset, border);
+}
+
+/// lazygit's `[key]─` before a title, naming the key that focuses it.
+fn jump_label(app: &App, binding: Option<&Keybinding>) -> Option<Span<'static>> {
+    binding
+        .filter(|_| app.config.gui.show_panel_jumps)
+        .and_then(first)
+        .map(|key| Span::raw(format!("[{key}]─")))
+}
+
+/// The pane's title, after `[0]` on the pane `universal.focusMainView` focuses.
+fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
+    let label = jump_label(app, Some(&app.config.keybinding.universal.focus_main_view))
+        .filter(|_| app.main_view_pane() == pane);
+    Line::from_iter(label.into_iter().chain([Span::raw(app.pane_title(pane))]))
+}
+
+/// The panel's jump label and title; the branches panel's tabs, the shown one highlighted as
+/// lazygit's window title has them.
+fn panel_title(app: &App, panel: Panel) -> Line<'static> {
+    let number = jump_label(
+        app,
+        app.config
+            .keybinding
+            .universal
+            .jump_to_block
+            .get(panel.index()),
+    );
+    if app.view(panel) == View::CommitFiles {
+        return Line::from_iter(
+            number
+                .into_iter()
+                .chain([Span::raw(app.panel_title(panel))]),
+        );
+    }
+    if app.view(panel) == View::BranchCommits
+        && let Some(branch_commits) = &app.branch_commits
+    {
+        let title = format!("Commits ({})", branch_commits.of.title());
+        return Line::from_iter(number.into_iter().chain([Span::raw(title)]));
+    }
+    let remote_branches = app
+        .remote_branches
+        .as_ref()
+        .map(|open| format!("Remote branches ({})", open.remote));
+    let tabs: Vec<(String, bool)> = match panel {
+        Panel::Files => vec![
+            ("Files".into(), app.files_tab == FilesTab::Files),
+            ("Worktrees".into(), app.files_tab == FilesTab::Worktrees),
+            ("Submodules".into(), app.files_tab == FilesTab::Submodules),
+        ],
+        Panel::Branches => vec![
+            (
+                "Local branches".into(),
+                app.branches_tab == BranchesTab::Local,
+            ),
+            (
+                remote_branches.unwrap_or_else(|| "Remotes".into()),
+                app.branches_tab == BranchesTab::Remotes,
+            ),
+            ("Tags".into(), app.branches_tab == BranchesTab::Tags),
+        ],
+        Panel::Commits => vec![
+            ("Commits".into(), app.commits_tab == CommitsTab::Commits),
+            ("Reflog".into(), app.commits_tab == CommitsTab::Reflog),
+        ],
+        _ => {
+            return Line::from_iter(
+                number
+                    .into_iter()
+                    .chain([Span::raw(app.panel_title(panel))]),
+            );
+        }
+    };
+    let mut spans: Vec<Span> = number.into_iter().collect();
+    for (index, (title, shown)) in tabs.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" - "));
+        }
+        spans.push(if shown {
+            Span::styled(
+                title,
+                Style::new()
+                    .fg(app.theme.palette.green)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::raw(title)
+        });
+    }
+    Line::from(spans)
+}
+
+/// The worktrees, as lazygit's `GetWorktreeDisplayString`: `*` by the one open, then each
+/// one's name and branch, or the commit a detached one is at.
+fn worktree_lines(app: &App, height: usize) -> Vec<Line<'static>> {
+    let palette = app.theme.palette;
+    app.worktrees
+        .visible(height)
+        .map(|worktree| {
+            let mut spans = vec![
+                Span::styled(
+                    if worktree.current { "  *" } else { "   " },
+                    Style::new().fg(palette.green),
+                ),
+                Span::raw(" "),
+            ];
+            spans.extend(icon_before(
+                app.icons().map(|icons| icons.linked_worktree(false)),
+                app.theme.default_text,
+            ));
+            spans.extend([
+                Span::styled(worktree.name.clone(), app.theme.default_text),
+                Span::raw(" "),
+                match &worktree.branch {
+                    Some(branch) => Span::styled(branch.clone(), Style::new().fg(palette.cyan)),
+                    None => Span::styled(
+                        format!("HEAD detached at {}", worktree.head),
+                        Style::new().fg(palette.yellow),
+                    ),
+                },
+            ]);
+            if worktree.main {
+                spans.push(Span::styled(" (main worktree)", app.theme.default_text));
+            }
+            if let Some(operation) = app
+                .statuses
+                .on(&status::Item::Worktree(worktree.path.clone()))
+            {
+                spans.extend([Span::raw(" "), operation_span(app, operation)]);
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// `HEAD`'s reflog: each entry's commit in blue, and why `HEAD` moved there.
+fn reflog_lines(app: &App, height: usize) -> Vec<Line<'static>> {
+    app.reflog
+        .visible(height)
+        .map(|entry| {
+            Line::from(vec![
+                Span::styled(
+                    entry.hash.chars().take(8).collect::<String>(),
+                    if app.copied.shown().contains(&entry.hash) {
+                        app.theme.cherry_picked_commit
+                    } else {
+                        Style::new().fg(app.theme.palette.blue)
+                    },
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    if app.config.git.parse_emoji {
+                        emojize(&entry.message)
+                    } else {
+                        entry.message.clone()
+                    },
+                    app.theme.default_text,
+                ),
+            ])
+        })
+        .collect()
+}
+
+/// The stash's entries: how long ago each was made, and its message.
+fn stash_lines(app: &App, height: usize) -> Vec<Line<'static>> {
+    app.stash
+        .visible(height)
+        .map(|StashEntry(entry)| {
+            let mut spans = vec![
+                Span::styled(
+                    format!("{:<3}", branches::time_ago(entry.timestamp)),
+                    Style::new().fg(app.theme.palette.cyan),
+                ),
+                Span::raw(" "),
+            ];
+            spans.extend(icon_before(
+                app.icons().map(|_| icons::STASH),
+                app.theme.default_text,
+            ));
+            spans.push(Span::styled(entry.message.clone(), app.theme.default_text));
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// An icon in `style` and a space after it, if there is one to show.
+fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
+    icon.map(|icon| vec![Span::styled(icon, style), Span::raw(" ")])
+        .unwrap_or_default()
+}
+
+/// The branches panel's tab: the local branches, the remotes, or a remote's branches.
+fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
+    match app.view(Panel::Branches) {
+        View::Tags => app
+            .tags
+            .visible(height)
+            .map(|tag| {
+                let mut spans =
+                    icon_before(app.icons().map(|_| icons::TAG), app.theme.default_text);
+                spans.push(Span::styled(tag.name.clone(), app.theme.default_text));
+                // As lazygit's `getTagDisplayStrings`, before the message.
+                if let Some(operation) = app.statuses.on(&status::Item::Tag(tag.name.clone())) {
+                    spans.extend([Span::raw(" "), operation_span(app, operation)]);
+                }
+                spans.extend([
+                    Span::raw(" "),
+                    Span::styled(
+                        tag.message.clone(),
+                        Style::new().fg(app.theme.palette.yellow),
+                    ),
+                ]);
+                Line::from(spans)
+            })
+            .collect(),
+        View::LocalBranches => {
+            let width = usize::from(inner(app.areas().panel(Panel::Branches)).width);
+            let main_branches = &app.config.git.main_branches;
+            app.branches
+                .visible(height)
+                .map(|branch| {
+                    let pull_request = if app.pull_requests.any() {
+                        branches::PullRequestColumn::Of(
+                            app.pull_requests.shown(&branch.name, main_branches),
+                        )
+                    } else {
+                        branches::PullRequestColumn::Absent
+                    };
+                    branches::branch_line(
+                        branch,
+                        &app.worktrees.items,
+                        pull_request,
+                        width,
+                        app.branch_operation(&branch.name)
+                            .map(|operation| operation_span(app, operation)),
+                        app.branch_look(),
+                    )
+                })
+                .collect()
+        }
+        View::Remotes => app
+            .remotes
+            .visible(height)
+            .map(|remote| {
+                let icon = app.icons().map(|icons| icons.remote(&remote.url));
+                let mut spans = icon_before(icon, app.theme.default_text);
+                spans.extend([
+                    Span::styled(remote.name.clone(), app.theme.default_text),
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("{} branches", remote.branches.len()),
+                        Style::new().fg(app.theme.palette.blue),
+                    ),
+                ]);
+                if let Some(operation) = app.statuses.on(&status::Item::Remote(remote.name.clone()))
+                {
+                    spans.extend([Span::raw(" "), operation_span(app, operation)]);
+                }
+                Line::from(spans)
+            })
+            .collect(),
+        View::RemoteBranches => app
+            .remote_branches
+            .iter()
+            .flat_map(|open| {
+                open.branches.visible(height).map(|branch| {
+                    (
+                        status::Item::remote_branch(&open.remote, &branch.name),
+                        branch,
+                    )
+                })
+            })
+            .map(|(item, branch)| {
+                let mut line = branches::remote_branch_line(branch, app.branch_look());
+                if let Some(operation) = app.statuses.on(&item) {
+                    line.spans
+                        .extend([Span::raw(" "), operation_span(app, operation)]);
+                }
+                line
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn status_line(app: &App) -> Line<'static> {
+    let head = match (&app.head, &app.rebased_branch) {
+        // As lazygit, the branch being rebased rather than the commit it is detached at.
+        (Some(Head::Detached(_)), Some(branch)) => branch.clone(),
+        (Some(Head::Branch(branch)), _) => branch.clone(),
+        (Some(Head::Detached(id)), None) => format!("(HEAD detached at {id})"),
+        (None, _) => String::new(),
+    };
+    let mut spans = Vec::new();
+    if let Some(operation) = app.operation {
+        spans.push(Span::styled(
+            format!("({}) ", operation_words(operation).lowercase),
+            Style::new().fg(app.theme.palette.yellow),
+        ));
+    }
+    spans.extend([
+        Span::raw(format!("{} → ", app.repo_name)),
+        Span::styled(head, Style::new().fg(app.theme.palette.green)),
+    ]);
+    Line::from(spans)
+}
+
+fn has_rows(app: &App, panel: Panel) -> bool {
+    match app.view(panel) {
+        View::Files => app.selected_node().is_some(),
+        _ => app.list_len(panel) > 0,
+    }
+}
+
+/// lazygit's status of the mode under way, with its reset.
+fn mode_status(app: &App) -> Option<Line<'static>> {
+    let status = match (app.mode()?, app.copied.shown().len()) {
+        (Mode::MarkedBase, _) => "Marked a base commit for rebase".to_owned(),
+        (Mode::Copied, 1) => "1 commit copied".to_owned(),
+        (Mode::Copied, copied) => format!("{copied} commits copied"),
+    };
+    let cyan = Style::new().fg(app.theme.palette.cyan);
+    Some(Line::from(vec![
+        Span::styled(format!("{status} "), cyan),
+        Span::styled(crate::app::RESET, cyan.add_modifier(Modifier::UNDERLINED)),
+    ]))
+}
+
+/// The visible commits of those `panel` lists, the selected one's lines in the graph highlighted
+/// while it has focus. While commits are dragged, the stack's branches are among them, as a line
+/// across the hash column and their names in yellow, and a cyan marker where the commits go, lined
+/// up with the subjects, as the lazygit fork draws them.
+fn commit_lines(app: &App, panel: Panel, height: usize) -> Vec<Line<'static>> {
+    let (listed, graph, branch_heads, options) = match (app.view(panel), &app.branch_commits) {
+        (View::BranchCommits, Some(branch_commits)) => (
+            &branch_commits.commits,
+            &branch_commits.graph,
+            &branch_commits.stack_branch_heads,
+            commits::LineOptions {
+                marked_base: None,
+                local_from: branch_commits.local_from,
+                ..app.commit_line_options()
+            },
+        ),
+        _ => (
+            &app.commits,
+            &app.commit_graph,
+            &app.stack_branch_heads,
+            app.commit_line_options(),
+        ),
+    };
+    let offset = listed.list.offset;
+    let shown: Vec<CommitRow> = match app.commit_rows(panel) {
+        Some(rows) => {
+            let first = first_row_shown(&rows, offset);
+            rows.into_iter().skip(first).take(height).collect()
+        }
+        None => (offset..listed.items.len())
+            .take(height)
+            .map(CommitRow::Commit)
+            .collect(),
+    };
+    let count = shown
+        .iter()
+        .filter(|row| matches!(row, CommitRow::Commit(_)))
+        .count();
+    let commits = &listed.items[..(offset + count).min(listed.items.len())];
+    let selected = listed
+        .selected()
+        .filter(|_| app.focused == panel)
+        .map(|commit| commit.hash.as_str());
+    let mut lines =
+        commits::lines(commits, graph, offset, selected, branch_heads, &options).into_iter();
+    let stack = LazyCell::new(|| app.update_ref_branches());
+    let indent = LazyCell::new(|| commits::graph_column(commits, offset, &options));
+    shown
+        .iter()
+        .map(|row| match *row {
+            CommitRow::Commit(_) => lines.next().unwrap_or_default(),
+            CommitRow::Branch { index, row } => {
+                let name = stack
+                    .get(index)
+                    .and_then(|branches| branches.get(row))
+                    .map_or("", String::as_str);
+                let icon_column = if options.icons.is_some() { "  " } else { "" };
+                let branch_icon = options
+                    .icons
+                    .map(|icons| format!("{} ", icons.branch()))
+                    .unwrap_or_default();
+                let rule = "─".repeat(
+                    usize::try_from(options.hash_length)
+                        .ok()
+                        .filter(|&length| length > 0)
+                        .unwrap_or(4),
+                );
+                Line::from(vec![
+                    Span::raw(format!("{icon_column}{rule} ")),
+                    Span::styled(
+                        format!("{branch_icon}{name}"),
+                        Style::new().fg(app.theme.palette.yellow),
+                    ),
+                ])
+            }
+            CommitRow::Heading { name, .. } => {
+                Line::styled(format!("─── {name}"), app.theme.default_text)
+            }
+            CommitRow::Drop(_) => Line::from(vec![
+                Span::raw(" ".repeat(*indent)),
+                Span::styled(
+                    "━━━━━━ drop here ━━━━━━",
+                    Style::new()
+                        .fg(app.theme.palette.cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+        })
+        .collect()
+}
+
+/// As lazygit's `getCommitFileLine`: each file's status in its colour, then its name, or with
+/// the custom patch built from the commit, whether all of it (green ●) or some (yellow ◐) is in
+/// the patch.
+fn commit_file_lines(app: &App, commit_files: &CommitFiles, area: Rect) -> Vec<Line<'static>> {
+    let palette = app.theme.palette;
+    let tree = &commit_files.files;
+    let patch = app
+        .patch
+        .as_ref()
+        .filter(|patch| patch.commit == commit_files.hash);
+    tree.rows()
+        .iter()
+        .skip(commit_files.list.offset)
+        .take(usize::from(inner(area).height))
+        .map(|row| {
+            let in_patch = patch.map_or(FileInPatch::None, |patch| {
+                let statuses: Vec<FileInPatch> = row
+                    .node
+                    .files()
+                    .map(|file| patch.file_status(&file.path.to_string()))
+                    .collect();
+                if statuses.iter().all(|&status| status == FileInPatch::Whole) {
+                    FileInPatch::Whole
+                } else if statuses.iter().all(|&status| status == FileInPatch::None) {
+                    FileInPatch::None
+                } else {
+                    FileInPatch::Part
+                }
+            });
+            let name_style = match in_patch {
+                FileInPatch::Whole => Style::new().fg(palette.green),
+                FileInPatch::Part => Style::new().fg(palette.yellow),
+                FileInPatch::None => app.theme.default_text,
+            };
+            let mut spans = vec![Span::raw("  ".repeat(row.depth))];
+            match &row.node.file {
+                None => {
+                    let arrow = if tree.is_collapsed(row.node) {
+                        COLLAPSED_ARROW
+                    } else {
+                        EXPANDED_ARROW
+                    };
+                    spans.push(Span::styled(format!("{arrow} "), name_style));
+                }
+                Some(_) if in_patch == FileInPatch::Whole => {
+                    spans.push(Span::styled("● ", name_style));
+                }
+                Some(_) if in_patch == FileInPatch::Part => {
+                    spans.push(Span::styled("◐ ", name_style));
+                }
+                Some(file) => {
+                    let status = file.short_status[0];
+                    let style = match status {
+                        b'A' => Style::new().fg(palette.green),
+                        b'M' | b'R' => Style::new().fg(palette.yellow),
+                        b'D' => app.theme.unstaged_changes,
+                        b'C' => Style::new().fg(palette.cyan),
+                        b'T' => Style::new().fg(palette.magenta),
+                        _ => app.theme.default_text,
+                    };
+                    spans.push(Span::styled(format!("{} ", char::from(status)), style));
+                }
+            }
+            spans.extend(file_icon(app, row, false, Style::new()));
+            spans.push(Span::styled(row.name.to_string(), name_style));
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn file_lines(app: &App, height: usize) -> Vec<Line<'static>> {
+    app.files
+        .rows()
+        .iter()
+        .skip(app.files_list.offset)
+        .take(height)
+        .map(|row| file_line(app, row))
+        .collect()
+}
+
+/// lazygit's `selectedLineBgColor` across the panel's width on each selected row, or bold while
+/// it isn't focused.
+fn highlight_selected(frame: &mut Frame, app: &App, panel: Panel, list: &ListState, area: Rect) {
+    let style = if app.focused == panel {
+        app.theme.selected_line
+    } else {
+        app.theme.inactive_selected_line
+    };
+    let selected = list.selected_range();
+    let rows: Vec<usize> = match app.commit_rows(panel) {
+        Some(rows) => rows[first_row_shown(&rows, list.offset)..]
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, CommitRow::Commit(index) if selected.contains(index)))
+            .map(|(row, _)| row)
+            .collect(),
+        None => (selected.start().saturating_sub(list.offset)
+            ..(selected.end() + 1).saturating_sub(list.offset))
+            .collect(),
+    };
+    for row in rows {
+        if let Ok(row) = u16::try_from(row)
+            && row < area.height
+        {
+            frame
+                .buffer_mut()
+                .set_style(Rect::new(area.x, area.y + row, area.width, 1), style);
+        }
+    }
+}
+
+/// As lazygit's `getFileLine`: green once all of it is staged, yellow while only some is.
+fn file_line(app: &App, row: &Row) -> Line<'static> {
+    let staged = row.node.files().any(File::has_staged_changes);
+    let unstaged = row.node.files().any(File::has_unstaged_changes);
+    let palette = app.theme.palette;
+    let name_style = match (staged, unstaged) {
+        (true, false) => Style::new().fg(palette.green),
+        (true, true) => Style::new().fg(palette.yellow),
+        _ => app.theme.default_text,
+    };
+    let mut spans = vec![Span::raw("  ".repeat(row.depth))];
+    match &row.node.file {
+        None => {
+            let arrow = if app.files.is_collapsed(row.node) {
+                COLLAPSED_ARROW
+            } else {
+                EXPANDED_ARROW
+            };
+            spans.push(Span::styled(format!("{arrow} "), name_style));
+        }
+        Some(file) => {
+            let [index, worktree] = file.short_status;
+            let index_style = match index {
+                b'?' => app.theme.unstaged_changes,
+                b' ' => name_style,
+                _ => Style::new().fg(palette.green),
+            };
+            let worktree_style = if worktree == b' ' {
+                name_style
+            } else {
+                app.theme.unstaged_changes
+            };
+            spans.push(Span::styled(char::from(index).to_string(), index_style));
+            spans.push(Span::styled(
+                char::from(worktree).to_string(),
+                worktree_style,
+            ));
+            spans.push(Span::styled(" ", name_style));
+        }
+    }
+    let submodule = app
+        .submodules
+        .items
+        .iter()
+        .any(|submodule| *submodule.path.as_os_str().as_encoded_bytes() == row.node.path()[..]);
+    spans.extend(file_icon(app, row, submodule, name_style));
+    spans.push(Span::styled(row.name.to_string(), name_style));
+    Line::from(spans)
+}
+
+/// A file row's Nerd Font icon in its colour and a space after it, as lazygit draws one before
+/// a file's name, unless icons or file icons are off.
+fn file_icon(app: &App, row: &Row, submodule: bool, name_style: Style) -> Vec<Span<'static>> {
+    let Some(icons) = app.file_icons() else {
+        return Vec::new();
+    };
+    let kind = match &row.node.file {
+        None => FileKind::Directory,
+        Some(_) if submodule => FileKind::Submodule,
+        Some(_) => FileKind::File,
+    };
+    let icon = icons.file(&row.name.to_string(), kind);
+    vec![
+        Span::styled(icon.glyph, icon.style()),
+        Span::styled(" ", name_style),
+    ]
+}
+
+fn pane_border(app: &App, id: PaneId) -> Style {
+    if app.main_focused && app.focused_pane == id {
+        focused_border(app, Searched::Pane(id))
+    } else {
+        app.theme.inactive_border
+    }
+}
+
+fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(pane_border(app, id));
+    let height = usize::from(inner(area).height);
+    if let Some(merge) = app.shown_merge().filter(|_| id == PaneId::Main) {
+        draw_merge(frame, app, merge, block, area);
+        return;
+    }
+    let pane = app.pane(id);
+    let visible = pane.visible_rows(height);
+    let marks = app.patch_marks(id, visible.clone());
+    let width = app.diff_area(id).map_or(0, |area| area.width.into());
+    let lines: Vec<Line> = match &pane.shown {
+        Some(_) => (0..height)
+            .map_while(|screen_row| pane.line_at(screen_row))
+            .map(|(row, line)| diff_line(row, line, pane.left, width))
+            .collect(),
+        None if pane.loading => vec![Line::styled("loading...", app.theme.default_text)],
+        None => Vec::new(),
+    };
+    frame.render_widget(block, area);
+    if let Some(text) = app.diff_area(id) {
+        frame.render_widget(Paragraph::new(lines), text);
+    }
+    // As the fork's inclusion gutter: a mark beside each row with lines in the patch.
+    if let Some(marks) = marks {
+        let marks: Vec<Line> = (0..height)
+            .map_while(|screen_row| marks.get(pane.row_at(screen_row)? - visible.start))
+            .map(|&marked| {
+                Line::styled(
+                    if marked { "✓" } else { "" },
+                    Style::new().fg(app.theme.palette.green),
+                )
+            })
+            .collect();
+        let gutter = Rect {
+            width: PATCH_GUTTER_WIDTH,
+            ..inner(area)
+        };
+        frame.render_widget(Paragraph::new(marks), gutter.intersection(inner(area)));
+    }
+    // Only the pane with focus shows its selection, as in lazygit.
+    if let Some((selection, shown)) = pane
+        .selection
+        .filter(|_| app.main_focused && app.focused_pane == id)
+        .zip(pane.shown.as_ref())
+    {
+        let inner = inner(area);
+        let visible = pane.offset..pane.offset + usize::from(inner.height);
+        let selected = shown.screen_rows(selection.rows());
+        for row in selected.filter(|row| visible.contains(row)) {
+            let Ok(y) = u16::try_from(row - pane.offset) else {
+                continue;
+            };
+            let line = Rect::new(inner.x, inner.y + y, inner.width, 1);
+            frame.buffer_mut().set_style(line, app.theme.selected_line);
+        }
+    }
+    if let Some((search, cursor)) = app.search(Searched::Pane(id))
+        && let Some(area) = app.diff_area(id)
+    {
+        let current = search.current(cursor);
+        // A row may go on for many lines, so it is searched once.
+        let mut searched = None;
+        for (y, area) in area.rows().enumerate() {
+            let (Some(index), Some((row, line))) = (pane.row_at(y), pane.line_at(y)) else {
+                break;
+            };
+            let (_, marks) = match searched.take_if(|(searched, _)| *searched == index) {
+                Some(marks) => searched.insert(marks),
+                None => searched.insert((index, search.marks(index, &row.text, current))),
+            };
+            let shown = row.lines.get(line).cloned().unwrap_or(0..row.text.len());
+            let text = row.text.get(shown.clone()).unwrap_or_default();
+            let first = marks.partition_point(|(found, _)| found.end <= shown.start);
+            let marks = marks
+                .iter()
+                .skip(first)
+                .take_while(|(found, _)| found.start < shown.end)
+                .map(|(found, is_current)| {
+                    let found = found.start.max(shown.start) - shown.start
+                        ..found.end.min(shown.end) - shown.start;
+                    (found, *is_current)
+                });
+            highlight_matches(frame, app, area, pane.left, text, marks);
+        }
+    }
+}
+
+/// lazygit's command log: its header in cyan, the tip in green after a yellow `Random tip:`,
+/// each command indented, as lazygit's `LogCommand` writes them, and what one printed after a
+/// magenta `Git output:`, as lazygit's `getCmdWriter` does, from the row scrolled to.
+fn draw_command_log(frame: &mut Frame, app: &App, area: Rect) {
+    let border = if app.command_log.focused {
+        app.theme.active_border
+    } else {
+        app.theme.inactive_border
+    };
+    let palette = app.theme.palette;
+    let lines: Vec<Line> =
+        app.command_log
+            .entries
+            .iter()
+            .flat_map(|entry| match entry {
+                Entry::Header(text) => vec![
+                    Line::styled(text.clone(), Style::new().fg(palette.cyan)),
+                    Line::raw(""),
+                ],
+                Entry::Tip(text) => {
+                    let mut lines = text.lines();
+                    let first = Line::from(vec![
+                        Span::styled("Random tip", Style::new().fg(palette.yellow)),
+                        Span::raw(": "),
+                        Span::styled(
+                            lines.next().unwrap_or_default().to_owned(),
+                            Style::new().fg(palette.green),
+                        ),
+                    ]);
+                    std::iter::once(first)
+                        .chain(lines.map(|line| {
+                            Line::styled(line.to_owned(), Style::new().fg(palette.green))
+                        }))
+                        .collect()
+                }
+                Entry::Action(text) => {
+                    vec![Line::styled(text.clone(), Style::new().fg(palette.yellow))]
+                }
+                Entry::Command(text) => text
+                    .lines()
+                    .map(|line| Line::styled(format!("  {line}"), app.theme.default_text))
+                    .collect(),
+                Entry::Output(output) => [
+                    Line::raw(""),
+                    Line::styled("Git output:", Style::new().fg(palette.magenta)),
+                ]
+                .into_iter()
+                .chain(
+                    Entry::output_lines(output)
+                        .into_iter()
+                        .map(|line| Line::styled(line.to_owned(), app.theme.default_text)),
+                )
+                .collect(),
+            })
+            .collect();
+    let offset = app.command_log.offset(usize::from(inner(area).height));
+    let block = panel_block(border, area.height);
+    let shown: Vec<Line> = lines.into_iter().skip(offset).collect();
+    frame.render_widget(Paragraph::new(shown).block(block), area);
+    draw_title(frame, area, Line::raw("Command log"), border);
+}
+
+/// A conflicted file, as lazygit's merge conflicts view shows it: its markers in red, and with
+/// focus, the hunk selected to pick highlighted.
+fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, area: Rect) {
+    let inner = inner(area);
+    let markers = Style::new().fg(app.theme.palette.red);
+    let lines: Vec<Line> = merge
+        .lines()
+        .into_iter()
+        .enumerate()
+        .skip(merge.offset)
+        .take(usize::from(inner.height))
+        .map(|(index, line)| {
+            let style = if merge
+                .conflicts()
+                .iter()
+                .any(|conflict| conflict.is_marker(index))
+            {
+                markers
+            } else {
+                app.theme.default_text
+            };
+            let line = Line::styled(expand_tabs(line, app.config.gui.tab_width), style);
+            scrolled(&line, merge.left, inner.width.into())
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+    let Some(selected) = merge.selected_lines().filter(|_| app.main_focused) else {
+        return;
+    };
+    for row in selected {
+        if let Some(y) = row
+            .checked_sub(merge.offset)
+            .and_then(|row| u16::try_from(row).ok())
+            .filter(|&y| y < inner.height)
+        {
+            let line = Rect::new(inner.x, inner.y + y, inner.width, 1);
+            frame.buffer_mut().set_style(line, app.theme.selected_line);
+        }
+    }
+}
+
+/// `line` with each tab as the spaces to the next tab stop, every `tab_width` columns, as gocui
+/// lays one out; ratatui would draw none.
+fn expand_tabs(line: &str, tab_width: u16) -> String {
+    let tab_width = usize::from(tab_width.max(1));
+    let mut expanded = String::with_capacity(line.len());
+    let mut column = 0;
+    for character in line.chars() {
+        if character == '\t' {
+            let spaces = tab_width - column % tab_width;
+            expanded.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            expanded.push(character);
+            column += unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
+        }
+    }
+    expanded
+}
+
+/// The columns beside a diff of the custom patch's commit that mark its lines in the patch.
+pub const PATCH_GUTTER_WIDTH: u16 = 2;
+
+/// The consumers popup, centred over everything but the options bar: what is said about the
+/// report, the consumers in columns of kind, name and place, and the selected one's detail.
+fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Rect) {
+    let items = popup.items();
+    let width = |text: &str| Line::raw(text).width();
+    let column = |pick: fn(&Consumer) -> &str| {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Consumer(consumer) => Some(width(pick(consumer))),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    let (kinds, names) = (column(|c| &c.kind), column(|c| &c.name));
+    let pad =
+        |text: &str, to: usize| format!("{text}{}", " ".repeat(to.saturating_sub(width(text))));
+    let item_lines: Vec<Line> = items
+        .iter()
+        .map(|item| match item {
+            Item::Consumer(consumer) => Line::raw(format!(
+                "{} {} {}",
+                pad(&consumer.kind, kinds),
+                pad(&consumer.name, names),
+                consumer.location()
+            )),
+            Item::Section(title) => Line::styled(title.clone(), Modifier::BOLD),
+            Item::NoneFound => Line::raw("No consumers found"),
+            // In the last column, so that it doesn't widen the ones the consumers are aligned in.
+            Item::Depth { now, next } => Line::raw(format!(
+                "{} {} Depth ≤ {}, change to ≤ {}",
+                pad("", kinds),
+                pad("", names),
+                consumers::depth_label(*now),
+                consumers::depth_label(*next)
+            )),
+        })
+        .collect();
+    let prompt: Vec<Line> = popup.prompt().into_iter().map(Line::raw).collect();
+    let detail: Vec<Line> = match items.get(popup.selected) {
+        Some(Item::Consumer(consumer)) if !consumer.detail.is_empty() => consumer
+            .detail
+            .lines()
+            .map(|line| Line::styled(line.to_owned(), app.theme.options_text))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut lines = prompt;
+    if !lines.is_empty() {
+        lines.push(Line::raw(""));
+    }
+    lines.extend(item_lines);
+    if !detail.is_empty() {
+        lines.push(Line::raw(""));
+        lines.extend(detail);
+    }
+
+    let title = popup.title();
+    let content_width = lines
+        .iter()
+        .map(Line::width)
+        .chain([width(&title)])
+        .max()
+        .unwrap_or(0);
+    let content_width = u16::try_from(content_width)
+        .unwrap_or(u16::MAX)
+        .min(area.width.saturating_sub(4));
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    let popup_area = area.centered(
+        Constraint::Length(content_width.saturating_add(4)),
+        Constraint::Length(height),
+    );
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(app.theme.active_border);
+    frame.render_widget(Clear, popup_area);
+    frame.render_widget(block, popup_area);
+    draw_title(
+        frame,
+        popup_area,
+        Line::from(title),
+        app.theme.active_border,
+    );
+    let selected = popup.prompt_rows() + popup.selected;
+    draw_popup_lines(frame, app, popup_area, lines, selected);
+}
+
+/// lazygit's menu: each item's key, if it has one, in cyan before its label, and the selected
+/// one highlighted.
+fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
+    let key_width = menu
+        .items
+        .items
+        .iter()
+        .filter_map(|item| Some(Span::raw(item.keys.first()?.to_string()).width()))
+        .max();
+    let key_column = key_width.map_or(0, |width| width + 1);
+    // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
+    let headed = !menu.items.filter().is_some_and(|filter| filter.fuzzy);
+    let rows = menu_rows(menu.items.shown_from(0), headed);
+    let selected_line = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| matches!(row, MenuRow::Item(_)))
+        .nth(menu.items.list.selected)
+        .map_or(0, |(line, _)| line);
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|row| {
+            let line = match row {
+                MenuRow::Heading(heading) => Line::from(vec![
+                    Span::raw(" ".repeat(key_column)),
+                    Span::styled(
+                        format!("─── {heading}"),
+                        Style::new()
+                            .fg(app.theme.palette.green)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                MenuRow::Blank => Line::default(),
+                MenuRow::Item(item) => {
+                    let mut spans = Vec::new();
+                    if let Some(width) = key_width {
+                        let key = item
+                            .keys
+                            .first()
+                            .map(ToString::to_string)
+                            .unwrap_or_default();
+                        spans.push(Span::styled(
+                            format!("{key:>width$} "),
+                            Style::new().fg(app.theme.palette.cyan),
+                        ));
+                    }
+                    // As lazygit's disabled items.
+                    spans.push(match item.then {
+                        Chosen::Refused(_) => Span::styled(
+                            item.label.clone(),
+                            Style::new().add_modifier(Modifier::CROSSED_OUT),
+                        ),
+                        _ => Span::raw(item.label.clone()),
+                    });
+                    Line::from(spans)
+                }
+            };
+            scrolled(&line, menu.left, menu_width(area))
+        })
+        .collect();
+    // As lazygit, a filtered menu stays as tall as it was, and the fork keeps the row its
+    // filter is typed into from the start, so that the menu doesn't move once it shows.
+    let filter_rows = if menu.filters_as_typed {
+        MENU_FILTER_ROWS
+    } else {
+        0
+    };
+    let height = u16::try_from(menu_rows(menu.items.items.iter(), true).len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height.saturating_sub(filter_rows));
+    let [popup, filter_row] =
+        Layout::vertical([Constraint::Length(height), Constraint::Length(filter_rows)]).areas(
+            area.centered(
+                Constraint::Length(popup_width(area)),
+                Constraint::Length(height + filter_rows),
+            ),
+        );
+    let border = focused_border(app, Searched::Menu);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    draw_title(frame, popup, Line::raw(menu.title.clone()), border);
+    let len = menu.items.len();
+    let selected = match len {
+        0 => 0,
+        _ => menu.items.list.selected + 1,
+    };
+    draw_list_footer(frame, popup, &format!("{selected} of {len}"), border);
+    let line_count = lines.len();
+    let offset = draw_popup_lines(frame, app, popup, lines, selected_line);
+    draw_scrollbar(frame, popup, line_count, offset, border);
+    if let Some(prompt) = app.menu_filter() {
+        draw_menu_filter(frame, app, prompt, popup, filter_row, border);
+    }
+}
+
+/// The rows a menu that filters as it is typed keeps below it for its filter.
+pub const MENU_FILTER_ROWS: u16 = 2;
+
+/// The fork's filter row, hanging off the bottom of the menu and sharing its border.
+fn draw_menu_filter(
+    frame: &mut Frame,
+    app: &App,
+    prompt: &SearchPrompt,
+    menu: Rect,
+    area: Rect,
+    border: Style,
+) {
+    let block = Block::new()
+        .borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM)
+        .border_type(BorderType::Rounded)
+        .border_style(border);
+    frame.render_widget(Clear, area);
+    let row = block.inner(area).inner(Margin::new(1, 0));
+    frame.render_widget(block, area);
+    let buffer = frame.buffer_mut();
+    let bottom = menu.bottom().saturating_sub(1);
+    for (x, junction) in [(menu.left(), "├"), (menu.right().saturating_sub(1), "┤")] {
+        if let Some(cell) = buffer.cell_mut((x, bottom)) {
+            cell.set_symbol(junction);
+        }
+    }
+    // As the fork's `menuFilterPrompt`: the most it can say while leaving room to type.
+    const ROOM_TO_TYPE: usize = 4;
+    let label = ["Filter ('@' for keybindings): ", "Filter: "]
+        .into_iter()
+        .find(|label| label.width() + ROOM_TO_TYPE <= usize::from(row.width))
+        .unwrap_or_default();
+    let label_width = u16::try_from(label.width()).unwrap_or(u16::MAX);
+    let [label_area, input] =
+        Layout::horizontal([Constraint::Length(label_width), Constraint::Fill(1)]).areas(row);
+    let cyan = Style::new().fg(app.theme.palette.cyan);
+    frame.render_widget(Line::styled(label, cyan), label_area);
+    draw_text_input(frame, app, &prompt.input, input, true);
+}
+
+enum MenuRow<'a> {
+    Heading(&'static str),
+    /// Between one section and the next.
+    Blank,
+    Item(&'a MenuItem),
+}
+
+/// The rows of a menu showing `items`, each section `headed` where it starts, as lazygit's.
+fn menu_rows<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec<MenuRow<'a>> {
+    let mut rows = Vec::new();
+    let mut section = None;
+    for item in items {
+        if headed && item.section.is_some() && item.section != section {
+            if section.is_some() {
+                rows.push(MenuRow::Blank);
+            }
+            rows.extend(item.section.map(MenuRow::Heading));
+            section = item.section;
+        }
+        rows.push(MenuRow::Item(item));
+    }
+    rows
+}
+
+/// Draws `lines` inside `popup`'s border and margin with line `selected` highlighted, giving
+/// how far they are scrolled: as little as keeps the selection in view.
+fn draw_popup_lines(
+    frame: &mut Frame,
+    app: &App,
+    popup: Rect,
+    lines: Vec<Line>,
+    selected: usize,
+) -> usize {
+    let inner = Block::bordered().inner(popup).inner(Margin::new(1, 0));
+    let offset = (selected + 1).saturating_sub(usize::from(inner.height));
+    let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
+    frame.render_widget(Paragraph::new(visible).style(app.theme.default_text), inner);
+    if let Ok(row) = u16::try_from(selected - offset)
+        && row < inner.height
+    {
+        let line = Rect::new(inner.x, inner.y + row, inner.width, 1);
+        frame.buffer_mut().set_style(line, app.theme.selected_line);
+    }
+    offset
+}
+
+/// lazygit's popup width: four sevenths of the screen, at least 80 columns where there are.
+fn popup_width(area: Rect) -> u16 {
+    (area.width * 4 / 7)
+        .max(80)
+        .min(area.width.saturating_sub(4))
+}
+
+/// The columns a menu over `area` has for its items, inside its border and margin.
+pub fn menu_width(area: Rect) -> usize {
+    popup_width(area).saturating_sub(4).into()
+}
+
+/// Where a popup of `text` is drawn over `area`, and the lines it wraps to inside its border
+/// and margin.
+fn message_layout(area: Rect, text: &str) -> (Rect, Vec<String>) {
+    let width = popup_width(area);
+    let lines = wrap(text, usize::from(width.saturating_sub(4)));
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    (
+        area.centered(Constraint::Length(width), Constraint::Length(height)),
+        lines,
+    )
+}
+
+/// The furthest a popup of `message` over `area` scrolls: to its last line at the bottom.
+pub fn message_scroll_limit(area: Rect, message: &str) -> usize {
+    let (popup, lines) = message_layout(area, message);
+    lines
+        .len()
+        .saturating_sub(usize::from(popup.height.saturating_sub(2)))
+}
+
+/// A question or an error, centred over `area` with its lines wrapped, from line `offset`.
+fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: usize, area: Rect) {
+    let (popup, lines) = message_layout(area, text);
+    let offset = offset.min(message_scroll_limit(area, text));
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(app.theme.active_border);
+    let lines: Vec<Line> = lines.into_iter().skip(offset).map(Line::raw).collect();
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    draw_title(
+        frame,
+        popup,
+        Line::raw(title.to_owned()),
+        app.theme.active_border,
+    );
+    frame.render_widget(
+        Paragraph::new(lines).style(app.theme.default_text),
+        Block::bordered().inner(popup).inner(Margin::new(1, 0)),
+    );
+}
+
+/// `text`'s lines, each broken at spaces to fit `width` columns, and mid-word where a word
+/// doesn't fit on a line of its own.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let columns = |text: &str| Line::raw(text).width();
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let mut current = String::new();
+        for word in line.split_inclusive(' ') {
+            if !current.is_empty() && columns(&current) + columns(word.trim_end()) > width {
+                lines.push(current.trim_end().to_owned());
+                current.clear();
+            }
+            for character in word.chars() {
+                if columns(&current) + columns(character.encode_utf8(&mut [0; 4])) > width {
+                    lines.push(std::mem::take(&mut current));
+                    // The space a line breaks at ends it rather than starting the next.
+                    if character == ' ' {
+                        continue;
+                    }
+                }
+                current.push(character);
+            }
+        }
+        lines.push(current.trim_end().to_owned());
+    }
+    lines
+}
+
+/// lazygit's commit message panel: the summary, with its length and whether the hooks are
+/// skipped on its border, and the description below it.
+fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area: Rect) {
+    const DESCRIPTION_HEIGHT: u16 = 10;
+    let whole = area.centered(
+        Constraint::Length(popup_width(area)),
+        Constraint::Length((3 + DESCRIPTION_HEIGHT).min(area.height)),
+    );
+    let [summary, description] =
+        Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(whole);
+    let mut subtitle = Vec::new();
+    if popup.skips_hooks(&app.config.git.skip_hook_prefix) {
+        subtitle.push("(hooks disabled)".to_owned());
+    }
+    if app.config.gui.commit_length.show {
+        subtitle.push(format!(" {} ", popup.summary.text().chars().count()));
+    }
+    let toggle = app
+        .config
+        .keybinding
+        .universal
+        .toggle_panel
+        .first()
+        .map_or_else(String::new, |key| format!("Press {key} to toggle focus"));
+    let (summary_title, description_title) = popup.titles();
+    for (input, area, title, subtitle, focused) in [
+        (
+            &popup.summary,
+            summary,
+            summary_title,
+            subtitle.join("─"),
+            !popup.in_description,
+        ),
+        (
+            &popup.description,
+            description,
+            description_title,
+            toggle,
+            popup.in_description,
+        ),
+    ] {
+        let border = if focused {
+            app.theme.active_border
+        } else {
+            app.theme.inactive_border
+        };
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(border);
+        frame.render_widget(Clear, area);
+        frame.render_widget(block, area);
+        draw_title(frame, area, Line::from(title), border);
+        draw_subtitle(frame, area, &subtitle, border);
+        draw_text_input(frame, app, input, Block::bordered().inner(area), focused);
+    }
+}
+
+/// A line of text to type, under its title, shown as `*`s if `masked`.
+fn draw_prompt(
+    frame: &mut Frame,
+    app: &App,
+    title: &str,
+    input: &TextInput,
+    masked: bool,
+    area: Rect,
+) {
+    let popup = area.centered(
+        Constraint::Length(popup_width(area)),
+        Constraint::Length(3.min(area.height)),
+    );
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(app.theme.active_border);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    draw_title(
+        frame,
+        popup,
+        Line::raw(title.to_owned()),
+        app.theme.active_border,
+    );
+    let shown = if masked {
+        TextInput::masked(input)
+    } else {
+        input.clone()
+    };
+    draw_text_input(frame, app, &shown, Block::bordered().inner(popup), true);
+}
+
+/// `input`'s text, scrolled to keep its cursor in view, with the terminal's cursor on it if
+/// `focused`.
+fn draw_text_input(frame: &mut Frame, app: &App, input: &TextInput, area: Rect, focused: bool) {
+    let (line, column) = input.cursor_position();
+    let scroll = |at: usize, size: u16| {
+        u16::try_from((at + 1).saturating_sub(usize::from(size.max(1)))).unwrap_or(u16::MAX)
+    };
+    let (top, left) = (scroll(line, area.height), scroll(column, area.width));
+    let lines: Vec<Line> = input.text().split('\n').map(Line::raw).collect();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(app.theme.default_text)
+            .scroll((top, left)),
+        area,
+    );
+    if focused && let (Ok(y), Ok(x)) = (u16::try_from(line), u16::try_from(column)) {
+        frame.set_cursor_position((area.x + x - left, area.y + y - top));
+    }
+}
+
+/// One of the lines a renderer's row is shown on, from column `left` of it, in a pane `width`
+/// wide.
+fn diff_line(row: &poorgit_term::Row, line: usize, left: usize, width: usize) -> Line<'static> {
+    let text = row
+        .line(line)
+        .map(|(text, format)| Span::styled(text, cell_style(format.style)))
+        .collect();
+    let mut shown = scrolled(&text, left, width);
+    if let Some(style) = row.rest(line) {
+        let rest = " ".repeat(width.saturating_sub(shown.width()));
+        shown.push_span(Span::styled(rest, cell_style(style)));
+    }
+    shown
+}
+
+/// The `width` columns of `line` from `left`, with a blank for the half of a wide character that
+/// an edge cuts off.
+fn scrolled(line: &Line, left: usize, width: usize) -> Line<'static> {
+    let right = left + width;
+    let mut end = 0;
+    let mut spans = Vec::new();
+    for span in &line.spans {
+        let mut text = String::new();
+        for grapheme in span.styled_graphemes(Style::new()) {
+            if end >= right {
+                break;
+            }
+            let start = end;
+            end += grapheme.symbol.width();
+            if start >= left && end <= right {
+                text.push_str(grapheme.symbol);
+            } else {
+                let blanks = end.min(right).saturating_sub(start.max(left));
+                text.extend(std::iter::repeat_n(' ', blanks));
+            }
+        }
+        if !text.is_empty() {
+            spans.push(Span::styled(text, span.style));
+        }
+    }
+    Line {
+        spans,
+        style: line.style,
+        alignment: line.alignment,
+    }
+}
+
+fn cell_style(style: CellStyle) -> Style {
+    let mut result = Style::new()
+        .fg(cell_color(style.fg_color))
+        .bg(cell_color(style.bg_color));
+    let modifiers = [
+        (style.bold, Modifier::BOLD),
+        (style.italic, Modifier::ITALIC),
+        (style.faint, Modifier::DIM),
+        (style.blink, Modifier::SLOW_BLINK),
+        (style.inverse, Modifier::REVERSED),
+        (style.invisible, Modifier::HIDDEN),
+        (style.strikethrough, Modifier::CROSSED_OUT),
+        (style.underline != Underline::None, Modifier::UNDERLINED),
+    ];
+    for (on, modifier) in modifiers {
+        if on {
+            result = result.add_modifier(modifier);
+        }
+    }
+    result
+}
+
+fn cell_color(color: StyleColor) -> Color {
+    match color {
+        StyleColor::None => Color::Reset,
+        StyleColor::Palette(index) => Color::Indexed(index.0),
+        StyleColor::Rgb(rgb) => Color::Rgb(rgb.r, rgb.g, rgb.b),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{CommitsOf, Effect, Message, Mouse, RemoteBranches, Snapshot};
+    use crate::commits::GraphedCommits;
+    use crate::list::RangeStart;
+    use poorgit_config::Key;
+    use poorgit_git::command_log::Logged;
+    use poorgit_renderer::Update;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn highlights_the_whole_selected_row() -> Result<(), Box<dyn std::error::Error>> {
+        let app = app_with_file(*b" M", 120, 40);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let row = inner(app.areas().panel(Panel::Files));
+        let last_cell = &terminal.backend().buffer()[(row.right() - 1, row.y)];
+        assert_eq!(Some(last_cell.bg), app.theme.selected_line.bg);
+        Ok(())
+    }
+
+    #[test]
+    fn says_the_files_shown_are_only_the_conflicted_ones() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Wide enough for the title to end before it, as gocui draws it over a longer one.
+        let app = app_with_file(*b"UU", 160, 40);
+        let area = app.areas().panel(Panel::Files);
+        let rows = screen(&app, 160, 40)?;
+        let top: String = rows[usize::from(area.y)]
+            .chars()
+            .skip(usize::from(area.x))
+            .take(usize::from(area.width))
+            .collect();
+        assert!(top.ends_with("(only conflicting)─────╮"), "{top}");
+        Ok(())
+    }
+
+    #[test]
+    fn highlights_each_row_of_a_range() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _) = app_with_files(3, *b" M", 120, 40);
+        app.files_list.range = Some(RangeStart {
+            index: 1,
+            sticky: true,
+        });
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let rows = inner(app.areas().panel(Panel::Files));
+        let background = |row| terminal.backend().buffer()[(rows.x, rows.y + row)].bg;
+        let selected = app.theme.selected_line.bg;
+        assert_eq!(Some(background(0)), selected);
+        assert_eq!(Some(background(1)), selected);
+        assert_ne!(Some(background(2)), selected);
+        Ok(())
+    }
+
+    #[test]
+    fn draws_the_selection_in_the_focused_pane_alone() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = App::new(
+            "repo".into(),
+            poorgit_config::Config::default(),
+            poorgit_config::Background::Dark,
+        );
+        app.update(Message::Resize {
+            width: 120,
+            height: 40,
+        });
+        let effects = app.update(Message::Refreshed(Ok(Snapshot {
+            commits: GraphedCommits::default(),
+            commit_limit: Some(300),
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            pushes_to_current: false,
+            updates_refs: false,
+            stash: Vec::new(),
+            reflog: Vec::new(),
+            tags: Vec::new(),
+            operation: None,
+            rebased_branch: None,
+            aborted_merge: None,
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+            head: Head::Branch("main".into()),
+            files: vec![File {
+                path: "a".into(),
+                previous_path: None,
+                short_status: *b"MM",
+                conflict_marker_size: poorgit_git::MARKER_SIZE,
+            }],
+        })));
+        let diff = [
+            "diff --git a/a b/a",
+            "--- a/a",
+            "+++ b/a",
+            "@@ -1 +1 @@",
+            "-one",
+            "+two",
+        ];
+        for effect in effects {
+            if let Effect::Render { pane, request, .. } = effect {
+                let rows = diff.into_iter().map(poorgit_term::Row::from);
+                app.update(Message::Rendered {
+                    pane,
+                    request,
+                    update: Ok(Update {
+                        from: 0,
+                        rows: rows.collect(),
+                        done: true,
+                    }),
+                });
+            }
+        }
+        app.update(Message::Key(Key::parse("0").ok_or("a key")?));
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let background = |pane, row| -> Result<_, Box<dyn std::error::Error>> {
+            let inner = inner(app.pane_area(pane).ok_or("a pane")?);
+            Ok(terminal.backend().buffer()[(inner.right() - 1, inner.y + row)].bg)
+        };
+        let selected = app.theme.selected_line.bg;
+        assert_eq!(Some(background(PaneId::Main, 4)?), selected, "the hunk");
+        assert_eq!(Some(background(PaneId::Main, 5)?), selected);
+        assert_ne!(Some(background(PaneId::Main, 3)?), selected);
+        assert_ne!(
+            Some(background(PaneId::Secondary, 4)?),
+            selected,
+            "not focused"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn draws_the_commit_message_with_its_length_and_hooks() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut app = App::new(
+            "repo".into(),
+            poorgit_config::Config::default(),
+            poorgit_config::Background::Dark,
+        );
+        app.update(Message::Resize {
+            width: 120,
+            height: 40,
+        });
+        app.update(Message::Refreshed(Ok(Snapshot {
+            commits: GraphedCommits::default(),
+            commit_limit: Some(300),
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            pushes_to_current: false,
+            updates_refs: false,
+            stash: Vec::new(),
+            reflog: Vec::new(),
+            tags: Vec::new(),
+            operation: None,
+            rebased_branch: None,
+            aborted_merge: None,
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+            head: Head::Branch("main".into()),
+            files: vec![File {
+                path: "a".into(),
+                previous_path: None,
+                short_status: *b"M ",
+                conflict_marker_size: poorgit_git::MARKER_SIZE,
+            }],
+        })));
+        app.update(Message::Key(Key::parse("w").ok_or("a key")?));
+        app.update(Message::Key(Key::parse("!").ok_or("a key")?));
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..40)
+            .map(|y| (0..120).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let summary = rows
+            .iter()
+            .position(|row| row.contains("Commit summary"))
+            .ok_or(format!("no summary in\n{}", rows.join("\n")))?;
+        assert!(
+            rows[summary].contains("(hooks disabled)─ 4 ─────╮"),
+            "{}",
+            rows[summary]
+        );
+        assert!(rows[summary + 1].contains("WIP!"));
+        assert!(rows[summary + 3].contains("Commit description"));
+        assert!(rows[summary + 3].contains("Press <tab> to toggle focus"));
+        terminal.backend_mut().assert_cursor_position((
+            u16::try_from(
+                rows[summary + 1]
+                    .chars()
+                    .position(|c| c == 'W')
+                    .ok_or("WIP")?,
+            )? + 4,
+            u16::try_from(summary + 1)?,
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn draws_a_status_before_the_hints_and_errors_in_red() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut app = App::new(
+            "repo".into(),
+            poorgit_config::Config::default(),
+            poorgit_config::Background::Dark,
+        );
+        app.update(Message::Resize {
+            width: 120,
+            height: 40,
+        });
+        app.statuses.start("Pushing");
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let footer = app.areas().footer;
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..120).map(|x| buffer[(x, footer.y)].symbol()).collect();
+        assert!(text.starts_with("Pushing "), "{text}");
+        assert!(text[9..].starts_with(" Commit: c"), "{text}");
+        assert_eq!(buffer[(0, footer.y)].fg, app.theme.palette.cyan);
+        app.notice = Some("Something failed".into());
+        terminal.draw(|frame| draw(frame, &app))?;
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(10, footer.y)].symbol(), "S");
+        assert_eq!(buffer[(10, footer.y)].fg, app.theme.palette.red);
+        Ok(())
+    }
+
+    #[test]
+    fn names_the_keys_for_what_is_under_way_first() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 200, 40);
+        let palette = app.theme.palette;
+        app.commits.items = history(&[("a", &[])]).commits;
+        app.operation = Some(poorgit_git::Operation::CherryPick);
+        app.patch = Some(poorgit_diff::CustomPatch::new("a".into(), true));
+        let patch = ("View custom patch options: <ctrl+p>", palette.yellow);
+        let cherry_pick = ("View cherry-pick options: m", palette.yellow);
+        let paste = ("Paste (cherry-pick): V", palette.cyan);
+        let cases = [
+            ("4", vec![patch, cherry_pick], "nothing is copied"),
+            ("C", vec![patch, cherry_pick, paste], "in the commits"),
+            ("0", vec![patch, cherry_pick], "pastes in the commits alone"),
+        ];
+        for (key, expected, why) in cases {
+            app.update(Message::Key(Key::parse(key).ok_or("a key")?));
+            let hints = hints(&app, 200);
+            let shown: Vec<_> = hints
+                .iter()
+                .filter(|hint| hint.style != app.theme.options_text)
+                .filter_map(|hint| Some((hint.content.as_ref(), hint.style.fg?)))
+                .collect();
+            assert_eq!(shown, expected, "{why}");
+            assert_eq!(hints[0].content, patch.0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scrolls_the_focused_list_sideways() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        let files = inner(app.areas().panel(Panel::Files));
+        let mut press = |key: &str| -> Result<String, Box<dyn std::error::Error>> {
+            app.update(Message::Key(Key::parse(key).ok_or("a key")?));
+            let row: String = screen(&app, 120, 40)?[usize::from(files.y)]
+                .chars()
+                .skip(files.x.into())
+                .take(files.width.into())
+                .collect();
+            Ok(row.trim_end().to_owned())
+        };
+        let start = press("H")?;
+        assert_ne!(start, "");
+        assert_eq!(press("L")?, "", "scrolled past it");
+        assert_eq!(press("0")?, "", "with the diff focused");
+        press("2")?;
+        assert_eq!(press("H")?, start);
+        press("L")?;
+        assert_eq!(press("3")?, start, "another list focused");
+        Ok(())
+    }
+
+    fn footer_text(width: u16, keys: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", width, 40);
+        for key in keys {
+            app.update(Message::Key(Key::parse(key).ok_or("a key")?));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(width, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let footer = app.areas().footer;
+        let buffer = terminal.backend().buffer();
+        Ok((0..width).map(|x| buffer[(x, footer.y)].symbol()).collect())
+    }
+
+    fn screen(
+        app: &App,
+        width: u16,
+        height: u16,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+        terminal.draw(|frame| draw(frame, app))?;
+        let buffer = terminal.backend().buffer();
+        Ok((0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect())
+    }
+
+    fn app_with_file(short_status: [u8; 2], width: u16, height: u16) -> App {
+        app_with_files(1, short_status, width, height).0
+    }
+
+    /// An app showing `count` files, and what it asked for on the way.
+    fn app_with_files(
+        count: usize,
+        short_status: [u8; 2],
+        width: u16,
+        height: u16,
+    ) -> (App, Vec<Effect>) {
+        let mut app = App::new(
+            "repo".into(),
+            poorgit_config::Config::default(),
+            poorgit_config::Background::Dark,
+        );
+        app.update(Message::Resize { width, height });
+        let effects = app.update(Message::Refreshed(Ok(Snapshot {
+            commits: GraphedCommits::default(),
+            commit_limit: Some(300),
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            pushes_to_current: false,
+            updates_refs: false,
+            stash: Vec::new(),
+            reflog: Vec::new(),
+            tags: Vec::new(),
+            operation: None,
+            rebased_branch: None,
+            aborted_merge: None,
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+            head: Head::Branch("main".into()),
+            files: (0..count)
+                .map(|index| File {
+                    path: format!("f{index:02}").into(),
+                    previous_path: None,
+                    short_status,
+                    conflict_marker_size: poorgit_git::MARKER_SIZE,
+                })
+                .collect(),
+        })));
+        (app, effects)
+    }
+
+    /// The column of `area`'s right border, top to bottom inside its corners.
+    fn right_border(rows: &[String], area: Rect) -> String {
+        (area.y + 1..area.bottom() - 1)
+            .filter_map(|y| {
+                rows[usize::from(y)]
+                    .chars()
+                    .nth(usize::from(area.right() - 1))
+            })
+            .collect()
+    }
+
+    fn bottom_border(rows: &[String], area: Rect) -> String {
+        rows[usize::from(area.bottom() - 1)]
+            .chars()
+            .skip(usize::from(area.x))
+            .take(usize::from(area.width))
+            .collect()
+    }
+
+    #[test]
+    fn places_the_scrollbar_as_gocui_does() {
+        // gocui's `TestCalcScrollbar`: (list, page, position, scroll area) → (start, height).
+        let cases = [
+            ((5, 10, 0, 20), (0, 20)),
+            ((10, 10, 0, 20), (0, 20)),
+            ((10, 5, 0, 20), (0, 10)),
+            ((10, 5, 5, 20), (10, 10)),
+            ((15, 5, 5, 21), (7, 7)),
+            ((15, 5, 10, 21), (14, 7)),
+            ((15, 5, 1, 21), (2, 7)),
+            ((15, 5, 9, 21), (12, 7)),
+        ];
+        for ((list, page, position, area), expected) in cases {
+            assert_eq!(
+                scrollbar(list, page, position, area),
+                expected,
+                "{list} {page} {position} {area}"
+            );
+        }
+    }
+
+    #[test]
+    fn counts_a_lists_rows_on_its_bottom_border() -> Result<(), Box<dyn std::error::Error>> {
+        let app = app_with_file(*b" M", 120, 40);
+        let rows = screen(&app, 120, 40)?;
+        let files = bottom_border(&rows, app.areas().panel(Panel::Files));
+        assert!(files.ends_with("─1 of 1─╯"), "{files}");
+        let stash = bottom_border(&rows, app.areas().panel(Panel::Stash));
+        assert!(stash.ends_with("─0 of 0─╯"), "{stash}");
+        let status = bottom_border(&rows, app.areas().panel(Panel::Status));
+        assert!(!status.contains(" of "), "{status}");
+        Ok(())
+    }
+
+    #[test]
+    fn strikes_through_a_refused_menu_item() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 80, 20);
+        let item = |label: &str, then| MenuItem {
+            label: label.into(),
+            keys: Vec::new(),
+            then,
+            section: None,
+        };
+        app.popup = Some(Popup::Menu(Menu {
+            title: "Pick one".into(),
+            items: vec![
+                item("allowed", Chosen::MergeTool),
+                item("refused", Chosen::Refused("why".into())),
+            ]
+            .into(),
+            left: 0,
+            filters_as_typed: false,
+        }));
+        let mut terminal = Terminal::new(TestBackend::new(80, 20))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let buffer = terminal.backend().buffer();
+        let modifier_of = |label: &str| -> Result<Modifier, String> {
+            let (x, y) = (0..20)
+                .find_map(|y| {
+                    let row: String = (0..80).map(|x| buffer[(x, y)].symbol()).collect();
+                    let x = row.find(label)?;
+                    Some((u16::try_from(row[..x].chars().count()).ok()?, y))
+                })
+                .ok_or(format!("no {label}"))?;
+            Ok(buffer[(x, y)].modifier)
+        };
+        assert!(!modifier_of("allowed")?.contains(Modifier::CROSSED_OUT));
+        assert!(modifier_of("refused")?.contains(Modifier::CROSSED_OUT));
+        Ok(())
+    }
+
+    /// As lazygit's keybindings menu: keys right-aligned before their labels, and a heading
+    /// over each section.
+    #[test]
+    fn heads_the_keybindings_sections_and_aligns_their_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 100, 60);
+        app.update(Message::Key(Key::parse("?").ok_or("a key")?));
+        let rows = screen(&app, 100, 60)?;
+        let column = |text: &str| -> Result<usize, String> {
+            rows.iter()
+                .find_map(|row| Some(row[..row.find(text)?].chars().count()))
+                .ok_or(format!("no {text}"))
+        };
+        assert_eq!(column("─── Local")?, column("Stage all")?);
+        assert_eq!(column("─── Global")?, column("Stage all")?);
+        assert_eq!(column("q Quit")? + 2, column("Stage all")?);
+        assert_eq!(column("<space> Stage")? + 8, column("Stage all")?);
+        Ok(())
+    }
+
+    /// The fork's filter row, under the menu rather than in the options bar, which goes on
+    /// naming the menu's keys.
+    #[test]
+    fn types_the_keybindings_filter_under_the_menu() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 100, 60);
+        for label in ["?", "q", "u"] {
+            app.update(Message::Key(Key::parse(label).ok_or("a key")?));
+        }
+        let rows = screen(&app, 100, 60)?;
+        let menu_bottom = rows
+            .iter()
+            .position(|row| row.contains("─1 of 1─┤"))
+            .ok_or("the menu's bottom border, joined to the filter row's")?;
+        assert!(
+            rows[..menu_bottom].iter().any(|row| row.contains("q Quit")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows[menu_bottom + 1].contains("│ Filter ('@' for keybindings): qu"),
+            "{rows:#?}"
+        );
+        assert!(rows[menu_bottom + 2].contains('╰'), "{rows:#?}");
+        let footer = rows.last().ok_or("a footer")?;
+        assert!(
+            footer.starts_with("Execute: <enter> | Close: <esc>"),
+            "{footer}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn counts_and_scrolls_a_long_menu() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 80, 20);
+        app.popup = Some(Popup::Menu(Menu {
+            title: "Pick one".into(),
+            items: (0..30)
+                .map(|index| MenuItem {
+                    label: format!("item {index}"),
+                    keys: Vec::new(),
+                    then: Chosen::MergeTool,
+                    section: None,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            left: 0,
+            filters_as_typed: false,
+        }));
+        let rows = screen(&app, 80, 20)?;
+        let top = rows
+            .iter()
+            .position(|row| row.contains("Pick one"))
+            .ok_or("no menu")?;
+        let x = rows[top].chars().position(|c| c == '╭').ok_or("a corner")?;
+        let width = rows[top]
+            .chars()
+            .skip(x)
+            .position(|c| c == '╮')
+            .ok_or("a corner")?
+            + 1;
+        let bottom = rows
+            .iter()
+            .enumerate()
+            .skip(top)
+            .find(|(_, row)| row.chars().nth(x) == Some('╰'))
+            .map(|(y, _)| y)
+            .ok_or("no bottom corner")?;
+        let menu = Rect::new(
+            u16::try_from(x)?,
+            u16::try_from(top)?,
+            u16::try_from(width)?,
+            u16::try_from(bottom - top + 1)?,
+        );
+        let title: String = rows[top].chars().skip(x).take(width).collect();
+        assert!(title.starts_with("╭─Pick one──"), "{title}");
+        let footer = bottom_border(&rows, menu);
+        assert!(footer.ends_with("─1 of 30─╯"), "{footer}");
+        let border = right_border(&rows, menu);
+        assert!(border.starts_with('▐'), "{border}");
+        assert!(border.ends_with('│'), "{border}");
+        Ok(())
+    }
+
+    #[test]
+    fn draws_a_scrollbar_on_a_list_that_overflows() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _) = app_with_files(40, *b" M", 120, 40);
+        let rows = screen(&app, 120, 40)?;
+        let files = app.areas().panel(Panel::Files);
+        let border = right_border(&rows, files);
+        assert!(border.starts_with('▐'), "{border}");
+        assert!(border.ends_with('│'), "{border}");
+        let branches = right_border(&rows, app.areas().panel(Panel::Branches));
+        assert!(!branches.contains('▐'), "{branches}");
+        Ok(())
+    }
+
+    /// The unstaged and staged panes' areas, with `mode`, for a file changed on both sides.
+    fn panes(
+        mode: poorgit_config::MainPanelSplitMode,
+        width: u16,
+        height: u16,
+    ) -> Result<(App, Rect, Rect), Box<dyn std::error::Error>> {
+        let (mut app, _) = app_with_files(1, *b"MM", width, height);
+        app.config.gui.main_panel_split_mode = mode;
+        app.update(Message::Resize { width, height });
+        let main = app.pane_area(PaneId::Main).ok_or("the unstaged pane")?;
+        let secondary = app.pane_area(PaneId::Secondary).ok_or("the staged pane")?;
+        Ok((app, main, secondary))
+    }
+
+    #[test]
+    fn puts_the_panes_side_by_side_where_lazygits_flexible_split_does()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use poorgit_config::MainPanelSplitMode::Flexible;
+        // The side panels give way, to a sixth of the width and the first of the rest.
+        for (width, height, side) in [(120, 30, 20), (200, 50, 34)] {
+            let (app, main, secondary) = panes(Flexible, width, height)?;
+            assert_eq!(main.y, secondary.y, "{width}x{height}");
+            assert_eq!(main.right(), secondary.x, "{width}x{height}");
+            assert!(
+                main.width.abs_diff(secondary.width) <= 1,
+                "{width}x{height}"
+            );
+            let files = app.areas().panel(Panel::Files).width;
+            assert_eq!(files, side, "{width}x{height}");
+        }
+        let (app, main, secondary) = panes(Flexible, 199, 31)?;
+        assert_eq!(main.x, secondary.x);
+        assert!(main.y < secondary.y);
+        assert_eq!(app.areas().panel(Panel::Files).width, 67);
+        Ok(())
+    }
+
+    #[test]
+    fn shares_out_space_as_boxlayout_does() {
+        use Size::{Fixed, Weight};
+        // In lowest terms, 1:5 of 80 is 13 and 65, and the 2 left over go one to each.
+        assert_eq!(box_sizes([Weight(40), Weight(200)], 80), [14, 66]);
+        assert_eq!(box_sizes([Weight(40), Weight(80)], 160), [54, 106]);
+        assert_eq!(
+            box_sizes([Fixed(3), Weight(1), Weight(1), Weight(1), Fixed(3)], 34),
+            [3, 10, 9, 9, 3]
+        );
+        // A weight takes at most as many of the cells left over as it weighs.
+        assert_eq!(box_sizes([Weight(1), Weight(3)], 7), [2, 5]);
+        assert_eq!(box_sizes([Fixed(10), Weight(1)], 4), [4, 0]);
+    }
+
+    #[test]
+    fn lays_out_windows_as_the_fork_does() -> Result<(), Box<dyn std::error::Error>> {
+        // Measured from the fork, a column or row off what rounding gives.
+        let app = app_with_file(*b" M", 120, 35);
+        let heights = Panel::ALL.map(|panel| app.areas().panel(panel).height);
+        assert_eq!(heights, [3, 10, 9, 9, 3]);
+        let app = app_with_file(*b" M", 160, 45);
+        assert_eq!(app.areas().panel(Panel::Files).width, 54);
+        let (app, _) = app_with_files(1, *b"MM", 80, 24);
+        assert_eq!(app.areas().panel(Panel::Files).width, 14);
+        Ok(())
+    }
+
+    #[test]
+    fn expands_the_focused_side_panel_once_set() -> Result<(), Box<dyn std::error::Error>> {
+        // Measured from lazygit 0.66.3 at 120 by 35.
+        let mut app = app_with_file(*b" M", 120, 35);
+        app.config.gui.expand_focused_side_panel = true;
+        let heights = |app: &App| Panel::ALL.map(|panel| app.areas().panel(panel).height);
+        assert_eq!(heights(&app), [3, 14, 7, 7, 3]);
+        app.focused = Panel::Stash;
+        assert_eq!(heights(&app), [3, 7, 6, 6, 12]);
+        app.focused = Panel::Status;
+        assert_eq!(
+            heights(&app),
+            [3, 10, 9, 9, 3],
+            "the status panel never grows"
+        );
+        app.focused = Panel::Files;
+        app.config.gui.expanded_side_panel_weight = 3;
+        assert_eq!(heights(&app), [3, 16, 6, 6, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn splits_the_panes_as_main_panel_split_mode_says() -> Result<(), Box<dyn std::error::Error>> {
+        use poorgit_config::MainPanelSplitMode::{Horizontal, Vertical};
+        let (_, main, secondary) = panes(Horizontal, 120, 40)?;
+        assert_eq!(main.y, secondary.y);
+        let (_, main, secondary) = panes(Vertical, 220, 55)?;
+        assert_eq!(main.x, secondary.x);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_one_pane_and_the_side_panels_as_they_are() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _) = app_with_files(1, *b" M", 120, 30);
+        assert_eq!(app.pane_area(PaneId::Secondary), None);
+        assert_eq!(app.areas().panel(Panel::Files).width, 40);
+        Ok(())
+    }
+
+    #[test]
+    fn renders_each_side_at_its_panes_width() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, effects) = app_with_files(1, *b"MM", 120, 30);
+        let mut rendered = 0;
+        for effect in effects {
+            if let Effect::Render { pane, request, .. } = effect {
+                let area = app.pane_area(pane).ok_or("a pane")?;
+                assert_eq!(request.columns, inner(area).width, "{pane:?}");
+                rendered += 1;
+            }
+        }
+        assert_eq!(rendered, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn draws_a_wrapped_line_selected_on_each_of_its_rows() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut app, effects) = app_with_files(1, *b" M", 120, 40);
+        let mut terminal = poorgit_term::DiffTerminal::new(12, 4, true)?;
+        terminal.write(
+            b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n one\n\
+              +a \x1b[32mgreen line wrapped\x1b[m twice\n",
+        )?;
+        let (_, rows) = terminal.read(true)?;
+        let show = |app: &mut App, effects: Vec<Effect>| {
+            for effect in effects {
+                if let Effect::Render { pane, request, .. } = effect {
+                    app.update(Message::Rendered {
+                        pane,
+                        request,
+                        update: Ok(Update {
+                            from: 0,
+                            rows: rows.clone(),
+                            done: true,
+                        }),
+                    });
+                }
+            }
+        };
+        show(&mut app, effects);
+        let effects = app.update(Message::Key(Key::parse("0").ok_or("a key")?));
+        show(&mut app, effects);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let buffer = terminal.backend().buffer();
+        let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
+        let drawn: Vec<(String, bool)> = (main.y..main.bottom())
+            .map(|y| {
+                let text: String = (main.x..main.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                let last = &buffer[(main.right() - 1, y)];
+                let selected = Some(last.bg) == app.theme.selected_line.bg;
+                (text.trim_end().to_owned(), selected)
+            })
+            .filter(|(text, _)| !text.is_empty())
+            .collect();
+        let lines: Vec<(&str, bool)> = drawn
+            .iter()
+            .map(|(text, selected)| (text.as_str(), *selected))
+            .collect();
+        assert_eq!(
+            lines[lines.len() - 4..],
+            [
+                (" one", false),
+                ("+a green", true),
+                ("line wrapped", true),
+                ("twice", true),
+            ]
+        );
+        let wrapped = main.y + u16::try_from(lines.len() - 2)?;
+        assert_eq!(
+            buffer[(main.x, wrapped)].fg,
+            Color::Indexed(2),
+            "in its colour"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn draws_a_diff_line_scrolled_sideways() -> Result<(), Box<dyn std::error::Error>> {
+        let mut terminal = poorgit_term::DiffTerminal::new(6, 4, false)?;
+        terminal.write("\x1b[41mab漢cd\x1b[42m漢e\x1b[43m\x1b[K\n".as_bytes())?;
+        let (_, rows) = terminal.read(true)?;
+        let shown = |left| -> Vec<(String, Option<Color>)> {
+            diff_line(&rows[0], 0, left, 6)
+                .iter()
+                .map(|span| (span.content.to_string(), span.style.bg))
+                .collect()
+        };
+        let [red, green, yellow] = [1, 2, 3].map(|color| Some(Color::Indexed(color)));
+        let expected = [
+            (0, vec![("ab漢cd", red), ("", yellow)]),
+            (1, vec![("b漢cd", red), (" ", green), ("", yellow)]),
+            (3, vec![(" cd", red), ("漢e", green), ("", yellow)]),
+            (7, vec![(" e", green), ("    ", yellow)]),
+            (20, vec![("      ", yellow)]),
+        ];
+        for (left, spans) in expected {
+            let spans: Vec<_> = spans
+                .into_iter()
+                .map(|(text, color)| (text.to_owned(), color))
+                .collect();
+            assert_eq!(shown(left), spans, "scrolled {left}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn draws_a_scrollbar_on_a_diff_past_its_pane() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, effects) = app_with_files(1, *b" M", 120, 40);
+        for effect in effects {
+            if let Effect::Render { pane, request, .. } = effect {
+                let rows = (0..100).map(|line| format!("+line {line}").as_str().into());
+                app.update(Message::Rendered {
+                    pane,
+                    request,
+                    update: Ok(Update {
+                        from: 0,
+                        rows: rows.collect(),
+                        done: true,
+                    }),
+                });
+            }
+        }
+        let rows = screen(&app, 120, 40)?;
+        let main = app.pane_area(PaneId::Main).ok_or("the main pane")?;
+        let border = right_border(&rows, main);
+        assert!(border.starts_with('▐'), "{border}");
+        assert!(border.ends_with('│'), "{border}");
+        Ok(())
+    }
+
+    #[test]
+    fn titles_panels_after_a_line_with_their_jump_key() -> Result<(), Box<dyn std::error::Error>> {
+        let app = app_with_file(*b" M", 120, 40);
+        let rows = screen(&app, 120, 40)?;
+        assert!(rows[0].starts_with("╭─[1]─Status──"), "{}", rows[0]);
+        let files = app.areas().panel(Panel::Files);
+        assert!(
+            rows[usize::from(files.y)].starts_with("╭─[2]─Files - Worktrees - Submodules──"),
+            "{}",
+            rows[usize::from(files.y)]
+        );
+        let main = app.pane_area(PaneId::Main).ok_or("the main pane")?;
+        let main_title: String = rows[usize::from(main.y)]
+            .chars()
+            .skip(usize::from(main.x))
+            .collect();
+        assert!(
+            main_title.starts_with("╭─[0]─Unstaged changes──"),
+            "{main_title}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lays_a_conflicted_files_tabs_out_every_tab_width_columns()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b"UU", 120, 40);
+        app.config.gui.tab_width = 2;
+        app.merge = Some(MergeView::new(
+            "file".into(),
+            "<<<<<<< HEAD\n\tours\n=======\na\ttheirs\n>>>>>>> b\n".into(),
+            poorgit_git::MARKER_SIZE,
+        ));
+        let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
+        for (left, ours, theirs) in [(0, "  ours", "a theirs"), (3, "urs", "heirs")] {
+            if let Some(merge) = &mut app.merge {
+                merge.left = left;
+            }
+            let rows = screen(&app, 120, 40)?;
+            let content = |row: u16| -> String {
+                rows[usize::from(main.y + row)]
+                    .chars()
+                    .skip(usize::from(main.x))
+                    .take(10)
+                    .collect()
+            };
+            assert_eq!(content(1).trim_end(), ours);
+            assert_eq!(content(3).trim_end(), theirs);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shows_nerd_font_icons_once_a_version_is_set() {
+        let (mut app, _) = app_with_files(1, *b" M", 120, 40);
+        app.update(Message::Refreshed(Ok(Snapshot {
+            head: Head::Branch("main".into()),
+            files: vec![File {
+                path: "src/main.rs".into(),
+                previous_path: None,
+                short_status: *b" M",
+                conflict_marker_size: poorgit_git::MARKER_SIZE,
+            }],
+            commits: GraphedCommits::default(),
+            commit_limit: Some(300),
+            branches: Vec::new(),
+            remotes: vec![poorgit_git::Remote {
+                name: "origin".into(),
+                url: "git@github.com:a/b.git".into(),
+                branches: vec![poorgit_git::RemoteBranch {
+                    name: "main".into(),
+                    hash: "c0".into(),
+                    timestamp: 0,
+                }],
+            }],
+            pushes_to_current: false,
+            updates_refs: false,
+            stash: vec![poorgit_git::ReflogEntry {
+                hash: "s0".into(),
+                timestamp: 0,
+                message: "On main: wip".into(),
+                amends: None,
+            }],
+            reflog: Vec::new(),
+            tags: vec![poorgit_git::Tag {
+                name: "v1".into(),
+                hash: "c0".into(),
+                message: "first".into(),
+            }],
+            operation: None,
+            rebased_branch: None,
+            aborted_merge: None,
+            worktrees: vec![poorgit_git::Worktree {
+                name: "repo".into(),
+                path: "/repo".into(),
+                branch: Some("main".into()),
+                rebasing_or_bisecting: false,
+                head: "c0".into(),
+                main: true,
+                current: true,
+                missing: false,
+            }],
+            submodules: Vec::new(),
+        })));
+        let text = |lines: Vec<Line<'static>>| -> Vec<String> {
+            lines.iter().map(ToString::to_string).collect()
+        };
+        let panels = |app: &App| {
+            [
+                text(file_lines(app, 5)),
+                text(stash_lines(app, 5)),
+                text(worktree_lines(app, 5)),
+            ]
+            .concat()
+        };
+        let before = panels(&app);
+        app.config.gui.nerd_fonts_version = Some(poorgit_config::NerdFontsVersion::V3);
+        let with_icons: Vec<String> = [
+            ("▼ ", "\u{f07b} "),
+            ("  M ", "\u{e68b} "),
+            (" ", "\u{f01c} "),
+            ("  * ", "\u{f0339} "),
+        ]
+        .iter()
+        .zip(&before)
+        .map(|((prefix, icon), line)| {
+            let at = line.find(prefix).map_or(0, |at| at + prefix.len());
+            format!("{}{icon}{}", &line[..at], &line[at..])
+        })
+        .collect();
+        assert_eq!(panels(&app), with_icons, "before the names");
+        app.branches_tab = BranchesTab::Tags;
+        assert_eq!(text(branch_lines(&app, 5)), ["\u{f02b} v1 first"]);
+        app.branches_tab = BranchesTab::Remotes;
+        assert_eq!(text(branch_lines(&app, 5)), ["\u{e709} origin 1 branches"]);
+        app.remote_branches = app.remotes.selected().map(RemoteBranches::of);
+        assert!(
+            text(branch_lines(&app, 5))[0].ends_with(" \u{f062c} main"),
+            "{:?}",
+            text(branch_lines(&app, 5))
+        );
+        app.config.gui.show_file_icons = false;
+        assert_eq!(text(file_lines(&app, 5)), before[..2]);
+    }
+
+    fn history(commits: &[(&str, &[&str])]) -> GraphedCommits {
+        let commits: Vec<_> = commits
+            .iter()
+            .map(|&(hash, parents)| poorgit_git::Commit {
+                hash: hash.into(),
+                parents: parents.iter().map(|&parent| parent.into()).collect(),
+                author_name: String::new(),
+                author_email: String::new(),
+                timestamp: 0,
+                subject: String::new(),
+                tags: Vec::new(),
+                status: poorgit_git::CommitStatus::Pushed,
+                action: None,
+            })
+            .collect();
+        commits.into()
+    }
+
+    const MERGE: &[(&str, &[&str])] =
+        &[("m", &["a", "b"]), ("b", &["r"]), ("a", &["r"]), ("r", &[])];
+
+    #[test]
+    fn draws_the_graph_of_the_commits_last_read() {
+        let (mut app, _) = app_with_files(0, *b" M", 120, 40);
+        let refresh = |app: &mut App, commits, commit_limit| {
+            app.update(Message::Refreshed(Ok(Snapshot {
+                head: Head::Branch("main".into()),
+                files: Vec::new(),
+                commits,
+                commit_limit,
+                branches: Vec::new(),
+                remotes: Vec::new(),
+                pushes_to_current: false,
+                updates_refs: false,
+                stash: Vec::new(),
+                reflog: Vec::new(),
+                tags: Vec::new(),
+                operation: None,
+                rebased_branch: None,
+                aborted_merge: None,
+                worktrees: Vec::new(),
+                submodules: Vec::new(),
+            })));
+        };
+        let drawn = |app: &mut App, offset| -> Vec<String> {
+            app.commits.list.offset = offset;
+            commit_lines(app, Panel::Commits, 3)
+                .iter()
+                .map(|line| line.to_string().trim_end().to_owned())
+                .collect()
+        };
+        refresh(&mut app, history(MERGE), Some(300));
+        assert_eq!(drawn(&mut app, 1), ["b │ ○", "a ○ │", "r ○─╯"]);
+
+        let new_commit = [&[("n", &["m"] as &[&str])], MERGE].concat();
+        refresh(&mut app, history(&new_commit), Some(300));
+        assert_eq!(
+            drawn(&mut app, 1),
+            ["m ◎─╮", "b │ ○", "a ○ │"],
+            "a new commit"
+        );
+
+        let mut rebasing = history(MERGE).commits;
+        rebasing.insert(
+            0,
+            poorgit_git::Commit {
+                action: Some(poorgit_git::TodoAction {
+                    command: poorgit_git::TodoCommand::Pick,
+                    flag: String::new(),
+                }),
+                ..rebasing[0].clone()
+            },
+        );
+        refresh(&mut app, rebasing.into(), Some(300));
+        assert_eq!(
+            drawn(&mut app, 0),
+            ["m pick", "m      ◎─╮", "b      │ ○"],
+            "a todo above"
+        );
+
+        let older = [MERGE, &[("z", &[] as &[&str])]].concat();
+        refresh(&mut app, history(&older), None);
+        assert_eq!(drawn(&mut app, 2), ["a ○ │", "r ○─╯", "z ○"], "all of them");
+
+        refresh(&mut app, history(&[("x", &["y"]), ("y", &[])]), Some(300));
+        assert_eq!(
+            drawn(&mut app, 2),
+            ["a ○ │", "r ○─╯", "z ○"],
+            "a limited refresh landing late is ignored, with its graph"
+        );
+    }
+
+    #[test]
+    fn draws_the_graph_of_a_branchs_commits_read_again() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _) = app_with_files(0, *b" M", 120, 40);
+        let rows = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+            let area = inner(app.areas().panel(Panel::Branches));
+            Ok(screen(app, 120, 40)?[usize::from(area.y)..][..4]
+                .iter()
+                .map(|row| {
+                    row.chars()
+                        .skip(usize::from(area.x))
+                        .take(7)
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect())
+        };
+        let load = |app: &mut App, reload, commits| {
+            app.update(Message::BranchCommitsLoaded {
+                limit: None,
+                of: CommitsOf::new("refs/heads/topic"),
+                reload,
+                result: Ok(commits),
+            });
+        };
+        load(&mut app, false, history(&MERGE[1..]));
+        assert_eq!(rows(&app)?[..3], ["b ○", "a │ ○", "r ○─╯"]);
+        load(&mut app, true, history(MERGE));
+        assert_eq!(rows(&app)?, ["m ◎─╮", "b │ ○", "a ○ │", "r ○─╯"]);
+        Ok(())
+    }
+
+    #[test]
+    fn draws_the_sides_of_a_divergence_under_headings() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _) = app_with_files(0, *b" M", 120, 40);
+        let rows =
+            |app: &mut App, remote, local| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+                app.update(Message::BranchCommitsLoaded {
+                    limit: None,
+                    of: CommitsOf {
+                        reference: "refs/heads/topic".into(),
+                        diverged_from: Some("refs/remotes/origin/topic".into()),
+                    },
+                    reload: false,
+                    result: Ok(GraphedCommits::diverged(
+                        history(remote).commits,
+                        history(local).commits,
+                    )),
+                });
+                let area = app.areas().panel(Panel::Branches);
+                Ok(screen(app, 120, 40)?[usize::from(area.y)..][..6]
+                    .iter()
+                    .map(|row| {
+                        let row: String = row.chars().take(usize::from(area.width)).collect();
+                        row.trim_matches(['│', ' ', '─', '╭', '╮']).to_owned()
+                    })
+                    .collect())
+            };
+        assert_eq!(
+            rows(&mut app, &[("b", &["a"]), ("a", &["r"])], &[("l", &["r"])])?[..6],
+            [
+                "[3]─Commits (topic <-> origin/topic)",
+                "Remote",
+                "↓ b ○",
+                "↓ a ○",
+                "Local",
+                "↑ l ○",
+            ]
+        );
+        assert_eq!(
+            rows(&mut app, &[], &[("l", &["r"])])?[1..4],
+            ["Remote", "Local", "↑ l ○"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn marks_the_branches_of_the_stack_in_a_branchs_commits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _) = app_with_files(0, *b" M", 120, 40);
+        app.branches.items = [("topic", "c"), ("below", "b")]
+            .map(|(name, hash)| poorgit_git::Branch {
+                name: name.into(),
+                hash: hash.into(),
+                head: false,
+                detached: false,
+                timestamp: 0,
+                upstream: None,
+            })
+            .into();
+        app.update(Message::BranchCommitsLoaded {
+            limit: None,
+            of: CommitsOf::new("refs/heads/topic"),
+            reload: false,
+            result: Ok(history(&[("c", &["b"]), ("b", &["a"]), ("a", &[])])),
+        });
+        let area = inner(app.areas().panel(Panel::Branches));
+        let rows: Vec<String> = screen(&app, 120, 40)?[usize::from(area.y)..][..3]
+            .iter()
+            .map(|row| row.chars().skip(usize::from(area.x)).take(5).collect())
+            .collect();
+        assert_eq!(rows, ["c ○  ", "b ○ *", "a ○  "]);
+        Ok(())
+    }
+
+    #[test]
+    fn draws_the_stacks_branches_and_where_dragged_commits_go() {
+        let commit = |index: usize| poorgit_git::Commit {
+            hash: format!("c{index}"),
+            parents: vec![format!("c{}", index + 1)],
+            author_name: "Author Name".into(),
+            author_email: String::new(),
+            timestamp: 0,
+            subject: format!("subject {index}"),
+            tags: Vec::new(),
+            status: poorgit_git::CommitStatus::Pushed,
+            action: None,
+        };
+        let branch = |name: &str, hash: &str, head: bool| poorgit_git::Branch {
+            name: name.into(),
+            hash: hash.into(),
+            head,
+            detached: false,
+            timestamp: 0,
+            upstream: None,
+        };
+        let (mut app, _) = app_with_files(0, *b" M", 120, 40);
+        app.update(Message::Refreshed(Ok(Snapshot {
+            head: Head::Branch("topic".into()),
+            files: Vec::new(),
+            commits: (0..4).map(commit).collect::<Vec<_>>().into(),
+            commit_limit: Some(300),
+            branches: vec![branch("topic", "c0", true), branch("lower", "c2", false)],
+            remotes: Vec::new(),
+            pushes_to_current: false,
+            updates_refs: true,
+            stash: Vec::new(),
+            reflog: Vec::new(),
+            tags: Vec::new(),
+            operation: None,
+            rebased_branch: None,
+            aborted_merge: None,
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+        })));
+        app.update(Message::Key(Key::parse("4").expect("a key")));
+        let inner = inner(app.areas().panel(Panel::Commits));
+        for (kind, row) in [(Mouse::Click, 0), (Mouse::Drag, 2)] {
+            app.update(Message::Mouse {
+                kind,
+                column: inner.x + 1,
+                row: inner.y + row,
+            });
+        }
+        let text: Vec<String> = commit_lines(&app, Panel::Commits, 10)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "c0 AN ○ subject 0",
+                "c1 AN ○ subject 1",
+                "──────── lower",
+                "      ━━━━━━ drop here ━━━━━━",
+                "c2 AN ○ * subject 2",
+                "c3 AN ○ subject 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn says_when_the_diff_ignores_whitespace() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        let main = app.pane_area(PaneId::Main).ok_or("the main pane")?;
+        let title_row = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
+            Ok(screen(app, 120, 40)?[usize::from(main.y)]
+                .chars()
+                .skip(usize::from(main.x))
+                .collect())
+        };
+        assert!(!title_row(&app)?.contains("(ignoring whitespace)"));
+        app.config.git.ignore_whitespace_in_diff_view = true;
+        let title = title_row(&app)?;
+        assert!(title.ends_with("(ignoring whitespace)─────╮"), "{title}");
+        Ok(())
+    }
+
+    #[test]
+    fn titles_popups_after_a_line_as_gocui_does() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        let top_row = |app: &App, title: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let rows = screen(app, 120, 40)?;
+            let row = rows
+                .into_iter()
+                .find(|row| row.contains(title))
+                .ok_or_else(|| format!("no {title}"))?;
+            let start = row.rfind('╭').ok_or("a corner")?;
+            Ok(row[start..]
+                .chars()
+                .take_while(|&c| c != '╮')
+                .chain(['╮'])
+                .collect())
+        };
+        app.popup = Some(Popup::Alert {
+            title: "Error".into(),
+            message: "it broke".into(),
+            offset: 0,
+        });
+        assert!(top_row(&app, "Error")?.starts_with("╭─Error──"));
+        app.popup = Some(Popup::Credential {
+            credential: Credential::Username,
+            input: crate::text_input::TextInput::new("", false),
+        });
+        assert!(top_row(&app, "Username")?.starts_with("╭─Username──"));
+        app.popup = Some(Popup::CommitMessage(crate::popup::CommitMessage::new(
+            "fix",
+            "",
+            crate::popup::Purpose::Commit { skip_hooks: false },
+        )));
+        let summary = top_row(&app, "Commit summary")?;
+        assert!(summary.starts_with("╭─Commit summary──"), "{summary}");
+        assert!(
+            summary.ends_with("─ 3 ─────╮"),
+            "the length, as gocui's subtitle: {summary}"
+        );
+        let description = top_row(&app, "Commit description")?;
+        assert!(
+            description.starts_with("╭─Commit description──"),
+            "{description}"
+        );
+        assert!(description.ends_with("focus─────╮"), "{description}");
+        Ok(())
+    }
+
+    #[test]
+    fn shows_the_command_log_under_the_diff_panes() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.update(Message::CommandLogged(Logged::Command(
+            "git commit -m fix".into(),
+        )));
+        app.update(Message::CommandLogged(Logged::Output(
+            "lint: 1/2\rlint: 2/2\n".into(),
+        )));
+        let extras = app.areas().extras.ok_or("the command log")?;
+        assert_eq!(extras.height, 10, "gui.commandLogSize and its border");
+        assert_eq!(extras.bottom(), app.areas().footer.y, "at the bottom");
+        assert_eq!(app.areas().main.bottom(), extras.y, "under the diff panes");
+        let rows = screen(&app, 120, 40)?;
+        let row = |y: u16| -> String {
+            rows[usize::from(y)]
+                .chars()
+                .skip(usize::from(extras.x))
+                .collect()
+        };
+        assert!(
+            row(extras.y).starts_with("╭─Command log──"),
+            "{}",
+            row(extras.y)
+        );
+        assert!(
+            row(extras.y + 1).starts_with("│You can hide/focus this panel by pressing '@'"),
+            "{}",
+            row(extras.y + 1)
+        );
+        assert!(
+            row(extras.y + 3).starts_with("│  git commit -m fix"),
+            "{}",
+            row(extras.y + 3)
+        );
+        assert!(row(extras.y + 4).starts_with("│ "), "{}", row(extras.y + 4));
+        assert!(
+            row(extras.y + 5).starts_with("│Git output:"),
+            "{}",
+            row(extras.y + 5)
+        );
+        assert!(
+            row(extras.y + 6).starts_with("│lint: 2/2 "),
+            "as last written: {}",
+            row(extras.y + 6)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn titles_a_reflog_entrys_files_as_commit_files() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.commits_tab = CommitsTab::Reflog;
+        app.commit_files = Some(CommitFiles {
+            panel: Panel::Commits,
+            hash: "r0".into(),
+            parent: None,
+            can_rebase: false,
+            branch: None,
+            becomes: None,
+            files: poorgit_filetree::FileTree::new(Default::default()),
+            versions: Default::default(),
+            list: ListState::default(),
+        });
+        let rows = screen(&app, 120, 40)?;
+        let commits = usize::from(app.areas().panel(Panel::Commits).y);
+        assert!(
+            rows[commits].starts_with("╭─[4]─Commit files──"),
+            "{}",
+            rows[commits]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn leaves_out_the_jump_keys_without_show_panel_jumps() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.config.gui.show_panel_jumps = false;
+        let rows = screen(&app, 120, 40)?;
+        assert!(rows[0].starts_with("╭─Status──"), "{}", rows[0]);
+        assert!(rows[0].contains("╭─Unstaged changes──"), "{}", rows[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn numbers_the_staged_pane_when_it_is_the_only_one() -> Result<(), Box<dyn std::error::Error>> {
+        let app = app_with_file(*b"M ", 120, 40);
+        let rows = screen(&app, 120, 40)?;
+        let pane = app
+            .pane_area(PaneId::Secondary)
+            .filter(|_| !app.shows(PaneId::Main))
+            .ok_or("the staged pane alone")?;
+        let title: String = rows[usize::from(pane.y)]
+            .chars()
+            .skip(usize::from(pane.x))
+            .collect();
+        assert!(title.starts_with("╭─[0]─Staged changes──"), "{title}");
+        Ok(())
+    }
+
+    #[test]
+    fn cuts_a_long_title_short_of_the_corner() -> Result<(), Box<dyn std::error::Error>> {
+        let app = app_with_file(*b" M", 60, 20);
+        let rows = screen(&app, 60, 20)?;
+        let files = app.areas().panel(Panel::Files);
+        let title: String = rows[usize::from(files.y)]
+            .chars()
+            .skip(usize::from(files.x))
+            .take(usize::from(files.width))
+            .collect();
+        assert!(title.starts_with("╭─[2]─Files - "), "{title}");
+        assert!(title.ends_with("─╮"), "{title}");
+        assert!(!title.ends_with("──╮"), "cut, not ended early: {title}");
+        Ok(())
+    }
+
+    #[test]
+    fn shows_the_focused_panels_hints_first() -> Result<(), Box<dyn std::error::Error>> {
+        let text = footer_text(200, &["3", "]"])?;
+        assert!(
+            text.starts_with("New remote: n | Keybindings: ? "),
+            "{text}"
+        );
+        assert!(!text.contains("Commit: c"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn shows_the_search_prompt_after_what_is_under_way() -> Result<(), Box<dyn std::error::Error>> {
+        assert!(footer_text(60, &["/", "f"])?.starts_with("Filter: f "));
+        let text = footer_text(60, &["/", "f", "<enter>"])?;
+        assert!(
+            text.starts_with("Filter: matches for 'f' <esc>: Exit filter mode "),
+            "{text}"
+        );
+
+        let mut app = app_with_file(*b" M", 60, 40);
+        app.statuses.start("Pulling");
+        app.update(Message::Key(Key::parse("/").ok_or("a key")?));
+        let text = screen(&app, 60, 40)?.join("\n");
+        let footer = text.lines().last().unwrap_or_default();
+        assert!(
+            footer.starts_with("Pulling ") && footer.contains(" Filter: "),
+            "{footer}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn names_the_stash_keys_while_there_are_entries() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 200, 40);
+        app.update(Message::Key(Key::parse("5").ok_or("a key")?));
+        let footer = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
+            Ok(screen(app, 200, 40)?.pop().ok_or("a footer")?)
+        };
+        let text = footer(&app)?;
+        assert!(text.starts_with("Keybindings: ? "), "{text}");
+
+        app.stash.items.push(StashEntry(poorgit_git::ReflogEntry {
+            hash: "hash".into(),
+            timestamp: 0,
+            message: "On main: entry".into(),
+            amends: None,
+        }));
+        let text = footer(&app)?;
+        assert!(
+            text.starts_with("Apply: <space> | Pop: g | Drop: d | Keybindings: ? "),
+            "{text}"
+        );
+
+        let keys = &mut app.config.keybinding;
+        keys.stash.pop_stash = Keybinding(Key::parse("P").into_iter().collect());
+        keys.universal.remove = Keybinding(Vec::new());
+        let text = footer(&app)?;
+        assert!(
+            text.starts_with("Apply: <space> | Pop: P | Keybindings: ? "),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cuts_the_hints_after_the_last_that_fits_and_shows_the_version()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let text = footer_text(60, &[])?;
+        assert!(
+            text.starts_with("Stage: <space> | Commit: c | Edit: e | Stash: s | … "),
+            "{text}"
+        );
+        assert!(text.ends_with(&format!(" {}", crate::VERSION)), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn draws_a_one_row_panel_as_a_line_with_its_title_and_count()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = App::new(
+            "repo".into(),
+            poorgit_config::Config::default(),
+            poorgit_config::Background::Dark,
+        );
+        app.update(Message::Resize {
+            width: 60,
+            height: 20,
+        });
+        let mut terminal = Terminal::new(TestBackend::new(60, 20))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let area = app.areas().panel(Panel::Branches);
+        assert_eq!(area.height, 1);
+        let buffer = terminal.backend().buffer();
+        let row: String = (area.x..area.right())
+            .map(|x| buffer[(x, area.y)].symbol())
+            .collect();
+        assert!(row.starts_with("╶─[3]─Local"), "{row}");
+        assert!(
+            row.ends_with(" 0 of 0─╴"),
+            "the count, over the title: {row}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wraps_at_spaces_without_starting_a_line_with_one() {
+        assert_eq!(wrap("aaaa bb", 4), ["aaaa", "bb"]);
+        assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
+        assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap("one\n\ntwo", 10), ["one", "", "two"]);
+    }
+
+    #[test]
+    fn draws_the_consumers_in_columns() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = App::new(
+            "repo".into(),
+            poorgit_config::Config::default(),
+            poorgit_config::Background::Dark,
+        );
+        app.update(Message::Resize {
+            width: 120,
+            height: 40,
+        });
+        let report = serde_json::from_str(
+            r#"{"entity": {"name": "early", "breadcrumb": ["file1", "Outer", "early"]},
+                "complete": false, "incompleteReasons": [{"detail": "1 name used as a value"}],
+                "dependents": [{"name": "onAdd", "file": "src/checkout.ts", "line": 48, "depth": 1}],
+                "tests": [{"name": "adds", "breadcrumb": ["src/cart.spec.ts", "cart", "adds"],
+                           "file": "src/cart.spec.ts", "line": 14}],
+                "possibleCallers": [{"name": "register", "file": "src/events.ts", "line": 30,
+                                     "sites": [{"kind": "value_ref", "line": 33}]}]}"#,
+        )?;
+        app.update(Message::FoundConsumers {
+            request: crate::consumers::ConsumersRequest {
+                renderer: 0,
+                entity: "e".into(),
+                path: "file1".into(),
+                depth: 1,
+            },
+            report: Ok(report),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..40)
+            .map(|y| (0..120).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let row = |text: &str| -> Result<&String, String> {
+            rows.iter()
+                .find(|row| row.contains(text))
+                .ok_or(format!("no row with {text} in\n{}", rows.join("\n")))
+        };
+        assert!(row("Consumers of Outer › early depth ≤ 1")?.contains('╭'));
+        let column = |row: &str, text: &str| row.find(text).map(|byte| row[..byte].chars().count());
+        let on_add = row("onAdd")?;
+        let adds = row("cart › adds")?;
+        assert_eq!(
+            column(on_add, "src/checkout.ts:48"),
+            column(adds, "src/cart.spec.ts:14"),
+            "places line up"
+        );
+        assert!(on_add.contains("d1 "));
+        row("INCOMPLETE · 1 possible callers (1 name used as a value)")?;
+        row("value_ref at line 33").expect_err("only the selected consumer's detail");
+        row("Depth ≤ 1, change to ≤ 2")?;
+        assert!(row("Open: <enter> | Change depth: d | Close: <esc>").is_ok());
+        Ok(())
+    }
+}

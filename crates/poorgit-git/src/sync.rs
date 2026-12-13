@@ -1,0 +1,819 @@
+//! Fetching, pulling and pushing, with git's and ssh's questions for credentials answered by
+//! the user, as lazygit's `runAndDetectCredentialRequest` does.
+
+use std::ffi::OsStr;
+use std::io::{Read as _, Write as _};
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use gix::bstr::ByteSlice as _;
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use regex::Regex;
+
+use crate::{GitCommand, Refs, Repo, command_log, git_program};
+
+/// What git, or ssh under it, asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credential {
+    Username,
+    Password,
+    Passphrase,
+    Pin,
+    Token,
+}
+
+impl Credential {
+    /// Whether what is typed for it is hidden.
+    pub fn is_secret(self) -> bool {
+        self != Credential::Username
+    }
+}
+
+/// Where a branch with no upstream yet goes: a remote, and the branch's name there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewUpstream {
+    pub remote: String,
+    pub branch: String,
+}
+
+impl NewUpstream {
+    /// Its short name, such as `origin/main`.
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.remote, self.branch)
+    }
+}
+
+/// Where a push goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushTarget {
+    /// The branch's upstream.
+    Upstream,
+    /// A branch of the same name, which becomes the upstream, as `push.default: current` has it.
+    Current,
+    /// A new upstream.
+    New(NewUpstream),
+}
+
+/// What a forced push may replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lease {
+    /// The upstream as it was last fetched.
+    Fetched,
+    Tip(RemoteTip),
+}
+
+/// The commit that a branch whose commits aren't stored here is at on its remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTip {
+    pub of: NewUpstream,
+    pub hash: String,
+}
+
+/// A `git push`, and what finds the commit in its way if it is rejected.
+pub struct Push {
+    command: GitCommand,
+    find_tip: Option<(NewUpstream, GitCommand)>,
+}
+
+impl Push {
+    /// Pushes, giving what a forced push would replace if it is rejected for being there and only
+    /// the remote can say so.
+    pub fn run(
+        &self,
+        mut ask: impl FnMut(Credential) -> Option<String>,
+    ) -> Result<Option<RemoteTip>> {
+        let Err(rejected) = self.command.run_with_credentials(&mut ask) else {
+            return Ok(None);
+        };
+        let message = rejected.to_string();
+        // Other reasons for a rejection stand whether or not it is forced.
+        let diverged = ["(fetch first)", "(non-fast-forward)", "(stale info)"]
+            .iter()
+            .any(|reason| message.contains(reason));
+        let Some((of, command)) = self.find_tip.as_ref().filter(|_| diverged) else {
+            return Err(rejected);
+        };
+        let Ok(listed) = command.run_with_credentials(&mut ask) else {
+            return Err(rejected);
+        };
+        let tip = listed.lines().find_map(|line| {
+            let (hash, name) = line.split_once('\t')?;
+            (name == of.branch).then(|| RemoteTip {
+                of: of.clone(),
+                hash: hash.to_owned(),
+            })
+        });
+        tip.map(Some).ok_or(rejected)
+    }
+}
+
+/// lazygit's prompts, matched against what has been printed since the last line break.
+static PROMPTS: LazyLock<Vec<(Option<Regex>, Credential)>> = LazyLock::new(|| {
+    [
+        (r"Password:", Credential::Password),
+        (r".+'s password:", Credential::Password),
+        (r"Password\s*for\s*'.+':", Credential::Password),
+        (r"Username\s*for\s*'.+':", Credential::Username),
+        (
+            r"Enter\s*passphrase\s*for\s*key\s*'.+':",
+            Credential::Passphrase,
+        ),
+        (r"Enter\s*PIN\s*for\s*.+\s*key\s*.+:", Credential::Pin),
+        (r"Enter\s*PIN\s*for\s*'.+':", Credential::Pin),
+        (r".*2FA Token.*", Credential::Token),
+    ]
+    .into_iter()
+    .map(|(pattern, credential)| (Regex::new(pattern).ok(), credential))
+    .collect()
+});
+
+/// Watches a command's output for a question for credentials.
+#[derive(Default)]
+struct PromptWatcher {
+    line: String,
+}
+
+impl PromptWatcher {
+    fn read(&mut self, output: &str) -> Option<Credential> {
+        self.line.push_str(output);
+        let asked = PROMPTS.iter().find_map(|(pattern, credential)| {
+            pattern
+                .as_ref()
+                .filter(|pattern| pattern.is_match(&self.line))
+                .map(|_| *credential)
+        });
+        if asked.is_some() {
+            self.line.clear();
+        } else if let Some(newline) = self.line.rfind('\n') {
+            self.line.drain(..=newline);
+        }
+        asked
+    }
+}
+
+impl Repo {
+    /// `git fetch`, of every remote if `all`, as lazygit's `fetchCommandBuilder`.
+    pub fn fetch_command(&self, all: bool) -> GitCommand {
+        let mut args = vec!["fetch"];
+        if all {
+            args.push("--all");
+        }
+        args.push("--no-write-fetch-head");
+        GitCommand::new(&self.workdir, &args)
+    }
+
+    /// `git pull` that doesn't stop for a merge message or a rebase's todo list, from `upstream`
+    /// if given, which becomes the branch's.
+    pub fn pull_command(&self, upstream: Option<&NewUpstream>) -> GitCommand {
+        let mut args = vec!["-c", "sequence.editor=:", "pull", "--no-edit"];
+        if let Some(upstream) = upstream {
+            args.extend(["--set-upstream", &upstream.remote, &upstream.branch]);
+        }
+        GitCommand::new(&self.workdir, args)
+    }
+
+    /// How a pull went, given what it printed. Fails too where it stashed changes itself, as
+    /// `merge.autoStash` or `rebase.autoStash` has it do, and some were only staged: git puts back
+    /// only the files on disk, so the rest is kept in the stash.
+    pub fn pulled(&self, printed: Result<String>) -> Result<()> {
+        let (output, failed) = match printed {
+            Ok(output) => (output, None),
+            Err(error) => (format!("{error:#}"), Some(error)),
+        };
+        match (self.keep_only_staged(&output), failed) {
+            (Ok(()), None) => Ok(()),
+            (Ok(()), Some(error)) | (Err(error), None) => Err(error),
+            (Err(kept), Some(error)) => bail!("{error:#}\n\n{kept:#}"),
+        }
+    }
+
+    fn keep_only_staged(&self, output: &str) -> Result<()> {
+        let mut lines = output.lines();
+        let Some(hash) = lines.find_map(|line| line.strip_prefix("Created autostash: ")) else {
+            return Ok(());
+        };
+        // Empty for a submodule's, which isn't in this repository.
+        let find = ["rev-parse", "--verify", "--quiet", hash];
+        let stashed = self.git_with(&find, &[])?.stdout;
+        let stashed = stashed.to_str()?.trim();
+        if stashed.is_empty() {
+            return Ok(());
+        }
+        // git keeps it itself if it conflicted.
+        let entries = self.git_stdout(&["stash", "list", "--format=%H"])?;
+        if entries.lines().any(|entry| entry == stashed.as_bytes())
+            || self.only_staged_in(stashed)?.is_empty()
+        {
+            return Ok(());
+        }
+        let message = "Staged before pulling";
+        self.git_stdout(&["stash", "store", "-m", message, stashed])?;
+        bail!("Some staged changes are now only in the stash, as '{message}'.")
+    }
+
+    /// A push of the checked-out branch `branch` to `target`, forced with a `lease` if given.
+    pub fn push(&self, branch: &str, lease: Option<&Lease>, target: &PushTarget) -> Push {
+        let of = match target {
+            PushTarget::Upstream => self.pushed_unstored_upstream(branch),
+            PushTarget::Current => self.pushed_current(branch),
+            PushTarget::New(upstream) => Some(NewUpstream {
+                remote: upstream.remote.clone(),
+                branch: format!("refs/heads/{}", upstream.branch),
+            }),
+        };
+        Push {
+            command: self.push_command(branch, lease, target),
+            find_tip: of.map(|of| {
+                let args = ["ls-remote", &of.remote, &of.branch];
+                let command = GitCommand::new(&self.workdir, args);
+                (of, command)
+            }),
+        }
+    }
+
+    /// `git push` for `push`, as lazygit's `PushCmdObj`.
+    fn push_command(&self, branch: &str, lease: Option<&Lease>, target: &PushTarget) -> GitCommand {
+        let mut args = vec!["push".to_owned()];
+        args.extend(lease.map(|lease| match lease {
+            Lease::Fetched => "--force-with-lease".to_owned(),
+            Lease::Tip(tip) => format!("--force-with-lease={}:{}", tip.of.branch, tip.hash),
+        }));
+        match target {
+            PushTarget::Upstream => {
+                if let Some(upstream) = self.pushed_unstored_upstream(branch) {
+                    args.extend([
+                        upstream.remote,
+                        format!("refs/heads/{branch}:{}", upstream.branch),
+                    ]);
+                }
+            }
+            PushTarget::Current => args.push("--set-upstream".to_owned()),
+            PushTarget::New(upstream) => args.extend([
+                "--set-upstream".to_owned(),
+                upstream.remote.clone(),
+                format!("refs/heads/{branch}:{}", upstream.branch),
+            ]),
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        GitCommand::new(&self.workdir, &args)
+    }
+
+    /// The branch that `push.default: current` pushes `branch` to, by its full name on its remote.
+    fn pushed_current(&self, branch: &str) -> Option<NewUpstream> {
+        let direction = gix::remote::Direction::Push;
+        let remote = self.repo.branch_remote_name(branch, direction);
+        Some(NewUpstream {
+            remote: match remote {
+                Some(remote) => remote.as_bstr().to_string(),
+                None => self.repo.remote_default_name(direction)?.to_string(),
+            },
+            branch: format!("refs/heads/{branch}"),
+        })
+    }
+
+    /// The upstream of `branch`, by its full name on its remote, if it isn't stored here but is what
+    /// the branch is pushed to. `git push` refuses where its name differs from the branch's.
+    fn pushed_unstored_upstream(&self, branch: &str) -> Option<NewUpstream> {
+        let name = format!("refs/heads/{branch}");
+        let name = name.as_bytes().as_bstr();
+        if self.upstream(name).is_some() || self.pushes_to_current() {
+            return None;
+        }
+        let remote = |direction| self.repo.branch_remote_name(branch, direction);
+        let from = remote(gix::remote::Direction::Fetch)?;
+        let to = remote(gix::remote::Direction::Push)?;
+        let upstream = self.unstored_upstream(name)?;
+        (from == to).then(|| NewUpstream {
+            remote: to.as_bstr().to_string(),
+            branch: upstream.reference,
+        })
+    }
+
+    /// Makes `upstream` the upstream of local branch `branch`, or of the checked-out one.
+    pub fn set_upstream(&self, branch: Option<&str>, upstream: &NewUpstream) -> Result<()> {
+        let upstream = format!("--set-upstream-to=refs/remotes/{}", upstream.name());
+        let mut args = vec!["branch", &upstream];
+        args.extend(branch);
+        self.git_stdout(&args)?;
+        Ok(())
+    }
+
+    /// Leaves local branch `branch` without an upstream.
+    pub fn unset_upstream(&self, branch: &str) -> Result<()> {
+        self.git_stdout(&["branch", "--unset-upstream", branch])?;
+        Ok(())
+    }
+
+    /// The remote whose GitHub repository `gh repo set-default` chose for pull requests to go
+    /// into, as lazygit's `ConfiguredBaseRemoteName`. git reads it, as gh may have set it since
+    /// the repository was opened.
+    pub fn github_base_remote(&self) -> Result<Option<String>> {
+        let args = [
+            "config",
+            "--local",
+            "--get-regexp",
+            r"^remote\..*\.gh-resolved$",
+        ];
+        let output = self.git(&args)?;
+        // git exits with 1 when no key matches.
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let stdout = crate::check_output(&args, output)?;
+        Ok(stdout.lines().next().and_then(|line| {
+            let key = line.split_str(" ").next()?.to_str().ok()?;
+            let remote = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
+            Some(remote.to_owned())
+        }))
+    }
+
+    /// Makes `remote`'s GitHub repository the one pull requests go into, as `gh repo
+    /// set-default` does.
+    pub fn set_github_base_remote(&self, remote: &str) -> Result<()> {
+        let key = format!("remote.{remote}.gh-resolved");
+        self.git_stdout(&["config", "--local", "--add", &key, "base"])?;
+        Ok(())
+    }
+
+    /// Whether `git push` goes to a branch of the same name without an upstream, as
+    /// `push.default: current` has it.
+    pub fn pushes_to_current(&self) -> bool {
+        self.repo
+            .config_snapshot()
+            .string("push.default")
+            .is_some_and(|default| default == "current")
+    }
+
+    /// What fast-forwarding `branch` to its upstream takes, as lazygit's `PrepareFastForward`
+    /// works it out before fetching: refused for a branch with no upstream, or one being rebased
+    /// or bisected in a worktree, whose detached `HEAD` the update would move instead.
+    pub fn plan_fast_forward(&self, branch: &str) -> Result<FastForward> {
+        let config = self.repo.config_snapshot();
+        let setting = |key: &str| {
+            config
+                .string(format!("branch.{branch}.{key}").as_str())
+                .map(|value| value.to_str_lossy().into_owned())
+        };
+        let (Some(remote), Some(merge)) = (setting("remote"), setting("merge")) else {
+            bail!("Cannot fast-forward a branch with no upstream");
+        };
+        let worktree = self
+            .worktrees()?
+            .into_iter()
+            .find(|worktree| worktree.branch.as_deref() == Some(branch));
+        if let Some(worktree) = worktree
+            .as_ref()
+            .filter(|worktree| worktree.rebasing_or_bisecting)
+        {
+            bail!(
+                "Cannot fast-forward '{branch}' because it is being rebased or bisected in \
+                 worktree {}",
+                worktree.name
+            );
+        }
+        Ok(FastForward {
+            branch: branch.to_owned(),
+            remote_branch: merge
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&merge)
+                .to_owned(),
+            remote,
+            worktree: worktree.map(|worktree| worktree.path),
+        })
+    }
+
+    /// Fetches the upstreams of `fast_forwards`' branches, a command for each remote, as lazygit's
+    /// `fetchUpstreamBranches`: the explicit destination and the leading `+` update the
+    /// remote-tracking branch even where the branch on the remote was rewritten, whatever the
+    /// remote's fetch refspec says.
+    pub fn fetch_upstreams_commands(&self, fast_forwards: &[FastForward]) -> Vec<GitCommand> {
+        let remotes = distinct(
+            fast_forwards
+                .iter()
+                .map(|fast_forward| fast_forward.remote.as_str()),
+        );
+        remotes
+            .iter()
+            .map(|remote| {
+                let refspecs = fast_forwards
+                    .iter()
+                    .filter(|fast_forward| fast_forward.remote == *remote)
+                    .map(|fast_forward| {
+                        format!(
+                            "+refs/heads/{}:{}",
+                            fast_forward.remote_branch,
+                            fast_forward.upstream_ref()
+                        )
+                    });
+                let args = ["fetch", "--no-write-fetch-head", remote].map(String::from);
+                GitCommand::new(&self.workdir, args.into_iter().chain(refspecs))
+            })
+            .collect()
+    }
+
+    /// `git push --delete` of `branches`, a command for each remote.
+    pub fn delete_remote_branches_commands(&self, branches: &[NewUpstream]) -> Vec<GitCommand> {
+        let remotes = distinct(branches.iter().map(|branch| branch.remote.as_str()));
+        remotes
+            .iter()
+            .map(|remote| {
+                let refs = branches
+                    .iter()
+                    .filter(|branch| branch.remote == *remote)
+                    .map(|branch| format!("refs/heads/{}", branch.branch));
+                let args = ["push", remote, "--delete"].map(String::from);
+                GitCommand::new(&self.workdir, args.into_iter().chain(refs))
+            })
+            .collect()
+    }
+
+    /// Moves the branches to their upstreams, fetched, as lazygit's `planForwardingBranch` and
+    /// `forwardBranches`: forward where one is behind, or to an upstream that was rewritten as
+    /// long as that loses none of its own commits and none of its worktree's changes. Each is
+    /// checked before any moves, so that one refused leaves the others alone too; one failing
+    /// to move doesn't stop the rest.
+    pub fn fast_forward(&self, fast_forwards: &[FastForward]) -> Result<()> {
+        let refs = self.refs()?;
+        let behind = fast_forwards
+            .iter()
+            .map(|fast_forward| self.check_fast_forward(fast_forward, &refs))
+            .collect::<Result<Vec<_>>>()?;
+        let failures: Vec<String> = fast_forwards
+            .iter()
+            .zip(behind)
+            .filter_map(|(fast_forward, behind)| self.move_to_upstream(fast_forward, behind).err())
+            .map(|error| format!("{error:#}"))
+            .collect();
+        if !failures.is_empty() {
+            bail!("{}", failures.join("\n"));
+        }
+        Ok(())
+    }
+
+    /// Whether the branch is behind its upstream, failing if it can't be brought there.
+    fn check_fast_forward(&self, fast_forward: &FastForward, refs: &Refs) -> Result<bool> {
+        let FastForward {
+            branch, worktree, ..
+        } = fast_forward;
+        let branch_ref = format!("refs/heads/{branch}");
+        let upstream = fast_forward.upstream_ref();
+        let behind = match (refs.commit(&branch_ref), refs.commit(&upstream)) {
+            (Some(branch), Some(upstream)) => self.repo.is_ancestor(branch, upstream)?,
+            _ => false,
+        };
+        if !behind {
+            if self.has_commits_never_on(&branch_ref, &upstream)? {
+                bail!(
+                    "Cannot fast-forward '{branch}' because it has commits which were never on \
+                     its remote branch"
+                );
+            }
+            if let Some(worktree) = worktree
+                && Repo::open(worktree)?.has_changes_to_tracked_files()?
+            {
+                bail!(
+                    "Cannot fast-forward '{branch}' because the worktree it is checked out in \
+                     has uncommitted changes"
+                );
+            }
+        }
+        Ok(behind)
+    }
+
+    /// Moves the branch to its upstream, checked by `check_fast_forward`.
+    fn move_to_upstream(&self, fast_forward: &FastForward, behind: bool) -> Result<()> {
+        let branch_ref = format!("refs/heads/{}", fast_forward.branch);
+        let upstream = fast_forward.upstream_ref();
+        match &fast_forward.worktree {
+            // A branch checked out nowhere is nothing but a ref to move.
+            None => {
+                let old = self.git_stdout(&["rev-parse", branch_ref.as_ref()])?;
+                self.git_stdout(&[
+                    "update-ref".as_ref(),
+                    "-m".as_ref(),
+                    "poorgit: update to upstream branch".as_ref(),
+                    branch_ref.as_ref(),
+                    upstream.as_ref(),
+                    old.trim().to_os_str()?,
+                ])?;
+            }
+            // One checked out moves its worktree's files with it.
+            Some(worktree) => {
+                let mut args = Vec::new();
+                if behind {
+                    args.extend(["merge", "--ff-only"]);
+                    args.extend(Repo::open(worktree)?.without_losing_staged()?);
+                } else {
+                    args.extend(["reset", "--keep"]);
+                }
+                args.push(&upstream);
+                GitCommand::new(worktree, args).run()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `branch_ref` has commits that `upstream_ref` never had, by its reflog, as
+    /// lazygit's `HasLocalOnlyCommits`. Without a reflog, every commit not on it now counts.
+    fn has_commits_never_on(&self, branch_ref: &str, upstream_ref: &str) -> Result<bool> {
+        let mut args: Vec<String> = vec![
+            "rev-list".into(),
+            "--max-count=1".into(),
+            // A value from long ago may be gone, from a partial clone say; leaving it out only
+            // excludes fewer commits.
+            "--ignore-missing".into(),
+            branch_ref.into(),
+            format!("^{upstream_ref}"),
+        ];
+        args.extend(
+            self.previous_values(upstream_ref)
+                .into_iter()
+                .map(|value| format!("^{value}")),
+        );
+        args.push("--".into());
+        let args: Vec<&OsStr> = args.iter().map(AsRef::as_ref).collect();
+        Ok(!self.git_stdout(&args)?.trim().is_empty())
+    }
+
+    /// The values `reference` had before its current one, as far back as its reflog goes, as
+    /// lazygit's `previousUpstreamValues`; none without a reflog.
+    fn previous_values(&self, reference: &str) -> Vec<String> {
+        let Ok(log) = self.git_stdout(&["reflog", "show", "--format=%H", reference]) else {
+            return Vec::new();
+        };
+        // Each entry is a value the ref was updated to.
+        let mut values: Vec<String> = log
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| line.to_str_lossy().into_owned())
+            .collect();
+        // The value before the oldest entry can only be named by counting back to it, and is
+        // missing where that entry created the ref.
+        if let Ok(before) = self.git_stdout(&[
+            "rev-parse",
+            "-q",
+            "--verify",
+            format!("{reference}@{{{}}}", values.len()).as_str(),
+        ]) {
+            values.push(before.trim().to_str_lossy().into_owned());
+        }
+        values
+    }
+
+    /// Whether tracked files, in the working tree or the index, differ from `HEAD`, leaving out
+    /// submodules, as lazygit's `HasChangesToTrackedFiles`.
+    pub(crate) fn has_changes_to_tracked_files(&self) -> Result<bool> {
+        let status = self.git_stdout(&[
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            "--ignore-submodules",
+        ])?;
+        Ok(!status.trim().is_empty())
+    }
+}
+
+/// A local branch to bring to its upstream, as `Repo::plan_fast_forward` found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FastForward {
+    pub branch: String,
+    remote: String,
+    /// Its upstream's name on the remote.
+    remote_branch: String,
+    /// The working tree it is checked out in, if any.
+    worktree: Option<PathBuf>,
+}
+
+impl FastForward {
+    fn upstream_ref(&self) -> String {
+        format!("refs/remotes/{}/{}", self.remote, self.remote_branch)
+    }
+}
+
+impl GitCommand {
+    /// The command to run in a pty.
+    pub fn pty_command(&self) -> CommandBuilder {
+        let mut command = CommandBuilder::new(git_program());
+        command.args(&self.args);
+        command.cwd(&self.workdir);
+        for (name, value) in &self.env {
+            command.env(name, value);
+        }
+        command
+    }
+
+    /// Runs the command in a pty, so that git and ssh ask for credentials there, and answers
+    /// each question with what `ask` gives, or stops the command if it gives nothing. Gives what the
+    /// command printed, or fails with it.
+    pub fn run_with_credentials(
+        &self,
+        mut ask: impl FnMut(Credential) -> Option<String>,
+    ) -> Result<String> {
+        self.log();
+        let mut command = self.pty_command();
+        // The questions are recognised in English.
+        for variable in ["LANG", "LC_ALL", "LC_MESSAGES"] {
+            command.env(variable, "C");
+        }
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 200,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|error| anyhow!("{error:#}"))
+            .context("opening a pty for git")?;
+        let mut child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|error| anyhow!("{error:#}"))
+            .with_context(|| format!("couldn't run {}", self.display()))?;
+        // Reading ends once git, the only other holder of the pty, exits.
+        drop(pair.slave);
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|error| anyhow!("{error:#}"))?;
+        let mut writer = pair
+            .master
+            .take_writer()
+            .map_err(|error| anyhow!("{error:#}"))?;
+        let mut watcher = PromptWatcher::default();
+        let mut output = Vec::new();
+        let mut log = command_log::Output::new(&self.args, self.logged);
+        // A program that asks without turning the terminal's echo off prints what is typed.
+        let mut secrets = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let read = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                // The pty reports an error rather than the end once its other side has closed.
+                Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
+                Err(error) => return Err(error).context("reading git's output"),
+            };
+            let chunk = buffer.get(..read).unwrap_or_default();
+            output.extend_from_slice(chunk);
+            log.write(chunk, &secrets);
+            let Some(credential) = watcher.read(&String::from_utf8_lossy(chunk)) else {
+                continue;
+            };
+            match ask(credential) {
+                Some(answer) => {
+                    writer.write_all(format!("{answer}\n").as_bytes())?;
+                    if credential.is_secret() && !answer.is_empty() {
+                        secrets.push(answer);
+                    }
+                }
+                None => {
+                    child.kill()?;
+                    bail!("{} needs credentials to run", self.display());
+                }
+            }
+        }
+        log.finish(&secrets);
+        let status = child.wait()?;
+        let output =
+            command_log::masked(&shown_output(&String::from_utf8_lossy(&output)), &secrets);
+        if !status.success() {
+            if output.is_empty() {
+                bail!("{} failed: {status}", self.display());
+            }
+            bail!("{output}");
+        }
+        Ok(output)
+    }
+}
+
+/// `remotes` without repeats, in the order they first come.
+fn distinct<'a>(remotes: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut distinct = Vec::new();
+    for remote in remotes {
+        if !distinct.contains(&remote) {
+            distinct.push(remote);
+        }
+    }
+    distinct
+}
+
+/// Output as a terminal would leave it: each line as last overwritten after a carriage
+/// return, as git's progress lines are.
+fn shown_output(output: &str) -> String {
+    output
+        .split('\n')
+        .map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            line.rsplit('\r').next().unwrap_or(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn args(commands: &[GitCommand]) -> Vec<String> {
+        commands
+            .iter()
+            .map(|command| {
+                command
+                    .args
+                    .join(OsStr::new(" "))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fetches_each_remote_once_however_its_branches_are_ordered() -> Result<()> {
+        let fast_forward = |branch: &str, remote: &str| FastForward {
+            branch: branch.into(),
+            remote: remote.into(),
+            remote_branch: branch.into(),
+            worktree: None,
+        };
+        let dir = tempfile::tempdir()?;
+        gix::init(dir.path())?;
+        let repo = Repo::open(dir.path())?;
+        let plans = [
+            fast_forward("a", "origin"),
+            fast_forward("b", "fork"),
+            fast_forward("c", "origin"),
+        ];
+        assert_eq!(
+            args(&repo.fetch_upstreams_commands(&plans)),
+            [
+                "fetch --no-write-fetch-head origin +refs/heads/a:refs/remotes/origin/a \
+                 +refs/heads/c:refs/remotes/origin/c",
+                "fetch --no-write-fetch-head fork +refs/heads/b:refs/remotes/fork/b",
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deletes_each_remotes_branches_at_once() -> Result<()> {
+        let upstream = |remote: &str, branch: &str| NewUpstream {
+            remote: remote.into(),
+            branch: branch.into(),
+        };
+        let dir = tempfile::tempdir()?;
+        gix::init(dir.path())?;
+        let repo = Repo::open(dir.path())?;
+        let branches = [
+            upstream("origin", "a"),
+            upstream("fork", "b"),
+            upstream("origin", "c"),
+        ];
+        assert_eq!(
+            args(&repo.delete_remote_branches_commands(&branches)),
+            [
+                "push origin --delete refs/heads/a refs/heads/c",
+                "push fork --delete refs/heads/b",
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recognises_lazygits_prompts_even_in_pieces() {
+        let mut watcher = PromptWatcher::default();
+        assert_eq!(watcher.read("Cloning...\nUsername for 'https://"), None);
+        assert_eq!(watcher.read("example.com': "), Some(Credential::Username));
+        assert_eq!(
+            watcher.read("Password for 'https://me@example.com': "),
+            Some(Credential::Password)
+        );
+        assert_eq!(
+            watcher.read("Enter passphrase for key '/home/me/.ssh/id_ed25519': "),
+            Some(Credential::Passphrase)
+        );
+        assert_eq!(watcher.read("remote: Counting objects\n"), None);
+    }
+
+    #[test]
+    fn reads_and_sets_the_github_base_remote_as_gh_does() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        crate::test_support::git(dir.path(), &["init", "-q"])?;
+        let repo = Repo::open(dir.path())?;
+        assert_eq!(repo.github_base_remote()?, None);
+        repo.set_github_base_remote("my.upstream")?;
+        assert_eq!(repo.github_base_remote()?, Some("my.upstream".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn shows_progress_lines_as_last_written() {
+        assert_eq!(
+            shown_output("Counting: 10%\rCounting: 100%, done.\r\nerror: rejected\r\n"),
+            "Counting: 100%, done.\nerror: rejected"
+        );
+    }
+}

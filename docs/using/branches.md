@@ -1,0 +1,55 @@
+---
+title: Branches
+description: Check out, push, pull, rebase, merge and delete branches.
+page_type: guide
+weight: 40
+---
+
+# Branches
+
+Press `3` to focus the branches panel. Its tabs hold local branches, remotes and tags.
+
+## Check out a branch
+
+- Press `<space>` to check out the selected branch.
+- Press `c` to type the name of a branch, tag or commit.
+- Press `-` to go back to the previous one.
+- Press `n` to create a branch from the selected one.
+
+If your changes are in the way, poorgit offers to stash them, check out and put them back. If another worktree has the branch checked out, poorgit offers to switch to that worktree.
+
+To check out a remote's branch, go to the Remotes tab, press `<enter>` on the remote, and press `<space>` on the branch.
+
+## Push and pull
+
+Press `P` to push the current branch, and `p` to pull it. Beside each branch, arrows count the commits to push (`↑`) and to pull (`↓`).
+
+- If the remote has commits that you don't, poorgit asks before it forces the push.
+- Press `f` to fast-forward the selected branches without checking them out.
+- Press `f` in the files panel to fetch. poorgit also fetches every minute.
+
+## Choose the upstream
+
+Press `u` on a local branch to set or unset its upstream, to see how the two differ, or to reset or rebase onto it.
+
+## Rebase onto a branch
+
+Press `r` on a branch to rebase the current branch onto it. The menu offers:
+
+- A simple rebase.
+- An interactive one, which stops first so that you can [change the commits](commits.md#rebase-step-by-step).
+- A rebase onto the base branch, the closest of `git.mainBranches`.
+
+To rebase only the newest commits, first press `B` on the newest commit to leave behind.
+
+## Merge a branch
+
+Press `M` on a branch to merge it into the current branch. The menu offers a fast-forward, a merge commit, and a squash merge that commits or that leaves the changes for you to commit.
+
+## Delete branches
+
+Press `d` and choose to delete the local branch, the remote one or both. Select a range to delete several. poorgit asks first if a branch has commits that aren't in `HEAD` or its upstream.
+
+## See a branch's commits
+
+Press `<enter>` on a branch or tag to list its commits, and `<esc>` to go back.

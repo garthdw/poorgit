@@ -1,0 +1,34 @@
+]1717;1]1717;1;f;;;lib.rs[1mlib.rs[0m[2m · Rust · 3 entities[0m
+
+   price    tax   [38;2;94;255;108m total[0m
+
+]1717;1;s;;lib.rs::function::price;lib.rs]1717;1;b;lib.rs::function::price;price;lib.rs]1717;1;e;2-2;2-2;lib.rs[2m── lib.rs › [0m[1mprice[0m[2m L1–3[0m
+]1717;1;s;;lib.rs::function::price;lib.rs]1717;1;c;1;1;lib.rs[2m     [0m[2m  fn price(x: u32) -> u32 {[0m
+]1717;1;s;1;lib.rs::function::price;lib.rs]1717;1;e;2-2;2-2;lib.rs[2mu1 ─ [0m[39m~     x * [38;2;255;110;94;9m2[38;2;94;255;108;29m3 + 1[39m[0m
+]1717;1;s;;lib.rs::function::price;lib.rs]1717;1;c;3;3;lib.rs[2m     [0m[2m  }[0m
+
+]1717;1;s;;lib.rs::function::tax;lib.rs]1717;1;b;lib.rs::function::tax;tax;lib.rs]1717;1;e;6-6;6-6;lib.rs[2m── lib.rs › [0m[1mtax[0m[2m L5–7[0m
+]1717;1;s;;lib.rs::function::tax;lib.rs]1717;1;c;5;5;lib.rs[2m     [0m[2m  fn tax(x: u32) -> u32 {[0m
+]1717;1;s;1;lib.rs::function::tax;lib.rs]1717;1;e;6-6;6-6;lib.rs[2mu1 ─ [0m[39m~     x / [38;2;255;110;94;9m10[38;2;94;255;108;29m5[39m[0m
+]1717;1;s;;lib.rs::function::tax;lib.rs]1717;1;a;7;;lib.rs[2m     [0m[2m  }[0m
+
+]1717;1;s;;lib.rs::function::total;lib.rs]1717;1;b;lib.rs::function::total;total;lib.rs]1717;1;e;8-10;;lib.rs[2m── lib.rs › [0m[1mtotal[0m[2m L9–11 added[0m
+]1717;1;s;;lib.rs::function::total;lib.rs]1717;1;a;9;;lib.rs[38;2;94;255;108m+ fn total(x: u32) -> u32 {[0m
+]1717;1;s;;lib.rs::function::total;lib.rs]1717;1;a;10;;lib.rs[38;2;94;255;108m+     price(x) + tax(x)[0m
+]1717;1;s;;lib.rs::function::total;lib.rs[38;2;94;255;108m+ }[0m
+diff --git a/old name.txt b/new name.txt
+similarity index 92%
+rename from old name.txt
+rename to new name.txt
+index 0ff3bbb..6c69c71 100644
+--- a/old name.txt	
++++ b/new name.txt	
+@@ -7,7 +7,7 @@
+ 7
+ 8
+ 9
+-10
++ten
+ 11
+ 12
+ 13

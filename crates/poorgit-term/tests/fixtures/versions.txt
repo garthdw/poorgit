@@ -1,0 +1,3 @@
+semdiff 0.1.0
+delta 0.23.0
+Difftastic 0.72.0

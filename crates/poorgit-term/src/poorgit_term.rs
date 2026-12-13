@@ -1,0 +1,1087 @@
+use std::collections::BTreeMap;
+use std::iter::Peekable;
+use std::ops::Range;
+
+use anyhow::Result;
+use libghostty_vt::Terminal;
+use libghostty_vt::effect::{OnUnknownSequence, UnknownSequence};
+use libghostty_vt::grid_ref::GridRef;
+use libghostty_vt::mode::Mode;
+use libghostty_vt::point::{Coordinate, Point};
+use libghostty_vt::screen::CellWide;
+use libghostty_vt::style::Style;
+use osc1717e::Record;
+
+// Long enough for a record naming a deeply nested entity in a deeply nested file.
+const UNKNOWN_SEQUENCE_MAX_BYTES: usize = 64 * 1024;
+const VIEWPORT_ROWS: u16 = 64;
+// Where lazygit cuts a line too, such as a minified file's, which can be megabytes long.
+const ROW_MAX_CELLS: usize = 64 * 1024;
+/// Erasing to the end of the line.
+const ERASES: [&[u8]; 2] = [b"\x1b[K", b"\x1b[0K"];
+
+/// The diff pane's terminal. A renderer's output is written to it, and read back as the rows it
+/// printed, with the OSC 1717 records each carries. Its rows are counted from the first it had.
+pub struct DiffTerminal {
+    terminal: Terminal<'static>,
+    columns: usize,
+    tab_width: usize,
+    /// Whether rows wider than `columns` are wrapped.
+    wrap: bool,
+    /// The style in which the rest of each of the terminal's rows was last erased.
+    erased: BTreeMap<usize, Style>,
+    /// The end of the output so far, when it may be the start of one of `ERASES`, or of a line end.
+    held: Vec<u8>,
+    printing: Printing,
+    /// The last of the terminal's rows of the row being printed, when a carriage return has gone
+    /// back to the first of them.
+    returned_from: Option<usize>,
+    /// How many rows have been read.
+    read: usize,
+    /// The first of the terminal's rows not read yet.
+    next: usize,
+    /// Which of the terminal's rows each row read starts on, for those the cursor can still reach.
+    starts: Vec<usize>,
+}
+
+/// The row the cursor is on, which the terminal may have wrapped over several of its own.
+#[derive(Default)]
+struct Printing {
+    /// The first of the terminal's rows it is on.
+    start: usize,
+    /// The terminal's row it has been followed to.
+    followed_to: usize,
+    /// How many of its columns are left empty, where a wide character went on to the next row.
+    skipped: usize,
+}
+
+/// One row as the renderer printed it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub text: String,
+    /// What `text` is made up of, in order. Text that isn't shown has none.
+    runs: Vec<Run>,
+    /// What `runs` are in. A run is kept small, as a long row in colour can have thousands.
+    formats: Vec<Format>,
+    /// The style in which the rest of the row was erased, if it was.
+    pub erased: Option<Style>,
+    /// The row's distinct OSC 1717 records, left to right.
+    pub records: Vec<Record>,
+    /// The text on each of the lines a row is wrapped over; empty for one shown on a single line.
+    pub lines: Vec<Range<usize>>,
+}
+
+/// Text in a row with one format.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Run {
+    /// Where in the row's text it ends.
+    end: usize,
+    /// Index into the row's `formats`.
+    format: usize,
+}
+
+/// What text in a row is shown in, links to and is under.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Format {
+    pub style: Style,
+    pub link: Option<Box<str>>,
+    /// Index into the row's `records` of the record it is under.
+    pub record: Option<usize>,
+}
+
+/// A row of unstyled text.
+impl From<&str> for Row {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            runs: vec![Run {
+                end: text.len(),
+                format: 0,
+            }],
+            formats: vec![Format::default()],
+            ..Self::default()
+        }
+    }
+}
+
+impl Row {
+    /// How many lines the row is shown on.
+    pub fn height(&self) -> usize {
+        self.lines.len().max(1)
+    }
+
+    /// The text on one of the row's lines, by format.
+    pub fn line(&self, line: usize) -> impl Iterator<Item = (&str, &Format)> {
+        let shown = self.lines.get(line).cloned().unwrap_or(0..self.text.len());
+        self.formatted(shown)
+            .map_while(|(text, format)| Some((self.text.get(text)?, format)))
+    }
+
+    /// The parts of `range` of the row's text, by format.
+    pub fn formatted(&self, range: Range<usize>) -> impl Iterator<Item = (Range<usize>, &Format)> {
+        let first = self.runs.partition_point(|run| run.end <= range.start);
+        let mut start = range.start;
+        self.runs.iter().skip(first).map_while(move |run| {
+            let text = start..run.end.min(range.end);
+            start = run.end;
+            (!text.is_empty()).then_some((text, self.formats.get(run.format)?))
+        })
+    }
+
+    /// The style of the rest of one of the row's lines, if it has one. As in gocui, an erased row
+    /// has each line but its last go on in the style of the line's own end.
+    pub fn rest(&self, line: usize) -> Option<Style> {
+        let erased = self.erased?;
+        if line + 1 < self.height() {
+            Some(self.line(line).last()?.1.style)
+        } else {
+            Some(erased)
+        }
+    }
+
+    /// Links the text in `range`.
+    pub fn link(&mut self, range: Range<usize>, link: &str) {
+        for at in [range.start, range.end] {
+            let index = self.runs.partition_point(|run| run.end < at);
+            if let Some(run) = self.runs.get(index).filter(|run| run.end > at) {
+                let before = Run { end: at, ..*run };
+                self.runs.insert(index, before);
+            }
+        }
+        let mut runs = std::mem::take(&mut self.runs);
+        for run in &mut runs {
+            if range.start < run.end
+                && run.end <= range.end
+                && let Some(format) = self.formats.get(run.format).cloned()
+            {
+                run.format = self.format_index(Format {
+                    link: Some(link.into()),
+                    ..format
+                });
+            }
+        }
+        self.runs = runs;
+    }
+
+    /// The index of `format` among the row's, added if it isn't one of the last few: to look
+    /// through them all for each cell would take too long in a long row of many.
+    fn format_index(&mut self, format: Format) -> usize {
+        const LAST: usize = 16;
+        let recent = self.formats.len().saturating_sub(LAST);
+        self.formats
+            .iter()
+            .skip(recent)
+            .rposition(|other| *other == format)
+            .map_or_else(
+                || {
+                    self.formats.push(format);
+                    self.formats.len() - 1
+                },
+                |index| recent + index,
+            )
+    }
+
+    /// The index of `record` among the row's, added if it isn't one of them.
+    fn record_index(&mut self, record: Record) -> usize {
+        self.records
+            .iter()
+            .position(|other| *other == record)
+            .unwrap_or_else(|| {
+                self.records.push(record);
+                self.records.len() - 1
+            })
+    }
+}
+
+/// Where an OSC 1717 record was written: it covers the cells from there to the next record on
+/// the row, or to its end. A record we can't parse still ends the one before it, but covers
+/// cells with none.
+#[derive(Clone)]
+struct PlacedRecord {
+    row: usize,
+    column: u16,
+    record: Option<Record>,
+}
+
+#[derive(Default)]
+struct Records {
+    placed: Vec<PlacedRecord>,
+    /// How many of the terminal's rows it no longer has.
+    dropped: usize,
+}
+
+impl OnUnknownSequence for Records {
+    fn on_unknown_sequence<'t>(
+        &mut self,
+        terminal: &'t Terminal<'_>,
+        sequence: UnknownSequence<'t>,
+    ) {
+        let UnknownSequence::Osc {
+            content,
+            truncated: false,
+            ..
+        } = sequence
+        else {
+            return;
+        };
+        let Some(payload) = content.strip_prefix(osc1717e::PREFIX.as_bytes()) else {
+            return;
+        };
+        // A bare version is the handshake, which belongs to no row.
+        if !payload.contains(&b';') {
+            return;
+        }
+        let (Ok(scrollback), Ok(row), Ok(column), Ok(wraps)) = (
+            terminal.scrollback_rows(),
+            terminal.cursor_y(),
+            terminal.cursor_x(),
+            terminal.is_cursor_pending_wrap(),
+        ) else {
+            return;
+        };
+        self.placed.push(PlacedRecord {
+            row: self.dropped + scrollback + usize::from(row),
+            // About to wrap, the cursor is still on the row's last character.
+            column: column + u16::from(wraps),
+            record: std::str::from_utf8(payload).ok().and_then(osc1717e::parse),
+        });
+    }
+}
+
+impl DiffTerminal {
+    /// A terminal for output laid out to `columns`, with a tab stop every `tab_width` columns.
+    /// Rows it prints wider than that are wrapped if `wrap` is set.
+    pub fn new(columns: u16, tab_width: u16, wrap: bool) -> Result<Self> {
+        let tab_width = tab_width.max(1);
+        // Longer rows wrap, to be joined again as they are read. Past `columns` leaves most rows
+        // in one piece.
+        let mut terminal = Terminal::new((columns + 1).next_multiple_of(tab_width), VIEWPORT_ROWS)?;
+        terminal
+            .register_effects(Records::default())?
+            .with_on_unknown_sequence()?;
+        terminal
+            .set_unknown_max_bytes(UNKNOWN_SEQUENCE_MAX_BYTES)?
+            // No row may be dropped before it is read.
+            .set_scrollback_max_bytes(Some(usize::MAX))?
+            .set_scrollback_max_lines(None)?
+            // Output read without a pty has bare line feeds.
+            .set_mode(Mode::LINEFEED, true)?;
+        Ok(Self {
+            terminal,
+            columns: columns.into(),
+            tab_width: tab_width.into(),
+            wrap,
+            erased: BTreeMap::new(),
+            held: Vec::new(),
+            printing: Printing::default(),
+            returned_from: None,
+            read: 0,
+            next: 0,
+            starts: Vec::new(),
+        })
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let bytes = [&std::mem::take(&mut self.held), bytes].concat();
+        let mut bytes = bytes.as_slice();
+        while let Some(at) = (0..bytes.len()).find(|&at| match bytes[at] {
+            b'\t' | b'\x1b' => true,
+            b'\r' => bytes.get(at + 1) != Some(&b'\n'),
+            b'\n' => self.returned_from.is_some(),
+            _ => false,
+        }) {
+            let (text, rest) = bytes.split_at(at);
+            self.terminal.vt_write(text);
+            let mut length = 1;
+            if rest.starts_with(b"\t") {
+                self.write_tab()?;
+            } else if rest == b"\r" {
+                self.held = rest.to_vec();
+                return Ok(());
+            } else if rest.starts_with(b"\r") {
+                self.return_to_start()?;
+            } else if rest.starts_with(b"\n") {
+                self.leave_row()?;
+            } else if let Some(erase) = ERASES.iter().find(|erase| rest.starts_with(erase)) {
+                length = erase.len();
+                self.follow_cursor()?;
+                let style = self.terminal.cursor_style()?;
+                self.erased.insert(self.printing.followed_to, style);
+                // About to wrap, the cursor is still on the row's last character, which this
+                // would erase.
+                if self.returned_from.take().is_some() {
+                    // The terminal's rows after this one are more of the same line.
+                    self.terminal.vt_write(b"\x1b[J");
+                } else if !self.terminal.is_cursor_pending_wrap()? {
+                    self.terminal.vt_write(erase);
+                }
+            } else if ERASES.iter().any(|erase| erase.starts_with(rest)) {
+                self.held = rest.to_vec();
+                return Ok(());
+            } else {
+                self.terminal.vt_write(&rest[..length]);
+            }
+            bytes = &rest[length..];
+        }
+        self.terminal.vt_write(bytes);
+        Ok(())
+    }
+
+    /// Returns the cursor to the start of the row being printed. A carriage return alone would only
+    /// reach the start of the terminal row the cursor is on, which can be midway through a wrapped row.
+    fn return_to_start(&mut self) -> Result<()> {
+        self.follow_cursor()?;
+        self.terminal.vt_write(b"\r");
+        let Printing {
+            start, followed_to, ..
+        } = self.printing;
+        if start < followed_to {
+            self.returned_from = self.returned_from.max(Some(followed_to));
+            self.terminal
+                .vt_write(format!("\x1b[{}A", followed_to - start).as_bytes());
+        }
+        Ok(())
+    }
+
+    /// Goes on to the next row from one a carriage return went back over.
+    fn leave_row(&mut self) -> Result<()> {
+        self.follow_cursor()?;
+        if let Some(last) = self.returned_from.take()
+            && last > self.printing.followed_to
+        {
+            let down = last - self.printing.followed_to;
+            self.terminal.vt_write(format!("\x1b[{down}B").as_bytes());
+        }
+        self.terminal.vt_write(b"\n");
+        Ok(())
+    }
+
+    /// Prints the spaces to the next tab stop: the terminal's own tab stops at its last column
+    /// rather than going on to the next row.
+    fn write_tab(&mut self) -> Result<()> {
+        self.follow_cursor()?;
+        let column = (self.printing.followed_to - self.printing.start)
+            * usize::from(self.terminal.cols()?)
+            + usize::from(self.terminal.cursor_x()?)
+            + usize::from(self.terminal.is_cursor_pending_wrap()?)
+            - self.printing.skipped;
+        let spaces = self.tab_width - column % self.tab_width;
+        self.terminal.vt_write(&b" ".repeat(spaces));
+        Ok(())
+    }
+
+    /// The rows printed since the last read, without the one still being printed unless the
+    /// output is `done`, and how many of the rows read before they follow. Those after that have
+    /// been printed over, the cursor having moved up.
+    pub fn read(&mut self, done: bool) -> Result<(usize, Vec<Row>)> {
+        self.follow_cursor()?;
+        while self.next > self.printing.start
+            && let Some(start) = self.starts.pop()
+        {
+            self.next = start;
+            self.read -= 1;
+        }
+        let from = self.read;
+        let cursor_row = self.printing.followed_to;
+        let records = &self.terminal.effect_handler::<Records>()?.placed;
+        // A final line feed leaves the cursor on a row nothing was printed to.
+        let printed_to = self.terminal.cursor_x()? > 0
+            || self.returned_from.is_some()
+            || cursor_row > self.printing.start
+            || records.iter().any(|record| record.row == cursor_row);
+        let end = if done && printed_to {
+            self.returned_from.unwrap_or(0).max(cursor_row) + 1
+        } else {
+            self.printing.start
+        };
+        let mut placed: Vec<PlacedRecord> = records
+            .iter()
+            .filter(|record| (self.next..end).contains(&record.row))
+            .cloned()
+            .collect();
+        placed.sort_by_key(|record| (record.row, record.column));
+        let mut placed = placed.into_iter().peekable();
+        let mut rows = Vec::new();
+        while self.next < end {
+            let mut next = self.next + 1;
+            while next < end && self.terminal_row(next - 1)?.is_wrapped()? {
+                next += 1;
+            }
+            rows.push(self.read_row(self.next..next, &mut placed)?);
+            self.starts.push(self.next);
+            self.next = next;
+        }
+        self.read += rows.len();
+        self.drop_read()?;
+        Ok((from, rows))
+    }
+
+    /// Frees the rows read that the cursor can't reach any more.
+    fn drop_read(&mut self) -> Result<()> {
+        let scrollback = self.terminal.scrollback_rows()?;
+        let reachable = self.dropped()? + scrollback;
+        self.starts.retain(|&start| start >= reachable);
+        self.terminal
+            .set_scrollback_max_lines(Some(reachable.saturating_sub(self.next)))?
+            .set_scrollback_max_lines(None)?;
+        let kept = self.terminal.scrollback_rows()?;
+        let unread = self.next.min(reachable);
+        let records = self.terminal.effect_handler_mut::<Records>()?;
+        records.dropped += scrollback - kept;
+        records.placed.retain(|record| record.row >= unread);
+        self.erased = self.erased.split_off(&unread);
+        Ok(())
+    }
+
+    fn dropped(&self) -> Result<usize> {
+        Ok(self.terminal.effect_handler::<Records>()?.dropped)
+    }
+
+    /// Brings `printing` to the cursor, from where it was followed to, so that a long row isn't
+    /// gone over again for each of its tabs.
+    fn follow_cursor(&mut self) -> Result<()> {
+        let dropped = self.dropped()?;
+        let cursor_row =
+            dropped + self.terminal.scrollback_rows()? + usize::from(self.terminal.cursor_y()?);
+        if cursor_row < self.printing.followed_to {
+            let mut start = cursor_row;
+            while start > dropped && self.terminal_row(start)?.is_wrap_continuation()? {
+                start -= 1;
+            }
+            self.printing = Printing {
+                start,
+                followed_to: start,
+                skipped: 0,
+            };
+        }
+        for row in self.printing.followed_to..cursor_row {
+            if self.terminal_row(row)?.is_wrapped()? {
+                let last = self.cell(row, self.terminal.cols()? - 1)?.cell()?;
+                self.printing.skipped += usize::from(last.wide()? == CellWide::SpacerHead);
+            } else {
+                self.printing.start = row + 1;
+                self.printing.skipped = 0;
+            }
+        }
+        self.printing.followed_to = cursor_row;
+        Ok(())
+    }
+
+    fn terminal_row(&self, row: usize) -> Result<libghostty_vt::screen::Row> {
+        Ok(self.cell(row, 0)?.row()?)
+    }
+
+    fn cell(&self, row: usize, x: u16) -> Result<GridRef<'_>> {
+        let y = u32::try_from(row - self.dropped()?)?;
+        Ok(self.terminal.grid_ref(Point::Screen(Coordinate { x, y }))?)
+    }
+
+    /// The row that is on `rows` of the terminal's, with the records `placed` on them.
+    fn read_row(
+        &self,
+        rows: Range<usize>,
+        placed: &mut Peekable<impl Iterator<Item = PlacedRecord>>,
+    ) -> Result<Row> {
+        let mut row = Row {
+            erased: self
+                .erased
+                .range(rows.clone())
+                .next_back()
+                .map(|(_, &style)| style),
+            ..Row::default()
+        };
+        let mut cells = Vec::new();
+        let mut record = None;
+        // Where the text ends without the empty cells after it.
+        let mut text_end = 0;
+        let columns = self.terminal.cols()?;
+        for (y, x) in rows.clone().flat_map(|y| (0..columns).map(move |x| (y, x))) {
+            while let Some(placed) = placed.next_if(|placed| (placed.row, placed.column) <= (y, x))
+            {
+                record = placed.record.map(|record| row.record_index(record));
+            }
+            if cells.len() == ROW_MAX_CELLS {
+                continue;
+            }
+            let grid_ref = self.cell(y, x)?;
+            let cell = grid_ref.cell()?;
+            let width = match cell.wide()? {
+                CellWide::SpacerTail | CellWide::SpacerHead => continue,
+                CellWide::Wide => 2,
+                CellWide::Narrow => 1,
+            };
+            let start = row.text.len();
+            cells.push(Cell { start, width });
+            push_text(&grid_ref, &mut row.text)?;
+            let style = grid_ref.style()?;
+            let empty = row.text.len() == start;
+            if empty {
+                // As one the cursor moved past.
+                row.text.push(' ');
+            }
+            let end = row.text.len();
+            if !empty || !style.is_default() {
+                text_end = end;
+            }
+            let link = if cell.has_hyperlink()? {
+                Some(hyperlink(&grid_ref)?)
+            } else {
+                None
+            };
+            let format = row.format_index(Format {
+                style,
+                link,
+                record,
+            });
+            match row.runs.last_mut() {
+                Some(run) if run.format == format => run.end = end,
+                _ => row.runs.push(Run { end, format }),
+            }
+        }
+        while let Some(placed) = placed.next_if(|placed| placed.row < rows.end) {
+            if let Some(record) = placed.record {
+                row.record_index(record);
+            }
+        }
+        row.text.truncate(text_end);
+        row.text.shrink_to_fit();
+        cells.retain(|cell| cell.start < text_end);
+        if self.wrap {
+            row.lines = wrap(&row.text, &cells, self.columns);
+        }
+        let whole = row.runs.partition_point(|run| run.end < text_end);
+        row.runs.truncate(whole + usize::from(text_end > 0));
+        row.runs.shrink_to_fit();
+        row.formats.shrink_to_fit();
+        if let Some(run) = row.runs.last_mut() {
+            run.end = text_end;
+        }
+        Ok(row)
+    }
+}
+
+/// A cell of a row being read: where in the row's text it starts, and the columns it takes.
+struct Cell {
+    start: usize,
+    width: usize,
+}
+
+/// Which of `text` is on each line it takes in `columns`, broken as gocui's `lineWrap` breaks it:
+/// at the last space, which is left out, or after the last hyphen, else at the edge. That takes in
+/// a diff's own `-`, or the space before a line of context, which is left on a line by itself when
+/// the rest has no other break in reach.
+fn wrap(text: &str, cells: &[Cell], columns: usize) -> Vec<Range<usize>> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut taken = 0;
+    // Where the last break in reach ends the line and starts the next, and the columns up to it.
+    let mut last_break = None;
+    for cell in cells {
+        let at = cell.start;
+        let character = text.as_bytes().get(at);
+        let (space, hyphen) = (character == Some(&b' '), character == Some(&b'-'));
+        taken += cell.width;
+        if taken <= columns {
+            if space || hyphen {
+                last_break = Some((at + usize::from(hyphen), at + 1, taken));
+            }
+            continue;
+        }
+        if space {
+            lines.push(start..at);
+            (start, taken) = (at + 1, 0);
+        } else if let Some((end, next, columns_to)) = last_break.filter(|_| !hyphen) {
+            lines.push(start..end);
+            (start, taken) = (next, taken - columns_to);
+        }
+        // Without a break, or when what it moves down still doesn't fit, as a wide character can
+        // leave it a column too long.
+        if taken > columns && start < at {
+            lines.push(start..at);
+            (start, taken) = (at, cell.width);
+        }
+        last_break = None;
+    }
+    if !lines.is_empty() {
+        lines.push(start..text.len());
+    }
+    lines
+}
+
+/// Adds the cell's text to `text`.
+fn push_text(grid_ref: &GridRef<'_>, text: &mut String) -> Result<()> {
+    let mut graphemes = ['\0'; 8];
+    match grid_ref.graphemes(&mut graphemes) {
+        Err(libghostty_vt::Error::OutOfSpace { required }) => {
+            let mut graphemes = vec!['\0'; required];
+            let length = grid_ref.graphemes(&mut graphemes)?;
+            text.extend(graphemes.iter().take(length));
+        }
+        length => text.extend(graphemes.iter().take(length?)),
+    }
+    Ok(())
+}
+
+fn hyperlink(grid_ref: &GridRef<'_>) -> Result<Box<str>> {
+    let mut uri = vec![0; 256];
+    let length = match grid_ref.hyperlink_uri(&mut uri) {
+        Err(libghostty_vt::Error::OutOfSpace { required }) => {
+            uri.resize(required, 0);
+            grid_ref.hyperlink_uri(&mut uri)?
+        }
+        result => result?,
+    };
+    uri.truncate(length);
+    Ok(String::from_utf8_lossy(&uri).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libghostty_vt::style::StyleColor;
+    use pretty_assertions::assert_eq;
+
+    fn grid(columns: u16, output: &str) -> Vec<Row> {
+        tabbed_grid(columns, 4, output)
+    }
+
+    fn tabbed_grid(columns: u16, tab_width: u16, output: &str) -> Vec<Row> {
+        let mut terminal = DiffTerminal::new(columns, tab_width, true).expect("terminal");
+        terminal.write(output.as_bytes()).expect("written");
+        terminal.read(true).expect("rows").1
+    }
+
+    fn text(row: &Row) -> &str {
+        &row.text
+    }
+
+    /// The record each character of the row is under.
+    fn covered(row: &Row) -> Vec<Option<usize>> {
+        (0..row.height())
+            .flat_map(|line| row.line(line))
+            .flat_map(|(text, format)| text.chars().map(|_| format.record))
+            .collect()
+    }
+
+    fn record(payload: &str) -> String {
+        format!("\x1b]1717;{payload}\x07")
+    }
+
+    fn records(payloads: &[&str]) -> Vec<Record> {
+        payloads
+            .iter()
+            .map(|payload| osc1717e::parse(payload).expect("a valid record"))
+            .collect()
+    }
+
+    #[test]
+    fn sets_a_tab_stop_every_tab_width_columns() {
+        let columns_of = |tab_width: u16| -> Vec<usize> {
+            let grid = tabbed_grid(20, tab_width, "a\tb\tc\nd\te\n");
+            grid.iter()
+                .flat_map(|row| {
+                    row.text
+                        .match_indices(char::is_alphabetic)
+                        .map(|(column, _)| column)
+                })
+                .collect()
+        };
+        assert_eq!(columns_of(2), [0, 2, 4, 0, 2]);
+        assert_eq!(columns_of(4), [0, 4, 8, 0, 4], "on every row");
+        assert_eq!(columns_of(3), [0, 3, 6, 0, 3]);
+    }
+
+    #[test]
+    fn reads_back_the_rows_printed() {
+        let grid = grid(20, "first\nsecond\n");
+        assert_eq!(
+            grid.iter().map(text).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+    }
+
+    #[test]
+    fn a_record_covers_the_rest_of_its_row() {
+        let line = "1;a;3;;foo.txt";
+        let grid = grid(20, &format!("ab{}cd\nef\n", record(line)));
+        assert_eq!(grid[0].records, records(&[line]));
+        assert_eq!(covered(&grid[0]), [None, None, Some(0), Some(0)]);
+        assert_eq!(grid[1].records, records(&[]));
+    }
+
+    #[test]
+    fn records_written_together_all_belong_to_the_row() {
+        let file = "1;f;;;foo.txt";
+        let hunk = "1;h;1;;foo.txt";
+        let grid = grid(
+            20,
+            &format!("{}{}@@ -1 +1 @@\n", record(file), record(hunk)),
+        );
+        assert_eq!(grid[0].records, records(&[file, hunk]));
+        assert_eq!(covered(&grid[0])[0], Some(1));
+    }
+
+    #[test]
+    fn a_record_after_the_text_still_belongs_to_its_row() {
+        let line = "1;c;1;;foo.txt";
+        let grid = grid(20, &format!("same{}\nnext\n", record(line)));
+        assert_eq!(grid.len(), 2);
+        assert_eq!(grid[0].records, records(&[line]));
+    }
+
+    #[test]
+    fn a_side_by_side_row_carries_both_sides() {
+        let deleted = "1;d;2;2;foo.txt";
+        let added = "1;a;2;;foo.txt";
+        let grid = grid(
+            20,
+            &format!("{}old  {}new\n", record(deleted), record(added)),
+        );
+        assert_eq!(grid[0].records, records(&[deleted, added]));
+        assert_eq!(
+            covered(&grid[0]),
+            [
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(1),
+                Some(1),
+                Some(1)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_same_record_twice_is_listed_once() {
+        let line = "1;c;1;;foo.txt";
+        let grid = grid(20, &format!("{}a{}b\n", record(line), record(line)));
+        assert_eq!(grid[0].records, records(&[line]));
+    }
+
+    #[test]
+    fn the_handshake_belongs_to_no_row() {
+        let grid = grid(20, &format!("{}text\n", record("1")));
+        assert_eq!(grid[0].records, records(&[]));
+    }
+
+    #[test]
+    fn a_record_we_cannot_parse_ends_the_one_before_it() {
+        let line = "1;c;1;;foo.txt";
+        let grid = grid(20, &format!("{}ab{}cd\n", record(line), record("9;z")));
+        assert_eq!(grid[0].records, records(&[line]));
+        assert_eq!(covered(&grid[0]), [Some(0), Some(0), None, None]);
+    }
+
+    #[test]
+    fn rows_scrolled_out_of_the_viewport_keep_their_records() {
+        let output: String = (1..=200)
+            .map(|line| format!("{}line {line}\n", record(&format!("1;c;{line};;foo.txt"))))
+            .collect();
+        let grid = grid(20, &output);
+        assert_eq!(grid.len(), 200);
+        assert_eq!(text(&grid[149]), "line 150");
+        assert_eq!(grid[149].records, records(&["1;c;150;;foo.txt"]));
+    }
+
+    #[test]
+    fn a_row_longer_than_the_terminal_is_read_whole() {
+        let line = "1;a;1;;foo.txt";
+        let grid = grid(
+            4,
+            &format!("{}{}\nnext\n", record(line), "abcdefgh".repeat(9)),
+        );
+        assert_eq!(
+            grid.iter().map(text).collect::<Vec<_>>(),
+            [&*"abcdefgh".repeat(9), "next"]
+        );
+        assert_eq!(grid[0].records, records(&[line]));
+        assert!(covered(&grid[0]).iter().all(|record| *record == Some(0)));
+    }
+
+    #[test]
+    fn a_row_of_megabytes_is_cut_off() {
+        let grid = grid(100, &format!("{}\nnext\n", "a".repeat(100_000)));
+        assert_eq!(grid.len(), 2);
+        assert_eq!(grid[0].text.len(), ROW_MAX_CELLS);
+        assert_eq!(text(&grid[1]), "next");
+    }
+
+    #[test]
+    fn a_wide_character_moved_to_the_next_row_leaves_no_gap() {
+        for before in 0..9 {
+            let line = format!("{}界d", "a".repeat(before));
+            assert_eq!(text(&grid(4, &line)[0]), line);
+        }
+    }
+
+    #[test]
+    fn a_tab_reaches_its_stop_on_the_next_row() {
+        for before in 0..20 {
+            let line = format!("{}\tb\n", "a".repeat(before));
+            assert_eq!(grid(4, &line)[0].text.len(), before / 4 * 4 + 5, "{before}");
+            let line = format!("a{}\tb\n", "界".repeat(before));
+            let columns = 1 + 2 * before;
+            assert_eq!(
+                grid(4, &line)[0].text.chars().count() + before,
+                columns / 4 * 4 + 5,
+                "{before} wide"
+            );
+        }
+    }
+
+    #[test]
+    fn what_follows_a_full_terminal_row_leaves_it_whole() {
+        let first = "1;d;1;1;foo.txt";
+        let second = "1;a;1;;foo.txt";
+        for length in 1..20 {
+            let line = "a".repeat(length);
+            let output = format!(
+                "{}{line}\x1b[41m\x1b[K\x1b[m\n{line}\x1b[m\n{line}{}b\n",
+                record(first),
+                record(second)
+            );
+            let grid = grid(4, &output);
+            assert_eq!(
+                grid.iter().map(text).collect::<Vec<_>>(),
+                [&*line, &*line, &*format!("{line}b")]
+            );
+            assert_eq!(
+                covered(&grid[2]),
+                [vec![None; length], vec![Some(0)]].concat()
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_is_read_once_it_is_printed_whole() {
+        let mut terminal = DiffTerminal::new(4, 4, true).expect("terminal");
+        let mut read = |output: &str, done| {
+            terminal.write(output.as_bytes()).expect("written");
+            let (_, rows) = terminal.read(done).expect("rows");
+            rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        assert_eq!(read("one\ntwo tw", false), ["one"]);
+        assert_eq!(read("o two two two", false), [""; 0]);
+        assert_eq!(read(" two\nthree", false), ["two two two two two two"]);
+        assert_eq!(read("", true), ["three"]);
+    }
+
+    #[test]
+    fn wraps_where_lazygit_does() {
+        let wrapped = |columns, line: &str| -> Vec<String> {
+            let row = grid(columns, line).remove(0);
+            (0..row.height())
+                .map(|line| row.line(line).map(|(text, _)| text).collect())
+                .collect()
+        };
+        assert_eq!(wrapped(10, "+a short 1"), ["+a short 1"]);
+        assert_eq!(
+            wrapped(10, "+the quick brown fox"),
+            ["+the quick", "brown fox"],
+            "at a space past the edge"
+        );
+        assert_eq!(
+            wrapped(10, "+the slower brown fox"),
+            ["+the", "slower", "brown fox"],
+            "at the last space"
+        );
+        assert_eq!(
+            wrapped(10, "+so well-earned"),
+            ["+so well-", "earned"],
+            "after a hyphen"
+        );
+        assert_eq!(
+            wrapped(10, "+123456789012345678901"),
+            ["+123456789", "0123456789", "01"],
+            "at the edge"
+        );
+        assert_eq!(
+            wrapped(10, "-12345678901"),
+            ["-", "1234567890", "1"],
+            "a deletion's own hyphen"
+        );
+        assert_eq!(
+            wrapped(10, " 12345678901"),
+            ["", "1234567890", "1"],
+            "the space of a line of context"
+        );
+        assert_eq!(
+            wrapped(10, "+\t\tindented"),
+            ["+      ", "indented"],
+            "a tab's spaces"
+        );
+        assert_eq!(
+            wrapped(10, "+日本語日本語日本語"),
+            ["+日本語日", "本語日本語"],
+            "before a wide character with a column left"
+        );
+    }
+
+    #[test]
+    fn wraps_every_character_into_the_columns() {
+        let line = format!("-{} well-{}", "界".repeat(12), "日a".repeat(30));
+        for columns in 1..40 {
+            let row = grid(columns, &line).remove(0);
+            let lines: Vec<String> = (0..row.height())
+                .map(|line| row.line(line).map(|(text, _)| text).collect())
+                .collect();
+            let width = |text: &String| -> usize {
+                text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+            };
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| width(line) <= columns.max(2).into()),
+                "{columns}: {lines:?}"
+            );
+            assert_eq!(
+                lines.concat().replace(' ', ""),
+                line.replace(' ', ""),
+                "{columns}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_erased_row_goes_on_in_its_colour() {
+        let rest = |line: &str| -> Vec<Option<u8>> {
+            let mut terminal = DiffTerminal::new(10, 4, true).expect("terminal");
+            // In pieces, as a pty may hand it over.
+            for byte in line.as_bytes() {
+                terminal.write(&[*byte]).expect("written");
+            }
+            let row = terminal.read(true).expect("rows").1.remove(0);
+            (0..row.height())
+                .map(|line| match row.rest(line)?.bg_color {
+                    StyleColor::Palette(index) => Some(index.0),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(rest("\x1b[41mhi\x1b[K\x1b[m\n"), [Some(1)]);
+        assert_eq!(rest("\x1b[41mhi\x1b[m\x1b[41m\x1b[0K\x1b[m\n"), [Some(1)]);
+        assert_eq!(rest("\x1b[41mhi\x1b[m\n"), [None]);
+        assert_eq!(
+            rest("\x1b[41maaa bbb\x1b[42m ccc\x1b[K\x1b[m\n"),
+            [Some(1), Some(2)],
+            "in the colour each line ends in"
+        );
+        assert_eq!(
+            rest(&format!("{}\x1b[41mfull\x1b[K\x1b[m\n", "a".repeat(8))),
+            [Some(1), Some(1)],
+            "where the terminal is about to wrap"
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_goes_to_the_start_of_a_wrapped_row() {
+        let line = "a".repeat(30);
+        let over = format!("bbb{}", "a".repeat(27));
+        for (output, expected) in [
+            (format!("{line}\r\nnext\r\n"), [&*line, "next"]),
+            (format!("{line}\rbbb\r\nnext\r\n"), [&*over, "next"]),
+            (format!("{line}\rbbb\nnext"), [&*over, "next"]),
+            // As git shows a line ending in CRLF.
+            (format!("{line}\x1b[41m\r\x1b[m\r\nnext"), [&*line, "next"]),
+            (format!("{line}\r\x1b[Kshort\r\nnext"), ["short", "next"]),
+            (format!("first\r\n{line}\rbbb"), ["first", &*over]),
+            (format!("first\r\n{line}\r\x1b[m"), ["first", &*line]),
+        ] {
+            assert_eq!(
+                grid(10, &output).iter().map(text).collect::<Vec<_>>(),
+                expected,
+                "{output:?}"
+            );
+            let mut terminal = DiffTerminal::new(10, 4, true).expect("terminal");
+            let mut rows = Vec::new();
+            for (index, byte) in output.bytes().enumerate() {
+                terminal.write(&[byte]).expect("written");
+                let (from, read) = terminal.read(index + 1 == output.len()).expect("rows");
+                rows.truncate(from);
+                rows.extend(read);
+            }
+            assert_eq!(
+                rows.iter().map(text).collect::<Vec<_>>(),
+                expected,
+                "{output:?} a byte at a time"
+            );
+        }
+    }
+
+    #[test]
+    fn rows_printed_over_are_read_again() {
+        let mut terminal = DiffTerminal::new(10, 4, true).expect("terminal");
+        let mut read = |output: &str, done| {
+            terminal.write(output.as_bytes()).expect("written");
+            let (from, rows) = terminal.read(done).expect("rows");
+            let rows: Vec<String> = rows.into_iter().map(|row| row.text).collect();
+            (from, rows)
+        };
+        let record = record("1;c;3;;foo.txt");
+        let all = |rows: &[&str]| rows.iter().map(|row| (*row).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            read(&format!("one\ntwo\n{record}three\n"), false),
+            (0, all(&["one", "two", "three"]))
+        );
+        assert_eq!(read("\x1b[2ATWO", false), (1, all(&[])));
+        assert_eq!(read("\n\nfour", true), (1, all(&["TWO", "three", "four"])));
+        let mut terminal = DiffTerminal::new(10, 4, true).expect("terminal");
+        for _ in 0..200 {
+            terminal
+                .write(b"a row that wraps in the terminal\n")
+                .expect("written");
+            terminal.read(false).expect("rows");
+        }
+        terminal.write(b"\x1b[1AB").expect("written");
+        let (from, rows) = terminal.read(true).expect("rows");
+        assert_eq!(from, 199);
+        assert_eq!(text(&rows[0]), "a row that wraps in the Berminal");
+    }
+
+    #[test]
+    fn keeps_rows_whole_unless_they_are_to_wrap() {
+        let mut terminal = DiffTerminal::new(10, 4, false).expect("terminal");
+        terminal.write(b"+the quick brown fox\n").expect("written");
+        let (_, rows) = terminal.read(true).expect("rows");
+        assert_eq!(rows[0].height(), 1);
+        let shown: String = rows[0].line(0).map(|(text, _)| text).collect();
+        assert_eq!(shown, "+the quick brown fox");
+    }
+
+    #[test]
+    fn cells_keep_their_colour_and_link() {
+        let grid = grid(
+            30,
+            "\x1b[32m+add\x1b[0m \x1b]8;;lazygit-edit://foo.txt:3\x1b\\3\x1b]8;;\x1b\\\n",
+        );
+        let row = &grid[0];
+        assert_eq!(text(row), "+add 3");
+        let runs: Vec<_> = row
+            .line(0)
+            .map(|(text, format)| (text, format.style.is_default(), format.link.as_deref()))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                ("+add", false, None),
+                (" ", true, None),
+                ("3", true, Some("lazygit-edit://foo.txt:3")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_grapheme_cluster_is_read_whole() {
+        let cluster = format!("e{}", "\u{301}".repeat(40));
+        let grid = grid(20, &format!("{cluster}x\n"));
+        assert_eq!(text(&grid[0]), format!("{cluster}x"));
+    }
+
+    #[test]
+    fn wide_characters_take_one_cell() {
+        let grid = grid(20, "a界b\n");
+        assert_eq!(text(&grid[0]), "a界b");
+    }
+}

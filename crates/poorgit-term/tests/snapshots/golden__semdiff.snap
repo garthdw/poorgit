@@ -1,0 +1,92 @@
+---
+source: crates/poorgit-term/tests/golden.rs
+expression: "describe(\"semdiff.ansi\")"
+---
+  0 lib.rs · Rust · 3 entities
+      record 0: Line(Line { kind: FileHeader, new_line: None, old_line: None, path: "lib.rs" })
+      0..6 bold record=0
+      6..26 faint record=0
+  1 
+  2    price    tax    total
+      20..27 fg=#5eff6c
+  3 
+  4 ── lib.rs › price L1–3
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::price", path: "lib.rs" })
+      record 1: Breadcrumb(Breadcrumb { id: "lib.rs::function::price", breadcrumb: "price", path: "lib.rs" })
+      record 2: Span(Span { new_lines: Some(2..=2), old_lines: Some(2..=2), path: "lib.rs" })
+      0..12 faint record=2
+      12..17 bold record=2
+      17..22 faint record=2
+  5        fn price(x: u32) -> u32 {
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::price", path: "lib.rs" })
+      record 1: Line(Line { kind: Context, new_line: Some(1), old_line: Some(1), path: "lib.rs" })
+      0..32 faint record=1
+  6 u1 ─ ~     x * 23 + 1
+      record 0: Entity(Entity { unit: Some(1), id: "lib.rs::function::price", path: "lib.rs" })
+      record 1: Span(Span { new_lines: Some(2..=2), old_lines: Some(2..=2), path: "lib.rs" })
+      0..5 faint record=1
+      5..15 record=1
+      15..16 fg=#ff6e5e strikethrough record=1
+      16..21 fg=#5eff6c record=1
+  7        }
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::price", path: "lib.rs" })
+      record 1: Line(Line { kind: Context, new_line: Some(3), old_line: Some(3), path: "lib.rs" })
+      0..8 faint record=1
+  8 
+  9 ── lib.rs › tax L5–7
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::tax", path: "lib.rs" })
+      record 1: Breadcrumb(Breadcrumb { id: "lib.rs::function::tax", breadcrumb: "tax", path: "lib.rs" })
+      record 2: Span(Span { new_lines: Some(6..=6), old_lines: Some(6..=6), path: "lib.rs" })
+      0..12 faint record=2
+      12..15 bold record=2
+      15..20 faint record=2
+ 10        fn tax(x: u32) -> u32 {
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::tax", path: "lib.rs" })
+      record 1: Line(Line { kind: Context, new_line: Some(5), old_line: Some(5), path: "lib.rs" })
+      0..30 faint record=1
+ 11 u1 ─ ~     x / 105
+      record 0: Entity(Entity { unit: Some(1), id: "lib.rs::function::tax", path: "lib.rs" })
+      record 1: Span(Span { new_lines: Some(6..=6), old_lines: Some(6..=6), path: "lib.rs" })
+      0..5 faint record=1
+      5..15 record=1
+      15..17 fg=#ff6e5e strikethrough record=1
+      17..18 fg=#5eff6c record=1
+ 12        }
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::tax", path: "lib.rs" })
+      record 1: Line(Line { kind: Added, new_line: Some(7), old_line: None, path: "lib.rs" })
+      0..8 faint record=1
+ 13 
+ 14 ── lib.rs › total L9–11 added
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::total", path: "lib.rs" })
+      record 1: Breadcrumb(Breadcrumb { id: "lib.rs::function::total", breadcrumb: "total", path: "lib.rs" })
+      record 2: Span(Span { new_lines: Some(8..=10), old_lines: None, path: "lib.rs" })
+      0..12 faint record=2
+      12..17 bold record=2
+      17..29 faint record=2
+ 15 + fn total(x: u32) -> u32 {
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::total", path: "lib.rs" })
+      record 1: Line(Line { kind: Added, new_line: Some(9), old_line: None, path: "lib.rs" })
+      0..27 fg=#5eff6c record=1
+ 16 +     price(x) + tax(x)
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::total", path: "lib.rs" })
+      record 1: Line(Line { kind: Added, new_line: Some(10), old_line: None, path: "lib.rs" })
+      0..23 fg=#5eff6c record=1
+ 17 + }
+      record 0: Entity(Entity { unit: None, id: "lib.rs::function::total", path: "lib.rs" })
+      0..3 fg=#5eff6c record=0
+ 18 diff --git a/old name.txt b/new name.txt
+ 19 similarity index 92%
+ 20 rename from old name.txt
+ 21 rename to new name.txt
+ 22 index 0ff3bbb..6c69c71 100644
+ 23 --- a/old name.txt
+ 24 +++ b/new name.txt
+ 25 @@ -7,7 +7,7 @@
+ 26  7
+ 27  8
+ 28  9
+ 29 -10
+ 30 +ten
+ 31  11
+ 32  12
+ 33  13

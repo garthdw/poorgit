@@ -1,0 +1,32 @@
+[package]
+name = "poorgit-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Runs diff renderers in a pty and reads their output as poorgit-term's grid"
+
+[lib]
+path = "src/poorgit_renderer.rs"
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+minijinja.workspace = true
+osc1717e.workspace = true
+poorgit-config.workspace = true
+poorgit-git.workspace = true
+poorgit-term.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+poorgit-git = { workspace = true, features = ["test-support"] }
+criterion.workspace = true
+pretty_assertions.workspace = true
+
+[[bench]]
+name = "render"
+harness = false

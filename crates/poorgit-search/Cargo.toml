@@ -1,0 +1,13 @@
+[package]
+name = "poorgit-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Matching text as lazygit's filters and searches do"
+
+[lib]
+path = "src/poorgit_search.rs"
+
+[dev-dependencies]
+pretty_assertions.workspace = true

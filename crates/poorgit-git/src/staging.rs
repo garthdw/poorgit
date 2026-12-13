@@ -1,0 +1,576 @@
+use std::collections::HashSet;
+
+use anyhow::{Result, bail};
+use gix::bstr::{BStr, ByteSlice};
+use gix::index::entry::Mode;
+
+use crate::discard::{exists, is_directory, nul_separated};
+use crate::{File, Repo};
+
+impl Repo {
+    /// The changes there are now to the files `shown`, which other processes may have changed
+    /// since they were listed.
+    pub fn changes_to(&self, shown: &[File], rename_threshold: u32) -> Result<Vec<File>> {
+        let paths: HashSet<&BStr> = shown.iter().map(path).collect();
+        let previous: HashSet<&BStr> = shown.iter().filter_map(previous_path).collect();
+        // What is at the path of a file staged as deleted wasn't shown, unless it has an entry too.
+        let on_disk: HashSet<&BStr> = shown
+            .iter()
+            .filter(|file| file.short_status[0] != b'D')
+            .map(path)
+            .collect();
+        let mut files = self.status(rename_threshold)?;
+        files.retain(|file| {
+            let path = path(file);
+            if file.is_untracked() {
+                on_disk.contains(path)
+            } else {
+                // Unstaging a rename leaves its previous path deleted.
+                paths.contains(path) || &file.short_status == b" D" && previous.contains(path)
+            }
+        });
+        Ok(files)
+    }
+
+    /// Fails if a conflict in `files` is still to be resolved.
+    pub(crate) fn check_resolved(&self, files: &[File]) -> Result<()> {
+        for file in files.iter().filter(|file| file.has_merge_conflicts()) {
+            let path = path(file);
+            let is_resolved = file.has_inline_merge_conflicts()
+                && (self.has_markers(file)? == Some(false) || self.file_at(path)?.is_none());
+            if !is_resolved {
+                bail!("Can't stage or unstage '{path}' until its merge conflicts are resolved");
+            }
+        }
+        Ok(())
+    }
+
+    /// Those of `files` with something to stage, which is none of them where they are to be
+    /// unstaged. Fails where they can be neither staged nor unstaged.
+    pub fn stageable(&self, files: &[File]) -> Result<Vec<File>> {
+        self.check_resolved(files)?;
+        let index = self.repo.index_or_empty()?;
+        let mut submodules = Vec::new();
+        let mut nested = None;
+        let mut stageable = Vec::new();
+        for file in files {
+            let path = path(file);
+            let full = self.workdir.join(gix::path::from_bstr(path)?);
+            if !file.has_unstaged_changes() {
+                continue;
+            } else if file.is_untracked() && is_directory(&full) && exists(&full.join(".git")) {
+                nested = Some(path);
+            } else if index
+                .entry_by_path(path)
+                .is_some_and(|entry| entry.mode == Mode::COMMIT)
+            {
+                submodules.push(path);
+            } else {
+                stageable.push(file.clone());
+            }
+        }
+        // Of a submodule, only the commit it has checked out can be staged.
+        let args = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--ignore-submodules=dirty",
+            "--",
+        ];
+        let new_commits = self.git_on_paths(&args, &submodules)?;
+        let new_commits: Vec<&BStr> = nul_separated(&new_commits).map(BStr::new).collect();
+        stageable.extend(
+            files
+                .iter()
+                .filter(|file| new_commits.contains(&path(file)))
+                .cloned(),
+        );
+        if stageable.is_empty() && !files.iter().any(File::has_staged_changes) {
+            if let Some(path) = nested {
+                bail!("Can't stage '{path}' because it is a git repository of its own");
+            }
+            if !submodules.is_empty() {
+                bail!(
+                    "Nothing to stage: only a new commit of a submodule can be staged, not the \
+                     uncommitted changes inside it. Commit those first."
+                );
+            }
+        }
+        Ok(stageable)
+    }
+
+    /// Stages `files`, each by its own path: a directory's would take in files made since they
+    /// were listed.
+    pub fn stage_files(&self, files: &[File]) -> Result<()> {
+        let (untracked, changed): (Vec<&File>, Vec<&File>) =
+            files.iter().partition(|file| file.is_untracked());
+        let changed: Vec<&BStr> = changed.into_iter().map(path).collect();
+        self.stage_indexed(&changed)?;
+        let mut new = Vec::new();
+        for path in untracked.into_iter().map(path) {
+            // git adds none of them if one is gone.
+            if self.file_at(path)?.is_some() {
+                new.push(path);
+            }
+        }
+        self.git_on_paths(&["add", "--"], &new)?;
+        Ok(())
+    }
+
+    pub fn unstage_files(&self, files: &[File]) -> Result<()> {
+        let previous = files.iter().filter_map(previous_path);
+        let paths: Vec<&BStr> = files.iter().map(path).chain(previous).collect();
+        self.unstage(&paths)
+    }
+}
+
+fn path(file: &File) -> &BStr {
+    file.path.as_bstr()
+}
+
+fn previous_path(file: &File) -> Option<&BStr> {
+    file.previous_path.as_ref().map(|path| path.as_bstr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commit_files::is_within;
+    use crate::test_support::git;
+    use pretty_assertions::assert_eq;
+    use std::path::Path;
+
+    const SETUP: &str = "git init -q -b main; mkdir dir; for f in x dir/y moved; do echo $f > $f; done; \
+                         git add .; git commit -qm one";
+
+    /// Runs `script` in the directory at `path`.
+    fn sh(path: &Path, script: &str) -> Result<String> {
+        let output = std::process::Command::new("sh")
+            .args(["-ec", script])
+            .current_dir(path)
+            .envs(crate::test_support::ISOLATED)
+            .output()?;
+        anyhow::ensure!(output.status.success(), "{script} failed");
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    /// A repository with `x`, `dir/y` and `moved` committed, after `script`.
+    fn repo_after(script: &str) -> Result<(tempfile::TempDir, Repo)> {
+        let dir = tempfile::tempdir()?;
+        sh(dir.path(), SETUP)?;
+        sh(dir.path(), script)?;
+        let repo = Repo::open(dir.path())?;
+        Ok((dir, repo))
+    }
+
+    fn status(repo: &Repo) -> Result<String> {
+        git(
+            repo.workdir(),
+            &["status", "--short", "--untracked-files=all"],
+        )
+    }
+
+    /// The changed files at `paths` or in them, as the files panel lists them.
+    fn listed(repo: &Repo, paths: &[&str]) -> Result<Vec<File>> {
+        let mut files = repo.status(50)?;
+        files.retain(|file| {
+            paths
+                .iter()
+                .any(|path| is_within(file.path.as_bstr(), (*path).into()))
+        });
+        Ok(files)
+    }
+
+    /// Stages or unstages the files `shown`, as the files panel does.
+    fn toggle_shown(repo: &Repo, shown: &[File]) -> Result<bool> {
+        let files = repo.changes_to(shown, 50)?;
+        let stageable = repo.stageable(&files)?;
+        if stageable.is_empty() {
+            repo.unstage_files(&files)?;
+        } else {
+            repo.stage_files(&stageable)?;
+        }
+        Ok(!stageable.is_empty())
+    }
+
+    fn toggle(repo: &Repo, paths: &[&str]) -> Result<bool> {
+        toggle_shown(repo, &listed(repo, paths)?)
+    }
+
+    #[test]
+    fn stages_and_unstages_what_a_diff_cant_stage() -> Result<()> {
+        let script = "printf 'a\\0b' > binary; : > 'empty *'; chmod +x x; mkdir -p dir/sub; \
+                      echo 1 > dir/sub/new; rm dir/y; echo 1 > ':(top)'";
+        let (_dir, repo) = repo_after(script)?;
+        let before = status(&repo)?;
+        assert!(toggle(&repo, &["."])?);
+        assert_eq!(
+            status(&repo)?,
+            "A  :(top)\nA  binary\nA  dir/sub/new\nD  dir/y\nA  \"empty *\"\nM  x\n"
+        );
+        assert!(!toggle(&repo, &["."])?);
+        assert_eq!(status(&repo)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn stages_before_unstaging_a_directory() -> Result<()> {
+        let (_dir, repo) = repo_after("echo 2 > dir/y; git add .; echo 1 > dir/new; echo 2 > x")?;
+        assert!(toggle(&repo, &["dir"])?);
+        assert_eq!(status(&repo)?, "A  dir/new\nM  dir/y\n M x\n");
+        assert!(!toggle(&repo, &["dir"])?);
+        assert_eq!(status(&repo)?, " M dir/y\n M x\n?? dir/new\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stages_beside_deletions_already_staged() -> Result<()> {
+        let script = "git rm -q moved; mkdir moved; echo 1 > moved/new; echo 2 > x";
+        let (_dir, repo) = repo_after(script)?;
+        let mut shown = repo.status(50)?;
+        shown.retain(|file| !file.is_untracked());
+        assert!(toggle_shown(&repo, &shown)?);
+        assert_eq!(status(&repo)?, "D  moved\nM  x\n?? moved/new\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stages_only_the_files_shown() -> Result<()> {
+        let script = "echo 1 > new; echo 1 > dir/new; git rm -q moved";
+        let (dir, repo) = repo_after(script)?;
+        let shown = repo.status(50)?;
+        sh(
+            dir.path(),
+            "echo 1 > .env; echo 1 > dir/.env; echo 2 > moved",
+        )?;
+        assert!(toggle_shown(&repo, &shown)?);
+        assert_eq!(
+            status(&repo)?,
+            "A  dir/new\nD  moved\nA  new\n?? .env\n?? dir/.env\n?? moved\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stages_no_file_that_has_come_to_conflict() -> Result<()> {
+        let script = "git checkout -qb topic; echo theirs > x; git commit -qam topic; \
+                      git checkout -q main; echo ours > x; git commit -qam ours; echo 2 > x";
+        let (dir, repo) = repo_after(script)?;
+        let shown = repo.status(50)?;
+        sh(dir.path(), "git checkout -q x; git merge -q topic || true")?;
+        assert!(toggle_shown(&repo, &shown).is_err());
+        assert_eq!(status(&repo)?, "UU x\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stages_what_is_left_of_the_files_shown() -> Result<()> {
+        let (dir, repo) = repo_after("echo 1 > temporary; echo 1 > new")?;
+        let shown = repo.status(50)?;
+        sh(dir.path(), "rm temporary")?;
+        assert!(toggle_shown(&repo, &shown)?);
+        assert_eq!(status(&repo)?, "A  new\n");
+        Ok(())
+    }
+
+    #[test]
+    fn unstages_again_before_the_files_are_listed_again() -> Result<()> {
+        let (_dir, repo) = repo_after("echo 1 > new; rm dir/y; echo 2 > x; mv moved other")?;
+        let (shown, before) = (repo.status(50)?, status(&repo)?);
+        assert!(toggle_shown(&repo, &shown)?);
+        assert!(!toggle_shown(&repo, &shown)?);
+        assert_eq!(status(&repo)?, before);
+
+        let (_dir, repo) = repo_after("git mv moved other")?;
+        let shown = repo.status(50)?;
+        assert!(!toggle_shown(&repo, &shown)?);
+        assert!(toggle_shown(&repo, &shown)?);
+        assert_eq!(status(&repo)?, "R  moved -> other\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stages_a_deleted_directory() -> Result<()> {
+        for script in [
+            "rm -r dir",
+            "rm -r dir; echo 1 > dir",
+            "rm -r dir; mkdir other; echo 1 > other/y; ln -s other dir",
+        ] {
+            let (_dir, repo) = repo_after(script)?;
+            assert!(toggle(&repo, &["dir/y"])?);
+            assert!(status(&repo)?.starts_with("D  dir/y\n"), "{script}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stages_changes_in_an_ignored_directory() -> Result<()> {
+        let (_dir, repo) = repo_after("echo dir > .git/info/exclude; echo 2 > dir/y")?;
+        assert!(toggle(&repo, &["dir"])?);
+        assert_eq!(status(&repo)?, "M  dir/y\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stages_no_untracked_files_that_arent_listed() -> Result<()> {
+        let script = "git config status.showUntrackedFiles no; echo 2 > dir/y; echo 1 > dir/new";
+        let (_dir, repo) = repo_after(script)?;
+        assert!(toggle(&repo, &["."])?);
+        assert_eq!(status(&repo)?, "M  dir/y\n?? dir/new\n");
+        Ok(())
+    }
+
+    #[test]
+    fn unstages_both_paths_of_a_rename() -> Result<()> {
+        let (_dir, repo) = repo_after("git mv moved dir/moved; echo 2 > x; git add .")?;
+        assert_eq!(status(&repo)?, "R  moved -> dir/moved\nM  x\n");
+        assert!(!toggle(&repo, &["dir"])?);
+        assert_eq!(status(&repo)?, " D moved\nM  x\n?? dir/moved\n");
+        Ok(())
+    }
+
+    #[test]
+    fn unstages_nothing_else_with_a_file_whose_place_is_taken() -> Result<()> {
+        for (script, path, other) in [
+            (
+                "rm moved; mkdir moved; echo 1 > moved/new",
+                "moved",
+                "moved/new",
+            ),
+            ("rm -r dir; echo 1 > dir", "dir/y", "dir"),
+        ] {
+            let (dir, repo) = repo_after(&format!("{script}; git add ."))?;
+            sh(dir.path(), &format!("echo 2 > {other}"))?;
+            let before = status(&repo)?;
+            let mut shown = repo.status(50)?;
+            shown.retain(|file| file.path == path);
+            let error = toggle_shown(&repo, &shown)
+                .err()
+                .map(|error| error.to_string());
+            assert_eq!(
+                error,
+                Some(format!("Unstaging '{path}' would unstage '{other}' too"))
+            );
+            assert_eq!(status(&repo)?, before);
+
+            repo.unstage_files(&repo.status(50)?)?;
+            assert!(status(&repo)?.contains(&format!("?? {other}")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stages_both_paths_of_an_unstaged_rename() -> Result<()> {
+        for format in ["files", "reftable"] {
+            let script = format!(
+                "rm -r .git; git init -q --ref-format={format}; git add .; git commit -qm one; \
+                 mv moved other; git add -N other"
+            );
+            let (_dir, repo) = repo_after(&script)?;
+            assert!(toggle(&repo, &["."])?);
+            assert_eq!(status(&repo)?, "R  moved -> other\n", "{format}");
+        }
+        Ok(())
+    }
+
+    /// Ways for something else to come to be where `dir/y` was, and whether it has taken its place.
+    const PLACES: [(&str, bool); 4] = [
+        (
+            "rm -r dir; mkdir other; echo 1 > other/y; ln -s other dir",
+            true,
+        ),
+        ("rm dir/y; mkdir dir/y; echo 1 > dir/y/new", true),
+        ("rm -r dir; echo 1 > dir", true),
+        ("echo dir > .git/info/exclude", false),
+    ];
+
+    /// What is on disk, and in the index, but for `dir/y` itself.
+    fn surroundings(repo: &Repo) -> Result<String> {
+        sh(
+            repo.workdir(),
+            "{ find . -path ./.git -prune -o ! -type d -print -type f -exec cksum {} +; \
+             git ls-files -s; } | sed '/dir.y$/d'",
+        )
+    }
+
+    #[test]
+    fn stages_and_unstages_only_the_file_itself() -> Result<()> {
+        for (place, is_taken) in PLACES {
+            let (_dir, repo) = repo_after(&format!("echo 2 > dir/y; {place}"))?;
+            let (before, shown) = (surroundings(&repo)?, listed(&repo, &["dir/y"])?);
+            let shown: Vec<File> = shown
+                .into_iter()
+                .filter(|file| file.path == "dir/y")
+                .collect();
+            repo.stage_files(&shown)?;
+            assert_eq!(surroundings(&repo)?, before, "{place}");
+            let staged = git(repo.workdir(), &["ls-files", "dir/y"])?;
+            assert_eq!(staged.is_empty(), is_taken, "{place}");
+            repo.unstage_files(&shown)?;
+            assert_eq!(surroundings(&repo)?, before, "{place}");
+            assert_eq!(
+                git(repo.workdir(), &["diff", "--cached", "--name-only"])?,
+                ""
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_only_the_file_itself() -> Result<()> {
+        use crate::Resolution::{Delete, Keep, Ours, Theirs};
+
+        let conflict = |theirs: &str| {
+            format!(
+                "git checkout -qb topic; {theirs}; git commit -qam topic; git checkout -q main; \
+                 printf 'ours\\0' > dir/y; git commit -qam ours; git merge -q topic || true"
+            )
+        };
+        for theirs in ["git rm -q dir/y", "printf 'theirs\\0' > dir/y"] {
+            for (place, is_taken) in PLACES {
+                for resolution in [Delete, Keep, Ours, Theirs] {
+                    if resolution == Theirs && theirs.starts_with("git rm") {
+                        continue;
+                    }
+                    let name = format!("{theirs}; {place}; {resolution:?}");
+                    let (_dir, repo) = repo_after(&format!("{}; {place}", conflict(theirs)))?;
+                    let before = surroundings(&repo)?;
+                    let resolved = repo.resolve_whole("dir/y".into(), resolution);
+                    let resolves = resolution == Delete || !is_taken;
+                    assert_eq!(resolved.is_ok(), resolves, "{name}: {resolved:?}");
+                    assert_eq!(surroundings(&repo)?, before, "{name}");
+                    let unmerged = git(repo.workdir(), &["ls-files", "-u", "dir/y"])?;
+                    assert_eq!(unmerged.is_empty(), resolves, "{name}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_a_submodule_as_the_commit_checked_out() -> Result<()> {
+        let commit = "git -C lib commit -q --allow-empty -m";
+        let script = format!(
+            "git init -q lib; {commit} 1; git add lib; git commit -qm lib; git checkout -qb topic; \
+             {commit} theirs; git commit -qam topic; git checkout -q main; \
+             git -C lib checkout -q HEAD~; {commit} ours; git commit -qam ours; \
+             git merge -q topic || true; {commit} both"
+        );
+        for resolution in [crate::Resolution::Keep, crate::Resolution::Delete] {
+            let (dir, repo) = repo_after(&script)?;
+            assert!(status(&repo)?.contains("UU lib"));
+            assert!(toggle(&repo, &["lib"]).is_err());
+            repo.resolve_whole("lib".into(), resolution)?;
+            let checked_out = git(&dir.path().join("lib"), &["rev-parse", "HEAD"])?;
+            let staged = git(repo.workdir(), &["ls-files", "-s", "lib"])?;
+            if resolution == crate::Resolution::Keep {
+                assert_eq!(staged, format!("160000 {} 0\tlib\n", checked_out.trim()));
+            } else {
+                assert_eq!(staged, "");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stages_before_the_first_commit() -> Result<()> {
+        let (_dir, repo) = repo_after("rm -r .git; git init -q")?;
+        assert!(toggle(&repo, &["."])?);
+        assert!(!toggle(&repo, &["."])?);
+        assert_eq!(status(&repo)?, "?? dir/y\n?? moved\n?? x\n");
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_a_merge_under_way_when_unstaging_everything() -> Result<()> {
+        let script = "git checkout -qb topic; echo 1 > new; git add .; git commit -qm topic; \
+                      git checkout -q main; git merge -q --no-ff --no-commit topic";
+        let (dir, repo) = repo_after(script)?;
+        assert!(!toggle(&repo, &["."])?);
+        assert_eq!(status(&repo)?, "?? new\n");
+        assert!(dir.path().join(".git/MERGE_HEAD").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn stages_only_new_commits_of_a_submodule() -> Result<()> {
+        let commit = "git -C lib commit -q --allow-empty -m";
+        let script = format!(
+            "git init -q lib; {commit} 1; git add lib; git commit -qm lib; echo 1 > lib/new"
+        );
+        let (dir, repo) = repo_after(&script)?;
+        let error = toggle(&repo, &["."]).err().map(|error| error.to_string());
+        assert!(error.is_some_and(|error| error.starts_with("Nothing to stage")));
+
+        sh(dir.path(), "echo 2 > x")?;
+        assert!(toggle(&repo, &["."])?);
+        assert!(
+            !toggle(&repo, &["."])?,
+            "rather than staging the rest of lib"
+        );
+        assert_eq!(status(&repo)?, " ? lib\n M x\n");
+
+        sh(dir.path(), &format!("{commit} 2; git checkout -q x"))?;
+        assert!(toggle(&repo, &["lib"])?);
+        assert!(!toggle(&repo, &["lib"])?);
+        Ok(())
+    }
+
+    #[test]
+    fn leaves_out_nested_repositories() -> Result<()> {
+        for nested in [
+            "git init -q dir/nested; echo 1 > dir/nested/a",
+            "git worktree add -q dir/nested",
+        ] {
+            let (_dir, repo) = repo_after(&format!("{nested}; echo 2 > x"))?;
+            assert!(toggle(&repo, &["."])?);
+            assert_eq!(status(&repo)?, "M  x\n?? dir/nested/\n");
+            assert!(!toggle(&repo, &["."])?);
+            assert_eq!(status(&repo)?, " M x\n?? dir/nested/\n");
+            let error = toggle(&repo, &["dir"]).err().map(|error| error.to_string());
+            assert_eq!(
+                error.as_deref(),
+                Some("Can't stage 'dir/nested' because it is a git repository of its own")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stages_everything_only_once_conflicts_are_resolved() -> Result<()> {
+        let script = "git checkout -qb topic; echo theirs > x; git commit -qam topic; \
+                      git checkout -q main; echo ours > x; git commit -qam ours; \
+                      git merge -q topic || true";
+        let (dir, repo) = repo_after(script)?;
+        assert!(repo.stage_all().is_err());
+        assert_eq!(status(&repo)?, "UU x\n");
+        std::fs::write(dir.path().join("x"), "both\n")?;
+        repo.stage_all()?;
+        assert_eq!(status(&repo)?, "M  x\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stages_a_conflict_only_once_it_is_resolved() -> Result<()> {
+        let script = "git checkout -qb topic; echo theirs > x; git rm -q moved; git commit -qam topic; \
+                      git checkout -q main; echo ours > x; echo ours > moved; git commit -qam ours; \
+                      git merge -q topic || true";
+        let (dir, repo) = repo_after(script)?;
+        let refused = |path: &str| -> Result<()> {
+            let error = toggle(&repo, &[path]).err().map(|error| error.to_string());
+            assert_eq!(
+                error,
+                Some(format!(
+                    "Can't stage or unstage '{path}' until its merge conflicts are resolved"
+                ))
+            );
+            Ok(())
+        };
+        refused("x")?;
+        refused("moved")?;
+        std::fs::write(dir.path().join("x"), "both\n")?;
+        assert!(toggle(&repo, &["x"])?);
+        assert_eq!(status(&repo)?, "UD moved\nM  x\n");
+        Ok(())
+    }
+}

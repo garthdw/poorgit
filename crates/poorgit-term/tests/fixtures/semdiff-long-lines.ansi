@@ -1,0 +1,9 @@
+]1717;1]1717;1;f;;;lib.rs[1mlib.rs[0m[2m · Rust · 1 entity[0m
+
+   total
+
+]1717;1;s;;lib.rs::function::total;lib.rs]1717;1;b;lib.rs::function::total;total;lib.rs]1717;1;e;10-10;10-10;lib.rs[2m── lib.rs › [0m[1mtotal[0m[2m L9–11[0m
+]1717;1;s;;lib.rs::function::total;lib.rs]1717;1;c;9;9;lib.rs[2m     [0m[2m  fn total(x: u32) -> u32 {[0m
+]1717;1;s;1;lib.rs::function::total;lib.rs]1717;1;d;10;10;lib.rs[2mu1 ┌ [0m[38;2;255;110;94m-[39m     price(x)[38;2;255;110;94m +[39m tax(x)[0m
+]1717;1;s;1;lib.rs::function::total;lib.rs]1717;1;a;10;;lib.rs[2m   └ [0m[38;2;94;255;108m+[39m     price(x)[38;2;94;255;108m.checked_add([39mtax(x)[38;2;94;255;108m).expect("the price of everything in the basket, with its tax and its delivery") / 2[39m[0m
+]1717;1;s;;lib.rs::function::total;lib.rs]1717;1;c;11;11;lib.rs[2m     [0m[2m  }[0m

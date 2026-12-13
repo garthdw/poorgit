@@ -1,0 +1,372 @@
+//! Merging a branch into the checked-out one, as lazygit's merge menu does.
+
+use anyhow::{Context as _, Result};
+use gix::bstr::ByteSlice as _;
+
+use crate::{GitCommand, LockRecovery, Repo};
+
+/// How a merge goes, as lazygit's `MergeVariant`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeVariant {
+    /// As git and `git.merging.args` decide.
+    Regular,
+    FastForward,
+    NonFastForward,
+    /// The branch's changes, staged as one, with no merge commit.
+    Squash,
+}
+
+/// Whether merges should fast-forward, as `git.merging.args` and then `merge.ff` prefer, as
+/// lazygit's `fastForwardMergeUserPreference`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastForwardPreference {
+    FastForward,
+    NonFastForward,
+    Either,
+}
+
+impl Repo {
+    /// `git merge` of `branch` into the checked-out branch, with `args` from `git.merging.args`,
+    /// as lazygit's `Merge`.
+    pub fn merge_command(
+        &self,
+        branch: &str,
+        variant: MergeVariant,
+        args: &str,
+    ) -> Result<GitCommand> {
+        // Git takes a tag of the same name for the branch, and puts the name it is given in the
+        // message.
+        let (full_name, _) = self.find_branch(branch)?;
+        let name = self.git_stdout(&["rev-parse", "--abbrev-ref=strict", &full_name])?;
+        let name = String::from_utf8(name)?;
+        let variant_args: &[&str] = match variant {
+            MergeVariant::Regular => &[],
+            MergeVariant::FastForward => &["--ff"],
+            MergeVariant::NonFastForward => &["--no-ff"],
+            MergeVariant::Squash => &["--squash", "--ff"],
+        };
+        let mut command = GitCommand::new(
+            &self.workdir,
+            ["merge", "--no-edit"]
+                .into_iter()
+                .chain(args.split_whitespace())
+                .chain(variant_args.iter().copied())
+                .chain(self.without_losing_staged()?)
+                .chain([name.trim_end()]),
+        );
+        command.env.extend(crate::rebase::english_without_editor());
+        Ok(command)
+    }
+
+    /// `git cherry-pick` of `hashes`, oldest first, keeping those that change nothing, and taking
+    /// a merge's changes against its first parent, as lazygit's `CherryPickCommits`.
+    pub fn cherry_pick_command(&self, hashes: &[String]) -> Result<GitCommand> {
+        let mut args = vec!["cherry-pick", "--allow-empty", "--keep-redundant-commits"];
+        if self.has_merge(hashes)? {
+            args.push("-m1");
+        }
+        Ok(self.picking_command(args, hashes))
+    }
+
+    /// `git revert` of `hashes`, newest first, a merge against its first parent, with the message
+    /// git suggests, as lazygit's `Revert`.
+    pub fn revert_command(&self, hashes: &[String]) -> Result<GitCommand> {
+        let mut args = vec!["revert"];
+        if self.has_merge(hashes)? {
+            args.extend(["-m", "1"]);
+        }
+        Ok(self.picking_command(args, hashes))
+    }
+
+    fn has_merge(&self, hashes: &[String]) -> Result<bool> {
+        for hash in hashes {
+            let id = gix::ObjectId::from_hex(hash.as_bytes())?;
+            if self.repo.find_commit(id)?.parent_ids().count() > 1 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// `args` then `hashes`, run in English with no editor, so that conflicts are recognised and
+    /// the messages git suggests kept.
+    fn picking_command(&self, args: Vec<&str>, hashes: &[String]) -> GitCommand {
+        let args = args.into_iter().chain(hashes.iter().map(String::as_str));
+        let mut command = GitCommand::new(&self.workdir, args);
+        command.env.extend(crate::rebase::english_without_editor());
+        // Git doesn't use `.git/sequencer` for one commit, and a lock stops it before it changes
+        // anything, or after staging its changes, which a retry refuses over.
+        if hashes.len() > 1 {
+            command.on_lock_error = LockRecovery::AbortSequence {
+                git_dir: self.repo.git_dir().to_owned(),
+            };
+        }
+        command
+    }
+
+    /// Gives the squash merge under way `message`, which `git commit` takes from `SQUASH_MSG`.
+    /// A merge that failed without writing it didn't start, and is left so.
+    pub fn set_squash_message(&self, message: &str) -> Result<()> {
+        let path = self.repo.git_dir().join("SQUASH_MSG");
+        if path.exists() {
+            std::fs::write(&path, format!("{message}\n"))
+                .with_context(|| format!("couldn't write {}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Whether merges should fast-forward, as `args`, `git.merging.args`, then `merge.ff` say.
+    pub fn fast_forward_preference(&self, args: &str) -> FastForwardPreference {
+        // `--ff-only` is a `--ff` too.
+        if args.contains("--ff") {
+            return FastForwardPreference::FastForward;
+        }
+        if args.contains("--no-ff") {
+            return FastForwardPreference::NonFastForward;
+        }
+        let configured = self
+            .repo
+            .config_snapshot()
+            .string("merge.ff")
+            .map(|value| value.to_str_lossy().into_owned());
+        match configured.as_deref() {
+            Some("true" | "only") => FastForwardPreference::FastForward,
+            Some("false") => FastForwardPreference::NonFastForward,
+            _ => FastForwardPreference::Either,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{ISOLATED, git};
+    use crate::{Operation, OperationStep, Ran};
+    use pretty_assertions::assert_eq;
+
+    fn run(repo: &Repo, mut command: GitCommand) -> Result<Ran> {
+        command
+            .env
+            .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
+        repo.run_to_conflicts(command)
+    }
+
+    /// A repository on `main` with `file` committed, and branch `topic` changing it to `topic`;
+    /// `main` changes it to `main` too if `diverged`.
+    fn with_topic(diverged: bool) -> Result<(tempfile::TempDir, Repo)> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        git(path, &["init", "-q", "-b", "main"])?;
+        std::fs::write(path.join("file"), "base\n")?;
+        git(path, &["add", "file"])?;
+        git(path, &["commit", "-q", "-m", "base"])?;
+        git(path, &["checkout", "-q", "-b", "topic"])?;
+        std::fs::write(path.join("file"), "topic\n")?;
+        git(path, &["commit", "-q", "-am", "topic"])?;
+        git(path, &["checkout", "-q", "main"])?;
+        if diverged {
+            std::fs::write(path.join("file"), "main\n")?;
+            git(path, &["commit", "-q", "-am", "main"])?;
+        }
+        let repo = Repo::open(path)?;
+        Ok((dir, repo))
+    }
+
+    #[test]
+    fn says_whether_merges_fast_forward() -> Result<()> {
+        let (dir, repo) = with_topic(false)?;
+        assert!(repo.can_fast_forward_to("topic")?);
+        assert_eq!(
+            repo.fast_forward_preference(""),
+            FastForwardPreference::Either
+        );
+        assert_eq!(
+            repo.fast_forward_preference("--ff-only"),
+            FastForwardPreference::FastForward
+        );
+        assert_eq!(
+            repo.fast_forward_preference("--no-ff"),
+            FastForwardPreference::NonFastForward
+        );
+        git(dir.path(), &["config", "merge.ff", "false"])?;
+        let repo = Repo::open(dir.path())?;
+        assert_eq!(
+            repo.fast_forward_preference(""),
+            FastForwardPreference::NonFastForward
+        );
+        git(dir.path(), &["checkout", "-q", "--orphan", "unborn"])?;
+        assert!(Repo::open(dir.path())?.can_fast_forward_to("topic")?);
+        let (_dir, diverged) = with_topic(true)?;
+        assert!(!diverged.can_fast_forward_to("topic")?);
+        Ok(())
+    }
+
+    #[test]
+    fn merges_a_branch_rather_than_a_tag_of_its_name() -> Result<()> {
+        let (dir, repo) = with_topic(true)?;
+        git(dir.path(), &["tag", "topic", "main~1"])?;
+        git(dir.path(), &["reset", "-q", "--hard", "main~1"])?;
+        let merge = repo.merge_command("topic", MergeVariant::NonFastForward, "")?;
+        assert_eq!(run(&repo, merge)?, Ran::Done);
+        assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "topic\n");
+        Ok(())
+    }
+
+    /// `with_topic` with another file, `other`, and git set to stash changes itself.
+    fn autostashing() -> Result<(tempfile::TempDir, Repo)> {
+        let (dir, repo) = with_topic(false)?;
+        let path = dir.path();
+        std::fs::write(path.join("other"), "base\n")?;
+        git(path, &["add", "other"])?;
+        git(path, &["commit", "-q", "-m", "other"])?;
+        for name in ["merge.autoStash", "rebase.autoStash"] {
+            git(path, &["config", name, "true"])?;
+        }
+        Ok((dir, repo))
+    }
+
+    #[test]
+    fn loses_no_staged_changes_where_git_stashes_them_itself() -> Result<()> {
+        let (dir, repo) = autostashing()?;
+        let path = dir.path();
+        std::fs::write(path.join("other"), "staged\n")?;
+        git(path, &["add", "other"])?;
+        std::fs::write(path.join("other"), "changed since\n")?;
+        let merge = || repo.merge_command("topic", MergeVariant::Regular, "");
+        // git refuses to merge over them.
+        assert!(run(&repo, merge()?).is_err());
+        assert_eq!(git(path, &["show", ":other"])?, "staged\n");
+
+        std::fs::write(path.join("other"), "staged\nand more\n")?;
+        assert_eq!(run(&repo, merge()?)?, Ran::Done, "nothing is lost");
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_what_was_only_staged_while_pulling() -> Result<()> {
+        for rebases in ["false", "true"] {
+            // The last conflicts, which has git keep it all in the stash itself.
+            for (name, on_disk, entries, is_lost) in [
+                ("other", "changed since\n", 1, true),
+                ("other", "staged\nand more\n", 0, false),
+                ("file", "changed since\n", 1, false),
+            ] {
+                let (dir, repo) = autostashing()?;
+                let path = dir.path();
+                git(path, &["branch", "-q", "--set-upstream-to=topic"])?;
+                git(path, &["config", "pull.rebase", rebases])?;
+                let mut pull = repo.pull_command(None);
+                pull.env
+                    .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
+                // While it asks for credentials, say.
+                std::fs::write(path.join(name), "staged\n")?;
+                git(path, &["add", name])?;
+                std::fs::write(path.join(name), on_disk)?;
+                let pulled = repo.pulled(pull.run_with_credentials(|_| None));
+                assert_eq!(pulled.is_err(), is_lost, "{pulled:?}");
+                git(path, &["merge-base", "--is-ancestor", "topic", "HEAD"])?;
+                if name == "other" {
+                    assert_eq!(std::fs::read_to_string(path.join(name))?, on_disk);
+                }
+                assert_eq!(git(path, &["stash", "list"])?.lines().count(), entries);
+                if entries == 1 {
+                    let staged = format!("stash@{{0}}^2:{name}");
+                    assert_eq!(git(path, &["show", &staged])?, "staged\n");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn squash_merges_with_the_message_given_and_commits_it() -> Result<()> {
+        let (dir, repo) = with_topic(false)?;
+        let merge = repo.merge_command("topic", MergeVariant::Squash, "")?;
+        assert_eq!(run(&repo, merge)?, Ran::Done);
+        repo.set_squash_message("Squash merge topic into main")?;
+        assert_eq!(repo.operation(), Some(Operation::SquashMerge));
+        let commit = repo.operation_command(Operation::SquashMerge, OperationStep::Continue);
+        run(&repo, commit)?;
+        assert_eq!(repo.operation(), None);
+        assert_eq!(
+            git(dir.path(), &["log", "--format=%s", "-1"])?,
+            "Squash merge topic into main\n"
+        );
+        assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "topic\n");
+        Ok(())
+    }
+
+    #[test]
+    fn cherry_picks_commits_oldest_first_keeping_empty_ones() -> Result<()> {
+        let (dir, repo) = with_topic(false)?;
+        git(dir.path(), &["checkout", "-q", "-b", "two", "topic"])?;
+        std::fs::write(dir.path().join("second"), "second\n")?;
+        git(dir.path(), &["add", "second"])?;
+        git(dir.path(), &["commit", "-q", "-m", "second"])?;
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "empty"],
+        )?;
+        let picked: Vec<String> = git(dir.path(), &["rev-list", "--reverse", "topic..two"])?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        git(dir.path(), &["checkout", "-q", "main"])?;
+        assert_eq!(run(&repo, repo.cherry_pick_command(&picked)?)?, Ran::Done);
+        assert_eq!(
+            git(dir.path(), &["log", "--format=%s", "-2"])?,
+            "empty\nsecond\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reverts_commits_newest_first() -> Result<()> {
+        let (dir, repo) = with_topic(false)?;
+        git(dir.path(), &["merge", "-q", "--ff-only", "topic"])?;
+        std::fs::write(dir.path().join("file"), "again\n")?;
+        git(dir.path(), &["commit", "-q", "-am", "again"])?;
+        let reverted: Vec<String> = git(dir.path(), &["rev-list", "-2", "HEAD"])?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(run(&repo, repo.revert_command(&reverted)?)?, Ran::Done);
+        assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "base\n");
+        assert_eq!(
+            git(dir.path(), &["log", "--format=%s", "-2"])?,
+            "Revert \"topic\"\nRevert \"again\"\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn aborts_a_merge_once_changes_made_since_it_stopped_are_discarded() -> Result<()> {
+        let (dir, repo) = with_topic(true)?;
+        let merge = repo.merge_command("topic", MergeVariant::Regular, "")?;
+        assert_eq!(run(&repo, merge)?, Ran::Conflicts);
+        std::fs::write(dir.path().join("file"), "resolved\n")?;
+        git(dir.path(), &["add", "file"])?;
+        std::fs::write(dir.path().join("file"), "resolved, then changed\n")?;
+        let abort = || repo.operation_command(Operation::Merge, OperationStep::Abort);
+        assert!(run(&repo, abort()).is_err(), "git won't abort over them");
+        let plan = repo.plan_discard(crate::Discards::Unstaged, &repo.status(50)?, &[])?;
+        repo.carry_out(&plan)?;
+        run(&repo, abort())?;
+        assert_eq!(repo.operation(), None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "main\n");
+        Ok(())
+    }
+
+    #[test]
+    fn aborts_a_squash_merge_that_conflicts() -> Result<()> {
+        let (dir, repo) = with_topic(true)?;
+        let merge = repo.merge_command("topic", MergeVariant::Squash, "")?;
+        assert_eq!(run(&repo, merge)?, Ran::Conflicts);
+        assert_eq!(repo.operation(), Some(Operation::SquashMerge));
+        let abort = repo.operation_command(Operation::SquashMerge, OperationStep::Abort);
+        run(&repo, abort)?;
+        assert_eq!(repo.operation(), None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "main\n");
+        Ok(())
+    }
+}

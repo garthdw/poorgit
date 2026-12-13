@@ -1,0 +1,619 @@
+//! A pane showing a diff: the rendering on screen, the one being read to replace it, and where
+//! the view is in it.
+
+use std::cell::OnceCell;
+use std::ops::Range;
+use std::sync::Arc;
+
+use poorgit_diff::DiffLine;
+use poorgit_renderer::Update;
+use poorgit_term::Row;
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{DiffRequest, Effect, Move, Source};
+use crate::diffstat;
+use crate::restore::{self, Restore};
+use crate::search::{Match, Search};
+use crate::selection::{self, Row as SelectRow, Selection};
+
+/// A diff as its renderer has printed it so far.
+#[derive(Debug)]
+pub struct Rendering {
+    pub request: DiffRequest,
+    pub rows: Vec<Row>,
+    pub done: bool,
+    /// Where each row ends down the rendering, in rows of the screen: a wrapped one takes several.
+    ends: Vec<usize>,
+    /// The diff lines each row shows, read from `rows` once they change: each frame and each
+    /// move of the selection asks, and a long diff takes a while to read.
+    diff_lines: OnceCell<Arc<[Vec<DiffLine>]>>,
+    /// What each row stands for, from `diff_lines`.
+    select_rows: OnceCell<Arc<[SelectRow]>>,
+}
+
+impl Rendering {
+    pub fn diff_lines(&self) -> Arc<[Vec<DiffLine>]> {
+        self.diff_lines
+            .get_or_init(|| restore::diff_lines(&self.rows).into())
+            .clone()
+    }
+
+    /// The rows of the screen the rendering takes.
+    pub fn height(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    /// The row of the screen `row` starts on, from the top of the rendering.
+    pub fn top(&self, row: usize) -> usize {
+        match row.checked_sub(1) {
+            Some(above) => self.ends.get(above).copied().unwrap_or(self.height()),
+            None => 0,
+        }
+    }
+
+    /// The rows of the screen that `rows` take, from the top of the rendering.
+    pub fn screen_rows(&self, rows: Range<usize>) -> Range<usize> {
+        self.top(rows.start)..self.top(rows.end)
+    }
+
+    /// The row on `screen_row`, from the top of the rendering.
+    pub fn row_at(&self, screen_row: usize) -> Option<usize> {
+        let row = self.ends.partition_point(|&end| end <= screen_row);
+        (row < self.rows.len()).then_some(row)
+    }
+
+    /// The row on `screen_row`, and which of its lines that is.
+    fn line_at(&self, screen_row: usize) -> Option<(usize, usize)> {
+        let row = self.row_at(screen_row)?;
+        Some((row, screen_row - self.top(row)))
+    }
+
+    /// The rows on screen in a view `page` rows tall at `offset`.
+    pub fn visible_rows(&self, offset: usize, page: usize) -> Range<usize> {
+        let end = |screen_row| {
+            self.row_at(screen_row)
+                .map_or(self.rows.len(), |row| row + 1)
+        };
+        self.row_at(offset).unwrap_or(self.rows.len())..end((offset + page).saturating_sub(1))
+    }
+}
+
+/// The main window's two panes: the unstaged side of a file's diff above, the staged side below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PaneId {
+    Main,
+    Secondary,
+}
+
+impl PaneId {
+    pub const ALL: [Self; 2] = [Self::Main, Self::Secondary];
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Main => Self::Secondary,
+            Self::Secondary => Self::Main,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct DiffPane {
+    pub id: PaneId,
+    pub shown: Option<Rendering>,
+    /// An update for anything but `shown` or this is stale.
+    pending: Option<Pending>,
+    /// The pane says it is loading, in place of content it no longer shows.
+    pub loading: bool,
+    /// The first visible row, counting a wrapped one as many times as the rows of the screen it
+    /// takes.
+    pub offset: usize,
+    /// How many columns the view is scrolled sideways, while the pane has focus.
+    pub left: usize,
+    /// The selected rows, drawn while the pane has focus. `None` until it is focused, and in a
+    /// diff with nothing to select.
+    pub selection: Option<Selection>,
+    /// A move that waits for the rest of the rendering to arrive, such as `gotoBottom`.
+    pub once_read: Option<Move>,
+    /// How many renderings have replaced the one shown, to tell when one has.
+    pub swaps: u64,
+    /// The diffstat entry of a file to scroll to once the whole rendering is read.
+    pub jump_to: Option<String>,
+    pub search: Option<Search>,
+}
+
+/// A rendering being read off-screen, until it has enough rows to replace the pane's without
+/// flashing.
+#[derive(Debug)]
+struct Pending {
+    rendering: Rendering,
+    /// Where to put the view, for a re-render of the diff on screen whose rows can be told apart.
+    restore: Option<Restore>,
+    /// The rows the render has been asked to read.
+    rows_wanted: usize,
+}
+
+/// What a pending rendering is ready for.
+enum Progress {
+    /// Replacing the one on screen, at `offset`, with the restore's `selection` if it has one.
+    Show {
+        offset: usize,
+        selection: Option<Selection>,
+    },
+    /// Reading this many rows, to find where to put the view.
+    Read(usize),
+    Wait,
+}
+
+impl DiffPane {
+    pub fn new(id: PaneId) -> Self {
+        Self {
+            id,
+            shown: None,
+            pending: None,
+            loading: false,
+            offset: 0,
+            left: 0,
+            selection: None,
+            once_read: None,
+            swaps: 0,
+            jump_to: None,
+            search: None,
+        }
+    }
+
+    /// Renders `request` to show in a view `page` rows tall, unless it is being rendered already.
+    pub fn render(&mut self, request: DiffRequest, page: usize) -> Vec<Effect> {
+        if self.pending_request() == Some(&request) {
+            return vec![];
+        }
+        let shown = self.shown.as_ref().map(|shown| &shown.request);
+        if !(self.pending_request().or(shown)).is_some_and(|it| it.same_content(&request)) {
+            self.once_read = None;
+        }
+        // A commit's patch is fixed by its hash, so one shown already is shown as it is.
+        let fixed = matches!(
+            request.source,
+            Source::Commit(_) | Source::CommitFile { .. } | Source::CommitRange { .. }
+        );
+        if fixed
+            && self
+                .shown
+                .as_ref()
+                .is_some_and(|shown| shown.request == request)
+        {
+            self.loading = false;
+            return self
+                .pending
+                .take()
+                .map(|_| Effect::StopRender(self.id))
+                .into_iter()
+                .collect();
+        }
+        let shown = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.request.same_content(&request));
+        let offset = if shown.is_some() { self.offset } else { 0 };
+        let rows_wanted = offset + 2 * page;
+        self.pending = Some(Pending {
+            rendering: Rendering {
+                request: request.clone(),
+                rows: Vec::new(),
+                done: false,
+                ends: Vec::new(),
+                diff_lines: OnceCell::new(),
+                select_rows: OnceCell::new(),
+            },
+            restore: shown.and_then(|shown| Restore::new(shown, offset, page, self.selection)),
+            rows_wanted,
+        });
+        vec![Effect::Render {
+            pane: self.id,
+            request,
+            rows_wanted,
+        }]
+    }
+
+    /// Shows nothing, stopping the render under way.
+    pub fn clear(&mut self) -> Vec<Effect> {
+        self.shown = None;
+        self.find_matches(0);
+        self.selection = None;
+        self.loading = false;
+        if self.pending.take().is_some() {
+            vec![Effect::StopRender(self.id)]
+        } else {
+            vec![]
+        }
+    }
+
+    pub fn pending_request(&self) -> Option<&DiffRequest> {
+        self.pending
+            .as_ref()
+            .map(|pending| &pending.rendering.request)
+    }
+
+    /// Whether the whole of the diff to show is read, with no other about to replace it.
+    pub fn is_read(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| {
+            let pending = self.pending_request();
+            shown.done && pending.is_none_or(|pending| pending.same_content(&shown.request))
+        })
+    }
+
+    /// A render has been running long enough to say it is loading.
+    pub fn render_slow(&mut self, request: &DiffRequest) {
+        let new_content = self.pending_request() == Some(request)
+            && !self
+                .shown
+                .as_ref()
+                .is_some_and(|shown| shown.request.same_content(request));
+        // A re-render of what is shown keeps showing it, rather than flashing a message.
+        if new_content {
+            self.shown = None;
+            self.find_matches(0);
+            self.loading = true;
+        }
+    }
+
+    pub fn render_failed(&mut self, request: &DiffRequest) {
+        if self.pending_request() == Some(request) {
+            self.pending = None;
+            self.loading = false;
+        }
+    }
+
+    /// More of the rendering of `request`, in a view `page` rows tall.
+    pub fn rendered(&mut self, request: &DiffRequest, update: Update, page: usize) -> Vec<Effect> {
+        let same_content = self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.request.same_content(request));
+        let top = self
+            .shown
+            .as_ref()
+            .filter(|_| same_content)
+            .and_then(|shown| shown.line_at(self.offset))
+            .unwrap_or_default();
+        let mut changed_from = update.from;
+        if let Some(pending) = self
+            .pending
+            .as_mut()
+            .filter(|pending| &pending.rendering.request == request)
+        {
+            apply(&mut pending.rendering, update);
+            match pending.progress(page, top) {
+                Progress::Show { offset, selection } => {
+                    self.shown = self.pending.take().map(|pending| pending.rendering);
+                    changed_from = 0;
+                    self.swaps += 1;
+                    self.offset = offset;
+                    if !same_content {
+                        self.left = 0;
+                        // Only a search is of the diff to come, not of the one it replaces.
+                        self.once_read = (self.once_read).filter(|to| matches!(to, Move::Match(_)));
+                    }
+                    if selection.is_some() {
+                        self.selection = selection;
+                    }
+                    // Another diff's selection means nothing in this one.
+                    let len = self.shown.as_ref().map_or(0, |shown| shown.rows.len());
+                    self.selection = self
+                        .selection
+                        .filter(|_| same_content)
+                        .map(|selection| selection::clamp_to(selection, len));
+                    self.loading = false;
+                    self.clamp_offset();
+                }
+                Progress::Read(rows) => {
+                    return vec![Effect::ReadRender {
+                        pane: self.id,
+                        rows,
+                    }];
+                }
+                Progress::Wait => {}
+            }
+        } else if let Some(shown) = self
+            .shown
+            .as_mut()
+            .filter(|shown| &shown.request == request)
+        {
+            apply(shown, update);
+        } else {
+            return vec![];
+        }
+        self.clamp_left();
+        self.find_matches(changed_from);
+        // All of its matches are counted.
+        let unread = self.shown.as_ref().is_some_and(|shown| !shown.done);
+        if self.search.is_some() && unread {
+            vec![self.read_all()]
+        } else {
+            vec![]
+        }
+    }
+
+    /// Searches for `text`, or ends the search.
+    pub fn set_search(&mut self, text: Option<&str>) {
+        self.search = text.map(Search::new);
+        self.once_read = None;
+        self.find_matches(0);
+    }
+
+    /// Finds what is searched for in the rendering shown, which changed from row `from` on.
+    fn find_matches(&mut self, from: usize) {
+        if let Some(search) = &mut self.search {
+            let rows = self.shown.iter().flat_map(|shown| &shown.rows);
+            search.find_occurrences(from, rows.map(|row| row.text.as_str()));
+        }
+    }
+
+    pub fn read_all(&self) -> Effect {
+        Effect::ReadRender {
+            pane: self.id,
+            rows: usize::MAX,
+        }
+    }
+
+    /// Selects the line of a match in a view `page` rows tall, and shows it unless it is on
+    /// screen already, sideways too if lines run on past a view `columns` wide.
+    pub fn go_to_match(&mut self, to: Match, page: usize, columns: Option<usize>) -> Vec<Effect> {
+        let top = self.row_at(0).filter(|_| to == Match::Nearest);
+        let cursor = self.selection.map(|selection| selection.cursor).or(top);
+        let (Some(search), Some(shown)) = (&mut self.search, &self.shown) else {
+            return vec![];
+        };
+        let Some((row, nth)) = search.go(to, cursor) else {
+            return vec![];
+        };
+        if self.selection.is_some() {
+            self.selection = Some(Selection::line(row));
+        }
+        let Some((text, lines)) = (shown.rows.get(row)).map(|row| (&*row.text, &row.lines)) else {
+            return vec![];
+        };
+        let Some(found) = search.occurrences(text).into_iter().nth(nth) else {
+            return vec![];
+        };
+        // A row may be wrapped over more lines than the view has.
+        let top = shown.top(row);
+        let first = top + lines.partition_point(|line| line.end <= found.start);
+        let end = top + lines.partition_point(|line| line.start < found.end);
+        self.offset = selection::centre_into_view(
+            self.offset,
+            page,
+            shown.height(),
+            first..end.max(first + 1),
+        );
+        if let Some(columns) = columns {
+            let start = text.get(..found.start).map_or(0, str::width);
+            let end = text.get(..found.end).map_or(0, str::width);
+            // As gocui, a third of the way across, unless it shows without scrolling.
+            if start < self.left || end > self.left + columns {
+                self.left = if end <= columns {
+                    0
+                } else {
+                    start.saturating_sub(columns / 3)
+                };
+            }
+        }
+        self.read_more(page)
+    }
+
+    /// Keeps the view from scrolling sideways past the end of the widest row, once all are read.
+    pub fn clamp_left(&mut self) {
+        if self.left > 0
+            && let Some(shown) = self.shown.as_ref().filter(|shown| shown.done)
+        {
+            let widest = shown.rows.iter().map(|row| row.text.width()).max();
+            let last = widest
+                .unwrap_or(0)
+                .saturating_sub(shown.request.columns.into());
+            self.left = self.left.min(last);
+        }
+    }
+
+    pub fn scroll_up(&mut self, rows: usize) {
+        self.offset = self.offset.saturating_sub(rows);
+    }
+
+    /// Scrolls down `rows` in a view `page` rows tall, reading further into the rendering as the
+    /// view nears the end of what is read.
+    pub fn scroll_down(&mut self, rows: usize, page: usize) -> Vec<Effect> {
+        self.offset += rows;
+        self.clamp_offset();
+        self.read_more(page)
+    }
+
+    /// Reads further into the rendering as the view, `page` rows tall, nears the end of what is
+    /// read.
+    pub fn read_more(&self, page: usize) -> Vec<Effect> {
+        match &self.shown {
+            Some(shown)
+                if self.pending.is_none()
+                    && !shown.done
+                    && self.offset + 2 * page > shown.height() =>
+            {
+                vec![Effect::ReadRender {
+                    pane: self.id,
+                    rows: self.offset + 3 * page,
+                }]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// What each row of the rendering shown stands for, as far as selecting goes.
+    pub fn select_rows(&self) -> Arc<[SelectRow]> {
+        match &self.shown {
+            Some(shown) => shown
+                .select_rows
+                .get_or_init(|| SelectRow::of_rendering(&shown.diff_lines()).into())
+                .clone(),
+            None => Arc::new([]),
+        }
+    }
+
+    /// The row of the rendering on the view's `screen_row`.
+    pub fn row_at(&self, screen_row: usize) -> Option<usize> {
+        self.shown.as_ref()?.row_at(self.offset + screen_row)
+    }
+
+    /// The row of the rendering on the view's `screen_row`, and which of its lines that is.
+    pub fn line_at(&self, screen_row: usize) -> Option<(&Row, usize)> {
+        let shown = self.shown.as_ref()?;
+        let (row, line) = shown.line_at(self.offset + screen_row)?;
+        Some((shown.rows.get(row)?, line))
+    }
+
+    /// The rows of the rendering on screen in a view `page` rows tall.
+    pub fn visible_rows(&self, page: usize) -> Range<usize> {
+        self.shown
+            .as_ref()
+            .map_or(0..0, |shown| shown.visible_rows(self.offset, page))
+    }
+
+    /// How many rows of the rendering to move on by from `row` for a view `page` rows tall to
+    /// show what follows it, or what comes before it.
+    pub fn rows_paged(&self, row: usize, page: usize, down: bool) -> isize {
+        let Some(shown) = &self.shown else {
+            return 0;
+        };
+        let to = if down {
+            let below = shown.top(row + 1) + page;
+            let whole = shown.ends.partition_point(|&end| end <= below);
+            whole.saturating_sub(1).max(row + 1)
+        } else {
+            let above = shown.top(row).saturating_sub(page);
+            let whole = (0..row).find(|&row| shown.top(row) >= above);
+            whole.unwrap_or(row.saturating_sub(1))
+        };
+        to.cast_signed() - row.cast_signed()
+    }
+
+    /// The offset a page on from `offset` through the selected row, if it is taller than a view
+    /// `page` rows tall and goes on that way.
+    pub fn offset_paged(&self, offset: usize, page: usize, down: bool) -> Option<usize> {
+        let cursor = self.selection?.cursor;
+        let row = self.shown.as_ref()?.screen_rows(cursor..cursor + 1);
+        let last = row.end.checked_sub(page).filter(|&last| last > row.start)?;
+        if down {
+            Some((offset + page).clamp(row.start, last)).filter(|&paged| paged > offset)
+        } else {
+            Some(offset.saturating_sub(page).clamp(row.start, last)).filter(|&paged| paged < offset)
+        }
+    }
+
+    /// Selects `selection`, a step from the one before, in a view `page` rows tall, keeping
+    /// `scroll_off` rows beyond it in view if it is of rows rather than blocks.
+    pub fn step(
+        &mut self,
+        selection: Selection,
+        page: usize,
+        scroll_off: Option<usize>,
+    ) -> Vec<Effect> {
+        let (Some(shown), Some(before), false) =
+            (&self.shown, self.selection, selection.selects_blocks())
+        else {
+            return self.select(selection, page);
+        };
+        self.offset = selection::step_into_view(
+            self.offset,
+            page,
+            shown.height(),
+            shown.screen_rows(before.cursor..before.cursor + 1),
+            shown.screen_rows(selection.cursor..selection.cursor + 1),
+            scroll_off,
+        );
+        self.selection = Some(selection);
+        self.read_more(page)
+    }
+
+    /// Selects `selection`, bringing it into a view `page` rows tall.
+    pub fn select(&mut self, selection: Selection, page: usize) -> Vec<Effect> {
+        let before = self.selection.replace(selection);
+        if let Some(shown) = &self.shown
+            && let Some(rows) = selection.rows_moved(before)
+        {
+            let rows = shown.screen_rows(rows);
+            self.offset = selection::scroll_into_view(self.offset, page, rows);
+        }
+        self.read_more(page)
+    }
+
+    /// Puts the start of `row` at the top of the view, or as near as the rendering allows.
+    pub fn scroll_to(&mut self, row: usize) {
+        self.left = 0;
+        self.offset = self.shown.as_ref().map_or(0, |shown| shown.top(row));
+        self.clamp_offset();
+    }
+
+    fn clamp_offset(&mut self) {
+        let height = self.shown.as_ref().map_or(0, Rendering::height);
+        self.offset = self.offset.min(height.saturating_sub(1));
+    }
+}
+
+impl Pending {
+    /// `top` is the row and its line to show at the top without a restore, or when the restore
+    /// finds none of its lines in the rendering.
+    fn progress(&mut self, page: usize, top: (usize, usize)) -> Progress {
+        let rendering = &self.rendering;
+        let (row, line) = top;
+        let offset = rendering.top(row)
+            + line.min(rendering.rows.get(row).map_or(0, |row| row.height() - 1));
+        if rendering.done {
+            let found = self.restore.as_ref().and_then(|restore| {
+                let (row, offset) = restore.find_complete(rendering)?;
+                Some((offset, restore.selection_at(&rendering.rows, row)))
+            });
+            let (offset, selection) = found.unwrap_or((offset, None));
+            return Progress::Show { offset, selection };
+        }
+        let height = rendering.height();
+        let found = match &mut self.restore {
+            None => (row < rendering.rows.len()).then_some((offset, offset, None)),
+            // Looked for only as each batch asked for arrives, so that a long diff isn't searched
+            // once per update.
+            Some(_) if height < self.rows_wanted => None,
+            Some(restore) => restore.find_early(rendering).map(|(row, offset)| {
+                let selection = restore.selection_at(&rendering.rows, row);
+                (offset, offset.max(rendering.top(row)), selection)
+            }),
+        };
+        match found {
+            // Wait for a screenful below the line as well, rather than show it stranded at
+            // the bottom of a half-filled view.
+            Some((offset, lowest, selection)) if height >= lowest + page => {
+                Progress::Show { offset, selection }
+            }
+            _ if height < self.rows_wanted => Progress::Wait,
+            found => {
+                self.rows_wanted = found.map_or(2 * height, |(_, lowest, _)| lowest + page);
+                Progress::Read(self.rows_wanted)
+            }
+        }
+    }
+}
+
+fn apply(rendering: &mut Rendering, update: Update) {
+    rendering.rows.truncate(update.from);
+    rendering.ends.truncate(update.from);
+    let mut end = rendering.height();
+    rendering.ends.extend(update.rows.iter().map(|row| {
+        end += row.height();
+        end
+    }));
+    rendering.rows.extend(update.rows);
+    rendering.diff_lines = OnceCell::new();
+    rendering.select_rows = OnceCell::new();
+    rendering.done = update.done;
+    // Only `git show`, `git stash show` and a range's diff open with a diffstat; another
+    // rendering, such as a long log, would be searched to its end for one on every update.
+    if matches!(
+        rendering.request.source,
+        Source::Commit(_) | Source::Stash(_) | Source::CommitRange { .. }
+    ) {
+        diffstat::link_entries(&mut rendering.rows);
+    }
+}
