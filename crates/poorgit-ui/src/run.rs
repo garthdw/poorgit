@@ -23,9 +23,9 @@ use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    ChangesInTheWay, Commands, DiscardLoss, Discards, GitCommand, MergeVariant, Operation,
-    OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand, TodoEdit,
-    WouldLose, loses_more,
+    ChangesInTheWay, Commands, DiscardLoss, Discards, Diverged, GitCommand, MergeVariant,
+    Operation, OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand,
+    TodoEdit, WouldLose, loses_more,
 };
 use poorgit_hosting::github;
 use poorgit_renderer::{
@@ -1279,7 +1279,11 @@ fn error_text(error: anyhow::Error) -> String {
 
 impl From<anyhow::Error> for SyncFailure {
     fn from(error: anyhow::Error) -> Self {
-        Self::Failed(error_text(error))
+        if error.is::<Diverged>() {
+            Self::Diverged
+        } else {
+            Self::Failed(error_text(error))
+        }
     }
 }
 
@@ -1469,13 +1473,16 @@ fn sync(
         let locked = lock(repo);
         match op {
             SyncOp::Fetch => locked.fetch_command(fetch_all),
-            SyncOp::Pull { upstream } => match upstream {
+            SyncOp::Pull {
+                upstream,
+                reconcile,
+            } => match upstream {
                 Some(upstream) if locked.has_commits()? => {
                     locked.set_upstream(None, upstream)?;
-                    locked.pull_command(None)
+                    locked.pull_command(None, *reconcile)
                 }
                 // git gives no upstream to a branch without commits but by pulling.
-                upstream => locked.pull_command(upstream.as_ref()),
+                upstream => locked.pull_command(upstream.as_ref(), *reconcile),
             },
             SyncOp::Push {
                 branch,

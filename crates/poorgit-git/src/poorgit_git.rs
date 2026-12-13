@@ -89,7 +89,9 @@ pub use rebase::{
 };
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
-pub use sync::{Credential, FastForward, Lease, NewUpstream, Push, PushTarget, RemoteTip};
+pub use sync::{
+    Credential, Diverged, FastForward, Lease, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
+};
 pub use worktrees::{Submodule, Worktree};
 
 pub struct Repo {
@@ -3722,10 +3724,13 @@ mod tests {
         let repo = Repo::open(scratch.path())?;
         repo.create_branch("next", None, &[])?;
         assert_eq!(repo.head()?, Head::Branch("next".into()));
-        repo.pull_command(Some(&NewUpstream {
-            remote: "origin".into(),
-            branch: "main".into(),
-        }))
+        repo.pull_command(
+            Some(&NewUpstream {
+                remote: "origin".into(),
+                branch: "main".into(),
+            }),
+            None,
+        )
         .run_with_credentials(|_| None)?;
         let repo = Repo::open(scratch.path())?;
         assert!(repo.has_commits()?);
@@ -3810,7 +3815,7 @@ mod tests {
                 behind: 1
             })
         );
-        repo.pull_command(None)
+        repo.pull_command(None, None)
             .run_with_credentials(no_credentials)?;
         assert_eq!(
             repo.commits(&repo.refs()?, 1, &[])?[0].subject,
