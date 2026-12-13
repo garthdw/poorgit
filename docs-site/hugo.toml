@@ -7,7 +7,13 @@ contentDir = "../docs"
 type = "docs"
 
 [params.navbar]
-displayLogo = false
+displayLogo = true
+
+[params.navbar.logo]
+path = "favicon.svg"
+dark = "favicon-dark.svg"
+width = 20
+height = 20
 
 # Hextra fetches `mermaid@latest` by default, so a build could change the site's diagrams with no change here.
 [params.mermaid]

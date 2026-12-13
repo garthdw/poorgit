@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <style>
+    .bg { fill: #f8fafc; stroke: #cbd5e1; }
+    .ink { stroke: #0f172a; }
+    .accent { stroke: #328557; }
+    .accent-fill { fill: #328557; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0f172a; stroke: #334155; }
+      .ink { stroke: #f1f5f9; }
+      .accent { stroke: #4cb37a; }
+      .accent-fill { fill: #4cb37a; }
+    }
+  </style>
+  <rect class="bg" x="2" y="3" width="28" height="26" rx="6" stroke-width="2"/>
+  <path class="ink" d="M 7.5 11.5 L 13.5 16 L 7.5 20.5" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <line class="accent" x1="18.5" y1="10.5" x2="18.5" y2="21.5" stroke-width="2.6" stroke-linecap="round"/>
+  <path class="accent" d="M 18.5 19 C 18.5 15.5 24 16 24 12.5" stroke-width="2.4" stroke-linecap="round"/>
+  <circle class="accent-fill" cx="18.5" cy="10.5" r="2.2"/>
+  <circle class="accent-fill" cx="18.5" cy="21.5" r="2.2"/>
+  <circle class="accent-fill" cx="24" cy="12" r="2.2"/>
+</svg>
