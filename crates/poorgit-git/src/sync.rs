@@ -675,8 +675,8 @@ impl GitCommand {
         }
         log.finish(&secrets);
         let status = child.wait()?;
-        let output =
-            command_log::masked(&shown_output(&String::from_utf8_lossy(&output)), &secrets);
+        let output = command_log::plain(&String::from_utf8_lossy(&output));
+        let output = command_log::masked(&shown_output(&output), &secrets);
         if !status.success() {
             if output.is_empty() {
                 bail!("{} failed: {status}", self.display());

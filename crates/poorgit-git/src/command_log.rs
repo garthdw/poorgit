@@ -4,7 +4,9 @@
 //! nothing about what poorgit did, and a refresh would bury the rest under them.
 
 use std::ffi::OsStr;
-use std::sync::RwLock;
+use std::sync::{LazyLock, RwLock};
+
+use regex::Regex;
 
 use crate::display_args;
 
@@ -79,7 +81,7 @@ impl Output {
             .iter()
             .rposition(|&byte| matches!(byte, b'\n' | b'\r'))?;
         let lines: Vec<u8> = self.pending.drain(..=end).collect();
-        Some(String::from_utf8_lossy(&lines).into_owned())
+        Some(plain(&String::from_utf8_lossy(&lines)))
     }
 
     /// Logs what is left once the command has exited.
@@ -87,10 +89,22 @@ impl Output {
         if self.logged && !self.pending.is_empty() {
             let rest = std::mem::take(&mut self.pending);
             send(Logged::Output(masked(
-                &String::from_utf8_lossy(&rest),
+                &plain(&String::from_utf8_lossy(&rest)),
                 secrets,
             )));
         }
+    }
+}
+
+/// The escape sequences a terminal takes rather than shows, such as colours and links.
+static ESCAPES: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))").ok());
+
+/// `text` without its escape sequences: git and its hooks print them, as they run in a pty.
+pub(crate) fn plain(text: &str) -> String {
+    match ESCAPES.as_ref() {
+        Some(escapes) => escapes.replace_all(text, "").into_owned(),
+        None => text.to_owned(),
     }
 }
 
@@ -204,6 +218,16 @@ mod tests {
             Some("Writing objects: 1é\n".into()),
             "a character split between reads comes whole"
         );
+        assert_eq!(
+            output.completed_lines(b"\x1b[33mhint: diverged\x1b[m\x1b[K\n"),
+            Some("hint: diverged\n".into())
+        );
+    }
+
+    #[test]
+    fn leaves_out_colours_and_links() {
+        let printed = "\x1b[1;31mred\x1b[0m \x1b]8;;https://example.com\x1b\\link\x1b]8;;\x07 [33m";
+        assert_eq!(plain(printed), "red link [33m");
     }
 
     #[test]
