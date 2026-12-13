@@ -33,4 +33,4 @@ A branch checked out in another worktree can't be deleted as it is, so deleting 
 
 ## Fast-forwarding
 
-`f` brings the selected branches to their upstreams, as lazygit's `FastForwardBranches`: one fetch for each remote, then each branch is checked before any moves, so that one that can't be brought there leaves the others alone too. One that fails to move, as a worktree's changes can make it, doesn't stop the rest; their errors are shown together. A range in which any branch has no upstream, one not stored locally, or only commits to push is refused as a whole.
+`f` brings the selected branches to their upstreams, as lazygit's `FastForwardBranches`: one fetch for each remote, then each branch is checked before any moves, so that one that can't be brought there leaves the others alone too. One that fails to move, as a worktree's changes can make it, doesn't stop the rest; their errors are shown together. An ignored file in the way of a branch that is checked out makes it fail too. A range in which any branch has no upstream, one not stored locally, or only commits to push is refused as a whole.

@@ -502,7 +502,7 @@ impl Repo {
             Some(worktree) => {
                 let mut args = Vec::new();
                 if behind {
-                    args.extend(["merge", "--ff-only"]);
+                    args.extend(["merge", "--ff-only", "--no-overwrite-ignore"]);
                     args.extend(Repo::open(worktree)?.without_losing_staged()?);
                 } else {
                     args.extend(["reset", "--keep"]);

@@ -278,6 +278,21 @@ impl Repo {
         self.ignored_losses(&self.in_the_way(&written)?)
     }
 
+    /// What applying `changes`, each from one commit to another, to `HEAD` would lose for good of
+    /// the ignored files in the way. A conflict over a file that `HEAD` deleted writes it too.
+    pub(crate) fn losses_applying(
+        &self,
+        changes: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Vec<DiscardLoss>> {
+        let mut written = Vec::new();
+        for (from, to) in changes {
+            // Backwards, for what `to` has where there is a submodule.
+            let diff = ["diff-tree", "-r", "--diff-filter=M"];
+            written.extend(self.deleted(&[&diff[..], &DELETED[..], &[&to, &from, "--"]].concat())?);
+        }
+        self.ignored_losses(&self.in_the_way(&written)?)
+    }
+
     /// What would be lost for good of the ignored files, and submodules, at `in_the_way`.
     fn ignored_losses(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
         let lost = self.git_on_paths(&LIST_IGNORED, in_the_way)?;
@@ -527,7 +542,7 @@ impl Repo {
         Ok(in_the_way.into_iter().collect())
     }
 
-    fn first_parent(&self, hash: &str) -> Result<Option<String>> {
+    pub(crate) fn first_parent(&self, hash: &str) -> Result<Option<String>> {
         let commit = self
             .repo
             .find_commit(gix::ObjectId::from_hex(hash.as_bytes())?)?;

@@ -10748,6 +10748,17 @@ fn losing_popup(then: Confirmed) -> Popup {
             command_log::discard_action(op),
             "This discards the following for good.",
         ),
+        Confirmed::LosingRebase {
+            op:
+                op @ (RebaseOp::Merge { .. }
+                | RebaseOp::SquashMerge { .. }
+                | RebaseOp::CherryPick { .. }
+                | RebaseOp::Revert { .. }),
+            ..
+        } => (
+            command_log::rebase_action(op),
+            "This discards the following for good.",
+        ),
         Confirmed::LosingRebase { op, .. } if !matches!(op, RebaseOp::DiscardFromCommit { .. }) => {
             (
                 command_log::rebase_action(op),
@@ -17190,17 +17201,34 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn asks_before_a_rebase_onto_a_branch_loses_anything() {
+    fn asks_before_a_rebase_onto_a_branch_or_a_merge_loses_anything() {
         let mut app = app_with_branches();
         let accepted = vec![DiscardLoss::Ignored(vec![".env".into()])];
-        let op = rebase_onto("refs/heads/feature", None, false);
-        app.update(Message::Rebased {
-            op: op.clone(),
-            result: Err(RebaseFailure::WouldLose(accepted.clone())),
-        });
-        assert_eq!(confirm_title(&app), Some("Rebase branch"));
-        app.update(Message::PopupRead(1));
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Rebase { op, accepted }]);
+        let merge = RebaseOp::Merge {
+            branch: "feature".into(),
+            variant: MergeVariant::Regular,
+        };
+        for (read, op, title, loses) in [
+            (
+                1,
+                rebase_onto("refs/heads/feature", None, false),
+                "Rebase branch",
+                "Rebasing discards the following for good.",
+            ),
+            (2, merge, "Merge", "This discards the following for good."),
+        ] {
+            app.update(Message::Rebased {
+                op: op.clone(),
+                result: Err(RebaseFailure::WouldLose(accepted.clone())),
+            });
+            assert_eq!(confirm_title(&app), Some(title));
+            assert!(
+                matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if prompt.starts_with(loses))
+            );
+            app.update(Message::PopupRead(read));
+            let accepted = accepted.clone();
+            assert_eq!(key(&mut app, "<enter>"), [Effect::Rebase { op, accepted }]);
+        }
     }
 
     #[test]

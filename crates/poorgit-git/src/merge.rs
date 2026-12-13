@@ -3,7 +3,7 @@
 use anyhow::{Context as _, Result};
 use gix::bstr::ByteSlice as _;
 
-use crate::{GitCommand, LockRecovery, Repo};
+use crate::{DiscardLoss, GitCommand, LockRecovery, Repo};
 
 /// How a merge goes, as lazygit's `MergeVariant`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +102,48 @@ impl Repo {
             };
         }
         command
+    }
+
+    /// What merging `branch` into the checked-out branch, squashed or not, would lose for good of
+    /// the ignored files in its way, which git overwrites.
+    pub fn merge_losses(&self, branch: &str) -> Result<Vec<DiscardLoss>> {
+        let (_, tip) = self.find_branch(branch)?;
+        let bases = match self.head_id()? {
+            Some(head) => self.repo.merge_bases_many(head, &[tip])?,
+            None => Vec::new(),
+        };
+        let mut bases: Vec<String> = bases.iter().map(ToString::to_string).collect();
+        if bases.is_empty() {
+            bases.push(self.empty_tree());
+        }
+        let changes = bases.into_iter().map(|base| (base, tip.to_string()));
+        self.losses_applying(changes)
+    }
+
+    /// What cherry-picking `hashes` would lose for good, as `merge_losses`.
+    pub fn cherry_pick_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
+        self.losses_applying(self.changes_of(hashes)?)
+    }
+
+    /// What reverting `hashes` would lose for good, as `merge_losses`.
+    pub fn revert_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
+        let changes = self.changes_of(hashes)?.into_iter();
+        self.losses_applying(changes.map(|(parent, hash)| (hash, parent)))
+    }
+
+    /// Each of `hashes`, after the first parent it changes.
+    fn changes_of(&self, hashes: &[String]) -> Result<Vec<(String, String)>> {
+        hashes
+            .iter()
+            .map(|hash| {
+                let parent = self.first_parent(hash)?;
+                Ok((parent.unwrap_or_else(|| self.empty_tree()), hash.clone()))
+            })
+            .collect()
+    }
+
+    fn empty_tree(&self) -> String {
+        self.repo.object_hash().empty_tree().to_string()
     }
 
     /// Gives the squash merge under way `message`, which `git commit` takes from `SQUASH_MSG`.
@@ -275,6 +317,85 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// `main`, with `kept`, and what only it deleted, `dropped`, and `edited`, which `topic` did
+    /// edit, each ignored since; and `topic`, which added `new` and `dir/new`.
+    fn with_ignored_files() -> Result<(tempfile::TempDir, Repo)> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let write = |files: &[&str], contents: &str| -> Result<()> {
+            for file in files {
+                std::fs::write(path.join(file), contents)?;
+            }
+            Ok(())
+        };
+        git(path, &["init", "-q", "-b", "main"])?;
+        write(&["kept", "dropped", "edited"], "base\n")?;
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "base"])?;
+        git(path, &["checkout", "-q", "-b", "topic"])?;
+        std::fs::create_dir(path.join("dir"))?;
+        write(&["kept", "edited", "new", "dir/new"], "topic\n")?;
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "topic"])?;
+        git(path, &["checkout", "-q", "main"])?;
+        git(path, &["rm", "-q", "dropped", "edited"])?;
+        git(path, &["commit", "-q", "-m", "drop"])?;
+        std::fs::write(path.join(".git/info/exclude"), "/*\n")?;
+        write(&["dropped", "edited", "new", "dir", "other"], "mine\n")?;
+        let repo = Repo::open(path)?;
+        Ok((dir, repo))
+    }
+
+    fn ignored(paths: &[&str]) -> Vec<DiscardLoss> {
+        vec![DiscardLoss::Ignored(
+            paths.iter().map(|path| (*path).to_owned()).collect(),
+        )]
+    }
+
+    #[test]
+    fn finds_the_ignored_files_a_merge_or_pick_would_overwrite() -> Result<()> {
+        let hash = |repo: &Repo, of: &str| -> Result<String> {
+            Ok(git(repo.workdir(), &["rev-parse", of])?.trim().to_owned())
+        };
+        let overwritten = ["dir", "edited", "new"];
+        let (_dir, repo) = with_ignored_files()?;
+        assert_eq!(repo.merge_losses("topic")?, ignored(&overwritten));
+        let picked = [hash(&repo, "topic")?];
+        assert_eq!(repo.cherry_pick_losses(&picked)?, ignored(&overwritten));
+        let reverted = [hash(&repo, "main")?];
+        assert_eq!(
+            repo.revert_losses(&reverted)?,
+            ignored(&["dropped", "edited"])
+        );
+        let root = [hash(&repo, "main~")?];
+        assert_eq!(
+            repo.cherry_pick_losses(&root)?,
+            ignored(&["dropped", "edited"])
+        );
+
+        // Those are what git overwrites: it stops for `edited`, deleted here and changed there.
+        let command = repo.merge_command("topic", MergeVariant::Regular, "")?;
+        run(&repo, command)?;
+        let contents = |path: &str| std::fs::read_to_string(repo.workdir().join(path));
+        for path in ["edited", "new", "dir/new"] {
+            assert_eq!(contents(path)?, "topic\n", "{path}");
+        }
+        for path in ["dropped", "other"] {
+            assert_eq!(contents(path)?, "mine\n", "{path}");
+        }
+
+        let (_dir, repo) = with_ignored_files()?;
+        git(repo.workdir(), &["checkout", "-q", "--orphan", "unrelated"])?;
+        git(repo.workdir(), &["rm", "-q", "--cached", "kept"])?;
+        let repo = Repo::open(repo.workdir())?;
+        assert_eq!(
+            repo.merge_losses("topic")?,
+            ignored(&["dir", "dropped", "edited", "kept", "new"]),
+            "with no commits in common, all of them"
+        );
         Ok(())
     }
 

@@ -4599,6 +4599,27 @@ mod tests {
     }
 
     #[test]
+    fn fast_forwards_over_no_ignored_file() -> Result<()> {
+        let (_upstream, local) = behind_its_upstream(no_setup)?;
+        local.git(&["switch", "-q", "-c", "theirs", "origin/feature"])?;
+        local.write("local.conf", "theirs\n")?;
+        local.commit_all("four")?;
+        local.git(&["push", "-q", "origin", "theirs:feature"])?;
+        local.git(&["switch", "-q", "feature"])?;
+        local.write(".git/info/exclude", "local.conf\n")?;
+        local.write("local.conf", "mine\n")?;
+        let error = fast_forward(&Repo::open(local.path())?, &["feature"])
+            .err()
+            .context("fast-forwarded")?;
+        assert!(format!("{error:#}").contains("local.conf"), "{error:#}");
+        assert_eq!(
+            std::fs::read_to_string(local.path().join("local.conf"))?,
+            "mine\n"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn fast_forwards_a_branch_checked_out_in_another_worktree() -> Result<()> {
         let (_upstream, local) = behind_its_upstream(no_setup)?;
         let parent = tempfile::tempdir()?;

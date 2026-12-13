@@ -1702,6 +1702,11 @@ fn rebase_losses(repo: &Repo, op: &RebaseOp) -> Result<Vec<DiscardLoss>> {
             into_branch: Some(IntoBranch { base, .. }),
             ..
         } => repo.amending_losses(base.as_deref()),
+        RebaseOp::Merge { branch, .. } | RebaseOp::SquashMerge { branch, .. } => {
+            repo.merge_losses(branch)
+        }
+        RebaseOp::CherryPick { hashes, .. } => repo.cherry_pick_losses(hashes),
+        RebaseOp::Revert { hashes, .. } => repo.revert_losses(hashes),
         // The others start no rebase.
         _ => Ok(Vec::new()),
     }
@@ -3141,6 +3146,14 @@ mod tests {
                 into_branch: Some(into_branch.clone()),
             },
             create_amend(true, true),
+            RebaseOp::CherryPick {
+                hashes: base.iter().cloned().collect(),
+                stash: None,
+            },
+            RebaseOp::Revert {
+                hashes: vec![hash.clone()],
+                stash: None,
+            },
         ];
         for op in committing {
             assert_eq!(
