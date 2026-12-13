@@ -2,6 +2,7 @@
 //! the user, as lazygit's `runAndDetectCredentialRequest` does.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -43,6 +44,25 @@ impl NewUpstream {
         format!("{}/{}", self.remote, self.branch)
     }
 }
+
+/// How a pull brings together a branch and an upstream that have both moved on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reconcile {
+    Merge,
+    Rebase,
+}
+
+/// A pull that needs to be told how to `Reconcile`, as neither `pull.rebase` nor `pull.ff` says.
+#[derive(Debug)]
+pub struct Diverged;
+
+impl fmt::Display for Diverged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the branch and its upstream have diverged")
+    }
+}
+
+impl std::error::Error for Diverged {}
 
 /// Where a push goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,18 +184,28 @@ impl Repo {
     }
 
     /// `git pull` that doesn't stop for a merge message or a rebase's todo list, from `upstream`
-    /// if given, which becomes the branch's.
-    pub fn pull_command(&self, upstream: Option<&NewUpstream>) -> GitCommand {
+    /// if given, which becomes the branch's. git's config says how to reconcile the two unless
+    /// `reconcile` does.
+    pub fn pull_command(
+        &self,
+        upstream: Option<&NewUpstream>,
+        reconcile: Option<Reconcile>,
+    ) -> GitCommand {
         let mut args = vec!["-c", "sequence.editor=:", "pull", "--no-edit"];
+        args.extend(reconcile.map(|reconcile| match reconcile {
+            Reconcile::Merge => "--no-rebase",
+            Reconcile::Rebase => "--rebase",
+        }));
         if let Some(upstream) = upstream {
             args.extend(["--set-upstream", &upstream.remote, &upstream.branch]);
         }
         GitCommand::new(&self.workdir, args)
     }
 
-    /// How a pull went, given what it printed. Fails too where it stashed changes itself, as
-    /// `merge.autoStash` or `rebase.autoStash` has it do, and some were only staged: git puts back
-    /// only the files on disk, so the rest is kept in the stash.
+    /// How a pull went, given what it printed: `Diverged` if it has to be told more. Fails too
+    /// where it stashed changes itself, as `merge.autoStash` or `rebase.autoStash` has it do, and
+    /// some were only staged: git puts back only the files on disk, so the rest is kept in the
+    /// stash.
     pub fn pulled(&self, printed: Result<String>) -> Result<()> {
         let (output, failed) = match printed {
             Ok(output) => (output, None),
@@ -183,6 +213,11 @@ impl Repo {
         };
         match (self.keep_only_staged(&output), failed) {
             (Ok(()), None) => Ok(()),
+            (Ok(()), Some(_))
+                if output.contains("Need to specify how to reconcile divergent branches") =>
+            {
+                Err(Diverged.into())
+            }
             (Ok(()), Some(error)) | (Err(error), None) => Err(error),
             (Err(kept), Some(error)) => bail!("{error:#}\n\n{kept:#}"),
         }

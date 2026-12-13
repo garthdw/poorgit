@@ -14,9 +14,9 @@ use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, Credential, DiffSide,
     DiscardLoss, Discards, FastForwardPreference, File, Head, Lease, MergeStrategy, MergeVariant,
     NewUpstream, Operation, OperationStep, PatchOp, PatchStep, PushTarget, RebaseOnto, RebaseStop,
-    ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution, StashKind,
-    Submodule, Tag, TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree,
-    short_hash, short_ref_name,
+    Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution,
+    StashKind, Submodule, Tag, TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus,
+    Worktree, short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::github::{GithubRemote, PullRequest};
@@ -910,6 +910,8 @@ pub enum SyncFailure {
     Deleting(BranchFailure),
     /// A push would replace this.
     Rejected(RemoteTip),
+    /// A pull has to be told how to bring the branch and its upstream together.
+    Diverged,
 }
 
 /// Fetching, pulling or pushing.
@@ -919,6 +921,8 @@ pub enum SyncOp {
     /// Pulls into the checked-out branch, first making `upstream` its upstream if given.
     Pull {
         upstream: Option<NewUpstream>,
+        /// As git's config says if not given.
+        reconcile: Option<Reconcile>,
     },
     Push {
         branch: String,
@@ -2190,7 +2194,15 @@ impl App {
                             target,
                         ));
                     }
-                    (Err(SyncFailure::Rejected(_) | SyncFailure::Deleting(_)), _) => {}
+                    (Err(SyncFailure::Diverged), SyncOp::Pull { .. }) => self.offer_to_reconcile(),
+                    (
+                        Err(
+                            SyncFailure::Rejected(_)
+                            | SyncFailure::Deleting(_)
+                            | SyncFailure::Diverged,
+                        ),
+                        _,
+                    ) => {}
                     (Err(SyncFailure::Failed(error)), _) => self.alert(error),
                 }
                 return vec![Effect::Refresh];
@@ -4586,7 +4598,12 @@ impl App {
                     let name = branch.name.clone();
                     self.ask_for_upstream(&name, Prompted::PullUpstream);
                 }
-                Some(_) => return self.sync(SyncOp::Pull { upstream: None }),
+                Some(_) => {
+                    return self.sync(SyncOp::Pull {
+                        upstream: None,
+                        reconcile: None,
+                    });
+                }
                 None => return self.refuse(NO_BRANCH_CHECKED_OUT),
             },
             Action::Push => return self.push(),
@@ -4764,10 +4781,40 @@ impl App {
             Prompted::PullUpstream => match parse_upstream(text) {
                 Some(upstream) => self.sync(SyncOp::Pull {
                     upstream: Some(upstream),
+                    reconcile: None,
                 }),
                 None => self.invalid_upstream(),
             },
         }
+    }
+
+    /// Offers the ways to pull that git has no default for. The upstream is set by now.
+    fn offer_to_reconcile(&mut self) {
+        let Some(branch) = self.checked_out_branch() else {
+            return;
+        };
+        let name = branch.name.clone();
+        let pull = |reconcile| {
+            Chosen::Sync(SyncOp::Pull {
+                upstream: None,
+                reconcile: Some(reconcile),
+            })
+        };
+        self.open_menu(
+            format!("'{name}' and its upstream have diverged"),
+            [
+                (
+                    format!("Merge the upstream into '{name}'"),
+                    Some('m'),
+                    pull(Reconcile::Merge),
+                ),
+                (
+                    format!("Rebase '{name}' onto the upstream"),
+                    Some('r'),
+                    pull(Reconcile::Rebase),
+                ),
+            ],
+        );
     }
 
     fn invalid_upstream(&mut self) -> Vec<Effect> {
@@ -8063,6 +8110,7 @@ impl App {
             Chosen::ViewCommits(of) => vec![of.open()],
             Chosen::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
             Chosen::Branch(op) => vec![Effect::Branch(op)],
+            Chosen::Sync(op) => self.sync(op),
             Chosen::DeleteBranches(upstreams) => self.delete_branches(upstreams),
             Chosen::DeleteRemoteBranches(branches) => {
                 self.confirm_remote_deletion(branches);
@@ -17572,7 +17620,10 @@ diff --git a/file1 b/file1
             status: UpstreamStatus::NotStored,
         };
         let mut app = app_on_branch(Some(upstream.clone()), false);
-        let pull = SyncOp::Pull { upstream: None };
+        let pull = SyncOp::Pull {
+            upstream: None,
+            reconcile: None,
+        };
         assert_eq!(key(&mut app, "p"), [Effect::Sync(pull)]);
         let mut app = app_on_branch(Some(upstream.clone()), false);
         assert_eq!(key(&mut app, "P"), push_effect(None, PushTarget::Upstream));
@@ -17608,9 +17659,35 @@ diff --git a/file1 b/file1
         assert_eq!(app.branch_operation("topic"), None);
         assert_eq!(
             key(&mut app, "p"),
-            [Effect::Sync(SyncOp::Pull { upstream: None })]
+            [Effect::Sync(SyncOp::Pull {
+                upstream: None,
+                reconcile: None
+            })]
         );
         assert_eq!(app.branch_operation("topic"), Some("Pulling"));
+    }
+
+    #[test]
+    fn offers_to_merge_or_rebase_a_pull_that_must_be_told() {
+        let pull = |reconcile| SyncOp::Pull {
+            upstream: None,
+            reconcile,
+        };
+        for (chosen, reconcile) in [("m", Reconcile::Merge), ("r", Reconcile::Rebase)] {
+            let mut app = app_on_branch(tracking(1, 1), false);
+            assert_eq!(key(&mut app, "p"), [Effect::Sync(pull(None))]);
+            app.update(Message::Synced {
+                op: pull(None),
+                result: Err(SyncFailure::Diverged),
+            });
+            assert_eq!(app.branch_operation("topic"), None);
+            assert!(matches!(
+                &app.popup,
+                Some(Popup::Menu(menu)) if menu.title == "'topic' and its upstream have diverged"
+            ));
+            assert_eq!(key(&mut app, chosen), [Effect::Sync(pull(Some(reconcile)))]);
+            assert_eq!(app.popup, None);
+        }
     }
 
     #[test]
@@ -17757,7 +17834,10 @@ diff --git a/file1 b/file1
             Some("You cannot checkout another branch while pulling the current branch")
         );
         app.update(Message::Synced {
-            op: SyncOp::Pull { upstream: None },
+            op: SyncOp::Pull {
+                upstream: None,
+                reconcile: None,
+            },
             result: Ok(()),
         });
         assert!(matches!(
@@ -19341,7 +19421,10 @@ diff --git a/file1 b/file1
         }];
         assert_eq!(
             key(&mut app, "p"),
-            [Effect::Sync(SyncOp::Pull { upstream: None })]
+            [Effect::Sync(SyncOp::Pull {
+                upstream: None,
+                reconcile: None
+            })]
         );
     }
 

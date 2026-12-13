@@ -25,6 +25,7 @@ To check out a remote's branch, go to the Remotes tab, press `<enter>` on the re
 Press `P` to push the current branch, and `p` to pull it. Beside each branch, arrows count the commits to push (`↑`) and to pull (`↓`).
 
 - If the remote has commits that you don't, poorgit asks before it forces the push.
+- If you and the remote both have new commits, poorgit asks whether to merge or rebase when you pull. To stop it asking, set `pull.rebase` in git's config: `false` to merge, `true` to rebase.
 - Press `f` to fast-forward the selected branches without checking them out.
 - Press `f` in the files panel to fetch. poorgit also fetches every minute.
 

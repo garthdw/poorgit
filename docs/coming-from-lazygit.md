@@ -49,6 +49,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 - **Staging.** One nested repository doesn't stop you staging the other files. Unstaging a rename unstages both of its paths.
 - **Stashing.** `S` can also stash a snapshot of your changes and leave them in place.
 - **Conflicts.** A binary file or link in conflict stays in conflict until you choose a side. lazygit stages your side.
+- **Diverged pulls.** When git's config doesn't say how to pull a diverged branch, poorgit offers to merge or rebase. lazygit shows git's error.
 - **Forced pushes.** To an upstream that isn't stored locally, poorgit pushes with a lease on the commit that is there now.
 - **Deleting branches.** A range with branches checked out in other worktrees gets one menu for all of them.
 - **Undo.** Undoing a hard reset doesn't leave the commits it dropped behind as staged changes.

@@ -109,6 +109,8 @@ pub enum Chosen {
     ViewCommits(CommitsOf),
     /// Changes the branches.
     Branch(BranchOp),
+    /// Fetches, pulls or pushes.
+    Sync(SyncOp),
     /// Deletes the selected local branches, after these remote branches.
     DeleteBranches(Vec<NewUpstream>),
     /// Asks before deleting these remote branches.
