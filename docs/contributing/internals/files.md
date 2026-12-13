@@ -41,6 +41,8 @@ In a focused diff, the working tree's or a commit's, `e` opens the selected row'
 - Stash all changes including untracked files (`U`). Ignored files and repositories inside this one stay.
 - Stash a snapshot of all changes, leaving them in place (`p`), which lazygit doesn't have: the same entry as `U` makes, but the index and working tree aren't touched. Git has no command for it, so `Repo::stash_push` adds the untracked files to what `git stash create` makes. As the changes are still there, popping it is for once they are discarded.
 
+Applying or popping an entry first asks about the ignored files that it would overwrite, as [merges](merges.md) do (`Repo::stash_losses`): the files the entry changed. git itself refuses to put its untracked files over others.
+
 Its staged-only and unstaged-only stashes aren't ported. Unlike lazygit's, `s` is refused where only untracked files have changed, which git would stash nothing of.
 
 ## Discarding changes

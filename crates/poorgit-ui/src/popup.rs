@@ -227,7 +227,11 @@ pub enum Confirmed {
         lease: Lease,
         target: PushTarget,
     },
-    Stash(StashOp),
+    /// Changes the stash, losing what is `accepted`.
+    Stash {
+        op: StashOp,
+        accepted: Vec<DiscardLoss>,
+    },
     /// Checks out a commit of the reflog, detaching `HEAD`.
     CheckoutCommit(String),
     Checkout(Checkout),
@@ -283,6 +287,7 @@ impl Confirmed {
     pub fn losses(&self) -> &[DiscardLoss] {
         match self {
             Confirmed::Discard { accepted, .. }
+            | Confirmed::Stash { accepted, .. }
             | Confirmed::Checkout(Checkout { accepted, .. })
             | Confirmed::LosingRebase { accepted, .. }
             | Confirmed::DeleteBranches(BranchDeletion {

@@ -667,10 +667,11 @@ pub enum Message {
         op: RemoteOp,
         result: Result<(), String>,
     },
-    /// A change to the stash finished, or why it didn't happen.
+    /// A change to the stash finished, or why it didn't happen: what it would lose, if that wasn't
+    /// accepted.
     StashDone {
         op: StashOp,
-        result: Result<(), String>,
+        result: Result<Vec<DiscardLoss>, String>,
     },
     /// A change to the branches finished, or why it didn't happen.
     BranchDone {
@@ -1385,8 +1386,11 @@ pub enum Effect {
     LoadAllCommits,
     /// Changes the branches.
     Branch(BranchOp),
-    /// Changes the stash.
-    Stash(StashOp),
+    /// Changes the stash, unless that would lose more than is `accepted`.
+    Stash {
+        op: StashOp,
+        accepted: Vec<DiscardLoss>,
+    },
     /// Changes the tags.
     Tag(TagOp),
     /// Reads the commits `of` a branch or tag, or only the first `limit`, again for a refresh if
@@ -2389,7 +2393,11 @@ impl App {
             Message::StashDone { op, result } => {
                 self.statuses.stop(stash_status(&op));
                 match result {
-                    Ok(()) => match op {
+                    Ok(accepted) if !accepted.is_empty() => {
+                        self.confirm_losing(Confirmed::Stash { op, accepted });
+                        return vec![];
+                    }
+                    Ok(_) => match op {
                         StashOp::Apply(_) | StashOp::Pop(_)
                             if self.config.gui.switch_to_files_after_stash_apply =>
                         {
@@ -4489,7 +4497,10 @@ impl App {
                 self.popup = Some(Popup::Confirm {
                     title: title.into(),
                     prompt: prompt.into(),
-                    then: Confirmed::Stash(op),
+                    then: Confirmed::Stash {
+                        op,
+                        accepted: Vec::new(),
+                    },
                 });
             }
             Action::Fetch => return self.sync(SyncOp::Fetch),
@@ -6712,8 +6723,13 @@ impl App {
     }
 
     fn change_stash(&mut self, op: StashOp) -> Vec<Effect> {
+        self.change_stash_losing(op, Vec::new())
+    }
+
+    /// Does `op`, which asks first if it would lose more than is `accepted`.
+    fn change_stash_losing(&mut self, op: StashOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
         self.statuses.start(stash_status(&op));
-        vec![Effect::Stash(op)]
+        vec![Effect::Stash { op, accepted }]
     }
 
     /// The mode under way, or the one to reset first, as lazygit's `GetActiveMode`.
@@ -7962,7 +7978,7 @@ impl App {
                             return_here: false,
                             open_on: Some(OpenOn::LocalBranches),
                         }],
-                        Confirmed::Stash(op) => self.change_stash(op),
+                        Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
                         Confirmed::ForcePush {
                             branch,
                             lease,
@@ -10763,6 +10779,10 @@ fn losing_popup(then: Confirmed) -> Popup {
                 "Rebasing discards the following for good.",
             )
         }
+        Confirmed::Stash { op, .. } => (
+            command_log::stash_action(op),
+            "This discards the following for good.",
+        ),
         Confirmed::Checkout(_) => (
             "Checkout branch",
             "Checking this out discards the following for good.",
@@ -18065,6 +18085,30 @@ diff --git a/file1 b/file1
         app
     }
 
+    fn stash_effect(op: StashOp) -> Effect {
+        Effect::Stash {
+            op,
+            accepted: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn asks_before_a_stash_entry_overwrites_ignored_files() {
+        let mut app = app_with_stash();
+        key(&mut app, "5");
+        key(&mut app, "g");
+        key(&mut app, "<enter>");
+        let op = StashOp::Pop(0);
+        let accepted = vec![DiscardLoss::Ignored(vec![".env".into()])];
+        app.update(Message::StashDone {
+            op: op.clone(),
+            result: Ok(accepted.clone()),
+        });
+        assert_eq!(app.focused, Panel::Stash, "nothing is popped yet");
+        assert_eq!(confirm_title(&app), Some("Pop stash"));
+        assert_eq!(key(&mut app, "<enter>"), [Effect::Stash { op, accepted }]);
+    }
+
     #[test]
     fn shows_and_applies_pops_drops_and_renames_stash_entries() {
         let mut app = app_with_stash();
@@ -18090,7 +18134,7 @@ diff --git a/file1 b/file1
             ("d", StashOp::Drop(1)),
         ] {
             assert_eq!(key(&mut app, label), [], "{label} asks first");
-            assert_eq!(key(&mut app, "<enter>"), [Effect::Stash(op)], "{label}");
+            assert_eq!(key(&mut app, "<enter>"), [stash_effect(op)], "{label}");
         }
         key(&mut app, "r");
         assert!(matches!(
@@ -18102,7 +18146,7 @@ diff --git a/file1 b/file1
         type_text(&mut app, "kept");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Stash(StashOp::Rename {
+            [stash_effect(StashOp::Rename {
                 index: 1,
                 message: "kept".into()
             })]
@@ -18112,7 +18156,7 @@ diff --git a/file1 b/file1
                 index: 1,
                 message: "kept".into(),
             },
-            result: Ok(()),
+            result: Ok(Vec::new()),
         });
         assert_eq!(app.stash.list.selected, 0, "the renamed entry is newest");
     }
@@ -18123,7 +18167,7 @@ diff --git a/file1 b/file1
         key(&mut app, "5");
         let effects = app.update(Message::StashDone {
             op: StashOp::Pop(0),
-            result: Ok(()),
+            result: Ok(Vec::new()),
         });
         assert_eq!(app.focused, Panel::Files);
         assert!(effects.contains(&Effect::Refresh));
@@ -18136,7 +18180,7 @@ diff --git a/file1 b/file1
         type_text(&mut app, "wip");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Stash(StashOp::Push {
+            [stash_effect(StashOp::Push {
                 kind: StashKind::Tracked,
                 message: "wip".into()
             })]
@@ -18161,7 +18205,7 @@ diff --git a/file1 b/file1
             type_text(&mut app, "wip");
             assert_eq!(
                 key(&mut app, "<enter>"),
-                [Effect::Stash(StashOp::Push {
+                [stash_effect(StashOp::Push {
                     kind,
                     message: "wip".into()
                 })]
@@ -23119,7 +23163,7 @@ index 1111111..2222222 100644
         assert_eq!(key(&mut app, "d"), []);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Stash(StashOp::Drop(1))],
+            [stash_effect(StashOp::Drop(1))],
             "its index in the stash"
         );
         assert!(

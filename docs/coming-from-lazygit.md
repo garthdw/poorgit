@@ -38,7 +38,7 @@ poorgit doesn't have these features of lazygit:
 
 poorgit often asks before it loses something that git has no copy of. lazygit, or git itself, loses these without a word:
 
-- An ignored file, such as `.env`, in the way of a file that a checkout, merge, rebase, cherry-pick, revert or reset writes. poorgit doesn't ask when you pull.
+- An ignored file, such as `.env`, in the way of a file that a checkout, merge, rebase, cherry-pick, revert, reset or stash entry writes. poorgit doesn't ask when you pull.
 - A staged change that is no longer in the file on disk, when a rebase stashes your changes.
 - Commits on no branch, or ignored files, in a worktree or nested repository that you remove.
 

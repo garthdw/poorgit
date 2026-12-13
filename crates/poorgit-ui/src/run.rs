@@ -698,17 +698,17 @@ impl Runner {
                 let result = result.map_err(error_text);
                 Message::TagDone { op, result }
             }),
-            Effect::Stash(op) => self.with_repo(move |repo, _| {
-                let result = match &op {
-                    StashOp::Push { kind, message } => repo.stash_push(*kind, message),
-                    StashOp::Apply(index) => repo.stash_apply(*index),
-                    StashOp::Pop(index) => repo.stash_pop(*index),
-                    StashOp::Drop(index) => repo.stash_drop(*index),
-                    StashOp::Rename { index, message } => repo.stash_rename(*index, message),
-                }
-                .map_err(error_text);
-                Message::StashDone { op, result }
-            }),
+            Effect::Stash { op, accepted } => {
+                let sender = self.sender.clone();
+                self.with_repo(move |repo, _| {
+                    let started = || {
+                        let action = command_log::stash_action(&op);
+                        send(&sender, Message::ActionStarted(action));
+                    };
+                    let result = change_stash(repo, &op, &accepted, started).map_err(error_text);
+                    Message::StashDone { op, result }
+                });
+            }
             Effect::Rebase { op, accepted } => {
                 let sender = self.sender.clone();
                 self.with_repo(move |repo, git| {
@@ -1651,6 +1651,30 @@ fn discard(
             repo.carry_out_reset(&plan)?;
         }
     }
+    Ok(Vec::new())
+}
+
+/// Does `op`, as `discard`.
+fn change_stash(
+    repo: &Repo,
+    op: &StashOp,
+    accepted: &[DiscardLoss],
+    started: impl FnOnce(),
+) -> Result<Vec<DiscardLoss>> {
+    if let StashOp::Apply(index) | StashOp::Pop(index) = op {
+        let losses = repo.stash_losses(*index)?;
+        if loses_more(&losses, accepted) {
+            return Ok(losses);
+        }
+    }
+    started();
+    match op {
+        StashOp::Push { kind, message } => repo.stash_push(*kind, message),
+        StashOp::Apply(index) => repo.stash_apply(*index),
+        StashOp::Pop(index) => repo.stash_pop(*index),
+        StashOp::Drop(index) => repo.stash_drop(*index),
+        StashOp::Rename { index, message } => repo.stash_rename(*index, message),
+    }?;
     Ok(Vec::new())
 }
 

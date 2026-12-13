@@ -131,6 +131,13 @@ impl Repo {
         self.losses_applying(changes.map(|(parent, hash)| (hash, parent)))
     }
 
+    /// What applying stash entry `index` would lose for good, as `merge_losses`. git refuses to
+    /// put back untracked files over others.
+    pub fn stash_losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
+        let entry = crate::stash_ref(index);
+        self.losses_applying([(format!("{entry}^1"), entry)])
+    }
+
     /// Each of `hashes`, after the first parent it changes.
     fn changes_of(&self, hashes: &[String]) -> Result<Vec<(String, String)>> {
         hashes
@@ -396,6 +403,22 @@ mod tests {
             ignored(&["dir", "dropped", "edited", "kept", "new"]),
             "with no commits in common, all of them"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn finds_the_ignored_files_a_stash_entry_would_overwrite() -> Result<()> {
+        let (_dir, repo) = with_ignored_files()?;
+        let path = repo.workdir();
+        git(path, &["add", "--force", "new"])?;
+        std::fs::write(path.join("kept"), "stashed\n")?;
+        git(path, &["stash", "push", "-q"])?;
+        git(path, &["commit", "-q", "--allow-empty", "-m", "later"])?;
+        assert_eq!(repo.stash_losses(0)?, [], "nothing in the way");
+        std::fs::write(path.join("new"), "since\n")?;
+        assert_eq!(repo.stash_losses(0)?, ignored(&["new"]));
+        repo.stash_pop(0)?;
+        assert_eq!(std::fs::read_to_string(path.join("new"))?, "mine\n");
         Ok(())
     }
 
