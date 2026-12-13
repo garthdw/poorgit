@@ -50,6 +50,11 @@ pub enum DiscardLoss {
     Operation(Operation),
 }
 
+/// Whether some of `losses` aren't among those `accepted`.
+pub fn loses_more(losses: &[DiscardLoss], accepted: &[DiscardLoss]) -> bool {
+    !losses.iter().all(|loss| loss.is_among(accepted))
+}
+
 /// What discarding changes does to each file, worked out before any is touched, so that it is
 /// refused as a whole and deletes nothing that isn't in `delete`.
 #[derive(Debug, Default)]

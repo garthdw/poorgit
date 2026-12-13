@@ -9,7 +9,7 @@ use poorgit_git::{
 };
 
 use crate::app::{
-    BranchOp, DiscardOp, Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label,
+    BranchOp, Checkout, DiscardOp, Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label,
 };
 
 /// What the command log shows, oldest first.
@@ -188,7 +188,7 @@ impl CommandLog {
 /// no git command that changes anything.
 pub fn action(effect: &Effect) -> Option<String> {
     let label = match effect {
-        Effect::Branch(op) => match op {
+        Effect::Branch(op) | Effect::Checkout(Checkout { op, .. }) => match op {
             BranchOp::Checkout(_) | BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) => {
                 "Checkout branch"
             }
@@ -197,13 +197,6 @@ pub fn action(effect: &Effect) -> Option<String> {
             BranchOp::SetUpstream { .. } => "Set branch upstream",
             BranchOp::UnsetUpstream(_) => "Unset branch upstream",
             BranchOp::Delete { .. } => "Delete local branch",
-        },
-        Effect::Stash(op) => match op {
-            StashOp::Push { kind, .. } => stash_label(*kind),
-            StashOp::Apply(_) => "Apply stash",
-            StashOp::Pop(_) => "Pop stash",
-            StashOp::Drop(_) => "Drop stash",
-            StashOp::Rename { .. } => "Rename stash",
         },
         Effect::Tag(TagOp::Create { message, .. }) if message.is_empty() => {
             "Create lightweight tag"
@@ -245,6 +238,17 @@ pub fn action(effect: &Effect) -> Option<String> {
         _ => return None,
     };
     Some(label.to_owned())
+}
+
+/// The action `op` is for, as `discard_action`.
+pub fn stash_action(op: &StashOp) -> &'static str {
+    match op {
+        StashOp::Push { kind, .. } => stash_label(*kind),
+        StashOp::Apply(_) => "Apply stash",
+        StashOp::Pop(_) => "Pop stash",
+        StashOp::Drop(_) => "Drop stash",
+        StashOp::Rename { .. } => "Rename stash",
+    }
 }
 
 /// The action `op` is for, as lazygit words it, once it has been found to lose nothing that isn't

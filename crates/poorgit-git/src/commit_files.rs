@@ -15,6 +15,16 @@ use crate::{DiscardLoss, File, PatchStep, RebaseStop, Repo, TodoCommand, TodoEdi
 /// `Repo::deleted`.
 pub(crate) const DELETED: [&str; 4] = ["--raw", "-z", "--no-renames", "--diff-filter=DT"];
 
+/// Lists the ignored files at the paths that follow.
+const LIST_IGNORED: [&str; 6] = [
+    "ls-files",
+    "-z",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--",
+];
+
 /// Has diffs of a file add up, whichever `diff.algorithm` is set.
 const MYERS: &str = "--diff-algorithm=myers";
 
@@ -246,8 +256,7 @@ impl Repo {
             ..written
         }));
         let in_the_way = self.in_the_way(&written)?;
-        let untracked = ["ls-files", "-z", "--others"];
-        let refused = [&untracked[..], &["--exclude-standard", "--"]].concat();
+        let refused = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
         if let Some(path) = nul_separated(&self.git_on_paths(&refused, &in_the_way)?).next() {
             bail!(
                 "{} is untracked, and the rebase would overwrite it. You need to move, commit or \
@@ -255,7 +264,38 @@ impl Repo {
                 path.as_bstr()
             );
         }
-        let lost = self.git_on_paths(&[&untracked[..], &["--"]].concat(), &in_the_way)?;
+        self.ignored_losses(&in_the_way)
+    }
+
+    /// What checking out commit `to` in place of `HEAD` would lose for good of the ignored files in
+    /// its way. git refuses to lose other untracked ones.
+    pub(crate) fn losses_checking_out(&self, to: &str) -> Result<Vec<DiscardLoss>> {
+        // What an unborn branch has in the way is left to git's error.
+        if !self.has_commits()? {
+            return Ok(Vec::new());
+        }
+        let written = self.deleted_between(to, "HEAD")?;
+        self.ignored_losses(&self.in_the_way(&written)?)
+    }
+
+    /// What applying `changes`, each from one commit to another, to `HEAD` would lose for good of
+    /// the ignored files in the way. A conflict over a file that `HEAD` deleted writes it too.
+    pub(crate) fn losses_applying(
+        &self,
+        changes: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Vec<DiscardLoss>> {
+        let mut written = Vec::new();
+        for (from, to) in changes {
+            // Backwards, for what `to` has where there is a submodule.
+            let diff = ["diff-tree", "-r", "--diff-filter=M"];
+            written.extend(self.deleted(&[&diff[..], &DELETED[..], &[&to, &from, "--"]].concat())?);
+        }
+        self.ignored_losses(&self.in_the_way(&written)?)
+    }
+
+    /// What would be lost for good of the ignored files, and submodules, at `in_the_way`.
+    fn ignored_losses(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
+        let lost = self.git_on_paths(&LIST_IGNORED, in_the_way)?;
         let lost: BTreeSet<&[u8]> = nul_separated(&lost).collect();
         let mut lost_paths = lost
             .iter()
@@ -304,9 +344,7 @@ impl Repo {
         }
         let paths: Vec<&BStr> = staged.iter().copied().collect();
         // Those staged to be deleted but kept on disk, which git refuses to stash if not ignored.
-        let ignored = ["ls-files", "-z", "--others", "--ignored"];
-        let ignored = [&ignored[..], &["--exclude-standard", "--"]].concat();
-        let ignored = self.git_on_paths(&ignored, &paths)?;
+        let ignored = self.git_on_paths(&LIST_IGNORED, &paths)?;
         let mut lost: BTreeSet<String> = nul_separated(&ignored)
             .filter(|path| staged.contains(path.as_bstr()))
             .map(|path| path.to_str_lossy().into_owned())
@@ -504,7 +542,7 @@ impl Repo {
         Ok(in_the_way.into_iter().collect())
     }
 
-    fn first_parent(&self, hash: &str) -> Result<Option<String>> {
+    pub(crate) fn first_parent(&self, hash: &str) -> Result<Option<String>> {
         let commit = self
             .repo
             .find_commit(gix::ObjectId::from_hex(hash.as_bytes())?)?;
