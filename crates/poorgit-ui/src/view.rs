@@ -2196,6 +2196,15 @@ fn off_selection(app: &App, popup: Rect, area: Rect) -> Rect {
     selected_on_screen(app).map_or(popup, |rows| clear_of(popup, &rows, area))
 }
 
+/// The border of the popup `thread` is read in: for a resolved one, in the colour of its mark.
+fn thread_border(app: &App, thread: &Thread) -> Style {
+    if thread.is_resolved {
+        app.theme.inactive_border
+    } else {
+        app.theme.active_border
+    }
+}
+
 /// The thread being read, and which of how many it is where there are more.
 fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
     let Some(thread) = reader.thread() else {
@@ -2208,7 +2217,7 @@ fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect)
         .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
     let reply = press_to(&app.config.keybinding.main.comment, "reply");
     let footer: Vec<_> = [reply, place].into_iter().flatten().collect();
-    draw_list_footer(frame, popup, &footer.join("─"), app.theme.active_border);
+    draw_list_footer(frame, popup, &footer.join("─"), thread_border(app, thread));
 }
 
 /// `thread` in `popup`, under where it is, from row `offset` or as near as fills the popup.
@@ -2223,7 +2232,7 @@ fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, pop
     if thread.is_resolved {
         title.push_str(" · resolved");
     }
-    draw_popup_frame(frame, popup, title, app.theme.active_border);
+    draw_popup_frame(frame, popup, title, thread_border(app, thread));
     frame.render_widget(
         Paragraph::new(rows.into_iter().skip(offset).collect::<Vec<_>>()),
         Block::bordered().inner(popup).inner(Margin::new(1, 0)),
@@ -2793,6 +2802,39 @@ mod tests {
                 above == 0 || shown[reply - 2].contains("│ Because"),
                 "{shown:?}"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn borders_a_resolved_thread_in_the_colour_of_its_mark()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        for (is_resolved, border) in [
+            (false, app.theme.active_border),
+            (true, app.theme.inactive_border),
+        ] {
+            let thread = Thread {
+                id: String::new(),
+                place: Place {
+                    path: "a.rs".into(),
+                    lines: None,
+                },
+                is_resolved,
+                comments: Vec::new(),
+            };
+            app.popup = Some(Popup::Threads(ThreadReader {
+                pull_request: reviewable()?,
+                threads: vec![thread],
+                shown: 0,
+                offset: 0,
+                before: app.main.place(),
+            }));
+            let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+            terminal.draw(|frame| draw(frame, &app))?;
+            let corner = popup_of_rows(app.body_area(), 0).as_position();
+            let corner = &terminal.backend().buffer()[corner];
+            assert_eq!((corner.symbol(), Some(corner.fg)), ("╭", border.fg));
         }
         Ok(())
     }
