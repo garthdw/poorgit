@@ -26,7 +26,7 @@ use poorgit_git::{
     Operation, OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand,
     TodoEdit, WouldLose, loses_more,
 };
-use poorgit_hosting::github;
+use poorgit_hosting::github::{self, GithubRemote};
 use poorgit_renderer::{
     Consumers, ConsumersValues, EntityPatchValues, Render, Update, Values, consumers_command,
     diff_options, entity_patch_command, run_consumers_command, run_entity_patch_command,
@@ -49,7 +49,7 @@ use crate::commits::GraphedCommits;
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
-use crate::pull_requests::{Fetch, Fetched};
+use crate::pull_requests::Fetched;
 use crate::view;
 
 /// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.
@@ -1008,7 +1008,11 @@ impl Runner {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let fetched = fetch_pull_requests(fetch, || lock(&repo).github_base_remote());
+                    let fetched = fetch_from_base(
+                        fetch.remotes,
+                        || lock(&repo).github_base_remote(),
+                        |gh, base| gh.pull_requests(&base.repo, &fetch.branches),
+                    );
                     let cached = match &fetched {
                         Ok(Fetched::PullRequests(pull_requests)) => github::Cache::new()
                             .map_or(Ok(()), |cache| cache.save(&workdir, pull_requests)),
@@ -1225,17 +1229,17 @@ async fn run_in_terminal(command: String) -> Result<()> {
     tokio::task::spawn_blocking(move || run_in_shell(&command, None)).await?
 }
 
-/// lazygit's `refreshGithubPullRequests`, past what the app works out: the remotes gh is
-/// logged in to the hosts of, the one pull requests go into, and its pull requests.
-/// `base_remote` reads the one `gh repo set-default` chose.
-fn fetch_pull_requests(
-    fetch: Fetch,
-    base_remote: impl FnOnce() -> Result<Option<String>>,
-) -> Result<Fetched> {
+/// lazygit's `refreshGithubPullRequests`, past what the app works out: what `fetch` gets from the
+/// one of `remotes` that pull requests go into, of those gh is logged in to the hosts of.
+/// `configured` reads the one `gh repo set-default` chose.
+fn fetch_from_base<T>(
+    remotes: Vec<GithubRemote>,
+    configured: impl FnOnce() -> Result<Option<String>>,
+    fetch: impl FnOnce(&github::Gh, &GithubRemote) -> Result<T>,
+) -> Result<Fetched<T>> {
     let gh = github::Gh::from_env();
     let mut logged_in = HashMap::new();
-    let remotes: Vec<_> = fetch
-        .remotes
+    let remotes: Vec<_> = remotes
         .into_iter()
         .filter(|remote| {
             let host = &remote.repo.web_domain;
@@ -1247,12 +1251,11 @@ fn fetch_pull_requests(
     if remotes.is_empty() {
         return Ok(Fetched::NoRemotes);
     }
-    let configured = base_remote()?;
-    let Some(base) = github::base_remote(&remotes, configured.as_deref()) else {
-        return Ok(Fetched::AskBase(remotes));
-    };
-    let pull_requests = gh.pull_requests(&base.repo, &fetch.branches)?;
-    Ok(Fetched::PullRequests(pull_requests))
+    let configured = configured()?;
+    Ok(match github::base_remote(&remotes, configured.as_deref()) {
+        Some(base) => Fetched::PullRequests(fetch(&gh, base)?),
+        None => Fetched::AskBase(remotes),
+    })
 }
 
 /// Copies `text` to the clipboard, as `os` says to.

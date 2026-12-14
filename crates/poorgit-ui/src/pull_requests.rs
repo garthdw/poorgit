@@ -18,8 +18,8 @@ pub struct Fetch {
 
 /// What a fetch found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fetched {
-    PullRequests(Vec<PullRequest>),
+pub enum Fetched<T = Vec<PullRequest>> {
+    PullRequests(T),
     /// No remote is on GitHub with gh logged in to its host.
     NoRemotes,
     /// Several remotes are, and none of them is known to be the one pull requests go into.
