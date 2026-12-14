@@ -2189,6 +2189,15 @@ fn clear_of(popup: Rect, rows: &Range<u16>, area: Rect) -> Rect {
     Rect { y, ..popup }
 }
 
+/// The border of the popup `thread` is read in: for a resolved one, in the colour of its mark.
+fn thread_border(app: &App, thread: &Thread) -> Style {
+    if thread.is_resolved {
+        app.theme.inactive_border
+    } else {
+        app.theme.active_border
+    }
+}
+
 /// The thread being read, under where it is, and which of how many it is where there are more.
 fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
     let Some(thread) = reader.threads.get(reader.shown) else {
@@ -2201,7 +2210,7 @@ fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect)
     if thread.is_resolved {
         title.push_str(" · resolved");
     }
-    let border = app.theme.active_border;
+    let border = thread_border(app, thread);
     draw_popup_frame(frame, popup, title, border);
     if reader.threads.len() > 1 {
         let footer = format!("{} of {}", reader.shown + 1, reader.threads.len());
@@ -2720,6 +2729,37 @@ mod tests {
             ]
         );
         assert!(shown[8].ends_with("─2 of 2─╯"), "{shown:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn borders_a_resolved_thread_in_the_colour_of_its_mark()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        for (is_resolved, border) in [
+            (false, app.theme.active_border),
+            (true, app.theme.inactive_border),
+        ] {
+            let thread = Thread {
+                place: Place {
+                    path: "a.rs".into(),
+                    lines: None,
+                },
+                is_resolved,
+                comments: Vec::new(),
+            };
+            app.popup = Some(Popup::Threads(ThreadReader {
+                threads: vec![thread],
+                shown: 0,
+                offset: 0,
+                before: app.main.place(),
+            }));
+            let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+            terminal.draw(|frame| draw(frame, &app))?;
+            let corner = popup_of_rows(app.body_area(), 0).as_position();
+            let corner = &terminal.backend().buffer()[corner];
+            assert_eq!((corner.symbol(), Some(corner.fg)), ("╭", border.fg));
+        }
         Ok(())
     }
 
