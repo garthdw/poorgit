@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 
 use poorgit_diff::{DiffLine, Place};
-use poorgit_term::Row;
 
 use crate::pane::Rendering;
 use crate::selection::{Mode, Selection};
@@ -43,7 +42,7 @@ impl Restore {
         page: usize,
         selection: Option<Selection>,
     ) -> Option<Self> {
-        let lines = diff_lines(&rendering.rows);
+        let lines = rendering.diff_lines();
         let visible = rendering.visible_rows(offset, page);
         let anchor = selection
             .and_then(|selection| {
@@ -103,39 +102,52 @@ impl Restore {
     }
 
     /// Looks for the nearest candidate in the part of the re-render that has arrived, giving the
-    /// row it is on and the offset that puts it back on its screen row. Only the nearest: a
+    /// row it is on, the offset that puts it back on its screen row, and the selection. Only the
+    /// nearest: a
     /// farther one can arrive first, and landing on it while the nearest may still come would be
     /// settling for worse.
-    pub fn find_early(&mut self, rendering: &Rendering) -> Option<(usize, usize)> {
+    pub fn find_early(
+        &mut self,
+        rendering: &Rendering,
+    ) -> Option<(usize, usize, Option<Selection>)> {
         let (nearest, screen_row) = self.candidates.first()?;
         if self.found.is_none() {
-            self.found = diff_lines(&rendering.rows).iter().position(|shown| {
+            self.found = rendering.diff_lines().iter().position(|shown| {
                 shown
                     .iter()
                     .any(|line| line.place().as_ref() == Some(nearest))
             });
         }
-        self.found
-            .map(|row| (row, offset_showing(rendering, row, *screen_row)))
+        let row = self.found?;
+        let offset = offset_showing(rendering, row, *screen_row);
+        let selection = self
+            .selection
+            .as_ref()
+            .map(|selection| selection.at(&first_rows(&rendering.diff_lines()), row));
+        Some((row, offset, selection))
     }
 
-    /// The nearest candidate the whole re-render still has: the row it is on, and the offset
-    /// that puts it back on the screen row it was on.
-    pub fn find_complete(&self, rendering: &Rendering) -> Option<(usize, usize)> {
-        let first_row = first_rows(&rendering.rows);
+    /// The nearest candidate the whole re-render still has: the offset that puts it back on the
+    /// screen row it was on, and the selection.
+    pub fn find_complete(&self, rendering: &Rendering) -> Option<(usize, Option<Selection>)> {
+        let first_row = first_rows(&rendering.diff_lines());
         self.candidates.iter().find_map(|(place, screen_row)| {
             let row = *first_row.get(place)?;
-            Some((row, offset_showing(rendering, row, *screen_row)))
+            let offset = offset_showing(rendering, row, *screen_row);
+            let selection = self.selection.as_ref();
+            Some((
+                offset,
+                selection.map(|selection| selection.at(&first_row, row)),
+            ))
         })
     }
+}
 
-    /// The selection over `rows` once the view's line is found on `row`: the cursor there, or on
-    /// its own nearest line, and the far end on its line. A range whose far end is gone becomes
-    /// a line.
-    pub fn selection_at(&self, rows: &[Row], row: usize) -> Option<Selection> {
-        let restore = self.selection.as_ref()?;
-        let first_row = first_rows(rows);
-        let cursor = restore
+impl SelectionRestore {
+    /// The selection once the view's line is found on `row`: the cursor there, or on its own
+    /// nearest line, and the far end on its line. A range whose far end is gone becomes a line.
+    fn at(&self, first_row: &HashMap<Place, usize>, row: usize) -> Selection {
+        let cursor = self
             .cursor
             .as_ref()
             .and_then(|places| {
@@ -144,27 +156,20 @@ impl Restore {
                     .find_map(|place| first_row.get(place).copied())
             })
             .unwrap_or(row);
-        let far_end = restore
+        let far_end = self
             .far_end
             .as_ref()
             .and_then(|place| first_row.get(place).copied());
-        Some(match (far_end, restore.mode) {
-            (Some(anchor), mode) => Selection {
-                cursor,
-                anchor,
-                mode,
-            },
-            (None, mode @ Mode::Hunk { .. }) => Selection {
-                cursor,
-                anchor: cursor,
-                mode,
-            },
-            (None, _) => Selection {
-                cursor,
-                anchor: cursor,
-                mode: Mode::Line,
-            },
-        })
+        let mode = match self.mode {
+            mode @ Mode::Hunk { .. } => mode,
+            mode if far_end.is_some() => mode,
+            _ => Mode::Line,
+        };
+        Selection {
+            cursor,
+            anchor: far_end.unwrap_or(cursor),
+            mode,
+        }
     }
 }
 
@@ -193,8 +198,7 @@ fn places(line: &DiffLine) -> impl Iterator<Item = Place> {
 
 /// The first row showing each line, or for a line no row shows on its own, the narrowest span
 /// standing for it: a unit's rather than its entity's header when both cover the same lines.
-fn first_rows(rows: &[Row]) -> HashMap<Place, usize> {
-    let lines = diff_lines(rows);
+fn first_rows(lines: &[Vec<DiffLine>]) -> HashMap<Place, usize> {
     let mut first_row = HashMap::new();
     for (row, shown) in lines.iter().enumerate() {
         for place in shown.iter().filter_map(DiffLine::place) {
@@ -235,13 +239,4 @@ fn interleave<T>(
     })
     .flatten()
     .flatten()
-}
-
-pub fn diff_lines(rows: &[Row]) -> Vec<Vec<poorgit_diff::DiffLine>> {
-    let records: Vec<_> = rows.iter().map(|row| &row.records).collect();
-    poorgit_diff::diff_lines(&records, || {
-        rows.iter()
-            .map(|row| row.text.trim_end().to_owned())
-            .collect()
-    })
 }

@@ -41,7 +41,6 @@ use crate::popup::{
     Prompted, PullRequestInto, Purpose,
 };
 use crate::pull_requests::{self, Fetch, Fetched, PullRequestDiff, PullRequests};
-use crate::restore;
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::selection::{self, Blocks, Row as SelectRow, Selection};
 use crate::status::{self, Item, Statuses};
@@ -766,6 +765,7 @@ const CHECKING_OUT: &str = "Checking out";
 const COMMITTING: &str = "Committing";
 const AMENDING: &str = "Amending";
 const FINDING_CONSUMERS: &str = "Finding consumers";
+const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected rows belong to";
 const FETCHING: &str = "Fetching";
 const PULLING: &str = "Pulling";
 const PUSHING: &str = "Pushing";
@@ -1823,7 +1823,6 @@ impl App {
         }
     }
 
-    /// What to do as the app starts: read the repository, and probe the renderers.
     /// Focuses `tab`, in a repository just opened.
     pub fn open_on(&mut self, tab: OpenOn) {
         self.focused = match tab {
@@ -1838,6 +1837,7 @@ impl App {
         };
     }
 
+    /// What to do as the app starts: read the repository, and probe the renderers.
     pub fn start(&self) -> Vec<Effect> {
         let probes = (0..self.config.git.diff_renderers.len()).map(Effect::Probe);
         [Effect::LoadCachedPullRequests, Effect::Refresh]
@@ -1902,7 +1902,9 @@ impl App {
             Message::Resize { width, height } => {
                 self.width = width;
                 self.height = height;
-                self.scroll_files_to_selection();
+                let rows = self.files.rows().len();
+                let height = self.panel_height(Panel::Files);
+                self.files_list.scroll_as_little(rows, height);
                 return self.show_selected_diff();
             }
             Message::Refresh => return vec![Effect::Refresh],
@@ -2278,7 +2280,8 @@ impl App {
             }
         });
         let mut effects = self.show_selected_diff();
-        self.clamp_files_offset();
+        let height = self.panel_height(Panel::Files);
+        self.files_list.clamp(self.files.rows().len(), height);
         // A squash merge whose changes are all discarded is kept under way by its
         // `SQUASH_MSG`, and would give the next commit its message. Untracked files
         // don't count, as it stages those it adds.
@@ -6152,21 +6155,14 @@ impl App {
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return vec![];
         };
-        let lines = shown.diff_lines();
-        let mut files: Vec<PatchFile> = Vec::new();
-        for line in selection.rows().filter_map(|row| lines.get(row)).flatten() {
-            let changes = line.change_lines();
-            if changes.is_empty() {
-                continue;
-            }
-            match files.iter_mut().find(|file| file.path == line.path) {
-                Some(file) => file.lines.get_or_insert_default().extend(changes),
-                None => files.push(PatchFile {
-                    path: line.path.clone(),
-                    lines: Some(changes),
-                }),
-            }
-        }
+        let files: Vec<PatchFile> = shown
+            .changes_by_file(selection)
+            .into_iter()
+            .map(|(path, lines)| PatchFile {
+                path,
+                lines: Some(lines),
+            })
+            .collect();
         if files.is_empty() {
             return vec![];
         }
@@ -6193,22 +6189,16 @@ impl App {
         let patch = self.patch.get_or_insert_with(|| {
             CustomPatch::new(toggle.source.commit.clone(), toggle.source.can_rebase)
         });
-        let all_in = toggle.files.iter().all(|file| match &file.lines {
+        let is_in = |file: &PatchFile| match &file.lines {
             None => patch.file_status(&file.path) == FileInPatch::Whole,
             Some(lines) => lines
                 .first()
                 .is_some_and(|&line| patch.includes(&file.path, line)),
-        });
+        };
         // Lines go by the first of them, as lazygit's selection does.
         let include = match toggle.files.first() {
-            Some(PatchFile {
-                path,
-                lines: Some(lines),
-                ..
-            }) => !lines
-                .first()
-                .is_some_and(|&line| patch.includes(path, line)),
-            _ => !all_in,
+            Some(first) if first.lines.is_some() => !is_in(first),
+            _ => !toggle.files.iter().all(is_in),
         };
         for file in &toggle.files {
             match &file.lines {
@@ -7991,38 +7981,33 @@ impl App {
                 self.statuses.start(FINDING_CONSUMERS);
                 vec![Effect::FindConsumers(request)]
             }
-            Err(error) => {
-                self.notice = Some(error.into());
-                vec![]
-            }
+            Err(error) => self.refuse(error),
         }
+    }
+
+    /// The renderer that drew the focused pane, if it has the `command`.
+    fn acting_renderer(&self, command: impl Fn(&DiffRenderer) -> &str) -> Option<usize> {
+        let shown = self.pane(self.focused_pane).shown.as_ref()?;
+        let index = shown.request.renderer?;
+        let renderer = self.config.git.diff_renderers.get(index)?;
+        (!command(renderer).trim().is_empty()).then_some(index)
     }
 
     fn consumers_request(&self) -> Result<ConsumersRequest, &'static str> {
         let pane = self.pane(self.focused_pane);
-        let renderer = pane
-            .shown
-            .as_ref()
-            .and_then(|shown| shown.request.renderer)
-            .filter(|&renderer| {
-                self.config
-                    .git
-                    .diff_renderers
-                    .get(renderer)
-                    .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty())
-            })
+        let renderer = self
+            .acting_renderer(|renderer| &renderer.consumers_command)
             .ok_or("The diff renderer has no consumersCommand")?;
-        let no_entity = "The diff renderer doesn't say which entity the selected rows belong to";
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
-            return Err(no_entity);
+            return Err(NO_ENTITY);
         };
-        let lines = restore::diff_lines(&shown.rows);
+        let lines = shown.diff_lines();
         let (line, entity) = lines
             .get(selection.cursor)
             .into_iter()
             .flatten()
             .find_map(|line| Some((line, line.entity.as_ref()?)))
-            .ok_or(no_entity)?;
+            .ok_or(NO_ENTITY)?;
         Ok(ConsumersRequest {
             renderer,
             entity: entity.id.clone(),
@@ -8526,24 +8511,12 @@ impl App {
         else {
             return Ok(None);
         };
-        let lines = restore::diff_lines(&shown.rows);
-        // A directory's diff is of several files, and a patch of one.
-        let mut by_path: Vec<(&str, Vec<ChangeLine>)> = Vec::new();
-        for line in selection.rows().filter_map(|row| lines.get(row)).flatten() {
-            let changes = line.change_lines();
-            if changes.is_empty() {
-                continue;
-            }
-            match by_path.iter_mut().find(|(path, _)| *path == line.path) {
-                Some((_, lines)) => lines.extend(changes),
-                None => by_path.push((&line.path, changes)),
-            }
-        }
-        let files = by_path
+        let files = shown
+            .changes_by_file(selection)
             .into_iter()
             .map(|(path, lines)| {
                 Ok(StagedFile {
-                    file: pane_file(node, id, path)?,
+                    file: pane_file(node, id, &path)?,
                     lines,
                 })
             })
@@ -8559,29 +8532,19 @@ impl App {
     fn entity_stage(&self, by_unit: bool) -> Result<StageAction, String> {
         let id = self.focused_pane;
         let pane = self.pane(id);
-        let renderer = pane
-            .shown
-            .as_ref()
-            .and_then(|shown| shown.request.renderer)
-            .filter(|&renderer| {
-                self.config
-                    .git
-                    .diff_renderers
-                    .get(renderer)
-                    .is_some_and(|renderer| !renderer.entity_patch_command.trim().is_empty())
-            })
+        let renderer = self
+            .acting_renderer(|renderer| &renderer.entity_patch_command)
             .ok_or("The diff renderer has no entityPatchCommand")?;
-        let no_entity = "The diff renderer doesn't say which entity the selected rows belong to";
         let (Some(selection), Some(shown), Some(node)) =
             (pane.selection, &pane.shown, self.selected_node())
         else {
-            return Err(no_entity.into());
+            return Err(NO_ENTITY.into());
         };
-        let lines = restore::diff_lines(&shown.rows);
+        let lines = shown.diff_lines();
         let selected = selection.rows().filter_map(|row| lines.get(row)).flatten();
         let targets = poorgit_diff::entity_targets(selected, by_unit);
         if targets.is_empty() {
-            return Err(no_entity.into());
+            return Err(NO_ENTITY.into());
         }
         let stagings = targets
             .into_iter()
@@ -9230,9 +9193,6 @@ impl App {
         self.selected_as_upstream().map(|branch| branch.name())
     }
 
-    /// Checks out remote branch `branch` as lazygit's `CheckoutRemoteBranch`: as the local
-    /// branch of its name if there is one, which git would refuse to make again, else as a new
-    /// one tracking it.
     /// Checks out as `op` says, showing that it is under way: on the local branch it names, if
     /// there is one, as lazygit's `CheckoutRef`, which first focuses the local branches for the
     /// status to show there.
@@ -9269,6 +9229,9 @@ impl App {
         effects
     }
 
+    /// Checks out remote branch `branch` as lazygit's `CheckoutRemoteBranch`: as the local
+    /// branch of its name if there is one, which git would refuse to make again, else as a new
+    /// one tracking it.
     fn checkout_remote(&self, branch: NewUpstream) -> BranchOp {
         if self
             .branches
@@ -9386,13 +9349,9 @@ impl App {
     }
 
     fn list_mut(&mut self, panel: Panel) -> Option<&mut ListState> {
-        self.state_mut(self.view(panel))
-    }
-
-    fn state_mut(&mut self, view: View) -> Option<&mut ListState> {
-        match view {
-            View::Files | View::CommitFiles => self.tree_mut(view).map(|(_, list)| list),
-            _ => self.listed_mut(view).map(List::state_mut),
+        match self.view(panel) {
+            view @ (View::Files | View::CommitFiles) => self.tree_mut(view).map(|(_, list)| list),
+            view => self.listed_mut(view).map(List::state_mut),
         }
     }
 
@@ -9530,8 +9489,8 @@ impl App {
         else {
             return vec![];
         };
-        match (kind, panel) {
-            (Mouse::Click, _) => {
+        match kind {
+            Mouse::Click => {
                 let inner = view::inner(areas.panel(panel));
                 let row = inner
                     .contains(position)
@@ -9550,7 +9509,7 @@ impl App {
                     }
                 })
             }
-            (Mouse::ScrollUp | Mouse::ScrollDown, _) => {
+            Mouse::ScrollUp | Mouse::ScrollDown => {
                 let rows = isize::try_from(scroll).unwrap_or(isize::MAX);
                 let rows = if kind == Mouse::ScrollUp { -rows } else { rows };
                 let (len, height) = (self.list_len(panel), self.panel_height(panel));
@@ -9559,7 +9518,7 @@ impl App {
                 }
                 vec![]
             }
-            (Mouse::Drag | Mouse::Release, _) => vec![],
+            Mouse::Drag | Mouse::Release => vec![],
         }
     }
 
@@ -10052,18 +10011,16 @@ impl App {
         let Some(shown) = &self.pane(pane).shown else {
             return vec![];
         };
-        let lines = restore::diff_lines(&shown.rows);
-        let mut starts: Vec<(&str, usize)> = Vec::new();
-        for (row, lines) in lines.iter().enumerate() {
-            for line in lines {
-                if !starts.iter().any(|(path, _)| *path == line.path) {
-                    starts.push((&line.path, row));
-                }
-            }
-        }
-        let paths: Vec<&str> = starts.iter().map(|(path, _)| *path).collect();
-        match diffstat::file_named(&entry, &paths).and_then(|index| starts.get(index)) {
-            Some(&(_, row)) => {
+        let lines = shown.diff_lines();
+        let mut seen = HashSet::new();
+        let (paths, rows): (Vec<&str>, Vec<usize>) = lines
+            .iter()
+            .enumerate()
+            .flat_map(|(row, lines)| lines.iter().map(move |line| (line.path.as_str(), row)))
+            .filter(|(path, _)| seen.insert(*path))
+            .unzip();
+        match diffstat::file_named(&entry, &paths).and_then(|index| rows.get(index)) {
+            Some(&row) => {
                 self.pane_mut(pane).scroll_to(row);
                 vec![]
             }
@@ -10125,18 +10082,6 @@ impl App {
     /// The selected files and directories, less those inside a directory also selected.
     fn selected_nodes(&self) -> Vec<&Node> {
         self.files.nodes(self.files_list.selected_range())
-    }
-
-    fn scroll_files_to_selection(&mut self) {
-        let height = self.panel_height(Panel::Files);
-        let rows = self.files.rows().len();
-        self.files_list.scroll_as_little(rows, height);
-    }
-
-    fn clamp_files_offset(&mut self) {
-        let height = self.panel_height(Panel::Files);
-        let rows = self.files.rows().len();
-        self.files_list.clamp(rows, height);
     }
 
     /// How many rows of its list `panel` shows.

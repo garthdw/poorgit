@@ -5,14 +5,14 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Arc;
 
-use poorgit_diff::DiffLine;
+use poorgit_diff::{ChangeLine, DiffLine};
 use poorgit_renderer::Update;
 use poorgit_term::{Image, Row};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{DiffRequest, Effect, Move, Source};
 use crate::diffstat;
-use crate::restore::{self, Restore};
+use crate::restore::Restore;
 use crate::search::{Match, Search};
 use crate::selection::{self, Row as SelectRow, Selection};
 
@@ -36,8 +36,33 @@ pub struct Rendering {
 impl Rendering {
     pub fn diff_lines(&self) -> Arc<[Vec<DiffLine>]> {
         self.diff_lines
-            .get_or_init(|| restore::diff_lines(&self.rows).into())
+            .get_or_init(|| {
+                let records: Vec<_> = self.rows.iter().map(|row| &row.records).collect();
+                let text = || {
+                    let rows = self.rows.iter();
+                    rows.map(|row| row.text.trim_end().to_owned()).collect()
+                };
+                poorgit_diff::diff_lines(&records, text).into()
+            })
             .clone()
+    }
+
+    /// The change lines `selection` covers, by the path of their file: a directory's diff is of
+    /// several files, and a patch of one.
+    pub fn changes_by_file(&self, selection: Selection) -> Vec<(String, Vec<ChangeLine>)> {
+        let lines = self.diff_lines();
+        let mut by_path: Vec<(String, Vec<ChangeLine>)> = Vec::new();
+        for line in selection.rows().filter_map(|row| lines.get(row)).flatten() {
+            let changes = line.change_lines();
+            if changes.is_empty() {
+                continue;
+            }
+            match by_path.iter_mut().find(|(path, _)| *path == line.path) {
+                Some((_, lines)) => lines.extend(changes),
+                None => by_path.push((line.path.clone(), changes)),
+            }
+        }
+        by_path
     }
 
     /// The rows of the screen the rendering takes.
@@ -566,10 +591,10 @@ impl Pending {
         let offset = rendering.top(row)
             + line.min(rendering.rows.get(row).map_or(0, |row| row.height() - 1));
         if rendering.done {
-            let found = self.restore.as_ref().and_then(|restore| {
-                let (row, offset) = restore.find_complete(rendering)?;
-                Some((offset, restore.selection_at(&rendering.rows, row)))
-            });
+            let found = self
+                .restore
+                .as_ref()
+                .and_then(|restore| restore.find_complete(rendering));
             let (offset, selection) = found.unwrap_or((offset, None));
             return Progress::Show { offset, selection };
         }
@@ -579,10 +604,11 @@ impl Pending {
             // Looked for only as each batch asked for arrives, so that a long diff isn't searched
             // once per update.
             Some(_) if height < self.rows_wanted => None,
-            Some(restore) => restore.find_early(rendering).map(|(row, offset)| {
-                let selection = restore.selection_at(&rendering.rows, row);
-                (offset, offset.max(rendering.top(row)), selection)
-            }),
+            Some(restore) => restore
+                .find_early(rendering)
+                .map(|(row, offset, selection)| {
+                    (offset, offset.max(rendering.top(row)), selection)
+                }),
         };
         match found {
             // Wait for a screenful below the line as well, rather than show it stranded at
