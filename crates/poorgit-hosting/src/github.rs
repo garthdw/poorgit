@@ -232,7 +232,7 @@ impl Gh {
     }
 
     /// What GitHub's GraphQL API on `host` answers `query` with, given its string `variables`.
-    fn graphql<T: DeserializeOwned>(
+    pub(crate) fn graphql<T: DeserializeOwned>(
         &self,
         host: &str,
         query: &str,
@@ -343,8 +343,8 @@ struct Rollup {
 }
 
 #[derive(Deserialize)]
-struct Login {
-    login: String,
+pub(crate) struct Login {
+    pub(crate) login: String,
 }
 
 fn parse_response<T: DeserializeOwned>(response: &[u8]) -> Result<T> {
@@ -510,6 +510,19 @@ impl PullRequest {
         };
         format!("{}/changes/{commits}#diff-{file}{line}", self.url)
     }
+}
+
+/// A `gh` that runs the shell `script`, kept in `dir`.
+#[cfg(all(test, unix))]
+pub(crate) fn fake_gh(dir: &Path, script: &str) -> Result<Gh> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join("gh");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}"))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(Gh {
+        program: path.into(),
+        timeout: Duration::from_secs(5),
+    })
 }
 
 #[cfg(test)]
@@ -758,18 +771,6 @@ mod tests {
             found,
             [("origin", "github.com", "me"), ("work", "ghe.work", "team")]
         );
-    }
-
-    #[cfg(unix)]
-    fn fake_gh(dir: &Path, script: &str) -> Result<Gh> {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = dir.join("gh");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}"))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        Ok(Gh {
-            program: path.into(),
-            timeout: Duration::from_secs(5),
-        })
     }
 
     #[cfg(unix)]

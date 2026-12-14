@@ -7,6 +7,7 @@ use anyhow::{Result, anyhow, bail};
 use regex::{Captures, Regex};
 
 pub mod github;
+pub mod review;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
