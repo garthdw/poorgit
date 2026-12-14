@@ -11238,7 +11238,7 @@ fn pane_file(node: &Node, pane: PaneId, path: &str) -> Result<PaneFile, String> 
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
@@ -11255,13 +11255,11 @@ mod tests {
         }
     }
 
-    fn app_with(files: Vec<File>) -> (App, Vec<Effect>) {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
+    /// A refresh of a repository on `main`, which has nothing but `files` to show.
+    pub fn empty_snapshot(files: Vec<File>) -> Snapshot {
+        Snapshot {
+            head: Head::Branch("main".into()),
+            files,
             pushes_to_current: false,
             updates_refs: false,
             stash: Vec::new(),
@@ -11276,9 +11274,26 @@ mod tests {
             commit_limit: Some(300),
             branches: Vec::new(),
             remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files,
-        })));
+        }
+    }
+
+    /// An app on a screen of 120 by 40, yet to read its repository.
+    pub fn empty_app() -> App {
+        configured_app(Config::default())
+    }
+
+    pub fn configured_app(config: Config) -> App {
+        let mut app = App::new("repo".into(), config, Background::Dark);
+        app.update(Message::Resize {
+            width: 120,
+            height: 40,
+        });
+        app
+    }
+
+    fn app_with(files: Vec<File>) -> (App, Vec<Effect>) {
+        let mut app = empty_app();
+        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(files))));
         (app, effects)
     }
 
@@ -11587,24 +11602,7 @@ mod tests {
             (20, 0),
             "the selection stays put"
         );
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files,
-        })));
+        app.update(Message::Refreshed(Ok(empty_snapshot(files))));
         assert_eq!(
             app.files_list.offset, 20,
             "a refresh leaves the view where the wheel put it"
@@ -11616,24 +11614,11 @@ mod tests {
         let (mut app, _) = app_with(vec![file(b" M", "b"), file(b" M", "c")]);
         key(&mut app, "j");
         key(&mut app, "j");
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a"), file(b" M", "b"), file(b" M", "c")],
-        })));
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![
+            file(b" M", "a"),
+            file(b" M", "b"),
+            file(b" M", "c"),
+        ]))));
         assert_eq!(
             app.selected_node().map(|node| node.path().to_string()),
             Some("c".into())
@@ -11680,24 +11665,10 @@ mod tests {
         key(&mut app, "J");
         let offset = app.main.offset;
         assert!(offset > 0);
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a"), file(b" M", "b")],
-        })));
+        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(vec![
+            file(b" M", "a"),
+            file(b" M", "b"),
+        ]))));
         let again = render_request(&effects);
         app.update(Message::RenderSlow {
             pane: pane_of(&again),
@@ -11802,24 +11773,9 @@ mod tests {
     }
 
     fn refresh(app: &mut App) -> DiffRequest {
-        render_request(&app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "file1")],
-        }))))
+        render_request(&app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
+            b" M", "file1",
+        )])))))
     }
 
     fn pending_request(app: &App) -> DiffRequest {
@@ -12107,11 +12063,7 @@ mod tests {
     fn splits_a_diff_with_one_side_when_asked_to() {
         let mut config = Config::default();
         config.gui.split_diff = SplitDiff::Always;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b" M", "a")]);
         let staged = render_into(&effects, PaneId::Secondary);
         rendered(&mut app, &staged, 0, Vec::new(), true);
@@ -12172,11 +12124,7 @@ mod tests {
     fn focus_leaves_an_always_split_pane_left_empty() {
         let mut config = Config::default();
         config.gui.split_diff = SplitDiff::Always;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         snapshot(&mut app, vec![file(b"MM", "a")]);
         key(&mut app, "0");
         key(&mut app, "<tab>");
@@ -12227,11 +12175,7 @@ mod tests {
     fn diff_app(configure: impl FnOnce(&mut Config)) -> App {
         let mut config = Config::default();
         configure(&mut config);
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b" M", "file1")]);
         let request = render_into(&effects, PaneId::Main);
         rendered(
@@ -12547,11 +12491,7 @@ mod tests {
     fn carries_hunk_mode_the_user_chose_into_the_other_pane() {
         let mut config = Config::default();
         config.gui.use_hunk_mode_in_diff_view = false;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b"MM", "file1")]);
         let diff = plain_rows(&forty_hunks(&[]), 0);
         for pane in PaneId::ALL {
@@ -12905,11 +12845,7 @@ diff --git a/file2 b/file2
     fn focused_on(rows: Vec<Row>, complete: bool) -> App {
         let mut config = Config::default();
         config.gui.use_hunk_mode_in_diff_view = false;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b" M", "file1")]);
         rendered(
             &mut app,
@@ -13394,11 +13330,7 @@ diff --git a/file2 b/file2
     fn stages_the_selected_line_and_carries_on_at_the_next_change() {
         let mut config = Config::default();
         config.gui.use_hunk_mode_in_diff_view = false;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b" M", "file1")]);
         let diff = text_rows(TWO_ADDITIONS_AND_A_CHANGE);
         let request = render_into(&effects, PaneId::Main);
@@ -13661,29 +13593,11 @@ diff --git a/file1 b/file1
     fn follows_configured_keys() {
         let mut config = Config::default();
         config.keybinding.universal.next_item = Keybinding(Key::parse("n").into_iter().collect());
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a"), file(b" M", "b")],
-        })));
+        let mut app = configured_app(config);
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![
+            file(b" M", "a"),
+            file(b" M", "b"),
+        ]))));
         assert_eq!(key(&mut app, "j"), [], "j is no longer bound");
         assert_eq!(
             renders(&key(&mut app, "n")),
@@ -13716,32 +13630,13 @@ diff --git a/file1 b/file1
         let mut config = Config::default();
         config.git.diff_renderers = renderers;
         config.git.focused_diff_renderer = focused.into();
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         for (renderer, &speaks) in speaks.iter().enumerate() {
             app.update(Message::Probed { renderer, speaks });
         }
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "file1")],
-        })));
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
+            b" M", "file1",
+        )]))));
         app
     }
 
@@ -13964,11 +13859,7 @@ diff --git a/file1 b/file1
             ..DiffRenderer::default()
         }];
         configure(&mut config);
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         app.update(Message::Probed {
             renderer: 0,
             speaks: true,
@@ -14123,11 +14014,7 @@ diff --git a/file1 b/file1
     fn carries_units_into_a_pane_without_entities() {
         let mut config = Config::default();
         config.gui.use_hunk_mode_in_diff_view = false;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b"MM", "file1")]);
         let main = render_into(&effects, PaneId::Main);
         rendered(&mut app, &main, 0, entity_rows(false), true);
@@ -14645,24 +14532,9 @@ diff --git a/file1 b/file1
         assert_eq!(app.popup, None, "cancelled");
 
         let mut app = diff_app(|config| config.gui.skip_no_staged_files_warning = true);
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a")],
-        })));
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
+            b" M", "a",
+        )]))));
         app.update(Message::Key(
             Key::parse("<esc>").unwrap_or_else(|| panic!()),
         ));
@@ -14692,29 +14564,10 @@ diff --git a/file1 b/file1
 
         let mut config = Config::default();
         config.gui.skip_amend_warning = true;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b"M ", "a")],
-        })));
+        let mut app = configured_app(config);
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
+            b"M ", "a",
+        )]))));
         assert_eq!(key(&mut app, "A"), [Effect::Amend]);
     }
 
@@ -14775,28 +14628,11 @@ diff --git a/file1 b/file1
         let commits: Vec<GitCommit> = (0..count)
             .map(|index| git_commit(&format!("c{index}"), &[&format!("c{}", index + 1)]))
             .collect();
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![file(b"MM", "a")],
             commits: commits.into(),
             commit_limit,
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![file(b"MM", "a")])
         })));
         app
     }
@@ -14980,22 +14816,8 @@ diff --git a/file1 b/file1
             .map(|index| git_commit(&format!("s{index}"), &[]))
             .collect();
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![],
             commits: stale.into(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![])
         })));
         assert_eq!(
             app.commits.items.first().map(|commit| commit.hash.as_str()),
@@ -15184,26 +15006,8 @@ diff --git a/file1 b/file1
     }
 
     fn app_with_local_branches(branches: Vec<Branch>) -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches,
             remotes: vec![Remote {
                 name: "origin".into(),
@@ -15214,6 +15018,7 @@ diff --git a/file1 b/file1
                     timestamp: 0,
                 }],
             }],
+            ..empty_snapshot(vec![])
         })));
         key(&mut app, "3");
         app
@@ -15237,28 +15042,11 @@ diff --git a/file1 b/file1
 
     #[test]
     fn shows_the_selected_branchs_log() {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: vec![branch("main", true), branch("feature", false)],
             remotes: vec![],
+            ..empty_snapshot(vec![])
         })));
         assert_eq!(
             log_render(&key(&mut app, "3")).as_deref(),
@@ -15855,16 +15643,9 @@ diff --git a/file1 b/file1
     }
 
     fn app_on_branch(upstream: Option<poorgit_git::Upstream>, pushes_to_current: bool) -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
             head: Head::Branch("topic".into()),
-            files: vec![file(b" M", "a")],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: vec![Branch {
                 upstream,
                 ..branch("topic", true)
@@ -15875,15 +15656,7 @@ diff --git a/file1 b/file1
                 branches: vec![],
             }],
             pushes_to_current,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![file(b" M", "a")])
         })));
         app
     }
@@ -16304,22 +16077,9 @@ diff --git a/file1 b/file1
     /// requests that follows, if any.
     fn refresh_pull_requests(app: &mut App) -> Option<Fetch> {
         let effects = app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: app.branches.items.clone(),
             remotes: app.remotes.items.clone(),
+            ..empty_snapshot(vec![])
         })));
         effects.into_iter().find_map(|effect| match effect {
             Effect::FetchPullRequests(fetch) => Some(fetch),
@@ -18135,11 +17895,7 @@ diff --git a/file1 b/file1
     const OLDER_STASH: &str = "On main: older-hash";
 
     fn app_with_stash() -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         let entry = |message: &str| ReflogEntry {
             hash: format!("{message}-hash"),
             timestamp: 0,
@@ -18147,22 +17903,10 @@ diff --git a/file1 b/file1
             amends: None,
         };
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a")],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: vec![],
             remotes: vec![],
-            pushes_to_current: false,
-            updates_refs: false,
             stash: vec![entry("On main: newest"), entry("On main: older")],
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![file(b" M", "a")])
         })));
         app
     }
@@ -18313,24 +18057,15 @@ diff --git a/file1 b/file1
     }
 
     fn app_with_reflog_and_tags() -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![],
             commits: vec![git_commit("c0", &["c1"]), git_commit("c1", &[])].into(),
-            commit_limit: Some(300),
             branches: vec![branch("main", true)],
             remotes: vec![Remote {
                 name: "origin".into(),
                 url: String::new(),
                 branches: vec![],
             }],
-            pushes_to_current: false,
-            updates_refs: false,
             stash: vec![],
             reflog: vec![
                 ReflogEntry {
@@ -18351,11 +18086,7 @@ diff --git a/file1 b/file1
                 hash: "c1".into(),
                 message: "first release".into(),
             }],
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![])
         })));
         app
     }
@@ -18814,11 +18545,7 @@ diff --git a/file1 b/file1
     }
 
     fn app_with_worktrees() -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         let worktree = |name: &str, main: bool, current: bool| Worktree {
             name: name.into(),
             path: PathBuf::from("/code").join(name),
@@ -18831,19 +18558,11 @@ diff --git a/file1 b/file1
         };
         app.update(Message::Refreshed(Ok(Snapshot {
             head: Head::Branch("repo".into()),
-            files: vec![],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: vec![branch("repo", true), branch("existing", false)],
             remotes: vec![],
-            pushes_to_current: false,
-            updates_refs: false,
             stash: vec![],
             reflog: vec![],
             tags: vec![],
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
             worktrees: vec![
                 worktree("repo", true, true),
                 worktree("linked", false, false),
@@ -18852,6 +18571,7 @@ diff --git a/file1 b/file1
                 name: "lib".into(),
                 path: "/code/repo/lib".into(),
             }],
+            ..empty_snapshot(vec![])
         })));
         key(&mut app, "2");
         key(&mut app, "]");
@@ -20720,27 +20440,6 @@ diff --git a/file1 b/file1
         })))
     }
 
-    fn empty_snapshot(files: Vec<File>) -> Snapshot {
-        Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files,
-        }
-    }
-
     /// The files panel on `a`, conflicted, its conflicts read; `b`, changed, is left out while
     /// there are conflicts.
     fn merging_app() -> App {
@@ -22502,15 +22201,6 @@ index 1111111..2222222 100644
             "lines of the entry's diff"
         );
         assert_eq!(patch_status(&app, "file1"), FileInPatch::Part);
-    }
-
-    fn empty_app() -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        app
     }
 
     fn hint_names(app: &App) -> Vec<&str> {

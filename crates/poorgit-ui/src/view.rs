@@ -2106,6 +2106,7 @@ fn cell_color(color: StyleColor) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::{empty_app, empty_snapshot};
     use crate::app::{CommitsOf, Effect, Message, Mouse, RemoteBranches, Snapshot};
     use crate::commits::GraphedCommits;
     use crate::list::RangeStart;
@@ -2162,38 +2163,13 @@ mod tests {
 
     #[test]
     fn draws_the_selection_in_the_focused_pane_alone() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = App::new(
-            "repo".into(),
-            poorgit_config::Config::default(),
-            poorgit_config::Background::Dark,
-        );
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![File {
-                path: "a".into(),
-                previous_path: None,
-                short_status: *b"MM",
-                conflict_marker_size: poorgit_git::MARKER_SIZE,
-            }],
-        })));
+        let mut app = empty_app();
+        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(vec![File {
+            path: "a".into(),
+            previous_path: None,
+            short_status: *b"MM",
+            conflict_marker_size: poorgit_git::MARKER_SIZE,
+        }]))));
         let diff = [
             "diff --git a/a b/a",
             "--- a/a",
@@ -2239,38 +2215,13 @@ mod tests {
     #[test]
     fn draws_the_commit_message_with_its_length_and_hooks() -> Result<(), Box<dyn std::error::Error>>
     {
-        let mut app = App::new(
-            "repo".into(),
-            poorgit_config::Config::default(),
-            poorgit_config::Background::Dark,
-        );
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        app.update(Message::Refreshed(Ok(Snapshot {
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![File {
-                path: "a".into(),
-                previous_path: None,
-                short_status: *b"M ",
-                conflict_marker_size: poorgit_git::MARKER_SIZE,
-            }],
-        })));
+        let mut app = empty_app();
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![File {
+            path: "a".into(),
+            previous_path: None,
+            short_status: *b"M ",
+            conflict_marker_size: poorgit_git::MARKER_SIZE,
+        }]))));
         app.update(Message::Key(Key::parse("w").ok_or("a key")?));
         app.update(Message::Key(Key::parse("!").ok_or("a key")?));
         let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
@@ -2306,15 +2257,7 @@ mod tests {
     #[test]
     fn draws_a_status_before_the_hints_and_errors_in_red() -> Result<(), Box<dyn std::error::Error>>
     {
-        let mut app = App::new(
-            "repo".into(),
-            poorgit_config::Config::default(),
-            poorgit_config::Background::Dark,
-        );
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.statuses.start("Pushing");
         let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
         terminal.draw(|frame| draw(frame, &app))?;
@@ -2427,23 +2370,8 @@ mod tests {
             poorgit_config::Background::Dark,
         );
         app.update(Message::Resize { width, height });
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: (0..count)
+        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(
+            (0..count)
                 .map(|index| File {
                     path: format!("f{index:02}").into(),
                     previous_path: None,
@@ -2451,7 +2379,7 @@ mod tests {
                     conflict_marker_size: poorgit_git::MARKER_SIZE,
                 })
                 .collect(),
-        })));
+        ))));
         (app, effects)
     }
 
@@ -2957,16 +2885,6 @@ mod tests {
     fn shows_nerd_font_icons_once_a_version_is_set() {
         let (mut app, _) = app_with_files(1, *b" M", 120, 40);
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![File {
-                path: "src/main.rs".into(),
-                previous_path: None,
-                short_status: *b" M",
-                conflict_marker_size: poorgit_git::MARKER_SIZE,
-            }],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
             remotes: vec![poorgit_git::Remote {
                 name: "origin".into(),
                 url: "git@github.com:a/b.git".into(),
@@ -2976,23 +2894,17 @@ mod tests {
                     timestamp: 0,
                 }],
             }],
-            pushes_to_current: false,
-            updates_refs: false,
             stash: vec![poorgit_git::ReflogEntry {
                 hash: "s0".into(),
                 timestamp: 0,
                 message: "On main: wip".into(),
                 amends: None,
             }],
-            reflog: Vec::new(),
             tags: vec![poorgit_git::Tag {
                 name: "v1".into(),
                 hash: "c0".into(),
                 message: "first".into(),
             }],
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
             worktrees: vec![poorgit_git::Worktree {
                 name: "repo".into(),
                 path: "/repo".into(),
@@ -3003,7 +2915,12 @@ mod tests {
                 current: true,
                 missing: false,
             }],
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![File {
+                path: "src/main.rs".into(),
+                previous_path: None,
+                short_status: *b" M",
+                conflict_marker_size: poorgit_git::MARKER_SIZE,
+            }])
         })));
         let text = |lines: Vec<Line<'static>>| -> Vec<String> {
             lines.iter().map(ToString::to_string).collect()
@@ -3072,22 +2989,9 @@ mod tests {
         let (mut app, _) = app_with_files(0, *b" M", 120, 40);
         let refresh = |app: &mut App, commits, commit_limit| {
             app.update(Message::Refreshed(Ok(Snapshot {
-                head: Head::Branch("main".into()),
-                files: Vec::new(),
                 commits,
                 commit_limit,
-                branches: Vec::new(),
-                remotes: Vec::new(),
-                pushes_to_current: false,
-                updates_refs: false,
-                stash: Vec::new(),
-                reflog: Vec::new(),
-                tags: Vec::new(),
-                operation: None,
-                rebased_branch: None,
-                aborted_merge: None,
-                worktrees: Vec::new(),
-                submodules: Vec::new(),
+                ..empty_snapshot(Vec::new())
             })));
         };
         let drawn = |app: &mut App, offset| -> Vec<String> {
@@ -3267,21 +3171,10 @@ mod tests {
         let (mut app, _) = app_with_files(0, *b" M", 120, 40);
         app.update(Message::Refreshed(Ok(Snapshot {
             head: Head::Branch("topic".into()),
-            files: Vec::new(),
             commits: (0..4).map(commit).collect::<Vec<_>>().into(),
-            commit_limit: Some(300),
             branches: vec![branch("topic", "c0", true), branch("lower", "c2", false)],
-            remotes: Vec::new(),
-            pushes_to_current: false,
             updates_refs: true,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(Vec::new())
         })));
         app.update(Message::Key(Key::parse("4").expect("a key")));
         let inner = inner(app.areas().panel(Panel::Commits));
@@ -3605,15 +3498,7 @@ mod tests {
 
     #[test]
     fn draws_the_consumers_in_columns() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = App::new(
-            "repo".into(),
-            poorgit_config::Config::default(),
-            poorgit_config::Background::Dark,
-        );
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         let report = serde_json::from_str(
             r#"{"entity": {"name": "early", "breadcrumb": ["file1", "Outer", "early"]},
                 "complete": false, "incompleteReasons": [{"detail": "1 name used as a value"}],
@@ -3632,12 +3517,7 @@ mod tests {
             },
             report: Ok(report),
         });
-        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
-        terminal.draw(|frame| draw(frame, &app))?;
-        let buffer = terminal.backend().buffer();
-        let rows: Vec<String> = (0..40)
-            .map(|y| (0..120).map(|x| buffer[(x, y)].symbol()).collect())
-            .collect();
+        let rows = screen(&app, 120, 40)?;
         let row = |text: &str| -> Result<&String, String> {
             rows.iter()
                 .find(|row| row.contains(text))
