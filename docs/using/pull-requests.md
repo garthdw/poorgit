@@ -61,6 +61,20 @@ Comments go into your pending review, which only you can see. The list shows how
 
 GitHub only takes comments on changed lines and the 3 lines around them. If the pull request has new commits, press `R` to see them before you comment.
 
+### See and delete comments
+
+A mark beside the diff shows each comment: `●` on the line that it ends on, which is where GitHub shows it, and `│` on the lines above. The colour shows its state:
+
+| Colour | Comment |
+|--------|---------|
+| Yellow | Pending, so only you can see it. |
+| Blue | Submitted, and not resolved. |
+| Grey | Resolved. |
+
+To delete a pending comment, select a line that it is on and press `d`. poorgit shows the comment and asks first.
+
+poorgit marks the newest 100 comments, but not those on lines that have changed since. Press `G` in the list to read and reply to them on GitHub.
+
 ### Submit the review
 
 Press `S`, in the list or in the diff, and choose how to submit your pending review:

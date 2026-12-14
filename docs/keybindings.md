@@ -295,6 +295,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `C` | Commit changes using git editor |
 | `G` | Open pull request at selected line |
 | `t` | Comment |
+| `d` | Delete pending comment |
 | `S` | Submit review |
 
 ## Merge conflicts

@@ -19,8 +19,9 @@ use poorgit_git::{
     Worktree, short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
+use poorgit_hosting::HostedRepo;
 use poorgit_hosting::github::{GithubRemote, PullRequest};
-use poorgit_hosting::review::{Reviewable, Verdict};
+use poorgit_hosting::review::{Reviewable, Thread, ThreadState, Threads, Verdict};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
 use poorgit_term::Image;
@@ -156,6 +157,7 @@ pub enum Action {
     DiscardLines,
     ShowConsumers,
     Comment,
+    DeleteComment,
     SubmitReview,
     Select(Move),
     ScrollUpMain,
@@ -356,6 +358,7 @@ impl Action {
             Action::StageChangeUnit => "Stage change unit",
             Action::ShowConsumers => "Show consumers",
             Action::Comment => "Comment",
+            Action::DeleteComment => "Delete pending comment",
             Action::SubmitReview => "Submit review",
             Action::Select(Move::PrevHunk) => "Go to previous hunk",
             Action::Select(Move::NextHunk) => "Go to next hunk",
@@ -598,6 +601,13 @@ pub enum Message {
         commits: reviews::Commits,
         merge_base: Result<String, String>,
     },
+    /// The threads on pull request `id`'s diff, or why they couldn't be loaded.
+    ReviewThreadsLoaded {
+        id: String,
+        threads: Result<Threads, String>,
+    },
+    /// A comment of the pending review has been deleted, or why it couldn't be.
+    CommentDeleted(Result<(), String>),
     /// What was typed for GitHub has been sent, or why it couldn't be.
     Reviewed {
         written: TextBox,
@@ -1530,6 +1540,12 @@ pub enum Effect {
     LoadReviews(Vec<GithubRemote>),
     /// Fetches the commits of a pull request that are missing, to show its diff.
     FetchReviewCommits(reviews::Commits),
+    LoadReviewThreads(Box<Reviewable>),
+    /// Deletes comment `id` of the pending review on `repo`.
+    DeleteComment {
+        repo: HostedRepo,
+        id: String,
+    },
     /// Adds the comment or submits the review typed.
     Review(Box<TextBox>),
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`.
@@ -2025,6 +2041,27 @@ impl App {
                 self.pull_requests_failed(&error);
             }
             Message::ReviewsLoaded(result) => return self.reviews_loaded(result),
+            Message::ReviewThreadsLoaded { id, threads } => {
+                let threads = match threads {
+                    Ok(threads) => Some(threads),
+                    Err(error) => {
+                        self.notice = Some(error);
+                        None
+                    }
+                };
+                self.reviews.threads_loaded(id, threads);
+                if self.view(self.focused) == View::PullRequests {
+                    return self.load_review_threads();
+                }
+            }
+            Message::CommentDeleted(result) => {
+                self.statuses.stop(DELETING);
+                if let Err(error) = result {
+                    self.alert(error);
+                }
+                // It may be gone already, or submitted.
+                return self.load_reviews();
+            }
             Message::Reviewed { written, result } => return self.reviewed(written, result),
             Message::ReviewCommitsFetched {
                 commits,
@@ -3110,6 +3147,7 @@ impl App {
                     (self.view(self.focused) == View::PullRequests)
                         .then_some([
                             (&keys.main.comment, Action::Comment),
+                            (&universal.remove, Action::DeleteComment),
                             (&keys.branches.submit_review, Action::SubmitReview),
                         ])
                         .into_iter()
@@ -3844,6 +3882,10 @@ impl App {
                 (self.branches.selected()?.revision().is_none())
                     .then_some("Selected item is not a branch")
             }
+            Action::DeleteComment => self
+                .selected_pending_threads()
+                .is_empty()
+                .then_some("There is no pending comment here"),
             Action::OpenPullRequest => self
                 .pull_request_to_open()
                 .is_none()
@@ -3952,6 +3994,7 @@ impl App {
             Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
             Action::Comment => return self.write_comment(),
+            Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::PrevItem | Action::NextItem => {
                 let scroll_off = self.config.gui.scroll_off();
@@ -4653,15 +4696,27 @@ impl App {
         effects
     }
 
-    fn load_reviews(&mut self) -> Option<Effect> {
-        self.reviews.start_loading().then(|| {
+    /// Loads the open pull requests again, and the comments on the selected one.
+    fn load_reviews(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
             let remotes = self.remotes.items.iter();
-            Effect::LoadReviews(GithubRemote::of(
+            effects.push(Effect::LoadReviews(GithubRemote::of(
                 remotes.map(|remote| (remote.name.as_str(), remote.url.as_str())),
                 &self.config.services,
-            ))
-        })
+            )));
+        }
+        effects.extend(self.load_review_threads());
+        effects
+    }
+
+    fn load_review_threads(&mut self) -> Vec<Effect> {
+        let pull_request = self.reviews.start_loading_threads().map(Box::new);
+        pull_request
+            .map(Effect::LoadReviewThreads)
+            .into_iter()
+            .collect()
     }
 
     fn reviews_loaded(&mut self, result: Result<Fetched<reviews::Loaded>, String>) -> Vec<Effect> {
@@ -4694,18 +4749,12 @@ impl App {
 
     /// Asks for a comment on the selected lines, change unit or entity of the pull request's diff.
     fn write_comment(&mut self) -> Vec<Effect> {
-        let (Some(pull_request), Some(selection), Some(shown)) = (
-            self.reviews.list.selected(),
-            self.main.selection,
-            &self.main.shown,
-        ) else {
+        let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
             return vec![];
         };
-        // New commits leave the last diff shown until theirs is drawn.
-        if !matches!(&shown.request.source, Source::CommitRange { last, .. } if *last == pull_request.head)
-        {
+        let Some(pull_request) = self.under_review(&shown.request.source) else {
             return vec![];
-        }
+        };
         let lines = shown.diff_lines();
         let selected: Vec<_> = selection
             .rows()
@@ -4742,6 +4791,90 @@ impl App {
             then,
             failed: None,
         }));
+    }
+
+    /// The pull request whose diff `source` is, if it is the one selected to review. New commits
+    /// leave the last diff shown until theirs is drawn.
+    fn under_review(&self, source: &Source) -> Option<&Reviewable> {
+        let Source::CommitRange { last, .. } = source else {
+            return None;
+        };
+        let selected = self.reviews.list.selected()?;
+        (self.view(self.focused) == View::PullRequests && selected.head == *last)
+            .then_some(selected)
+    }
+
+    /// The mark of the comments on each of `rows` of `pane`'s rendering, or `None` unless it is
+    /// the diff of a pull request.
+    pub fn thread_marks(
+        &self,
+        pane: PaneId,
+        rows: std::ops::Range<usize>,
+    ) -> Option<Vec<Option<reviews::Mark>>> {
+        let shown = self.pane(pane).shown.as_ref()?;
+        let pull_request = self.under_review(&shown.request.source)?;
+        let threads = self.reviews.threads_of(pull_request);
+        let lines = shown.diff_lines();
+        let mark = |lines: &Vec<_>| {
+            let marks = threads.iter();
+            marks
+                .filter_map(|thread| reviews::Mark::of(thread, lines))
+                .max()
+        };
+        Some(rows.map(|row| lines.get(row).and_then(mark)).collect())
+    }
+
+    /// The threads of the pending review on the selected rows of the pull request's diff.
+    fn selected_pending_threads(&self) -> Vec<&Thread> {
+        let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
+            return Vec::new();
+        };
+        let Some(pull_request) = self.under_review(&shown.request.source) else {
+            return Vec::new();
+        };
+        let lines = shown.diff_lines();
+        let selected = lines.get(selection.rows()).unwrap_or_default();
+        self.reviews
+            .threads_of(pull_request)
+            .iter()
+            .filter(|thread| thread.state == ThreadState::Pending)
+            .filter(|thread| {
+                let mut rows = selected.iter();
+                rows.any(|lines| reviews::Mark::of(thread, lines).is_some())
+            })
+            .collect()
+    }
+
+    fn delete_selected_comment(&mut self) {
+        let Some(repo) = self.reviews.list.selected().map(|it| it.repo.clone()) else {
+            return;
+        };
+        let threads: Vec<Thread> = self
+            .selected_pending_threads()
+            .into_iter()
+            .cloned()
+            .collect();
+        if let [thread] = &threads[..] {
+            return self.confirm_deleting_comment(repo, thread);
+        }
+        let items = threads.into_iter().map(|thread| {
+            let place = reviews::place_name(&thread.place);
+            let text = thread.body.lines().next().unwrap_or_default();
+            let label = format!("{place}  {text}");
+            let repo = repo.clone();
+            (label, None, Chosen::DeleteComment { repo, thread })
+        });
+        let items: Vec<_> = items.collect();
+        self.open_menu("Delete which pending comment?", items);
+    }
+
+    fn confirm_deleting_comment(&mut self, repo: HostedRepo, thread: &Thread) {
+        let id = thread.comment.clone();
+        self.confirm(
+            "Delete pending comment?",
+            &thread.body,
+            Confirmed::DeleteComment { repo, id },
+        );
     }
 
     fn open_submit_review_menu(&mut self) {
@@ -4793,7 +4926,7 @@ impl App {
             }
         };
         // The newest status shows, so the toast comes after the one for loading.
-        let mut effects: Vec<_> = self.load_reviews().into_iter().collect();
+        let mut effects = self.load_reviews();
         effects.push(self.toast(toast, status::Kind::Toast));
         effects
     }
@@ -6427,7 +6560,7 @@ impl App {
 
     /// The width of the gutter beside a diff of `source`, none if nothing marks its lines.
     fn gutter_width(&self, source: &Source) -> u16 {
-        if self.marked_patch(source).is_some() {
+        if self.marked_patch(source).is_some() || self.under_review(source).is_some() {
             view::GUTTER_WIDTH
         } else {
             0
@@ -8463,6 +8596,10 @@ impl App {
                 effects.push(Effect::Checkout(checkout));
                 effects
             }
+            Confirmed::DeleteComment { repo, id } => {
+                self.statuses.start(DELETING);
+                vec![Effect::DeleteComment { repo, id }]
+            }
             Confirmed::DeleteTag(name) => {
                 self.start_on(DELETING, vec![Item::Tag(name.clone())]);
                 vec![Effect::Tag(TagOp::Delete(name))]
@@ -8552,6 +8689,10 @@ impl App {
             }
             Chosen::CreatePullRequest { from, into } => self.create_pull_request(&from, &into),
             Chosen::SetGithubBaseRemote(remote) => vec![Effect::SetGithubBaseRemote(remote)],
+            Chosen::DeleteComment { repo, thread } => {
+                self.confirm_deleting_comment(repo, &thread);
+                vec![]
+            }
             Chosen::SubmitReview(pull_request, verdict) => {
                 let number = pull_request.pull_request.number;
                 let title = match verdict {
@@ -10816,6 +10957,7 @@ impl App {
                 .start_fetching()
                 .map(Effect::FetchReviewCommits),
         );
+        effects.extend(self.load_review_threads());
         effects
     }
 
@@ -16958,7 +17100,10 @@ diff --git a/file1 b/file1
         assert!(app.reviews.awaits_list());
         assert_eq!(
             load_reviews(&mut app, &[7, 6, 5]),
-            [Effect::FetchReviewCommits(review_commits(7))]
+            [
+                Effect::FetchReviewCommits(review_commits(7)),
+                Effect::LoadReviewThreads(Box::new(reviewable(&app, 7)))
+            ]
         );
         assert_eq!(shown_status(&app), None);
         assert!(!app.reviews.awaits_list());
@@ -17138,6 +17283,137 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "");
+    }
+
+    fn thread(line: u32, state: ThreadState, body: &str) -> Thread {
+        use poorgit_hosting::github::DiffLine::New;
+        Thread {
+            place: poorgit_hosting::review::Place {
+                path: "file1".into(),
+                lines: Some((New(line), New(line))),
+            },
+            state,
+            comment: format!("id of {body}"),
+            body: body.into(),
+        }
+    }
+
+    fn threads_loaded(app: &mut App, number: u64, head: &str, threads: Vec<Thread>) -> Vec<Effect> {
+        app.update(Message::ReviewThreadsLoaded {
+            id: format!("PR_{number}"),
+            threads: Ok(Threads {
+                head: head.into(),
+                threads,
+            }),
+        })
+    }
+
+    /// The rows of the main pane with a mark, and the marks.
+    fn marked_rows(app: &App) -> Vec<(usize, ThreadState)> {
+        let rows = app.main.shown.as_ref().map_or(0, |shown| shown.rows.len());
+        let marks = app.thread_marks(PaneId::Main, 0..rows);
+        let marks = marks.expect("a gutter").into_iter().enumerate();
+        marks
+            .filter_map(|(row, mark)| Some((row, mark?.state)))
+            .collect()
+    }
+
+    /// The new line of the first row of the main pane that adds one, and the row.
+    fn first_added(app: &App) -> (u32, usize) {
+        let shown = app.main.shown.as_ref().expect("a diff");
+        let lines = shown.diff_lines();
+        let mut added = lines.iter().enumerate().filter_map(|(row, lines)| {
+            lines.iter().find_map(|line| match line.kind {
+                poorgit_diff::Kind::Added { new_line } => Some((new_line, row)),
+                _ => None,
+            })
+        });
+        added.next().expect("an added line")
+    }
+
+    #[test]
+    fn marks_the_comments_on_the_commit_shown() {
+        use ThreadState::{Open, Pending, Resolved};
+        let mut app = app_reviewing(&[7, 6]);
+        let request = &app.main.shown.as_ref().expect("a diff").request;
+        assert_eq!(
+            request.columns + view::GUTTER_WIDTH,
+            view::inner(app.areas().main).width
+        );
+        assert_eq!(marked_rows(&app), []);
+        let (line, row) = first_added(&app);
+        let threads = |states: &[ThreadState]| -> Vec<Thread> {
+            let states = states.iter();
+            states.map(|&state| thread(line, state, "Why?")).collect()
+        };
+        threads_loaded(&mut app, 7, "head7", threads(&[Resolved, Pending, Open]));
+        assert_eq!(marked_rows(&app), [(row, Pending)]);
+
+        // They stay until they are loaded again, unless they are then on another commit.
+        let effects = key(&mut app, "R");
+        let load = Effect::LoadReviewThreads(Box::new(reviewable(&app, 7)));
+        assert_eq!(effects.last(), Some(&load));
+        assert_eq!(marked_rows(&app), [(row, Pending)]);
+        threads_loaded(&mut app, 7, "newer", threads(&[Open]));
+        assert_eq!(marked_rows(&app), []);
+
+        // One asked for before the last time everything was is out of date.
+        assert_eq!(key(&mut app, "R").last(), Some(&load));
+        assert_eq!(key(&mut app, "R"), [Effect::Refresh]);
+        assert_eq!(
+            threads_loaded(&mut app, 7, "head7", threads(&[Open])),
+            [load]
+        );
+        assert_eq!(threads_loaded(&mut app, 7, "head7", Vec::new()), []);
+    }
+
+    #[test]
+    fn deletes_a_pending_comment_under_the_selection() {
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        assert_eq!(key(&mut app, "d"), []);
+        let none = Some("There is no pending comment here");
+        assert_eq!(app.notice.as_deref(), none);
+        let (line, _) = first_added(&app);
+        let pending = |body| thread(line, ThreadState::Pending, body);
+        let submitted = thread(line, ThreadState::Open, "submitted");
+        threads_loaded(&mut app, 7, "head7", vec![submitted.clone()]);
+        key(&mut app, "d");
+        assert_eq!(app.notice.as_deref(), none);
+
+        let delete = |app: &App, body: &str| Effect::DeleteComment {
+            repo: reviewable(app, 7).repo,
+            id: format!("id of {body}"),
+        };
+        key(&mut app, "R");
+        threads_loaded(&mut app, 7, "head7", vec![submitted, pending("one")]);
+        key(&mut app, "d");
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Confirm { prompt, .. }) if prompt == "one"
+        ));
+        let expected = delete(&app, "one");
+        assert_eq!(key(&mut app, "<enter>"), [expected]);
+        assert_eq!(shown_status(&app).as_deref(), Some("Deleting"));
+        app.update(Message::CommentDeleted(Ok(())));
+        threads_loaded(
+            &mut app,
+            7,
+            "head7",
+            vec![pending("one"), pending("two\nlines")],
+        );
+        key(&mut app, "d");
+        assert_eq!(
+            menu_labels(&app),
+            [
+                (None, format!("file1 R{line}  one")),
+                (None, format!("file1 R{line}  two"))
+            ]
+        );
+        key(&mut app, "j");
+        key(&mut app, "<enter>");
+        let expected = delete(&app, "two\nlines");
+        assert_eq!(key(&mut app, "<enter>"), [expected]);
     }
 
     #[test]

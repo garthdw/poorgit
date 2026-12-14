@@ -32,7 +32,7 @@ pub struct Place {
 }
 
 /// The comments on a pull request's diff.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Threads {
     /// The commit whose lines they are on.
     pub head: String,

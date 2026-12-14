@@ -2,10 +2,11 @@
 //! (`docs/contributing/internals/pull-requests.md`).
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_hosting::github::DiffLine;
-use poorgit_hosting::review::{Place, Reviewable};
+use poorgit_hosting::review::{Place, Reviewable, Thread, ThreadState, Threads};
 
 use crate::list::Listed;
 use crate::pull_requests::github_line;
@@ -37,12 +38,20 @@ pub struct Reviews {
     /// Only one is fetched at a time, so that moving through the list fetches just the ones
     /// stopped at.
     fetching: Option<Commits>,
+    /// The threads of each pull request selected so far, by its ID, and how often everything had
+    /// been asked for again by the time they were, after which they are out of date.
+    threads: HashMap<String, (u64, Threads)>,
+    /// Counts the times everything was asked for.
+    asked: u64,
+    /// What `asked` was as the threads being loaded were asked for, one pull request's at a time.
+    loading_threads: Option<u64>,
 }
 
 impl Reviews {
     /// Whether to load the pull requests now: if they are being loaded already, `loaded` says to
     /// do so again.
     pub fn start_loading(&mut self) -> bool {
+        self.asked += 1;
         self.again = std::mem::replace(&mut self.loading, true);
         !self.again
     }
@@ -87,6 +96,42 @@ impl Reviews {
         }
         self.fetching = self.selected_commits();
         self.fetching.clone()
+    }
+
+    /// The pull request to load the threads of now, if the selected one's aren't up to date.
+    pub fn start_loading_threads(&mut self) -> Option<Reviewable> {
+        let selected = self.list.selected()?;
+        let up_to_date = self
+            .threads
+            .get(&selected.id)
+            .is_some_and(|(asked, _)| *asked == self.asked);
+        if up_to_date || self.loading_threads.is_some() {
+            return None;
+        }
+        self.loading_threads = Some(self.asked);
+        Some(selected.clone())
+    }
+
+    /// Takes the threads of pull request `id`. The last ones stay if they couldn't be loaded.
+    pub fn threads_loaded(&mut self, id: String, threads: Option<Threads>) {
+        let asked = self.loading_threads.take().unwrap_or_default();
+        match (threads, self.threads.get_mut(&id)) {
+            (Some(threads), _) => {
+                self.threads.insert(id, (asked, threads));
+            }
+            (None, Some((last, _))) => *last = asked,
+            (None, None) => {
+                self.threads.insert(id, (asked, Threads::default()));
+            }
+        }
+    }
+
+    /// The threads on the diff of `pull_request`, if those known are of the same commit.
+    pub fn threads_of(&self, pull_request: &Reviewable) -> &[Thread] {
+        match self.threads.get(&pull_request.id) {
+            Some((_, threads)) if threads.head == pull_request.head => &threads.threads,
+            _ => &[],
+        }
     }
 
     pub fn fetched(&mut self, commits: Commits, merge_base: Result<String, String>) {
@@ -157,6 +202,73 @@ fn shown_lines(lines: &[&Shown]) -> Option<(DiffLine, DiffLine)> {
     })
 }
 
+/// What the gutter shows beside a row with comments. One that ends on the row, which is where
+/// GitHub shows it, is shown over one that goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mark {
+    pub is_end: bool,
+    pub state: ThreadState,
+}
+
+impl Mark {
+    /// The mark of `thread` beside the row showing `lines`, if it is on it.
+    pub fn of(thread: &Thread, lines: &[Shown]) -> Option<Self> {
+        let is_end = lines
+            .iter()
+            .filter(|line| line.path == thread.place.path)
+            .filter_map(|line| ends_on(&thread.place, line))
+            .max()?;
+        Some(Self {
+            is_end,
+            state: thread.state,
+        })
+    }
+}
+
+/// Whether a comment at `place` ends on `line` of its file, if it is on it.
+fn ends_on(place: &Place, line: &Shown) -> Option<bool> {
+    let Some((first, last)) = place.lines else {
+        return (line.kind == Kind::FileHeader).then_some(true);
+    };
+    let (new, old) = match &line.kind {
+        // An entity's header stands for all its changes, which have rows of their own.
+        Kind::Span { .. }
+            if line
+                .entity
+                .as_ref()
+                .is_some_and(|entity| entity.unit.is_none()) =>
+        {
+            return None;
+        }
+        Kind::Span {
+            new_lines,
+            old_lines,
+        } => (new_lines.clone(), old_lines.clone()),
+        Kind::Added { new_line }
+        | Kind::Context {
+            new_line: Some(new_line),
+        } => (Some(*new_line..=*new_line), None),
+        Kind::Deleted { old_line, .. } => (None, Some(*old_line..=*old_line)),
+        _ => return None,
+    };
+    let holds = |at: DiffLine| match at {
+        DiffLine::New(at) => new.as_ref().is_some_and(|lines| lines.contains(&at)),
+        DiffLine::Old(at) => old.as_ref().is_some_and(|lines| lines.contains(&at)),
+    };
+    let overlaps = |lines: &Option<RangeInclusive<u32>>, first, last| {
+        lines
+            .as_ref()
+            .is_some_and(|lines| *lines.start() <= last && first <= *lines.end())
+    };
+    let is_on = match (first, last) {
+        (DiffLine::New(first), DiffLine::New(last)) => overlaps(&new, first, last),
+        (DiffLine::Old(first), DiffLine::Old(last)) => overlaps(&old, first, last),
+        // Which lines lie between the two sides only the whole diff says.
+        _ => holds(first) || holds(last),
+    };
+    is_on.then(|| holds(last))
+}
+
 /// `place` as GitHub names lines, such as `src/a.rs R9-R10`.
 pub fn place_name(place: &Place) -> String {
     let name = |line| match line {
@@ -220,6 +332,75 @@ mod tests {
             let name = |blocks| place_of(&lines, blocks).map(|place| place_name(&place));
             assert_eq!(name(false).as_deref(), Ok(of_lines), "{lines:?}");
             assert_eq!(name(true).as_deref(), Ok(of_blocks), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn marks_the_rows_a_thread_is_on_and_the_one_it_ends_on() {
+        use DiffLine::{New, Old};
+        let shown = |kind, unit| Shown {
+            entity: Some(poorgit_diff::Entity {
+                id: "e".into(),
+                unit,
+            }),
+            ..line("a", kind)
+        };
+        let rows = [
+            line("a", Kind::FileHeader),
+            line("a", Kind::HunkHeader { new_line: 3 }),
+            line("a", Kind::Context { new_line: Some(3) }),
+            line(
+                "a",
+                Kind::Deleted {
+                    new_line: 4,
+                    old_line: 4,
+                },
+            ),
+            line("a", Kind::Added { new_line: 4 }),
+            line("a", Kind::Added { new_line: 5 }),
+            line("b", Kind::Added { new_line: 5 }),
+            shown(
+                Kind::Span {
+                    new_lines: Some(1..=9),
+                    old_lines: None,
+                },
+                None,
+            ),
+            shown(
+                Kind::Span {
+                    new_lines: Some(5..=6),
+                    old_lines: Some(5..=5),
+                },
+                Some(1),
+            ),
+        ];
+        let marks = |lines| -> String {
+            let thread = Thread {
+                place: Place {
+                    path: "a".into(),
+                    lines,
+                },
+                state: ThreadState::Open,
+                comment: String::new(),
+                body: String::new(),
+            };
+            rows.iter()
+                .map(|row| match Mark::of(&thread, std::slice::from_ref(row)) {
+                    Some(Mark { is_end: true, .. }) => '●',
+                    Some(Mark { is_end: false, .. }) => '│',
+                    None => '.',
+                })
+                .collect()
+        };
+        for (lines, expected) in [
+            (None, "●........"),
+            (Some((New(4), New(4))), "....●...."),
+            (Some((New(3), New(5))), "..│.│●..●"),
+            (Some((New(3), New(7))), "..│.││..│"),
+            (Some((Old(4), Old(5))), "...│....●"),
+            (Some((Old(4), New(4))), "...│●...."),
+        ] {
+            assert_eq!(marks(lines), expected, "{lines:?}");
         }
     }
 

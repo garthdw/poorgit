@@ -6,7 +6,7 @@ use poorgit_config::Keybinding;
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
-use poorgit_hosting::review::Reviewable;
+use poorgit_hosting::review::{Reviewable, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
@@ -30,6 +30,7 @@ use crate::list::{List, ListState, StashEntry};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox};
+use crate::reviews::Mark;
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
 use crate::text_input::TextInput;
@@ -568,6 +569,11 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 first(&universal.toggle_panel),
             ),
             (reviewing.then_some("Comment"), first(&keys.main.comment)),
+            (
+                (reviewing && app.refusal(Action::DeleteComment).is_none())
+                    .then_some("Delete comment"),
+                first(&universal.remove),
+            ),
             (app.select_mode_hint(), first(&keys.main.toggle_select_hunk)),
             (
                 reviewing.then_some("Submit review"),
@@ -1485,6 +1491,16 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         };
         marks.into_iter().map(mark).collect::<Vec<_>>()
     });
+    let thread_marks = || {
+        let marks = app.thread_marks(id, visible.clone())?;
+        Some(
+            marks
+                .into_iter()
+                .map(|mark| thread_mark(app, mark))
+                .collect(),
+        )
+    };
+    let marks = marks.or_else(thread_marks);
     let width = app.diff_area(id).map_or(0, |area| area.width.into());
     let lines: Vec<Line> = match &pane.shown {
         Some(_) => (0..height)
@@ -1668,6 +1684,19 @@ fn expand_tabs(line: &str, tab_width: u16) -> String {
         }
     }
     expanded
+}
+
+/// The gutter's mark for a thread: a dot on the row it ends on, a bar on the others.
+fn thread_mark(app: &App, mark: Option<Mark>) -> Line<'static> {
+    let Some(Mark { is_end, state }) = mark else {
+        return Line::default();
+    };
+    let style = match state {
+        ThreadState::Pending => Style::new().fg(app.theme.palette.yellow),
+        ThreadState::Open => Style::new().fg(app.theme.palette.blue),
+        ThreadState::Resolved => app.theme.inactive_border,
+    };
+    Line::styled(if is_end { "●" } else { "│" }, style)
 }
 
 /// The columns beside a diff that mark its lines, such as those in the custom patch.

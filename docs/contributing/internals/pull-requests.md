@@ -57,6 +57,10 @@ GitHub's documentation says little about these, but its GraphQL API takes a rang
 
 `Gh::comment` adds to the user's pending review, of which GitHub allows one for each pull request, so the runner sends one thing at a time. If there is none, it starts one at the commit shown, and deletes it if GitHub then refuses the comment and nothing is in it. Comments are refused once the pull request has moved on from the commit shown, as its lines may be others. The box travels with the request, and opens again with the reason if it fails.
 
+The threads on the selected pull request are loaded with the list and each time another is selected, for the marks in the gutter (`reviews::Mark`). They come with the head they are on, and aren't shown over a diff of another. On a row with several, one that ends there comes first, then a pending one, then an open one. An entity's header gets no mark, as its span covers all its units. A thread across both sides is marked only at its ends, as only the whole diff says which lines lie between.
+
+`universal.remove` (`d`) deletes a pending comment on the selected rows. `Gh::delete_pending_comment` first checks that it is still pending, as it may have been submitted elsewhere and others may have read it. GitHub deletes the review itself with its last comment.
+
 ## Hosting services
 
 `poorgit-hosting` ports lazygit's `hosting_service`. It finds the service by the first domain the remote's URL contains: those lazygit knows (`github.com`, `bitbucket.org`, `gitlab.com`, `dev.azure.com`, `try.gitea.io`, `codeberg.org`), then those of `services`. `services` maps a domain in remote URLs, such as an SSH alias, to `provider:webDomain`. The provider is one of `github`, `bitbucket`, `gitlab`, `azuredevops`, `bitbucketServer`, `gitea` and `codeberg`, and the web domain may have a port. Branch names are escaped as Go's `url.QueryEscape` escapes them, so the URLs match lazygit's.

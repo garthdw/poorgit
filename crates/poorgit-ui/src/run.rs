@@ -1076,6 +1076,29 @@ impl Runner {
                     send(&sender, fetched);
                 });
             }
+            Effect::LoadReviewThreads(pull_request) => {
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let threads = github::Gh::from_env()
+                        .threads(&pull_request)
+                        .map_err(error_text);
+                    let id = pull_request.id;
+                    send(&sender, Message::ReviewThreadsLoaded { id, threads });
+                });
+            }
+            Effect::DeleteComment { repo, id } => {
+                let reviewing = self.reviewing.clone();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = {
+                        let _one_at_a_time = lock(&reviewing);
+                        github::Gh::from_env()
+                            .delete_pending_comment(&repo, &id)
+                            .map_err(error_text)
+                    };
+                    send(&sender, Message::CommentDeleted(result));
+                });
+            }
             Effect::Review(written) => {
                 let reviewing = self.reviewing.clone();
                 let sender = self.sender.clone();

@@ -10,7 +10,8 @@ use poorgit_git::{
     StashKind,
 };
 
-use poorgit_hosting::review::{Place, Reviewable, Verdict};
+use poorgit_hosting::HostedRepo;
+use poorgit_hosting::review::{Place, Reviewable, Thread, Verdict};
 
 use crate::app::{
     Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees,
@@ -193,6 +194,11 @@ pub enum Chosen {
     },
     /// Makes this remote's repository the one pull requests go into.
     SetGithubBaseRemote(String),
+    /// Asks whether to delete this comment of the pending review on `repo`.
+    DeleteComment {
+        repo: HostedRepo,
+        thread: Thread,
+    },
     /// Asks for the summary to submit the pending review with.
     SubmitReview(Reviewable, Verdict),
     /// Offers to reset the checked-out branch to `reference`, shown as `name`.
@@ -289,6 +295,11 @@ pub enum Confirmed {
     CheckoutCommit(String),
     Checkout(Checkout),
     DeleteTag(String),
+    /// Deletes comment `id` of the pending review on `repo`.
+    DeleteComment {
+        repo: HostedRepo,
+        id: String,
+    },
     RemoveRemote(String),
     Sync(SyncOp),
     /// Opens the worktree at the path.
