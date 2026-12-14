@@ -23,7 +23,7 @@ use poorgit_git::{
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::HostedRepo;
-use poorgit_hosting::github::{self, GithubRemote};
+use poorgit_hosting::github::{self, Fetched, GithubRemote};
 use poorgit_hosting::pull_request::{Comment, PullRequest, Reviewable, Thread, Threads, Verdict};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
@@ -45,7 +45,7 @@ use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
     Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
-use crate::pull_requests::{self, Fetch, Fetched, PullRequestDiff, PullRequests};
+use crate::pull_requests::{self, Fetch, PullRequestDiff, PullRequests};
 use crate::reviews::{self, Reviews};
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -618,7 +618,7 @@ pub enum Message {
     /// The pull requests an earlier run fetched, from the cache.
     PullRequestsCached(Result<Vec<PullRequest>, String>),
     /// What fetching the pull requests found, or why it failed.
-    PullRequestsFetched(Result<Fetched, String>),
+    PullRequestsFetched(Result<Fetched<Vec<PullRequest>>, String>),
     ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
     /// Where the diff between a pull request's commits starts, or why that can't be found.
     ReviewCommitsFetched {
@@ -4904,7 +4904,7 @@ impl App {
     fn reviews_loaded(&mut self, result: Result<Fetched<reviews::Loaded>, String>) -> Vec<Effect> {
         self.statuses.stop(LOADING_REVIEWS);
         let loaded = match result {
-            Ok(Fetched::PullRequests(loaded)) => Some(loaded),
+            Ok(Fetched::Found(loaded)) => Some(loaded),
             Ok(Fetched::NoRemotes) => {
                 self.notice = Some("No remote is on GitHub with gh logged in to its host".into());
                 None
@@ -17472,7 +17472,7 @@ diff --git a/file1 b/file1
     fn app_with_a_pull_request() -> App {
         let mut app = app_with_pull_requests();
         refresh_pull_requests(&mut app);
-        let fetched = Fetched::PullRequests(vec![fetched_pull_request("topic", "fork", 7)]);
+        let fetched = Fetched::Found(vec![fetched_pull_request("topic", "fork", 7)]);
         app.update(Message::PullRequestsFetched(Ok(fetched)));
         app
     }
@@ -17678,7 +17678,7 @@ diff --git a/file1 b/file1
         assert_eq!(fetch.branches, ["main", "topic"]);
         // Not while one is under way, nor for what was fetched.
         assert_eq!(refresh_pull_requests(&mut app), None);
-        let fetched = Fetched::PullRequests(vec![fetched_pull_request("topic", "fork", 7)]);
+        let fetched = Fetched::Found(vec![fetched_pull_request("topic", "fork", 7)]);
         app.update(Message::PullRequestsFetched(Ok(fetched)));
         assert_eq!(app.pull_requests.of("feature").map(|pr| pr.number), Some(7));
         assert_eq!(app.pull_requests.of("main"), None);
@@ -17752,7 +17752,7 @@ diff --git a/file1 b/file1
             state: poorgit_hosting::pull_request::State::Merged,
             ..fetched_pull_request("main", "fork", 6)
         };
-        let fetched = Fetched::PullRequests(vec![open.clone(), merged]);
+        let fetched = Fetched::Found(vec![open.clone(), merged]);
         let expected = branches::pull_request_header(&open, &app.theme.palette, None);
         assert_eq!(
             header(app.update(Message::PullRequestsFetched(Ok(fetched.clone())))),
@@ -17819,7 +17819,7 @@ diff --git a/file1 b/file1
 
     fn load_reviews(app: &mut App, numbers: &[u64]) -> Vec<Effect> {
         let pull_requests = numbers.iter().map(|&it| reviewable(app, it)).collect();
-        app.update(Message::ReviewsLoaded(Ok(Fetched::PullRequests(
+        app.update(Message::ReviewsLoaded(Ok(Fetched::Found(
             reviews::Loaded {
                 remote: "upstream".into(),
                 pull_requests,
@@ -18247,7 +18247,7 @@ diff --git a/file1 b/file1
         let mut app = app_loading_reviews();
         let mut long = reviewable(&app, 7);
         long.body = (1..=200).map(|row| format!("row {row}\n")).collect();
-        app.update(Message::ReviewsLoaded(Ok(Fetched::PullRequests(
+        app.update(Message::ReviewsLoaded(Ok(Fetched::Found(
             reviews::Loaded {
                 remote: "upstream".into(),
                 pull_requests: vec![long],

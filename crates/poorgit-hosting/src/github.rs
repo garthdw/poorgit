@@ -1,7 +1,7 @@
 //! The pull requests of a repository's branches on GitHub, fetched through `gh`, as lazygit's
 //! `GitHubCommands` fetches them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -47,7 +47,7 @@ impl GithubRemote {
 /// lazygit's `getGithubBaseRemote`: the remote whose repository pull requests are made into.
 /// That is the one `gh repo set-default` chose, `configured`, else the only one, else
 /// `upstream`, as the parent of a fork is often called.
-pub fn base_remote<'a>(
+fn base_remote<'a>(
     remotes: &'a [GithubRemote],
     configured: Option<&str>,
 ) -> Option<&'a GithubRemote> {
@@ -57,6 +57,16 @@ pub fn base_remote<'a>(
         (None, [only]) => Some(only),
         (None, _) => named("upstream"),
     }
+}
+
+/// What was fetched from the repository that pull requests go into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fetched<T> {
+    Found(T),
+    /// No remote is on GitHub with gh logged in to its host.
+    NoRemotes,
+    /// Several remotes are, and none of them is known to be the one pull requests go into.
+    AskBase(Vec<GithubRemote>),
 }
 
 /// GitHub's CLI, which holds the user's logins, and talks to GitHub with them.
@@ -79,7 +89,7 @@ impl Gh {
 
     /// Whether gh is installed and logged in to `host`. Neither is an error: without them there
     /// are just no pull requests to show.
-    pub fn is_logged_in(&self, host: &str) -> bool {
+    fn is_logged_in(&self, host: &str) -> bool {
         Command::new(&self.program)
             .args(["auth", "token", "--hostname", host])
             .stdin(Stdio::null())
@@ -87,6 +97,35 @@ impl Gh {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+    }
+
+    /// lazygit's `refreshGithubPullRequests`: what `fetch` gets from the one of `remotes` that pull
+    /// requests go into, of those gh is logged in to the hosts of. `configured` reads the one
+    /// `gh repo set-default` chose.
+    pub fn fetch_from_base<T>(
+        &self,
+        remotes: Vec<GithubRemote>,
+        configured: impl FnOnce() -> Result<Option<String>>,
+        fetch: impl FnOnce(&GithubRemote) -> Result<T>,
+    ) -> Result<Fetched<T>> {
+        let mut logged_in = HashMap::new();
+        let remotes: Vec<_> = remotes
+            .into_iter()
+            .filter(|remote| {
+                let host = &remote.repo.web_domain;
+                *logged_in
+                    .entry(host.clone())
+                    .or_insert_with(|| self.is_logged_in(host))
+            })
+            .collect();
+        if remotes.is_empty() {
+            return Ok(Fetched::NoRemotes);
+        }
+        let configured = configured()?;
+        Ok(match base_remote(&remotes, configured.as_deref()) {
+            Some(base) => Fetched::Found(fetch(base)?),
+            None => Fetched::AskBase(remotes),
+        })
     }
 
     /// lazygit's `FetchRecentPRs`: the newest few pull requests from each of `branches`, by
@@ -621,6 +660,49 @@ mod tests {
             .pull_requests(&repo, &["topic".into()])
             .map_err(|e| e.to_string());
         assert_eq!(error, Err("gh gave no answer within 100ms".into()));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fetches_from_the_base_of_the_remotes_gh_is_logged_in_to() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(dir.path(), "[ \"$4\" = github.com ]")?;
+        let remote = |name, host| GithubRemote {
+            name: String::from(name),
+            repo: HostedRepo {
+                provider: Provider::GitHub,
+                web_domain: String::from(host),
+                owner: "me".into(),
+                name: "repo".into(),
+                url: format!("https://{host}/me/repo"),
+            },
+        };
+        let (origin, other) = (
+            remote("origin", "github.com"),
+            remote("other", "github.com"),
+        );
+        let work = remote("upstream", "ghe.work");
+        let fetch = |remotes: &[&GithubRemote], configured: Option<&str>| {
+            gh.fetch_from_base(
+                remotes.iter().map(|&remote| remote.clone()).collect(),
+                || Ok(configured.map(str::to_owned)),
+                |base| Ok(base.name.clone()),
+            )
+        };
+        assert_eq!(fetch(&[&work], None)?, Fetched::NoRemotes);
+        assert_eq!(
+            fetch(&[&work, &origin], None)?,
+            Fetched::Found("origin".into())
+        );
+        assert_eq!(
+            fetch(&[&origin, &other], Some("other"))?,
+            Fetched::Found("other".into())
+        );
+        assert_eq!(
+            fetch(&[&origin, &work, &other], None)?,
+            Fetched::AskBase(vec![origin.clone(), other.clone()])
+        );
         Ok(())
     }
 

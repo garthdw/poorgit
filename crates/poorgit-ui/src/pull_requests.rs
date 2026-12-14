@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 
 use poorgit_diff::Kind;
 use poorgit_git::{Branch, Commit, CommitStatus, Remote};
-use poorgit_hosting::github::GithubRemote;
+use poorgit_hosting::github::{Fetched, GithubRemote};
 use poorgit_hosting::pull_request::{self, DiffLine, PullRequest, State, Tracking};
 
 /// What a fetch asks for: the newest pull requests from each of `branches`, by their names on
@@ -15,16 +15,6 @@ use poorgit_hosting::pull_request::{self, DiffLine, PullRequest, State, Tracking
 pub struct Fetch {
     pub remotes: Vec<GithubRemote>,
     pub branches: Vec<String>,
-}
-
-/// What a fetch found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fetched<T = Vec<PullRequest>> {
-    PullRequests(T),
-    /// No remote is on GitHub with gh logged in to its host.
-    NoRemotes,
-    /// Several remotes are, and none of them is known to be the one pull requests go into.
-    AskBase(Vec<GithubRemote>),
 }
 
 /// What the branches' pull requests follow from: each local branch's upstream, as its name,
@@ -235,14 +225,14 @@ impl PullRequests {
     /// no base remote.
     pub fn fetched(
         &mut self,
-        fetched: Fetched,
+        fetched: Fetched<Vec<PullRequest>>,
         branches: &[Branch],
         remotes: &[Remote],
     ) -> Result<Option<Vec<GithubRemote>>, String> {
         self.in_flight = false;
         self.answered = true;
         let ask = match fetched {
-            Fetched::PullRequests(pull_requests) => {
+            Fetched::Found(pull_requests) => {
                 self.fetched = pull_requests;
                 None
             }
