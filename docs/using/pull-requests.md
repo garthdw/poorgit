@@ -67,11 +67,11 @@ A mark beside the diff shows each comment: `●` on the line that it ends on, wh
 
 | Colour | Comment |
 |--------|---------|
-| Yellow | Pending, so only you can see it. |
+| Yellow | Pending, so only you can see it, or with a pending reply. |
 | Blue | Submitted, and not resolved. |
 | Grey | Resolved. |
 
-To delete a pending comment, select a line that it is on and press `d`. poorgit shows the comment and asks first.
+To delete a pending comment or reply, select a line that it is on and press `d`. poorgit shows the comment and asks first.
 
 poorgit marks the newest 100 comments, but not those on lines that have changed since. Press `G` in the list to read and reply to them on GitHub.
 

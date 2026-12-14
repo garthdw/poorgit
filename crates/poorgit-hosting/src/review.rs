@@ -43,11 +43,35 @@ pub struct Threads {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thread {
     pub place: Place,
-    pub state: ThreadState,
-    /// GitHub's node ID of the first comment.
-    pub comment: String,
-    /// What the first comment says.
+    pub is_resolved: bool,
+    /// The oldest first.
+    pub comments: Vec<Comment>,
+}
+
+impl Thread {
+    pub fn state(&self) -> ThreadState {
+        if self.comments.iter().any(|comment| comment.is_pending) {
+            ThreadState::Pending
+        } else if self.is_resolved {
+            ThreadState::Resolved
+        } else {
+            ThreadState::Open
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    /// GitHub's node ID.
+    pub id: String,
+    /// Empty once the account is deleted.
+    pub author: String,
+    /// When it was written, in seconds since the Unix epoch.
+    pub created: i64,
+    /// Markdown.
     pub body: String,
+    /// Whether it is in the user's pending review.
+    pub is_pending: bool,
 }
 
 /// Ordered by which matters most where several are on a line.
@@ -55,7 +79,7 @@ pub struct Thread {
 pub enum ThreadState {
     Resolved,
     Open,
-    /// In the user's pending review.
+    /// With a comment in the user's pending review.
     Pending,
 }
 
@@ -149,10 +173,30 @@ enum Subject {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CommentNode {
     id: String,
+    author: Option<Login>,
+    created_at: jiff::Timestamp,
     body: String,
     state: CommentState,
+}
+
+impl From<CommentNode> for Comment {
+    fn from(node: CommentNode) -> Self {
+        Self {
+            id: node.id,
+            author: login(node.author),
+            created: node.created_at.as_second(),
+            body: node.body,
+            is_pending: node.state == CommentState::Pending,
+        }
+    }
+}
+
+/// The name of an account, or nothing once it is deleted.
+fn login(account: Option<Login>) -> String {
+    account.map_or_else(String::new, |account| account.login)
 }
 
 #[derive(PartialEq, Deserialize)]
@@ -176,19 +220,13 @@ impl ThreadNode {
                 Some((first, last))
             }
         };
-        let comment = self.comments.nodes.into_iter().next()?;
         Some(Thread {
             place: Place {
                 path: self.path,
                 lines,
             },
-            state: match comment.state {
-                CommentState::Pending => ThreadState::Pending,
-                CommentState::Submitted if self.is_resolved => ThreadState::Resolved,
-                CommentState::Submitted => ThreadState::Open,
-            },
-            comment: comment.id,
-            body: comment.body,
+            is_resolved: self.is_resolved,
+            comments: self.comments.nodes.into_iter().map(Into::into).collect(),
         })
     }
 }
@@ -218,7 +256,7 @@ impl Gh {
                 repo: repo.clone(),
                 id: node.id,
                 pull_request: node.pull_request.into(),
-                author: node.author.map_or_else(String::new, |author| author.login),
+                author: login(node.author),
                 base: node.base_ref_oid,
                 head: node.head_ref_oid,
                 pending: node
@@ -230,7 +268,8 @@ impl Gh {
             .collect())
     }
 
-    /// The newest 100 threads of `pull_request`, those on lines since changed left out.
+    /// The newest 100 threads of `pull_request`, those on lines since changed left out, each with
+    /// its first 100 comments.
     pub fn threads(&self, pull_request: &Reviewable) -> Result<Threads> {
         #[derive(Deserialize)]
         struct Data {
@@ -249,7 +288,7 @@ impl Gh {
     headRefOid
     reviewThreads(last: 100) { nodes {
       path line startLine diffSide startDiffSide subjectType isResolved
-      comments(first: 1) { nodes { id body state } }
+      comments(first: 100) { nodes { id author { login } createdAt body state } }
     } }
   } }
 }",
@@ -737,40 +776,79 @@ esac"#;
 {"data": {"node": {"headRefOid": "head", "reviewThreads": {"nodes": [
   {"path": "a", "line": 9, "startLine": 9, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "LINE", "isResolved": false,
-   "comments": {"nodes": [{"id": "1", "body": "one line", "state": "PENDING"}]}},
+   "comments": {"nodes": [
+     {"id": "1", "author": {"login": "me"}, "createdAt": "1970-01-01T00:01:00Z",
+      "body": "one line", "state": "PENDING"}]}},
   {"path": "a", "line": 9, "startLine": 8, "diffSide": "RIGHT", "startDiffSide": "LEFT",
    "subjectType": "LINE", "isResolved": false,
-   "comments": {"nodes": [{"id": "2", "body": "range", "state": "SUBMITTED"}]}},
+   "comments": {"nodes": [
+     {"id": "2", "author": {"login": "me"}, "createdAt": "1970-01-01T00:02:00Z",
+      "body": "range", "state": "SUBMITTED"},
+     {"id": "5", "author": null, "createdAt": "1970-01-01T00:05:00Z",
+      "body": "reply", "state": "SUBMITTED"}]}},
   {"path": "a", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "LINE", "isResolved": false,
-   "comments": {"nodes": [{"id": "3", "body": "outdated", "state": "SUBMITTED"}]}},
+   "comments": {"nodes": [
+     {"id": "3", "author": {"login": "me"}, "createdAt": "1970-01-01T00:03:00Z",
+      "body": "outdated", "state": "SUBMITTED"}]}},
   {"path": "b", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "FILE", "isResolved": true,
-   "comments": {"nodes": [{"id": "4", "body": "file", "state": "SUBMITTED"}]}}
+   "comments": {"nodes": [
+     {"id": "4", "author": {"login": "me"}, "createdAt": "1970-01-01T00:04:00Z",
+      "body": "file", "state": "SUBMITTED"}]}}
 ]}}}}
 JSON"#,
         )?;
         let threads = gh.threads(&reviewed()?)?;
         assert_eq!(threads.head, "head");
-        let found: Vec<_> = threads
-            .threads
-            .iter()
-            .map(|thread| {
-                let Place { path, lines } = &thread.place;
-                (path.as_str(), *lines, thread.state, thread.body.as_str())
-            })
-            .collect();
+        let comment = |id: &str, author: &str, created, body: &str, is_pending| Comment {
+            id: id.into(),
+            author: author.into(),
+            created,
+            body: body.into(),
+            is_pending,
+        };
+        let thread = |path: &str, lines, is_resolved, comments| Thread {
+            place: Place {
+                path: path.into(),
+                lines,
+            },
+            is_resolved,
+            comments,
+        };
         assert_eq!(
-            found,
+            threads.threads,
             [
-                (
+                thread(
                     "a",
                     Some((New(9), New(9))),
-                    ThreadState::Pending,
-                    "one line"
+                    false,
+                    vec![comment("1", "me", 60, "one line", true)]
                 ),
-                ("a", Some((Old(8), New(9))), ThreadState::Open, "range"),
-                ("b", None, ThreadState::Resolved, "file"),
+                thread(
+                    "a",
+                    Some((Old(8), New(9))),
+                    false,
+                    vec![
+                        comment("2", "me", 120, "range", false),
+                        comment("5", "", 300, "reply", false)
+                    ]
+                ),
+                thread(
+                    "b",
+                    None,
+                    true,
+                    vec![comment("4", "me", 240, "file", false)]
+                ),
+            ]
+        );
+        let states: Vec<_> = threads.threads.iter().map(Thread::state).collect();
+        assert_eq!(
+            states,
+            [
+                ThreadState::Pending,
+                ThreadState::Open,
+                ThreadState::Resolved
             ]
         );
         Ok(())

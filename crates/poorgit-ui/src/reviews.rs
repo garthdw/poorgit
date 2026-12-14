@@ -220,7 +220,7 @@ impl Mark {
             .max()?;
         Some(Self {
             is_end,
-            state: thread.state,
+            state: thread.state(),
         })
     }
 }
@@ -380,9 +380,8 @@ mod tests {
                     path: "a".into(),
                     lines,
                 },
-                state: ThreadState::Open,
-                comment: String::new(),
-                body: String::new(),
+                is_resolved: false,
+                comments: Vec::new(),
             };
             rows.iter()
                 .map(|row| match Mark::of(&thread, std::slice::from_ref(row)) {

@@ -21,7 +21,7 @@ use poorgit_git::{
 use poorgit_graph::Graph;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::github::{GithubRemote, PullRequest};
-use poorgit_hosting::review::{Reviewable, Thread, ThreadState, Threads, Verdict};
+use poorgit_hosting::review::{Comment, Reviewable, Thread, Threads, Verdict};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
 use poorgit_term::Image;
@@ -3883,7 +3883,7 @@ impl App {
                     .then_some("Selected item is not a branch")
             }
             Action::DeleteComment => self
-                .selected_pending_threads()
+                .selected_pending_comments()
                 .is_empty()
                 .then_some("There is no pending comment here"),
             Action::OpenPullRequest => self
@@ -4824,8 +4824,8 @@ impl App {
         Some(rows.map(|row| lines.get(row).and_then(mark)).collect())
     }
 
-    /// The threads of the pending review on the selected rows of the pull request's diff.
-    fn selected_pending_threads(&self) -> Vec<&Thread> {
+    /// The threads on the selected rows of the pull request's diff.
+    fn selected_threads(&self) -> Vec<&Thread> {
         let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
             return Vec::new();
         };
@@ -4837,7 +4837,6 @@ impl App {
         self.reviews
             .threads_of(pull_request)
             .iter()
-            .filter(|thread| thread.state == ThreadState::Pending)
             .filter(|thread| {
                 let mut rows = selected.iter();
                 rows.any(|lines| reviews::Mark::of(thread, lines).is_some())
@@ -4845,35 +4844,46 @@ impl App {
             .collect()
     }
 
+    /// The comments of the pending review on the selected rows, each with its thread.
+    fn selected_pending_comments(&self) -> Vec<(&Thread, &Comment)> {
+        let threads = self.selected_threads().into_iter();
+        threads
+            .flat_map(|thread| thread.comments.iter().map(move |comment| (thread, comment)))
+            .filter(|(_, comment)| comment.is_pending)
+            .collect()
+    }
+
     fn delete_selected_comment(&mut self) {
         let Some(repo) = self.reviews.list.selected().map(|it| it.repo.clone()) else {
             return;
         };
-        let threads: Vec<Thread> = self
-            .selected_pending_threads()
-            .into_iter()
-            .cloned()
-            .collect();
-        if let [thread] = &threads[..] {
-            return self.confirm_deleting_comment(repo, thread);
+        let comments = self.selected_pending_comments();
+        if let [(_, comment)] = comments[..] {
+            let comment = comment.clone();
+            return self.confirm_deleting_comment(repo, comment);
         }
-        let items = threads.into_iter().map(|thread| {
+        let items = comments.into_iter().map(|(thread, comment)| {
             let place = reviews::place_name(&thread.place);
-            let text = thread.body.lines().next().unwrap_or_default();
+            let text = comment.body.lines().next().unwrap_or_default();
             let label = format!("{place}  {text}");
-            let repo = repo.clone();
-            (label, None, Chosen::DeleteComment { repo, thread })
+            let then = Chosen::DeleteComment {
+                repo: repo.clone(),
+                comment: comment.clone(),
+            };
+            (label, None, then)
         });
         let items: Vec<_> = items.collect();
         self.open_menu("Delete which pending comment?", items);
     }
 
-    fn confirm_deleting_comment(&mut self, repo: HostedRepo, thread: &Thread) {
-        let id = thread.comment.clone();
+    fn confirm_deleting_comment(&mut self, repo: HostedRepo, comment: Comment) {
         self.confirm(
             "Delete pending comment?",
-            &thread.body,
-            Confirmed::DeleteComment { repo, id },
+            comment.body,
+            Confirmed::DeleteComment {
+                repo,
+                id: comment.id,
+            },
         );
     }
 
@@ -8689,8 +8699,8 @@ impl App {
             }
             Chosen::CreatePullRequest { from, into } => self.create_pull_request(&from, &into),
             Chosen::SetGithubBaseRemote(remote) => vec![Effect::SetGithubBaseRemote(remote)],
-            Chosen::DeleteComment { repo, thread } => {
-                self.confirm_deleting_comment(repo, &thread);
+            Chosen::DeleteComment { repo, comment } => {
+                self.confirm_deleting_comment(repo, comment);
                 vec![]
             }
             Chosen::SubmitReview(pull_request, verdict) => {
@@ -11845,6 +11855,7 @@ pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
+    use poorgit_hosting::review::ThreadState;
     use poorgit_term::Row;
     use pretty_assertions::assert_eq;
     use std::ops::Range;
@@ -17292,9 +17303,18 @@ diff --git a/file1 b/file1
                 path: "file1".into(),
                 lines: Some((New(line), New(line))),
             },
-            state,
-            comment: format!("id of {body}"),
+            is_resolved: state == ThreadState::Resolved,
+            comments: vec![comment(body, state == ThreadState::Pending)],
+        }
+    }
+
+    fn comment(body: &str, is_pending: bool) -> Comment {
+        Comment {
+            id: format!("id of {body}"),
+            author: "somebody".into(),
+            created: 0,
             body: body.into(),
+            is_pending,
         }
     }
 
@@ -17396,12 +17416,9 @@ diff --git a/file1 b/file1
         assert_eq!(key(&mut app, "<enter>"), [expected]);
         assert_eq!(shown_status(&app).as_deref(), Some("Deleting"));
         app.update(Message::CommentDeleted(Ok(())));
-        threads_loaded(
-            &mut app,
-            7,
-            "head7",
-            vec![pending("one"), pending("two\nlines")],
-        );
+        let mut replied = thread(line, ThreadState::Open, "submitted");
+        replied.comments.push(comment("two\nlines", true));
+        threads_loaded(&mut app, 7, "head7", vec![pending("one"), replied]);
         key(&mut app, "d");
         assert_eq!(
             menu_labels(&app),

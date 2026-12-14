@@ -30,6 +30,7 @@ futures = "0.3.34"
 gix = { version = "0.91.0", default-features = false, features = ["status", "revision", "sha1", "sha256", "max-performance"] }
 hsluv = "0.3.1"
 insta = "1.49.0"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 libc = "0.2.191"
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c", default-features = false }
 md-5 = "0.11.0"

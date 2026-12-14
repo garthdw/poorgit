@@ -11,7 +11,7 @@ use poorgit_git::{
 };
 
 use poorgit_hosting::HostedRepo;
-use poorgit_hosting::review::{Place, Reviewable, Thread, Verdict};
+use poorgit_hosting::review::{Comment, Place, Reviewable, Verdict};
 
 use crate::app::{
     Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees,
@@ -197,7 +197,7 @@ pub enum Chosen {
     /// Asks whether to delete this comment of the pending review on `repo`.
     DeleteComment {
         repo: HostedRepo,
-        thread: Thread,
+        comment: Comment,
     },
     /// Asks for the summary to submit the pending review with.
     SubmitReview(Reviewable, Verdict),
