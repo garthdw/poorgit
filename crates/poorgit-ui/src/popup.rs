@@ -11,6 +11,9 @@ use poorgit_git::{
     StashKind,
 };
 
+use poorgit_hosting::HostedRepo;
+use poorgit_hosting::review::{Place, Reviewable, Thread, Verdict};
+
 use crate::app::{
     Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommentOn, CommitsOf, DiscardOp,
     LeftWorktrees, PatchToggle, RebaseOp, StashOp, SyncOp,
@@ -38,6 +41,7 @@ pub enum Popup {
         offset: usize,
     },
     CommitMessage(CommitMessage),
+    TextBox(TextBox),
     /// A line of text to type, such as a branch's name.
     Prompt {
         title: String,
@@ -50,6 +54,54 @@ pub enum Popup {
         input: TextInput,
     },
     Menu(Menu),
+}
+
+/// Several lines of text to type, such as a comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextBox {
+    /// Names what the text is for, and tells apart those kept to go on with.
+    pub title: String,
+    pub input: TextInput,
+    pub then: Written,
+    /// Why what was typed couldn't be sent, if it has been tried.
+    pub failed: Option<String>,
+}
+
+/// What sending the text of a `TextBox` does with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Written {
+    /// Adds it as a comment to the pending review.
+    ReviewComment {
+        pull_request: Reviewable,
+        place: Place,
+    },
+    /// Submits the pending review with it as the summary.
+    Review {
+        pull_request: Reviewable,
+        verdict: Verdict,
+    },
+}
+
+impl Written {
+    /// What the options bar calls it.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Written::ReviewComment { .. } => "Add comment",
+            Written::Review { .. } => "Submit review",
+        }
+    }
+
+    /// Why it needs some text, if it does.
+    pub fn refuses_empty(&self) -> Option<&'static str> {
+        match self {
+            Written::ReviewComment { .. } => Some("A comment needs some text"),
+            Written::Review {
+                verdict: Verdict::RequestChanges,
+                ..
+            } => Some("Say which changes you request"),
+            Written::Review { .. } => None,
+        }
+    }
 }
 
 /// lazygit's menu: choices to pick from, each perhaps with a key that picks it at once.
@@ -155,6 +207,13 @@ pub enum Chosen {
     },
     /// Makes this remote's repository the one pull requests go into.
     SetGithubBaseRemote(String),
+    /// Asks whether to delete this comment of the pending review on `repo`.
+    DeleteComment {
+        repo: HostedRepo,
+        thread: Thread,
+    },
+    /// Asks for the summary to submit the pending review with.
+    SubmitReview(Reviewable, Verdict),
     /// Offers to reset the checked-out branch to `reference`, shown as `name`.
     ResetTo {
         name: String,
@@ -251,6 +310,11 @@ pub enum Confirmed {
     CheckoutCommit(String),
     Checkout(Checkout),
     DeleteTag(String),
+    /// Deletes comment `id` of the pending review on `repo`.
+    DeleteComment {
+        repo: HostedRepo,
+        id: String,
+    },
     RemoveRemote(String),
     Sync(SyncOp),
     /// Opens the worktree at the path.

@@ -716,6 +716,7 @@ pub struct BranchesKeys {
     pub copy_pull_request_url: Keybinding,
     /// Opens the selected branch's pull request, fetched from GitHub.
     pub open_pull_request_in_browser: Keybinding,
+    pub submit_review: Keybinding,
 }
 
 impl Default for BranchesKeys {
@@ -734,6 +735,7 @@ impl Default for BranchesKeys {
             view_pull_request_options: keys(&["O"]),
             copy_pull_request_url: keys(&["<ctrl+y>"]),
             open_pull_request_in_browser: keys(&["G"]),
+            submit_review: keys(&["S"]),
         }
     }
 }
@@ -848,8 +850,8 @@ pub struct MainKeys {
     pub stage_entity: Keybinding,
     pub stage_change_unit: Keybinding,
     pub show_consumers: Keybinding,
-    /// Gives a comment on the selected lines to a coding agent.
-    pub comment_to_agent: Keybinding,
+    /// Comments on the selected lines: to a coding agent, or in the review of a pull request.
+    pub comment: Keybinding,
     /// Keeps both sides of the selected conflict.
     pub pick_both_hunks: Keybinding,
 }
@@ -865,7 +867,7 @@ impl Default for MainKeys {
             stage_entity: keys(&["s"]),
             stage_change_unit: keys(&["u"]),
             show_consumers: keys(&["i"]),
-            comment_to_agent: keys(&["t"]),
+            comment: keys(&["t"]),
             pick_both_hunks: keys(&["b"]),
         }
     }

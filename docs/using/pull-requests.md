@@ -1,6 +1,6 @@
 ---
 title: Pull requests
-description: See your branches' GitHub pull requests, open them, and create new ones.
+description: See your branches' GitHub pull requests, open them, create new ones, and review the open ones.
 page_type: guide
 weight: 50
 ---
@@ -40,3 +40,49 @@ If nothing shows, run `gh auth status`. The [command log](command-log.md) holds 
 Press `G` on a branch to open its pull request in your browser. In the commits panel, `G` opens that of the current branch.
 
 In the diff of a pushed commit, `G` opens the pull request at the selected line.
+
+## Review a pull request
+
+### Find it
+
+With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 50 most recently updated open pull requests. Press `3` to focus the branches panel, then `[` to switch to the tab.
+
+Select a pull request to see the diff that GitHub shows for it. poorgit fetches its commits the first time, without checking them out or adding a branch. Press `<enter>` to move into the diff, and `<esc>` to go back.
+
+The marks are those of [your branches' pull requests](#see-your-pull-requests). Press `R` to load the list again, or `/` to filter it by title, author or number.
+
+### Comment on it
+
+In the diff, select some lines, a change unit or an entity, then press `t`. Type the comment, and press `<cmd+enter>` or `<ctrl+s>` to send it. `<enter>` starts a new line.
+
+A comment on a change unit or entity goes on its new lines. If it only deletes lines, the comment goes on those. Select a file's header to comment on the whole file.
+
+Comments go into your pending review, which only you can see. The list shows how many comments are pending. If you close the box with `<esc>`, the text is there when you press `t` in the same place. If GitHub refuses the comment, the box opens again with the reason.
+
+GitHub only takes comments on changed lines and the 3 lines around them. If the pull request has new commits, press `R` to see them before you comment.
+
+### See and delete comments
+
+A mark beside the diff shows each comment: `●` on the line that it ends on, which is where GitHub shows it, and `│` on the lines above. The colour shows its state:
+
+| Colour | Comment |
+|--------|---------|
+| Yellow | Pending, so only you can see it. |
+| Blue | Submitted, and not resolved. |
+| Grey | Resolved. |
+
+To delete a pending comment, select a line that it is on and press `d`. poorgit shows the comment and asks first.
+
+poorgit marks the newest 100 comments, but not those on lines that have changed since. Press `G` in the list to read and reply to them on GitHub.
+
+### Submit the review
+
+Press `S`, in the list or in the diff, and choose how to submit your pending review:
+
+| Key | Verdict |
+|-----|---------|
+| `c` | Comment, without approving or asking for changes. |
+| `a` | Approve. |
+| `r` | Request changes. |
+
+Then type a summary. You can leave it empty, unless you request changes or have no pending comments. GitHub doesn't let you approve your own pull request, or request changes to it.

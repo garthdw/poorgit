@@ -12,7 +12,7 @@ weight: 50
 - [Comments to agents](agents.md): send a comment on a diff to a coding agent.
 - [Commits](commits.md): commit, reword, squash, reorder and rebase.
 - [Branches](branches.md): check out, push, pull, merge and delete.
-- [Pull requests](pull-requests.md): see and open them from a branch.
+- [Pull requests](pull-requests.md): see and open them from a branch, and review the open ones.
 - [Merge conflicts](conflicts.md): resolve them, then continue.
 - [Custom patches](patches.md): move part of a commit somewhere else.
 - [Undo and reset](undo-and-reset.md): take back what you did.

@@ -35,6 +35,32 @@ As in lazygit, `G` opens the selected branch's pull request in the branches pane
 
 Focused on the diff of commits, from the commits panel, a local branch's commits or the files of a commit of either, `G` opens the pull request's `/changes/` page for those commits at the selected line, as the fork's `openPullRequestAtSelectedLine` does. A single commit is named by its hash, and a range as the commit it starts after, or `BASE` where it starts where the pull request does, then its newest commit. The line is `#diff-<SHA-256 of the path>`, then `R` and the new file's line for an added or unchanged line or a hunk header, or `L` and the old file's for a deleted one; a row that is no line of the file, such as the header naming it, opens the file. In a stack of branches, each with a pull request, the commits are in the pull request of the branch the newest of them is on. `G` is refused for commits in several pull requests, a branch with none, and commits the pull request doesn't hold: those not pushed. It isn't offered over other diffs, such as the working tree's, which no pull request shows. lazygit also refuses it in diffing mode and over the custom patch, which poorgit doesn't have or doesn't show.
 
+## Browsing the open ones
+
+The last tab of the branches panel lists the 50 open pull requests of the base remote's repository that were updated last. lazygit has no such tab. `reviews.rs` in `poorgit-ui` holds the list, and `review.rs` in `poorgit-hosting` asks for it. It is loaded on switching to the tab, on `R` there, and after the menu above chooses a base remote, never two at once. Nothing is cached. The selected one stays selected by its number, as each comment or push moves a pull request to the top.
+
+GitHub's diff is from the merge base of the base and head branches to the head, so `Commands::fetch_merge_base` finds that commit, after fetching both tips by hash if either is missing. No ref keeps them, so `git gc` may drop them later, and they are then fetched again. Only the selected pull request's commits are fetched, one fetch at a time, so moving through the list doesn't fetch each one passed. The fetch doesn't hold the repository, which can be refreshed and changed meanwhile. One that fails shows why, and is tried again once the list is loaded again.
+
+The diff is a `Source::CommitRange`, drawn as the diff of a range of commits is. The commits needn't be on any local branch, so discarding lines from them and opening the branch's pull request at a line aren't offered there.
+
+## Reviewing
+
+`main.comment` (`t`) comments on the selected rows of a pull request's diff, and `branches.submitReview` (`S`) submits the review. `main.comment` is meant to be the one key for commenting on any diff, whoever the comment is for. The box it opens, `Popup::TextBox`, is generic too: what its text is for is its `Written`.
+
+`reviews::place_of` maps the rows to the lines that GitHub takes a comment on, `RIGHT` for the new file's and `LEFT` for the old one's:
+
+- **Lines** are the first and last one selected, which may be on different sides, as from a deleted line to an added one.
+- **Change units and entities** are the first to the last of their new lines. Starting from a deletion would take in the neighbouring units' changes, as git puts a hunk's deletions first. Only where nothing is added are they the old lines.
+- **A file's header** is the file.
+
+GitHub's documentation says little about these, but its GraphQL API takes a range across sides and hunks. It refuses one that runs backwards, or a line outside the 3 lines of context it shows, by giving no thread and no error.
+
+`Gh::comment` adds to the user's pending review, of which GitHub allows one for each pull request, so the runner sends one thing at a time. If there is none, it starts one at the commit shown, and deletes it if GitHub then refuses the comment and nothing is in it. Comments are refused once the pull request has moved on from the commit shown, as its lines may be others. The box travels with the request, and opens again with the reason if it fails.
+
+The threads on the selected pull request are loaded with the list and each time another is selected, for the marks in the gutter (`reviews::Mark`). They come with the head they are on, and aren't shown over a diff of another. On a row with several, one that ends there comes first, then a pending one, then an open one. An entity's header gets no mark, as its span covers all its units. A thread across both sides is marked only at its ends, as only the whole diff says which lines lie between.
+
+`universal.remove` (`d`) deletes a pending comment on the selected rows. `Gh::delete_pending_comment` first checks that it is still pending, as it may have been submitted elsewhere and others may have read it. GitHub deletes the review itself with its last comment.
+
 ## Hosting services
 
 `poorgit-hosting` ports lazygit's `hosting_service`. It finds the service by the first domain the remote's URL contains: those lazygit knows (`github.com`, `bitbucket.org`, `gitlab.com`, `dev.azure.com`, `try.gitea.io`, `codeberg.org`), then those of `services`. `services` maps a domain in remote URLs, such as an SSH alias, to `provider:webDomain`. The provider is one of `github`, `bitbucket`, `gitlab`, `azuredevops`, `bitbucketServer`, `gitea` and `codeberg`, and the web domain may have a port. Branch names are escaped as Go's `url.QueryEscape` escapes them, so the URLs match lazygit's.

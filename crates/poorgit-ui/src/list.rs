@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 use poorgit_git::{
     Branch, Commit, ReflogEntry, Remote, RemoteBranch, Submodule, Tag, Worktree, short_hash,
 };
+use poorgit_hosting::review::Reviewable;
 use poorgit_search::Filter;
 
 use crate::popup::MenuItem;
@@ -78,6 +79,19 @@ impl Entry for RemoteBranch {
 impl Entry for Tag {
     fn fields(&self) -> Vec<&str> {
         vec![&self.name, &self.message]
+    }
+}
+
+impl Entry for Reviewable {
+    fn fields(&self) -> Vec<&str> {
+        let pull_request = &self.pull_request;
+        // Its URL ends in its number.
+        let number = pull_request.url.rsplit('/').next();
+        [&pull_request.title, &self.author]
+            .into_iter()
+            .map(String::as_str)
+            .chain(number)
+            .collect()
     }
 }
 
@@ -253,6 +267,24 @@ impl<T: Entry> Listed<T> {
         let len = self.len();
         self.list.clamp_selection(len);
         self.list.clamp(len, height);
+    }
+
+    /// Replaces the items, keeping the one selected, by its `key`, wherever it is now.
+    pub fn set_keeping<K: PartialEq>(
+        &mut self,
+        items: Vec<T>,
+        height: usize,
+        key: impl Fn(&T) -> K,
+    ) {
+        let selected = self.selected().map(&key);
+        self.set(items, height);
+        let row = self
+            .shown_from(0)
+            .position(|item| Some(key(item)) == selected);
+        if let Some(row) = row {
+            let len = self.len();
+            self.list.select(row, len, height);
+        }
     }
 
     /// Shows only the items whose `on` match `filter`, or all of them, keeping the selected item

@@ -15,6 +15,7 @@ mod pane;
 mod popup;
 mod pull_requests;
 mod restore;
+mod reviews;
 mod run;
 mod search;
 mod selection;

@@ -110,7 +110,7 @@ pub fn branch_line(
 }
 
 /// A pull request's icon in its state's colour, or for an open one with checks, their state's.
-fn pull_request_icon(
+pub fn pull_request_icon(
     pull_request: &PullRequest,
     theme: &Theme,
     icons: Option<Icons>,
@@ -128,7 +128,7 @@ fn pull_request_icon(
 }
 
 /// The colour GitHub gives a pull request's state, as lazygit's `WithPrColor` has it.
-fn state_color(state: State) -> Color {
+pub fn state_color(state: State) -> Color {
     Color::from_u32(match state {
         State::Open => 0x438440,
         State::Closed => 0xc9453c,

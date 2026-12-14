@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use regex::Regex;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -213,23 +214,46 @@ impl Gh {
     }
 
     fn request(&self, repo: &HostedRepo, branches: &[String]) -> Result<Vec<PullRequest>> {
+        let names: Vec<String> = (1..=branches.len())
+            .map(|index| format!("branch{index}"))
+            .collect();
+        let variables: Vec<(&str, &str)> = [("owner", &repo.owner), ("repo", &repo.name)]
+            .into_iter()
+            .chain(
+                names
+                    .iter()
+                    .zip(branches)
+                    .map(|(name, branch)| (name.as_str(), branch)),
+            )
+            .map(|(name, value)| (name, value.as_str()))
+            .collect();
+        let found = self.graphql(&repo.web_domain, &query(branches.len()), &variables)?;
+        Ok(pull_requests_in(found))
+    }
+
+    /// What GitHub's GraphQL API on `host` answers `query` with, given its string `variables`.
+    pub(crate) fn graphql<T: DeserializeOwned>(
+        &self,
+        host: &str,
+        query: &str,
+        variables: &[(&str, &str)],
+    ) -> Result<T> {
         let mut command = Command::new(&self.program);
         command
-            .args(["api", "graphql", "--hostname", &repo.web_domain])
+            .args(["api", "graphql", "--hostname", host])
             .arg("-f")
-            .arg(format!("query={}", query(branches.len())))
-            .arg("-f")
-            .arg(format!("owner={}", repo.owner))
-            .arg("-f")
-            .arg(format!("repo={}", repo.name));
-        for (index, branch) in branches.iter().enumerate() {
-            command
-                .arg("-f")
-                .arg(format!("branch{}={branch}", index + 1));
+            .arg(format!("query={query}"));
+        for (name, value) in variables {
+            command.arg("-f").arg(format!("{name}={value}"));
         }
         parse_response(&output_within(command, self.timeout)?)
     }
 }
+
+/// What to ask of a pull request for a `Node`.
+pub(crate) const NODE_FIELDS: &str = "title headRefName state number url isDraft \
+     headRef { target { ... on Commit { statusCheckRollup { state } } } } \
+     headRepositoryOwner { login }";
 
 /// lazygit's `fetchPullRequestsQuery`, a field `a1`, `a2` and so on for each branch, given as
 /// `$branch1`, `$branch2` and so on. A branch may have several, from different forks, which
@@ -252,30 +276,19 @@ fn query(branches: usize) -> String {
 {fields}  }}
 }}
 fragment pullRequests on PullRequestConnection {{
-  edges {{
-    node {{
-      title
-      headRefName
-      state
-      number
-      url
-      isDraft
-      headRef {{ target {{ ... on Commit {{ statusCheckRollup {{ state }} }} }} }}
-      headRepositoryOwner {{ login }}
-    }}
-  }}
+  edges {{ node {{ {NODE_FIELDS} }} }}
 }}
 "
     )
 }
 
 #[derive(Deserialize)]
-struct Response {
-    data: Data,
+struct Response<T> {
+    data: T,
 }
 
 #[derive(Deserialize)]
-struct Data {
+struct Found {
     repository: BTreeMap<String, Connection>,
 }
 
@@ -291,7 +304,7 @@ struct Edge {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Node {
+pub(crate) struct Node {
     title: String,
     head_ref_name: String,
     state: ApiState,
@@ -330,22 +343,30 @@ struct Rollup {
 }
 
 #[derive(Deserialize)]
-struct Login {
-    login: String,
+pub(crate) struct Login {
+    pub(crate) login: String,
 }
 
-/// lazygit's `parsePullRequestsResponse`, a draft counting as such until it is closed.
-fn parse_response(response: &[u8]) -> Result<Vec<PullRequest>> {
-    let response: Response =
-        serde_json::from_slice(response).context("reading GitHub's pull requests")?;
-    let nodes = response
-        .data
+fn parse_response<T: DeserializeOwned>(response: &[u8]) -> Result<T> {
+    let response: Response<T> =
+        serde_json::from_slice(response).context("reading GitHub's response")?;
+    Ok(response.data)
+}
+
+/// lazygit's `parsePullRequestsResponse`.
+fn pull_requests_in(found: Found) -> Vec<PullRequest> {
+    found
         .repository
         .into_values()
         .flat_map(|connection| connection.edges)
-        .map(|edge| edge.node);
-    Ok(nodes
-        .map(|node| PullRequest {
+        .map(|edge| edge.node.into())
+        .collect()
+}
+
+impl From<Node> for PullRequest {
+    /// A draft counts as such until it is closed.
+    fn from(node: Node) -> Self {
+        Self {
             head_ref_name: node.head_ref_name,
             head_owner: node
                 .head_repository_owner
@@ -363,8 +384,8 @@ fn parse_response(response: &[u8]) -> Result<Vec<PullRequest>> {
                 .and_then(|head| head.target?.status_check_rollup)
                 .map(|rollup| rollup.state),
             url: node.url,
-        })
-        .collect())
+        }
+    }
 }
 
 /// Runs `command` for its standard output, killing it once `timeout` has passed.
@@ -491,6 +512,19 @@ impl PullRequest {
     }
 }
 
+/// A `gh` that runs the shell `script`, kept in `dir`.
+#[cfg(all(test, unix))]
+pub(crate) fn fake_gh(dir: &Path, script: &str) -> Result<Gh> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join("gh");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}"))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(Gh {
+        program: path.into(),
+        timeout: Duration::from_secs(5),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,7 +614,7 @@ mod tests {
   }
 }"#;
         assert_eq!(
-            parse_response(response)?,
+            pull_requests_in(parse_response(response)?),
             [
                 PullRequest {
                     head_ref_name: "feature".into(),
@@ -611,8 +645,9 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(parse_response(br#"{"data":{"repository":{}}}"#)?, []);
-        assert!(parse_response(br#"{"data":"#).is_err());
+        let none = parse_response(br#"{"data":{"repository":{}}}"#)?;
+        assert_eq!(pull_requests_in(none), []);
+        assert!(parse_response::<Found>(br#"{"data":"#).is_err());
         Ok(())
     }
 
@@ -736,18 +771,6 @@ mod tests {
             found,
             [("origin", "github.com", "me"), ("work", "ghe.work", "team")]
         );
-    }
-
-    #[cfg(unix)]
-    fn fake_gh(dir: &Path, script: &str) -> Result<Gh> {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = dir.join("gh");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}"))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        Ok(Gh {
-            program: path.into(),
-            timeout: Duration::from_secs(5),
-        })
     }
 
     #[cfg(unix)]

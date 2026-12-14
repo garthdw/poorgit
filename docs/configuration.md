@@ -181,12 +181,12 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 |---------|-------|
 | `universal` | `quit`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `extrasMenu`, `startSearch`, `nextMatch`, `prevMatch` |
 | `files` | `toggleTreeView`, `collapseAll`, `expandAll`, `commitChanges`, `commitChangesWithoutHook`, `amendLastCommit`, `commitChangesWithEditor`, `fetch`, `stashAllChanges`, `viewStashOptions`, `viewResetOptions`, `openMergeOptions`, `toggleStagedAll`, `confirmDiscard` |
-| `branches` | `checkoutBranchByName`, `checkoutPreviousBranch`, `renameBranch`, `pushTag`, `fetchRemote`, `fastForward`, `rebaseBranch`, `mergeIntoCurrentBranch`, `setUpstream`, `createPullRequest`, `viewPullRequestOptions`, `copyPullRequestURL`, `openPullRequestInBrowser` |
+| `branches` | `checkoutBranchByName`, `checkoutPreviousBranch`, `renameBranch`, `pushTag`, `fetchRemote`, `fastForward`, `rebaseBranch`, `mergeIntoCurrentBranch`, `setUpstream`, `createPullRequest`, `viewPullRequestOptions`, `copyPullRequestURL`, `openPullRequestInBrowser`, `submitReview` |
 | `commits` | `tagCommit`, `squashDown`, `markCommitAsFixup`, `pickCommit`, `renameCommit`, `renameCommitWithEditor`, `setFixupMessage`, `createFixupCommit`, `squashAboveCommits`, `moveDownCommit`, `moveUpCommit`, `amendToCommit`, `startInteractiveRebase`, `markCommitAsBaseForRebase`, `cherryPickCopy`, `pasteCommits`, `resetCherryPick`, `revertCommit`, `viewResetOptions`, `resetCommitAuthor`, `openPullRequestInBrowser` |
 | `amendAttribute` | `resetAuthor`, `setAuthor`, `addCoAuthor` |
 | `commitFiles` | `checkoutCommitFile` |
 | `stash` | `popStash`, `renameStash` |
-| `main` | `prevHunk`, `nextHunk`, `prevFile`, `nextFile`, `toggleSelectHunk`, `stageEntity`, `stageChangeUnit`, `showConsumers`, `commentToAgent`, `pickBothHunks` |
+| `main` | `prevHunk`, `nextHunk`, `prevFile`, `nextFile`, `toggleSelectHunk`, `stageEntity`, `stageChangeUnit`, `showConsumers`, `comment`, `pickBothHunks` |
 
 ## What poorgit remembers
 
