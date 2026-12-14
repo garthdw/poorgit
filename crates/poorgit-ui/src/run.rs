@@ -1350,6 +1350,10 @@ fn send_review(written: &TextBox) -> Result<()> {
             pull_request,
             place,
         } => gh.comment(pull_request, place, text),
+        Written::Reply(reader) => {
+            let thread = reader.thread().context("no comment to reply to")?;
+            gh.reply(&reader.pull_request, &thread.id, text)
+        }
         Written::Review {
             pull_request,
             verdict,

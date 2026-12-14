@@ -1,4 +1,6 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,7 +23,7 @@ use poorgit_git::{
 use poorgit_graph::Graph;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::github::{GithubRemote, PullRequest};
-use poorgit_hosting::review::{Reviewable, Thread, ThreadState, Threads, Verdict};
+use poorgit_hosting::review::{Comment, Reviewable, Thread, Threads, Verdict};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
 use poorgit_term::Image;
@@ -40,7 +42,7 @@ use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
-    Prompted, PullRequestInto, Purpose, TextBox, Written,
+    Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
 use crate::pull_requests::{self, Fetch, Fetched, PullRequestDiff, PullRequests};
 use crate::reviews::{self, Reviews};
@@ -156,6 +158,11 @@ pub enum Action {
     /// Discards the selected lines, or unstages them in the staged pane.
     DiscardLines,
     ShowConsumers,
+    ReadComments,
+    /// Reviews the selected pull request's diff.
+    Review,
+    /// Goes from the comment selected in the comments tab to its lines in the diff.
+    GoToComment,
     Comment,
     DeleteComment,
     SubmitReview,
@@ -357,6 +364,9 @@ impl Action {
             Action::StageEntity => "Stage entity",
             Action::StageChangeUnit => "Stage change unit",
             Action::ShowConsumers => "Show consumers",
+            Action::ReadComments => "Read comments",
+            Action::Review => "Review",
+            Action::GoToComment => "Go to the comment's lines",
             Action::Comment => "Comment",
             Action::DeleteComment => "Delete pending comment",
             Action::SubmitReview => "Submit review",
@@ -1315,6 +1325,7 @@ pub fn operation_words(operation: Operation) -> OperationWords {
 }
 
 /// Why a branch's pull request can't be acted on, as lazygit's `NoPullRequestForBranch`.
+const NO_COMMENTS: &str = "There are no comments to read";
 const NO_PULL_REQUEST: &str = "No pull request found for this branch";
 
 /// Asks whether to continue a rebase that goes on without `merge`, aborted in it.
@@ -1650,7 +1661,7 @@ impl Effect {
 /// What opens once the popup in use is closed.
 #[derive(Debug, PartialEq, Eq)]
 enum Waiting {
-    Popup(Popup),
+    Popup(Box<Popup>),
     /// Asks before `then` loses what it does, if `head` is still what is checked out.
     Losing {
         then: Confirmed,
@@ -2139,7 +2150,7 @@ impl App {
                     self.open(popup);
                 } else {
                     // Before anything else, as git waits for the answer.
-                    self.waiting.push_front(Waiting::Popup(popup));
+                    self.waiting.push_front(Waiting::Popup(Box::new(popup)));
                     let toast = "git needs credentials, asked for once this is closed".into();
                     return vec![self.toast(toast, status::Kind::Toast)];
                 }
@@ -2864,6 +2875,7 @@ impl App {
             if self.pane(pane).selection.is_none() {
                 self.establish_selection(pane);
             }
+            effects.extend(self.go_to_thread());
             match once_read {
                 Some(to) if done => effects.extend(self.select_in_pane(to)),
                 Some(_) => {
@@ -2984,8 +2996,9 @@ impl App {
                 Some(Reviewable { pull_request, .. }) => {
                     let showing = self
                         .selected_breadcrumb(pane)
+                        .filter(|_| self.review_page().is_none())
                         .unwrap_or_else(|| pull_request.title.clone());
-                    format!("Pull request #{} · {showing}", pull_request.number)
+                    format!("#{} · {showing}", pull_request.number)
                 }
                 None => "Pull request".to_owned(),
             };
@@ -3071,6 +3084,17 @@ impl App {
             .map(|(_, action)| action)
     }
 
+    /// The tab of the pull request selected to review that the main pane shows, if it is over one.
+    pub fn review_tab(&self) -> Option<reviews::Tab> {
+        (self.view(self.focused) == View::PullRequests && self.reviews.list.selected().is_some())
+            .then_some(self.reviews.tab)
+    }
+
+    /// The tab shown in place of a diff, if one is.
+    pub fn review_page(&self) -> Option<reviews::Tab> {
+        self.review_tab().filter(|&tab| tab != reviews::Tab::Diff)
+    }
+
     /// The keys of what has focus, and the universal keys, with what each does.
     fn bindings(&self) -> (Bindings<'_>, Bindings<'_>) {
         let keys = &self.config.keybinding;
@@ -3096,6 +3120,10 @@ impl App {
         .into_iter()
         .filter(|_| self.shown_merge().is_some())
         .map(|(binding, key)| (binding, Action::Merge(key)));
+        let review_tabs = [
+            (&universal.next_tab, Action::NextTab),
+            (&universal.prev_tab, Action::PrevTab),
+        ];
         let focused: Bindings = if self.command_log.focused {
             [
                 (&universal.prev_item, LogMove::Up),
@@ -3109,6 +3137,24 @@ impl App {
             .into_iter()
             .chain([(&universal.return_, Action::LeaveCommandLog)])
             .collect()
+        } else if self.main_focused && self.review_page().is_some() {
+            let comment_keys = [
+                (&universal.go_into, Action::GoToComment),
+                (&keys.main.comment, Action::Comment),
+                (&universal.remove, Action::DeleteComment),
+            ];
+            comment_keys
+                .into_iter()
+                .filter(|_| self.reviews.tab == reviews::Tab::Comments)
+                .chain(review_tabs)
+                .chain([
+                    (&keys.branches.submit_review, Action::SubmitReview),
+                    (
+                        &keys.branches.open_pull_request_in_browser,
+                        Action::OpenPullRequest,
+                    ),
+                ])
+                .collect()
         } else if self.main_focused {
             merge_keys
                 .chain([
@@ -3146,12 +3192,14 @@ impl App {
                 .chain(
                     (self.view(self.focused) == View::PullRequests)
                         .then_some([
+                            (&universal.go_into, Action::ReadComments),
                             (&keys.main.comment, Action::Comment),
                             (&universal.remove, Action::DeleteComment),
                             (&keys.branches.submit_review, Action::SubmitReview),
                         ])
                         .into_iter()
-                        .flatten(),
+                        .flatten()
+                        .chain(self.review_tab().map(|_| review_tabs).into_iter().flatten()),
                 )
                 .chain(self.shows_commit_diff().then_some((
                     &keys.commits.open_pull_request_in_browser,
@@ -3304,6 +3352,7 @@ impl App {
         const DISMISS_RANGE: &str = "Dismiss range select";
         if self.main_focused {
             let selection = self.pane(self.focused_pane).selection;
+            let selection = selection.filter(|_| self.review_page().is_none());
             return Some(match selection.map(|selection| selection.mode) {
                 Some(selection::Mode::Range { .. }) => DISMISS_RANGE,
                 Some(selection::Mode::Hunk {
@@ -3535,7 +3584,7 @@ impl App {
                 (&universal.go_into, Action::OpenBranchCommits, None),
             ],
             View::PullRequests => vec![
-                (&universal.go_into, Action::FocusMainView, Some("Review")),
+                (&universal.go_into, Action::Review, Some("Review")),
                 (
                     &keys.branches.submit_review,
                     Action::SubmitReview,
@@ -3882,8 +3931,27 @@ impl App {
                 (self.branches.selected()?.revision().is_none())
                     .then_some("Selected item is not a branch")
             }
+            Action::ReadComments => self
+                .threads_under_review()
+                .iter()
+                .all(|thread| thread.is_outdated)
+                .then_some(NO_COMMENTS),
+            Action::GoToComment | Action::Comment
+                if self.review_page() == Some(reviews::Tab::Comments) =>
+            {
+                match self.reviews.selected_item() {
+                    None => Some(NO_COMMENTS),
+                    Some(reviews::Item::Remark(_)) if action == Action::Comment => {
+                        Some("Only comments on the diff can be replied to here")
+                    }
+                    Some(reviews::Item::Remark(_)) => Some("This is not on a line of the diff"),
+                    Some(reviews::Item::Thread(thread)) => (action == Action::GoToComment
+                        && thread.is_outdated)
+                        .then_some("Its lines have changed since, so the diff no longer has them"),
+                }
+            }
             Action::DeleteComment => self
-                .selected_pending_threads()
+                .selected_pending_comments()
                 .is_empty()
                 .then_some("There is no pending comment here"),
             Action::OpenPullRequest => self
@@ -3959,6 +4027,32 @@ impl App {
         }
         match action {
             Action::Quit => self.quit = true,
+            Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
+                if self.main_focused && self.review_page() == Some(reviews::Tab::Comments) =>
+            {
+                let selected = self.reviews.item_index();
+                self.select_review_item(match action {
+                    Action::PrevItem => selected.saturating_sub(1),
+                    Action::NextItem => selected + 1,
+                    Action::Select(Move::Top) => 0,
+                    _ => usize::MAX,
+                });
+            }
+            Action::PrevItem | Action::NextItem | Action::Select(_)
+                if self.main_focused && self.review_page().is_some() =>
+            {
+                let page = self.page(PaneId::Main);
+                let scroll = match action {
+                    Action::PrevItem => Scroll::Up(1),
+                    Action::NextItem => Scroll::Down(1),
+                    Action::Select(Move::PrevPage) => Scroll::Up(page),
+                    Action::Select(Move::NextPage) => Scroll::Down(page),
+                    Action::Select(Move::Top) => Scroll::Up(usize::MAX),
+                    Action::Select(Move::Bottom) => Scroll::Down(usize::MAX),
+                    _ => return vec![],
+                };
+                return self.scroll(PaneId::Main, scroll);
+            }
             // Until a diff pane has a line to select, its items are its lines.
             // A diff with nothing to select is scrolled instead.
             Action::PrevItem | Action::NextItem if self.main_focused => {
@@ -3993,7 +4087,10 @@ impl App {
             Action::StageChangeUnit => return self.stage_by_entity(true),
             Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
+            Action::ReadComments => return self.read_threads(),
+            Action::Comment if self.review_page().is_some() => self.reply_to_selected_item(),
             Action::Comment => return self.write_comment(),
+            Action::GoToComment => return self.go_to_selected_item(),
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::PrevItem | Action::NextItem => {
@@ -4017,6 +4114,10 @@ impl App {
             }
             Action::JumpToBlock(panel) => return self.focus_side_panel(panel),
             Action::FocusMainView => return self.focus_pane(self.main_view_pane()),
+            Action::Review => {
+                self.reviews.show_tab(reviews::Tab::Diff);
+                return self.focus_pane(PaneId::Main);
+            }
             Action::TogglePanel => self.switch_pane(),
             // As lazygit, escape ends a range before it leaves.
             Action::Return | Action::CloseBranchCommits | Action::CloseCommitFiles
@@ -4054,6 +4155,7 @@ impl App {
                     }];
                 }
             }
+            Action::Return if self.review_page().is_some() => return self.leave_main(),
             Action::Return => {
                 let pane = self.pane_mut(self.focused_pane);
                 match pane.selection.and_then(selection::escape) {
@@ -4659,6 +4761,11 @@ impl App {
     }
 
     fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
+        if self.main_focused {
+            let tab = cycle(&reviews::Tab::ALL, self.reviews.tab, forward);
+            self.reviews.show_tab(tab);
+            return vec![];
+        }
         match self.focused {
             Panel::Files => {
                 let tabs = [FilesTab::Files, FilesTab::Worktrees, FilesTab::Submodules];
@@ -4784,7 +4891,10 @@ impl App {
     /// Opens a box to type text in, with what was typed in it before if it was closed without
     /// sending it.
     fn write(&mut self, title: String, then: Written) {
-        let unsent = self.unsent.take_if(|unsent| unsent.title == title);
+        // Several threads may be on the same lines.
+        let unsent = self
+            .unsent
+            .take_if(|unsent| unsent.title == title && unsent.then.thread() == then.thread());
         self.popup = Some(Popup::TextBox(TextBox {
             title,
             input: unsent.map_or_else(|| TextInput::new("", true), |unsent| unsent.input),
@@ -4824,24 +4934,165 @@ impl App {
         Some(rows.map(|row| lines.get(row).and_then(mark)).collect())
     }
 
-    /// The threads of the pending review on the selected rows of the pull request's diff.
-    fn selected_pending_threads(&self) -> Vec<&Thread> {
+    /// The threads on the pull request whose diff the main pane shows, if it shows one.
+    fn threads_under_review(&self) -> &[Thread] {
+        let shown = self.main.shown.as_ref();
+        shown
+            .and_then(|shown| self.under_review(&shown.request.source))
+            .map_or(&[], |pull_request| self.reviews.threads_of(pull_request))
+    }
+
+    /// The threads on the selected rows of the pull request's diff, or the one selected in the
+    /// comments tab.
+    fn selected_threads(&self) -> Vec<&Thread> {
+        if self.review_page() == Some(reviews::Tab::Comments) {
+            return self.selected_item_thread().into_iter().collect();
+        }
         let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
-            return Vec::new();
-        };
-        let Some(pull_request) = self.under_review(&shown.request.source) else {
             return Vec::new();
         };
         let lines = shown.diff_lines();
         let selected = lines.get(selection.rows()).unwrap_or_default();
-        self.reviews
-            .threads_of(pull_request)
+        self.threads_under_review()
             .iter()
-            .filter(|thread| thread.state == ThreadState::Pending)
-            .filter(|thread| {
-                let mut rows = selected.iter();
-                rows.any(|lines| reviews::Mark::of(thread, lines).is_some())
-            })
+            .filter(|thread| reviews::rows_of(thread, selected).is_some())
+            .collect()
+    }
+
+    /// Reads the threads of the pull request's diff, from the top down, starting with the one that
+    /// the gutter marks at the selection, or else with the next below it.
+    fn read_threads(&mut self) -> Vec<Effect> {
+        let Some(pull_request) = self.reviews.list.selected().cloned() else {
+            return vec![];
+        };
+        let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
+            return vec![];
+        };
+        let lines = shown.diff_lines();
+        let mut threads: Vec<_> = self
+            .threads_under_review()
+            .iter()
+            .filter_map(|thread| Some((reviews::rows_of(thread, &lines)?, thread.clone())))
+            .collect();
+        let Some(last) = threads.len().checked_sub(1) else {
+            return self.refuse(NO_COMMENTS);
+        };
+        threads.sort_by_key(|(rows, thread)| (rows.end, Reverse(thread.state())));
+        let selected = selection.rows();
+        let find = |is_it: &dyn Fn(&Range<usize>) -> bool| {
+            threads.iter().position(|(rows, _)| is_it(rows))
+        };
+        let shown = find(&|rows| selected.contains(&(rows.end - 1)))
+            .or_else(|| find(&|rows| rows.start < selected.end && selected.start < rows.end))
+            .or_else(|| find(&|rows| selected.end <= rows.start))
+            .unwrap_or(last);
+        let threads: Vec<_> = threads.into_iter().map(|(_, thread)| thread).collect();
+        let first = threads[shown].clone();
+        self.open(Popup::Threads(ThreadReader {
+            pull_request,
+            threads,
+            shown,
+            offset: 0,
+            before: self.main.place(),
+        }));
+        self.select_thread(&first)
+    }
+
+    /// Selects item `index` of the comments tab, or the last, and brings it into view.
+    fn select_review_item(&mut self, index: usize) {
+        self.reviews.select_item(index);
+        let rows = view::review_item_rows(self, self.reviews.item_index());
+        let page = self.page(PaneId::Main);
+        self.reviews.offset = selection::scroll_into_view(self.reviews.offset, page, rows);
+    }
+
+    /// The thread selected in the comments tab.
+    fn selected_item_thread(&self) -> Option<&Thread> {
+        match self.reviews.selected_item()? {
+            reviews::Item::Thread(thread) => Some(thread),
+            reviews::Item::Remark(_) => None,
+        }
+    }
+
+    fn reply_to_selected_item(&mut self) {
+        if let Some(pull_request) = self.reviews.list.selected().cloned()
+            && let Some(thread) = self.selected_item_thread().cloned()
+        {
+            self.reply(ThreadReader {
+                pull_request,
+                threads: vec![thread],
+                shown: 0,
+                offset: 0,
+                before: self.main.place(),
+            });
+        }
+    }
+
+    /// Asks for a reply to the thread that `reader` shows.
+    fn reply(&mut self, reader: ThreadReader) {
+        if let Some(thread) = reader.thread() {
+            let title = format!(
+                "Reply on #{} · {}",
+                reader.pull_request.pull_request.number,
+                reviews::place_name(&thread.place)
+            );
+            self.write(title, Written::Reply(reader));
+        }
+    }
+
+    fn go_to_selected_item(&mut self) -> Vec<Effect> {
+        let Some(thread) = self.selected_item_thread().cloned() else {
+            return vec![];
+        };
+        self.reviews.going_to = Some(thread);
+        self.go_to_thread()
+    }
+
+    /// Goes to the lines of the thread being gone to, reading more of the diff until it has them.
+    fn go_to_thread(&mut self) -> Vec<Effect> {
+        let Some(thread) = self.reviews.going_to.take() else {
+            return vec![];
+        };
+        // Until its commits are fetched, the pane shows nothing or the diff of another.
+        let shown = self.main.shown.as_ref();
+        let shown = shown.filter(|shown| self.under_review(&shown.request.source).is_some());
+        let Some(shown) = shown else {
+            self.reviews.going_to = Some(thread);
+            return vec![];
+        };
+        if reviews::rows_of(&thread, &shown.diff_lines()).is_some() {
+            self.reviews.show_tab(reviews::Tab::Diff);
+            return self.select_thread(&thread);
+        }
+        if shown.done {
+            return self.refuse("The diff doesn't show the comment's lines");
+        }
+        self.reviews.going_to = Some(thread);
+        vec![self.main.read_all()]
+    }
+
+    /// Selects the rows of the pull request's diff that `thread` is on.
+    fn select_thread(&mut self, thread: &Thread) -> Vec<Effect> {
+        let shown = self.main.shown.as_ref();
+        let Some(rows) = shown.and_then(|shown| reviews::rows_of(thread, &shown.diff_lines()))
+        else {
+            return vec![];
+        };
+        self.move_selection(|_, _| {
+            if rows.len() == 1 {
+                Selection::line(rows.start)
+            } else {
+                selection::drag(rows.start, rows.end - 1)
+            }
+        })
+    }
+
+    /// The comments of the pending review on the selected rows, each with its thread.
+    fn selected_pending_comments(&self) -> Vec<(&Thread, &Comment)> {
+        let threads = self.selected_threads().into_iter();
+        threads
+            .flat_map(|thread| thread.comments.iter().map(move |comment| (thread, comment)))
+            .filter(|(_, comment)| comment.is_pending)
             .collect()
     }
 
@@ -4849,31 +5100,33 @@ impl App {
         let Some(repo) = self.reviews.list.selected().map(|it| it.repo.clone()) else {
             return;
         };
-        let threads: Vec<Thread> = self
-            .selected_pending_threads()
-            .into_iter()
-            .cloned()
-            .collect();
-        if let [thread] = &threads[..] {
-            return self.confirm_deleting_comment(repo, thread);
+        let comments = self.selected_pending_comments();
+        if let [(_, comment)] = comments[..] {
+            let comment = comment.clone();
+            return self.confirm_deleting_comment(repo, comment);
         }
-        let items = threads.into_iter().map(|thread| {
+        let items = comments.into_iter().map(|(thread, comment)| {
             let place = reviews::place_name(&thread.place);
-            let text = thread.body.lines().next().unwrap_or_default();
+            let text = comment.body.lines().next().unwrap_or_default();
             let label = format!("{place}  {text}");
-            let repo = repo.clone();
-            (label, None, Chosen::DeleteComment { repo, thread })
+            let then = Chosen::DeleteComment {
+                repo: repo.clone(),
+                comment: comment.clone(),
+            };
+            (label, None, then)
         });
         let items: Vec<_> = items.collect();
         self.open_menu("Delete which pending comment?", items);
     }
 
-    fn confirm_deleting_comment(&mut self, repo: HostedRepo, thread: &Thread) {
-        let id = thread.comment.clone();
+    fn confirm_deleting_comment(&mut self, repo: HostedRepo, comment: Comment) {
         self.confirm(
             "Delete pending comment?",
-            &thread.body,
-            Confirmed::DeleteComment { repo, id },
+            comment.body,
+            Confirmed::DeleteComment {
+                repo,
+                id: comment.id,
+            },
         );
     }
 
@@ -4909,10 +5162,13 @@ impl App {
             return vec![];
         }
         let toast = match &written.then {
-            Written::ReviewComment { pull_request, .. } => format!(
-                "Added to your pending review of #{}",
-                pull_request.pull_request.number
-            ),
+            Written::ReviewComment { pull_request, .. }
+            | Written::Reply(ThreadReader { pull_request, .. }) => {
+                format!(
+                    "Added to your pending review of #{}",
+                    pull_request.pull_request.number
+                )
+            }
             Written::Review {
                 pull_request,
                 verdict,
@@ -5814,7 +6070,7 @@ impl App {
             self.show(popup);
             self.popup_arrived = self.popup.is_some();
         } else if self.popup.as_ref() != Some(&popup) {
-            self.wait(Waiting::Popup(popup));
+            self.wait(Waiting::Popup(Box::new(popup)));
         }
     }
 
@@ -5858,7 +6114,7 @@ impl App {
             && let Some(waiting) = self.waiting.pop_front()
         {
             match waiting {
-                Waiting::Popup(popup) => self.show(popup),
+                Waiting::Popup(popup) => self.show(*popup),
                 Waiting::Losing { then, head } if head == self.head => {
                     self.popup = Some(losing_popup(then));
                 }
@@ -5986,6 +6242,7 @@ impl App {
                     Popup::Menu(_)
                         | Popup::CommitMessage(_)
                         | Popup::TextBox(_)
+                        | Popup::Threads(_)
                         | Popup::Consumers(_)
                         | Popup::Credential { .. }
                 )
@@ -8537,17 +8794,20 @@ impl App {
             Some(Popup::Alert {
                 message, offset, ..
             }) => {
+                let limit = view::message_scroll_limit(body, message);
                 if keys.confirm.contains(key) || keys.return_.contains(key) {
                     self.popup = None;
                 } else if keys.prev_item.contains(key) {
-                    *offset = offset.saturating_sub(1);
+                    // It may be past the end of a popup that has grown since.
+                    *offset = (*offset).min(limit).saturating_sub(1);
                 } else if keys.next_item.contains(key) {
-                    *offset = (*offset + 1).min(view::message_scroll_limit(body, message));
+                    *offset = (*offset + 1).min(limit);
                 }
                 vec![]
             }
             Some(Popup::CommitMessage(_)) => self.commit_message_key(key),
             Some(Popup::TextBox(_)) => self.text_box_key(key),
+            Some(Popup::Threads(_)) => self.threads_key(key),
             Some(Popup::Menu(_)) => self.menu_key(key),
             Some(Popup::Credential { input, .. }) => {
                 // As lazygit, closing the popup answers with nothing rather than stopping git.
@@ -8689,8 +8949,8 @@ impl App {
             }
             Chosen::CreatePullRequest { from, into } => self.create_pull_request(&from, &into),
             Chosen::SetGithubBaseRemote(remote) => vec![Effect::SetGithubBaseRemote(remote)],
-            Chosen::DeleteComment { repo, thread } => {
-                self.confirm_deleting_comment(repo, &thread);
+            Chosen::DeleteComment { repo, comment } => {
+                self.confirm_deleting_comment(repo, comment);
                 vec![]
             }
             Chosen::SubmitReview(pull_request, verdict) => {
@@ -8831,9 +9091,9 @@ impl App {
             } else if let Some(to) = jump_in_popup(keys, key, list.selected, len, height) {
                 list.selected = to;
             } else if keys.scroll_left.contains(key) {
-                menu.left = menu.left.saturating_sub(view::menu_width(body) / 3);
+                menu.left = menu.left.saturating_sub(view::popup_text_width(body) / 3);
             } else if keys.scroll_right.contains(key) {
-                menu.left += view::menu_width(body) / 3;
+                menu.left += view::popup_text_width(body) / 3;
             } else if keys.start_search.contains(key) {
                 return self.start_search();
             } else if keys.return_.contains(key) {
@@ -8884,8 +9144,65 @@ impl App {
             .any(|binding| binding.contains(key))
     }
 
+    /// A key while comments are read: scrolling, showing the next thread, replying to the one
+    /// shown, or closing them.
+    fn threads_key(&mut self, key: &Key) -> Vec<Effect> {
+        let body = self.body_area();
+        let keys = &self.config.keybinding.universal;
+        let Some(Popup::Threads(reader)) = &mut self.popup else {
+            return vec![];
+        };
+        let Some(thread) = reader.thread() else {
+            return vec![];
+        };
+        if self.config.keybinding.main.comment.contains(key) {
+            let reader = reader.clone();
+            self.reply(reader);
+            return vec![];
+        }
+        let tab_width = self.config.gui.tab_width;
+        let (page, limit) = view::thread_page_and_limit(body, thread, &self.theme, tab_width);
+        // It may be past the end of a popup that has grown since.
+        let offset = reader.offset.min(limit);
+        let scrolled = if keys.prev_item.contains(key) {
+            offset.saturating_sub(1)
+        } else if keys.next_item.contains(key) {
+            offset + 1
+        } else if keys.prev_page.contains(key) {
+            offset.saturating_sub(page)
+        } else if keys.next_page.contains(key) {
+            offset + page
+        } else if keys.goto_top.contains(key) {
+            0
+        } else if keys.goto_bottom.contains(key) {
+            limit
+        } else {
+            let last = reader.threads.len() - 1;
+            let shown = if keys.prev_block.contains(key) {
+                reader.shown.saturating_sub(1)
+            } else if keys.next_block.contains(key) {
+                (reader.shown + 1).min(last)
+            } else {
+                if keys.return_.contains(key) || keys.confirm.contains(key) {
+                    self.main.go_back(reader.before);
+                    self.popup = None;
+                }
+                return vec![];
+            };
+            if shown == reader.shown {
+                return vec![];
+            }
+            reader.shown = shown;
+            reader.offset = 0;
+            let thread = reader.threads[shown].clone();
+            return self.select_thread(&thread);
+        };
+        reader.offset = scrolled.min(limit);
+        vec![]
+    }
+
     /// A key while a box to type text in is open: typing, sending it, or closing it with the text
-    /// kept for next time.
+    /// kept for next time. A reply then goes back to the comments it is to.
     fn text_box_key(&mut self, key: &Key) -> Vec<Effect> {
         let keys = &self.config.keybinding.universal;
         let sends = keys.confirm_in_editor.contains(key);
@@ -8900,6 +9217,11 @@ impl App {
         };
         let is_empty = text_box.input.text().trim().is_empty();
         if !sends {
+            if let Written::Reply(reader) = &text_box.then
+                && self.review_page().is_none()
+            {
+                self.popup = Some(Popup::Threads(reader.clone()));
+            }
             if !is_empty {
                 self.unsent = Some(text_box);
             }
@@ -8908,6 +9230,9 @@ impl App {
         if let Some(refused) = text_box.then.refuses_empty().filter(|_| is_empty) {
             self.popup = Some(Popup::TextBox(text_box));
             return self.refuse(refused);
+        }
+        if let Written::Reply(reader) = &text_box.then {
+            self.main.go_back(reader.before);
         }
         self.statuses.start(SENDING);
         vec![Effect::Review(Box::new(text_box))]
@@ -9200,7 +9525,8 @@ impl App {
             return None;
         }
         if self.main_focused {
-            return (self.shown_merge().is_none()).then_some(Searched::Pane(self.focused_pane));
+            return (self.shown_merge().is_none() && self.review_page().is_none())
+                .then_some(Searched::Pane(self.focused_pane));
         }
         let view = self.view(self.focused);
         (view != View::Status).then_some(Searched::View(view))
@@ -9561,6 +9887,16 @@ impl App {
 
     fn scroll(&mut self, pane: PaneId, scroll: Scroll) -> Vec<Effect> {
         let page = self.page(pane);
+        if self.review_page().is_some() {
+            let last = view::review_page_rows(self).len().saturating_sub(page);
+            // It may be past the end of a pane that has grown since.
+            let offset = self.reviews.offset.min(last);
+            self.reviews.offset = match scroll {
+                Scroll::Up(rows) => offset.saturating_sub(rows),
+                Scroll::Down(rows) => offset.saturating_add(rows).min(last),
+            };
+            return vec![];
+        }
         if pane == PaneId::Main
             && self.diffs_files()
             && let Some(merge) = &mut self.merge
@@ -9594,6 +9930,10 @@ impl App {
                 let panel = view::inner(self.areas().panel(self.focused));
                 self.side_left = scroll(self.side_left, usize::from(panel.width) / 3);
             }
+            return;
+        }
+        // It wraps.
+        if self.review_page().is_some() {
             return;
         }
         let id = self.focused_pane;
@@ -9682,6 +10022,7 @@ impl App {
             return false;
         }
         self.main_focused = false;
+        self.reviews.going_to = None;
         // The diff of a commit as it was isn't rendered again, so it wouldn't be taken up.
         if !self.diffs_files() {
             self.carry_on = None;
@@ -10029,6 +10370,8 @@ impl App {
                 .is_some_and(|area| area.contains(position))
         }) {
             return match kind {
+                Mouse::Click if self.review_page().is_some() && self.main_focused => vec![],
+                Mouse::Click if self.review_page().is_some() => self.focus_pane(pane),
                 Mouse::Click => match self.link_at(pane, position).map(str::to_owned) {
                     Some(link) => self.open_link(pane, &link),
                     None => self.click_pane(pane, position),
@@ -10931,6 +11274,7 @@ impl App {
     /// Renders the selected pull request's diff in the main pane, as GitHub shows it, once its
     /// commits are here.
     fn show_selected_review(&mut self) -> Vec<Effect> {
+        self.reviews.update_tab();
         let renderer = self.rendering_renderer();
         let merge_base = self.reviews.selected_merge_base().cloned();
         let range = self
@@ -11845,6 +12189,7 @@ pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
+    use poorgit_hosting::review::{Remark, RemarkKind, ThreadState};
     use poorgit_term::Row;
     use pretty_assertions::assert_eq;
     use std::ops::Range;
@@ -15376,6 +15721,13 @@ diff --git a/file1 b/file1
         let limit = view::message_scroll_limit(app.body_area(), &message.join("\n"));
         assert!(limit > 0);
         assert!(matches!(app.popup, Some(Popup::Alert { offset, .. }) if offset == limit));
+
+        // A taller popup reaches the end sooner.
+        let (width, height) = (app.width, app.height + 10);
+        app.update(Message::Resize { width, height });
+        key(&mut app, "k");
+        let above = limit - 10 - 1;
+        assert!(matches!(app.popup, Some(Popup::Alert { offset, .. }) if offset == above));
     }
 
     fn git_commit(hash: &str, parents: &[&str]) -> GitCommit {
@@ -17020,6 +17372,7 @@ diff --git a/file1 b/file1
             id: format!("PR_{number}"),
             pull_request: fetched_pull_request("topic", "fork", number),
             author: "contributor".into(),
+            body: String::new(),
             base: "base".into(),
             head: format!("head{number}"),
             pending: 0,
@@ -17208,7 +17561,7 @@ diff --git a/file1 b/file1
             hint_names(&app),
             ["Review", "Submit review", "Open in browser"]
         );
-        assert_eq!(app.pane_title(PaneId::Main), "Pull request #7 · PR 7");
+        assert_eq!(app.pane_title(PaneId::Main), "#7 · PR 7");
         assert_eq!(
             key(&mut app, "G"),
             [Effect::OpenLink(
@@ -17288,13 +17641,25 @@ diff --git a/file1 b/file1
     fn thread(line: u32, state: ThreadState, body: &str) -> Thread {
         use poorgit_hosting::github::DiffLine::New;
         Thread {
+            id: format!("thread of {body}"),
             place: poorgit_hosting::review::Place {
                 path: "file1".into(),
                 lines: Some((New(line), New(line))),
             },
-            state,
-            comment: format!("id of {body}"),
+            is_outdated: false,
+            code: String::new(),
+            is_resolved: state == ThreadState::Resolved,
+            comments: vec![comment(body, state == ThreadState::Pending)],
+        }
+    }
+
+    fn comment(body: &str, is_pending: bool) -> Comment {
+        Comment {
+            id: format!("id of {body}"),
+            author: "somebody".into(),
+            created: 0,
             body: body.into(),
+            is_pending,
         }
     }
 
@@ -17304,6 +17669,7 @@ diff --git a/file1 b/file1
             threads: Ok(Threads {
                 head: head.into(),
                 threads,
+                remarks: Vec::new(),
             }),
         })
     }
@@ -17329,6 +17695,143 @@ diff --git a/file1 b/file1
             })
         });
         added.next().expect("an added line")
+    }
+
+    #[test]
+    fn switches_between_the_tabs_of_a_pull_request() {
+        use reviews::Tab::{Description, Diff};
+        let mut app = app_reviewing(&[7, 6]);
+        assert_eq!(app.review_tab(), Some(Description));
+        // Moving in the list keeps to the description, and reviewing goes to the diff.
+        key(&mut app, "<enter>");
+        assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), true));
+        assert!(app.main.selection.is_some());
+        key(&mut app, "<esc>");
+        assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), false));
+        key(&mut app, "j");
+        assert_eq!(app.review_tab(), Some(Description));
+
+        key(&mut app, "0");
+        assert_eq!(
+            (app.review_tab(), app.main_focused),
+            (Some(Description), true)
+        );
+        key(&mut app, "t");
+        key(&mut app, "v");
+        assert_eq!((&app.popup, app.main.selection), (&None, None));
+        key(&mut app, "]");
+        assert_eq!(app.review_tab(), Some(Diff));
+        key(&mut app, "[");
+        assert_eq!(app.review_tab(), Some(Description));
+        key(&mut app, "<esc>");
+        assert!(!app.main_focused);
+        key(&mut app, "[");
+        assert_eq!(app.review_tab(), None, "the side panel's tabs");
+    }
+
+    #[test]
+    fn goes_from_the_comments_tab_to_their_lines() {
+        use reviews::Tab::{Comments, Diff};
+        let mut app = app_reviewing(&[7]);
+        let (line, row) = first_added(&app);
+        let mut outdated = thread(line + 1, ThreadState::Open, "outdated");
+        outdated.is_outdated = true;
+        let threads = Threads {
+            head: "head7".into(),
+            threads: vec![
+                outdated,
+                thread(line + 1000, ThreadState::Open, "unseen"),
+                thread(line, ThreadState::Pending, "pending"),
+            ],
+            remarks: vec![Remark {
+                author: "somebody".into(),
+                created: 0,
+                body: "talk".into(),
+                kind: RemarkKind::Comment,
+            }],
+        };
+        app.update(Message::ReviewThreadsLoaded {
+            id: "PR_7".into(),
+            threads: Ok(threads),
+        });
+        assert_eq!(marked_rows(&app), [(row, ThreadState::Pending)]);
+        key(&mut app, "0");
+        key(&mut app, "[");
+        assert_eq!(app.review_tab(), Some(Comments));
+        let refused = |app: &mut App, label: &str| {
+            assert_eq!(key(app, label), []);
+            app.notice.take().unwrap_or_default()
+        };
+        assert_eq!(
+            refused(&mut app, "<enter>"),
+            "This is not on a line of the diff"
+        );
+        assert_eq!(
+            refused(&mut app, "t"),
+            "Only comments on the diff can be replied to here"
+        );
+
+        key(&mut app, "j");
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).title, format!("Reply on #7 · file1 R{line}"));
+        key(&mut app, "<esc>");
+        assert_eq!(app.popup, None, "the comment is still on the tab");
+        key(&mut app, "d");
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Confirm { prompt, .. }) if prompt == "pending"
+        ));
+        key(&mut app, "<esc>");
+
+        key(&mut app, "j");
+        assert_eq!(
+            refused(&mut app, "<enter>"),
+            "Its lines have changed since, so the diff no longer has them"
+        );
+        key(&mut app, ">");
+        assert_eq!(
+            refused(&mut app, "<enter>"),
+            "The diff doesn't show the comment's lines"
+        );
+        assert_eq!(app.review_tab(), Some(Comments));
+        key(&mut app, "<");
+        key(&mut app, "j");
+        key(&mut app, "<enter>");
+        assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), true));
+        assert_eq!(
+            selected(&app, PaneId::Main),
+            Some((row..row + 1, selection::Mode::Line))
+        );
+    }
+
+    #[test]
+    fn scrolls_a_long_description() {
+        let mut app = app_loading_reviews();
+        let mut long = reviewable(&app, 7);
+        long.body = (1..=200).map(|row| format!("row {row}\n")).collect();
+        app.update(Message::ReviewsLoaded(Ok(Fetched::PullRequests(
+            reviews::Loaded {
+                remote: "upstream".into(),
+                pull_requests: vec![long],
+            },
+        ))));
+        // The title, who it is by and a blank row come first.
+        let last = 203 - app.page(PaneId::Main);
+        key(&mut app, "J");
+        assert_eq!(app.reviews.offset, app.config.gui.scroll_height);
+        key(&mut app, "0");
+        for (label, offset) in [
+            (">", last),
+            ("j", last),
+            ("k", last - 1),
+            ("<", 0),
+            ("j", 1),
+            (".", 1 + app.page(PaneId::Main)),
+            (",", 1),
+        ] {
+            key(&mut app, label);
+            assert_eq!(app.reviews.offset, offset, "{label}");
+        }
     }
 
     #[test]
@@ -17368,6 +17871,176 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn reads_the_threads_of_the_diff() {
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        key(&mut app, "<enter>");
+        assert_eq!(app.notice.as_deref(), Some("There are no comments to read"));
+
+        let (line, _) = first_added(&app);
+        let long = (1..=200)
+            .map(|row| format!("row {row}\n"))
+            .collect::<String>();
+        let threads = vec![
+            thread(line, ThreadState::Open, &long),
+            thread(line + 1000, ThreadState::Open, "elsewhere"),
+            thread(line, ThreadState::Resolved, "short"),
+        ];
+        threads_loaded(&mut app, 7, "head7", threads);
+        key(&mut app, "<enter>");
+        let reading = |app: &App| match &app.popup {
+            Some(Popup::Threads(reader)) => {
+                let shown = &reader.threads[reader.shown].comments[0].body;
+                (reader.threads.len(), shown.clone(), reader.offset)
+            }
+            popup => panic!("{popup:?}"),
+        };
+        assert_eq!(reading(&app), (2, long.clone(), 0));
+        key(&mut app, "j");
+        key(&mut app, "j");
+        key(&mut app, "k");
+        assert_eq!(reading(&app).2, 1);
+        key(&mut app, ".");
+        let page = reading(&app).2 - 1;
+        assert!(page > 1, "{page}");
+        key(&mut app, ">");
+        // The rows are who wrote it, then what they wrote.
+        assert_eq!(reading(&app).2, 201 - page);
+        key(&mut app, "j");
+        assert_eq!(reading(&app).2, 201 - page);
+        // A taller popup reaches the end sooner.
+        let (width, height) = (app.width, app.height + 10);
+        app.update(Message::Resize { width, height });
+        key(&mut app, "k");
+        assert_eq!(reading(&app).2, 201 - page - 10 - 1);
+        key(&mut app, "l");
+        assert_eq!(reading(&app), (2, "short".into(), 0));
+        key(&mut app, "l");
+        key(&mut app, "j");
+        assert_eq!(reading(&app), (2, "short".into(), 0));
+        key(&mut app, "h");
+        assert_eq!(reading(&app), (2, long, 0));
+        key(&mut app, "<esc>");
+        assert_eq!(app.popup, None);
+        assert!(app.main_focused);
+    }
+
+    #[test]
+    fn replies_to_the_thread_shown() {
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        let (line, _) = first_added(&app);
+        let threads = ["one", "two"].map(|body| thread(line, ThreadState::Open, body));
+        threads_loaded(&mut app, 7, "head7", threads.to_vec());
+        let before = selected(&app, PaneId::Main);
+        key(&mut app, "<enter>");
+        key(&mut app, "l");
+        let reading = app.popup.clone();
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).title, format!("Reply on #7 · file1 R{line}"));
+        type_text(&mut app, "Because");
+        key(&mut app, "<esc>");
+        assert_eq!(app.popup, reading);
+
+        // The other thread is on the same line.
+        key(&mut app, "h");
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "");
+        key(&mut app, "<esc>");
+        key(&mut app, "l");
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "Because");
+        assert_ne!(selected(&app, PaneId::Main), before);
+        let written = sent(&mut app);
+        assert_eq!(selected(&app, PaneId::Main), before);
+        assert_eq!(written.then.thread(), Some("thread of two"));
+        app.update(Message::Reviewed {
+            written,
+            result: Ok(()),
+        });
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("Added to your pending review of #7")
+        );
+    }
+
+    #[test]
+    fn reads_first_the_thread_marked_at_the_selection_then_the_others_in_order() {
+        use poorgit_hosting::github::DiffLine::New;
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        let (line, row) = first_added(&app);
+        // Around the added line are unchanged ones, which are in no hunk.
+        let mut across = thread(line, ThreadState::Open, "across");
+        across.place.lines = Some((New(line - 1), New(line + 1)));
+        let threads = vec![
+            across,
+            thread(line + 1, ThreadState::Resolved, "below"),
+            thread(line, ThreadState::Resolved, "resolved"),
+            thread(line, ThreadState::Open, "open"),
+        ];
+        threads_loaded(&mut app, 7, "head7", threads);
+        let reading = |app: &App| match &app.popup {
+            Some(Popup::Threads(reader)) => reader.threads[reader.shown].comments[0].body.clone(),
+            popup => panic!("{popup:?}"),
+        };
+        for (selected, first) in [
+            (row - 3, "open"),
+            (row - 2, "across"),
+            (row - 1, "across"),
+            (row, "open"),
+            (row + 1, "across"),
+            (row + 2, "below"),
+        ] {
+            app.main.selection = Some(Selection::line(selected));
+            key(&mut app, "<enter>");
+            assert_eq!(reading(&app), first, "row {selected}");
+            key(&mut app, "<esc>");
+        }
+        app.main.selection = Some(Selection::line(row));
+        key(&mut app, "<enter>");
+        let mut read = vec![reading(&app)];
+        for _ in 0..3 {
+            key(&mut app, "l");
+            read.push(reading(&app));
+        }
+        assert_eq!(read, ["open", "resolved", "across", "below"]);
+    }
+
+    #[test]
+    fn selects_the_lines_of_the_thread_shown() {
+        use poorgit_hosting::github::DiffLine::New;
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        let (line, row) = first_added(&app);
+        let mut range = thread(line, ThreadState::Open, "range");
+        range.place.lines = Some((New(line - 1), New(line)));
+        let threads = vec![thread(line, ThreadState::Open, "one"), range];
+        threads_loaded(&mut app, 7, "head7", threads);
+        let first_marked = marked_rows(&app)[0].0;
+        assert!(first_marked < row);
+
+        let before = selected(&app, PaneId::Main);
+        let line_selected = Some((row..row + 1, selection::Mode::Line));
+        assert_ne!(before, line_selected);
+        key(&mut app, "<enter>");
+        assert_eq!(selected(&app, PaneId::Main), line_selected);
+        let rows = |app: &App| selected(app, PaneId::Main).map(|(rows, _)| rows);
+        key(&mut app, "l");
+        assert_eq!(rows(&app), Some(first_marked..row + 1));
+        key(&mut app, "h");
+        assert_eq!(selected(&app, PaneId::Main), line_selected);
+        key(&mut app, "<esc>");
+        assert_eq!(selected(&app, PaneId::Main), before);
+
+        // Its rows may be others in a rendering drawn while the popup was open.
+        key(&mut app, "<enter>");
+        app.main.swaps += 1;
+        key(&mut app, "<esc>");
+        assert_eq!(selected(&app, PaneId::Main), line_selected);
+    }
+
+    #[test]
     fn deletes_a_pending_comment_under_the_selection() {
         let mut app = app_reviewing(&[7]);
         key(&mut app, "<enter>");
@@ -17396,12 +18069,9 @@ diff --git a/file1 b/file1
         assert_eq!(key(&mut app, "<enter>"), [expected]);
         assert_eq!(shown_status(&app).as_deref(), Some("Deleting"));
         app.update(Message::CommentDeleted(Ok(())));
-        threads_loaded(
-            &mut app,
-            7,
-            "head7",
-            vec![pending("one"), pending("two\nlines")],
-        );
+        let mut replied = thread(line, ThreadState::Open, "submitted");
+        replied.comments.push(comment("two\nlines", true));
+        threads_loaded(&mut app, 7, "head7", vec![pending("one"), replied]);
         key(&mut app, "d");
         assert_eq!(
             menu_labels(&app),
@@ -24789,11 +25459,15 @@ index 1111111..2222222 100644
         let mut commits = app_over_a_pull_requests_diff();
         commits.main_focused = true;
         let mut reviewing = app_reviewing(&[7]);
+        reviewing.reviews.tab = reviews::Tab::Diff;
         reviewing.main_focused = true;
         let diff = [&app, &commits, &reviewing]
             .into_iter()
             .flat_map(|app| app.bindings().0);
         tables.push(keybindings_table("Diff", diff.collect()));
+        reviewing.reviews.tab = reviews::Tab::Comments;
+        let comments = reviewing.bindings().0;
+        tables.push(keybindings_table("Comments of a pull request", comments));
         let mut merging = merging_app();
         merging.main_focused = true;
         let conflicts = merging.bindings().0.into_iter();

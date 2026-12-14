@@ -47,7 +47,9 @@ In the diff of a pushed commit, `G` opens the pull request at the selected line.
 
 With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 50 most recently updated open pull requests. Press `3` to focus the branches panel, then `[` to switch to the tab.
 
-Select a pull request to see the diff that GitHub shows for it. poorgit fetches its commits the first time, without checking them out or adding a branch. Press `<enter>` to move into the diff, and `<esc>` to go back.
+Select a pull request to see its description. Press `<enter>` to review its diff, which is the one that GitHub shows, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
+
+The main panel has tabs for the description, the diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them.
 
 The marks are those of [your branches' pull requests](#see-your-pull-requests). Press `R` to load the list again, or `/` to filter it by title, author or number.
 
@@ -61,19 +63,45 @@ Comments go into your pending review, which only you can see. The list shows how
 
 GitHub only takes comments on changed lines and the 3 lines around them. If the pull request has new commits, press `R` to see them before you comment.
 
-### See and delete comments
+### Read, answer and delete comments in the diff
 
 A mark beside the diff shows each comment: `●` on the line that it ends on, which is where GitHub shows it, and `│` on the lines above. The colour shows its state:
 
 | Colour | Comment |
 |--------|---------|
-| Yellow | Pending, so only you can see it. |
+| Yellow | Pending, so only you can see it, or with a pending reply. |
 | Blue | Submitted, and not resolved. |
 | Grey | Resolved. |
 
-To delete a pending comment, select a line that it is on and press `d`. poorgit shows the comment and asks first.
+To read the comments, press `<enter>` in the diff. It starts with the one at the selection, or the next one below it, and `<left>` and `<right>` go through all of those in the diff. Each shows who wrote it and how long ago, with the replies below it. poorgit shows the Markdown source, and highlights the lines that the comment is on. The border is grey if it is resolved.
 
-poorgit marks the newest 100 comments, but not those on lines that have changed since. Press `G` in the list to read and reply to them on GitHub.
+| Key | Action |
+|-----|--------|
+| `j`, `k` | Scroll. |
+| `,`, `.` | Scroll by a page. |
+| `<left>`, `<right>` | Show the previous or next comment. |
+| `t` | Reply. The comment stays above the box, from its latest reply if there is no room for all of it. |
+| `<esc>` | Close. |
+
+Your reply goes into your pending review, as a new comment does, so others see it once you submit that.
+
+To delete a pending comment or reply, select a line that it is on and press `d`. poorgit shows the comment and asks first.
+
+The diff has no marks for comments on lines that have changed since. The comments tab lists those too.
+
+### See all the comments
+
+The **Comments** tab lists everything said on the pull request: first the general comments and reviews, then the comments on lines, each under its code. It shows the newest 100 of each.
+
+| Key | Action |
+|-----|--------|
+| `j`, `k` | Select the next or previous comment. |
+| `J`, `K` | Scroll. |
+| `<enter>` | Go to the comment's lines in the diff, unless they have changed since. |
+| `t` | Reply to a comment on lines. |
+| `d` | Delete your pending comment. |
+
+To answer a general comment, press `G` to open the pull request on GitHub.
 
 ### Submit the review
 

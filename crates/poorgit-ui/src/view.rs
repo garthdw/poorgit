@@ -2,11 +2,11 @@ use std::cell::LazyCell;
 use std::ops::Range;
 
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
-use poorgit_config::Keybinding;
+use poorgit_config::{Keybinding, Theme};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
-use poorgit_hosting::review::{Reviewable, ThreadState};
+use poorgit_hosting::review::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
@@ -29,8 +29,8 @@ use crate::icons::{self, FileKind};
 use crate::list::{List, ListState, StashEntry};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
-use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox};
-use crate::reviews::Mark;
+use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader, Written};
+use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
 use crate::text_input::TextInput;
@@ -219,7 +219,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
             draw_pane(frame, app, pane, area);
             draw_title(frame, area, pane_title(app, pane), pane_border(app, pane));
             // As the fork's `IgnoringWhitespaceSubTitle`, on whatever diff the pane shows.
-            if app.config.git.ignore_whitespace_in_diff_view && app.shown_merge().is_none() {
+            if app.config.git.ignore_whitespace_in_diff_view
+                && app.shown_merge().is_none()
+                && app.review_page().is_none()
+            {
                 draw_subtitle(frame, area, "(ignoring whitespace)", pane_border(app, pane));
             }
             draw_pane_scrollbar(frame, app, pane, area);
@@ -352,6 +355,7 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
         }) => draw_message(frame, app, title, message, *offset, body),
         Some(Popup::CommitMessage(popup)) => draw_commit_message(frame, app, popup, body),
         Some(Popup::TextBox(text_box)) => draw_text_box(frame, app, text_box, body),
+        Some(Popup::Threads(reader)) => draw_threads(frame, app, reader, body),
         Some(Popup::Prompt { title, input, .. }) => {
             draw_prompt(frame, app, title, input, false, body);
         }
@@ -425,6 +429,15 @@ fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
             ("Confirm", first(&keys.universal.confirm)),
             ("Close", first(&keys.universal.return_)),
         ],
+        Some(Popup::Threads(reader)) => {
+            let others = reader.threads.len() > 1;
+            let next = others.then(|| ("Next comment", first(&keys.universal.next_block)));
+            [("Reply", first(&keys.main.comment))]
+                .into_iter()
+                .chain(next)
+                .chain([("Close", first(&keys.universal.return_))])
+                .collect()
+        }
         Some(Popup::TextBox(text_box)) => vec![
             (
                 text_box.then.label(),
@@ -544,6 +557,27 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 ),
             ];
         }
+        if app.review_page().is_some() {
+            let on_item = |action, label, binding| {
+                let offered = app.review_page() == Some(Tab::Comments);
+                (offered && app.refusal(action).is_none()).then(|| (label, first(binding)))
+            };
+            let on_item = [
+                on_item(Action::Comment, "Reply", &keys.main.comment),
+                on_item(Action::GoToComment, "Go to lines", &universal.go_into),
+                on_item(Action::DeleteComment, "Delete comment", &universal.remove),
+            ];
+            let on_page = [
+                ("Next tab", first(&universal.next_tab)),
+                ("Submit review", first(&keys.branches.submit_review)),
+                (
+                    "Open in browser",
+                    first(&keys.branches.open_pull_request_in_browser),
+                ),
+                ("Exit back to side panel", first(&universal.return_)),
+            ];
+            return on_item.into_iter().flatten().chain(on_page).collect();
+        }
         let pane = app.pane(app.focused_pane);
         let staging = app.diffs_files();
         let reviewing = app.view(app.focused) == View::PullRequests && pane.selection.is_some();
@@ -567,6 +601,11 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             (
                 app.shows(PaneId::Secondary).then_some("Switch diff pane"),
                 first(&universal.toggle_panel),
+            ),
+            (
+                (reviewing && app.refusal(Action::ReadComments).is_none())
+                    .then_some("Read comments"),
+                first(&universal.go_into),
             ),
             (reviewing.then_some("Comment"), first(&keys.main.comment)),
             (
@@ -847,6 +886,11 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         draw_scrollbar(frame, area, merge.lines().len(), merge.offset, border);
         return;
     }
+    if app.review_page().is_some() {
+        let rows = review_page_rows(app).len();
+        draw_scrollbar(frame, area, rows, app.reviews.offset, border);
+        return;
+    }
     let pane = app.pane(id);
     let rows = pane.shown.as_ref().map_or(0, |shown| shown.height());
     // A diff scrolls until its last row is at the top, as lazygit's default
@@ -868,11 +912,49 @@ fn jump_label(app: &App, binding: Option<&Keybinding>) -> Option<Span<'static>> 
 fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
     let label = jump_label(app, Some(&app.config.keybinding.universal.focus_main_view))
         .filter(|_| app.main_view_pane() == pane);
-    Line::from_iter(label.into_iter().chain([Span::raw(app.pane_title(pane))]))
+    let tabs = app.review_tab().map(|shown| {
+        let comments = app.reviews.items().map_or(0, |items| items.len());
+        let tabs = Tab::ALL.map(|tab| {
+            let title = match tab {
+                Tab::Comments if comments > 0 => format!("{} ({comments})", tab.title()),
+                _ => tab.title().to_owned(),
+            };
+            (title, tab == shown)
+        });
+        let mut tabs = tab_spans(app, tabs.into());
+        tabs.push(Span::raw(" · "));
+        tabs
+    });
+    let title = [Span::raw(app.pane_title(pane))];
+    Line::from_iter(
+        (label.into_iter())
+            .chain(tabs.into_iter().flatten())
+            .chain(title),
+    )
 }
 
-/// The panel's jump label and title; the branches panel's tabs, the shown one highlighted as
-/// lazygit's window title has them.
+/// The titles of `tabs`, the shown one highlighted as lazygit's window title has it.
+fn tab_spans(app: &App, tabs: Vec<(String, bool)>) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, (title, shown)) in tabs.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" - "));
+        }
+        spans.push(if shown {
+            Span::styled(
+                title,
+                Style::new()
+                    .fg(app.theme.palette.green)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::raw(title)
+        });
+    }
+    spans
+}
+
+/// The panel's jump label and title, or its tabs.
 fn panel_title(app: &App, panel: Panel) -> Line<'static> {
     let number = jump_label(
         app,
@@ -920,23 +1002,7 @@ fn panel_title(app: &App, panel: Panel) -> Line<'static> {
         ],
         (None, _) => vec![(app.panel_title(panel).to_owned(), false)],
     };
-    let mut spans: Vec<Span> = number.into_iter().collect();
-    for (index, (title, shown)) in tabs.into_iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::raw(" - "));
-        }
-        spans.push(if shown {
-            Span::styled(
-                title,
-                Style::new()
-                    .fg(app.theme.palette.green)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            Span::raw(title)
-        });
-    }
-    Line::from(spans)
+    Line::from_iter(number.into_iter().chain(tab_spans(app, tabs)))
 }
 
 /// The worktrees, as lazygit's `GetWorktreeDisplayString`: `*` by the one open, then each
@@ -1477,6 +1543,20 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         draw_merge(frame, app, merge, block, area);
         return;
     }
+    if app.review_page().is_some() {
+        let rows = review_page_rows(app);
+        let offset = app.reviews.offset.min(rows.len().saturating_sub(height));
+        let rows: Vec<_> = rows.into_iter().skip(offset).collect();
+        frame.render_widget(block, area);
+        frame.render_widget(Paragraph::new(rows), inner(area).inner(Margin::new(1, 0)));
+        if app.review_page() == Some(Tab::Comments) && app.main_focused {
+            let selected = review_item_rows(app, app.reviews.item_index());
+            for row in selected.start.max(offset)..selected.end.min(offset + height) {
+                highlight_row(frame, inner(area), row - offset, app.theme.selected_line);
+            }
+        }
+        return;
+    }
     let pane = app.pane(id);
     let visible = pane.visible_rows(height);
     // As the fork's inclusion gutter: a mark beside each row with lines in the patch.
@@ -1525,18 +1605,8 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         };
         frame.render_widget(Paragraph::new(marks), gutter.intersection(inner(area)));
     }
-    // Only the pane with focus shows its selection, as in lazygit.
-    if let Some((selection, shown)) = pane
-        .selection
-        .filter(|_| app.main_focused && app.focused_pane == id)
-        .zip(pane.shown.as_ref())
-    {
-        let visible = pane.offset..pane.offset + height;
-        let selected = shown.screen_rows(selection.rows());
-        for row in selected.start.max(visible.start)..selected.end.min(visible.end) {
-            let row = row - pane.offset;
-            highlight_row(frame, inner(area), row, app.theme.selected_line);
-        }
+    for row in selected_in_view(app, id, height).unwrap_or_default() {
+        highlight_row(frame, inner(area), row, app.theme.selected_line);
     }
     if let Some((search, cursor)) = app.search(Searched::Pane(id))
         && let Some(area) = app.diff_area(id)
@@ -1691,12 +1761,15 @@ fn thread_mark(app: &App, mark: Option<Mark>) -> Line<'static> {
     let Some(Mark { is_end, state }) = mark else {
         return Line::default();
     };
-    let style = match state {
+    Line::styled(if is_end { "●" } else { "│" }, thread_style(app, state))
+}
+
+fn thread_style(app: &App, state: ThreadState) -> Style {
+    match state {
         ThreadState::Pending => Style::new().fg(app.theme.palette.yellow),
         ThreadState::Open => Style::new().fg(app.theme.palette.blue),
         ThreadState::Resolved => app.theme.inactive_border,
-    };
-    Line::styled(if is_end { "●" } else { "│" }, style)
+    }
 }
 
 /// The columns beside a diff that mark its lines, such as those in the custom patch.
@@ -1840,7 +1913,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                     Line::from(spans)
                 }
             };
-            scrolled(&line, menu.left, menu_width(area))
+            scrolled(&line, menu.left, popup_text_width(area))
         })
         .collect();
     // As lazygit, a filtered menu stays as tall as it was, and the fork keeps the row its
@@ -1958,42 +2031,45 @@ fn popup_width(area: Rect) -> u16 {
         .min(area.width.saturating_sub(4))
 }
 
-/// The columns a menu over `area` has for its items, inside its border and margin.
-pub fn menu_width(area: Rect) -> usize {
-    popup_width(area).saturating_sub(4).into()
-}
-
 /// Where a popup of `text` is drawn over `area`, and the lines it wraps to inside its border
 /// and margin.
 fn message_layout(area: Rect, text: &str) -> (Rect, Vec<String>) {
-    let width = popup_width(area);
-    let lines = wrap(text, usize::from(width.saturating_sub(4)));
-    let height = u16::try_from(lines.len())
+    let lines = wrap(text, popup_text_width(area));
+    (popup_of_rows(area, lines.len()), lines)
+}
+
+/// The columns a popup over `area` has for text, inside its border and margin.
+pub fn popup_text_width(area: Rect) -> usize {
+    popup_width(area).saturating_sub(4).into()
+}
+
+/// Where a popup is drawn over `area` to show `rows` rows, or as many as fit.
+fn popup_of_rows(area: Rect, rows: usize) -> Rect {
+    let height = u16::try_from(rows)
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(area.height);
-    (
-        area.centered(Constraint::Length(width), Constraint::Length(height)),
-        lines,
+    area.centered(
+        Constraint::Length(popup_width(area)),
+        Constraint::Length(height),
     )
 }
 
 /// The furthest a popup of `message` over `area` scrolls: to its last line at the bottom.
 pub fn message_scroll_limit(area: Rect, message: &str) -> usize {
     let (popup, lines) = message_layout(area, message);
-    scroll_limit(popup, &lines)
+    scroll_limit(popup, lines.len())
 }
 
-fn scroll_limit(popup: Rect, lines: &[String]) -> usize {
-    lines
-        .len()
-        .saturating_sub(usize::from(popup.height.saturating_sub(2)))
+/// The first row shown of `rows` in `popup` once scrolled to the last one.
+fn scroll_limit(popup: Rect, rows: usize) -> usize {
+    rows.saturating_sub(popup.height.saturating_sub(2).into())
 }
 
 /// A question or an error, centred over `area` with its lines wrapped, from line `offset`.
 fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: usize, area: Rect) {
     let (popup, lines) = message_layout(area, text);
-    let offset = offset.min(scroll_limit(popup, &lines));
+    let offset = offset.min(scroll_limit(popup, lines.len()));
     let lines: Vec<Line> = lines.into_iter().skip(offset).map(Line::raw).collect();
     draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
     frame.render_widget(
@@ -2083,18 +2159,331 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
     }
 }
 
-/// A box of text to type, wrapped, over why it couldn't be sent if it was tried.
-fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
-    let popup = area.centered(
-        Constraint::Length(popup_width(area)),
-        Constraint::Length(12.min(area.height)),
+/// Who wrote something on GitHub.
+fn author_span(author: &str, theme: &Theme) -> Span<'static> {
+    let author = match author {
+        // As GitHub names a deleted account.
+        "" => "ghost",
+        author => author,
+    };
+    Span::styled(
+        author.to_owned(),
+        Style::new().fg(theme.palette.blue).bold(),
+    )
+}
+
+/// The Markdown `text` in rows of at most `width` columns.
+fn markdown_rows(text: &str, width: usize, theme: &Theme, tab_width: u16) -> Vec<Line<'static>> {
+    let text: Vec<_> = reviews::without_html_comments(text)
+        .lines()
+        .map(|line| expand_tabs(line, tab_width))
+        .collect();
+    wrap(text.join("\n").trim_end(), width)
+        .into_iter()
+        .map(|row| Line::styled(row, theme.default_text))
+        .collect()
+}
+
+fn review_page_width(app: &App) -> usize {
+    app.pane_area(PaneId::Main)
+        .map_or(0, |area| inner(area).inner(Margin::new(1, 0)).width.into())
+}
+
+/// The rows of the tab of the selected pull request that is shown in place of its diff.
+pub fn review_page_rows(app: &App) -> Vec<Line<'static>> {
+    let width = review_page_width(app);
+    match (app.review_page(), app.reviews.list.selected()) {
+        (Some(Tab::Description), Some(selected)) => description_rows(app, selected, width),
+        (Some(Tab::Comments), Some(_)) => match app.reviews.items() {
+            None => vec![Line::styled("loading...", app.theme.default_text)],
+            Some(items) if items.is_empty() => {
+                vec![Line::styled("No comments", app.theme.inactive_border)]
+            }
+            Some(items) => {
+                let rule = Line::styled("─".repeat(width), app.theme.inactive_border);
+                let items = items.into_iter().map(|item| item_rows(app, item, width));
+                items
+                    .enumerate()
+                    .flat_map(|(index, rows)| {
+                        let rule = (index > 0).then(|| rule.clone());
+                        rule.into_iter().chain(rows)
+                    })
+                    .collect()
+            }
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Which rows of the comments tab its item `index` takes.
+pub fn review_item_rows(app: &App, index: usize) -> Range<usize> {
+    let width = review_page_width(app);
+    let items = app.reviews.items().unwrap_or_default();
+    let mut heights = items
+        .into_iter()
+        .map(|item| item_rows(app, item, width).len());
+    // A rule stands between each two.
+    let start = heights.by_ref().take(index).map(|height| height + 1).sum();
+    start..start + heights.next().unwrap_or_default()
+}
+
+/// A remark under who made it, or a thread under its place and the code it is on.
+fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<Line<'static>> {
+    let (theme, tab_width) = (&app.theme, app.config.gui.tab_width);
+    let grey = theme.inactive_border;
+    let thread = match item {
+        reviews::Item::Thread(thread) => thread,
+        reviews::Item::Remark(remark) => {
+            let (did, color) = match remark.kind {
+                RemarkKind::Comment => ("commented", None),
+                RemarkKind::Commented => ("reviewed", None),
+                RemarkKind::Approved => ("approved", Some(theme.palette.green)),
+                RemarkKind::ChangesRequested => ("requested changes", Some(theme.palette.red)),
+                RemarkKind::Dismissed => ("reviewed, since dismissed", None),
+            };
+            let heading = Line::from(vec![
+                author_span(&remark.author, theme),
+                Span::raw(" "),
+                Span::styled(did, color.map_or(grey, |color| Style::new().fg(color))),
+                Span::styled(format!(" {} ago", branches::time_ago(remark.created)), grey),
+            ]);
+            let body = markdown_rows(&remark.body, width, theme, tab_width);
+            return std::iter::once(heading).chain(body).collect();
+        }
+    };
+    let mut heading = vec![
+        Span::styled("● ", thread_style(app, thread.state())),
+        Span::styled(
+            reviews::place_name(&thread.place),
+            theme.default_text.bold(),
+        ),
+    ];
+    for (holds, label) in [
+        (thread.is_resolved, " · resolved"),
+        (thread.is_outdated, " · lines changed since"),
+    ] {
+        heading.extend(holds.then(|| Span::styled(label, grey)));
+    }
+    let code = reviews::code_of(thread).into_iter().map(|line| {
+        let style = match line.chars().next() {
+            Some('+') => Style::new().fg(theme.palette.green),
+            Some('-') => Style::new().fg(theme.palette.red),
+            _ => grey,
+        };
+        Line::from(vec![
+            Span::styled("│ ", grey),
+            Span::styled(expand_tabs(line, tab_width), style),
+        ])
+    });
+    std::iter::once(Line::from(heading))
+        .chain(code)
+        .chain(thread_rows(thread, width, theme, tab_width))
+        .collect()
+}
+
+/// What `selected` is about: its title, who it is by and from which branch, and its description.
+fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<Line<'static>> {
+    let pull_request = &selected.pull_request;
+    let title = wrap(&pull_request.title, width);
+    let mut by = vec![
+        author_span(&selected.author, &app.theme),
+        Span::styled(
+            format!(" · {}", pull_request.head_ref_name),
+            app.theme.inactive_border,
+        ),
+    ];
+    if let Some(checks) = pull_request.checks {
+        let (icon, words, color) = branches::checks_presentation(checks, &app.theme.palette);
+        by.push(Span::styled(" · ", app.theme.inactive_border));
+        by.push(Span::styled(
+            format!("{icon} {words}"),
+            Style::new().fg(color),
+        ));
+    }
+    let mut body = markdown_rows(
+        selected.body.trim(),
+        width,
+        &app.theme,
+        app.config.gui.tab_width,
     );
+    if body.is_empty() {
+        body.push(Line::styled("No description", app.theme.inactive_border));
+    }
+    title
+        .into_iter()
+        .map(|row| Line::styled(row, app.theme.default_text.bold()))
+        .chain([Line::from(by), Line::default()])
+        .chain(body)
+        .collect()
+}
+
+/// The rows a thread is read in, at most `width` columns wide: each comment under who wrote it.
+fn thread_rows(thread: &Thread, width: usize, theme: &Theme, tab_width: u16) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    for comment in &thread.comments {
+        if !rows.is_empty() {
+            rows.push(Line::default());
+        }
+        let mut heading = vec![
+            author_span(&comment.author, theme),
+            Span::styled(
+                format!(" {} ago", branches::time_ago(comment.created)),
+                theme.inactive_border,
+            ),
+        ];
+        if comment.is_pending {
+            heading.push(Span::styled(
+                " pending",
+                Style::new().fg(theme.palette.yellow),
+            ));
+        }
+        rows.push(Line::from(heading));
+        rows.extend(markdown_rows(&comment.body, width, theme, tab_width));
+    }
+    rows
+}
+
+/// Where the popup to read `thread` in is drawn over `area`, and its rows.
+fn thread_layout(
+    area: Rect,
+    thread: &Thread,
+    theme: &Theme,
+    tab_width: u16,
+) -> (Rect, Vec<Line<'static>>) {
+    let rows = thread_rows(thread, popup_text_width(area), theme, tab_width);
+    (popup_of_rows(area, rows.len()), rows)
+}
+
+/// How many rows of `thread` the popup over `area` shows at once, and how far it scrolls.
+pub fn thread_page_and_limit(
+    area: Rect,
+    thread: &Thread,
+    theme: &Theme,
+    tab_width: u16,
+) -> (usize, usize) {
+    let (popup, rows) = thread_layout(area, thread, theme, tab_width);
+    let page = popup.height.saturating_sub(2).max(1).into();
+    (page, scroll_limit(popup, rows.len()))
+}
+
+/// The rows that the selection of `id` takes of its view `height` rows tall, from the view's top.
+/// Only the pane with focus shows its selection, as in lazygit.
+fn selected_in_view(app: &App, id: PaneId, height: usize) -> Option<Range<usize>> {
+    let pane = app.pane(id);
+    let selection = pane
+        .selection
+        .filter(|_| app.main_focused && app.focused_pane == id && app.review_page().is_none())?;
+    let selected = pane.shown.as_ref()?.screen_rows(selection.rows());
+    let in_view = |row: usize| row.saturating_sub(pane.offset).min(height);
+    Some(in_view(selected.start)..in_view(selected.end))
+}
+
+/// The rows of the screen that the selected lines of the main pane take, if any are in view.
+fn selected_on_screen(app: &App) -> Option<Range<u16>> {
+    let pane = inner(app.pane_area(PaneId::Main)?);
+    let rows = selected_in_view(app, PaneId::Main, pane.height.into())?;
+    let on_screen = |row: usize| Some(pane.y + u16::try_from(row).ok()?);
+    (!rows.is_empty()).then_some(on_screen(rows.start)?..on_screen(rows.end)?)
+}
+
+/// `popup` moved below or above `rows` of the screen if it covers any, where `area` has room.
+fn clear_of(popup: Rect, rows: &Range<u16>, area: Rect) -> Rect {
+    let y = if popup.bottom() <= rows.start || rows.end <= popup.y {
+        popup.y
+    } else if rows.end + popup.height <= area.bottom() {
+        rows.end
+    } else if area.y + popup.height <= rows.start {
+        rows.start - popup.height
+    } else {
+        popup.y
+    };
+    Rect { y, ..popup }
+}
+
+/// `popup` moved off the selected lines, where `area` has room.
+fn off_selection(app: &App, popup: Rect, area: Rect) -> Rect {
+    selected_on_screen(app).map_or(popup, |rows| clear_of(popup, &rows, area))
+}
+
+/// The border of the popup `thread` is read in: for a resolved one, in the colour of its mark.
+fn thread_border(app: &App, thread: &Thread) -> Style {
+    if thread.is_resolved {
+        app.theme.inactive_border
+    } else {
+        app.theme.active_border
+    }
+}
+
+/// The thread being read, and which of how many it is where there are more.
+fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
+    let Some(thread) = reader.thread() else {
+        return;
+    };
+    let (popup, _) = thread_layout(area, thread, &app.theme, app.config.gui.tab_width);
+    let popup = off_selection(app, popup, area);
+    draw_thread(frame, app, thread, reader.offset, popup);
+    let place = (reader.threads.len() > 1)
+        .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
+    let reply = press_to(&app.config.keybinding.main.comment, "reply");
+    let footer: Vec<_> = [reply, place].into_iter().flatten().collect();
+    draw_list_footer(frame, popup, &footer.join("─"), thread_border(app, thread));
+}
+
+/// `thread` in `popup`, under where it is, from row `offset` or as near as fills the popup.
+fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, popup: Rect) {
+    let width = Block::bordered()
+        .inner(popup)
+        .inner(Margin::new(1, 0))
+        .width;
+    let rows = thread_rows(thread, width.into(), &app.theme, app.config.gui.tab_width);
+    let offset = offset.min(scroll_limit(popup, rows.len()));
+    let mut title = reviews::place_name(&thread.place);
+    if thread.is_resolved {
+        title.push_str(" · resolved");
+    }
+    draw_popup_frame(frame, popup, title, thread_border(app, thread));
+    frame.render_widget(
+        Paragraph::new(rows.into_iter().skip(offset).collect::<Vec<_>>()),
+        Block::bordered().inner(popup).inner(Margin::new(1, 0)),
+    );
+}
+
+/// Tells which keys `does` something, if any.
+fn press_to(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
+    let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+    (!keys.is_empty()).then(|| format!("Press {} to {does}", keys.join(" or ")))
+}
+
+/// A box of text to type, wrapped, over why it couldn't be sent if it was tried. A reply is under
+/// the thread it is to.
+fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
+    let height = 12.min(area.height);
+    let replied_to = match &text_box.then {
+        Written::Reply(reader) => reader.thread(),
+        Written::ReviewComment { .. } | Written::Review { .. } => None,
+    };
+    let replied_to = replied_to
+        .map(|thread| {
+            let tab_width = app.config.gui.tab_width;
+            let (popup, _) = thread_layout(area, thread, &app.theme, tab_width);
+            (thread, popup.height.min(area.height - height))
+        })
+        // Its border and a row of it.
+        .filter(|&(_, height)| height > 2);
+    let above = replied_to.map_or(0, |(_, height)| height);
+    let both = area.centered(
+        Constraint::Length(popup_width(area)),
+        Constraint::Length(above + height),
+    );
+    let [above, popup] = Layout::vertical([Constraint::Length(above), Constraint::Length(height)])
+        .areas(off_selection(app, both, area));
+    if let Some((thread, _)) = replied_to {
+        // Its end, as the latest comment is most likely the one being answered.
+        draw_thread(frame, app, thread, usize::MAX, above);
+    }
     let border = app.theme.active_border;
     draw_popup_frame(frame, popup, text_box.title.clone(), border);
-    let Keybinding(send) = &app.config.keybinding.universal.confirm_in_editor;
-    if !send.is_empty() {
-        let send: Vec<String> = send.iter().map(ToString::to_string).collect();
-        let hint = format!("Press {} to send", send.join(" or "));
+    if let Some(hint) = press_to(&app.config.keybinding.universal.confirm_in_editor, "send") {
         // The title may take up the top.
         let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
         draw_subtitle(frame, bottom, &hint, border);
@@ -2253,6 +2642,7 @@ mod tests {
     use poorgit_config::Key;
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::github::{Checks, PullRequest, State};
+    use poorgit_hosting::review::{Comment, Place, Remark, Threads};
     use poorgit_renderer::Update;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -2494,6 +2884,28 @@ mod tests {
             .collect())
     }
 
+    fn reviewable() -> Result<Reviewable, Box<dyn std::error::Error>> {
+        let remote = "git@github.com:me/repo.git";
+        Ok(Reviewable {
+            repo: poorgit_hosting::HostedRepo::of_remote(remote, &Default::default())?,
+            id: "PR_7".into(),
+            pull_request: PullRequest {
+                head_ref_name: "topic".into(),
+                head_owner: "me".into(),
+                number: 7,
+                title: "Add feature".into(),
+                state: State::Open,
+                checks: Some(Checks::Success),
+                url: "https://github.com/me/repo/pull/7".into(),
+            },
+            author: "contributor".into(),
+            body: "Adds <!-- a hint -->it.".into(),
+            base: "base".into(),
+            head: "head".into(),
+            pending: 2,
+        })
+    }
+
     #[test]
     fn lists_the_open_pull_requests_once_they_are_loaded() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -2511,24 +2923,7 @@ mod tests {
             Ok(text.trim_end().to_owned())
         };
         assert_eq!(panel(&app)?, "loading...");
-        let remote = "git@github.com:me/repo.git";
-        let pull_request = Reviewable {
-            repo: poorgit_hosting::HostedRepo::of_remote(remote, &Default::default())?,
-            id: "PR_7".into(),
-            pull_request: PullRequest {
-                head_ref_name: "topic".into(),
-                head_owner: "me".into(),
-                number: 7,
-                title: "Add feature".into(),
-                state: State::Open,
-                checks: Some(Checks::Success),
-                url: "https://github.com/me/repo/pull/7".into(),
-            },
-            author: "contributor".into(),
-            base: "base".into(),
-            head: "head".into(),
-            pending: 2,
-        };
+        let pull_request = reviewable()?;
         app.reviews.loaded(
             Some(Loaded {
                 remote: "origin".into(),
@@ -2538,6 +2933,249 @@ mod tests {
         );
         assert_eq!(panel(&app)?, "✓ #7 Add feature contributor 2 pending");
         Ok(())
+    }
+
+    #[test]
+    fn describes_the_pull_request_selected() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.focused = Panel::Branches;
+        app.branches_tab = BranchesTab::PullRequests;
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![reviewable()?],
+            }),
+            10,
+        );
+        let shown = screen(&app, 120, 40)?;
+        let main = app.areas().main;
+        let rows: Vec<_> = shown
+            .iter()
+            .take(6)
+            .map(|row| row.chars().skip(main.x.into()).collect::<String>())
+            .map(|row| row.trim_matches(['│', ' ']).to_owned())
+            .collect();
+        assert!(
+            rows[0].starts_with("╭─[0]─Description - Diff - Comments · #7 · Add feature─"),
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows[1..5],
+            [
+                "Add feature",
+                "contributor · topic · ✓ Passing",
+                "",
+                "Adds it."
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lists_the_comments_of_a_pull_request() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.focused = Panel::Branches;
+        app.branches_tab = BranchesTab::PullRequests;
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![reviewable()?],
+            }),
+            10,
+        );
+        app.reviews.show_tab(Tab::Comments);
+        let rows = |app: &App| -> Vec<String> {
+            let rows = review_page_rows(app);
+            rows.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(rows(&app), ["loading..."]);
+        app.reviews.threads_loaded("PR_7".into(), None);
+        assert_eq!(rows(&app), ["No comments"]);
+
+        let thread = Thread {
+            id: String::new(),
+            place: Place {
+                path: "a.rs".into(),
+                lines: None,
+            },
+            is_outdated: true,
+            code: "@@ -1 +1 @@\n-old\n+new".into(),
+            is_resolved: true,
+            comments: vec![Comment {
+                id: String::new(),
+                author: "somebody".into(),
+                created: 0,
+                body: "Why?".into(),
+                is_pending: false,
+            }],
+        };
+        let remark = Remark {
+            author: "reviewer".into(),
+            created: 0,
+            body: String::new(),
+            kind: RemarkKind::Approved,
+        };
+        let threads = Threads {
+            head: "another".into(),
+            threads: vec![thread],
+            remarks: vec![remark],
+        };
+        app.reviews.threads_loaded("PR_7".into(), Some(threads));
+        let age = branches::time_ago(0);
+        let shown = rows(&app);
+        assert!(shown[1].starts_with("───"), "{shown:?}");
+        assert_eq!(shown[0], format!("reviewer approved {age} ago"));
+        assert_eq!(
+            shown[2..],
+            [
+                "● a.rs · resolved · lines changed since".to_owned(),
+                "│ -old".into(),
+                "│ +new".into(),
+                format!("somebody {age} ago"),
+                "Why?".into(),
+            ]
+        );
+        assert_eq!(
+            (review_item_rows(&app, 0), review_item_rows(&app, 1)),
+            (0..1, 2..7)
+        );
+        assert!(screen(&app, 120, 40)?[0].contains("Diff - Comments (2) · #7"));
+        Ok(())
+    }
+
+    #[test]
+    fn shows_a_thread_with_who_wrote_each_comment() -> Result<(), Box<dyn std::error::Error>> {
+        let comment = |author: &str, body: &str, is_pending| Comment {
+            id: String::new(),
+            author: author.into(),
+            created: 0,
+            body: body.into(),
+            is_pending,
+        };
+        let thread = Thread {
+            id: String::new(),
+            place: Place {
+                path: "a.rs".into(),
+                lines: None,
+            },
+            is_outdated: false,
+            code: String::new(),
+            is_resolved: true,
+            comments: vec![
+                comment("somebody", "Why?\r\n\r\n\tcode\r\n", false),
+                comment("", "Because", true),
+            ],
+        };
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.popup = Some(Popup::Threads(ThreadReader {
+            pull_request: reviewable()?,
+            threads: vec![thread.clone(), thread],
+            shown: 1,
+            offset: 0,
+            before: app.main.place(),
+        }));
+        let shown: Vec<_> = screen(&app, 120, 40)?
+            .iter()
+            .skip_while(|row| !row.contains("a.rs · resolved"))
+            .take(9)
+            .map(|row| row.chars().skip(20).take(80).collect::<String>())
+            .map(|row| row.trim_matches(['│', ' ']).to_owned())
+            .collect();
+        let age = branches::time_ago(0);
+        assert!(shown[0].starts_with("╭─a.rs · resolved─"), "{shown:?}");
+        assert_eq!(
+            shown[1..8],
+            [
+                format!("somebody {age} ago"),
+                "Why?".into(),
+                String::new(),
+                "code".into(),
+                String::new(),
+                format!("ghost {age} ago pending"),
+                "Because".into(),
+            ]
+        );
+        assert!(
+            shown[8].ends_with("─Press t to reply─2 of 2─╯"),
+            "{shown:?}"
+        );
+
+        let Some(Popup::Threads(reader)) = app.popup.take() else {
+            panic!("closed");
+        };
+        app.popup = Some(Popup::TextBox(TextBox {
+            title: "Reply".into(),
+            input: TextInput::new("Since", true),
+            then: Written::Reply(reader),
+            failed: None,
+        }));
+        for (height, above) in [(40, 9), (18, 5), (14, 0)] {
+            app.update(Message::Resize { width: 120, height });
+            let shown = screen(&app, 120, height)?;
+            let row = |text| shown.iter().position(|row| row.contains(text));
+            let reply = row("╭─Reply─").ok_or("no box")?;
+            let thread = row("╭─a.rs · resolved─");
+            assert_eq!(thread.map_or(0, |thread| reply - thread), above);
+            assert!(shown[reply + 1].contains("│Since"), "{shown:?}");
+            // The latest comment shows, whatever of the thread is cut.
+            assert!(
+                above == 0 || shown[reply - 2].contains("│ Because"),
+                "{shown:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn borders_a_resolved_thread_in_the_colour_of_its_mark()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        for (is_resolved, border) in [
+            (false, app.theme.active_border),
+            (true, app.theme.inactive_border),
+        ] {
+            let thread = Thread {
+                id: String::new(),
+                place: Place {
+                    path: "a.rs".into(),
+                    lines: None,
+                },
+                is_outdated: false,
+                code: String::new(),
+                is_resolved,
+                comments: Vec::new(),
+            };
+            app.popup = Some(Popup::Threads(ThreadReader {
+                pull_request: reviewable()?,
+                threads: vec![thread],
+                shown: 0,
+                offset: 0,
+                before: app.main.place(),
+            }));
+            let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+            terminal.draw(|frame| draw(frame, &app))?;
+            let corner = popup_of_rows(app.body_area(), 0).as_position();
+            let corner = &terminal.backend().buffer()[corner];
+            assert_eq!((corner.symbol(), Some(corner.fg)), ("╭", border.fg));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn moves_a_popup_off_the_selected_rows() {
+        let area = Rect::new(0, 0, 100, 30);
+        let popup = Rect::new(10, 13, 80, 4);
+        for (rows, y) in [
+            (5..13, 13),
+            (17..20, 13),
+            (12..14, 14),
+            (16..26, 26),
+            (16..27, 12),
+            (3..28, 13),
+        ] {
+            let moved = clear_of(popup, &rows, area);
+            assert_eq!(moved, Rect { y, ..popup }, "{rows:?}");
+        }
     }
 
     fn app_with_file(short_status: [u8; 2], width: u16, height: u16) -> App {
