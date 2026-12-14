@@ -250,6 +250,11 @@ impl Gh {
     }
 }
 
+/// What to ask of a pull request for a `Node`.
+pub(crate) const NODE_FIELDS: &str = "title headRefName state number url isDraft \
+     headRef { target { ... on Commit { statusCheckRollup { state } } } } \
+     headRepositoryOwner { login }";
+
 /// lazygit's `fetchPullRequestsQuery`, a field `a1`, `a2` and so on for each branch, given as
 /// `$branch1`, `$branch2` and so on. A branch may have several, from different forks, which
 /// `by_branch` tells apart.
@@ -271,18 +276,7 @@ fn query(branches: usize) -> String {
 {fields}  }}
 }}
 fragment pullRequests on PullRequestConnection {{
-  edges {{
-    node {{
-      title
-      headRefName
-      state
-      number
-      url
-      isDraft
-      headRef {{ target {{ ... on Commit {{ statusCheckRollup {{ state }} }} }} }}
-      headRepositoryOwner {{ login }}
-    }}
-  }}
+  edges {{ node {{ {NODE_FIELDS} }} }}
 }}
 "
     )
@@ -310,7 +304,7 @@ struct Edge {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Node {
+pub(crate) struct Node {
     title: String,
     head_ref_name: String,
     state: ApiState,
@@ -359,15 +353,20 @@ fn parse_response<T: DeserializeOwned>(response: &[u8]) -> Result<T> {
     Ok(response.data)
 }
 
-/// lazygit's `parsePullRequestsResponse`, a draft counting as such until it is closed.
+/// lazygit's `parsePullRequestsResponse`.
 fn pull_requests_in(found: Found) -> Vec<PullRequest> {
-    let nodes = found
+    found
         .repository
         .into_values()
         .flat_map(|connection| connection.edges)
-        .map(|edge| edge.node);
-    nodes
-        .map(|node| PullRequest {
+        .map(|edge| edge.node.into())
+        .collect()
+}
+
+impl From<Node> for PullRequest {
+    /// A draft counts as such until it is closed.
+    fn from(node: Node) -> Self {
+        Self {
             head_ref_name: node.head_ref_name,
             head_owner: node
                 .head_repository_owner
@@ -385,8 +384,8 @@ fn pull_requests_in(found: Found) -> Vec<PullRequest> {
                 .and_then(|head| head.target?.status_check_rollup)
                 .map(|rollup| rollup.state),
             url: node.url,
-        })
-        .collect()
+        }
+    }
 }
 
 /// Runs `command` for its standard output, killing it once `timeout` has passed.
