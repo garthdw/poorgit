@@ -551,6 +551,21 @@ impl Runner {
         });
     }
 
+    /// Asks the user for a credential in a popup, and waits for the answer, or for nothing if
+    /// another command asks meanwhile.
+    fn ask_for_credentials(
+        &self,
+    ) -> impl FnMut(poorgit_git::Credential) -> Option<String> + Send + 'static {
+        let answers = self.credential_answer.clone();
+        let sender = self.sender.clone();
+        move |credential| {
+            let (answer, answered) = std::sync::mpsc::channel();
+            *lock(&answers) = Some(answer);
+            send(&sender, Message::CredentialRequested(credential));
+            answered.recv().ok()
+        }
+    }
+
     fn send_after(&self, delay: Duration, message: Message) {
         let sender = self.sender.clone();
         tokio::spawn(async move {
@@ -574,15 +589,9 @@ impl Runner {
             Effect::Sync(op) => {
                 let repo = self.repo.clone();
                 let sender = self.sender.clone();
-                let answers = self.credential_answer.clone();
+                let ask = self.ask_for_credentials();
                 let fetch_all = self.git.fetch_all;
                 tokio::task::spawn_blocking(move || {
-                    let ask = |credential| {
-                        let (answer, answered) = std::sync::mpsc::channel();
-                        *lock(&answers) = Some(answer);
-                        send(&sender, Message::CredentialRequested(credential));
-                        answered.recv().ok()
-                    };
                     let hooked = match op {
                         SyncOp::Push { .. }
                         | SyncOp::PushTag { .. }
