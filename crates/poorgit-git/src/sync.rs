@@ -11,7 +11,7 @@ use gix::bstr::ByteSlice as _;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use regex::Regex;
 
-use crate::{ENGLISH, GitCommand, Refs, Repo, command_log, git_program};
+use crate::{Commands, ENGLISH, GitCommand, Refs, Repo, command_log, git_program};
 
 /// What git, or ssh under it, asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -704,6 +704,33 @@ impl GitCommand {
             bail!("{output}");
         }
         Ok(output)
+    }
+}
+
+impl Commands {
+    /// The commit that `base` and `head`, the commits of a pull request, both come from, which
+    /// is where GitHub starts its diff. Either that is missing is fetched from `remote` first,
+    /// and kept by no ref.
+    pub fn fetch_merge_base(
+        &self,
+        remote: &str,
+        base: &str,
+        head: &str,
+        ask: impl FnMut(Credential) -> Option<String>,
+    ) -> Result<String> {
+        if let Ok(found) = self.merge_base(base, head) {
+            return Ok(found);
+        }
+        let args = ["fetch", "--no-write-fetch-head", "--no-tags", remote];
+        GitCommand::new(self.workdir(), args.into_iter().chain([base, head]))
+            .run_with_credentials(ask)?;
+        self.merge_base(base, head)
+            .with_context(|| format!("found no commit that {base} and {head} both come from"))
+    }
+
+    fn merge_base(&self, base: &str, head: &str) -> Result<String> {
+        let found = GitCommand::new(self.workdir(), ["merge-base", base, head]).read()?;
+        Ok(found.to_str()?.trim().to_owned())
     }
 }
 

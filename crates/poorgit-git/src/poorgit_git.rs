@@ -3774,6 +3774,51 @@ mod tests {
     }
 
     #[test]
+    fn fetches_the_commits_of_a_pull_request_to_find_where_it_starts() -> Result<()> {
+        let (upstream, author) = cloned_with_a_feature_branch(&[])?;
+        // main has moved on, and a pull request has commits no branch here leads to.
+        author.git(&["push", "-q", "origin", "feature:refs/pull/1/head"])?;
+        author.git(&["switch", "-q", "main"])?;
+        let start = git(author.path(), &["rev-parse", "main"])?;
+        author.write("b", "b\n")?;
+        author.commit_all("main moves on")?;
+        author.git(&["push", "-q", "origin", "main"])?;
+        author.git(&["switch", "-q", "--orphan", "unrelated"])?;
+        author.git(&["commit", "-q", "--allow-empty", "-m", "unrelated"])?;
+        author.git(&["push", "-q", "origin", "unrelated"])?;
+        upstream.git(&["config", "uploadpack.allowReachableSHA1InWant", "true"])?;
+
+        let reviewer = Scratch::new(&[])?;
+        let url = upstream.path().display().to_string();
+        reviewer.git(&["remote", "add", "origin", &url])?;
+        let hash = |name: &str| -> Result<String> {
+            Ok(git(author.path(), &["rev-parse", name])?.trim().to_owned())
+        };
+        let (base, head, unrelated) = (hash("main")?, hash("feature")?, hash("unrelated")?);
+        let commands = Repo::open(reviewer.path())?.commands();
+        let merge_base = |remote: &str, head: &str| {
+            commands
+                .fetch_merge_base(remote, &base, head, |_| None)
+                .map_err(|error| format!("{error:#}"))
+        };
+        assert_eq!(merge_base("origin", &head).as_deref(), Ok(start.trim()));
+        assert_eq!(git(reviewer.path(), &["for-each-ref"])?, "");
+        assert_eq!(
+            merge_base("missing", &head).as_deref(),
+            Ok(start.trim()),
+            "it doesn't fetch what is already here"
+        );
+        let refused = merge_base("origin", &unrelated);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.starts_with("found no commit that")),
+            "{refused:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn branches_and_pulls_before_the_first_commit() -> Result<()> {
         let (upstream, _clone) = cloned_with_a_feature_branch(&[])?;
         let scratch = Scratch::new(&[])?;
