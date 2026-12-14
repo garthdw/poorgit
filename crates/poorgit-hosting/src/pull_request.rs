@@ -2,6 +2,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -285,16 +286,21 @@ impl Cache {
         by_repo.insert(repo_key(repo), pull_requests.to_vec());
         let mut json = serde_json::to_string_pretty(&by_repo)?;
         json.push('\n');
-        let written = self
-            .path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&self.path, json));
-        match written {
+        match self.replace(&json) {
             // As lazygit, which users with a read-only cache asked to fail quietly.
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
             written => written.with_context(|| format!("writing {}", self.path.display())),
         }
+    }
+
+    /// Writes `json` beside the cache first, for quitting meanwhile not to leave half of it.
+    fn replace(&self, json: &str) -> std::io::Result<()> {
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(json.as_bytes())?;
+        file.persist(&self.path)?;
+        Ok(())
     }
 
     fn read(&self) -> Result<BTreeMap<String, Vec<PullRequest>>> {
