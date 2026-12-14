@@ -341,19 +341,14 @@ impl Render {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|error| anyhow!("{error:#}"))
             .context("opening a pty for the diff")?;
         let mut child = pair
             .slave
             .spawn_command(command)
-            .map_err(|error| anyhow!("{error:#}"))
             .context("starting git diff")?;
         // Only the renderer may hold the pty's other side, so that reading ends when it exits.
         drop(pair.slave);
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|error| anyhow!("{error:#}"))?;
+        let reader = pair.master.try_clone_reader()?;
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 rows_wanted,
@@ -434,16 +429,14 @@ fn environment(
         })
         .map(|key| (key, None))
         .collect();
-    let command = match renderer {
-        Some(renderer) if renderer.kind != DiffRendererKind::RawGit => {
-            resolve_command(renderer, values)?
+    let (mut stdin_filter, mut ext_diff) = (String::new(), String::new());
+    if let Some(renderer) = renderer {
+        match renderer.kind {
+            DiffRendererKind::StdinFilter => stdin_filter = resolve_command(renderer, values)?,
+            DiffRendererKind::ExtDiff => ext_diff = resolve_command(renderer, values)?,
+            DiffRendererKind::RawGit => {}
         }
-        _ => String::new(),
-    };
-    let stdin_filter = match renderer {
-        Some(renderer) if renderer.kind == DiffRendererKind::StdinFilter => command.clone(),
-        _ => String::new(),
-    };
+    }
     variables.extend([
         ("TERM".to_owned(), Some("dumb".to_owned())),
         ("COLUMNS".to_owned(), Some(values.width.to_string())),
@@ -459,11 +452,8 @@ fn environment(
         variables.push(("SEMDIFF_GRAPHICS".to_owned(), Some("kitty".to_owned())));
     }
     // An empty extDiff command leaves git's own diff.external to apply.
-    if let Some(renderer) = renderer
-        && renderer.kind == DiffRendererKind::ExtDiff
-        && !command.is_empty()
-    {
-        variables.push(("GIT_EXTERNAL_DIFF".to_owned(), Some(command)));
+    if !ext_diff.is_empty() {
+        variables.push(("GIT_EXTERNAL_DIFF".to_owned(), Some(ext_diff)));
     }
     Ok(variables)
 }

@@ -43,6 +43,16 @@ impl Pipe {
         self.to_pos as usize
     }
 
+    /// The pipe on the next row, from where it got to on this one to `to_pos`.
+    fn moved(&self, to_pos: u32, kind: PipeKind) -> Self {
+        Self {
+            from_pos: self.to_pos,
+            to_pos,
+            kind,
+            ..*self
+        }
+    }
+
     fn left(&self) -> usize {
         self.start_cell().min(self.end_cell())
     }
@@ -163,34 +173,18 @@ fn next_pipes<'a>(
     };
     pipes.push((starts, parents.first().map(String::as_str)));
 
-    let traverse = |from: u32, to: u32, taken: &mut Vec<u32>, traversed: &mut Vec<u32>| {
-        traversed.extend(from.min(to)..=from.max(to));
-        taken.push(to);
-    };
-
     for (pipe, to) in &current {
-        if *to == this {
-            let moved = Pipe {
-                from_pos: pipe.to_pos,
-                to_pos: pos,
-                kind: PipeKind::Terminates,
-                ..*pipe
-            };
-            pipes.push((moved, *to));
-            traverse(pipe.to_pos, pos, &mut taken, &mut traversed);
+        let (to_pos, kind) = if *to == this {
+            (pos, PipeKind::Terminates)
         } else if pipe.to_pos < pos {
-            let available = (0..)
-                .find(|spot| !traversed.contains(spot))
-                .unwrap_or_default();
-            let moved = Pipe {
-                from_pos: pipe.to_pos,
-                to_pos: available,
-                kind: PipeKind::Continues,
-                ..*pipe
-            };
-            pipes.push((moved, *to));
-            traverse(pipe.to_pos, available, &mut taken, &mut traversed);
-        }
+            let available = (0..).find(|spot| !traversed.contains(spot));
+            (available.unwrap_or_default(), PipeKind::Continues)
+        } else {
+            continue;
+        };
+        pipes.push((pipe.moved(to_pos, kind), *to));
+        traversed.extend(pipe.to_pos.min(to_pos)..=pipe.to_pos.max(to_pos));
+        taken.push(to_pos);
     }
 
     for parent in parents.iter().skip(1) {
@@ -204,6 +198,7 @@ fn next_pipes<'a>(
         };
         pipes.push((to_parent, Some(parent)));
         taken.push(available);
+        traversed.push(available);
     }
 
     for (pipe, to) in &current {
@@ -211,19 +206,13 @@ fn next_pipes<'a>(
             // Moving left into any free spot it can reach.
             let mut last = pipe.to_pos;
             for spot in (pos + 1..=pipe.to_pos).rev() {
-                if taken.contains(&spot) || traversed.contains(&spot) {
+                if traversed.contains(&spot) {
                     break;
                 }
                 last = spot;
             }
-            let moved = Pipe {
-                from_pos: pipe.to_pos,
-                to_pos: last,
-                kind: PipeKind::Continues,
-                ..*pipe
-            };
-            pipes.push((moved, *to));
-            traverse(pipe.to_pos, last, &mut taken, &mut traversed);
+            pipes.push((pipe.moved(last, PipeKind::Continues), *to));
+            traversed.extend(last..=pipe.to_pos);
         }
     }
 

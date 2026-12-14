@@ -101,7 +101,9 @@ impl DiffLine {
             Kind::Span {
                 new_lines: None,
                 old_lines: None,
-            } => return None,
+            }
+            | Kind::Context { new_line: None }
+            | Kind::NoNewline => return None,
             Kind::Span {
                 new_lines,
                 old_lines,
@@ -113,7 +115,6 @@ impl DiffLine {
                     .as_ref()
                     .is_some_and(|entity| entity.unit.is_some()),
             },
-            Kind::Context { new_line: None } | Kind::NoNewline => return None,
         };
         Some(Place {
             path: self.path.clone(),

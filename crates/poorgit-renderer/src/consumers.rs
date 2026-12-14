@@ -142,20 +142,17 @@ impl Consumers {
     pub fn confirmed(&self) -> Vec<Consumer> {
         let mut dependents: Vec<&Location> = self.dependents.iter().collect();
         dependents.sort_by_key(|dependent| dependent.depth);
-        let dependents = dependents.into_iter().map(|dependent| Consumer {
-            kind: format!("d{}", dependent.depth),
-            name: name_without_file(&dependent.breadcrumb, &dependent.name),
-            file: dependent.file.clone(),
-            line: dependent.line,
+        let consumer = |kind: String, location: &Location| Consumer {
+            kind,
+            name: name_without_file(&location.breadcrumb, &location.name),
+            file: location.file.clone(),
+            line: location.line,
             detail: String::new(),
-        });
-        let tests = self.tests.iter().map(|test| Consumer {
-            kind: "test".into(),
-            name: name_without_file(&test.breadcrumb, &test.name),
-            file: test.file.clone(),
-            line: test.line,
-            detail: String::new(),
-        });
+        };
+        let dependents = dependents
+            .into_iter()
+            .map(|dependent| consumer(format!("d{}", dependent.depth), dependent));
+        let tests = self.tests.iter().map(|test| consumer("test".into(), test));
         dependents.chain(tests).collect()
     }
 
