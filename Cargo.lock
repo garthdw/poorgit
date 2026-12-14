@@ -2682,6 +2682,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "jiff",
  "pretty_assertions",
  "regex",
  "serde",

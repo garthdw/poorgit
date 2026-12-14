@@ -139,7 +139,10 @@ pub fn state_color(state: State) -> Color {
 
 /// The icon, words and colour of the state of a pull request's checks, as lazygit's
 /// `checksStatePresentation` has them, where expected checks are in the default colour.
-fn checks_presentation(checks: Checks, palette: &Palette) -> (&'static str, &'static str, Color) {
+pub fn checks_presentation(
+    checks: Checks,
+    palette: &Palette,
+) -> (&'static str, &'static str, Color) {
     match checks {
         Checks::Success => ("✓", "Passing", palette.green),
         Checks::Pending => ("●", "Pending", palette.yellow),
@@ -278,7 +281,7 @@ pub fn recency(timestamp: i64, theme: &Theme) -> Span<'static> {
 }
 
 /// lazygit's `UnixToTimeAgo`: the time since `timestamp` in its largest whole unit.
-fn time_ago(timestamp: i64) -> String {
+pub fn time_ago(timestamp: i64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

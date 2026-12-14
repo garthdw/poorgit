@@ -148,6 +148,15 @@ pub struct DiffPane {
     pub search: Option<Search>,
 }
 
+/// Where a pane was, to go back to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    offset: usize,
+    selection: Option<Selection>,
+    /// Its rows are those of this rendering.
+    swaps: u64,
+}
+
 /// A rendering being read off-screen, until it has enough rows to replace the pane's without
 /// flashing.
 #[derive(Debug)]
@@ -567,6 +576,22 @@ impl DiffPane {
             self.offset = selection::scroll_into_view(self.offset, page, rows);
         }
         self.read_more(page)
+    }
+
+    pub fn place(&self) -> Place {
+        Place {
+            offset: self.offset,
+            selection: self.selection,
+            swaps: self.swaps,
+        }
+    }
+
+    /// Goes back to `place`, unless another rendering has replaced the one it is in.
+    pub fn go_back(&mut self, place: Place) {
+        if place.swaps == self.swaps {
+            self.offset = place.offset;
+            self.selection = place.selection;
+        }
     }
 
     /// Puts the start of `row` at the top of the view, or as near as the rendering allows.

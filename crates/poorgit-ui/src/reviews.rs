@@ -2,11 +2,11 @@
 //! (`docs/contributing/internals/pull-requests.md`).
 
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_hosting::github::DiffLine;
-use poorgit_hosting::review::{Place, Reviewable, Thread, ThreadState, Threads};
+use poorgit_hosting::review::{Place, Remark, Reviewable, Thread, ThreadState, Threads};
 
 use crate::list::Listed;
 use crate::pull_requests::github_line;
@@ -26,9 +26,61 @@ pub struct Commits {
     pub head: String,
 }
 
+/// What the main pane shows of the pull request selected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Description,
+    Diff,
+    Comments,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 3] = [Tab::Description, Tab::Diff, Tab::Comments];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tab::Description => "Description",
+            Tab::Diff => "Diff",
+            Tab::Comments => "Comments",
+        }
+    }
+}
+
+/// What the comments tab lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item<'a> {
+    Remark(&'a Remark),
+    Thread(&'a Thread),
+}
+
+/// The remarks on the pull request, then the threads by where they are in it.
+pub fn items(threads: &Threads) -> Vec<Item<'_>> {
+    let mut by_place: Vec<_> = threads.threads.iter().collect();
+    by_place.sort_by_key(|thread| {
+        let line = thread.place.lines.map(|(_, last)| match last {
+            DiffLine::New(line) | DiffLine::Old(line) => line,
+        });
+        (&thread.place.path, line)
+    });
+    let remarks = threads.remarks.iter().map(Item::Remark);
+    remarks
+        .chain(by_place.into_iter().map(Item::Thread))
+        .collect()
+}
+
 #[derive(Debug, Default)]
 pub struct Reviews {
     pub list: Listed<Reviewable>,
+    pub tab: Tab,
+    /// The first row shown of a tab other than the diff, which scrolls in its pane.
+    pub offset: usize,
+    /// The index of the item selected in the comments tab.
+    item: usize,
+    /// The thread whose lines to go to once the diff has been read as far.
+    pub going_to: Option<Thread>,
+    /// The ID of the pull request that `tab` is of.
+    tab_of: String,
     remote: String,
     loading: bool,
     /// Whether to load them again once loaded, as what was asked for may be out of date.
@@ -72,6 +124,21 @@ impl Reviews {
                 .set_keeping(loaded.pull_requests, height, |it| it.pull_request.number);
         }
         std::mem::take(&mut self.again)
+    }
+
+    pub fn show_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.offset = 0;
+        self.going_to = None;
+    }
+
+    /// Goes back to the first tab if another pull request has been selected since.
+    pub fn update_tab(&mut self) {
+        if let Some(selected) = self.list.selected().filter(|it| it.id != self.tab_of) {
+            self.tab_of = selected.id.clone();
+            self.item = 0;
+            self.show_tab(Tab::default());
+        }
     }
 
     fn selected_commits(&self) -> Option<Commits> {
@@ -134,10 +201,46 @@ impl Reviews {
         }
     }
 
+    /// What the comments tab lists, unless it is still to be loaded.
+    pub fn items(&self) -> Option<Vec<Item<'_>>> {
+        let (_, threads) = self.threads.get(&self.list.selected()?.id)?;
+        Some(items(threads))
+    }
+
+    /// The index of the item selected in the comments tab, which may have lost some since.
+    pub fn item_index(&self) -> usize {
+        let last = self
+            .items()
+            .map_or(0, |items| items.len().saturating_sub(1));
+        self.item.min(last)
+    }
+
+    pub fn selected_item(&self) -> Option<Item<'_>> {
+        self.items()?.get(self.item_index()).copied()
+    }
+
+    pub fn select_item(&mut self, index: usize) {
+        self.item = index;
+    }
+
     pub fn fetched(&mut self, commits: Commits, merge_base: Result<String, String>) {
         self.fetching = None;
         self.merge_bases.insert(commits, merge_base);
     }
+}
+
+/// `text` without its HTML comments, which GitHub doesn't show either: templates are full of them.
+pub fn without_html_comments(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, (_, after))) = rest
+        .split_once("<!--")
+        .and_then(|(before, comment)| Some((before, comment.split_once("-->")?)))
+    {
+        shown.push_str(before);
+        rest = after;
+    }
+    shown + rest
 }
 
 /// Where a comment on the rows showing `lines` goes. One on a selection `of_blocks`, of change
@@ -213,6 +316,9 @@ pub struct Mark {
 impl Mark {
     /// The mark of `thread` beside the row showing `lines`, if it is on it.
     pub fn of(thread: &Thread, lines: &[Shown]) -> Option<Self> {
+        if thread.is_outdated {
+            return None;
+        }
         let is_end = lines
             .iter()
             .filter(|line| line.path == thread.place.path)
@@ -220,9 +326,34 @@ impl Mark {
             .max()?;
         Some(Self {
             is_end,
-            state: thread.state,
+            state: thread.state(),
         })
     }
+}
+
+/// The rows from the first to the last that `thread` is on, of those showing `lines`.
+pub fn rows_of(thread: &Thread, lines: &[Vec<Shown>]) -> Option<Range<usize>> {
+    let is_on = |lines: &Vec<Shown>| Mark::of(thread, lines).is_some();
+    let first = lines.iter().position(is_on)?;
+    let last = lines.iter().rposition(is_on)?;
+    Some(first..last + 1)
+}
+
+/// The lines of the diff to show `thread` under: those it is on, with some before where they are
+/// few, and the last where they are many. GitHub gives them down to the last it is on.
+pub fn code_of(thread: &Thread) -> Vec<&str> {
+    let on = match thread.place.lines {
+        Some((DiffLine::New(first), DiffLine::New(last)))
+        | Some((DiffLine::Old(first), DiffLine::Old(last))) => last.saturating_sub(first) + 1,
+        _ => 1,
+    };
+    let shown = usize::try_from(on).unwrap_or(usize::MAX).clamp(4, 12);
+    let lines: Vec<_> = thread
+        .code
+        .lines()
+        .filter(|line| !line.starts_with("@@"))
+        .collect();
+    lines[lines.len().saturating_sub(shown)..].to_vec()
 }
 
 /// Whether a comment at `place` ends on `line` of its file, if it is on it.
@@ -293,6 +424,40 @@ mod tests {
             path: path.into(),
             kind,
             entity: None,
+        }
+    }
+
+    #[test]
+    fn shows_a_thread_under_the_last_lines_of_its_hunk() {
+        use DiffLine::{New, Old};
+        let hunk: String = (1..=20).map(|line| format!("\n+{line}")).collect();
+        let first = |lines| {
+            let thread = Thread {
+                id: String::new(),
+                place: Place {
+                    path: "a".into(),
+                    lines,
+                },
+                is_outdated: false,
+                code: format!("@@ -0,0 +1,20 @@{hunk}"),
+                is_resolved: false,
+                comments: Vec::new(),
+            };
+            code_of(&thread).first().map(ToString::to_string)
+        };
+        assert_eq!(first(Some((New(20), New(20)))).as_deref(), Some("+17"));
+        assert_eq!(first(Some((New(13), New(20)))).as_deref(), Some("+13"));
+        assert_eq!(first(Some((New(1), New(20)))).as_deref(), Some("+9"));
+        assert_eq!(first(Some((Old(1), New(20)))).as_deref(), Some("+17"));
+    }
+
+    #[test]
+    fn leaves_out_html_comments() {
+        for (text, shown) in [
+            ("a <!-- b\n --> c<!---->d", "a  cd"),
+            ("a --> b <!-- c", "a --> b <!-- c"),
+        ] {
+            assert_eq!(without_html_comments(text), shown);
         }
     }
 
@@ -376,13 +541,15 @@ mod tests {
         ];
         let marks = |lines| -> String {
             let thread = Thread {
+                id: String::new(),
                 place: Place {
                     path: "a".into(),
                     lines,
                 },
-                state: ThreadState::Open,
-                comment: String::new(),
-                body: String::new(),
+                is_outdated: false,
+                code: String::new(),
+                is_resolved: false,
+                comments: Vec::new(),
             };
             rows.iter()
                 .map(|row| match Mark::of(&thread, std::slice::from_ref(row)) {

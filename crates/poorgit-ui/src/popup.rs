@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use poorgit_agents::{Agent, Comment};
+use poorgit_agents::{Agent, Comment as AgentComment};
 use poorgit_config::Key;
 use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
@@ -12,7 +12,7 @@ use poorgit_git::{
 };
 
 use poorgit_hosting::HostedRepo;
-use poorgit_hosting::review::{Place, Reviewable, Thread, Verdict};
+use poorgit_hosting::review::{Comment, Place, Reviewable, Thread, Verdict};
 
 use crate::app::{
     Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommentOn, CommitsOf, DiscardOp,
@@ -20,6 +20,7 @@ use crate::app::{
 };
 use crate::consumers::ConsumersPopup;
 use crate::list::Listed;
+use crate::pane;
 use crate::text_input::TextInput;
 use poorgit_git::undo;
 
@@ -42,6 +43,8 @@ pub enum Popup {
     },
     CommitMessage(CommitMessage),
     TextBox(TextBox),
+    /// Comments on a pull request, to read.
+    Threads(ThreadReader),
     /// A line of text to type, such as a branch's name.
     Prompt {
         title: String,
@@ -56,10 +59,31 @@ pub enum Popup {
     Menu(Menu),
 }
 
+/// Threads to read, one at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadReader {
+    /// The one they are on.
+    pub pull_request: Reviewable,
+    pub threads: Vec<Thread>,
+    /// The index of the one shown.
+    pub shown: usize,
+    /// The first row shown, of a thread too long for the popup.
+    pub offset: usize,
+    /// Where the diff was, to go back to once they are read.
+    pub before: pane::Place,
+}
+
+impl ThreadReader {
+    /// The one shown.
+    pub fn thread(&self) -> Option<&Thread> {
+        self.threads.get(self.shown)
+    }
+}
+
 /// Several lines of text to type, such as a comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBox {
-    /// Names what the text is for, and tells apart those kept to go on with.
+    /// Names what the text is for.
     pub title: String,
     pub input: TextInput,
     pub then: Written,
@@ -77,6 +101,8 @@ pub enum Written {
         pull_request: Reviewable,
         place: Place,
     },
+    /// Adds it to the pending review as a reply to the thread shown.
+    Reply(ThreadReader),
     /// Submits the pending review with it as the summary.
     Review {
         pull_request: Reviewable,
@@ -89,11 +115,22 @@ impl Written {
         matches!(self, Written::AgentComment(_))
     }
 
+    /// GitHub's node ID of the thread it replies to, if it does.
+    pub fn thread(&self) -> Option<&str> {
+        match self {
+            Written::Reply(reader) => Some(&reader.thread()?.id),
+            Written::AgentComment(_) | Written::ReviewComment { .. } | Written::Review { .. } => {
+                None
+            }
+        }
+    }
+
     /// What the options bar calls it.
     pub fn label(&self) -> &'static str {
         match self {
             Written::AgentComment(_) => "Choose agent",
             Written::ReviewComment { .. } => "Add comment",
+            Written::Reply(_) => "Add reply",
             Written::Review { .. } => "Submit review",
         }
     }
@@ -101,7 +138,7 @@ impl Written {
     /// Why it needs some text, if it does.
     pub fn refuses_empty(&self) -> Option<&'static str> {
         match self {
-            Written::AgentComment(_) | Written::ReviewComment { .. } => {
+            Written::AgentComment(_) | Written::ReviewComment { .. } | Written::Reply(_) => {
                 Some("A comment needs some text")
             }
             Written::Review {
@@ -176,14 +213,14 @@ pub enum Chosen {
     /// Gives the comment to the agent.
     SendComment {
         agent: Agent,
-        comment: Comment,
+        comment: AgentComment,
     },
     /// Copies the comment to the clipboard.
-    CopyComment(Comment),
+    CopyComment(AgentComment),
     /// Offers the agents that work outside the repository.
     AgentsElsewhere {
         agents: Vec<Agent>,
-        comment: Comment,
+        comment: AgentComment,
     },
     /// Runs `git mergetool` in the terminal.
     MergeTool,
@@ -219,7 +256,7 @@ pub enum Chosen {
     /// Asks whether to delete this comment of the pending review on `repo`.
     DeleteComment {
         repo: HostedRepo,
-        thread: Thread,
+        comment: Comment,
     },
     /// Asks for the summary to submit the pending review with.
     SubmitReview(Reviewable, Verdict),
