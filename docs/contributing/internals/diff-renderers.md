@@ -15,6 +15,14 @@ A line the renderer leaves wider than the pane wraps where lazygit would wrap it
 
 With `gui.wrapLinesInDiffView` off, such a line runs past the edge instead, and `H` and `L` scroll the focused diff sideways by a third of its width, until focus leaves it, its content changes or another file is jumped to. A branch's log wraps either way, and a file with merge conflicts never does, as in lazygit.
 
+## Images
+
+A renderer sends an image with the kitty graphics protocol, and prints placeholder cells that name it by their colour and say which part of it each shows. The cells are ordinary text to poorgit, so scrolling, popups and the edge of the pane need nothing special.
+
+- `poorgit-term` takes the graphics commands out of the output before libghostty-vt, which drops them. A diff can hold any bytes, so it keeps only an image whose data is in the command, that placeholders show and that the terminal doesn't answer.
+- `poorgit-renderer` sets `SEMDIFF_GRAPHICS=kitty` going by `TERM`, since only some terminals with the protocol draw placeholders. `TERM_PROGRAM` doesn't do, as an editor's terminal inherits it.
+- `poorgit-ui` sends an image before the first frame that shows its diff, and frees it after the first frame that doesn't. It sends them again after a command has had the terminal.
+
 ## The probe
 
 To stage from a rendering, poorgit must know what each row shows, so it asks each renderer whether it speaks [OSC 1717](https://github.com/stefanhaller/diff-line-metadata-spec). It runs the renderer on empty input with `OSC1717=V1` set and looks for the handshake in its output.

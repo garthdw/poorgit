@@ -2265,6 +2265,7 @@ mod tests {
                     update: Ok(Update {
                         from: 0,
                         rows: rows.collect(),
+                        images: Vec::new(),
                         done: true,
                     }),
                 });
@@ -2852,6 +2853,7 @@ mod tests {
                         update: Ok(Update {
                             from: 0,
                             rows: rows.clone(),
+                            images: Vec::new(),
                             done: true,
                         }),
                     });
@@ -2939,6 +2941,7 @@ mod tests {
                     update: Ok(Update {
                         from: 0,
                         rows: rows.collect(),
+                        images: Vec::new(),
                         done: true,
                     }),
                 });

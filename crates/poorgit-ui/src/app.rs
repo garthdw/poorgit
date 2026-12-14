@@ -22,6 +22,7 @@ use poorgit_graph::Graph;
 use poorgit_hosting::github::{GithubRemote, PullRequest};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
+use poorgit_term::Image;
 use ratatui::layout::{Direction, Position, Rect};
 use unicode_width::UnicodeWidthStr;
 
@@ -2756,6 +2757,14 @@ impl App {
             PaneId::Main => &self.main,
             PaneId::Secondary => &self.secondary,
         }
+    }
+
+    /// The images of the diffs on screen.
+    pub fn shown_images(&self) -> impl Iterator<Item = &Image> {
+        PaneId::ALL
+            .into_iter()
+            .filter_map(|pane| self.pane(pane).shown.as_ref())
+            .flat_map(|shown| &shown.images)
     }
 
     fn pane_mut(&mut self, pane: PaneId) -> &mut DiffPane {
@@ -11377,7 +11386,12 @@ mod tests {
         app.update(Message::Rendered {
             pane: pane_of(request),
             request: request.clone(),
-            update: Ok(Update { from, rows, done }),
+            update: Ok(Update {
+                from,
+                rows,
+                images: Vec::new(),
+                done,
+            }),
         });
     }
 
@@ -11980,6 +11994,7 @@ mod tests {
             update: Ok(Update {
                 from,
                 rows: rows[from..to].to_vec(),
+                images: Vec::new(),
                 done: false,
             }),
         })
@@ -12515,6 +12530,7 @@ mod tests {
             update: Ok(Update {
                 from: 0,
                 rows: wrapped_rows(&added_prose(100, 0), 40),
+                images: Vec::new(),
                 done: false,
             }),
         });
@@ -13121,6 +13137,7 @@ diff --git a/file2 b/file2
                 update: Ok(Update {
                     from,
                     rows: rows[from..to].to_vec(),
+                    images: Vec::new(),
                     done: false,
                 }),
             })
@@ -13984,6 +14001,7 @@ diff --git a/file1 b/file1
                     update: Ok(Update {
                         from: 0,
                         rows: rows.clone(),
+                        images: Vec::new(),
                         done: true,
                     }),
                 });

@@ -51,6 +51,10 @@ Press `0` to focus the diff. poorgit selects the first *change unit*: the smalle
 
 semdiff may warn that a unit depends on another one that you haven't staged. The warning appears in the bar at the bottom.
 
+## Compare images
+
+Select a changed image to see its old and new version side by side. Ghostty and kitty show the real image, and other terminals show [an approximation in coloured blocks](diff-renderers.md#images).
+
 ## See who uses a function
 
 Press `i` in the diff to list the functions and tests that use the selected entity.

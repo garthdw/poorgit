@@ -8,6 +8,7 @@ mod diffstat;
 mod emoji;
 mod file_icons;
 mod icons;
+mod images;
 mod list;
 mod merge_conflicts;
 mod pane;

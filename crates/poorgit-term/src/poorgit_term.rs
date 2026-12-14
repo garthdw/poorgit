@@ -19,6 +19,11 @@ const VIEWPORT_ROWS: u16 = 64;
 const ROW_MAX_CELLS: usize = 64 * 1024;
 /// Erasing to the end of the line.
 const ERASES: [&[u8]; 2] = [b"\x1b[K", b"\x1b[0K"];
+/// What starts a command of the kitty graphics protocol, and what ends it.
+const GRAPHICS_START: &[u8] = b"\x1b_G";
+const GRAPHICS_END: &[u8] = b"\x1b\\";
+// The protocol has a longer image sent in commands of 4096 bytes of data.
+const GRAPHICS_MAX_BYTES: usize = 64 * 1024;
 
 /// The diff pane's terminal. A renderer's output is written to it, and read back as the rows it
 /// printed, with the OSC 1717 records each carries. Its rows are counted from the first it had.
@@ -30,8 +35,13 @@ pub struct DiffTerminal {
     wrap: bool,
     /// The style in which the rest of each of the terminal's rows was last erased.
     erased: BTreeMap<usize, Style>,
-    /// The end of the output so far, when it may be the start of one of `ERASES`, or of a line end.
+    /// The end of the output so far, when it may be the start of one of `ERASES`, of a graphics
+    /// command, or of a line end.
     held: Vec<u8>,
+    /// The image whose data is still arriving.
+    arriving: Option<Image>,
+    /// The images that have arrived since they were last taken.
+    images: Vec<Image>,
     printing: Printing,
     /// The last of the terminal's rows of the row being printed, when a carriage return has gone
     /// back to the first of them.
@@ -53,6 +63,15 @@ struct Printing {
     followed_to: usize,
     /// How many of its columns are left empty, where a wide character went on to the next row.
     skipped: usize,
+}
+
+/// An image the renderer sent with the kitty graphics protocol, shown by the placeholder cells
+/// in its rows that are coloured with its id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub id: u32,
+    /// What sends it to the terminal that poorgit is in.
+    pub commands: Vec<u8>,
 }
 
 /// One row as the renderer printed it.
@@ -273,6 +292,8 @@ impl DiffTerminal {
             wrap,
             erased: BTreeMap::new(),
             held: Vec::new(),
+            arriving: None,
+            images: Vec::new(),
             printing: Printing::default(),
             returned_from: None,
             read: 0,
@@ -315,7 +336,12 @@ impl DiffTerminal {
                 } else if !self.terminal.is_cursor_pending_wrap()? {
                     self.terminal.vt_write(erase);
                 }
-            } else if ERASES.iter().any(|erase| erase.starts_with(rest)) {
+            } else if let Some(command) = graphics_command(rest) {
+                length = command.len();
+                self.receive_graphics(command);
+            } else if ERASES.iter().any(|erase| erase.starts_with(rest))
+                || may_be_graphics_command(rest)
+            {
                 self.held = rest.to_vec();
                 return Ok(());
             } else {
@@ -325,6 +351,40 @@ impl DiffTerminal {
         }
         self.terminal.vt_write(bytes);
         Ok(())
+    }
+
+    /// Keeps the image data in `command`, if it may be passed on to the terminal poorgit is in.
+    fn receive_graphics(&mut self, command: &[u8]) {
+        let arriving = self.arriving.take();
+        let Some(keys) = graphics_keys(command) else {
+            return;
+        };
+        let image = if keys.keys().copied().eq(["m", "q"]) {
+            arriving
+        } else if ["U", "a", "q"].iter().all(|key| keys.contains_key(key)) {
+            keys.get("i")
+                .and_then(|id| id.parse().ok())
+                .map(|id| Image {
+                    id,
+                    commands: Vec::new(),
+                })
+        } else {
+            None
+        };
+        let Some(mut image) = image else {
+            return;
+        };
+        image.commands.extend_from_slice(command);
+        if keys.get("m") == Some(&"1") {
+            self.arriving = Some(image);
+        } else {
+            self.images.push(image);
+        }
+    }
+
+    /// The images that have arrived since they were last taken.
+    pub fn take_images(&mut self) -> Vec<Image> {
+        std::mem::take(&mut self.images)
     }
 
     /// Returns the cursor to the start of the row being printed. A carriage return alone would only
@@ -606,6 +666,56 @@ fn wrap(text: &str, cells: &[Cell], columns: usize) -> Vec<Range<usize>> {
         lines.push(start..text.len());
     }
     lines
+}
+
+/// The graphics command `output` starts with, if all of it is there. libghostty would drop it, as
+/// it is built without the protocol.
+fn graphics_command(output: &[u8]) -> Option<&[u8]> {
+    let data = output.strip_prefix(GRAPHICS_START)?;
+    let end = GRAPHICS_START.len() + data.iter().position(|&byte| byte == b'\x1b')?;
+    output
+        .get(end..)?
+        .starts_with(GRAPHICS_END)
+        .then(|| output.get(..end + GRAPHICS_END.len()))?
+}
+
+/// Whether `output` may turn out to start with a graphics command once more of it has arrived.
+fn may_be_graphics_command(output: &[u8]) -> bool {
+    match output.strip_prefix(GRAPHICS_START) {
+        Some(data) => {
+            let escape = data.iter().position(|&byte| byte == b'\x1b');
+            output.len() <= GRAPHICS_MAX_BYTES && escape.is_none_or(|at| at + 1 == data.len())
+        }
+        None => GRAPHICS_START.starts_with(output),
+    }
+}
+
+/// The keys of a graphics command that may be passed on. A diff can hold any bytes, so that is
+/// only one that sends an image in the command itself, rather than as a file for the terminal to
+/// read, to be shown by placeholder cells alone, and that gets no answer, which poorgit would read
+/// as keys.
+fn graphics_keys(command: &[u8]) -> Option<BTreeMap<&str, &str>> {
+    let command = command
+        .strip_prefix(GRAPHICS_START)?
+        .strip_suffix(GRAPHICS_END)?;
+    let (keys, data) = std::str::from_utf8(command).ok()?.split_once(';')?;
+    let keys: BTreeMap<&str, &str> = keys
+        .split(',')
+        .map(|key| key.split_once('='))
+        .collect::<Option<_>>()?;
+    let allowed = keys.iter().all(|(&key, &value)| match key {
+        "a" => value == "T",
+        "U" => value == "1",
+        "q" => value == "2",
+        "o" => value == "z",
+        "f" | "i" | "c" | "r" | "s" | "v" | "m" => value.parse::<u32>().is_ok(),
+        _ => false,
+    });
+    // Other characters could end the command early, and have the terminal act on the rest.
+    let base64 = data
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte));
+    (allowed && base64).then_some(keys)
 }
 
 /// Adds the cell's text to `text`.
@@ -1070,6 +1180,89 @@ mod tests {
                 ("3", true, Some("lazygit-edit://foo.txt:3")),
             ]
         );
+    }
+
+    const IMAGE: &str = "\x1b_Ga=T,U=1,q=2,i=1;AAAA\x1b\\";
+
+    fn images(output: &str) -> Vec<Image> {
+        let mut terminal = DiffTerminal::new(20, 4, true).expect("terminal");
+        terminal.write(output.as_bytes()).expect("written");
+        terminal.take_images()
+    }
+
+    #[test]
+    fn takes_an_image_once_all_of_it_has_arrived() {
+        let start = "\x1b_Ga=T,U=1,f=100,i=258,c=2,r=1,m=1,q=2;AAAA\x1b\\";
+        let end = "\x1b_Gm=0,q=2;BBBB\x1b\\";
+        let mut terminal = DiffTerminal::new(20, 4, true).expect("terminal");
+        terminal.write(start.as_bytes()).expect("written");
+        assert_eq!(terminal.take_images(), []);
+        terminal.write(end.as_bytes()).expect("written");
+        let image = Image {
+            id: 258,
+            commands: [start, end].concat().into_bytes(),
+        };
+        assert_eq!(terminal.take_images(), [image]);
+        assert_eq!(terminal.take_images(), []);
+    }
+
+    #[test]
+    fn takes_an_image_wherever_its_output_is_split() {
+        let output = format!("a{IMAGE}b\n");
+        for at in 0..output.len() {
+            let mut terminal = DiffTerminal::new(20, 4, true).expect("terminal");
+            for part in [&output[..at], &output[at..]] {
+                terminal.write(part.as_bytes()).expect("written");
+            }
+            assert_eq!(terminal.take_images().len(), 1, "split at {at}");
+            assert_eq!(text(&terminal.read(true).expect("rows").1[0]), "ab");
+        }
+    }
+
+    #[test]
+    fn output_goes_on_after_a_graphics_command_that_is_too_long_or_cut_short() {
+        let long = "A".repeat(2 * GRAPHICS_MAX_BYTES);
+        for command in [
+            format!("\x1b_Ga=T,U=1,q=2,i=1;{long}\x1b\\"),
+            "\x1b_Ga=T,U=1,q=2,i=1;AAAA\x1b[m".into(),
+        ] {
+            let mut terminal = DiffTerminal::new(20, 4, true).expect("terminal");
+            for part in format!("{command}b\n").as_bytes().chunks(1000) {
+                terminal.write(part).expect("written");
+            }
+            assert_eq!(terminal.take_images(), []);
+            assert_eq!(text(&terminal.read(true).expect("rows").1[0]), "b");
+        }
+    }
+
+    #[test]
+    fn reads_back_an_images_placeholders() {
+        let cells = "\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}";
+        let grid = grid(20, &format!("{IMAGE}\x1b[38;2;0;1;2m{cells}\x1b[39m|\n"));
+        assert_eq!(grid.len(), 1);
+        assert_eq!(text(&grid[0]), format!("{cells}|"));
+        let (shown, format) = grid[0].line(0).next().expect("the cells");
+        assert_eq!(shown, cells);
+        assert!(
+            matches!(format.style.fg_color, StyleColor::Rgb(id) if (id.r, id.g, id.b) == (0, 1, 2))
+        );
+    }
+
+    #[test]
+    fn passes_on_no_graphics_command_but_an_image_for_placeholders() {
+        assert_eq!(images(IMAGE).len(), 1);
+        let refused = [
+            ("deletes images", "a=d,d=A,q=2;"),
+            ("has the terminal read a file", "a=T,U=1,q=2,i=1,t=f;AAAA"),
+            ("draws at the cursor", "a=T,q=2,i=1;AAAA"),
+            ("is answered", "a=T,U=1,i=1;AAAA"),
+            ("has no id", "a=T,U=1,q=2;AAAA"),
+            ("continues nothing", "m=0,q=2;AAAA"),
+            ("isn't base64", "a=T,U=1,q=2,i=1;\u{9c}AAAA"),
+        ];
+        for (why, command) in refused {
+            assert_eq!(images(&format!("\x1b_G{command}\x1b\\")), [], "{why}");
+        }
     }
 
     #[test]

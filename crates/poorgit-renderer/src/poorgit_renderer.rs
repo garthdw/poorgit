@@ -10,7 +10,7 @@ use poorgit_config::{
     Background, ColorArg, DiffRenderer, DiffRendererKind, Git, quote, shell_command,
 };
 use poorgit_git::{DiffOptions, GitCommand};
-use poorgit_term::{DiffTerminal, Row};
+use poorgit_term::{DiffTerminal, Image, Row};
 use portable_pty::{PtySize, native_pty_system};
 
 pub use consumers::{
@@ -290,6 +290,8 @@ pub struct Update {
     /// The index of the first of `rows` in the whole rendering.
     pub from: usize,
     pub rows: Vec<Row>,
+    /// The images it has sent, for placeholder cells in `rows` or in rows to come.
+    pub images: Vec<Image>,
     /// The renderer has printed everything.
     pub done: bool,
 }
@@ -453,6 +455,9 @@ fn environment(
         // Set even when empty, so that git doesn't reach for the user's core.pager.
         ("GIT_PAGER".to_owned(), Some(stdin_filter)),
     ]);
+    if shows_placed_images(|name| std::env::var(name).ok()) {
+        variables.push(("SEMDIFF_GRAPHICS".to_owned(), Some("kitty".to_owned())));
+    }
     // An empty extDiff command leaves git's own diff.external to apply.
     if let Some(renderer) = renderer
         && renderer.kind == DiffRendererKind::ExtDiff
@@ -461,6 +466,17 @@ fn environment(
         variables.push(("GIT_EXTERNAL_DIFF".to_owned(), Some(command)));
     }
     Ok(variables)
+}
+
+/// Whether the terminal poorgit is in draws images where their placeholder cells are, going by its
+/// environment `variable`s. `TERM_PROGRAM` isn't asked, as a terminal inside another, such as an
+/// editor's, inherits it.
+fn shows_placed_images(variable: impl Fn(&str) -> Option<String>) -> bool {
+    let term = variable("TERM");
+    matches!(term.as_deref(), Some("xterm-ghostty" | "xterm-kitty"))
+        && ["TMUX", "ZELLIJ", "STY"]
+            .iter()
+            .all(|multiplexer| variable(multiplexer).is_none())
 }
 
 fn read(
@@ -510,7 +526,12 @@ fn read(
         height -= heights.drain(from..).sum::<usize>();
         height += rows.iter().map(Row::height).sum::<usize>();
         heights.extend(rows.iter().map(Row::height));
-        on_update(Ok(Update { from, rows, done }));
+        on_update(Ok(Update {
+            from,
+            rows,
+            images: terminal.take_images(),
+            done,
+        }));
         if done {
             return;
         }
@@ -634,6 +655,51 @@ mod tests {
         let rows = rendered(&receiver)?;
         assert!(rows.contains(&"> +two".to_owned()), "{rows:#?}");
         Ok(())
+    }
+
+    #[test]
+    fn hands_on_the_images_a_renderer_sends() -> Result<()> {
+        let (_dir, repo) = scratch()?;
+        let image = r"\033_Ga=T,U=1,q=2,i=7;AAAA\033\\";
+        let filter = renderer(
+            DiffRendererKind::StdinFilter,
+            &format!("cat >/dev/null; printf '{image}shown\\n'"),
+        );
+        let (_render, receiver) = start(&repo, "", Some(&filter), 100)?;
+        let mut images = Vec::new();
+        loop {
+            let update = receiver.recv_timeout(WAIT)??;
+            images.extend(update.images);
+            if update.done {
+                break;
+            }
+        }
+        assert_eq!(
+            images,
+            [Image {
+                id: 7,
+                commands: b"\x1b_Ga=T,U=1,q=2,i=7;AAAA\x1b\\".to_vec(),
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn asks_for_images_only_where_the_terminal_places_them() {
+        let shows = |variables: &[(&str, &str)]| {
+            shows_placed_images(|name| {
+                let (_, value) = variables.iter().find(|(key, _)| *key == name)?;
+                Some((*value).to_owned())
+            })
+        };
+        assert!(shows(&[("TERM", "xterm-ghostty")]));
+        assert!(shows(&[("TERM", "xterm-kitty")]));
+        assert!(!shows(&[]));
+        assert!(!shows(&[
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", "ghostty")
+        ]));
+        assert!(!shows(&[("TERM", "xterm-ghostty"), ("ZELLIJ", "0")]));
     }
 
     #[test]
