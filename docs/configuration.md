@@ -27,7 +27,7 @@ refresher:
   fetchInterval: 300
 ```
 
-The names and defaults are lazygit's, except for `git.path`, which is poorgit's own. poorgit skips lazygit's other settings. If a setting exists in neither, such as a misspelled one, poorgit names it in a notice when it starts.
+The names and defaults are lazygit's, except for `git.path` and `agents`, which are poorgit's own. poorgit skips lazygit's other settings. If a setting exists in neither, such as a misspelled one, poorgit names it in a notice when it starts.
 
 ## Panels and layout
 
@@ -125,6 +125,7 @@ The names and defaults are lazygit's, except for `git.path`, which is poorgit's 
 | `os.open` | `open` or `xdg-open` | Command that opens a file in its default program, with `{{filename}}`. |
 | `os.openLink` | `open` or `xdg-open` | Command that opens a web page, with `{{link}}`. |
 | `os.copyToClipboardCmd` | the system's | Command that copies `{{text}}`. The default is `pbcopy` on macOS, and the first of `wl-copy`, `xclip`, `xsel` and `termux-clipboard-set` elsewhere. |
+| `agents` | none | Commands to offer a comment on a diff to. See [Comments to agents](using/agents.md#add-an-agent). |
 | `services` | none | Hosting services on other domains. See [Pull requests](using/pull-requests.md#create-a-pull-request). |
 
 On macOS, when the git on your `PATH` is Apple's `/usr/bin/git`, poorgit runs Homebrew's instead if you have it. Apple's is a wrapper that looks for the real git each time, so without Homebrew's, poorgit finds the real one once and runs that.

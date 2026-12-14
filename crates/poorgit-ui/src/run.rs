@@ -15,9 +15,9 @@ use crossterm::execute;
 use crossterm::style::Stylize as _;
 use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
+use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background, Key, Loaded};
-use poorgit_diff::CustomPatch;
-use poorgit_diff::Staging;
+use poorgit_diff::{CustomPatch, FileLines, Staging};
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::command_log::Logged;
@@ -39,10 +39,10 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::app::{
-    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, DiffRequest,
-    DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message, Mouse, OfDiff,
-    PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, Source, StashOp,
-    SyncFailure, SyncOp, TagOp, Version, commit_status,
+    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, CommentOn,
+    DiffRequest, DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message,
+    Mouse, OfDiff, PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, Source,
+    StashOp, SyncFailure, SyncOp, TagOp, Version, commit_status,
 };
 use crate::command_log;
 use crate::commits::GraphedCommits;
@@ -478,6 +478,8 @@ struct Runner {
     /// The git settings, which the diff's context and whitespace toggles change as it runs.
     git: Arc<config::Git>,
     os: Arc<config::Os>,
+    /// `agents`.
+    agents: Arc<[config::AgentCommand]>,
     background: Background,
     /// `gui.tabWidth`, for the renders.
     tab_width: u16,
@@ -534,6 +536,7 @@ impl Runner {
             sender,
             git: Arc::new(config.git.clone()),
             os: Arc::new(config.os.clone()),
+            agents: config.agents.clone().into(),
             background,
             tab_width: config.gui.tab_width,
             wrap_diffs: config.gui.wrap_lines_in_diff_view,
@@ -988,6 +991,40 @@ impl Runner {
                     }
                 });
             }
+            Effect::WriteComment { on, text } => self.with_repo(move |repo, git| {
+                Message::CommentWritten(write_comment(repo, git, &on, text).map_err(error_text))
+            }),
+            Effect::FindAgents { comment, worktrees } => {
+                let commands = self.agents.clone();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut found = poorgit_agents::find(&comment.workdir, &worktrees);
+                    found.agents.extend(commands.iter().map(|agent| Agent {
+                        name: agent.name.clone(),
+                        cwd: comment.workdir.clone(),
+                        place: Place::Worktree,
+                        status: None,
+                        via: Via::Command(agent.command.clone()),
+                    }));
+                    found.agents.sort_by_key(|agent| agent.place);
+                    send(&sender, Message::AgentsFound { comment, found });
+                });
+            }
+            Effect::SendComment { agent, comment } => {
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
+                    let to = agent.name;
+                    send(
+                        &sender,
+                        Message::CommentSent {
+                            comment,
+                            to,
+                            result,
+                        },
+                    );
+                });
+            }
             Effect::Copy { text, what } => {
                 let os = self.os.clone();
                 let sender = self.sender.clone();
@@ -1346,6 +1383,7 @@ fn send_review(written: &TextBox) -> Result<()> {
     let gh = github::Gh::from_env();
     let text = written.input.text().trim();
     match &written.then {
+        Written::AgentComment(_) => anyhow::bail!("A comment to an agent isn't part of a review"),
         Written::ReviewComment {
             pull_request,
             place,
@@ -2239,6 +2277,50 @@ fn run_patch_steps(repo: &Repo, mut steps: Vec<PatchStep>) -> Result<(), RebaseF
     }
 }
 
+/// The comment `text` with the lines it is on, from each file's plain diff.
+fn write_comment(repo: &Repo, git: &config::Git, on: &CommentOn, text: String) -> Result<Comment> {
+    let options = diff_options(None, git);
+    let (of, diffs): (String, Vec<(&FileLines, String)>) = match on {
+        CommentOn::Changes(files) => {
+            let staged = files.iter().any(|(file, _)| file.side == DiffSide::Staged);
+            let of = if staged { "staged" } else { "unstaged" };
+            let diffs = files
+                .iter()
+                .map(|(file, lines)| {
+                    Ok((lines, repo.plain_diff(&file.paths(), file.side, &options)?))
+                })
+                .collect::<Result<_>>()?;
+            (format!("{of} changes"), diffs)
+        }
+        CommentOn::Commit { hash, files } => {
+            let paths: Vec<&BStr> = files
+                .iter()
+                .map(|lines| lines.path.as_bytes().as_bstr())
+                .collect();
+            let diffs = repo.commit_plain_diffs(hash, &paths, &options)?;
+            (format!("commit {hash}"), files.iter().zip(diffs).collect())
+        }
+    };
+    let files = diffs
+        .into_iter()
+        .map(|(lines, diff)| {
+            Ok(CommentedFile {
+                path: lines.path.clone(),
+                lines: lines.describe(),
+                diff: lines.excerpt(&diff).with_context(|| {
+                    format!("{} has changed since its diff was shown", lines.path)
+                })?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(Comment {
+        text,
+        workdir: repo.workdir().to_owned(),
+        of,
+        files,
+    })
+}
+
 /// The diff in its commit of each of the custom patch's files.
 fn custom_patch_diffs(repo: &Repo, git: &config::Git, patch: &CustomPatch) -> Result<Vec<String>> {
     let paths: Vec<&BStr> = patch
@@ -2931,6 +3013,60 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn writes_a_comment_with_the_lines_as_git_has_them() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=a", "-c", "user.email=a@b"])
+                .args(args)
+                .current_dir(dir.path())
+                .output()?;
+            anyhow::ensure!(output.status.success(), "git {args:?}");
+            anyhow::Ok(())
+        };
+        git(&["init", "-q"])?;
+        std::fs::write(dir.path().join("a"), "1\n2\n3\n4\n5\n")?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "a"])?;
+        std::fs::write(dir.path().join("a"), "1\n2\nthree\n4\nfive\n")?;
+        let repo = Repo::open(dir.path())?;
+        let write = |lines: FileLines| {
+            let file = PaneFile {
+                path: "a".into(),
+                previous_path: None,
+                side: DiffSide::Unstaged,
+            };
+            let on = CommentOn::Changes(vec![(file, lines)]);
+            write_comment(&repo, &config::Git::default(), &on, "why".into())
+        };
+        let added = |line| poorgit_diff::ChangeLine {
+            line,
+            deleted: false,
+        };
+        let comment = write(FileLines {
+            path: "a".into(),
+            changes: vec![added(3)],
+            context: vec![4],
+        })?;
+        assert_eq!(comment.of, "unstaged changes");
+        assert_eq!(
+            comment.files,
+            [CommentedFile {
+                path: "a".into(),
+                lines: "lines 3-4".into(),
+                diff: "@@ -4,1 +3,2 @@\n+three\n 4\n".into(),
+            }]
+        );
+        let stale = write(FileLines {
+            path: "a".into(),
+            changes: vec![added(1)],
+            context: Vec::new(),
+        });
+        assert!(stale.is_err_and(|error| error.to_string().contains("has changed since")));
+        Ok(())
+    }
+
     /// A runner of `repo` with the default config, whose messages go nowhere.
     fn runner(repo: Repo) -> Runner {
         let (channel, _) = mpsc::unbounded_channel();
@@ -2940,6 +3076,7 @@ mod tests {
             sender: Sender { channel, repo: 0 },
             git: Arc::default(),
             os: Arc::default(),
+            agents: Arc::default(),
             background: Background::Dark,
             tab_width: 4,
             wrap_diffs: true,

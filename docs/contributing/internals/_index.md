@@ -23,5 +23,7 @@ These notes are for people who change poorgit. They record why each area works a
 - [Filtering and searching](search.md): lists, commits and diffs.
 - [Command log](command-log.md): what it records.
 - [Popups](popups.md): those that open on their own.
+- [Agents](agents.md): finding coding agents, and giving them comments.
+- [Claude Code sessions](claude-sessions.md): sending them messages.
 
 When you change an area, update its notes in the same change. Give a new area a page of its own.

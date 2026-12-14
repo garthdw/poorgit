@@ -280,6 +280,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `s` | Stage entity |
 | `u` | Stage change unit |
 | `i` | Show consumers |
+| `t` | Comment |
 | `<left>`, `h` | Go to previous hunk |
 | `<right>`, `l` | Go to next hunk |
 | `N` | Go to previous file |
@@ -295,7 +296,6 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `C` | Commit changes using git editor |
 | `G` | Open pull request at selected line |
 | `<enter>` | Read comments |
-| `t` | Comment |
 | `d` | Delete pending comment |
 | `S` | Submit review |
 | `]` | Next tab |

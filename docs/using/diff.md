@@ -32,6 +32,8 @@ In the diff of one of your branch's commits, `d` takes the selected lines out of
 
 With semdiff, you can also [stage functions and statements](../semdiff.md).
 
+To tell a coding agent about the selected lines, press `t`. See [Comments to agents](agents.md).
+
 ## Move between files
 
 Select a folder to see the diff of everything in it. Press `n` and `N` in the diff to go to the next and previous file.

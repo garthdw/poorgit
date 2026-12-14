@@ -2,6 +2,7 @@ semdiff
 poorgit
 Homebrew
 Cargo
+Claude Code
 Markdown
 Rust
 YAML

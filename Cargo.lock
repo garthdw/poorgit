@@ -2591,6 +2591,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "poorgit-agents"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "poorgit-claude",
+ "poorgit-config",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "poorgit-claude"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "poorgit-config"
 version = "0.1.0"
 dependencies = [
@@ -2715,6 +2742,7 @@ dependencies = [
  "libghostty-vt",
  "md-5",
  "osc1717e",
+ "poorgit-agents",
  "poorgit-config",
  "poorgit-diff",
  "poorgit-filetree",
@@ -3636,6 +3664,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

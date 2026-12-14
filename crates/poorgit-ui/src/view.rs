@@ -637,6 +637,10 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 consumers.then_some("Show consumers"),
                 first(&keys.main.show_consumers),
             ),
+            (
+                (!reviewing).then_some("Comment to agent"),
+                first(&keys.main.comment),
+            ),
             (app.escape_hint(), first(&universal.return_)),
         ]
         .into_iter()
@@ -2460,7 +2464,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     let height = 12.min(area.height);
     let replied_to = match &text_box.then {
         Written::Reply(reader) => reader.thread(),
-        Written::ReviewComment { .. } | Written::Review { .. } => None,
+        Written::AgentComment(_) | Written::ReviewComment { .. } | Written::Review { .. } => None,
     };
     let replied_to = replied_to
         .map(|thread| {

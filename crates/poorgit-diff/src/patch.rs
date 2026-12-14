@@ -261,6 +261,49 @@ impl Patch {
         }
     }
 
+    /// The lines of each hunk from the first to the last that is `wanted`, to read rather than to
+    /// apply.
+    pub fn excerpt(&self, wanted: impl Fn(&NumberedLine) -> bool) -> Self {
+        let numbered = self.numbered_lines();
+        let mut first_index = self.header.len();
+        let mut hunks = Vec::new();
+        for hunk in &self.hunks {
+            let body = first_index + 1..first_index + 1 + hunk.body.len();
+            first_index = body.end;
+            let lines: Vec<(&NumberedLine, &PatchLine)> =
+                numbered[body].iter().zip(&hunk.body).collect();
+            let is_wanted = |(line, _): &(&NumberedLine, &PatchLine)| wanted(line);
+            let (Some(first), Some(last)) = (
+                lines.iter().position(is_wanted),
+                lines.iter().rposition(is_wanted),
+            ) else {
+                continue;
+            };
+            let mut excerpt = Hunk {
+                old_start: lines[first].0.old_line,
+                new_start: lines[first].0.new_line,
+                body: lines[first..=last]
+                    .iter()
+                    .map(|(_, line)| (*line).clone())
+                    .collect(),
+                ..hunk.clone()
+            };
+            // git numbers a side without lines by the line before it, as `hunk` already does if it
+            // has none there either.
+            if excerpt.len(LineKind::Deleted) == 0 && hunk.declared_old_len > 0 {
+                excerpt.old_start = excerpt.old_start.saturating_sub(1);
+            }
+            if excerpt.len(LineKind::Added) == 0 && hunk.declared_new_len > 0 {
+                excerpt.new_start = excerpt.new_start.saturating_sub(1);
+            }
+            hunks.push(excerpt);
+        }
+        Self {
+            header: Vec::new(),
+            hunks,
+        }
+    }
+
     /// The patch as `git apply` reads it, or nothing when it changes nothing.
     pub fn to_text(&self) -> String {
         if self.hunks.is_empty() {
@@ -414,6 +457,30 @@ mod tests {
             new_line,
             old_line,
         }
+    }
+
+    #[test]
+    fn numbers_an_excerpt_without_old_or_new_lines_as_git_does() {
+        let excerpt = |lines: &[&str], kind| {
+            let patch = Patch::parse(lines).expect("it parses");
+            patch.excerpt(|line| line.kind == kind).to_text()
+        };
+        let replaced = ["@@ -5,3 +5,3 @@", " a", "-b", "+c", " d"];
+        assert_eq!(excerpt(&replaced, LineKind::Added), "@@ -6,0 +6 @@\n+c\n");
+        assert_eq!(
+            excerpt(&replaced, LineKind::Deleted),
+            "@@ -6,1 +5,0 @@\n-b\n"
+        );
+        let without_context = ["@@ -5,0 +6 @@", "+c"];
+        assert_eq!(
+            excerpt(&without_context, LineKind::Added),
+            "@@ -5,0 +6 @@\n+c\n"
+        );
+        let new_file = ["@@ -0,0 +1,2 @@", "+a", "+b"];
+        assert_eq!(
+            excerpt(&new_file, LineKind::Added),
+            "@@ -0,0 +1,2 @@\n+a\n+b\n"
+        );
     }
 
     #[test]

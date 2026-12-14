@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use poorgit_agents::{Agent, Comment as AgentComment};
 use poorgit_config::Key;
 use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
@@ -14,8 +15,8 @@ use poorgit_hosting::HostedRepo;
 use poorgit_hosting::review::{Comment, Place, Reviewable, Thread, Verdict};
 
 use crate::app::{
-    Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees,
-    PatchToggle, RebaseOp, StashOp, SyncOp,
+    Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommentOn, CommitsOf, DiscardOp,
+    LeftWorktrees, PatchToggle, RebaseOp, StashOp, SyncOp,
 };
 use crate::consumers::ConsumersPopup;
 use crate::list::Listed;
@@ -93,6 +94,8 @@ pub struct TextBox {
 /// What sending the text of a `TextBox` does with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Written {
+    /// Offers to give it, as a comment on these lines, to a coding agent.
+    AgentComment(CommentOn),
     /// Adds it as a comment to the pending review.
     ReviewComment {
         pull_request: Reviewable,
@@ -108,17 +111,24 @@ pub enum Written {
 }
 
 impl Written {
+    pub fn is_for_agent(&self) -> bool {
+        matches!(self, Written::AgentComment(_))
+    }
+
     /// GitHub's node ID of the thread it replies to, if it does.
     pub fn thread(&self) -> Option<&str> {
         match self {
             Written::Reply(reader) => Some(&reader.thread()?.id),
-            Written::ReviewComment { .. } | Written::Review { .. } => None,
+            Written::AgentComment(_) | Written::ReviewComment { .. } | Written::Review { .. } => {
+                None
+            }
         }
     }
 
     /// What the options bar calls it.
     pub fn label(&self) -> &'static str {
         match self {
+            Written::AgentComment(_) => "Choose agent",
             Written::ReviewComment { .. } => "Add comment",
             Written::Reply(_) => "Add reply",
             Written::Review { .. } => "Submit review",
@@ -128,7 +138,9 @@ impl Written {
     /// Why it needs some text, if it does.
     pub fn refuses_empty(&self) -> Option<&'static str> {
         match self {
-            Written::ReviewComment { .. } | Written::Reply(_) => Some("A comment needs some text"),
+            Written::AgentComment(_) | Written::ReviewComment { .. } | Written::Reply(_) => {
+                Some("A comment needs some text")
+            }
             Written::Review {
                 verdict: Verdict::RequestChanges,
                 ..
@@ -197,6 +209,18 @@ pub enum Chosen {
     ResolveConflict {
         path: BString,
         resolution: Resolution,
+    },
+    /// Gives the comment to the agent.
+    SendComment {
+        agent: Agent,
+        comment: AgentComment,
+    },
+    /// Copies the comment to the clipboard.
+    CopyComment(AgentComment),
+    /// Offers the agents that work outside the repository.
+    AgentsElsewhere {
+        agents: Vec<Agent>,
+        comment: AgentComment,
     },
     /// Runs `git mergetool` in the terminal.
     MergeTool,

@@ -220,6 +220,88 @@ impl DiffLine {
     }
 }
 
+/// Some lines of a file's diff, changed or not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileLines {
+    pub path: String,
+    pub changes: Vec<ChangeLine>,
+    /// The unchanged ones, by their lines in the new file.
+    pub context: Vec<u32>,
+}
+
+impl FileLines {
+    /// The lines `lines` are, by file. One that is no line of its file, such as its header, only
+    /// stands for the file.
+    pub fn of<'a>(lines: impl IntoIterator<Item = &'a DiffLine>) -> Vec<Self> {
+        let mut files: Vec<Self> = Vec::new();
+        for line in lines {
+            let index = files.iter().position(|file| file.path == line.path);
+            let index = index.unwrap_or_else(|| {
+                files.push(Self {
+                    path: line.path.clone(),
+                    ..Self::default()
+                });
+                files.len() - 1
+            });
+            files[index].changes.extend(line.change_lines());
+            if let Kind::Context {
+                new_line: Some(new_line),
+            } = line.kind
+            {
+                files[index].context.push(new_line);
+            }
+        }
+        files
+    }
+
+    /// The lines in words, such as `lines 3-5`: the new file's, or the old one's if all are
+    /// deleted. Nothing for the file alone.
+    pub fn describe(&self) -> String {
+        let of_changes = |deleted| {
+            let changes = self.changes.iter();
+            changes
+                .filter(move |change| change.deleted == deleted)
+                .map(|change| change.line)
+        };
+        let range = |lines: &mut dyn Iterator<Item = u32>| {
+            let first = lines.next()?;
+            let (first, last) = lines.fold((first, first), |(first, last), line| {
+                (first.min(line), last.max(line))
+            });
+            Some(if first == last {
+                format!("line {first}")
+            } else {
+                format!("lines {first}-{last}")
+            })
+        };
+        let new = range(&mut of_changes(false).chain(self.context.iter().copied()));
+        new.or_else(|| Some(format!("deleted {}", range(&mut of_changes(true))?)))
+            .unwrap_or_default()
+    }
+
+    /// The lines as `diff`, the file's as git prints it without colour, has them, with any
+    /// between them. `None` when it has none of them, so isn't the one they are of.
+    pub fn excerpt(&self, diff: &str) -> Option<String> {
+        if self.changes.is_empty() && self.context.is_empty() {
+            return Some(String::new());
+        }
+        let diff: Vec<&str> = diff.lines().collect();
+        let excerpt = patch::Patch::parse(&diff)?.excerpt(|line| match line.kind {
+            patch::LineKind::Added => self.changes.contains(&ChangeLine {
+                line: line.new_line,
+                deleted: false,
+            }),
+            patch::LineKind::Deleted => self.changes.contains(&ChangeLine {
+                line: line.old_line,
+                deleted: true,
+            }),
+            patch::LineKind::Context => self.context.contains(&line.new_line),
+            _ => false,
+        });
+        Some(excerpt.to_text()).filter(|excerpt| !excerpt.is_empty())
+    }
+}
+
 /// How to put some change lines of a file into the index, or take them out of it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Staging {
