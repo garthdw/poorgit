@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use poorgit_diff::DiffLine;
 use poorgit_renderer::Update;
-use poorgit_term::Row;
+use poorgit_term::{Image, Row};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{DiffRequest, Effect, Move, Source};
@@ -21,6 +21,8 @@ use crate::selection::{self, Row as SelectRow, Selection};
 pub struct Rendering {
     pub request: DiffRequest,
     pub rows: Vec<Row>,
+    /// The images that placeholder cells in `rows` show.
+    pub images: Vec<Image>,
     pub done: bool,
     /// Where each row ends down the rendering, in rows of the screen: a wrapped one takes several.
     ends: Vec<usize>,
@@ -199,6 +201,7 @@ impl DiffPane {
             rendering: Rendering {
                 request: request.clone(),
                 rows: Vec::new(),
+                images: Vec::new(),
                 done: false,
                 ends: Vec::new(),
                 diff_lines: OnceCell::new(),
@@ -605,6 +608,7 @@ fn apply(rendering: &mut Rendering, update: Update) {
         end
     }));
     rendering.rows.extend(update.rows);
+    rendering.images.extend(update.images);
     rendering.diff_lines = OnceCell::new();
     rendering.select_rows = OnceCell::new();
     rendering.done = update.done;

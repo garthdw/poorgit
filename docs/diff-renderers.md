@@ -58,6 +58,12 @@ Commands are [minijinja](https://docs.rs/minijinja) templates, and run in your s
 
 The renderer runs in a pseudo-terminal with `TERM=dumb`, `COLUMNS` set to the pane's width and `OSC1717=V1`.
 
+## Images
+
+In Ghostty and kitty, poorgit sets `SEMDIFF_GRAPHICS=kitty`, so that semdiff shows the real images. In other terminals, and inside tmux, Zellij or screen, semdiff draws them with coloured blocks. To always get blocks, add `--images blocks` to semdiff's command.
+
+Another renderer can show images with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). poorgit passes on an image sent with `a=T`, `U=1`, `q=2` and an `i` of its own, and drops every other graphics command. Unicode placeholders in the output show the image.
+
 ## Staging from a renderer
 
 To stage from a renderer's output, poorgit has to know what each row shows. A renderer says so with [OSC 1717](https://github.com/stefanhaller/diff-line-metadata-spec), in records that terminals ignore.

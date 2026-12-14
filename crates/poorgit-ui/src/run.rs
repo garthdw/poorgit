@@ -47,6 +47,7 @@ use crate::app::{
 use crate::command_log;
 use crate::commits::GraphedCommits;
 use crate::consumers::ConsumersRequest;
+use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pull_requests::{Fetch, Fetched};
 use crate::view;
@@ -194,6 +195,7 @@ async fn event_loop(
     let prompt_to_return = app.config.prompt_to_return_from_subprocess;
     // Events that change nothing, such as the pointer moving, draw no frame.
     let mut redraw = true;
+    let mut images = Images::default();
     loop {
         let mut resumed = false;
         // A repository opened in place of this one starts as poorgit does.
@@ -357,8 +359,11 @@ async fn event_loop(
             // What ran left its own screen behind. A blank frame repaints every cell, where
             // `Terminal::clear` would ask the terminal where its cursor is and can miss the answer.
             terminal.draw(|frame| frame.render_widget(Clear, frame.area()))?;
+            // It may have cleared the images too, so they are sent again.
+            images.free_others(&mut stdout(), [])?;
         }
         if app.quit {
+            images.free_others(&mut stdout(), [])?;
             return Ok(());
         }
         if !opened_effects.is_empty() {
@@ -366,7 +371,10 @@ async fn event_loop(
             continue;
         }
         if redraw || resumed {
+            images.send(&mut stdout(), app.shown_images())?;
             terminal.draw(|frame| view::draw(frame, &app))?;
+            // Only once nothing on screen shows them, so that none is seen to go.
+            images.free_others(&mut stdout(), app.shown_images())?;
             redraw = false;
         }
         let message = tokio::select! {

@@ -64,7 +64,11 @@ lto = true
 codegen-units = 1
 strip = true
 
-# Cargo passes `DEBUG=true` when any debug info is on, which builds libghostty in Zig's Debug mode.
+# Cargo passes `DEBUG=true` when any debug info is on, which builds libghostty in Zig's Debug mode:
+# too slow to use even in development.
+[profile.dev.package.libghostty-vt-sys]
+debug = false
+
 [profile.release.package.libghostty-vt-sys]
 debug = false
 
