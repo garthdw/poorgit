@@ -210,67 +210,7 @@ pub fn inner(area: Rect) -> Rect {
 pub fn draw(frame: &mut Frame, app: &App) {
     let areas = app.areas();
     for panel in Panel::ALL {
-        let area = areas.panel(panel);
-        let border = panel_border(app, panel);
-        let height = usize::from(inner(area).height);
-        let lines = match app.view(panel) {
-            View::Status => vec![status_line(app)],
-            View::Files => file_lines(app, height),
-            View::Worktrees => worktree_lines(app, height),
-            View::Submodules => app
-                .submodules
-                .visible(height)
-                .map(|submodule| Line::styled(submodule.name.clone(), app.theme.default_text))
-                .collect(),
-            View::Commits | View::BranchCommits => commit_lines(app, panel, height),
-            View::CommitFiles => app
-                .commit_files
-                .as_ref()
-                .map(|commit_files| commit_file_lines(app, commit_files, area))
-                .unwrap_or_default(),
-            View::Reflog => reflog_lines(app, height),
-            View::LocalBranches | View::Remotes | View::RemoteBranches | View::Tags => {
-                branch_lines(app, height)
-            }
-            View::Stash => stash_lines(app, height),
-        };
-        let left = if app.focused == panel {
-            app.side_left
-        } else {
-            0
-        };
-        let width = inner(area).width.into();
-        let scrolled_lines: Vec<Line> = lines
-            .iter()
-            .map(|line| scrolled(line, left, width))
-            .collect();
-        let text = Paragraph::new(scrolled_lines).style(app.theme.default_text);
-        frame.render_widget(text.block(panel_block(border, area.height)), area);
-        draw_title(frame, area, panel_title(app, panel), border);
-        if app.view(panel) == View::Files && app.files.shown_only().is_some() {
-            draw_subtitle(frame, area, "(only conflicting)", border);
-        }
-        if let Some(list) = app.list(panel) {
-            let len = app.list_len(panel);
-            let index = if len == 0 { 0 } else { list.selected + 1 };
-            draw_list_footer(frame, area, &format!("{index} of {len}"), border);
-            let rows = app.commit_rows(panel).map_or(len, |rows| rows.len());
-            draw_scrollbar(frame, area, rows, list.offset, border);
-            if has_rows(app, panel) {
-                highlight_selected(frame, app, panel, list, inner(area));
-            }
-        }
-        if let Some((search, cursor)) = app.search(Searched::View(app.view(panel))) {
-            let current = search.current(cursor);
-            for (y, (line, area)) in lines.iter().zip(inner(area).rows()).enumerate() {
-                let Some(row) = app.item_at(panel, y) else {
-                    continue;
-                };
-                let text: String = line.spans.iter().map(|span| &*span.content).collect();
-                let marks = search.marks(row, &text, current);
-                highlight_matches(frame, app, area, left, &text, marks.into_iter());
-            }
-        }
+        draw_panel(frame, app, panel, areas.panel(panel));
     }
     for pane in PaneId::ALL {
         if let Some(area) = app.pane_area(pane) {
@@ -283,9 +223,77 @@ pub fn draw(frame: &mut Frame, app: &App) {
             draw_pane_scrollbar(frame, app, pane, area);
         }
     }
-    if let Some(area) = app.areas().extras {
+    if let Some(area) = areas.extras {
         draw_command_log(frame, app, area);
     }
+    draw_footer(frame, app, areas.footer);
+    draw_popup(frame, app, app.body_area());
+}
+
+fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
+    let border = panel_border(app, panel);
+    let height = usize::from(inner(area).height);
+    let lines = match app.view(panel) {
+        View::Status => vec![status_line(app)],
+        View::Files => file_lines(app, height),
+        View::Worktrees => worktree_lines(app, height),
+        View::Submodules => app
+            .submodules
+            .visible(height)
+            .map(|submodule| Line::styled(submodule.name.clone(), app.theme.default_text))
+            .collect(),
+        View::Commits | View::BranchCommits => commit_lines(app, panel, height),
+        View::CommitFiles => app
+            .commit_files
+            .as_ref()
+            .map(|commit_files| commit_file_lines(app, commit_files, area))
+            .unwrap_or_default(),
+        View::Reflog => reflog_lines(app, height),
+        View::LocalBranches | View::Remotes | View::RemoteBranches | View::Tags => {
+            branch_lines(app, height)
+        }
+        View::Stash => stash_lines(app, height),
+    };
+    let left = if app.focused == panel {
+        app.side_left
+    } else {
+        0
+    };
+    let width = inner(area).width.into();
+    let scrolled_lines: Vec<Line> = lines
+        .iter()
+        .map(|line| scrolled(line, left, width))
+        .collect();
+    let text = Paragraph::new(scrolled_lines).style(app.theme.default_text);
+    frame.render_widget(text.block(panel_block(border, area.height)), area);
+    draw_title(frame, area, panel_title(app, panel), border);
+    if app.view(panel) == View::Files && app.files.shown_only().is_some() {
+        draw_subtitle(frame, area, "(only conflicting)", border);
+    }
+    if let Some(list) = app.list(panel) {
+        let len = app.list_len(panel);
+        let index = if len == 0 { 0 } else { list.selected + 1 };
+        draw_list_footer(frame, area, &format!("{index} of {len}"), border);
+        let rows = app.commit_rows(panel).map_or(len, |rows| rows.len());
+        draw_scrollbar(frame, area, rows, list.offset, border);
+        if has_rows(app, panel) {
+            highlight_selected(frame, app, panel, list, inner(area));
+        }
+    }
+    if let Some((search, cursor)) = app.search(Searched::View(app.view(panel))) {
+        let current = search.current(cursor);
+        for (y, (line, area)) in lines.iter().zip(inner(area).rows()).enumerate() {
+            let Some(row) = app.item_at(panel, y) else {
+                continue;
+            };
+            let text: String = line.spans.iter().map(|span| &*span.content).collect();
+            let marks = search.marks(row, &text, current);
+            highlight_matches(frame, app, area, left, &text, marks.into_iter());
+        }
+    }
+}
+
+fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     // As lazygit's information view: the mode under way, else the version.
     let information_line =
         mode_status(app).unwrap_or_else(|| Line::styled(crate::VERSION, app.theme.default_text));
@@ -293,7 +301,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let [options, information] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(version_width)])
             .spacing(1)
-            .areas(areas.footer);
+            .areas(area);
     let mut footer: Vec<Span> = Vec::new();
     if let Some(shown) = app.statuses.shown() {
         let palette = app.theme.palette;
@@ -317,15 +325,17 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let footer = Line::from(footer);
     if let Some(prompt) = app.prompt.as_ref().filter(|_| app.menu_filter().is_none()) {
         let width = u16::try_from(footer.width()).unwrap_or(u16::MAX);
-        let [status, input] = Layout::horizontal([Constraint::Length(width), Constraint::Min(30)])
-            .areas(areas.footer);
+        let [status, input] =
+            Layout::horizontal([Constraint::Length(width), Constraint::Min(30)]).areas(area);
         frame.render_widget(footer, status);
         draw_search_prompt(frame, app, prompt, input);
     } else {
         frame.render_widget(footer, options);
         frame.render_widget(Paragraph::new(information_line), information);
     }
-    let body = app.body_area();
+}
+
+fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
     match &app.popup {
         Some(Popup::Consumers(popup)) => draw_consumers(frame, app, popup, body),
         Some(Popup::Confirm { title, prompt, .. }) => {
@@ -364,6 +374,14 @@ fn operation_span(app: &App, operation: &str) -> Span<'static> {
         format!("{operation} {}", spinner()),
         Style::new().fg(app.theme.palette.cyan),
     )
+}
+
+/// A space and what is under way on `item`, if anything is.
+fn operation_after(app: &App, item: &status::Item) -> Vec<Span<'static>> {
+    let operation = app.statuses.on(item);
+    operation.map_or_else(Vec::new, |operation| {
+        vec![Span::raw(" "), operation_span(app, operation)]
+    })
 }
 
 /// lazygit's default `gui.spinner` frame for now.
@@ -692,6 +710,23 @@ fn panel_block(border: Style, height: u16) -> Block<'static> {
     block.border_style(border)
 }
 
+/// Clears `area` and draws a popup's border and title there.
+fn draw_popup_frame(frame: &mut Frame, area: Rect, title: impl Into<Line<'static>>, border: Style) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    draw_title(frame, area, title.into(), border);
+}
+
+/// Draws row `row` of `area` in `style`, if it has that many.
+fn highlight_row(frame: &mut Frame, area: Rect, row: usize, style: Style) {
+    if let Some(line) = area.rows().nth(row) {
+        frame.buffer_mut().set_style(line, style);
+    }
+}
+
 /// Draws `subtitle` on `area`'s top border as gocui's `drawSubtitle` does: five columns short of
 /// the corner, over the end of a title too long for both.
 fn draw_subtitle(frame: &mut Frame, area: Rect, subtitle: &str, border: Style) {
@@ -815,51 +850,39 @@ fn panel_title(app: &App, panel: Panel) -> Line<'static> {
             .jump_to_block
             .get(panel.index()),
     );
-    if app.view(panel) == View::CommitFiles {
-        return Line::from_iter(
-            number
-                .into_iter()
-                .chain([Span::raw(app.panel_title(panel))]),
-        );
-    }
-    if app.view(panel) == View::BranchCommits
-        && let Some(branch_commits) = &app.branch_commits
-    {
-        let title = format!("Commits ({})", branch_commits.of.title());
-        return Line::from_iter(number.into_iter().chain([Span::raw(title)]));
-    }
-    let remote_branches = app
-        .remote_branches
-        .as_ref()
-        .map(|open| format!("Remote branches ({})", open.remote));
-    let tabs: Vec<(String, bool)> = match panel {
-        Panel::Files => vec![
+    let untabbed = match (app.view(panel), &app.branch_commits) {
+        (View::CommitFiles, _) => Some(app.panel_title(panel).to_owned()),
+        (View::BranchCommits, Some(branch_commits)) => {
+            Some(format!("Commits ({})", branch_commits.of.title()))
+        }
+        _ => None,
+    };
+    let tabs: Vec<(String, bool)> = match (untabbed, panel) {
+        (Some(title), _) => vec![(title, false)],
+        (None, Panel::Files) => vec![
             ("Files".into(), app.files_tab == FilesTab::Files),
             ("Worktrees".into(), app.files_tab == FilesTab::Worktrees),
             ("Submodules".into(), app.files_tab == FilesTab::Submodules),
         ],
-        Panel::Branches => vec![
+        (None, Panel::Branches) => vec![
             (
                 "Local branches".into(),
                 app.branches_tab == BranchesTab::Local,
             ),
             (
-                remote_branches.unwrap_or_else(|| "Remotes".into()),
+                app.remote_branches.as_ref().map_or_else(
+                    || "Remotes".into(),
+                    |open| format!("Remote branches ({})", open.remote),
+                ),
                 app.branches_tab == BranchesTab::Remotes,
             ),
             ("Tags".into(), app.branches_tab == BranchesTab::Tags),
         ],
-        Panel::Commits => vec![
+        (None, Panel::Commits) => vec![
             ("Commits".into(), app.commits_tab == CommitsTab::Commits),
             ("Reflog".into(), app.commits_tab == CommitsTab::Reflog),
         ],
-        _ => {
-            return Line::from_iter(
-                number
-                    .into_iter()
-                    .chain([Span::raw(app.panel_title(panel))]),
-            );
-        }
+        (None, _) => vec![(app.panel_title(panel).to_owned(), false)],
     };
     let mut spans: Vec<Span> = number.into_iter().collect();
     for (index, (title, shown)) in tabs.into_iter().enumerate() {
@@ -895,7 +918,7 @@ fn worktree_lines(app: &App, height: usize) -> Vec<Line<'static>> {
                 Span::raw(" "),
             ];
             spans.extend(icon_before(
-                app.icons().map(|icons| icons.linked_worktree(false)),
+                app.icons().map(|icons| icons.linked_worktree()),
                 app.theme.default_text,
             ));
             spans.extend([
@@ -912,12 +935,8 @@ fn worktree_lines(app: &App, height: usize) -> Vec<Line<'static>> {
             if worktree.main {
                 spans.push(Span::styled(" (main worktree)", app.theme.default_text));
             }
-            if let Some(operation) = app
-                .statuses
-                .on(&status::Item::Worktree(worktree.path.clone()))
-            {
-                spans.extend([Span::raw(" "), operation_span(app, operation)]);
-            }
+            let item = status::Item::Worktree(worktree.path.clone());
+            spans.extend(operation_after(app, &item));
             Line::from(spans)
         })
         .collect()
@@ -990,9 +1009,7 @@ fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
                     icon_before(app.icons().map(|_| icons::TAG), app.theme.default_text);
                 spans.push(Span::styled(tag.name.clone(), app.theme.default_text));
                 // As lazygit's `getTagDisplayStrings`, before the message.
-                if let Some(operation) = app.statuses.on(&status::Item::Tag(tag.name.clone())) {
-                    spans.extend([Span::raw(" "), operation_span(app, operation)]);
-                }
+                spans.extend(operation_after(app, &status::Item::Tag(tag.name.clone())));
                 spans.extend([
                     Span::raw(" "),
                     Span::styled(
@@ -1042,10 +1059,8 @@ fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
                         Style::new().fg(app.theme.palette.blue),
                     ),
                 ]);
-                if let Some(operation) = app.statuses.on(&status::Item::Remote(remote.name.clone()))
-                {
-                    spans.extend([Span::raw(" "), operation_span(app, operation)]);
-                }
+                let item = status::Item::Remote(remote.name.clone());
+                spans.extend(operation_after(app, &item));
                 Line::from(spans)
             })
             .collect(),
@@ -1062,10 +1077,7 @@ fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
             })
             .map(|(item, branch)| {
                 let mut line = branches::remote_branch_line(branch, app.branch_look());
-                if let Some(operation) = app.statuses.on(&item) {
-                    line.spans
-                        .extend([Span::raw(" "), operation_span(app, operation)]);
-                }
+                line.spans.extend(operation_after(app, &item));
                 line
             })
             .collect(),
@@ -1308,13 +1320,7 @@ fn highlight_selected(frame: &mut Frame, app: &App, panel: Panel, list: &ListSta
             .collect(),
     };
     for row in rows {
-        if let Ok(row) = u16::try_from(row)
-            && row < area.height
-        {
-            frame
-                .buffer_mut()
-                .set_style(Rect::new(area.x, area.y + row, area.width, 1), style);
-        }
+        highlight_row(frame, area, row, style);
     }
 }
 
@@ -1442,15 +1448,11 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         .filter(|_| app.main_focused && app.focused_pane == id)
         .zip(pane.shown.as_ref())
     {
-        let inner = inner(area);
-        let visible = pane.offset..pane.offset + usize::from(inner.height);
+        let visible = pane.offset..pane.offset + height;
         let selected = shown.screen_rows(selection.rows());
-        for row in selected.filter(|row| visible.contains(row)) {
-            let Ok(y) = u16::try_from(row - pane.offset) else {
-                continue;
-            };
-            let line = Rect::new(inner.x, inner.y + y, inner.width, 1);
-            frame.buffer_mut().set_style(line, app.theme.selected_line);
+        for row in selected.start.max(visible.start)..selected.end.min(visible.end) {
+            let row = row - pane.offset;
+            highlight_row(frame, inner(area), row, app.theme.selected_line);
         }
     }
     if let Some((search, cursor)) = app.search(Searched::Pane(id))
@@ -1576,13 +1578,8 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         return;
     };
     for row in selected {
-        if let Some(y) = row
-            .checked_sub(merge.offset)
-            .and_then(|row| u16::try_from(row).ok())
-            .filter(|&y| y < inner.height)
-        {
-            let line = Rect::new(inner.x, inner.y + y, inner.width, 1);
-            frame.buffer_mut().set_style(line, app.theme.selected_line);
+        if let Some(row) = row.checked_sub(merge.offset) {
+            highlight_row(frame, inner, row, app.theme.selected_line);
         }
     }
 }
@@ -1685,17 +1682,7 @@ fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Re
         Constraint::Length(content_width.saturating_add(4)),
         Constraint::Length(height),
     );
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(app.theme.active_border);
-    frame.render_widget(Clear, popup_area);
-    frame.render_widget(block, popup_area);
-    draw_title(
-        frame,
-        popup_area,
-        Line::from(title),
-        app.theme.active_border,
-    );
+    draw_popup_frame(frame, popup_area, title, app.theme.active_border);
     let selected = popup.prompt_rows() + popup.selected;
     draw_popup_lines(frame, app, popup_area, lines, selected);
 }
@@ -1762,11 +1749,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         .collect();
     // As lazygit, a filtered menu stays as tall as it was, and the fork keeps the row its
     // filter is typed into from the start, so that the menu doesn't move once it shows.
-    let filter_rows = if menu.filters_as_typed {
-        MENU_FILTER_ROWS
-    } else {
-        0
-    };
+    let filter_rows = menu.filter_rows();
     let height = u16::try_from(menu_rows(menu.items.items.iter(), true).len())
         .unwrap_or(u16::MAX)
         .saturating_add(2)
@@ -1779,12 +1762,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
             ),
         );
     let border = focused_border(app, Searched::Menu);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(border);
-    frame.render_widget(Clear, popup);
-    frame.render_widget(block, popup);
-    draw_title(frame, popup, Line::raw(menu.title.clone()), border);
+    draw_popup_frame(frame, popup, menu.title.clone(), border);
     let len = menu.items.len();
     let selected = match len {
         0 => 0,
@@ -1798,9 +1776,6 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         draw_menu_filter(frame, app, prompt, popup, filter_row, border);
     }
 }
-
-/// The rows a menu that filters as it is typed keeps below it for its filter.
-pub const MENU_FILTER_ROWS: u16 = 2;
 
 /// The fork's filter row, hanging off the bottom of the menu and sharing its border.
 fn draw_menu_filter(
@@ -1876,12 +1851,7 @@ fn draw_popup_lines(
     let offset = (selected + 1).saturating_sub(usize::from(inner.height));
     let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
     frame.render_widget(Paragraph::new(visible).style(app.theme.default_text), inner);
-    if let Ok(row) = u16::try_from(selected - offset)
-        && row < inner.height
-    {
-        let line = Rect::new(inner.x, inner.y + row, inner.width, 1);
-        frame.buffer_mut().set_style(line, app.theme.selected_line);
-    }
+    highlight_row(frame, inner, selected - offset, app.theme.selected_line);
     offset
 }
 
@@ -1915,6 +1885,10 @@ fn message_layout(area: Rect, text: &str) -> (Rect, Vec<String>) {
 /// The furthest a popup of `message` over `area` scrolls: to its last line at the bottom.
 pub fn message_scroll_limit(area: Rect, message: &str) -> usize {
     let (popup, lines) = message_layout(area, message);
+    scroll_limit(popup, &lines)
+}
+
+fn scroll_limit(popup: Rect, lines: &[String]) -> usize {
     lines
         .len()
         .saturating_sub(usize::from(popup.height.saturating_sub(2)))
@@ -1923,19 +1897,9 @@ pub fn message_scroll_limit(area: Rect, message: &str) -> usize {
 /// A question or an error, centred over `area` with its lines wrapped, from line `offset`.
 fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: usize, area: Rect) {
     let (popup, lines) = message_layout(area, text);
-    let offset = offset.min(message_scroll_limit(area, text));
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(app.theme.active_border);
+    let offset = offset.min(scroll_limit(popup, &lines));
     let lines: Vec<Line> = lines.into_iter().skip(offset).map(Line::raw).collect();
-    frame.render_widget(Clear, popup);
-    frame.render_widget(block, popup);
-    draw_title(
-        frame,
-        popup,
-        Line::raw(title.to_owned()),
-        app.theme.active_border,
-    );
+    draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
     frame.render_widget(
         Paragraph::new(lines).style(app.theme.default_text),
         Block::bordered().inner(popup).inner(Margin::new(1, 0)),
@@ -2017,12 +1981,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
         } else {
             app.theme.inactive_border
         };
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(border);
-        frame.render_widget(Clear, area);
-        frame.render_widget(block, area);
-        draw_title(frame, area, Line::from(title), border);
+        draw_popup_frame(frame, area, title, border);
         draw_subtitle(frame, area, &subtitle, border);
         draw_text_input(frame, app, input, Block::bordered().inner(area), focused);
     }
@@ -2041,17 +2000,7 @@ fn draw_prompt(
         Constraint::Length(popup_width(area)),
         Constraint::Length(3.min(area.height)),
     );
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(app.theme.active_border);
-    frame.render_widget(Clear, popup);
-    frame.render_widget(block, popup);
-    draw_title(
-        frame,
-        popup,
-        Line::raw(title.to_owned()),
-        app.theme.active_border,
-    );
+    draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
     let shown = if masked {
         TextInput::masked(input)
     } else {

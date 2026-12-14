@@ -78,13 +78,8 @@ impl Icons {
         }
     }
 
-    /// A linked worktree's, or one whose directory is gone.
-    pub fn linked_worktree(self, missing: bool) -> &'static str {
-        if missing {
-            self.pick("\u{f839}", "\u{f033a}")
-        } else {
-            self.pick("\u{f838}", "\u{f0339}")
-        }
+    pub fn linked_worktree(self) -> &'static str {
+        self.pick("\u{f838}", "\u{f0339}")
     }
 
     /// A remote's: its host's, by its URL, or git's.

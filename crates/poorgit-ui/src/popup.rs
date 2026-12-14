@@ -63,6 +63,13 @@ pub struct Menu {
     pub filters_as_typed: bool,
 }
 
+impl Menu {
+    /// The rows it keeps below it for a filter, if it filters as it is typed.
+    pub fn filter_rows(&self) -> u16 {
+        if self.filters_as_typed { 2 } else { 0 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
     pub label: String,

@@ -8289,13 +8289,8 @@ impl App {
             .iter()
             .filter(|_| !menu.filters_as_typed)
             .find(|item| item.keys.contains(key));
-        let filter_rows = if menu.filters_as_typed {
-            view::MENU_FILTER_ROWS
-        } else {
-            0
-        };
         let body = Rect {
-            height: body.height.saturating_sub(filter_rows),
+            height: body.height.saturating_sub(menu.filter_rows()),
             ..body
         };
         let (len, height) = (menu.items.len(), popup_height(body));

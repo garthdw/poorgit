@@ -207,7 +207,7 @@ fn worktree_label(
     room: usize,
     icons: Option<Icons>,
 ) -> String {
-    let marker = icons.map_or("worktree", |icons| icons.linked_worktree(false));
+    let marker = icons.map_or("worktree", |icons| icons.linked_worktree());
     let named = format!("({marker} {})", worktree.name);
     if worktree.name != branch.name
         && Span::raw(&branch.name).width() + 1 + Span::raw(&named).width() <= room
