@@ -1383,6 +1383,7 @@ fn send_review(written: &TextBox) -> Result<()> {
     let gh = github::Gh::from_env();
     let text = written.input.text().trim();
     match &written.then {
+        Written::AgentComment(_) => anyhow::bail!("A comment to an agent isn't part of a review"),
         Written::ReviewComment {
             pull_request,
             place,

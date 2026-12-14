@@ -12,12 +12,13 @@ When you see something odd in a diff, you can tell the coding agent that wrote i
 ## Send a comment
 
 1. Press `0` to focus the diff, and select the lines. [The diff](diff.md#stage-lines-and-hunks) says how.
-2. Press `t`, type the comment, and press `<enter>`.
-3. Pick an agent.
+2. Press `t`, and type the comment. `<enter>` starts a new line.
+3. Press `<cmd+enter>` or `<ctrl+s>`.
+4. Pick an agent.
 
 The agent gets your comment, the files and line numbers, and the selected part of the diff. You can comment on changes in your working tree, and on the diff of a commit. In the diff of a pull request, `t` [comments in your review](pull-requests.md#comment-on-it) instead.
 
-poorgit keeps what you typed until an agent has it. If you close the prompt or the menu, press `t` to carry on.
+poorgit keeps what you typed until an agent has it. If you close the box or the menu, press `t` to carry on.
 
 ## Which agents the menu lists
 

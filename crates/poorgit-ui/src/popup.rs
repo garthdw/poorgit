@@ -70,6 +70,8 @@ pub struct TextBox {
 /// What sending the text of a `TextBox` does with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Written {
+    /// Offers to give it, as a comment on these lines, to a coding agent.
+    AgentComment(CommentOn),
     /// Adds it as a comment to the pending review.
     ReviewComment {
         pull_request: Reviewable,
@@ -83,9 +85,14 @@ pub enum Written {
 }
 
 impl Written {
+    pub fn is_for_agent(&self) -> bool {
+        matches!(self, Written::AgentComment(_))
+    }
+
     /// What the options bar calls it.
     pub fn label(&self) -> &'static str {
         match self {
+            Written::AgentComment(_) => "Choose agent",
             Written::ReviewComment { .. } => "Add comment",
             Written::Review { .. } => "Submit review",
         }
@@ -94,7 +101,9 @@ impl Written {
     /// Why it needs some text, if it does.
     pub fn refuses_empty(&self) -> Option<&'static str> {
         match self {
-            Written::ReviewComment { .. } => Some("A comment needs some text"),
+            Written::AgentComment(_) | Written::ReviewComment { .. } => {
+                Some("A comment needs some text")
+            }
             Written::Review {
                 verdict: Verdict::RequestChanges,
                 ..
@@ -283,8 +292,6 @@ pub enum Prompted {
         base: String,
         branch: Option<String>,
     },
-    /// Comments on these lines with it, to a coding agent.
-    Comment(CommentOn),
     /// Makes it, `Name <email>`, the author of `target`'s commits, or a co-author if
     /// `co_author`.
     Author {

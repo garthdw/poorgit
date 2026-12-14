@@ -1752,7 +1752,8 @@ pub struct App {
     pub reflog: Listed<ReflogEntry>,
     pub tags: Listed<Tag>,
     pub reviews: Reviews,
-    /// What was typed in a box closed without sending it, to go on with.
+    /// What was typed in a box closed without sending it, to go on with. A comment to an agent is
+    /// kept until one has it, or it is copied.
     unsent: Option<TextBox>,
     /// The rebase, merge or the like under way.
     pub operation: Option<Operation>,
@@ -1808,8 +1809,6 @@ pub struct App {
     sides: Sides,
     /// An error, shown in place of the key hints until the next key press.
     pub notice: Option<String>,
-    /// The comment typed last, until an agent has it or it is copied.
-    comment_draft: String,
     /// What is under way, and toasts, before the key hints.
     pub statuses: Statuses,
     pub popup: Option<Popup>,
@@ -1900,7 +1899,6 @@ impl App {
             side_left: 0,
             sides: Sides::default(),
             notice: None,
-            comment_draft: String::new(),
             statuses: Statuses::default(),
             popup: None,
             prompt: None,
@@ -2051,7 +2049,15 @@ impl App {
                 }
             }
             Message::CommentWritten(Ok(comment)) => return vec![self.find_agents(comment)],
-            Message::CommentWritten(Err(error)) => self.alert(error),
+            Message::CommentWritten(Err(error)) => {
+                match self.unsent.take_if(|unsent| unsent.then.is_for_agent()) {
+                    Some(text_box) => self.open(Popup::TextBox(TextBox {
+                        failed: Some(error),
+                        ..text_box
+                    })),
+                    None => self.alert(error),
+                }
+            }
             Message::AgentsFound { comment, found } => {
                 self.statuses.stop(FINDING_AGENTS);
                 self.open_agents_menu(comment, found.agents);
@@ -4863,9 +4869,12 @@ impl App {
     }
 
     /// Opens a box to type text in, with what was typed in it before if it was closed without
-    /// sending it.
+    /// sending it. A comment to an agent goes on wherever it is on now, as the agent's changes
+    /// since can have moved its lines.
     fn write(&mut self, title: String, then: Written) {
-        let unsent = self.unsent.take_if(|unsent| unsent.title == title);
+        let unsent = self.unsent.take_if(|unsent| {
+            unsent.title == title || (unsent.then.is_for_agent() && then.is_for_agent())
+        });
         self.popup = Some(Popup::TextBox(TextBox {
             title,
             input: unsent.map_or_else(|| TextInput::new("", true), |unsent| unsent.input),
@@ -4990,6 +4999,7 @@ impl App {
             return vec![];
         }
         let toast = match &written.then {
+            Written::AgentComment(_) => return vec![],
             Written::ReviewComment { pull_request, .. } => format!(
                 "Added to your pending review of #{}",
                 pull_request.pull_request.number
@@ -5195,12 +5205,6 @@ impl App {
                     _ => BranchOp::Checkout(name.into()),
                 };
                 self.checkout(op)
-            }
-            Prompted::Comment(_) if text.trim().is_empty() => self.refuse("No comment was typed"),
-            Prompted::Comment(on) => {
-                let text = text.trim().to_owned();
-                self.comment_draft = text.clone();
-                vec![Effect::WriteComment { on, text }]
             }
             Prompted::Author { co_author, target } => {
                 let author = text.trim().to_owned();
@@ -8571,8 +8575,7 @@ impl App {
                     [file] => format!("Comment on {} {}", file.path, file.describe()),
                     files => format!("Comment on {} files", files.len()),
                 };
-                let draft = self.comment_draft.clone();
-                self.ask(title.trim_end().to_owned(), draft, Prompted::Comment(on));
+                self.write(title.trim_end().to_owned(), Written::AgentComment(on));
                 vec![]
             }
             Err(error) => self.refuse(error),
@@ -8610,9 +8613,9 @@ impl App {
 
     /// Forgets the draft if it is `comment`, and not one typed since.
     fn forget_draft(&mut self, comment: &Comment) {
-        if self.comment_draft == comment.text {
-            self.comment_draft.clear();
-        }
+        self.unsent.take_if(|unsent| {
+            unsent.then.is_for_agent() && unsent.input.text().trim() == comment.text
+        });
     }
 
     fn find_agents(&mut self, comment: Comment) -> Effect {
@@ -8767,9 +8770,6 @@ impl App {
                     return self.prompted(&text, then);
                 }
                 if keys.return_.contains(key) {
-                    if matches!(then, Prompted::Comment(_)) {
-                        self.comment_draft = input.text().trim().to_owned();
-                    }
                     self.popup = None;
                 } else {
                     input.key(key);
@@ -9123,6 +9123,14 @@ impl App {
         if let Some(refused) = text_box.then.refuses_empty().filter(|_| is_empty) {
             self.popup = Some(Popup::TextBox(text_box));
             return self.refuse(refused);
+        }
+        if let Written::AgentComment(on) = &text_box.then {
+            let comment = Effect::WriteComment {
+                on: on.clone(),
+                text: text_box.input.text().trim().to_owned(),
+            };
+            self.unsent = Some(text_box);
+            return vec![comment];
         }
         self.statuses.start(SENDING);
         vec![Effect::Review(Box::new(text_box))]
@@ -15381,11 +15389,12 @@ diff --git a/file1 b/file1
         let mut app = diff_app(|_| {});
         key(&mut app, "0");
         assert_eq!(key(&mut app, "t"), []);
-        key(&mut app, "<enter>");
-        assert_eq!(app.notice.as_deref(), Some("No comment was typed"));
-        key(&mut app, "t");
+        key(&mut app, "<ctrl+s>");
+        assert_eq!(app.notice.as_deref(), Some("A comment needs some text"));
         type_text(&mut app, "why?");
-        let effects = key(&mut app, "<enter>");
+        key(&mut app, "<enter>");
+        type_text(&mut app, "really?");
+        let effects = key(&mut app, "<ctrl+s>");
         let [
             Effect::WriteComment {
                 on: CommentOn::Changes(files),
@@ -15395,7 +15404,7 @@ diff --git a/file1 b/file1
         else {
             panic!("{effects:?}");
         };
-        assert_eq!(text, "why?");
+        assert_eq!(text, "why?\nreally?");
         let [(file, lines)] = files.as_slice() else {
             panic!("{files:?}");
         };
@@ -15538,22 +15547,22 @@ diff --git a/file1 b/file1
     #[test]
     fn keeps_a_comment_until_an_agent_has_it() {
         let mut app = diff_app(|_| {});
-        let typed = |app: &App| match &app.popup {
-            Some(Popup::Prompt { input, .. }) => input.text().to_owned(),
-            popup => panic!("{popup:?}"),
-        };
+        let typed = |app: &App| text_box(app).input.text().to_owned();
         key(&mut app, "0");
         key(&mut app, "t");
         type_text(&mut app, "why?");
         key(&mut app, "<esc>");
         key(&mut app, "t");
-        assert_eq!(typed(&app), "why?", "kept when the prompt is closed");
-        key(&mut app, "<enter>");
+        assert_eq!(typed(&app), "why?", "kept when the box is closed");
+        key(&mut app, "<ctrl+s>");
         app.update(Message::CommentWritten(Err("changed since".into())));
-        key(&mut app, "<esc>");
-        key(&mut app, "t");
+        assert_eq!(text_box(&app).failed.as_deref(), Some("changed since"));
         assert_eq!(typed(&app), "why?", "kept when it can't be written");
         key(&mut app, "<esc>");
+        key(&mut app, "<right>");
+        key(&mut app, "t");
+        assert_eq!(typed(&app), "why?", "kept for other lines");
+        key(&mut app, "<ctrl+s>");
         app.update(Message::CommentSent {
             comment: comment_why(),
             to: "other".into(),
