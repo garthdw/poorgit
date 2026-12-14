@@ -1540,18 +1540,8 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         };
         frame.render_widget(Paragraph::new(marks), gutter.intersection(inner(area)));
     }
-    // Only the pane with focus shows its selection, as in lazygit.
-    if let Some((selection, shown)) = pane
-        .selection
-        .filter(|_| app.main_focused && app.focused_pane == id)
-        .zip(pane.shown.as_ref())
-    {
-        let visible = pane.offset..pane.offset + height;
-        let selected = shown.screen_rows(selection.rows());
-        for row in selected.start.max(visible.start)..selected.end.min(visible.end) {
-            let row = row - pane.offset;
-            highlight_row(frame, inner(area), row, app.theme.selected_line);
-        }
+    for row in selected_in_view(app, id, height).unwrap_or_default() {
+        highlight_row(frame, inner(area), row, app.theme.selected_line);
     }
     if let Some((search, cursor)) = app.search(Searched::Pane(id))
         && let Some(area) = app.diff_area(id)
@@ -2167,12 +2157,47 @@ pub fn thread_page_and_limit(
     (page, scroll_limit(popup, rows.len()))
 }
 
+/// The rows that the selection of `id` takes of its view `height` rows tall, from the view's top.
+/// Only the pane with focus shows its selection, as in lazygit.
+fn selected_in_view(app: &App, id: PaneId, height: usize) -> Option<Range<usize>> {
+    let pane = app.pane(id);
+    let selection = pane
+        .selection
+        .filter(|_| app.main_focused && app.focused_pane == id)?;
+    let selected = pane.shown.as_ref()?.screen_rows(selection.rows());
+    let in_view = |row: usize| row.saturating_sub(pane.offset).min(height);
+    Some(in_view(selected.start)..in_view(selected.end))
+}
+
+/// The rows of the screen that the selected lines of the main pane take, if any are in view.
+fn selected_on_screen(app: &App) -> Option<Range<u16>> {
+    let pane = inner(app.pane_area(PaneId::Main)?);
+    let rows = selected_in_view(app, PaneId::Main, pane.height.into())?;
+    let on_screen = |row: usize| Some(pane.y + u16::try_from(row).ok()?);
+    (!rows.is_empty()).then_some(on_screen(rows.start)?..on_screen(rows.end)?)
+}
+
+/// `popup` moved below or above `rows` of the screen if it covers any, where `area` has room.
+fn clear_of(popup: Rect, rows: &Range<u16>, area: Rect) -> Rect {
+    let y = if popup.bottom() <= rows.start || rows.end <= popup.y {
+        popup.y
+    } else if rows.end + popup.height <= area.bottom() {
+        rows.end
+    } else if area.y + popup.height <= rows.start {
+        rows.start - popup.height
+    } else {
+        popup.y
+    };
+    Rect { y, ..popup }
+}
+
 /// The thread being read, under where it is, and which of how many it is where there are more.
 fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
     let Some(thread) = reader.threads.get(reader.shown) else {
         return;
     };
     let (popup, rows) = thread_layout(area, thread, &app.theme, app.config.gui.tab_width);
+    let popup = selected_on_screen(app).map_or(popup, |rows| clear_of(popup, &rows, area));
     let offset = reader.offset.min(scroll_limit(popup, rows.len()));
     let mut title = reviews::place_name(&thread.place);
     if thread.is_resolved {
@@ -2703,6 +2728,23 @@ mod tests {
         );
         assert!(shown[8].ends_with("─2 of 2─╯"), "{shown:?}");
         Ok(())
+    }
+
+    #[test]
+    fn moves_a_popup_off_the_selected_rows() {
+        let area = Rect::new(0, 0, 100, 30);
+        let popup = Rect::new(10, 13, 80, 4);
+        for (rows, y) in [
+            (5..13, 13),
+            (17..20, 13),
+            (12..14, 14),
+            (16..26, 26),
+            (16..27, 12),
+            (3..28, 13),
+        ] {
+            let moved = clear_of(popup, &rows, area);
+            assert_eq!(moved, Rect { y, ..popup }, "{rows:?}");
+        }
     }
 
     fn app_with_file(short_status: [u8; 2], width: u16, height: u16) -> App {

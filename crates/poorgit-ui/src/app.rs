@@ -4868,6 +4868,27 @@ impl App {
         }));
     }
 
+    /// Selects the rows of the pull request's diff that `thread` is on.
+    fn select_thread(&mut self, thread: &Thread) -> Vec<Effect> {
+        let lines = self.main.shown.as_ref().map(|shown| shown.diff_lines());
+        let mut rows = lines
+            .iter()
+            .flat_map(|lines| lines.iter().enumerate())
+            .filter(|(_, lines)| reviews::Mark::of(thread, lines).is_some())
+            .map(|(row, _)| row);
+        let Some(first) = rows.next() else {
+            return vec![];
+        };
+        let last = rows.next_back().unwrap_or(first);
+        self.move_selection(|_, _| {
+            if first == last {
+                Selection::line(first)
+            } else {
+                selection::drag(first, last)
+            }
+        })
+    }
+
     /// The comments of the pending review on the selected rows, each with its thread.
     fn selected_pending_comments(&self) -> Vec<(&Thread, &Comment)> {
         let threads = self.selected_threads().into_iter();
@@ -8587,10 +8608,7 @@ impl App {
             }
             Some(Popup::CommitMessage(_)) => self.commit_message_key(key),
             Some(Popup::TextBox(_)) => self.text_box_key(key),
-            Some(Popup::Threads(_)) => {
-                self.threads_key(key);
-                vec![]
-            }
+            Some(Popup::Threads(_)) => self.threads_key(key),
             Some(Popup::Menu(_)) => self.menu_key(key),
             Some(Popup::Credential { input, .. }) => {
                 // As lazygit, closing the popup answers with nothing rather than stopping git.
@@ -8929,14 +8947,14 @@ impl App {
 
     /// A key while comments are read: scrolling, showing the next thread, replying to the one
     /// shown, or closing them.
-    fn threads_key(&mut self, key: &Key) {
+    fn threads_key(&mut self, key: &Key) -> Vec<Effect> {
         let body = self.body_area();
         let keys = &self.config.keybinding.universal;
         let Some(Popup::Threads(reader)) = &mut self.popup else {
-            return;
+            return vec![];
         };
         let Some(thread) = reader.threads.get(reader.shown) else {
-            return;
+            return vec![];
         };
         if self.config.keybinding.main.comment.contains(key) {
             let title = format!(
@@ -8948,7 +8966,8 @@ impl App {
                 pull_request: reader.pull_request.clone(),
                 thread: thread.id.clone(),
             };
-            return self.write(title, then);
+            self.write(title, then);
+            return vec![];
         }
         let tab_width = self.config.gui.tab_width;
         let (page, limit) = view::thread_page_and_limit(body, thread, &self.theme, tab_width);
@@ -8976,15 +8995,18 @@ impl App {
                 if keys.return_.contains(key) || keys.confirm.contains(key) {
                     self.popup = None;
                 }
-                return;
+                return vec![];
             };
-            if shown != reader.shown {
-                reader.shown = shown;
-                reader.offset = 0;
+            if shown == reader.shown {
+                return vec![];
             }
-            return;
+            reader.shown = shown;
+            reader.offset = 0;
+            let thread = reader.threads[shown].clone();
+            return self.select_thread(&thread);
         };
         reader.offset = scrolled.min(limit);
+        vec![]
     }
 
     /// A key while a box to type text in is open: typing, sending it, or closing it with the text
@@ -17582,6 +17604,36 @@ diff --git a/file1 b/file1
             shown_status(&app).as_deref(),
             Some("Added to your pending review of #7")
         );
+    }
+
+    #[test]
+    fn selects_the_lines_of_the_thread_gone_to() {
+        use poorgit_hosting::github::DiffLine::New;
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        let (line, row) = first_added(&app);
+        let mut range = thread(line, ThreadState::Open, "range");
+        range.place.lines = Some((New(line - 1), New(line)));
+        let threads = vec![thread(line, ThreadState::Open, "one"), range];
+        threads_loaded(&mut app, 7, "head7", threads);
+        let first_marked = marked_rows(&app)[0].0;
+        assert!(first_marked < row);
+
+        let before = selected(&app, PaneId::Main);
+        key(&mut app, "<enter>");
+        key(&mut app, "h");
+        assert_eq!(selected(&app, PaneId::Main), before);
+        let rows = |app: &App| selected(app, PaneId::Main).map(|(rows, _)| rows);
+        key(&mut app, "l");
+        assert_eq!(rows(&app), Some(first_marked..row + 1));
+        key(&mut app, "h");
+        assert_eq!(
+            selected(&app, PaneId::Main),
+            Some((row..row + 1, selection::Mode::Line))
+        );
+        key(&mut app, "l");
+        key(&mut app, "<esc>");
+        assert_eq!(rows(&app), Some(first_marked..row + 1));
     }
 
     #[test]
