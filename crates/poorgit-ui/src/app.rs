@@ -6179,13 +6179,20 @@ impl App {
             .filter(|patch| self.patch_commit(source) == Some(&patch.commit))
     }
 
+    /// The width of the gutter beside a diff of `source`, none if nothing marks its lines.
+    fn gutter_width(&self, source: &Source) -> u16 {
+        if self.marked_patch(source).is_some() {
+            view::GUTTER_WIDTH
+        } else {
+            0
+        }
+    }
+
     /// Where `pane`'s diff is drawn, beside the gutter if it has one.
     pub fn diff_area(&self, pane: PaneId) -> Option<Rect> {
         let mut area = view::inner(self.pane_area(pane)?);
-        if let Some(shown) = &self.pane(pane).shown
-            && self.marked_patch(&shown.request.source).is_some()
-        {
-            let gutter = view::PATCH_GUTTER_WIDTH.min(area.width);
+        if let Some(shown) = &self.pane(pane).shown {
+            let gutter = self.gutter_width(&shown.request.source).min(area.width);
             area.x += gutter;
             area.width -= gutter;
         }
@@ -10501,10 +10508,7 @@ impl App {
             effects.extend(self.main.clear());
             return effects;
         };
-        let gutter = match self.marked_patch(&source) {
-            Some(_) => view::PATCH_GUTTER_WIDTH,
-            None => 0,
-        };
+        let gutter = self.gutter_width(&source);
         let request = DiffRequest {
             path,
             paths: paths.into(),
@@ -22300,7 +22304,7 @@ index 1111111..2222222 100644
         assert_eq!(patch_status(&app, "file1"), FileInPatch::Part);
         let narrower = render_into(&effects, PaneId::Main);
         assert_eq!(
-            narrower.columns + view::PATCH_GUTTER_WIDTH,
+            narrower.columns + view::GUTTER_WIDTH,
             request.columns,
             "the diff makes room for the marks"
         );
@@ -22481,7 +22485,7 @@ index 1111111..2222222 100644
         let request = render_into(&effects, PaneId::Main);
         assert_eq!(request.source, Source::Stash(0));
         assert_eq!(
-            request.columns + view::PATCH_GUTTER_WIDTH,
+            request.columns + view::GUTTER_WIDTH,
             view::inner(app.areas().main).width,
             "the diff makes room for the patch's marks"
         );

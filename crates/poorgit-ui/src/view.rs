@@ -1417,7 +1417,18 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     }
     let pane = app.pane(id);
     let visible = pane.visible_rows(height);
-    let marks = app.patch_marks(id, visible.clone());
+    // As the fork's inclusion gutter: a mark beside each row with lines in the patch.
+    let in_patch = Line::styled("✓", Style::new().fg(app.theme.palette.green));
+    let marks = app.patch_marks(id, visible.clone()).map(|marks| {
+        let mark = |marked| {
+            if marked {
+                in_patch.clone()
+            } else {
+                Line::default()
+            }
+        };
+        marks.into_iter().map(mark).collect::<Vec<_>>()
+    });
     let width = app.diff_area(id).map_or(0, |area| area.width.into());
     let lines: Vec<Line> = match &pane.shown {
         Some(_) => (0..height)
@@ -1431,19 +1442,13 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     if let Some(text) = app.diff_area(id) {
         frame.render_widget(Paragraph::new(lines), text);
     }
-    // As the fork's inclusion gutter: a mark beside each row with lines in the patch.
     if let Some(marks) = marks {
         let marks: Vec<Line> = (0..height)
             .map_while(|screen_row| marks.get(pane.row_at(screen_row)? - visible.start))
-            .map(|&marked| {
-                Line::styled(
-                    if marked { "✓" } else { "" },
-                    Style::new().fg(app.theme.palette.green),
-                )
-            })
+            .cloned()
             .collect();
         let gutter = Rect {
-            width: PATCH_GUTTER_WIDTH,
+            width: GUTTER_WIDTH,
             ..inner(area)
         };
         frame.render_widget(Paragraph::new(marks), gutter.intersection(inner(area)));
@@ -1609,8 +1614,8 @@ fn expand_tabs(line: &str, tab_width: u16) -> String {
     expanded
 }
 
-/// The columns beside a diff of the custom patch's commit that mark its lines in the patch.
-pub const PATCH_GUTTER_WIDTH: u16 = 2;
+/// The columns beside a diff that mark its lines, such as those in the custom patch.
+pub const GUTTER_WIDTH: u16 = 2;
 
 /// The consumers popup, centred over everything but the options bar: what is said about the
 /// report, the consumers in columns of kind, name and place, and the selected one's detail.
