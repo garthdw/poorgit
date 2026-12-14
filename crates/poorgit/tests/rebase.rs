@@ -323,8 +323,10 @@ fn takes_a_patch_out_of_its_commit() -> Result<()> {
         &repo,
         &[
             PatchStep::Rebase {
-                base: Some(hashes[3].clone()),
-                edit: edit_at(&hashes[2]),
+                stop: RebaseStop {
+                    base: Some(hashes[3].clone()),
+                    edit: edit_at(&hashes[2]),
+                },
                 keep_emptied: false,
             },
             PatchStep::Apply {
@@ -346,8 +348,10 @@ fn takes_a_patch_out_of_its_commit() -> Result<()> {
 fn take_b_out(dir: &Path, hashes: &[String]) -> Result<Vec<PatchStep>> {
     Ok(vec![
         PatchStep::Rebase {
-            base: Some(hashes[3].clone()),
-            edit: edit_at(&hashes[2]),
+            stop: RebaseStop {
+                base: Some(hashes[3].clone()),
+                edit: edit_at(&hashes[2]),
+            },
             keep_emptied: false,
         },
         PatchStep::Apply {
@@ -404,8 +408,10 @@ fn moves_a_patch_into_a_commit_before_its_own_through_a_copy() -> Result<()> {
         &repo,
         &[
             PatchStep::Rebase {
-                base: Some(hashes[3].clone()),
-                edit: edit_at(&hashes[2]),
+                stop: RebaseStop {
+                    base: Some(hashes[3].clone()),
+                    edit: edit_at(&hashes[2]),
+                },
                 keep_emptied: true,
             },
             PatchStep::PickCopyWithPatch {
@@ -438,8 +444,10 @@ fn gives_the_steps_left_once_a_patch_conflicts() -> Result<()> {
         &repo,
         &[
             PatchStep::Rebase {
-                base: None,
-                edit: edit_at(&hashes[3]),
+                stop: RebaseStop {
+                    base: None,
+                    edit: edit_at(&hashes[3]),
+                },
                 keep_emptied: false,
             },
             PatchStep::Apply {
@@ -462,8 +470,10 @@ fn aborts_the_rebase_a_failing_step_started() -> Result<()> {
         &repo,
         &[
             PatchStep::Rebase {
-                base: Some(hashes[3].clone()),
-                edit: edit_at(&hashes[2]),
+                stop: RebaseStop {
+                    base: Some(hashes[3].clone()),
+                    edit: edit_at(&hashes[2]),
+                },
                 keep_emptied: false,
             },
             PatchStep::Apply {

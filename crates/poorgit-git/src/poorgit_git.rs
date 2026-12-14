@@ -347,6 +347,22 @@ pub enum DiffSide {
 }
 
 impl File {
+    fn new(path: BString, short_status: [u8; 2]) -> Self {
+        Self {
+            path,
+            previous_path: None,
+            short_status,
+            conflict_marker_size: MARKER_SIZE,
+        }
+    }
+
+    /// Its path, and the one it was renamed or copied from.
+    pub fn paths(&self) -> impl Iterator<Item = &BStr> {
+        std::iter::once(&self.path)
+            .chain(&self.previous_path)
+            .map(|path| path.as_bstr())
+    }
+
     pub fn has_staged_changes(&self) -> bool {
         !matches!(self.short_status[0], b' ' | b'U' | b'?')
     }
@@ -707,29 +723,23 @@ impl Repo {
             Some(base) => self.run_checkout(&["-b", name, base, "--"], base, accepted),
             // Writes no files, which git looks for what is in the way of where told not to
             // overwrite any.
-            None => {
-                self.git_stdout(&["checkout", "-b", name, "--"])?;
-                Ok(())
-            }
+            None => self.run_git(&["checkout", "-b", name, "--"]),
         }
     }
 
     pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
-        self.git_stdout(&["branch", "--move", from, to])?;
-        Ok(())
+        self.run_git(&["branch", "--move", from, to])
     }
 
     /// Deletes the local branches `names`, merged or not.
     pub fn delete_branches(&self, names: &[String]) -> Result<()> {
         let mut args = vec!["branch", "-D"];
         args.extend(names.iter().map(String::as_str));
-        self.git_stdout(&args)?;
-        Ok(())
+        self.run_git(&args)
     }
 
-    /// Tags `at`, or `HEAD`, as `name`: annotated with `message` if there is one, else
+    /// Tags `at`, or `HEAD`, as `name`: annotated with `message` unless it is blank, else
     /// lightweight, as lazygit's tag commands.
-    /// Tags `at`, or `HEAD`, as `name`, annotated with `message` unless it is blank.
     pub fn create_tag_command(&self, name: &str, at: Option<&str>, message: &str) -> GitCommand {
         let mut args = vec!["tag"];
         if message.trim().is_empty() {
@@ -744,18 +754,15 @@ impl Repo {
     }
 
     pub fn delete_tag(&self, name: &str) -> Result<()> {
-        self.git_stdout(&["tag", "-d", name])?;
-        Ok(())
+        self.run_git(&["tag", "-d", name])
     }
 
     pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
-        self.git_stdout(&["remote", "add", name, url])?;
-        Ok(())
+        self.run_git(&["remote", "add", name, url])
     }
 
     pub fn remove_remote(&self, name: &str) -> Result<()> {
-        self.git_stdout(&["remote", "remove", name])?;
-        Ok(())
+        self.run_git(&["remote", "remove", name])
     }
 
     /// Renames remote `name` to `new_name`, if that differs, and points it at `url`.
@@ -763,8 +770,7 @@ impl Repo {
         if name != new_name {
             self.git_stdout(&["remote", "rename", name, new_name])?;
         }
-        self.git_stdout(&["remote", "set-url", new_name, url])?;
-        Ok(())
+        self.run_git(&["remote", "set-url", new_name, url])
     }
 
     /// `git fetch` of `remote` alone.
@@ -789,8 +795,7 @@ impl Repo {
         if !message.trim().is_empty() {
             args.extend(["-m", message]);
         }
-        self.git_stdout(&args)?;
-        Ok(())
+        self.run_git(&args)
     }
 
     /// Stores a stash entry as `git stash push --include-untracked` would make it. `git stash
@@ -836,20 +841,16 @@ impl Repo {
         let mut parents = vec!["HEAD", &index];
         let untracked_commit;
         if !untracked.is_empty() {
-            let directory =
-                tempfile::tempdir().context("couldn't make a directory for an index")?;
-            let index_file = directory.path().join("index");
-            let index_file = index_file.to_string_lossy();
-            let env = [("GIT_INDEX_FILE", index_file.as_ref())];
-            self.git_on_paths_with(&["add", "--sparse", "--"], &untracked, &env)?;
-            let tree = self.git_stdout_with(&["write-tree"], &env)?;
+            let tree = with_temporary_index(|env| {
+                self.git_on_paths_with(&["add", "--sparse", "--"], &untracked, env)?;
+                self.git_stdout_with(&["write-tree"], env)
+            })?;
             let tree = tree.to_str_lossy();
             untracked_commit = commit(tree.trim(), &[], &format!("untracked files on {at}"))?;
             parents.push(&untracked_commit);
         }
         let stash = commit(&tree, &parents, &message)?;
-        self.git_stdout(&["stash", "store", "-m", &message, &stash])?;
-        Ok(())
+        self.run_git(&["stash", "store", "-m", &message, &stash])
     }
 
     /// The index of the stash entry of commit `hash`, which changes as others come and go.
@@ -886,26 +887,17 @@ impl Repo {
             args.extend(["-m", message]);
         }
         args.push(&hash);
-        self.git_stdout(&args)?;
-        Ok(())
+        self.run_git(&args)
     }
 
     fn stash(&self, subcommand: &[&str], index: usize) -> Result<()> {
-        let entry = stash_ref(index);
-        let args: Vec<&OsStr> = std::iter::once("stash")
-            .chain(subcommand.iter().copied())
-            .chain([entry.as_str()])
-            .map(AsRef::as_ref)
-            .collect();
-        self.git_stdout(&args)?;
-        Ok(())
+        self.run_git(&[&["stash"], subcommand, &[&stash_ref(index)]].concat())
     }
 
     /// Stages every change, untracked files included, unless there are conflicts to resolve.
     pub fn stage_all(&self) -> Result<()> {
         self.check_resolved(&self.status(50)?)?;
-        self.git_stdout(&["add", "-A"])?;
-        Ok(())
+        self.run_git(&["add", "-A"])
     }
 
     /// The files of the index whose changes in the working tree aren't staged, leaving out those
@@ -970,38 +962,8 @@ impl Repo {
         for item in items.by_ref() {
             match item? {
                 gix::status::Item::TreeIndex(change) => {
-                    let (path, previous_path, status) = match change {
-                        gix::diff::index::Change::Addition { location, .. } => {
-                            (location, None, b'A')
-                        }
-                        gix::diff::index::Change::Deletion { location, .. } => {
-                            (location, None, b'D')
-                        }
-                        gix::diff::index::Change::Modification {
-                            location,
-                            previous_entry_mode,
-                            entry_mode,
-                            ..
-                        } => {
-                            let status = if kind(previous_entry_mode) == kind(entry_mode) {
-                                b'M'
-                            } else {
-                                b'T'
-                            };
-                            (location, None, status)
-                        }
-                        gix::diff::index::Change::Rewrite {
-                            source_location,
-                            location,
-                            copy,
-                            ..
-                        } => (
-                            location,
-                            Some(source_location.into_owned()),
-                            if copy { b'C' } else { b'R' },
-                        ),
-                    };
-                    let file = entry(&mut tracked, path.into_owned());
+                    let (path, previous_path, status) = staged_change(change);
+                    let file = entry(&mut tracked, path);
                     file.previous_path = previous_path;
                     file.short_status[0] = status;
                 }
@@ -1034,12 +996,7 @@ impl Repo {
                     ..
                 }) => {
                     if entry.status == gix::dir::entry::Status::Untracked {
-                        untracked.push(File {
-                            path: entry.rela_path,
-                            previous_path: None,
-                            short_status: *b"??",
-                            conflict_marker_size: MARKER_SIZE,
-                        });
+                        untracked.push(File::new(entry.rela_path, *b"??"));
                     }
                 }
                 gix::status::Item::IndexWorktree(index_worktree::Item::Rewrite { .. }) => {
@@ -1266,6 +1223,13 @@ impl Repo {
         })
     }
 
+    /// Runs git in the working tree for what it does rather than what it prints, failing unless it
+    /// succeeds.
+    fn run_git(&self, args: &[impl AsRef<OsStr>]) -> Result<()> {
+        self.git_stdout(args)?;
+        Ok(())
+    }
+
     /// Runs git in the working tree, failing unless it succeeds.
     fn git_stdout(&self, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>> {
         self.git_stdout_with(args, &[])
@@ -1425,13 +1389,10 @@ impl Commands {
     /// files in it, as its `UntrackedFilesCmdObj`. None if there is no directory.
     pub fn untracked_directory_command(&self, path: &BStr) -> Result<Option<GitCommand>> {
         let directory = self.workdir.join(gix::path::from_bstr(path)?);
-        if !directory
-            .symlink_metadata()
-            .is_ok_and(|found| found.is_dir())
-        {
+        if !discard::is_directory(&directory) {
             return Ok(None);
         }
-        if directory.join(".git").symlink_metadata().is_err() {
+        if !discard::exists(&directory.join(".git")) {
             let args = ["ls-files", "--others", "--exclude-standard", "--"];
             let args = args.map(OsString::from).to_vec();
             return Ok(Some(self.command_on_paths(args, &[path])?));
@@ -1456,19 +1417,15 @@ impl Commands {
         options: &DiffOptions,
     ) -> Result<GitCommand> {
         let mut args = diff_args(&["show"], options);
-        args.extend(
-            [
-                "--submodule".to_owned(),
-                color_arg(options).to_string_lossy().into_owned(),
-                "--stat".to_owned(),
-                "--decorate".to_owned(),
-                "-p".to_owned(),
-                hash.to_owned(),
-                "--".to_owned(),
-            ]
-            .into_iter()
-            .map(OsString::from),
-        );
+        args.extend([
+            "--submodule".into(),
+            color_arg(options),
+            "--stat".into(),
+            "--decorate".into(),
+            "-p".into(),
+            hash.into(),
+            "--".into(),
+        ]);
         self.command_on_paths(args, paths)
     }
 
@@ -1585,27 +1542,26 @@ fn diff_args(subcommand: &[&str], options: &DiffOptions) -> Vec<OsString> {
         // Rows are traced back to their file by stripping the prefix from its path, so there has
         // to be one. `diff.mnemonicPrefix` is left alone: its `i/` and `w/` are one component
         // too, and keep the prefixes the user asked for.
-        "-c".to_owned(),
-        "diff.noprefix=false".to_owned(),
-        "-c".to_owned(),
-        "diff.srcPrefix=a/".to_owned(),
-        "-c".to_owned(),
-        "diff.dstPrefix=b/".to_owned(),
+        "-c",
+        "diff.noprefix=false",
+        "-c",
+        "diff.srcPrefix=a/",
+        "-c",
+        "diff.dstPrefix=b/",
     ]
-    .into_iter()
-    .chain(subcommand.iter().map(|word| (*word).to_owned()))
-    .chain([
-        if options.ext_diff {
-            "--ext-diff"
-        } else {
-            "--no-ext-diff"
-        }
-        .to_owned(),
-        format!("--unified={}", options.context),
-        format!("--find-renames={}%", options.rename_threshold),
-    ])
+    .iter()
+    .chain(subcommand)
     .map(OsString::from)
     .collect();
+    args.extend([
+        if options.ext_diff {
+            "--ext-diff".into()
+        } else {
+            "--no-ext-diff".into()
+        },
+        format!("--unified={}", options.context).into(),
+        format!("--find-renames={}%", options.rename_threshold).into(),
+    ]);
     if options.ignore_whitespace {
         args.push("--ignore-all-space".into());
     }
@@ -1651,6 +1607,14 @@ pub fn short_hash(hash: &str) -> &str {
     hash.get(..8).unwrap_or(hash)
 }
 
+/// Runs `run` with the environment that has git use an index of its own, empty at first, in place
+/// of the repository's.
+fn with_temporary_index<T>(run: impl FnOnce(&[(&str, &str)]) -> Result<T>) -> Result<T> {
+    let directory = tempfile::tempdir().context("couldn't make a directory for an index")?;
+    let index = directory.path().join("index");
+    run(&[("GIT_INDEX_FILE", &index.to_string_lossy())])
+}
+
 fn stash_ref(index: usize) -> String {
     format!("refs/stash@{{{index}}}")
 }
@@ -1663,12 +1627,39 @@ fn display_args(args: &[impl AsRef<OsStr>]) -> String {
 }
 
 fn entry(files: &mut BTreeMap<BString, File>, path: BString) -> &mut File {
-    files.entry(path.clone()).or_insert_with(|| File {
-        path,
-        previous_path: None,
-        short_status: *b"  ",
-        conflict_marker_size: MARKER_SIZE,
-    })
+    files
+        .entry(path.clone())
+        .or_insert_with(|| File::new(path, *b"  "))
+}
+
+/// The path, the one before a rename or copy, and the status of a change between `HEAD` and the
+/// index.
+fn staged_change(change: gix::diff::index::Change) -> (BString, Option<BString>, u8) {
+    use gix::diff::index::Change;
+    let (path, previous_path, status) = match change {
+        Change::Addition { location, .. } => (location, None, b'A'),
+        Change::Deletion { location, .. } => (location, None, b'D'),
+        Change::Modification {
+            location,
+            previous_entry_mode,
+            entry_mode,
+            ..
+        } => {
+            let same_kind = kind(previous_entry_mode) == kind(entry_mode);
+            (location, None, if same_kind { b'M' } else { b'T' })
+        }
+        Change::Rewrite {
+            source_location,
+            location,
+            copy,
+            ..
+        } => (
+            location,
+            Some(source_location.into_owned()),
+            if copy { b'C' } else { b'R' },
+        ),
+    };
+    (path.into_owned(), previous_path, status)
 }
 
 /// git reports a change of the executable bit as a modification, not a type change.
@@ -1696,9 +1687,7 @@ fn conflict_status(conflict: StageConflict) -> [u8; 2] {
 /// gives it: a copy as an added file, and a rename between the index and the working tree, to a
 /// file intended to be added, as a deleted file and an added one.
 fn parse_porcelain(output: &[u8]) -> Result<Vec<File>> {
-    let mut records = output
-        .split(|&byte| byte == 0)
-        .filter(|record| !record.is_empty());
+    let mut records = discard::nul_separated(output);
     let mut files: Vec<File> = Vec::new();
     let mut moved = Vec::new();
     while let Some(record) = records.next() {
@@ -1729,10 +1718,8 @@ fn parse_porcelain(output: &[u8]) -> Result<Vec<File>> {
         // with a trailing slash. Without it, the directory is a single entry in the file tree.
         let path = path.strip_suffix(b"/").unwrap_or(path);
         files.push(File {
-            path: path.into(),
             previous_path,
-            short_status,
-            conflict_marker_size: MARKER_SIZE,
+            ..File::new(path.into(), short_status)
         });
     }
     for path in moved {
@@ -1741,12 +1728,7 @@ fn parse_porcelain(output: &[u8]) -> Result<Vec<File>> {
             .find(|file| file.path == path && !file.is_untracked())
         {
             Some(file) => file.short_status[1] = b'D',
-            None => files.push(File {
-                path,
-                previous_path: None,
-                short_status: *b" D",
-                conflict_marker_size: MARKER_SIZE,
-            }),
+            None => files.push(File::new(path, *b" D")),
         }
     }
     files.sort_by(|a, b| (a.is_untracked(), &a.path).cmp(&(b.is_untracked(), &b.path)));

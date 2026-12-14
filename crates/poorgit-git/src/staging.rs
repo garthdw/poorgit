@@ -12,7 +12,10 @@ impl Repo {
     /// since they were listed.
     pub fn changes_to(&self, shown: &[File], rename_threshold: u32) -> Result<Vec<File>> {
         let paths: HashSet<&BStr> = shown.iter().map(path).collect();
-        let previous: HashSet<&BStr> = shown.iter().filter_map(previous_path).collect();
+        let previous: HashSet<&BStr> = shown
+            .iter()
+            .filter_map(|file| Some(file.previous_path.as_ref()?.as_bstr()))
+            .collect();
         // What is at the path of a file staged as deleted wasn't shown, unless it has an entry too.
         let on_disk: HashSet<&BStr> = shown
             .iter()
@@ -118,18 +121,12 @@ impl Repo {
     }
 
     pub fn unstage_files(&self, files: &[File]) -> Result<()> {
-        let previous = files.iter().filter_map(previous_path);
-        let paths: Vec<&BStr> = files.iter().map(path).chain(previous).collect();
-        self.unstage(&paths)
+        self.unstage(&files.iter().flat_map(File::paths).collect::<Vec<_>>())
     }
 }
 
 fn path(file: &File) -> &BStr {
     file.path.as_bstr()
-}
-
-fn previous_path(file: &File) -> Option<&BStr> {
-    file.previous_path.as_ref().map(|path| path.as_bstr())
 }
 
 #[cfg(test)]

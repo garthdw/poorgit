@@ -244,9 +244,6 @@ impl Repo {
     /// say otherwise. It puts no markers in links, submodules and binary files, nor where only the
     /// file's mode differs, but leaves our side there.
     pub(crate) fn merges_as_text(&self, path: &BStr) -> Result<bool> {
-        /// How much of a file git looks for a NUL in, to tell whether it is binary.
-        const FIRST_FEW_BYTES: usize = 8000;
-
         let index = self.repo.index_or_empty()?;
         let side = |stage| index.entry_by_path_and_stage(path, stage);
         let (Some(ours), Some(theirs)) = (side(Stage::Ours), side(Stage::Theirs)) else {
@@ -262,16 +259,15 @@ impl Repo {
             if !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) {
                 return Ok(false);
             }
-            let content = &self.repo.find_object(entry.id)?.data;
-            if content.iter().take(FIRST_FEW_BYTES).any(|&byte| byte == 0) {
+            if is_binary(&self.repo.find_object(entry.id)?.data) {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    /// How git merges each of `paths`, as their attributes say.
-    /// Reads the attributes once for all of `paths`, as lazygit asks `git check-attr` once.
+    /// How git merges each of `paths`, as their attributes say, read once for all of them as
+    /// lazygit asks `git check-attr` once.
     pub(crate) fn merge_attributes(&self, paths: &[&BStr]) -> Result<Vec<MergeAttributes>> {
         let default_driver = self.repo.config_snapshot().string("merge.default");
         let index = self.repo.index_or_empty()?;
@@ -323,6 +319,12 @@ impl Repo {
     pub fn mergetool_command(&self) -> GitCommand {
         GitCommand::new(&self.workdir, ["mergetool"])
     }
+}
+
+/// Whether git takes `content` for a binary file's: it looks for a NUL in the first few bytes.
+pub(crate) fn is_binary(content: &[u8]) -> bool {
+    const FIRST_FEW_BYTES: usize = 8000;
+    content.iter().take(FIRST_FEW_BYTES).any(|&byte| byte == 0)
 }
 
 #[cfg(test)]

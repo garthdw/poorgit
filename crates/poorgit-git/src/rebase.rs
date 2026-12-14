@@ -468,10 +468,8 @@ impl Repo {
 
     /// Commit `hash`'s whole message, with its line breaks as `\n`.
     pub fn commit_message(&self, hash: &str) -> Result<String> {
-        let commit = self
-            .repo
-            .find_commit(gix::ObjectId::from_hex(hash.as_bytes())?)?;
-        Ok(commit
+        Ok(self
+            .find_commit(hash)?
             .message_raw()?
             .to_str_lossy()
             .trim()

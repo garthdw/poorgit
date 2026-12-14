@@ -341,16 +341,16 @@ impl FileTree {
     /// them up if it is given both.
     pub fn diff_paths(&self, node: &Node) -> Vec<BString> {
         if let Some(file) = &node.file {
-            return ends(file).map(ToOwned::to_owned).collect();
+            return file.paths().map(ToOwned::to_owned).collect();
         }
         let directory = node.path();
-        let touches = |file: &&File| ends(file).any(|path| is_in(path, directory));
+        let touches = |file: &&File| file.paths().any(|path| is_in(path, directory));
         if self.hides_files() {
             let mut shown: Vec<&File> = self.root.files().filter(touches).collect();
             // Renames first, for both ends to be in one batch if there are too many paths for one
             // command.
             shown.sort_by_key(|file| file.previous_path.is_none());
-            let paths = shown.into_iter().flat_map(ends);
+            let paths = shown.into_iter().flat_map(File::paths);
             return paths.map(ToOwned::to_owned).collect();
         }
         // Whatever a directory outside this one has that isn't in the diff anyway, as lazygit's
@@ -360,14 +360,14 @@ impl FileTree {
             .files
             .iter()
             .filter(|file| !touches(file))
-            .flat_map(ends)
+            .flat_map(File::paths)
             .flat_map(parents)
             .collect();
         let mut paths: BTreeSet<&BStr> = self
             .files
             .iter()
             .filter(touches)
-            .flat_map(ends)
+            .flat_map(File::paths)
             .filter(|path| !is_in(path, directory))
             .map(|path| {
                 parents(path)
@@ -498,14 +498,6 @@ fn build_flat_tree(files: &[&File], options: &Options) -> Node {
         children: leaves,
         ..Node::directory(BString::default())
     }
-}
-
-/// The path of `file`, and the one it was renamed from.
-fn ends(file: &File) -> impl Iterator<Item = &BStr> {
-    [Some(&file.path), file.previous_path.as_ref()]
-        .into_iter()
-        .flatten()
-        .map(|path| path.as_bstr())
 }
 
 /// The directories `path` is in, the innermost first, less the repository's root.

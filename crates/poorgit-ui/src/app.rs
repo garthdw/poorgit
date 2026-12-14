@@ -5952,9 +5952,8 @@ impl App {
             .selected_commit_nodes()
             .into_iter()
             .flat_map(Node::files)
-            .flat_map(|file| [Some(&file.path), file.previous_path.as_ref()])
-            .flatten()
-            .cloned()
+            .flat_map(File::paths)
+            .map(ToOwned::to_owned)
             .collect();
         if paths.is_empty() {
             return;

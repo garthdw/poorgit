@@ -1,13 +1,12 @@
 //! Fetching, pulling and pushing, with git's and ssh's questions for credentials answered by
 //! the user, as lazygit's `runAndDetectCredentialRequest` does.
 
-use std::ffi::OsStr;
 use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, bail};
 use gix::bstr::ByteSlice as _;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use regex::Regex;
@@ -249,49 +248,47 @@ impl Repo {
 
     /// A push of the checked-out branch `branch` to `target`, forced with a `lease` if given.
     pub fn push(&self, branch: &str, lease: Option<&Lease>, target: &PushTarget) -> Push {
+        // As lazygit's `PushCmdObj`.
+        let mut args = vec!["push".to_owned()];
+        args.extend(lease.map(|lease| match lease {
+            Lease::Fetched => "--force-with-lease".to_owned(),
+            Lease::Tip(tip) => format!("--force-with-lease={}:{}", tip.of.branch, tip.hash),
+        }));
         let of = match target {
-            PushTarget::Upstream => self.pushed_unstored_upstream(branch),
-            PushTarget::Current => self.pushed_current(branch),
-            PushTarget::New(upstream) => Some(NewUpstream {
-                remote: upstream.remote.clone(),
-                branch: format!("refs/heads/{}", upstream.branch),
-            }),
+            PushTarget::Upstream => {
+                let upstream = self.pushed_unstored_upstream(branch);
+                if let Some(upstream) = &upstream {
+                    args.extend([
+                        upstream.remote.clone(),
+                        format!("refs/heads/{branch}:{}", upstream.branch),
+                    ]);
+                }
+                upstream
+            }
+            PushTarget::Current => {
+                args.push("--set-upstream".to_owned());
+                self.pushed_current(branch)
+            }
+            PushTarget::New(upstream) => {
+                args.extend([
+                    "--set-upstream".to_owned(),
+                    upstream.remote.clone(),
+                    format!("refs/heads/{branch}:{}", upstream.branch),
+                ]);
+                Some(NewUpstream {
+                    remote: upstream.remote.clone(),
+                    branch: format!("refs/heads/{}", upstream.branch),
+                })
+            }
         };
         Push {
-            command: self.push_command(branch, lease, target),
+            command: GitCommand::new(&self.workdir, args),
             find_tip: of.map(|of| {
                 let args = ["ls-remote", &of.remote, &of.branch];
                 let command = GitCommand::new(&self.workdir, args);
                 (of, command)
             }),
         }
-    }
-
-    /// `git push` for `push`, as lazygit's `PushCmdObj`.
-    fn push_command(&self, branch: &str, lease: Option<&Lease>, target: &PushTarget) -> GitCommand {
-        let mut args = vec!["push".to_owned()];
-        args.extend(lease.map(|lease| match lease {
-            Lease::Fetched => "--force-with-lease".to_owned(),
-            Lease::Tip(tip) => format!("--force-with-lease={}:{}", tip.of.branch, tip.hash),
-        }));
-        match target {
-            PushTarget::Upstream => {
-                if let Some(upstream) = self.pushed_unstored_upstream(branch) {
-                    args.extend([
-                        upstream.remote,
-                        format!("refs/heads/{branch}:{}", upstream.branch),
-                    ]);
-                }
-            }
-            PushTarget::Current => args.push("--set-upstream".to_owned()),
-            PushTarget::New(upstream) => args.extend([
-                "--set-upstream".to_owned(),
-                upstream.remote.clone(),
-                format!("refs/heads/{branch}:{}", upstream.branch),
-            ]),
-        }
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        GitCommand::new(&self.workdir, &args)
     }
 
     /// The branch that `push.default: current` pushes `branch` to, by its full name on its remote.
@@ -330,14 +327,12 @@ impl Repo {
         let upstream = format!("--set-upstream-to=refs/remotes/{}", upstream.name());
         let mut args = vec!["branch", &upstream];
         args.extend(branch);
-        self.git_stdout(&args)?;
-        Ok(())
+        self.run_git(&args)
     }
 
     /// Leaves local branch `branch` without an upstream.
     pub fn unset_upstream(&self, branch: &str) -> Result<()> {
-        self.git_stdout(&["branch", "--unset-upstream", branch])?;
-        Ok(())
+        self.run_git(&["branch", "--unset-upstream", branch])
     }
 
     /// The remote whose GitHub repository `gh repo set-default` chose for pull requests to go
@@ -367,8 +362,7 @@ impl Repo {
     /// set-default` does.
     pub fn set_github_base_remote(&self, remote: &str) -> Result<()> {
         let key = format!("remote.{remote}.gh-resolved");
-        self.git_stdout(&["config", "--local", "--add", &key, "base"])?;
-        Ok(())
+        self.run_git(&["config", "--local", "--add", &key, "base"])
     }
 
     /// Whether `git push` goes to a branch of the same name without an upstream, as
@@ -567,7 +561,6 @@ impl Repo {
                 .map(|value| format!("^{value}")),
         );
         args.push("--".into());
-        let args: Vec<&OsStr> = args.iter().map(AsRef::as_ref).collect();
         Ok(!self.git_stdout(&args)?.trim().is_empty())
     }
 
@@ -658,23 +651,15 @@ impl GitCommand {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|error| anyhow!("{error:#}"))
             .context("opening a pty for git")?;
         let mut child = pair
             .slave
             .spawn_command(command)
-            .map_err(|error| anyhow!("{error:#}"))
             .with_context(|| format!("couldn't run {}", self.display()))?;
         // Reading ends once git, the only other holder of the pty, exits.
         drop(pair.slave);
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|error| anyhow!("{error:#}"))?;
-        let mut writer = pair
-            .master
-            .take_writer()
-            .map_err(|error| anyhow!("{error:#}"))?;
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut writer = pair.master.take_writer()?;
         let mut watcher = PromptWatcher::default();
         let mut output = Vec::new();
         let mut log = command_log::Output::new(&self.args, self.logged);
@@ -759,7 +744,7 @@ mod tests {
             .map(|command| {
                 command
                     .args
-                    .join(OsStr::new(" "))
+                    .join(std::ffi::OsStr::new(" "))
                     .to_string_lossy()
                     .into_owned()
             })
