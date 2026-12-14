@@ -36,7 +36,7 @@ use ratatui::DefaultTerminal;
 use ratatui::layout::Size;
 use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::app::{
     AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, DiffRequest,
@@ -182,16 +182,14 @@ async fn event_loop(
     let mut runner = Runner::new(repo, sender, &app.config, app.background, state_path);
     let mut events = EventStream::new();
     let refresher = &app.config.refresher;
-    let every = |seconds| {
-        let period = Duration::from_secs(seconds);
+    let mut refresh = (app.config.git.auto_refresh && refresher.refresh_interval > 0).then(|| {
+        let period = Duration::from_secs(refresher.refresh_interval);
         let mut interval = tokio::time::interval_at(Instant::now() + period, period);
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
         interval
-    };
-    let mut refresh = (app.config.git.auto_refresh && refresher.refresh_interval > 0)
-        .then(|| every(refresher.refresh_interval));
+    });
     let mut fetch = (app.config.git.auto_fetch && refresher.fetch_interval > 0)
-        .then(|| every(refresher.fetch_interval));
+        .then(|| FetchTimer::new(Duration::from_secs(refresher.fetch_interval)));
     let mut spinner = tokio::time::interval(view::SPINNER_RATE);
     spinner.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut effects = start(&mut app, terminal.size()?);
@@ -232,6 +230,9 @@ async fn event_loop(
                         let name = repo_name(&opened);
                         runner.commands = opened.commands();
                         *lock(&runner.repo) = opened;
+                        if let Some(fetch) = &mut fetch {
+                            fetch.opened(runner.commands.workdir());
+                        }
                         runner.sender = runner.sender.next();
                         app = App::new(name, app.config.clone(), app.background);
                         app.parent_repos = parents;
@@ -405,7 +406,7 @@ async fn event_loop(
                 redraw = true;
                 continue;
             }
-            Some(_) = async { Some(fetch.as_mut()?.tick().await) } => {
+            Some(_) = async { Some(fetch.as_mut()?.tick(runner.commands.workdir()).await) } => {
                 runner.fetch_in_background();
                 continue;
             }
@@ -419,6 +420,42 @@ async fn event_loop(
             if repo == runner.sender.repo || matches!(message, Message::CommandLogged(_)) {
                 effects.extend(app.update(message));
             }
+        }
+    }
+}
+
+/// When to fetch in the background: at startup, then at an interval, as lazygit's
+/// `startBackgroundFetch`.
+struct FetchTimer {
+    interval: Interval,
+    /// When each repository was last fetched, by its working tree.
+    fetched: HashMap<PathBuf, Instant>,
+}
+
+impl FetchTimer {
+    fn new(period: Duration) -> Self {
+        let mut interval = tokio::time::interval(period);
+        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        Self {
+            interval,
+            fetched: HashMap::new(),
+        }
+    }
+
+    /// Waits until the repository at `workdir`, the one open, is to be fetched, giving the time.
+    async fn tick(&mut self, workdir: &Path) -> Instant {
+        self.interval.tick().await;
+        let now = Instant::now();
+        self.fetched.insert(workdir.to_owned(), now);
+        now
+    }
+
+    /// Has the repository at `workdir`, just opened in place of another, fetched at once, unless
+    /// it was within the interval, as lazygit's `onSwitchToNewRepo`.
+    fn opened(&mut self, workdir: &Path) {
+        let fetched = self.fetched.get(workdir);
+        if fetched.is_none_or(|fetched| fetched.elapsed() > self.interval.period()) {
+            self.interval.reset_immediately();
         }
     }
 }
@@ -3284,6 +3321,41 @@ mod tests {
     }
 
     const TEN: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+
+    #[tokio::test(start_paused = true)]
+    async fn fetches_at_startup_then_at_the_interval() {
+        let period = Duration::from_secs(60);
+        let repo = Path::new("repo");
+        let started = Instant::now();
+        let mut timer = FetchTimer::new(period);
+        timer.tick(repo).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        timer.tick(repo).await;
+        assert_eq!(started.elapsed(), period);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetches_a_repository_opened_unless_it_just_was() {
+        let period = Duration::from_secs(60);
+        let (repo, submodule) = (Path::new("repo"), Path::new("repo/submodule"));
+        let started = Instant::now();
+        let mut timer = FetchTimer::new(period);
+        timer.tick(repo).await;
+
+        tokio::time::advance(Duration::from_secs(20)).await;
+        timer.opened(submodule);
+        timer.tick(submodule).await;
+        assert_eq!(started.elapsed(), Duration::from_secs(20));
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        timer.opened(repo);
+        timer.tick(repo).await;
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_secs(80),
+            "an interval after the last fetch"
+        );
+    }
 
     #[test]
     fn tells_messages_about_a_repository_left_from_the_one_open() -> Result<()> {

@@ -281,7 +281,7 @@ pub struct Git {
     pub parse_emoji: bool,
     /// The branches a commit on which counts as merged, by local name.
     pub main_branches: Vec<String>,
-    /// Whether to fetch every `refresher.fetchInterval` seconds.
+    /// Whether to fetch as a repository opens, then every `refresher.fetchInterval` seconds.
     pub auto_fetch: bool,
     /// Whether a refresh stages the files whose conflicts have been resolved.
     pub auto_stage_resolved_conflicts: bool,
