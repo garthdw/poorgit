@@ -3665,11 +3665,25 @@ impl App {
                 let nodes = self.selected_nodes();
                 let mut files: Vec<&File> = nodes.iter().flat_map(|node| node.files()).collect();
                 files.dedup_by_key(|file| &file.path);
+                // Drawing asks each time, for as many files as there may be.
+                let submodules = self.submodules.items.iter();
+                let submodules = submodules
+                    .filter_map(|submodule| self.in_open_worktree(&submodule.path))
+                    .collect();
+                let worktrees = self.worktrees.items.iter();
+                let worktrees = worktrees
+                    .filter_map(|worktree| self.in_open_worktree(&worktree.path))
+                    .collect();
+                let any_at = |paths: &HashSet<&[u8]>| {
+                    files
+                        .iter()
+                        .any(|file| paths.contains(file.path.as_slice()))
+                };
                 if files.len() <= 1 {
                     None
-                } else if files.iter().any(|file| self.is_submodule(file)) {
+                } else if any_at(&submodules) {
                     Some("Multiselection not supported for submodules")
-                } else if files.iter().any(|file| self.worktree_at(file).is_some()) {
+                } else if any_at(&worktrees) {
                     Some("Multiselection not supported for worktrees")
                 } else {
                     None
@@ -7112,12 +7126,14 @@ impl App {
 
     /// Whether `file`, in the open worktree, is at `path`, in full.
     fn is_at(&self, file: &File, path: &Path) -> bool {
-        self.worktrees
-            .items
-            .iter()
-            .find(|worktree| worktree.current)
-            .and_then(|worktree| path.strip_prefix(&worktree.path).ok())
-            .is_some_and(|path| path.as_os_str().as_encoded_bytes() == file.path)
+        self.in_open_worktree(path) == Some(file.path.as_slice())
+    }
+
+    /// `path`, in full, as git has it in the open worktree, if it is in there.
+    fn in_open_worktree<'a>(&self, path: &'a Path) -> Option<&'a [u8]> {
+        let open = self.worktrees.items.iter().find(|it| it.current)?;
+        let path = path.strip_prefix(&open.path).ok()?;
+        Some(path.as_os_str().as_encoded_bytes())
     }
 
     /// lazygit's amend attribute menu for the selected commits: resetting or setting their
