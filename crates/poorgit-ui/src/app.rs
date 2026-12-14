@@ -3865,32 +3865,7 @@ impl App {
             }
             Action::JumpToBlock(panel) => return self.focus_side_panel(panel),
             Action::FocusMainView => return self.focus_pane(self.main_view_pane()),
-            Action::TogglePanel => {
-                let other = self.focused_pane.other();
-                if self.shows(other) {
-                    let user_blocks = match self.pane(self.focused_pane).selection {
-                        Some(Selection {
-                            mode:
-                                selection::Mode::Hunk {
-                                    user_enabled: true,
-                                    blocks,
-                                },
-                            ..
-                        }) => Some(blocks),
-                        _ => None,
-                    };
-                    self.focused_pane = other;
-                    self.establish_selection(other);
-                    let pane = self.pane_mut(other);
-                    if let (Some(blocks), Some(selection)) = (user_blocks, pane.selection) {
-                        pane.selection = Some(selection::carry_hunk_mode(
-                            selection,
-                            &pane.select_rows(),
-                            blocks,
-                        ));
-                    }
-                }
-            }
+            Action::TogglePanel => self.switch_pane(),
             // As lazygit, escape ends a range before it leaves.
             Action::Return | Action::CloseBranchCommits | Action::CloseCommitFiles
                 if !self.main_focused
@@ -3981,30 +3956,7 @@ impl App {
                 return self.focus_pane(self.main_view_pane());
             }
             Action::TogglePatchFile | Action::TogglePatchAll => {
-                let Some(commit_files) = &self.commit_files else {
-                    return vec![];
-                };
-                let mut files = Vec::new();
-                if action == Action::TogglePatchAll {
-                    files.extend(commit_files.files.root().files());
-                } else {
-                    let nodes = self.selected_commit_nodes();
-                    files.extend(nodes.into_iter().flat_map(Node::files));
-                }
-                let toggle = PatchToggle {
-                    source: PatchSource {
-                        commit: commit_files.hash.clone(),
-                        can_rebase: commit_files.can_rebase,
-                    },
-                    files: files
-                        .into_iter()
-                        .map(|file| PatchFile {
-                            path: file.path.to_string(),
-                            lines: None,
-                        })
-                        .collect(),
-                };
-                return self.toggle_patch(toggle);
+                return self.toggle_patch_files(action == Action::TogglePatchAll);
             }
             Action::CheckoutCommitFile => {
                 if let Some(commit_files) = &self.commit_files
@@ -4069,7 +4021,7 @@ impl App {
                 self.confirm(
                     "Amend last commit",
                     "Are you sure you want to amend last commit? Afterwards, you can \
-                         change the commit message from the commits panel.",
+                     change the commit message from the commits panel.",
                     Confirmed::Commit(Commit::Amend),
                 );
             }
@@ -4088,47 +4040,7 @@ impl App {
                 self.commit_files = None;
                 return self.show_selected_diff();
             }
-            Action::CheckoutBranch => {
-                let op = match self.view(Panel::Branches) {
-                    View::Tags => self
-                        .selected_ref()
-                        .map(|(reference, _)| BranchOp::Checkout(reference)),
-                    View::RemoteBranches => self
-                        .selected_as_upstream()
-                        .map(|branch| self.checkout_remote(branch)),
-                    _ => {
-                        let Some(branch) = self.branches.selected().filter(|branch| !branch.head)
-                        else {
-                            return vec![];
-                        };
-                        // git refuses to check out a branch another worktree has checked out.
-                        if let Some(worktree) = branch.other_worktree(&self.worktrees.items) {
-                            let path = worktree.path.clone();
-                            if self.config.gui.skip_switch_worktree_on_checkout_warning {
-                                return vec![Effect::OpenRepo {
-                                    path,
-                                    return_here: false,
-                                    open_on: Some(OpenOn::LocalBranches),
-                                }];
-                            }
-                            self.confirm(
-                                "Switch to worktree",
-                                format!(
-                                    "This branch is checked out by worktree {}. Do you want to \
-                                 switch to that worktree?",
-                                    worktree.name
-                                ),
-                                Confirmed::SwitchWorktree(path),
-                            );
-                            return vec![];
-                        }
-                        Some(BranchOp::Checkout(branch.name.clone()))
-                    }
-                };
-                if let Some(op) = op {
-                    return self.checkout(op);
-                }
-            }
+            Action::CheckoutBranch => return self.checkout_selected(),
             Action::CheckoutByName => {
                 self.ask("Branch name:", "", Prompted::CheckoutByName);
             }
@@ -4156,28 +4068,10 @@ impl App {
                 }
             }
             Action::DeleteBranch => self.offer_branch_deletion(),
-            Action::NextTab | Action::PrevTab => {
-                let forward = action == Action::NextTab;
-                match self.focused {
-                    Panel::Files => {
-                        let tabs = [FilesTab::Files, FilesTab::Worktrees, FilesTab::Submodules];
-                        self.files_tab = cycle(&tabs, self.files_tab, forward);
-                    }
-                    Panel::Commits => {
-                        let tabs = [CommitsTab::Commits, CommitsTab::Reflog];
-                        self.commits_tab = cycle(&tabs, self.commits_tab, forward);
-                    }
-                    Panel::Branches => {
-                        let tabs = [BranchesTab::Local, BranchesTab::Remotes, BranchesTab::Tags];
-                        self.branches_tab = cycle(&tabs, self.branches_tab, forward);
-                    }
-                    _ => return vec![],
-                }
-                return self.show_selected_diff();
-            }
+            Action::NextTab | Action::PrevTab => return self.switch_tab(action == Action::NextTab),
             Action::SwitchWorktree => match self.worktrees.selected() {
                 Some(worktree) if worktree.current => {
-                    self.notice = Some("You are already in the selected worktree".into());
+                    return self.refuse("You are already in the selected worktree");
                 }
                 Some(worktree) => {
                     return vec![Effect::OpenRepo {
@@ -4193,10 +4087,10 @@ impl App {
             }
             Action::RemoveWorktree => match self.worktrees.selected() {
                 Some(worktree) if worktree.main => {
-                    self.notice = Some("You cannot remove the main worktree!".into());
+                    return self.refuse("You cannot remove the main worktree!");
                 }
                 Some(worktree) if worktree.current => {
-                    self.notice = Some("You cannot remove the current worktree!".into());
+                    return self.refuse("You cannot remove the current worktree!");
                 }
                 Some(worktree) => {
                     let path = worktree.path.clone();
@@ -4240,36 +4134,7 @@ impl App {
                 return self.move_commit(action == Action::MoveCommitDown);
             }
             Action::SetFixupMessage => return self.set_fixup_message(),
-            Action::CreateFixupCommit => {
-                if let Some(commit) = self.selected_commit() {
-                    let hash = commit.hash.clone();
-                    self.open_menu(
-                        "Create fixup commit",
-                        vec![
-                            (
-                                "fixup! commit",
-                                Some('f'),
-                                Chosen::Commit(Commit::Fixup(hash.clone())),
-                            ),
-                            (
-                                "amend! commit with changes",
-                                Some('a'),
-                                Chosen::Commit(Commit::AmendOf(hash.clone())),
-                            ),
-                            (
-                                "amend! commit without changes (pure reword)",
-                                Some('r'),
-                                Chosen::EditMessage {
-                                    hash,
-                                    then: MessageFor::Amend {
-                                        with_changes: false,
-                                    },
-                                },
-                            ),
-                        ],
-                    );
-                }
-            }
+            Action::CreateFixupCommit => self.open_fixup_menu(),
             Action::SquashAbove => return self.squash_above(),
             Action::MergeOptions => {
                 if let Some(file) = self.selected_conflict() {
@@ -4290,33 +4155,7 @@ impl App {
                     Confirmed::Commit(amend),
                 );
             }
-            Action::QuickStartRebase => {
-                if self.operation.is_some() {
-                    return self.refuse(ALREADY_REBASING);
-                }
-                let edit_key = self
-                    .config
-                    .keybinding
-                    .universal
-                    .edit
-                    .first()
-                    .map_or_else(String::new, ToString::to_string);
-                return match self.first_commit_off_branch() {
-                    Some(index) if index > 0 => {
-                        let base = Some(self.commits.items[index].hash.clone());
-                        self.start_rebase(RebaseOp::Start {
-                            base,
-                            edit: TodoEdit::Break(Vec::new()),
-                        })
-                    }
-                    _ => self.refuse(format!(
-                        "Cannot start interactive rebase: the HEAD commit is a merge commit or is \
-                         present on the main branch, so there is no appropriate base commit to \
-                         start the rebase from. You can start an interactive rebase from a \
-                         specific commit by selecting the commit and pressing `{edit_key}`."
-                    )),
-                };
-            }
+            Action::QuickStartRebase => return self.quick_start_rebase(),
             Action::CommandLogMenu => {
                 self.open_menu(
                     "Command log",
@@ -4350,7 +4189,7 @@ impl App {
             Action::LeaveCommandLog => self.leave_command_log(),
             Action::RebaseOptions => match self.operation {
                 None => {
-                    self.notice = Some("You are currently neither rebasing nor merging".into());
+                    return self.refuse("You are currently neither rebasing nor merging");
                 }
                 Some(operation) => {
                     let steps = [
@@ -4367,70 +4206,32 @@ impl App {
                     self.open_menu(operation_words(operation).options, items);
                 }
             },
-            Action::Undo | Action::Redo => {
-                let redo = action == Action::Redo;
-                if self.operation.is_some() {
-                    let verb = if redo { "redo" } else { "undo" };
-                    return self.refuse(format!("Can't {verb} while rebasing"));
-                }
-                let planned = if redo {
-                    undo::redo(&self.reflog.items)
-                } else {
-                    undo::undo(&self.reflog.items)
-                };
-                if let Some(step) = planned {
-                    let prompt = match &step {
-                        undo::Step::SoftReset(to) => {
-                            format!(
-                                "Are you sure you want to soft reset to '{}'?",
-                                short_hash(to)
-                            )
-                        }
-                        undo::Step::HardReset(to) => format!(
-                            "Are you sure you want to hard reset to '{}'? An auto-stash will be \
-                             performed if necessary.",
-                            short_hash(to)
-                        ),
-                        undo::Step::ResetBack(to) => format!(
-                            "Are you sure you want to reset to '{}'? Uncommitted changes are kept.",
-                            short_hash(to)
-                        ),
-                        undo::Step::Checkout(to) => format!(
-                            "Are you sure you want to checkout '{to}'? An auto-stash will be \
-                             performed if necessary."
-                        ),
-                    };
-                    self.confirm(
-                        if redo { "Redo" } else { "Undo" },
-                        prompt,
-                        Confirmed::Undo { step, redo },
-                    );
-                }
-            }
+            Action::Undo | Action::Redo => return self.confirm_undo(action == Action::Redo),
             Action::NewRemote => {
                 self.ask("New remote name:", "", Prompted::NewRemoteName);
             }
-            Action::EditRemote | Action::RemoveRemote | Action::FetchRemote => {
-                let Some(remote) = self.remotes.selected() else {
-                    return vec![];
-                };
-                let name = remote.name.clone();
-                match action {
-                    Action::EditRemote => {
-                        self.ask(
-                            format!("Enter updated remote name for {name}:"),
-                            name.clone(),
-                            Prompted::EditRemoteName { name },
-                        );
-                    }
-                    Action::RemoveRemote => {
-                        self.confirm(
-                            "Remove remote",
-                            "Are you sure you want to remove remote?",
-                            Confirmed::RemoveRemote(name),
-                        );
-                    }
-                    _ => return self.sync(SyncOp::FetchRemote(name)),
+            Action::EditRemote => {
+                if let Some(remote) = self.remotes.selected() {
+                    let name = remote.name.clone();
+                    self.ask(
+                        format!("Enter updated remote name for {name}:"),
+                        name.clone(),
+                        Prompted::EditRemoteName { name },
+                    );
+                }
+            }
+            Action::RemoveRemote => {
+                if let Some(remote) = self.remotes.selected() {
+                    self.confirm(
+                        "Remove remote",
+                        "Are you sure you want to remove remote?",
+                        Confirmed::RemoveRemote(remote.name.clone()),
+                    );
+                }
+            }
+            Action::FetchRemote => {
+                if let Some(remote) = self.remotes.selected() {
+                    return self.sync(SyncOp::FetchRemote(remote.name.clone()));
                 }
             }
             Action::DeleteRemoteBranches => {
@@ -4483,7 +4284,7 @@ impl App {
                 return self.show_selected_diff();
             }
             Action::Stash(kind) if !self.has_changes_to_stash(kind) => {
-                self.notice = Some("You have no files to stash".into());
+                return self.refuse("You have no files to stash");
             }
             Action::Stash(kind) => {
                 self.ask("Stash changes", "", Prompted::Stash(kind));
@@ -4504,48 +4305,7 @@ impl App {
                 );
             }
             Action::StashApply | Action::StashPop | Action::StashDrop | Action::StashRename => {
-                let (Some(index), Some(StashEntry(entry))) =
-                    (self.stash.selected_index(), self.stash.selected())
-                else {
-                    return vec![];
-                };
-                let hash = entry.hash.clone();
-                let (title, prompt, op) = match action {
-                    Action::StashApply if self.config.gui.skip_stash_warning => {
-                        return self.change_stash(StashOp::Apply(hash));
-                    }
-                    Action::StashApply => (
-                        "Stash apply",
-                        "Are you sure you want to apply this stash entry?",
-                        StashOp::Apply(hash),
-                    ),
-                    Action::StashPop => (
-                        "Stash pop",
-                        "Are you sure you want to pop this stash entry?",
-                        StashOp::Pop(hash),
-                    ),
-                    Action::StashDrop => (
-                        "Stash drop",
-                        "Are you sure you want to drop the selected stash entry(ies)?",
-                        StashOp::Drop(hash),
-                    ),
-                    _ => {
-                        self.ask(
-                            format!("Rename stash: refs/stash@{{{index}}}"),
-                            entry.message.clone(),
-                            Prompted::RenameStash { hash },
-                        );
-                        return vec![];
-                    }
-                };
-                self.confirm(
-                    title,
-                    prompt,
-                    Confirmed::Stash {
-                        op,
-                        accepted: Vec::new(),
-                    },
-                );
+                return self.act_on_stash(action);
             }
             Action::Fetch => return self.sync(SyncOp::Fetch),
             Action::FastForward => return self.fast_forward(),
@@ -4591,25 +4351,7 @@ impl App {
                     .into_iter()
                     .collect();
             }
-            Action::CopyPullRequestUrl => {
-                let Some(branch) = self.branches.selected() else {
-                    return vec![];
-                };
-                let url = match self.pull_requests.of(&branch.name) {
-                    Some(pull_request) => Ok(pull_request.url.clone()),
-                    None => self.pull_request_url(&branch.name, &PullRequestInto::DefaultBranch),
-                };
-                return match url {
-                    Ok(text) => vec![Effect::Copy {
-                        text,
-                        what: "Pull request URL",
-                    }],
-                    Err(error) => {
-                        self.alert(error);
-                        vec![]
-                    }
-                };
-            }
+            Action::CopyPullRequestUrl => return self.copy_pull_request_url(),
             Action::SetAsUpstream => {
                 if let (Some(branch), Some(upstream)) =
                     (self.checked_out_branch(), self.selected_as_upstream())
@@ -4619,7 +4361,7 @@ impl App {
                         "Set upstream branch",
                         format!(
                             "Are you sure you want to set the upstream branch of '{branch}' to \
-                         '{}'?",
+                             '{}'?",
                             upstream.name()
                         ),
                         Confirmed::SetUpstream { branch, upstream },
@@ -4669,6 +4411,287 @@ impl App {
             Action::Push => return self.push(),
         }
         vec![]
+    }
+
+    fn switch_pane(&mut self) {
+        let other = self.focused_pane.other();
+        if self.shows(other) {
+            let user_blocks = match self.pane(self.focused_pane).selection {
+                Some(Selection {
+                    mode:
+                        selection::Mode::Hunk {
+                            user_enabled: true,
+                            blocks,
+                        },
+                    ..
+                }) => Some(blocks),
+                _ => None,
+            };
+            self.focused_pane = other;
+            self.establish_selection(other);
+            let pane = self.pane_mut(other);
+            if let (Some(blocks), Some(selection)) = (user_blocks, pane.selection) {
+                pane.selection = Some(selection::carry_hunk_mode(
+                    selection,
+                    &pane.select_rows(),
+                    blocks,
+                ));
+            }
+        }
+    }
+
+    fn toggle_patch_files(&mut self, all: bool) -> Vec<Effect> {
+        let Some(commit_files) = &self.commit_files else {
+            return vec![];
+        };
+        let mut files = Vec::new();
+        if all {
+            files.extend(commit_files.files.root().files());
+        } else {
+            let nodes = self.selected_commit_nodes();
+            files.extend(nodes.into_iter().flat_map(Node::files));
+        }
+        let toggle = PatchToggle {
+            source: PatchSource {
+                commit: commit_files.hash.clone(),
+                can_rebase: commit_files.can_rebase,
+            },
+            files: files
+                .into_iter()
+                .map(|file| PatchFile {
+                    path: file.path.to_string(),
+                    lines: None,
+                })
+                .collect(),
+        };
+        self.toggle_patch(toggle)
+    }
+
+    fn checkout_selected(&mut self) -> Vec<Effect> {
+        let op = match self.view(Panel::Branches) {
+            View::Tags => self
+                .selected_ref()
+                .map(|(reference, _)| BranchOp::Checkout(reference)),
+            View::RemoteBranches => self
+                .selected_as_upstream()
+                .map(|branch| self.checkout_remote(branch)),
+            _ => {
+                let Some(branch) = self.branches.selected().filter(|branch| !branch.head) else {
+                    return vec![];
+                };
+                // git refuses to check out a branch another worktree has checked out.
+                if let Some(worktree) = branch.other_worktree(&self.worktrees.items) {
+                    let path = worktree.path.clone();
+                    if self.config.gui.skip_switch_worktree_on_checkout_warning {
+                        return vec![Effect::OpenRepo {
+                            path,
+                            return_here: false,
+                            open_on: Some(OpenOn::LocalBranches),
+                        }];
+                    }
+                    self.confirm(
+                        "Switch to worktree",
+                        format!(
+                            "This branch is checked out by worktree {}. Do you want to \
+                             switch to that worktree?",
+                            worktree.name
+                        ),
+                        Confirmed::SwitchWorktree(path),
+                    );
+                    return vec![];
+                }
+                Some(BranchOp::Checkout(branch.name.clone()))
+            }
+        };
+        if let Some(op) = op {
+            return self.checkout(op);
+        }
+        vec![]
+    }
+
+    fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
+        match self.focused {
+            Panel::Files => {
+                let tabs = [FilesTab::Files, FilesTab::Worktrees, FilesTab::Submodules];
+                self.files_tab = cycle(&tabs, self.files_tab, forward);
+            }
+            Panel::Commits => {
+                let tabs = [CommitsTab::Commits, CommitsTab::Reflog];
+                self.commits_tab = cycle(&tabs, self.commits_tab, forward);
+            }
+            Panel::Branches => {
+                let tabs = [BranchesTab::Local, BranchesTab::Remotes, BranchesTab::Tags];
+                self.branches_tab = cycle(&tabs, self.branches_tab, forward);
+            }
+            _ => return vec![],
+        }
+        self.show_selected_diff()
+    }
+
+    fn open_fixup_menu(&mut self) {
+        if let Some(commit) = self.selected_commit() {
+            let hash = commit.hash.clone();
+            self.open_menu(
+                "Create fixup commit",
+                vec![
+                    (
+                        "fixup! commit",
+                        Some('f'),
+                        Chosen::Commit(Commit::Fixup(hash.clone())),
+                    ),
+                    (
+                        "amend! commit with changes",
+                        Some('a'),
+                        Chosen::Commit(Commit::AmendOf(hash.clone())),
+                    ),
+                    (
+                        "amend! commit without changes (pure reword)",
+                        Some('r'),
+                        Chosen::EditMessage {
+                            hash,
+                            then: MessageFor::Amend {
+                                with_changes: false,
+                            },
+                        },
+                    ),
+                ],
+            );
+        }
+    }
+
+    fn quick_start_rebase(&mut self) -> Vec<Effect> {
+        if self.operation.is_some() {
+            return self.refuse(ALREADY_REBASING);
+        }
+        let edit_key = self
+            .config
+            .keybinding
+            .universal
+            .edit
+            .first()
+            .map_or_else(String::new, ToString::to_string);
+        match self.first_commit_off_branch() {
+            Some(index) if index > 0 => {
+                let base = Some(self.commits.items[index].hash.clone());
+                self.start_rebase(RebaseOp::Start {
+                    base,
+                    edit: TodoEdit::Break(Vec::new()),
+                })
+            }
+            _ => self.refuse(format!(
+                "Cannot start interactive rebase: the HEAD commit is a merge commit or is \
+                 present on the main branch, so there is no appropriate base commit to \
+                 start the rebase from. You can start an interactive rebase from a \
+                 specific commit by selecting the commit and pressing `{edit_key}`."
+            )),
+        }
+    }
+
+    fn confirm_undo(&mut self, redo: bool) -> Vec<Effect> {
+        if self.operation.is_some() {
+            let verb = if redo { "redo" } else { "undo" };
+            return self.refuse(format!("Can't {verb} while rebasing"));
+        }
+        let planned = if redo {
+            undo::redo(&self.reflog.items)
+        } else {
+            undo::undo(&self.reflog.items)
+        };
+        if let Some(step) = planned {
+            let prompt = match &step {
+                undo::Step::SoftReset(to) => {
+                    format!(
+                        "Are you sure you want to soft reset to '{}'?",
+                        short_hash(to)
+                    )
+                }
+                undo::Step::HardReset(to) => format!(
+                    "Are you sure you want to hard reset to '{}'? An auto-stash will be \
+                     performed if necessary.",
+                    short_hash(to)
+                ),
+                undo::Step::ResetBack(to) => format!(
+                    "Are you sure you want to reset to '{}'? Uncommitted changes are kept.",
+                    short_hash(to)
+                ),
+                undo::Step::Checkout(to) => format!(
+                    "Are you sure you want to checkout '{to}'? An auto-stash will be \
+                     performed if necessary."
+                ),
+            };
+            self.confirm(
+                if redo { "Redo" } else { "Undo" },
+                prompt,
+                Confirmed::Undo { step, redo },
+            );
+        }
+        vec![]
+    }
+
+    fn act_on_stash(&mut self, action: Action) -> Vec<Effect> {
+        let (Some(index), Some(StashEntry(entry))) =
+            (self.stash.selected_index(), self.stash.selected())
+        else {
+            return vec![];
+        };
+        let hash = entry.hash.clone();
+        let (title, prompt, op) = match action {
+            Action::StashApply if self.config.gui.skip_stash_warning => {
+                return self.change_stash(StashOp::Apply(hash));
+            }
+            Action::StashApply => (
+                "Stash apply",
+                "Are you sure you want to apply this stash entry?",
+                StashOp::Apply(hash),
+            ),
+            Action::StashPop => (
+                "Stash pop",
+                "Are you sure you want to pop this stash entry?",
+                StashOp::Pop(hash),
+            ),
+            Action::StashDrop => (
+                "Stash drop",
+                "Are you sure you want to drop the selected stash entry(ies)?",
+                StashOp::Drop(hash),
+            ),
+            _ => {
+                self.ask(
+                    format!("Rename stash: refs/stash@{{{index}}}"),
+                    entry.message.clone(),
+                    Prompted::RenameStash { hash },
+                );
+                return vec![];
+            }
+        };
+        self.confirm(
+            title,
+            prompt,
+            Confirmed::Stash {
+                op,
+                accepted: Vec::new(),
+            },
+        );
+        vec![]
+    }
+
+    fn copy_pull_request_url(&mut self) -> Vec<Effect> {
+        let Some(branch) = self.branches.selected() else {
+            return vec![];
+        };
+        let url = match self.pull_requests.of(&branch.name) {
+            Some(pull_request) => Ok(pull_request.url.clone()),
+            None => self.pull_request_url(&branch.name, &PullRequestInto::DefaultBranch),
+        };
+        match url {
+            Ok(text) => vec![Effect::Copy {
+                text,
+                what: "Pull request URL",
+            }],
+            Err(error) => {
+                self.alert(error);
+                vec![]
+            }
+        }
     }
 
     /// Acts on the text typed into a prompt.
@@ -5248,7 +5271,7 @@ impl App {
             self.confirm(
                 "Drop commit",
                 "Are you sure you want to delete the selected update-ref todo(s)? This \
-                     is irreversible except by aborting the rebase.",
+                 is irreversible except by aborting the rebase.",
                 Confirmed::Rebase(RebaseOp::DeleteUpdateRefs {
                     references: update_refs
                         .iter()
@@ -6162,7 +6185,7 @@ impl App {
             self.confirm(
                 "Discard patch",
                 "You can only build a patch from one commit/stash-entry at a time. \
-                     Discard current patch?",
+                 Discard current patch?",
                 Confirmed::DiscardPatch(toggle),
             );
             return vec![];
@@ -6310,8 +6333,8 @@ impl App {
                     self.confirm(
                         "Must stage files",
                         "Applying a patch to the index requires staging the unstaged \
-                             files that are affected by the patch. Note that you might get \
-                             conflicts when applying the patch. Continue?",
+                         files that are affected by the patch. Note that you might get \
+                         conflicts when applying the patch. Continue?",
                         Confirmed::Patch(action),
                     );
                     return vec![];
@@ -6377,9 +6400,9 @@ impl App {
                             self.confirm(
                                 "Must stash",
                                 "Pulling a patch out into the index requires stashing \
-                                     and unstashing your changes. If something goes wrong, \
-                                     you'll be able to access your files from the stash. \
-                                     Continue?",
+                                 and unstashing your changes. If something goes wrong, \
+                                 you'll be able to access your files from the stash. \
+                                 Continue?",
                                 Confirmed::Patch(action),
                             );
                             return vec![];
@@ -8228,7 +8251,7 @@ impl App {
                     format!("Abort {name}"),
                     format!(
                         "Aborting {name} also discards the unstaged changes of these files. Are \
-                     you sure?\n\n- {}",
+                         you sure?\n\n- {}",
                         paths.join("\n- ")
                     ),
                     Confirmed::Rebase(RebaseOp::DiscardAndAbort { operation, files }),
