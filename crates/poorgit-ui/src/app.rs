@@ -159,6 +159,8 @@ pub enum Action {
     DiscardLines,
     ShowConsumers,
     ReadComments,
+    /// Reviews the selected pull request's diff.
+    Review,
     Comment,
     DeleteComment,
     SubmitReview,
@@ -361,6 +363,7 @@ impl Action {
             Action::StageChangeUnit => "Stage change unit",
             Action::ShowConsumers => "Show consumers",
             Action::ReadComments => "Read comments",
+            Action::Review => "Review",
             Action::Comment => "Comment",
             Action::DeleteComment => "Delete pending comment",
             Action::SubmitReview => "Submit review",
@@ -1655,7 +1658,7 @@ impl Effect {
 /// What opens once the popup in use is closed.
 #[derive(Debug, PartialEq, Eq)]
 enum Waiting {
-    Popup(Popup),
+    Popup(Box<Popup>),
     /// Asks before `then` loses what it does, if `head` is still what is checked out.
     Losing {
         then: Confirmed,
@@ -2144,7 +2147,7 @@ impl App {
                     self.open(popup);
                 } else {
                     // Before anything else, as git waits for the answer.
-                    self.waiting.push_front(Waiting::Popup(popup));
+                    self.waiting.push_front(Waiting::Popup(Box::new(popup)));
                     let toast = "git needs credentials, asked for once this is closed".into();
                     return vec![self.toast(toast, status::Kind::Toast)];
                 }
@@ -2989,8 +2992,9 @@ impl App {
                 Some(Reviewable { pull_request, .. }) => {
                     let showing = self
                         .selected_breadcrumb(pane)
+                        .filter(|_| self.review_page().is_none())
                         .unwrap_or_else(|| pull_request.title.clone());
-                    format!("Pull request #{} · {showing}", pull_request.number)
+                    format!("#{} · {showing}", pull_request.number)
                 }
                 None => "Pull request".to_owned(),
             };
@@ -3076,6 +3080,17 @@ impl App {
             .map(|(_, action)| action)
     }
 
+    /// The tab of the pull request selected to review that the main pane shows, if it is over one.
+    pub fn review_tab(&self) -> Option<reviews::Tab> {
+        (self.view(self.focused) == View::PullRequests && self.reviews.list.selected().is_some())
+            .then_some(self.reviews.tab)
+    }
+
+    /// The tab shown in place of a diff, if one is.
+    pub fn review_page(&self) -> Option<reviews::Tab> {
+        self.review_tab().filter(|&tab| tab != reviews::Tab::Diff)
+    }
+
     /// The keys of what has focus, and the universal keys, with what each does.
     fn bindings(&self) -> (Bindings<'_>, Bindings<'_>) {
         let keys = &self.config.keybinding;
@@ -3101,6 +3116,10 @@ impl App {
         .into_iter()
         .filter(|_| self.shown_merge().is_some())
         .map(|(binding, key)| (binding, Action::Merge(key)));
+        let review_tabs = [
+            (&universal.next_tab, Action::NextTab),
+            (&universal.prev_tab, Action::PrevTab),
+        ];
         let focused: Bindings = if self.command_log.focused {
             [
                 (&universal.prev_item, LogMove::Up),
@@ -3114,6 +3133,17 @@ impl App {
             .into_iter()
             .chain([(&universal.return_, Action::LeaveCommandLog)])
             .collect()
+        } else if self.main_focused && self.review_page().is_some() {
+            review_tabs
+                .into_iter()
+                .chain([
+                    (&keys.branches.submit_review, Action::SubmitReview),
+                    (
+                        &keys.branches.open_pull_request_in_browser,
+                        Action::OpenPullRequest,
+                    ),
+                ])
+                .collect()
         } else if self.main_focused {
             merge_keys
                 .chain([
@@ -3157,7 +3187,8 @@ impl App {
                             (&keys.branches.submit_review, Action::SubmitReview),
                         ])
                         .into_iter()
-                        .flatten(),
+                        .flatten()
+                        .chain(self.review_tab().map(|_| review_tabs).into_iter().flatten()),
                 )
                 .chain(self.shows_commit_diff().then_some((
                     &keys.commits.open_pull_request_in_browser,
@@ -3310,6 +3341,7 @@ impl App {
         const DISMISS_RANGE: &str = "Dismiss range select";
         if self.main_focused {
             let selection = self.pane(self.focused_pane).selection;
+            let selection = selection.filter(|_| self.review_page().is_none());
             return Some(match selection.map(|selection| selection.mode) {
                 Some(selection::Mode::Range { .. }) => DISMISS_RANGE,
                 Some(selection::Mode::Hunk {
@@ -3541,7 +3573,7 @@ impl App {
                 (&universal.go_into, Action::OpenBranchCommits, None),
             ],
             View::PullRequests => vec![
-                (&universal.go_into, Action::FocusMainView, Some("Review")),
+                (&universal.go_into, Action::Review, Some("Review")),
                 (
                     &keys.branches.submit_review,
                     Action::SubmitReview,
@@ -3969,6 +4001,21 @@ impl App {
         }
         match action {
             Action::Quit => self.quit = true,
+            Action::PrevItem | Action::NextItem | Action::Select(_)
+                if self.main_focused && self.review_page().is_some() =>
+            {
+                let page = self.page(PaneId::Main);
+                let scroll = match action {
+                    Action::PrevItem => Scroll::Up(1),
+                    Action::NextItem => Scroll::Down(1),
+                    Action::Select(Move::PrevPage) => Scroll::Up(page),
+                    Action::Select(Move::NextPage) => Scroll::Down(page),
+                    Action::Select(Move::Top) => Scroll::Up(usize::MAX),
+                    Action::Select(Move::Bottom) => Scroll::Down(usize::MAX),
+                    _ => return vec![],
+                };
+                return self.scroll(PaneId::Main, scroll);
+            }
             // Until a diff pane has a line to select, its items are its lines.
             // A diff with nothing to select is scrolled instead.
             Action::PrevItem | Action::NextItem if self.main_focused => {
@@ -4028,6 +4075,10 @@ impl App {
             }
             Action::JumpToBlock(panel) => return self.focus_side_panel(panel),
             Action::FocusMainView => return self.focus_pane(self.main_view_pane()),
+            Action::Review => {
+                self.reviews.show_tab(reviews::Tab::Diff);
+                return self.focus_pane(PaneId::Main);
+            }
             Action::TogglePanel => self.switch_pane(),
             // As lazygit, escape ends a range before it leaves.
             Action::Return | Action::CloseBranchCommits | Action::CloseCommitFiles
@@ -4065,6 +4116,7 @@ impl App {
                     }];
                 }
             }
+            Action::Return if self.review_page().is_some() => return self.leave_main(),
             Action::Return => {
                 let pane = self.pane_mut(self.focused_pane);
                 match pane.selection.and_then(selection::escape) {
@@ -4670,6 +4722,11 @@ impl App {
     }
 
     fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
+        if self.main_focused {
+            let tab = cycle(&reviews::Tab::ALL, self.reviews.tab, forward);
+            self.reviews.show_tab(tab);
+            return vec![];
+        }
         match self.focused {
             Panel::Files => {
                 let tabs = [FilesTab::Files, FilesTab::Worktrees, FilesTab::Submodules];
@@ -5897,7 +5954,7 @@ impl App {
             self.show(popup);
             self.popup_arrived = self.popup.is_some();
         } else if self.popup.as_ref() != Some(&popup) {
-            self.wait(Waiting::Popup(popup));
+            self.wait(Waiting::Popup(Box::new(popup)));
         }
     }
 
@@ -5941,7 +5998,7 @@ impl App {
             && let Some(waiting) = self.waiting.pop_front()
         {
             match waiting {
-                Waiting::Popup(popup) => self.show(popup),
+                Waiting::Popup(popup) => self.show(*popup),
                 Waiting::Losing { then, head } if head == self.head => {
                     self.popup = Some(losing_popup(then));
                 }
@@ -9355,7 +9412,8 @@ impl App {
             return None;
         }
         if self.main_focused {
-            return (self.shown_merge().is_none()).then_some(Searched::Pane(self.focused_pane));
+            return (self.shown_merge().is_none() && self.review_page().is_none())
+                .then_some(Searched::Pane(self.focused_pane));
         }
         let view = self.view(self.focused);
         (view != View::Status).then_some(Searched::View(view))
@@ -9716,6 +9774,16 @@ impl App {
 
     fn scroll(&mut self, pane: PaneId, scroll: Scroll) -> Vec<Effect> {
         let page = self.page(pane);
+        if self.review_page().is_some() {
+            let last = view::review_page_rows(self).len().saturating_sub(page);
+            // It may be past the end of a pane that has grown since.
+            let offset = self.reviews.offset.min(last);
+            self.reviews.offset = match scroll {
+                Scroll::Up(rows) => offset.saturating_sub(rows),
+                Scroll::Down(rows) => offset.saturating_add(rows).min(last),
+            };
+            return vec![];
+        }
         if pane == PaneId::Main
             && self.diffs_files()
             && let Some(merge) = &mut self.merge
@@ -9749,6 +9817,10 @@ impl App {
                 let panel = view::inner(self.areas().panel(self.focused));
                 self.side_left = scroll(self.side_left, usize::from(panel.width) / 3);
             }
+            return;
+        }
+        // It wraps.
+        if self.review_page().is_some() {
             return;
         }
         let id = self.focused_pane;
@@ -10184,6 +10256,8 @@ impl App {
                 .is_some_and(|area| area.contains(position))
         }) {
             return match kind {
+                Mouse::Click if self.review_page().is_some() && self.main_focused => vec![],
+                Mouse::Click if self.review_page().is_some() => self.focus_pane(pane),
                 Mouse::Click => match self.link_at(pane, position).map(str::to_owned) {
                     Some(link) => self.open_link(pane, &link),
                     None => self.click_pane(pane, position),
@@ -11086,6 +11160,7 @@ impl App {
     /// Renders the selected pull request's diff in the main pane, as GitHub shows it, once its
     /// commits are here.
     fn show_selected_review(&mut self) -> Vec<Effect> {
+        self.reviews.update_tab();
         let renderer = self.rendering_renderer();
         let merge_base = self.reviews.selected_merge_base().cloned();
         let range = self
@@ -17183,6 +17258,7 @@ diff --git a/file1 b/file1
             id: format!("PR_{number}"),
             pull_request: fetched_pull_request("topic", "fork", number),
             author: "contributor".into(),
+            body: String::new(),
             base: "base".into(),
             head: format!("head{number}"),
             pending: 0,
@@ -17371,7 +17447,7 @@ diff --git a/file1 b/file1
             hint_names(&app),
             ["Review", "Submit review", "Open in browser"]
         );
-        assert_eq!(app.pane_title(PaneId::Main), "Pull request #7 · PR 7");
+        assert_eq!(app.pane_title(PaneId::Main), "#7 · PR 7");
         assert_eq!(
             key(&mut app, "G"),
             [Effect::OpenLink(
@@ -17502,6 +17578,68 @@ diff --git a/file1 b/file1
             })
         });
         added.next().expect("an added line")
+    }
+
+    #[test]
+    fn switches_between_the_tabs_of_a_pull_request() {
+        use reviews::Tab::{Description, Diff};
+        let mut app = app_reviewing(&[7, 6]);
+        assert_eq!(app.review_tab(), Some(Description));
+        // Moving in the list keeps to the description, and reviewing goes to the diff.
+        key(&mut app, "<enter>");
+        assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), true));
+        assert!(app.main.selection.is_some());
+        key(&mut app, "<esc>");
+        assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), false));
+        key(&mut app, "j");
+        assert_eq!(app.review_tab(), Some(Description));
+
+        key(&mut app, "0");
+        assert_eq!(
+            (app.review_tab(), app.main_focused),
+            (Some(Description), true)
+        );
+        key(&mut app, "t");
+        key(&mut app, "v");
+        assert_eq!((&app.popup, app.main.selection), (&None, None));
+        key(&mut app, "]");
+        assert_eq!(app.review_tab(), Some(Diff));
+        key(&mut app, "[");
+        assert_eq!(app.review_tab(), Some(Description));
+        key(&mut app, "<esc>");
+        assert!(!app.main_focused);
+        key(&mut app, "[");
+        assert_eq!(app.review_tab(), None, "the side panel's tabs");
+    }
+
+    #[test]
+    fn scrolls_a_long_description() {
+        let mut app = app_loading_reviews();
+        let mut long = reviewable(&app, 7);
+        long.body = (1..=200).map(|row| format!("row {row}\n")).collect();
+        app.update(Message::ReviewsLoaded(Ok(Fetched::PullRequests(
+            reviews::Loaded {
+                remote: "upstream".into(),
+                pull_requests: vec![long],
+            },
+        ))));
+        // The title, who it is by and a blank row come first.
+        let last = 203 - app.page(PaneId::Main);
+        key(&mut app, "J");
+        assert_eq!(app.reviews.offset, app.config.gui.scroll_height);
+        key(&mut app, "0");
+        for (label, offset) in [
+            (">", last),
+            ("j", last),
+            ("k", last - 1),
+            ("<", 0),
+            ("j", 1),
+            (".", 1 + app.page(PaneId::Main)),
+            (",", 1),
+        ] {
+            key(&mut app, label);
+            assert_eq!(app.reviews.offset, offset, "{label}");
+        }
     }
 
     #[test]
@@ -25129,6 +25267,7 @@ index 1111111..2222222 100644
         let mut commits = app_over_a_pull_requests_diff();
         commits.main_focused = true;
         let mut reviewing = app_reviewing(&[7]);
+        reviewing.reviews.tab = reviews::Tab::Diff;
         reviewing.main_focused = true;
         let diff = [&app, &commits, &reviewing]
             .into_iter()

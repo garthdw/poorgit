@@ -30,7 +30,7 @@ use crate::list::{List, ListState, StashEntry};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader, Written};
-use crate::reviews::{self, Mark};
+use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
 use crate::text_input::TextInput;
@@ -219,7 +219,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
             draw_pane(frame, app, pane, area);
             draw_title(frame, area, pane_title(app, pane), pane_border(app, pane));
             // As the fork's `IgnoringWhitespaceSubTitle`, on whatever diff the pane shows.
-            if app.config.git.ignore_whitespace_in_diff_view && app.shown_merge().is_none() {
+            if app.config.git.ignore_whitespace_in_diff_view
+                && app.shown_merge().is_none()
+                && app.review_page().is_none()
+            {
                 draw_subtitle(frame, area, "(ignoring whitespace)", pane_border(app, pane));
             }
             draw_pane_scrollbar(frame, app, pane, area);
@@ -554,6 +557,17 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 ),
             ];
         }
+        if app.review_page().is_some() {
+            return vec![
+                ("Next tab", first(&universal.next_tab)),
+                ("Submit review", first(&keys.branches.submit_review)),
+                (
+                    "Open in browser",
+                    first(&keys.branches.open_pull_request_in_browser),
+                ),
+                ("Exit back to side panel", first(&universal.return_)),
+            ];
+        }
         let pane = app.pane(app.focused_pane);
         let staging = app.diffs_files();
         let reviewing = app.view(app.focused) == View::PullRequests && pane.selection.is_some();
@@ -862,6 +876,11 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         draw_scrollbar(frame, area, merge.lines().len(), merge.offset, border);
         return;
     }
+    if app.review_page().is_some() {
+        let rows = review_page_rows(app).len();
+        draw_scrollbar(frame, area, rows, app.reviews.offset, border);
+        return;
+    }
     let pane = app.pane(id);
     let rows = pane.shown.as_ref().map_or(0, |shown| shown.height());
     // A diff scrolls until its last row is at the top, as lazygit's default
@@ -883,7 +902,18 @@ fn jump_label(app: &App, binding: Option<&Keybinding>) -> Option<Span<'static>> 
 fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
     let label = jump_label(app, Some(&app.config.keybinding.universal.focus_main_view))
         .filter(|_| app.main_view_pane() == pane);
-    Line::from_iter(label.into_iter().chain([Span::raw(app.pane_title(pane))]))
+    let tabs = app.review_tab().map(|shown| {
+        let tabs = reviews::Tab::ALL.map(|tab| (tab.title().to_owned(), tab == shown));
+        let mut tabs = tab_spans(app, tabs.into());
+        tabs.push(Span::raw(" · "));
+        tabs
+    });
+    let title = [Span::raw(app.pane_title(pane))];
+    Line::from_iter(
+        (label.into_iter())
+            .chain(tabs.into_iter().flatten())
+            .chain(title),
+    )
 }
 
 /// The titles of `tabs`, the shown one highlighted as lazygit's window title has it.
@@ -1494,6 +1524,14 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     let height = usize::from(inner(area).height);
     if let Some(merge) = app.shown_merge().filter(|_| id == PaneId::Main) {
         draw_merge(frame, app, merge, block, area);
+        return;
+    }
+    if app.review_page().is_some() {
+        let rows = review_page_rows(app);
+        let offset = app.reviews.offset.min(rows.len().saturating_sub(height));
+        let rows: Vec<_> = rows.into_iter().skip(offset).collect();
+        frame.render_widget(block, area);
+        frame.render_widget(Paragraph::new(rows), inner(area).inner(Margin::new(1, 0)));
         return;
     }
     let pane = app.pane(id);
@@ -2110,13 +2148,60 @@ fn author_span(author: &str, theme: &Theme) -> Span<'static> {
 
 /// The Markdown `text` in rows of at most `width` columns.
 fn markdown_rows(text: &str, width: usize, theme: &Theme, tab_width: u16) -> Vec<Line<'static>> {
-    let text: Vec<_> = text
+    let text: Vec<_> = reviews::without_html_comments(text)
         .lines()
         .map(|line| expand_tabs(line, tab_width))
         .collect();
     wrap(text.join("\n").trim_end(), width)
         .into_iter()
         .map(|row| Line::styled(row, theme.default_text))
+        .collect()
+}
+
+/// The rows of the tab of the selected pull request that is shown in place of its diff.
+pub fn review_page_rows(app: &App) -> Vec<Line<'static>> {
+    let width = app
+        .pane_area(PaneId::Main)
+        .map_or(0, |area| inner(area).inner(Margin::new(1, 0)).width.into());
+    match (app.review_page(), app.reviews.list.selected()) {
+        (Some(Tab::Description), Some(selected)) => description_rows(app, selected, width),
+        _ => Vec::new(),
+    }
+}
+
+/// What `selected` is about: its title, who it is by and from which branch, and its description.
+fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<Line<'static>> {
+    let pull_request = &selected.pull_request;
+    let title = wrap(&pull_request.title, width);
+    let mut by = vec![
+        author_span(&selected.author, &app.theme),
+        Span::styled(
+            format!(" · {}", pull_request.head_ref_name),
+            app.theme.inactive_border,
+        ),
+    ];
+    if let Some(checks) = pull_request.checks {
+        let (icon, words, color) = branches::checks_presentation(checks, &app.theme.palette);
+        by.push(Span::styled(" · ", app.theme.inactive_border));
+        by.push(Span::styled(
+            format!("{icon} {words}"),
+            Style::new().fg(color),
+        ));
+    }
+    let mut body = markdown_rows(
+        selected.body.trim(),
+        width,
+        &app.theme,
+        app.config.gui.tab_width,
+    );
+    if body.is_empty() {
+        body.push(Line::styled("No description", app.theme.inactive_border));
+    }
+    title
+        .into_iter()
+        .map(|row| Line::styled(row, app.theme.default_text.bold()))
+        .chain([Line::from(by), Line::default()])
+        .chain(body)
         .collect()
 }
 
@@ -2702,6 +2787,7 @@ mod tests {
                 url: "https://github.com/me/repo/pull/7".into(),
             },
             author: "contributor".into(),
+            body: "Adds <!-- a hint -->it.".into(),
             base: "base".into(),
             head: "head".into(),
             pending: 2,
@@ -2734,6 +2820,42 @@ mod tests {
             5,
         );
         assert_eq!(panel(&app)?, "✓ #7 Add feature contributor 2 pending");
+        Ok(())
+    }
+
+    #[test]
+    fn describes_the_pull_request_selected() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.focused = Panel::Branches;
+        app.branches_tab = BranchesTab::PullRequests;
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![reviewable()?],
+            }),
+            10,
+        );
+        let shown = screen(&app, 120, 40)?;
+        let main = app.areas().main;
+        let rows: Vec<_> = shown
+            .iter()
+            .take(6)
+            .map(|row| row.chars().skip(main.x.into()).collect::<String>())
+            .map(|row| row.trim_matches(['│', ' ']).to_owned())
+            .collect();
+        assert!(
+            rows[0].starts_with("╭─[0]─Description - Diff · #7 · Add feature─"),
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows[1..5],
+            [
+                "Add feature",
+                "contributor · topic · ✓ Passing",
+                "",
+                "Adds it."
+            ]
+        );
         Ok(())
     }
 

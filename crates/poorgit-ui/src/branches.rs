@@ -139,7 +139,10 @@ pub fn state_color(state: State) -> Color {
 
 /// The icon, words and colour of the state of a pull request's checks, as lazygit's
 /// `checksStatePresentation` has them, where expected checks are in the default colour.
-fn checks_presentation(checks: Checks, palette: &Palette) -> (&'static str, &'static str, Color) {
+pub fn checks_presentation(
+    checks: Checks,
+    palette: &Palette,
+) -> (&'static str, &'static str, Color) {
     match checks {
         Checks::Success => ("✓", "Passing", palette.green),
         Checks::Pending => ("●", "Pending", palette.yellow),

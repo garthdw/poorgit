@@ -47,7 +47,9 @@ In the diff of a pushed commit, `G` opens the pull request at the selected line.
 
 With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 50 most recently updated open pull requests. Press `3` to focus the branches panel, then `[` to switch to the tab.
 
-Select a pull request to see the diff that GitHub shows for it. poorgit fetches its commits the first time, without checking them out or adding a branch. Press `<enter>` to move into the diff, and `<esc>` to go back.
+Select a pull request to see its description. Press `<enter>` to review its diff, which is the one that GitHub shows, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
+
+The main panel has a tab for the description and one for the diff. Press `0` to focus it, then `]` or `[` to switch between them.
 
 The marks are those of [your branches' pull requests](#see-your-pull-requests). Press `R` to load the list again, or `/` to filter it by title, author or number.
 

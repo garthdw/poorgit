@@ -43,6 +43,8 @@ GitHub's diff is from the merge base of the base and head branches to the head, 
 
 The diff is a `Source::CommitRange`, drawn as the diff of a range of commits is. The commits needn't be on any local branch, so discarding lines from them and opening the branch's pull request at a line aren't offered there.
 
+The main pane has tabs over a pull request, `reviews::Tab`. The diff is rendered whichever is shown, so that it is ready to switch to. `App::review_page` is the tab shown in its place, if one is, and then the pane takes none of the diff's keys. Selecting another pull request goes back to the description, and `universal.goInto` goes to the diff. HTML comments in the description are left out, as GitHub leaves them out.
+
 ## Reviewing
 
 `main.comment` (`t`) comments on the selected rows of a pull request's diff, and `branches.submitReview` (`S`) submits the review. `main.comment` is meant to be the one key for commenting on any diff, whoever the comment is for. The box it opens, `Popup::TextBox`, is generic too: what its text is for is its `Written`.

@@ -26,9 +26,33 @@ pub struct Commits {
     pub head: String,
 }
 
+/// What the main pane shows of the pull request selected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Description,
+    Diff,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 2] = [Tab::Description, Tab::Diff];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tab::Description => "Description",
+            Tab::Diff => "Diff",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Reviews {
     pub list: Listed<Reviewable>,
+    pub tab: Tab,
+    /// The first row shown of a tab other than the diff, which scrolls in its pane.
+    pub offset: usize,
+    /// The ID of the pull request that `tab` is of.
+    tab_of: String,
     remote: String,
     loading: bool,
     /// Whether to load them again once loaded, as what was asked for may be out of date.
@@ -72,6 +96,19 @@ impl Reviews {
                 .set_keeping(loaded.pull_requests, height, |it| it.pull_request.number);
         }
         std::mem::take(&mut self.again)
+    }
+
+    pub fn show_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.offset = 0;
+    }
+
+    /// Goes back to the first tab if another pull request has been selected since.
+    pub fn update_tab(&mut self) {
+        if let Some(selected) = self.list.selected().filter(|it| it.id != self.tab_of) {
+            self.tab_of = selected.id.clone();
+            self.show_tab(Tab::default());
+        }
     }
 
     fn selected_commits(&self) -> Option<Commits> {
@@ -138,6 +175,20 @@ impl Reviews {
         self.fetching = None;
         self.merge_bases.insert(commits, merge_base);
     }
+}
+
+/// `text` without its HTML comments, which GitHub doesn't show either: templates are full of them.
+pub fn without_html_comments(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, (_, after))) = rest
+        .split_once("<!--")
+        .and_then(|(before, comment)| Some((before, comment.split_once("-->")?)))
+    {
+        shown.push_str(before);
+        rest = after;
+    }
+    shown + rest
 }
 
 /// Where a comment on the rows showing `lines` goes. One on a selection `of_blocks`, of change
@@ -301,6 +352,16 @@ mod tests {
             path: path.into(),
             kind,
             entity: None,
+        }
+    }
+
+    #[test]
+    fn leaves_out_html_comments() {
+        for (text, shown) in [
+            ("a <!-- b\n --> c<!---->d", "a  cd"),
+            ("a --> b <!-- c", "a --> b <!-- c"),
+        ] {
+            assert_eq!(without_html_comments(text), shown);
         }
     }
 
