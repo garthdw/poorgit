@@ -3,7 +3,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poorgit_config::{ColorPatterns, Palette, Theme};
-use poorgit_hosting::github::{Checks, PullRequest, State};
+use poorgit_hosting::github;
+use poorgit_hosting::pull_request::{Checks, PullRequest, State};
 
 use crate::icons::Icons;
 use poorgit_git::{Branch, RemoteBranch, UpstreamStatus, Worktree};
@@ -182,9 +183,11 @@ pub fn pull_request_header(
     let mut parts = vec![hyperlink(&state_text, &pull_request.url)];
     if let Some(checks) = pull_request.checks {
         let (icon, words, color) = checks_presentation(checks, palette);
-        let checks_url = format!("{}/checks", pull_request.url.trim_end_matches('/'));
         let text = format!("{icon} {words}").with(color.into_crossterm());
-        parts.push(hyperlink(&text.to_string(), &checks_url));
+        parts.push(hyperlink(
+            &text.to_string(),
+            &github::checks_url(pull_request),
+        ));
     }
     let number = format!("#{}", pull_request.number).with(palette.cyan.into_crossterm());
     parts.push(hyperlink(

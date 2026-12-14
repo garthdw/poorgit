@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 
 use poorgit_diff::{DiffLine as Shown, Kind};
-use poorgit_hosting::github::DiffLine;
-use poorgit_hosting::review::{Place, Remark, Reviewable, Thread, ThreadState, Threads};
+use poorgit_hosting::pull_request::{
+    DiffLine, Place, Remark, Reviewable, Thread, ThreadState, Threads,
+};
 
 use crate::list::Listed;
 use crate::pull_requests::github_line;
@@ -82,17 +83,17 @@ pub struct Reviews {
     /// The ID of the pull request that `tab` is of.
     tab_of: String,
     remote: String,
-    loading: bool,
-    /// Whether to load them again once loaded, as what was asked for may be out of date.
-    again: bool,
+    /// What `asked` was as the pull requests being loaded were asked for.
+    loading: Option<u64>,
     /// Where the diff of each pull request selected so far starts, or why that can't be found.
     merge_bases: HashMap<Commits, Result<String, String>>,
     /// Only one is fetched at a time, so that moving through the list fetches just the ones
     /// stopped at.
     fetching: Option<Commits>,
-    /// The threads of each pull request selected so far, by its ID, and how often everything had
-    /// been asked for again by the time they were, after which they are out of date.
-    threads: HashMap<String, (u64, Threads)>,
+    /// The threads of each pull request selected so far, by its ID, or why they couldn't be
+    /// loaded, and how often everything had been asked for again by the time they were, after
+    /// which they are out of date.
+    threads: HashMap<String, (u64, Result<Threads, String>)>,
     /// Counts the times everything was asked for.
     asked: u64,
     /// What `asked` was as the threads being loaded were asked for, one pull request's at a time.
@@ -104,26 +105,29 @@ impl Reviews {
     /// do so again.
     pub fn start_loading(&mut self) -> bool {
         self.asked += 1;
-        self.again = std::mem::replace(&mut self.loading, true);
-        !self.again
+        if self.loading.is_some() {
+            return false;
+        }
+        self.loading = Some(self.asked);
+        true
     }
 
     /// Whether the list has nothing to show yet, rather than nothing to review.
     pub fn awaits_list(&self) -> bool {
-        self.loading && self.list.items.is_empty()
+        self.loading.is_some() && self.list.items.is_empty()
     }
 
     /// Takes the pull requests loaded, for a view `height` rows tall, or none if they couldn't
     /// be, and says whether to load them again.
     pub fn loaded(&mut self, loaded: Option<Loaded>, height: usize) -> bool {
-        self.loading = false;
+        let asked_since = self.loading.take().is_some_and(|asked| asked != self.asked);
         self.merge_bases.retain(|_, merge_base| merge_base.is_ok());
         if let Some(loaded) = loaded {
             self.remote = loaded.remote;
             self.list
-                .set_keeping(loaded.pull_requests, height, |it| it.pull_request.number);
+                .set_keeping(loaded.pull_requests, height, |it| it.summary.number);
         }
-        std::mem::take(&mut self.again)
+        asked_since
     }
 
     pub fn show_tab(&mut self, tab: Tab) {
@@ -180,15 +184,12 @@ impl Reviews {
     }
 
     /// Takes the threads of pull request `id`. The last ones stay if they couldn't be loaded.
-    pub fn threads_loaded(&mut self, id: String, threads: Option<Threads>) {
+    pub fn threads_loaded(&mut self, id: String, threads: Result<Threads, String>) {
         let asked = self.loading_threads.take().unwrap_or_default();
         match (threads, self.threads.get_mut(&id)) {
-            (Some(threads), _) => {
+            (Err(_), Some((last, Ok(_)))) => *last = asked,
+            (threads, _) => {
                 self.threads.insert(id, (asked, threads));
-            }
-            (None, Some((last, _))) => *last = asked,
-            (None, None) => {
-                self.threads.insert(id, (asked, Threads::default()));
             }
         }
     }
@@ -196,15 +197,24 @@ impl Reviews {
     /// The threads on the diff of `pull_request`, if those known are of the same commit.
     pub fn threads_of(&self, pull_request: &Reviewable) -> &[Thread] {
         match self.threads.get(&pull_request.id) {
-            Some((_, threads)) if threads.head == pull_request.head => &threads.threads,
+            Some((_, Ok(threads))) if threads.head == pull_request.head => &threads.threads,
             _ => &[],
         }
     }
 
-    /// What the comments tab lists, unless it is still to be loaded.
-    pub fn items(&self) -> Option<Vec<Item<'_>>> {
+    fn selected_threads(&self) -> Option<&Result<Threads, String>> {
         let (_, threads) = self.threads.get(&self.list.selected()?.id)?;
-        Some(items(threads))
+        Some(threads)
+    }
+
+    /// What the comments tab lists, unless it is still to be loaded or couldn't be.
+    pub fn items(&self) -> Option<Vec<Item<'_>>> {
+        Some(items(self.selected_threads()?.as_ref().ok()?))
+    }
+
+    /// Why the comments tab has nothing to list, if it couldn't be loaded.
+    pub fn items_error(&self) -> Option<&str> {
+        self.selected_threads()?.as_ref().err().map(String::as_str)
     }
 
     /// The index of the item selected in the comments tab, which may have lost some since.

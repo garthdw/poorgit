@@ -26,7 +26,8 @@ use poorgit_git::{
     Operation, OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand,
     TodoEdit, WouldLose, loses_more,
 };
-use poorgit_hosting::github::{self, GithubRemote};
+use poorgit_hosting::github::{Fetched, Gh};
+use poorgit_hosting::pull_request;
 use poorgit_renderer::{
     Consumers, ConsumersValues, EntityPatchValues, Render, Update, Values, consumers_command,
     diff_options, entity_patch_command, run_consumers_command, run_entity_patch_command,
@@ -49,8 +50,6 @@ use crate::commits::GraphedCommits;
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
-use crate::popup::{TextBox, Written};
-use crate::pull_requests::Fetched;
 use crate::reviews;
 use crate::view;
 
@@ -1049,7 +1048,7 @@ impl Runner {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let cached = github::Cache::new()
+                    let cached = pull_request::Cache::new()
                         .map_or(Ok(Vec::new()), |cache| cache.load(&workdir))
                         .map_err(error_text);
                     send(&sender, Message::PullRequestsCached(cached));
@@ -1060,13 +1059,14 @@ impl Runner {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let fetched = fetch_from_base(
+                    let gh = Gh::from_env();
+                    let fetched = gh.fetch_from_base(
                         fetch.remotes,
                         || lock(&repo).github_base_remote(),
-                        |gh, base| gh.pull_requests(&base.repo, &fetch.branches),
+                        |base| gh.pull_requests(&base.repo, &fetch.branches),
                     );
                     let cached = match &fetched {
-                        Ok(Fetched::PullRequests(pull_requests)) => github::Cache::new()
+                        Ok(Fetched::Found(pull_requests)) => pull_request::Cache::new()
                             .map_or(Ok(()), |cache| cache.save(&workdir, pull_requests)),
                         _ => Ok(()),
                     };
@@ -1084,10 +1084,11 @@ impl Runner {
                 let repo = self.repo.clone();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let loaded = fetch_from_base(
+                    let gh = Gh::from_env();
+                    let loaded = gh.fetch_from_base(
                         remotes,
                         || lock(&repo).github_base_remote(),
-                        |gh, base| {
+                        |base| {
                             Ok(reviews::Loaded {
                                 remote: base.name.clone(),
                                 pull_requests: gh.reviewable(&base.repo)?,
@@ -1116,36 +1117,38 @@ impl Runner {
             Effect::LoadReviewThreads(pull_request) => {
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let threads = github::Gh::from_env()
-                        .threads(&pull_request)
-                        .map_err(error_text);
+                    let threads = Gh::from_env().threads(&pull_request).map_err(error_text);
                     let id = pull_request.id;
                     send(&sender, Message::ReviewThreadsLoaded { id, threads });
                 });
             }
-            Effect::DeleteComment { repo, id } => {
+            Effect::DeleteComment { pull_request, id } => {
                 let reviewing = self.reviewing.clone();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = {
                         let _one_at_a_time = lock(&reviewing);
-                        github::Gh::from_env()
-                            .delete_pending_comment(&repo, &id)
+                        Gh::from_env()
+                            .delete_pending_comment(&pull_request, &id)
                             .map_err(error_text)
                     };
                     send(&sender, Message::CommentDeleted(result));
                 });
             }
-            Effect::Review(written) => {
+            Effect::Review { request, written } => {
                 let reviewing = self.reviewing.clone();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = {
                         let _one_at_a_time = lock(&reviewing);
-                        send_review(&written).map_err(error_text)
+                        Gh::from_env().review(&request).map_err(error_text)
                     };
-                    let written = *written;
-                    send(&sender, Message::Reviewed { written, result });
+                    let reviewed = Message::Reviewed {
+                        request,
+                        written: *written,
+                        result,
+                    };
+                    send(&sender, reviewed);
                 });
             }
             Effect::SetGithubBaseRemote(remote) => self.with_repo(move |repo, _| {
@@ -1347,56 +1350,6 @@ fn run_in_shell(command: &str, mut printed: Option<File>) -> Result<()> {
 /// Runs `command` in the terminal, which has to be given to it first: it starts once awaited.
 async fn run_in_terminal(command: String) -> Result<()> {
     tokio::task::spawn_blocking(move || run_in_shell(&command, None)).await?
-}
-
-/// lazygit's `refreshGithubPullRequests`, past what the app works out: what `fetch` gets from the
-/// one of `remotes` that pull requests go into, of those gh is logged in to the hosts of.
-/// `configured` reads the one `gh repo set-default` chose.
-fn fetch_from_base<T>(
-    remotes: Vec<GithubRemote>,
-    configured: impl FnOnce() -> Result<Option<String>>,
-    fetch: impl FnOnce(&github::Gh, &GithubRemote) -> Result<T>,
-) -> Result<Fetched<T>> {
-    let gh = github::Gh::from_env();
-    let mut logged_in = HashMap::new();
-    let remotes: Vec<_> = remotes
-        .into_iter()
-        .filter(|remote| {
-            let host = &remote.repo.web_domain;
-            *logged_in
-                .entry(host.clone())
-                .or_insert_with(|| gh.is_logged_in(host))
-        })
-        .collect();
-    if remotes.is_empty() {
-        return Ok(Fetched::NoRemotes);
-    }
-    let configured = configured()?;
-    Ok(match github::base_remote(&remotes, configured.as_deref()) {
-        Some(base) => Fetched::PullRequests(fetch(&gh, base)?),
-        None => Fetched::AskBase(remotes),
-    })
-}
-
-/// Adds the comment or submits the review that `written` is.
-fn send_review(written: &TextBox) -> Result<()> {
-    let gh = github::Gh::from_env();
-    let text = written.input.text().trim();
-    match &written.then {
-        Written::AgentComment(_) => anyhow::bail!("A comment to an agent isn't part of a review"),
-        Written::ReviewComment {
-            pull_request,
-            place,
-        } => gh.comment(pull_request, place, text),
-        Written::Reply(reader) => {
-            let thread = reader.thread().context("no comment to reply to")?;
-            gh.reply(&reader.pull_request, &thread.id, text)
-        }
-        Written::Review {
-            pull_request,
-            verdict,
-        } => gh.submit_review(pull_request, *verdict, text),
-    }
 }
 
 /// Copies `text` to the clipboard, as `os` says to.

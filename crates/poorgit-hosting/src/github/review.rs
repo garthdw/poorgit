@@ -5,123 +5,11 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::HostedRepo;
-use crate::github::{self, DiffLine, Gh, Login, NODE_FIELDS, PullRequest};
-
-/// An open pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reviewable {
-    pub repo: HostedRepo,
-    /// GitHub's node ID.
-    pub id: String,
-    pub pull_request: PullRequest,
-    /// Empty once the account is deleted.
-    pub author: String,
-    /// Its description, as Markdown.
-    pub body: String,
-    /// The tip of the branch it goes into.
-    pub base: String,
-    pub head: String,
-    /// How many comments the user's pending review of it has.
-    pub pending: usize,
-}
-
-/// Where in a pull request's diff a comment goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Place {
-    pub path: String,
-    /// The first and last line it is on, or none for the file.
-    pub lines: Option<(DiffLine, DiffLine)>,
-}
-
-/// The comments on a pull request.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Threads {
-    /// The commit whose lines they are on.
-    pub head: String,
-    pub threads: Vec<Thread>,
-    /// The oldest first.
-    pub remarks: Vec<Remark>,
-}
-
-/// A comment on a pull request as a whole, or a review of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Remark {
-    /// Empty once the account is deleted.
-    pub author: String,
-    /// When it was written, in seconds since the Unix epoch.
-    pub created: i64,
-    /// Markdown.
-    pub body: String,
-    pub kind: RemarkKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RemarkKind {
-    #[serde(skip)]
-    Comment,
-    Commented,
-    Approved,
-    ChangesRequested,
-    Dismissed,
-}
-
-/// A comment and the replies to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Thread {
-    /// GitHub's node ID.
-    pub id: String,
-    pub place: Place,
-    /// Whether commits since changed its lines, so that `place` is where they were.
-    pub is_outdated: bool,
-    /// The hunk it was written on, down to its last line; empty for one on a file.
-    pub code: String,
-    pub is_resolved: bool,
-    /// The oldest first.
-    pub comments: Vec<Comment>,
-}
-
-impl Thread {
-    pub fn state(&self) -> ThreadState {
-        if self.comments.iter().any(|comment| comment.is_pending) {
-            ThreadState::Pending
-        } else if self.is_resolved {
-            ThreadState::Resolved
-        } else {
-            ThreadState::Open
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Comment {
-    /// GitHub's node ID.
-    pub id: String,
-    /// Empty once the account is deleted.
-    pub author: String,
-    /// When it was written, in seconds since the Unix epoch.
-    pub created: i64,
-    /// Markdown.
-    pub body: String,
-    /// Whether it is in the user's pending review.
-    pub is_pending: bool,
-}
-
-/// Ordered by which matters most where several are on a line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ThreadState {
-    Resolved,
-    Open,
-    /// With a comment in the user's pending review.
-    Pending,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
-    Comment,
-    Approve,
-    RequestChanges,
-}
+use crate::github::{self, Gh, Login, NODE_FIELDS};
+use crate::pull_request::{
+    Comment, DiffLine, Place, Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Thread,
+    Threads, Verdict,
+};
 
 #[derive(Deserialize)]
 struct Found {
@@ -325,7 +213,7 @@ impl Gh {
             .map(|node| Reviewable {
                 repo: repo.clone(),
                 id: node.id,
-                pull_request: node.pull_request.into(),
+                summary: node.pull_request.into(),
                 author: login(node.author),
                 body: node.body,
                 base: node.base_ref_oid,
@@ -387,8 +275,9 @@ impl Gh {
         })
     }
 
-    /// Deletes comment `id` of the user's pending review, which GitHub deletes with its last one.
-    pub fn delete_pending_comment(&self, repo: &HostedRepo, id: &str) -> Result<()> {
+    /// Deletes comment `id` of the user's pending review of `pull_request`, which GitHub deletes
+    /// with its last one.
+    pub fn delete_pending_comment(&self, pull_request: &Reviewable, id: &str) -> Result<()> {
         #[derive(Deserialize)]
         struct Data {
             node: Option<Node>,
@@ -397,8 +286,9 @@ impl Gh {
         struct Node {
             state: CommentState,
         }
+        let host = &pull_request.repo.web_domain;
         let data: Data = self.graphql(
-            &repo.web_domain,
+            host,
             "query($id: ID!) { node(id: $id) { ... on PullRequestReviewComment { state } } }",
             &[("id", id)],
         )?;
@@ -409,7 +299,7 @@ impl Gh {
             "The comment has been submitted, so it is no longer pending"
         );
         self.graphql::<serde_json::Value>(
-            &repo.web_domain,
+            host,
             "mutation($id: ID!) {
   deletePullRequestReviewComment(input: {id: $id}) { clientMutationId }
 }",
@@ -418,8 +308,20 @@ impl Gh {
         Ok(())
     }
 
+    /// Makes the change that `request` asks for.
+    pub fn review(&self, request: &ReviewRequest) -> Result<()> {
+        let pull_request = &request.pull_request;
+        match &request.change {
+            ReviewChange::Comment { place, body } => self.comment(pull_request, place, body),
+            ReviewChange::Reply { thread, body } => self.reply(pull_request, thread, body),
+            ReviewChange::Submit { verdict, summary } => {
+                self.submit_review(pull_request, *verdict, summary)
+            }
+        }
+    }
+
     /// Adds a comment at `place` to the user's pending review of `pull_request`.
-    pub fn comment(&self, pull_request: &Reviewable, place: &Place, body: &str) -> Result<()> {
+    fn comment(&self, pull_request: &Reviewable, place: &Place, body: &str) -> Result<()> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Data {
@@ -465,7 +367,7 @@ impl Gh {
     }
 
     /// Adds a reply to thread `id` to the user's pending review of `pull_request`.
-    pub fn reply(&self, pull_request: &Reviewable, id: &str, body: &str) -> Result<()> {
+    fn reply(&self, pull_request: &Reviewable, id: &str, body: &str) -> Result<()> {
         self.in_pending_review(pull_request, |review| {
             self.graphql::<serde_json::Value>(
                 &pull_request.repo.web_domain,
@@ -482,7 +384,7 @@ impl Gh {
 
     /// Submits the user's pending review of `pull_request` with `verdict` and, unless it is
     /// empty, `summary`.
-    pub fn submit_review(
+    fn submit_review(
         &self,
         pull_request: &Reviewable,
         verdict: Verdict,
@@ -549,7 +451,7 @@ impl Gh {
         if node.head_ref_oid != pull_request.head {
             bail!(
                 "#{} has new commits. Refresh to see them",
-                pull_request.pull_request.number
+                pull_request.summary.number
             );
         }
         if let Some(Id { id }) = node.reviews.nodes.first() {
@@ -636,7 +538,8 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::github::{Checks, State, fake_gh};
+    use crate::github::fake_gh;
+    use crate::pull_request::{Checks, PullRequest, State, ThreadState};
 
     #[test]
     fn lists_the_open_pull_requests() -> Result<()> {
@@ -664,7 +567,7 @@ JSON"#,
         let add_feature = Reviewable {
             repo: repo.clone(),
             id: "PR_2".into(),
-            pull_request: PullRequest {
+            summary: PullRequest {
                 head_ref_name: "feature".into(),
                 head_owner: "contributor".into(),
                 number: 2,
@@ -681,7 +584,7 @@ JSON"#,
         };
         let draft = Reviewable {
             id: "PR_1".into(),
-            pull_request: PullRequest {
+            summary: PullRequest {
                 head_ref_name: "draft".into(),
                 head_owner: String::new(),
                 number: 1,
@@ -704,7 +607,7 @@ JSON"#,
         Ok(Reviewable {
             repo: HostedRepo::of_remote("git@github.com:me/repo.git", &BTreeMap::new())?,
             id: "PR_2".into(),
-            pull_request: PullRequest {
+            summary: PullRequest {
                 head_ref_name: "feature".into(),
                 head_owner: "contributor".into(),
                 number: 2,
@@ -1015,7 +918,6 @@ JSON"#,
 
     #[test]
     fn deletes_a_comment_only_while_it_is_pending() -> Result<()> {
-        let repo = reviewed()?.repo;
         for (node, refused) in [
             (r#"{"state": "PENDING"}"#, None),
             (
@@ -1034,7 +936,7 @@ esac"#;
                 .replace("DELETED", &deleted.display().to_string())
                 .replace("NODE", node);
             let gh = fake_gh(dir.path(), &script)?;
-            let result = gh.delete_pending_comment(&repo, "comment");
+            let result = gh.delete_pending_comment(&reviewed()?, "comment");
             assert_eq!(
                 result.map_err(|error| error.to_string()).err().as_deref(),
                 refused

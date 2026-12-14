@@ -11,8 +11,7 @@ use poorgit_git::{
     StashKind,
 };
 
-use poorgit_hosting::HostedRepo;
-use poorgit_hosting::review::{Comment, Place, Reviewable, Thread, Verdict};
+use poorgit_hosting::pull_request::{Comment, Place, Reviewable, Thread, Verdict};
 
 use crate::app::{
     Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommentOn, CommitsOf, DiscardOp,
@@ -253,9 +252,9 @@ pub enum Chosen {
     },
     /// Makes this remote's repository the one pull requests go into.
     SetGithubBaseRemote(String),
-    /// Asks whether to delete this comment of the pending review on `repo`.
+    /// Asks whether to delete this comment of the pending review of `pull_request`.
     DeleteComment {
-        repo: HostedRepo,
+        pull_request: Reviewable,
         comment: Comment,
     },
     /// Asks for the summary to submit the pending review with.
@@ -354,9 +353,9 @@ pub enum Confirmed {
     CheckoutCommit(String),
     Checkout(Checkout),
     DeleteTag(String),
-    /// Deletes comment `id` of the pending review on `repo`.
+    /// Deletes comment `id` of the pending review of `pull_request`.
     DeleteComment {
-        repo: HostedRepo,
+        pull_request: Reviewable,
         id: String,
     },
     RemoveRemote(String),

@@ -6,7 +6,7 @@ use poorgit_config::{Keybinding, Theme};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
-use poorgit_hosting::review::{RemarkKind, Reviewable, Thread, ThreadState};
+use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
@@ -1104,7 +1104,7 @@ fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
 /// An open pull request: the branches' mark for one, and its number in the colour of its state,
 /// its title and its author, then how many comments the user has yet to submit.
 fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
-    let pull_request = &review.pull_request;
+    let pull_request = &review.summary;
     let pending = (review.pending > 0).then(|| {
         Span::styled(
             format!(" {} pending", review.pending),
@@ -2199,7 +2199,13 @@ pub fn review_page_rows(app: &App) -> Vec<Line<'static>> {
     match (app.review_page(), app.reviews.list.selected()) {
         (Some(Tab::Description), Some(selected)) => description_rows(app, selected, width),
         (Some(Tab::Comments), Some(_)) => match app.reviews.items() {
-            None => vec![Line::styled("loading...", app.theme.default_text)],
+            None => {
+                let text = app.reviews.items_error().unwrap_or("loading...");
+                wrap(text, width)
+                    .into_iter()
+                    .map(|row| Line::styled(row, app.theme.default_text))
+                    .collect()
+            }
             Some(items) if items.is_empty() => {
                 vec![Line::styled("No comments", app.theme.inactive_border)]
             }
@@ -2287,7 +2293,7 @@ fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<Line<'static>>
 
 /// What `selected` is about: its title, who it is by and from which branch, and its description.
 fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<Line<'static>> {
-    let pull_request = &selected.pull_request;
+    let pull_request = &selected.summary;
     let title = wrap(&pull_request.title, width);
     let mut by = vec![
         author_span(&selected.author, &app.theme),
@@ -2645,8 +2651,9 @@ mod tests {
     use crate::reviews::Loaded;
     use poorgit_config::Key;
     use poorgit_git::command_log::Logged;
-    use poorgit_hosting::github::{Checks, PullRequest, State};
-    use poorgit_hosting::review::{Comment, Place, Remark, Threads};
+    use poorgit_hosting::pull_request::{
+        Checks, Comment, Place, PullRequest, Remark, State, Threads,
+    };
     use poorgit_renderer::Update;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -2893,7 +2900,7 @@ mod tests {
         Ok(Reviewable {
             repo: poorgit_hosting::HostedRepo::of_remote(remote, &Default::default())?,
             id: "PR_7".into(),
-            pull_request: PullRequest {
+            summary: PullRequest {
                 head_ref_name: "topic".into(),
                 head_owner: "me".into(),
                 number: 7,
@@ -2993,7 +3000,13 @@ mod tests {
             rows.iter().map(ToString::to_string).collect()
         };
         assert_eq!(rows(&app), ["loading..."]);
-        app.reviews.threads_loaded("PR_7".into(), None);
+        let offline = || Err("gh gave no answer".to_owned());
+        app.reviews.threads_loaded("PR_7".into(), offline());
+        assert_eq!(rows(&app), ["gh gave no answer"]);
+        app.reviews
+            .threads_loaded("PR_7".into(), Ok(Threads::default()));
+        assert_eq!(rows(&app), ["No comments"]);
+        app.reviews.threads_loaded("PR_7".into(), offline());
         assert_eq!(rows(&app), ["No comments"]);
 
         let thread = Thread {
@@ -3024,7 +3037,7 @@ mod tests {
             threads: vec![thread],
             remarks: vec![remark],
         };
-        app.reviews.threads_loaded("PR_7".into(), Some(threads));
+        app.reviews.threads_loaded("PR_7".into(), Ok(threads));
         let age = branches::time_ago(0);
         let shown = rows(&app);
         assert!(shown[1].starts_with("───"), "{shown:?}");
