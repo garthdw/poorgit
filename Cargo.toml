@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/poorgit",
+    "crates/poorgit-claude",
     "crates/poorgit-config",
     "crates/poorgit-diff",
     "crates/poorgit-filetree",
@@ -58,6 +59,7 @@ tempfile = "3.27.0"
 terminal-colorsaurus = "1.0.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 unicode-width = "0.2.3"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [profile.release]
 lto = true
