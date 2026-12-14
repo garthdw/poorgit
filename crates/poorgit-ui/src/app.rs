@@ -6341,10 +6341,8 @@ impl App {
                             [index, to]
                                 .into_iter()
                                 .filter_map(|at| self.commits.items.get(at))
-                                .map(|commit| TodoChange {
-                                    hash: commit.hash.clone(),
-                                    command: TodoCommand::Edit,
-                                    flag: String::new(),
+                                .map(|commit| {
+                                    TodoChange::new(commit.hash.clone(), TodoCommand::Edit)
                                 })
                                 .collect(),
                         ),
@@ -6410,11 +6408,10 @@ impl App {
         }
         Ok(RebaseStop {
             base: self.rebase_base(index + 1)?,
-            edit: TodoEdit::Change(vec![TodoChange {
-                hash: commit.hash.clone(),
-                command: TodoCommand::Edit,
-                flag: String::new(),
-            }]),
+            edit: TodoEdit::Change(vec![TodoChange::new(
+                commit.hash.clone(),
+                TodoCommand::Edit,
+            )]),
         })
     }
 

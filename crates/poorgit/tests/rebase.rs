@@ -49,19 +49,11 @@ fn subjects(dir: &Path) -> Result<String> {
     git(dir, &["log", "--format=%s"])
 }
 
-fn change(hash: &str, command: TodoCommand) -> TodoChange {
-    TodoChange {
-        hash: hash.to_owned(),
-        command,
-        flag: String::new(),
-    }
-}
-
 #[test]
 fn drops_a_commit() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
     // `file` gains a line per commit, so only the last can be dropped without conflicts.
-    let edit = TodoEdit::Change(vec![change(&hashes[0], TodoCommand::Drop)]);
+    let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[0], TodoCommand::Drop)]);
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[1]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "three\ntwo\none\n");
     assert_eq!(repo.operation(), None);
@@ -72,8 +64,8 @@ fn drops_a_commit() -> Result<()> {
 fn squashes_and_fixes_up_keeping_the_messages_git_suggests() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
     let edit = TodoEdit::Change(vec![
-        change(&hashes[0], TodoCommand::Fixup),
-        change(&hashes[1], TodoCommand::Squash),
+        TodoChange::new(&hashes[0], TodoCommand::Fixup),
+        TodoChange::new(&hashes[1], TodoCommand::Squash),
     ]);
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "two\none\n");
@@ -90,7 +82,7 @@ fn fixes_up_with_the_fixups_message() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
     let edit = TodoEdit::Change(vec![TodoChange {
         flag: "-C".into(),
-        ..change(&hashes[0], TodoCommand::Fixup)
+        ..TodoChange::new(&hashes[0], TodoCommand::Fixup)
     }]);
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[2]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "four\ntwo\none\n");
@@ -100,7 +92,7 @@ fn fixes_up_with_the_fixups_message() -> Result<()> {
 #[test]
 fn stops_to_edit_lists_the_todos_and_continues() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
-    let edit = TodoEdit::Change(vec![change(&hashes[2], TodoCommand::Edit)]);
+    let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[2], TodoCommand::Edit)]);
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
     assert_eq!(repo.operation(), Some(Operation::Rebase));
     assert_eq!(repo.rebased_branch().as_deref(), Some("main"));
@@ -131,7 +123,7 @@ fn stops_to_edit_lists_the_todos_and_continues() -> Result<()> {
         ],
         "the commit stopped at isn't a todo, nor a conflict"
     );
-    repo.change_rebase_todos(&[change(&hashes[0], TodoCommand::Drop)])?;
+    repo.change_rebase_todos(&[TodoChange::new(&hashes[0], TodoCommand::Drop)])?;
     run(repo.operation_command(Operation::Rebase, OperationStep::Continue))?;
     assert_eq!(repo.operation(), None);
     assert_eq!(subjects(dir.path())?, "three\ntwo\none\n");
@@ -141,7 +133,7 @@ fn stops_to_edit_lists_the_todos_and_continues() -> Result<()> {
 #[test]
 fn stops_for_conflicts_naming_the_commit_and_aborts() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
-    let edit = TodoEdit::Change(vec![change(&hashes[1], TodoCommand::Drop)]);
+    let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[1], TodoCommand::Drop)]);
     let error = run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[2]), &edit)?)
         .err()
         .map(|error| format!("{error:#}"))
@@ -244,7 +236,7 @@ fn sets_the_author_of_a_range_of_commits_by_stopping_at_each() -> Result<()> {
     let stop_at_each = TodoEdit::Change(
         range
             .iter()
-            .map(|hash| change(hash, TodoCommand::Edit))
+            .map(|hash| TodoChange::new(hash, TodoCommand::Edit))
             .collect(),
     );
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &stop_at_each)?)?;
@@ -285,7 +277,7 @@ fn deletes_an_update_ref_leaving_its_branch_where_it_was() -> Result<()> {
     let (dir, repo, hashes) = independent_commits()?;
     git(dir.path(), &["config", "rebase.updateRefs", "true"])?;
     git(dir.path(), &["branch", "lower", &hashes[2]])?;
-    let edit = TodoEdit::Change(vec![change(&hashes[2], TodoCommand::Edit)]);
+    let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[2], TodoCommand::Edit)]);
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
     let todos: Vec<String> = repo
         .rebasing_commits()?
@@ -316,7 +308,7 @@ fn patch_of(dir: &Path, hash: &str) -> Result<String> {
 }
 
 fn edit_at(hash: &str) -> TodoEdit {
-    TodoEdit::Change(vec![change(hash, TodoCommand::Edit)])
+    TodoEdit::Change(vec![TodoChange::new(hash, TodoCommand::Edit)])
 }
 
 fn files_of(dir: &Path, commit: &str) -> Result<String> {
@@ -687,7 +679,7 @@ fn overwrites_nothing_by_dropping_all_that_changed_a_file() -> Result<()> {
         TodoEdit::Change(
             commits
                 .iter()
-                .map(|hash| change(hash, TodoCommand::Drop))
+                .map(|hash| TodoChange::new(*hash, TodoCommand::Drop))
                 .collect(),
         )
     };
@@ -754,7 +746,7 @@ fn rewords_an_older_merge_in_the_editor() -> Result<()> {
     let older = rewritten.commit("older")?;
     let merge = rewritten.merge_topic()?;
     rewritten.commit("newer")?;
-    let reword = TodoEdit::Change(vec![change(&merge, TodoCommand::Reword)]);
+    let reword = TodoEdit::Change(vec![TodoChange::new(&merge, TodoCommand::Reword)]);
     let mut command =
         rewritten
             .repo
@@ -838,8 +830,8 @@ fn tells_a_squash_that_conflicts_in_a_rebase_from_a_squash_merge() -> Result<()>
     rewritten.git(&["branch", "topic"])?;
     let squashed = rewritten.commit("squashed")?;
     let edit = TodoEdit::Change(vec![
-        change(&dropped, TodoCommand::Drop),
-        change(&squashed, TodoCommand::Squash),
+        TodoChange::new(&dropped, TodoCommand::Drop),
+        TodoChange::new(&squashed, TodoCommand::Squash),
     ]);
     let base = format!("{older}^");
     let mut start = rewritten
@@ -862,7 +854,7 @@ fn takes_a_patchs_steps_once_a_pick_that_couldnt_be_committed_can_be() -> Result
     std::fs::write(rewritten.dir.path().join("other"), "other\n")?;
     rewritten.git(&["add", "other"])?;
     rewritten.git(&["commit", "-q", "-m", "refused"])?;
-    let edit = TodoEdit::Change(vec![change(&dropped, TodoCommand::Drop)]);
+    let edit = TodoEdit::Change(vec![TodoChange::new(&dropped, TodoCommand::Drop)]);
     let base = format!("{dropped}^");
     let start = rewritten
         .repo
@@ -898,7 +890,7 @@ fn skips_commits_a_patchs_move_stops_at() -> Result<()> {
     let dropped = rewritten.commit("dropped")?;
     rewritten.commit("skipped")?;
     rewritten.commit("newer")?;
-    let edit = TodoEdit::Change(vec![change(&dropped, TodoCommand::Drop)]);
+    let edit = TodoEdit::Change(vec![TodoChange::new(&dropped, TodoCommand::Drop)]);
     let base = format!("{dropped}^");
     let start = rewritten
         .repo
@@ -923,8 +915,8 @@ fn move_into_conflicting(resolve: impl Fn(&Rewritten) -> Result<()>) -> Result<R
     let target = rewritten.commit("target")?;
     rewritten.git(&["commit", "-q", "--allow-empty", "-m", "newer"])?;
     let edit = TodoEdit::Change(vec![
-        change(&dropped, TodoCommand::Edit),
-        change(&target, TodoCommand::Edit),
+        TodoChange::new(&dropped, TodoCommand::Edit),
+        TodoChange::new(&target, TodoCommand::Edit),
     ]);
     let base = format!("{dropped}^");
     run(rewritten
@@ -1007,8 +999,8 @@ fn moves_a_patch_into_a_commit_left_empty_without_it() -> Result<()> {
     let stop = RebaseStop {
         base: Some(format!("{adds}^")),
         edit: TodoEdit::Change(vec![
-            change(&adds, TodoCommand::Edit),
-            change(&removes, TodoCommand::Edit),
+            TodoChange::new(&adds, TodoCommand::Edit),
+            TodoChange::new(&removes, TodoCommand::Edit),
         ]),
     };
     let steps = PatchOp::MoveUp {
@@ -1516,7 +1508,7 @@ fn stops_an_interactive_rebase_onto_a_branch_before_its_first_todo() -> Result<(
             .collect()
     };
     assert_eq!(subjects_of(&todos), ["three", "two", "one"]);
-    repo.change_rebase_todos(&[change(&todos[1].hash, TodoCommand::Drop)])?;
+    repo.change_rebase_todos(&[TodoChange::new(&todos[1].hash, TodoCommand::Drop)])?;
     assert_eq!(repo.continue_rebase()?, Ran::Done);
     assert_eq!(subjects(dir.path())?, "three\none\nnew\nbase\n");
     Ok(())

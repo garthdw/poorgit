@@ -1064,11 +1064,8 @@ impl Runner {
             Effect::RewordHeadInEditor => (repo.reword_head_in_editor_command(), true),
             Effect::MergeTool => (repo.mergetool_command(), true),
             Effect::RewordInEditor { base, hash } => {
-                let reword = TodoEdit::Change(vec![TodoChange {
-                    hash: hash.clone(),
-                    command: TodoCommand::Reword,
-                    flag: String::new(),
-                }]);
+                let reword =
+                    TodoEdit::Change(vec![TodoChange::new(hash.clone(), TodoCommand::Reword)]);
                 let editor = std::env::current_exe()
                     .context("couldn't find poorgit's executable for git to run")?;
                 (
@@ -1879,11 +1876,7 @@ fn rebase(
                 let stop_at_each = TodoEdit::Change(
                     hashes
                         .iter()
-                        .map(|hash| TodoChange {
-                            hash: hash.clone(),
-                            command: TodoCommand::Edit,
-                            flag: String::new(),
-                        })
+                        .map(|hash| TodoChange::new(hash.clone(), TodoCommand::Edit))
                         .collect(),
                 );
                 run_through(repo, start(base, &stop_at_each)?)?;
