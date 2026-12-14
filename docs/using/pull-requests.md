@@ -1,6 +1,6 @@
 ---
 title: Pull requests
-description: See your branches' GitHub pull requests, open them, and create new ones.
+description: See your branches' GitHub pull requests, open them, create new ones, and read the open ones' diffs.
 page_type: guide
 weight: 50
 ---
@@ -40,3 +40,11 @@ If nothing shows, run `gh auth status`. The [command log](command-log.md) holds 
 Press `G` on a branch to open its pull request in your browser. In the commits panel, `G` opens that of the current branch.
 
 In the diff of a pushed commit, `G` opens the pull request at the selected line.
+
+## Read the open pull requests
+
+With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 50 most recently updated open pull requests. Press `3` to focus the branches panel, then `[` to switch to the tab.
+
+Select a pull request to see the diff that GitHub shows for it. poorgit fetches its commits the first time, without checking them out or adding a branch. Press `<enter>` to move into the diff, and `<esc>` to go back.
+
+The marks are those of [your branches' pull requests](#see-your-pull-requests). Press `R` to load the list again, or `/` to filter it by title, author or number.

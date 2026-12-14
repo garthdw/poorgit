@@ -171,6 +171,15 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `]` | Next tab |
 | `[` | Previous tab |
 
+## Pull requests
+
+| Key | Action |
+|-----|--------|
+| `<enter>` | Focus main view |
+| `G` | Open pull request in browser |
+| `]` | Next tab |
+| `[` | Previous tab |
+
 ## Commits
 
 | Key | Action |

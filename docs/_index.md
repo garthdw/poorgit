@@ -29,7 +29,7 @@ If you know lazygit, read [Coming from lazygit](coming-from-lazygit.md) instead 
 - [The diff](using/diff.md): stage lines and hunks, and change how the diff looks.
 - [Commits](using/commits.md): commit, reword, squash, reorder and rebase.
 - [Branches](using/branches.md): check out, push, pull, merge and delete.
-- [Pull requests](using/pull-requests.md): see and open them from a branch.
+- [Pull requests](using/pull-requests.md): see and open them from a branch, and read the open ones.
 - [Merge conflicts](using/conflicts.md): resolve them, then continue.
 - [Custom patches](using/patches.md): move part of a commit somewhere else.
 - [Undo and reset](using/undo-and-reset.md): take back what you did.

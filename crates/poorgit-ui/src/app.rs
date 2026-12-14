@@ -20,6 +20,7 @@ use poorgit_git::{
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::github::{GithubRemote, PullRequest};
+use poorgit_hosting::review::Reviewable;
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
 use poorgit_term::Image;
@@ -41,6 +42,7 @@ use crate::popup::{
     Prompted, PullRequestInto, Purpose,
 };
 use crate::pull_requests::{self, Fetch, Fetched, PullRequestDiff, PullRequests};
+use crate::reviews::{self, Reviews};
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::selection::{self, Blocks, Row as SelectRow, Selection};
 use crate::status::{self, Item, Statuses};
@@ -77,6 +79,8 @@ pub enum View {
     /// The open remote's branches.
     RemoteBranches,
     Tags,
+    /// The open pull requests, to review.
+    PullRequests,
     /// The commits of a branch or tag, opened from the branches panel.
     BranchCommits,
     Commits,
@@ -584,6 +588,12 @@ pub enum Message {
     PullRequestsCached(Result<Vec<PullRequest>, String>),
     /// What fetching the pull requests found, or why it failed.
     PullRequestsFetched(Result<Fetched, String>),
+    ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
+    /// Where the diff between a pull request's commits starts, or why that can't be found.
+    ReviewCommitsFetched {
+        commits: reviews::Commits,
+        merge_base: Result<String, String>,
+    },
     /// The remote pull requests go into has been chosen, or why it couldn't be.
     GithubBaseRemoteSet(Result<(), String>),
     /// A toast has been shown long enough.
@@ -769,6 +779,7 @@ const AMENDING: &str = "Amending";
 const FINDING_CONSUMERS: &str = "Finding consumers";
 const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected rows belong to";
 const FETCHING: &str = "Fetching";
+const LOADING_REVIEWS: &str = "Loading pull requests";
 const PULLING: &str = "Pulling";
 const PUSHING: &str = "Pushing";
 const FAST_FORWARDING: &str = "Fast-forwarding";
@@ -957,6 +968,7 @@ pub enum BranchesTab {
     Local,
     Remotes,
     Tags,
+    PullRequests,
 }
 
 /// A change to the branches.
@@ -1504,6 +1516,10 @@ pub enum Effect {
     LoadCachedPullRequests,
     /// Fetches the branches' pull requests from GitHub, and caches them.
     FetchPullRequests(Fetch),
+    /// Lists the open pull requests into the one of these remotes that they go into.
+    LoadReviews(Vec<GithubRemote>),
+    /// Fetches the commits of a pull request that are missing, to show its diff.
+    FetchReviewCommits(reviews::Commits),
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`.
     SetGithubBaseRemote(String),
     /// Opens a link with the platform's opener.
@@ -1670,6 +1686,7 @@ pub struct App {
     pub commits_tab: CommitsTab,
     pub reflog: Listed<ReflogEntry>,
     pub tags: Listed<Tag>,
+    pub reviews: Reviews,
     /// The rebase, merge or the like under way.
     pub operation: Option<Operation>,
     pub rebased_branch: Option<String>,
@@ -1783,6 +1800,7 @@ impl App {
             commits_tab: CommitsTab::Commits,
             reflog: Listed::default(),
             tags: Listed::default(),
+            reviews: Reviews::default(),
             operation: None,
             rebased_branch: None,
             aborted_merge: None,
@@ -1991,12 +2009,21 @@ impl App {
                 self.pull_requests.failed();
                 self.pull_requests_failed(&error);
             }
+            Message::ReviewsLoaded(result) => return self.reviews_loaded(result),
+            Message::ReviewCommitsFetched {
+                commits,
+                merge_base,
+            } => {
+                self.reviews.fetched(commits, merge_base);
+                if self.view(self.focused) == View::PullRequests {
+                    return self.show_selected_diff();
+                }
+            }
             Message::GithubBaseRemoteSet(result) => {
                 if let Err(error) = result {
                     self.alert(error);
                 }
-                self.pull_requests.want();
-                return vec![Effect::Refresh];
+                return self.refresh_asked_for();
             }
             Message::Copied { what, result } => match result {
                 Ok(()) => {
@@ -2898,6 +2925,17 @@ impl App {
     /// the renderer names it. A selected line names none: stepping line by line crosses rows of
     /// no entity, and the title would flicker.
     pub fn pane_title(&self, pane: PaneId) -> String {
+        if self.view(self.focused) == View::PullRequests {
+            return match self.reviews.list.selected() {
+                Some(Reviewable { pull_request, .. }) => {
+                    let showing = self
+                        .selected_breadcrumb(pane)
+                        .unwrap_or_else(|| pull_request.title.clone());
+                    format!("Pull request #{} · {showing}", pull_request.number)
+                }
+                None => "Pull request".to_owned(),
+            };
+        }
         if let Some(Source::CommitRange { first, last, .. }) = self
             .pane(pane)
             .shown
@@ -3432,6 +3470,14 @@ impl App {
                 ),
                 (&universal.go_into, Action::OpenBranchCommits, None),
             ],
+            View::PullRequests => vec![
+                (&universal.go_into, Action::FocusMainView, Some("Review")),
+                (
+                    &keys.branches.open_pull_request_in_browser,
+                    Action::OpenPullRequest,
+                    Some("Open in browser"),
+                ),
+            ],
             View::Commits => {
                 let mut view_keys = vec![
                     (
@@ -3634,7 +3680,10 @@ impl App {
                 | Action::PullRequestOptions
                 | Action::CopyPullRequestUrl
         ) || action == Action::OpenPullRequest
-            && self.view(self.focused) == View::LocalBranches;
+            && matches!(
+                self.view(self.focused),
+                View::LocalBranches | View::PullRequests
+            );
         if acts_on_one
             && !self.main_focused
             && self
@@ -4034,10 +4083,7 @@ impl App {
             Action::CollapseAll => return self.change_tree(FileTree::collapse_all),
             Action::ExpandAll => return self.change_tree(FileTree::expand_all),
             Action::ToggleTreeView => return self.change_tree(FileTree::toggle_show_tree),
-            Action::Refresh => {
-                self.pull_requests.want();
-                return vec![Effect::Refresh];
-            }
+            Action::Refresh => return self.refresh_asked_for(),
             Action::CommitChanges => return self.commit(Commit::Message { skip_hooks: false }),
             Action::CommitWithoutHooks => return self.commit(Commit::Message { skip_hooks: true }),
             Action::CommitInEditor => return self.commit(Commit::InEditor),
@@ -4547,12 +4593,67 @@ impl App {
                 self.commits_tab = cycle(&tabs, self.commits_tab, forward);
             }
             Panel::Branches => {
-                let tabs = [BranchesTab::Local, BranchesTab::Remotes, BranchesTab::Tags];
+                let tabs = [
+                    BranchesTab::Local,
+                    BranchesTab::Remotes,
+                    BranchesTab::Tags,
+                    BranchesTab::PullRequests,
+                ];
                 self.branches_tab = cycle(&tabs, self.branches_tab, forward);
             }
             _ => return vec![],
         }
-        self.show_selected_diff()
+        let mut effects = self.show_selected_diff();
+        if self.view(self.focused) == View::PullRequests {
+            effects.extend(self.load_reviews());
+        }
+        effects
+    }
+
+    /// Reads everything again, what is on GitHub included.
+    fn refresh_asked_for(&mut self) -> Vec<Effect> {
+        self.pull_requests.want();
+        let mut effects = vec![Effect::Refresh];
+        if self.view(Panel::Branches) == View::PullRequests {
+            effects.extend(self.load_reviews());
+        }
+        effects
+    }
+
+    fn load_reviews(&mut self) -> Option<Effect> {
+        self.reviews.start_loading().then(|| {
+            self.statuses.start(LOADING_REVIEWS);
+            let remotes = self.remotes.items.iter();
+            Effect::LoadReviews(GithubRemote::of(
+                remotes.map(|remote| (remote.name.as_str(), remote.url.as_str())),
+                &self.config.services,
+            ))
+        })
+    }
+
+    fn reviews_loaded(&mut self, result: Result<Fetched<reviews::Loaded>, String>) -> Vec<Effect> {
+        self.statuses.stop(LOADING_REVIEWS);
+        let loaded = match result {
+            Ok(Fetched::PullRequests(loaded)) => Some(loaded),
+            Ok(Fetched::NoRemotes) => {
+                self.notice = Some("No remote is on GitHub with gh logged in to its host".into());
+                None
+            }
+            Ok(Fetched::AskBase(remotes)) => {
+                self.ask_for_github_base_remote(remotes);
+                None
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                None
+            }
+        };
+        let height = self.panel_height(Panel::Branches);
+        self.reviews.loaded(loaded, height);
+        if self.view(self.focused) == View::PullRequests {
+            return self.show_selected_diff();
+        }
+        vec![]
     }
 
     fn open_fixup_menu(&mut self) {
@@ -4955,10 +5056,11 @@ impl App {
         self.open_menu("Select base repository for pull requests", items);
     }
 
-    /// The pull request `G` opens: the selected branch's in the branches panel, else the
-    /// checked-out branch's.
+    /// The pull request `G` opens: the one selected, or the selected branch's in the branches
+    /// panel, else the checked-out branch's.
     fn pull_request_to_open(&self) -> Option<&PullRequest> {
         let branch = match self.view(self.focused) {
+            View::PullRequests => return Some(&self.reviews.list.selected()?.pull_request),
             View::LocalBranches => self.branches.selected(),
             _ => self.checked_out_branch(),
         }?;
@@ -4968,6 +5070,7 @@ impl App {
     /// Whether the main pane, focused, shows the diff of commits, which a pull request may show.
     fn shows_commit_diff(&self) -> bool {
         self.focused_pane == PaneId::Main
+            && self.view(self.focused) != View::PullRequests
             && self.main.shown.as_ref().is_some_and(|shown| {
                 matches!(
                     shown.request.source,
@@ -9275,6 +9378,7 @@ impl App {
                 (BranchesTab::Remotes, None) => View::Remotes,
                 (BranchesTab::Remotes, Some(_)) => View::RemoteBranches,
                 (BranchesTab::Tags, _) => View::Tags,
+                (BranchesTab::PullRequests, _) => View::PullRequests,
             },
             Panel::Commits => match self.commits_tab {
                 _ if self.commit_files_in(Panel::Commits) => View::CommitFiles,
@@ -9383,6 +9487,7 @@ impl App {
             View::RemoteBranches => &self.remote_branches.as_ref()?.branches,
             View::BranchCommits => &self.branch_commits.as_ref()?.commits,
             View::Tags => &self.tags,
+            View::PullRequests => &self.reviews.list,
             View::Commits => &self.commits,
             View::Reflog => &self.reflog,
             View::Stash => &self.stash,
@@ -9399,6 +9504,7 @@ impl App {
             View::RemoteBranches => &mut self.remote_branches.as_mut()?.branches,
             View::BranchCommits => &mut self.branch_commits.as_mut()?.commits,
             View::Tags => &mut self.tags,
+            View::PullRequests => &mut self.reviews.list,
             View::Commits => &mut self.commits,
             View::Reflog => &mut self.reflog,
             View::Stash => &mut self.stash,
@@ -10230,6 +10336,7 @@ impl App {
             View::LocalBranches | View::Remotes | View::RemoteBranches | View::Tags => {
                 return self.show_selected_branch();
             }
+            View::PullRequests => return self.show_selected_review(),
             View::Stash => {
                 let renderer = self.rendering_renderer();
                 let shown = self
@@ -10489,6 +10596,38 @@ impl App {
                 header: None,
             }),
         }
+    }
+
+    /// Renders the selected pull request's diff in the main pane, as GitHub shows it, once its
+    /// commits are here.
+    fn show_selected_review(&mut self) -> Vec<Effect> {
+        let renderer = self.rendering_renderer();
+        let merge_base = self.reviews.selected_merge_base().cloned();
+        let range = self
+            .reviews
+            .list
+            .selected()
+            .zip(merge_base.as_ref())
+            .and_then(|(selected, merge_base)| {
+                Some(Source::CommitRange {
+                    first: selected.base.clone(),
+                    parent: Some(merge_base.as_ref().ok()?.clone()),
+                    last: selected.head.clone(),
+                })
+            });
+        let shown = range.map(|range| (BString::default(), Vec::new(), range));
+        let mut effects = self.show_in_main(shown, renderer);
+        if let Some(Err(error)) = merge_base {
+            self.notice = Some(error);
+        } else if merge_base.is_none() && self.reviews.list.selected().is_some() {
+            self.main.loading = true;
+        }
+        effects.extend(
+            self.reviews
+                .start_fetching()
+                .map(Effect::FetchReviewCommits),
+        );
+        effects
     }
 
     /// Renders `shown`, the path selected, the paths to limit the diff to, and what it is shown
@@ -16540,6 +16679,229 @@ diff --git a/file1 b/file1
         assert_eq!(app.popup, None);
     }
 
+    /// Open pull request `number`, between commits `base` and `head` followed by its number.
+    fn reviewable(app: &App, number: u64) -> Reviewable {
+        let remotes = [("upstream", app.remotes.items[1].url.as_str())];
+        Reviewable {
+            repo: GithubRemote::of(remotes, &app.config.services)[0]
+                .repo
+                .clone(),
+            id: format!("PR_{number}"),
+            pull_request: fetched_pull_request("topic", "fork", number),
+            author: "contributor".into(),
+            base: "base".into(),
+            head: format!("head{number}"),
+        }
+    }
+
+    fn load_reviews(app: &mut App, numbers: &[u64]) -> Vec<Effect> {
+        let pull_requests = numbers.iter().map(|&it| reviewable(app, it)).collect();
+        app.update(Message::ReviewsLoaded(Ok(Fetched::PullRequests(
+            reviews::Loaded {
+                remote: "upstream".into(),
+                pull_requests,
+            },
+        ))))
+    }
+
+    fn review_commits(number: u64) -> reviews::Commits {
+        reviews::Commits {
+            remote: "upstream".into(),
+            base: "base".into(),
+            head: format!("head{number}"),
+        }
+    }
+
+    fn review_commits_fetched(
+        app: &mut App,
+        number: u64,
+        merge_base: Result<&str, &str>,
+    ) -> Vec<Effect> {
+        app.update(Message::ReviewCommitsFetched {
+            commits: review_commits(number),
+            merge_base: merge_base.map(Into::into).map_err(Into::into),
+        })
+    }
+
+    fn review_source(number: u64) -> Source {
+        Source::CommitRange {
+            first: "base".into(),
+            parent: Some("start".into()),
+            last: format!("head{number}"),
+        }
+    }
+
+    /// The pull requests tab, loading, over the remotes of `app_with_pull_requests`.
+    fn app_loading_reviews() -> App {
+        let mut app = app_with_pull_requests();
+        let effects = key(&mut app, "[");
+        assert_eq!(app.view(Panel::Branches), View::PullRequests);
+        let Some(Effect::LoadReviews(remotes)) = effects.last() else {
+            panic!("{effects:?}");
+        };
+        let remotes: Vec<_> = remotes.iter().map(|remote| &remote.name).collect();
+        assert_eq!(remotes, ["origin", "upstream"]);
+        app
+    }
+
+    /// The pull requests tab, showing the diff of the first of `numbers`.
+    fn app_reviewing(numbers: &[u64]) -> App {
+        let mut app = app_loading_reviews();
+        load_reviews(&mut app, numbers);
+        review_commits_fetched(&mut app, numbers[0], Ok("start"));
+        let request = pending_request(&app);
+        assert_eq!(request.source, review_source(numbers[0]));
+        rendered(
+            &mut app,
+            &request,
+            0,
+            plain_rows(&forty_hunks(&[]), 0),
+            true,
+        );
+        app
+    }
+
+    #[test]
+    fn diffs_the_selected_pull_request_once_its_commits_are_fetched() {
+        let mut app = app_loading_reviews();
+        assert_eq!(shown_status(&app).as_deref(), Some("Loading pull requests"));
+        assert!(app.reviews.awaits_list());
+        assert_eq!(
+            load_reviews(&mut app, &[7, 6, 5]),
+            [Effect::FetchReviewCommits(review_commits(7))]
+        );
+        assert_eq!(shown_status(&app), None);
+        assert!(!app.reviews.awaits_list());
+        assert!(app.main.loading);
+        let effects = review_commits_fetched(&mut app, 7, Ok("start"));
+        assert_eq!(render_into(&effects, PaneId::Main).source, review_source(7));
+
+        // Only the commits of the one stopped at are fetched, once those under way are.
+        assert_eq!(
+            key(&mut app, "j").last(),
+            Some(&Effect::FetchReviewCommits(review_commits(6)))
+        );
+        assert!(app.main.loading);
+        assert_eq!(key(&mut app, "j"), []);
+        assert_eq!(
+            review_commits_fetched(&mut app, 6, Ok("start")),
+            [Effect::FetchReviewCommits(review_commits(5))]
+        );
+        let effects = key(&mut app, "k");
+        assert_eq!(
+            render_into(&effects, PaneId::Main).source,
+            review_source(6),
+            "fetched already"
+        );
+    }
+
+    #[test]
+    fn says_why_a_pull_requests_commits_cannot_be_fetched_and_tries_again_once_asked_to() {
+        let mut app = app_loading_reviews();
+        load_reviews(&mut app, &[7, 6]);
+        assert_eq!(review_commits_fetched(&mut app, 7, Err("no network")), []);
+        assert_eq!(app.notice.as_deref(), Some("no network"));
+        assert!(!app.main.loading && app.main.shown.is_none());
+        key(&mut app, "j");
+        review_commits_fetched(&mut app, 6, Ok("start"));
+        assert_eq!(app.notice, None);
+        key(&mut app, "k");
+        assert_eq!(app.notice.as_deref(), Some("no network"));
+
+        let effects = key(&mut app, "R");
+        assert!(matches!(
+            &effects[..],
+            [Effect::Refresh, Effect::LoadReviews(_)]
+        ));
+        assert_eq!(
+            key(&mut app, "R"),
+            [Effect::Refresh],
+            "they are being loaded already"
+        );
+        assert_eq!(
+            load_reviews(&mut app, &[7, 6]),
+            [Effect::FetchReviewCommits(review_commits(7))]
+        );
+    }
+
+    #[test]
+    fn keeps_the_selected_pull_request_as_the_list_is_loaded_again() {
+        let mut app = app_reviewing(&[7, 6, 5]);
+        key(&mut app, "j");
+        load_reviews(&mut app, &[8, 5, 6, 7]);
+        let selected = |app: &App| {
+            let selected = app.reviews.list.selected();
+            selected.map(|it| it.pull_request.number)
+        };
+        assert_eq!(selected(&app), Some(6));
+        app.update(Message::ReviewsLoaded(Err("no network".into())));
+        assert_eq!(app.notice.as_deref(), Some("no network"));
+        assert_eq!(selected(&app), Some(6), "the last ones loaded stay");
+    }
+
+    #[test]
+    fn asks_which_remote_to_list_the_pull_requests_of() {
+        let mut app = app_loading_reviews();
+        app.update(Message::ReviewsLoaded(Ok(Fetched::NoRemotes)));
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("No remote is on GitHub with gh logged in to its host")
+        );
+        let Some(Effect::LoadReviews(remotes)) = key(&mut app, "R").pop() else {
+            panic!("not loaded again");
+        };
+        app.update(Message::ReviewsLoaded(Ok(Fetched::AskBase(remotes))));
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Menu(menu)) if menu.title == "Select base repository for pull requests"
+        ));
+        key(&mut app, "<enter>");
+        assert!(matches!(
+            &app.update(Message::GithubBaseRemoteSet(Ok(())))[..],
+            [Effect::Refresh, Effect::LoadReviews(_)]
+        ));
+    }
+
+    #[test]
+    fn opens_the_selected_pull_request_to_review_or_in_the_browser() {
+        let mut app = app_reviewing(&[7, 6]);
+        assert_eq!(hint_names(&app), ["Review", "Open in browser"]);
+        assert_eq!(app.pane_title(PaneId::Main), "Pull request #7 · PR 7");
+        assert_eq!(
+            key(&mut app, "G"),
+            [Effect::OpenLink(
+                "https://github.com/parent/repo/pull/7".into()
+            )]
+        );
+        key(&mut app, "<enter>");
+        assert!(app.main_focused);
+        // Its commits aren't the checked-out branch's, to discard lines of or open at a line.
+        let actions: Vec<_> = app
+            .bindings()
+            .0
+            .into_iter()
+            .map(|(_, action)| action)
+            .collect();
+        assert!(!actions.contains(&Action::DiscardLines));
+        assert!(!actions.contains(&Action::OpenPullRequestAtLine));
+    }
+
+    #[test]
+    fn filters_the_pull_requests_by_title_author_and_number() {
+        let mut app = app_reviewing(&[17, 26, 5]);
+        app.reviews.list.items[2].author = "somebody".into();
+        for (filter, shown) in [("PR 2", vec![26]), ("somebody", vec![5]), ("17", vec![17])] {
+            app.set_filter(Searched::View(View::PullRequests), filter, true);
+            let numbers: Vec<_> = app
+                .reviews
+                .list
+                .shown_from(0)
+                .map(|it| it.pull_request.number)
+                .collect();
+            assert_eq!(numbers, shown);
+        }
+    }
+
     #[test]
     fn shows_cached_pull_requests_until_a_fetch_answers() {
         let mut app = app_with_pull_requests();
@@ -17822,6 +18184,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_reflog_and_tags();
         key(&mut app, "3");
         key(&mut app, "[");
+        key(&mut app, "[");
         assert_eq!(app.view(Panel::Branches), View::Tags);
         let effects = key(&mut app, "<space>");
         assert_eq!(app.focused, Panel::Branches);
@@ -18405,6 +18768,8 @@ diff --git a/file1 b/file1
         key(&mut app, "3");
         assert_eq!(app.view(Panel::Branches), View::Tags);
         key(&mut app, "3");
+        assert_eq!(app.view(Panel::Branches), View::PullRequests);
+        key(&mut app, "3");
         assert_eq!(app.view(Panel::Branches), View::LocalBranches);
         key(&mut app, "2");
         assert_eq!(
@@ -18622,6 +18987,7 @@ diff --git a/file1 b/file1
     fn checks_out_deletes_and_pushes_a_tag() {
         let mut app = app_with_reflog_and_tags();
         key(&mut app, "3");
+        key(&mut app, "[");
         let effects = key(&mut app, "[");
         assert_eq!(app.branches_tab, BranchesTab::Tags);
         assert_eq!(log_render(&effects).as_deref(), Some("refs/tags/v1"));
@@ -18629,6 +18995,7 @@ diff --git a/file1 b/file1
             key(&mut app, "<space>").last(),
             Some(&Effect::Branch(BranchOp::Checkout("refs/tags/v1".into())))
         );
+        key(&mut app, "[");
         key(&mut app, "[");
         assert_eq!(
             app.view(Panel::Branches),
@@ -21063,6 +21430,7 @@ diff --git a/file1 b/file1
         let mut tags = app_with_reflog_and_tags();
         key(&mut tags, "3");
         key(&mut tags, "[");
+        key(&mut tags, "[");
         let mut reflog = app_with_reflog_and_tags();
         key(&mut reflog, "4");
         key(&mut reflog, "]");
@@ -22560,6 +22928,7 @@ index 1111111..2222222 100644
                     (View::LocalBranches, vec![]),
                     (View::Remotes, vec!["New remote"]),
                     (View::Tags, vec!["New tag"]),
+                    (View::PullRequests, vec![]),
                 ],
             ),
             ("4", vec![(View::Commits, vec![]), (View::Reflog, vec![])]),
@@ -23836,6 +24205,7 @@ index 1111111..2222222 100644
             ("Remotes", View::Remotes),
             ("Branches of a remote", View::RemoteBranches),
             ("Tags", View::Tags),
+            ("Pull requests", View::PullRequests),
             ("Commits", View::Commits),
             ("Commits of a branch or tag", View::BranchCommits),
             ("Files of a commit", View::CommitFiles),

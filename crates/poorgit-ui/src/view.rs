@@ -6,6 +6,7 @@ use poorgit_config::Keybinding;
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
+use poorgit_hosting::review::Reviewable;
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
@@ -249,9 +250,11 @@ fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
             .map(|commit_files| commit_file_lines(app, commit_files, area))
             .unwrap_or_default(),
         View::Reflog => reflog_lines(app, height),
-        View::LocalBranches | View::Remotes | View::RemoteBranches | View::Tags => {
-            branch_lines(app, height)
-        }
+        View::LocalBranches
+        | View::Remotes
+        | View::RemoteBranches
+        | View::Tags
+        | View::PullRequests => branch_lines(app, height),
         View::Stash => stash_lines(app, height),
     };
     let left = if app.focused == panel {
@@ -886,6 +889,10 @@ fn panel_title(app: &App, panel: Panel) -> Line<'static> {
                 app.branches_tab == BranchesTab::Remotes,
             ),
             ("Tags".into(), app.branches_tab == BranchesTab::Tags),
+            (
+                "Pull requests".into(),
+                app.branches_tab == BranchesTab::PullRequests,
+            ),
         ],
         (None, Panel::Commits) => vec![
             ("Commits".into(), app.commits_tab == CommitsTab::Commits),
@@ -1004,9 +1011,37 @@ fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
         .unwrap_or_default()
 }
 
-/// The branches panel's tab: the local branches, the remotes, or a remote's branches.
+/// An open pull request: the branches' mark for one, and its number in the colour of its state,
+/// its title and its author.
+fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
+    let pull_request = &review.pull_request;
+    Line::from(vec![
+        branches::pull_request_icon(pull_request, &app.theme, app.icons()),
+        Span::styled(
+            format!(" #{} ", pull_request.number),
+            Style::new().fg(branches::state_color(pull_request.state)),
+        ),
+        Span::styled(pull_request.title.clone(), app.theme.default_text),
+        Span::styled(
+            format!(" {}", review.author),
+            Style::new().fg(app.theme.palette.blue),
+        ),
+    ])
+}
+
+/// The branches panel's tab: the local branches, the remotes, a remote's branches, the tags or
+/// the open pull requests.
 fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
     match app.view(Panel::Branches) {
+        View::PullRequests if app.reviews.awaits_list() => {
+            vec![Line::styled("loading...", app.theme.default_text)]
+        }
+        View::PullRequests => app
+            .reviews
+            .list
+            .visible(height)
+            .map(|review| review_line(app, review))
+            .collect(),
         View::Tags => app
             .tags
             .visible(height)
@@ -2124,8 +2159,10 @@ mod tests {
     use crate::app::{CommitsOf, Effect, Message, Mouse, RemoteBranches, Snapshot};
     use crate::commits::GraphedCommits;
     use crate::list::RangeStart;
+    use crate::reviews::Loaded;
     use poorgit_config::Key;
     use poorgit_git::command_log::Logged;
+    use poorgit_hosting::github::{Checks, PullRequest, State};
     use poorgit_renderer::Update;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -2365,6 +2402,51 @@ mod tests {
         Ok((0..height)
             .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
             .collect())
+    }
+
+    #[test]
+    fn lists_the_open_pull_requests_once_they_are_loaded() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.branches_tab = BranchesTab::PullRequests;
+        app.reviews.start_loading();
+        let panel = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
+            let area = inner(app.areas().panel(Panel::Branches));
+            let row = screen(app, 120, 40)?.swap_remove(area.y.into());
+            let text: String = row
+                .chars()
+                .skip(area.x.into())
+                .take(area.width.into())
+                .collect();
+            Ok(text.trim_end().to_owned())
+        };
+        assert_eq!(panel(&app)?, "loading...");
+        let remote = "git@github.com:me/repo.git";
+        let pull_request = Reviewable {
+            repo: poorgit_hosting::HostedRepo::of_remote(remote, &Default::default())?,
+            id: "PR_7".into(),
+            pull_request: PullRequest {
+                head_ref_name: "topic".into(),
+                head_owner: "me".into(),
+                number: 7,
+                title: "Add feature".into(),
+                state: State::Open,
+                checks: Some(Checks::Success),
+                url: "https://github.com/me/repo/pull/7".into(),
+            },
+            author: "contributor".into(),
+            base: "base".into(),
+            head: "head".into(),
+        };
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![pull_request],
+            }),
+            5,
+        );
+        assert_eq!(panel(&app)?, "✓ #7 Add feature contributor");
+        Ok(())
     }
 
     fn app_with_file(short_status: [u8; 2], width: u16, height: u16) -> App {

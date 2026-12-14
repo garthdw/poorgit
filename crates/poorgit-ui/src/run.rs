@@ -50,6 +50,7 @@ use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pull_requests::Fetched;
+use crate::reviews;
 use crate::view;
 
 /// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.
@@ -1035,6 +1036,39 @@ impl Runner {
                         let error = format!("Error caching pull requests: {error:#}");
                         send(&sender, Message::CommandLogged(Logged::Command(error)));
                     }
+                });
+            }
+            Effect::LoadReviews(remotes) => {
+                let repo = self.repo.clone();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let loaded = fetch_from_base(
+                        remotes,
+                        || lock(&repo).github_base_remote(),
+                        |gh, base| {
+                            Ok(reviews::Loaded {
+                                remote: base.name.clone(),
+                                pull_requests: gh.reviewable(&base.repo)?,
+                            })
+                        },
+                    );
+                    send(&sender, Message::ReviewsLoaded(loaded.map_err(error_text)));
+                });
+            }
+            Effect::FetchReviewCommits(commits) => {
+                let commands = self.commands.clone();
+                let ask = self.ask_for_credentials();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let reviews::Commits { remote, base, head } = &commits;
+                    let merge_base = commands
+                        .fetch_merge_base(remote, base, head, ask)
+                        .map_err(error_text);
+                    let fetched = Message::ReviewCommitsFetched {
+                        commits,
+                        merge_base,
+                    };
+                    send(&sender, fetched);
                 });
             }
             Effect::SetGithubBaseRemote(remote) => self.with_repo(move |repo, _| {
