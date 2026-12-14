@@ -976,10 +976,7 @@ fn stash_lines(app: &App, height: usize) -> Vec<Line<'static>> {
         .visible(height)
         .map(|StashEntry(entry)| {
             let mut spans = vec![
-                Span::styled(
-                    format!("{:<3}", branches::time_ago(entry.timestamp)),
-                    Style::new().fg(app.theme.palette.cyan),
-                ),
+                branches::recency(entry.timestamp, &app.theme),
                 Span::raw(" "),
             ];
             spans.extend(icon_before(
