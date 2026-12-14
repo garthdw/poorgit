@@ -886,8 +886,28 @@ fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
     Line::from_iter(label.into_iter().chain([Span::raw(app.pane_title(pane))]))
 }
 
-/// The panel's jump label and title; the branches panel's tabs, the shown one highlighted as
-/// lazygit's window title has them.
+/// The titles of `tabs`, the shown one highlighted as lazygit's window title has it.
+fn tab_spans(app: &App, tabs: Vec<(String, bool)>) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, (title, shown)) in tabs.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" - "));
+        }
+        spans.push(if shown {
+            Span::styled(
+                title,
+                Style::new()
+                    .fg(app.theme.palette.green)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::raw(title)
+        });
+    }
+    spans
+}
+
+/// The panel's jump label and title, or its tabs.
 fn panel_title(app: &App, panel: Panel) -> Line<'static> {
     let number = jump_label(
         app,
@@ -935,23 +955,7 @@ fn panel_title(app: &App, panel: Panel) -> Line<'static> {
         ],
         (None, _) => vec![(app.panel_title(panel).to_owned(), false)],
     };
-    let mut spans: Vec<Span> = number.into_iter().collect();
-    for (index, (title, shown)) in tabs.into_iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::raw(" - "));
-        }
-        spans.push(if shown {
-            Span::styled(
-                title,
-                Style::new()
-                    .fg(app.theme.palette.green)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            Span::raw(title)
-        });
-    }
-    Line::from(spans)
+    Line::from_iter(number.into_iter().chain(tab_spans(app, tabs)))
 }
 
 /// The worktrees, as lazygit's `GetWorktreeDisplayString`: `*` by the one open, then each
@@ -2091,6 +2095,31 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
     }
 }
 
+/// Who wrote something on GitHub.
+fn author_span(author: &str, theme: &Theme) -> Span<'static> {
+    let author = match author {
+        // As GitHub names a deleted account.
+        "" => "ghost",
+        author => author,
+    };
+    Span::styled(
+        author.to_owned(),
+        Style::new().fg(theme.palette.blue).bold(),
+    )
+}
+
+/// The Markdown `text` in rows of at most `width` columns.
+fn markdown_rows(text: &str, width: usize, theme: &Theme, tab_width: u16) -> Vec<Line<'static>> {
+    let text: Vec<_> = text
+        .lines()
+        .map(|line| expand_tabs(line, tab_width))
+        .collect();
+    wrap(text.join("\n").trim_end(), width)
+        .into_iter()
+        .map(|row| Line::styled(row, theme.default_text))
+        .collect()
+}
+
 /// The rows a thread is read in, at most `width` columns wide: each comment under who wrote it.
 fn thread_rows(thread: &Thread, width: usize, theme: &Theme, tab_width: u16) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
@@ -2098,16 +2127,8 @@ fn thread_rows(thread: &Thread, width: usize, theme: &Theme, tab_width: u16) -> 
         if !rows.is_empty() {
             rows.push(Line::default());
         }
-        let author = match comment.author.as_str() {
-            // As GitHub names a deleted account.
-            "" => "ghost",
-            author => author,
-        };
         let mut heading = vec![
-            Span::styled(
-                author.to_owned(),
-                Style::new().fg(theme.palette.blue).bold(),
-            ),
+            author_span(&comment.author, theme),
             Span::styled(
                 format!(" {} ago", branches::time_ago(comment.created)),
                 theme.inactive_border,
@@ -2120,16 +2141,7 @@ fn thread_rows(thread: &Thread, width: usize, theme: &Theme, tab_width: u16) -> 
             ));
         }
         rows.push(Line::from(heading));
-        let body: Vec<_> = comment
-            .body
-            .lines()
-            .map(|line| expand_tabs(line, tab_width))
-            .collect();
-        let body = wrap(body.join("\n").trim_end(), width);
-        rows.extend(
-            body.into_iter()
-                .map(|row| Line::styled(row, theme.default_text)),
-        );
+        rows.extend(markdown_rows(&comment.body, width, theme, tab_width));
     }
     rows
 }
