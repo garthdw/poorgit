@@ -45,6 +45,8 @@ Library crates name their root after the crate (`[lib] path = "src/poorgit_term.
 
 As in [brew-changes-rs](https://github.com/garthdw/brew-changes-rs), the app is a pure `update(Message) -> Vec<Effect>` over its state, tested without a terminal. The run loop executes effects on tokio and feeds their results back as messages.
 
+Quitting waits for effects on tokio's blocking threads, so that a commit or push isn't cut off halfway. An effect that may be slow and only fetches something to show, such as the background fetch or a query to GitHub, runs through `spawn_detached` instead, and stops when poorgit quits.
+
 ```mermaid
 flowchart LR
   input[Keys, mouse, timers] -- Message --> update["App::update"]

@@ -560,15 +560,16 @@ impl Runner {
     }
 
     /// Asks the user for a credential in a popup, and waits for the answer, or for nothing if
-    /// another command asks meanwhile.
+    /// another command asks meanwhile or poorgit quits.
     fn ask_for_credentials(
         &self,
     ) -> impl FnMut(poorgit_git::Credential) -> Option<String> + Send + 'static {
-        let answers = self.credential_answer.clone();
+        // Weak, for quitting to drop the sender of an answer that will never come.
+        let answers = Arc::downgrade(&self.credential_answer);
         let sender = self.sender.clone();
         move |credential| {
             let (answer, answered) = std::sync::mpsc::channel();
-            *lock(&answers) = Some(answer);
+            *lock(&*answers.upgrade()?) = Some(answer);
             send(&sender, Message::CredentialRequested(credential));
             answered.recv().ok()
         }
@@ -996,7 +997,7 @@ impl Runner {
             Effect::FindAgents { comment, worktrees } => {
                 let commands = self.agents.clone();
                 let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
+                spawn_detached(move || {
                     let mut found = poorgit_agents::find(&comment.workdir, &worktrees);
                     found.agents.extend(commands.iter().map(|agent| Agent {
                         name: agent.name.clone(),
@@ -1058,7 +1059,7 @@ impl Runner {
                 let repo = self.repo.clone();
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
+                spawn_detached(move || {
                     let gh = Gh::from_env();
                     let fetched = gh.fetch_from_base(
                         fetch.remotes,
@@ -1083,7 +1084,7 @@ impl Runner {
             Effect::LoadReviews(remotes) => {
                 let repo = self.repo.clone();
                 let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
+                spawn_detached(move || {
                     let gh = Gh::from_env();
                     let loaded = gh.fetch_from_base(
                         remotes,
@@ -1102,7 +1103,7 @@ impl Runner {
                 let commands = self.commands.clone();
                 let ask = self.ask_for_credentials();
                 let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
+                spawn_detached(move || {
                     let reviews::Commits { remote, base, head } = &commits;
                     let merge_base = commands
                         .fetch_merge_base(remote, base, head, ask)
@@ -1116,7 +1117,7 @@ impl Runner {
             }
             Effect::LoadReviewThreads(pull_request) => {
                 let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
+                spawn_detached(move || {
                     let threads = Gh::from_env().threads(&pull_request).map_err(error_text);
                     let id = pull_request.id;
                     send(&sender, Message::ReviewThreadsLoaded { id, threads });
@@ -1167,7 +1168,7 @@ impl Runner {
             Effect::Probe(renderer) => {
                 let sender = self.sender.clone();
                 let git = self.git.clone();
-                tokio::task::spawn_blocking(move || {
+                spawn_detached(move || {
                     let speaks = git.diff_renderers.get(renderer).is_some_and(speaks_osc1717);
                     send(&sender, Message::Probed { renderer, speaks });
                 });
@@ -1176,7 +1177,7 @@ impl Runner {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 let git = self.git.clone();
-                tokio::task::spawn_blocking(move || {
+                spawn_detached(move || {
                     let report = find_consumers(&git, &workdir, &request).map_err(error_text);
                     send(&sender, Message::FoundConsumers { request, report });
                 });
@@ -1271,7 +1272,7 @@ impl Runner {
         let repo = self.repo.clone();
         let sender = self.sender.clone();
         let fetch_all = self.git.fetch_all;
-        tokio::task::spawn_blocking(move || {
+        spawn_detached(move || {
             // As lazygit's `FetchBackgroundCmdObj`, which isn't logged.
             let command = GitCommand {
                 logged: false,
@@ -1304,11 +1305,17 @@ fn edit_command(
     Ok(os.edit(&config::user_shell(), &editor, &paths, line))
 }
 
+/// Runs `job` on a thread that quitting doesn't wait for, as it does for tokio's blocking ones: for
+/// what may be slow, such as the network, and loses nothing by being cut off.
+fn spawn_detached(job: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(job);
+}
+
 /// Runs `command` in the user's shell while poorgit carries on, saying so if it fails.
 fn run_in_background(sender: &Sender, command: String) {
     let sender = sender.clone();
-    // Not one of tokio's threads, which quitting would wait for: the command may be an editor.
-    std::thread::spawn(move || {
+    // The command may be an editor.
+    spawn_detached(move || {
         // Not a pipe, which an application the command leaves running would hold open, and be
         // killed for writing to once poorgit quits.
         let result = tempfile::tempfile()
@@ -2682,17 +2689,63 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn quits_while_an_editor_is_open() -> Result<()> {
-        let (channel, _receiver) = mpsc::unbounded_channel();
+    /// Checks that poorgit quits without waiting for what `start` starts, which takes 3 seconds.
+    fn assert_quits_during(start: impl FnOnce()) -> Result<()> {
         let runtime = tokio::runtime::Runtime::new()?;
         runtime.block_on(async {
-            run_in_background(&Sender { channel, repo: 0 }, "sleep 3".into());
+            start();
             tokio::time::sleep(Duration::from_millis(200)).await;
         });
         let quitting = Instant::now();
         drop(runtime);
         assert!(quitting.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn quits_while_an_editor_is_open() -> Result<()> {
+        let (channel, _receiver) = mpsc::unbounded_channel();
+        assert_quits_during(|| run_in_background(&Sender { channel, repo: 0 }, "sleep 3".into()))
+    }
+
+    #[test]
+    fn quits_while_fetching_in_the_background() -> Result<()> {
+        let (dir, repo) = repo_with("one\n", "one\n")?;
+        git(dir.path(), &["remote", "add", "origin", "."])?;
+        let slow = "touch fetching; sleep 3;";
+        git(dir.path(), &["config", "remote.origin.uploadpack", slow])?;
+        let runner = runner(repo);
+        assert_quits_during(|| runner.fetch_in_background())?;
+        assert!(dir.path().join("fetching").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn stops_waiting_for_a_credential_on_quitting() -> Result<()> {
+        let (_dir, repo) = repo_with("one\n", "one\n")?;
+        let (channel, mut requests) = mpsc::unbounded_channel();
+        let runner = Runner {
+            sender: Sender { channel, repo: 0 },
+            ..runner(repo)
+        };
+        let mut ask = runner.ask_for_credentials();
+        let (answered, answers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The second is asked for once poorgit has quit.
+            for _ in 0..2 {
+                if answered
+                    .send(ask(poorgit_git::Credential::Password))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        assert!(requests.blocking_recv().is_some());
+        drop(runner);
+        for _ in 0..2 {
+            assert_eq!(answers.recv_timeout(Duration::from_secs(5))?, None);
+        }
         Ok(())
     }
 
