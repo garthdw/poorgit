@@ -1,5 +1,7 @@
 //! Text typed into a popup, edited with the keys of lazygit's editor (gocui's `SimpleEditor`).
 
+use std::ops::Range;
+
 use poorgit_config::{Key, KeyCode};
 use ratatui::text::Line;
 
@@ -58,57 +60,42 @@ impl TextInput {
         let alt = |character| key.alt && !key.ctrl && key.code == KeyCode::Char(character);
         match key.code {
             _ if ctrl('w') || (key.ctrl && key.code == KeyCode::Backspace) => {
-                let start = self.word_start();
-                self.text.replace_range(start..self.cursor, "");
-                self.cursor = start;
+                self.delete(self.word_start()..self.cursor);
             }
             _ if alt('d') || (key.ctrl && key.code == KeyCode::Delete) => {
-                let end = self.word_end();
-                self.text.replace_range(self.cursor..end, "");
+                self.delete(self.cursor..self.word_end());
             }
-            KeyCode::Backspace => self.delete_before(),
-            _ if ctrl('h') => self.delete_before(),
-            KeyCode::Delete => self.delete_after(),
-            _ if ctrl('d') => self.delete_after(),
+            code if code == KeyCode::Backspace || ctrl('h') => {
+                self.delete(self.previous_boundary()..self.cursor);
+            }
+            code if code == KeyCode::Delete || ctrl('d') => {
+                self.delete(self.cursor..self.next_boundary());
+            }
             KeyCode::Up if plain => self.move_line(-1),
             KeyCode::Down if plain => self.move_line(1),
-            KeyCode::Left if key.ctrl => self.cursor = self.word_start(),
-            _ if alt('b') => self.cursor = self.word_start(),
-            KeyCode::Left => self.cursor = self.previous_boundary(),
-            _ if ctrl('b') => self.cursor = self.previous_boundary(),
-            KeyCode::Right if key.ctrl => self.cursor = self.word_end(),
-            _ if alt('f') => self.cursor = self.word_end(),
-            KeyCode::Right => self.cursor = self.next_boundary(),
-            _ if ctrl('f') => self.cursor = self.next_boundary(),
+            code if (code == KeyCode::Left && key.ctrl) || alt('b') => {
+                self.cursor = self.word_start();
+            }
+            code if code == KeyCode::Left || ctrl('b') => self.cursor = self.previous_boundary(),
+            code if (code == KeyCode::Right && key.ctrl) || alt('f') => {
+                self.cursor = self.word_end();
+            }
+            code if code == KeyCode::Right || ctrl('f') => self.cursor = self.next_boundary(),
             KeyCode::Enter if plain && self.multiline => self.insert("\n"),
-            _ if ctrl('u') => {
-                let start = self.line_start();
-                self.text.replace_range(start..self.cursor, "");
-                self.cursor = start;
-            }
-            _ if ctrl('k') => {
-                let end = self.line_end();
-                self.text.replace_range(self.cursor..end, "");
-            }
-            KeyCode::Home => self.cursor = self.line_start(),
-            _ if ctrl('a') => self.cursor = self.line_start(),
-            KeyCode::End => self.cursor = self.line_end(),
-            _ if ctrl('e') => self.cursor = self.line_end(),
+            _ if ctrl('u') => self.delete(self.line_start()..self.cursor),
+            _ if ctrl('k') => self.delete(self.cursor..self.line_end()),
+            code if code == KeyCode::Home || ctrl('a') => self.cursor = self.line_start(),
+            code if code == KeyCode::End || ctrl('e') => self.cursor = self.line_end(),
             KeyCode::Char(character) if plain => self.insert(character.encode_utf8(&mut [0; 4])),
             _ => return false,
         }
         true
     }
 
-    fn delete_before(&mut self) {
-        let start = self.previous_boundary();
-        self.text.replace_range(start..self.cursor, "");
-        self.cursor = start;
-    }
-
-    fn delete_after(&mut self) {
-        let end = self.next_boundary();
-        self.text.replace_range(self.cursor..end, "");
+    /// Deletes `range`, which starts or ends at the cursor.
+    fn delete(&mut self, range: Range<usize>) {
+        self.cursor = range.start;
+        self.text.replace_range(range, "");
     }
 
     fn previous_boundary(&self) -> usize {
