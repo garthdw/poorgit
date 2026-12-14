@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
@@ -40,6 +40,8 @@ pub mod test_support {
 
     use anyhow::{Result, ensure};
 
+    use crate::git_program;
+
     pub const ISOLATED: [(&str, &str); 6] = [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -51,7 +53,7 @@ pub mod test_support {
 
     /// git in `dir`, isolated, with local submodules allowed.
     pub fn git_command(dir: &Path) -> Command {
-        let mut command = Command::new("git");
+        let mut command = Command::new(git_program());
         command
             .current_dir(dir)
             .args(["-c", "protocol.file.allow=always"])
@@ -161,24 +163,59 @@ impl DiffOptions {
     }
 }
 
-/// The `git` to run: the one on `PATH`, or the one behind it where that is macOS's
-/// `/usr/bin/git`, which takes longer to find the real git than most commands take to run.
-fn git_program() -> &'static OsStr {
-    static PROGRAM: LazyLock<OsString> =
-        LazyLock::new(|| git_behind_shim().unwrap_or_else(|| "git".into()));
-    &PROGRAM
+static PROGRAM: OnceLock<OsString> = OnceLock::new();
+
+/// Runs `program`, a path or a name on `PATH`, as git from now on. For startup, before anything has
+/// run git.
+pub fn use_git(program: &str) -> Result<()> {
+    let found = if program.contains('/') {
+        // git runs in the repository, which a relative path would be looked for in.
+        Path::new(program).is_absolute() && Path::new(program).is_file()
+    } else {
+        on_path(program).is_some()
+    };
+    anyhow::ensure!(
+        found,
+        "`git.path` is '{program}', which isn't a program on PATH or the full path of one"
+    );
+    PROGRAM
+        .set(program.into())
+        .map_err(|_| anyhow::anyhow!("git has been run already"))
+}
+
+/// The git to run: the one `use_git` chose, or the one on `PATH` or `in_place_of` it.
+pub fn git_program() -> &'static OsStr {
+    PROGRAM.get_or_init(|| {
+        let prefixes = ["/opt/homebrew", "/usr/local"];
+        in_place_of(on_path("git").as_deref(), prefixes.map(Path::new))
+            .unwrap_or_else(|| "git".into())
+    })
+}
+
+fn on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join(program))
+        .find(|path| path.is_file())
+}
+
+/// The git to run in place of the one at `on_path` where that is macOS's `/usr/bin/git`, which
+/// takes longer to find the real git than most commands take to run: Homebrew's, under one of
+/// `prefixes`, or the real one.
+fn in_place_of<'a>(
+    on_path: Option<&Path>,
+    prefixes: impl IntoIterator<Item = &'a Path>,
+) -> Option<OsString> {
+    if !cfg!(target_os = "macos") || on_path != Some(Path::new("/usr/bin/git")) {
+        return None;
+    }
+    let homebrew = prefixes
+        .into_iter()
+        .map(|prefix| prefix.join("opt/git/bin/git"))
+        .find(|git| git.is_file());
+    homebrew.map(Into::into).or_else(git_behind_shim)
 }
 
 fn git_behind_shim() -> Option<OsString> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let on_path = std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join("git"))
-        .find(|git| git.is_file())?;
-    if on_path != Path::new("/usr/bin/git") {
-        return None;
-    }
     let found = Command::new("xcrun")
         .args(["--find", "git"])
         .output()
@@ -2015,14 +2052,43 @@ mod tests {
     }
 
     #[test]
-    fn runs_the_git_on_path_without_macos_shim() -> Result<()> {
-        let version = |program: &OsStr| anyhow::Ok(Command::new(program).arg("version").output()?);
-        assert_eq!(
-            version(git_program())?.stdout.as_bstr(),
-            version("git".as_ref())?.stdout.as_bstr()
-        );
-        assert!(!cfg!(target_os = "macos") || git_program() != "/usr/bin/git");
+    fn runs_a_git_on_path_that_isnt_macos_shim() -> Result<()> {
+        let homebrew = tempfile::tempdir()?;
+        let git = homebrew.path().join("opt/git/bin/git");
+        std::fs::create_dir_all(git.parent().context("no directory")?)?;
+        std::fs::write(&git, "")?;
+        for on_path in [Some(Path::new("/nix/bin/git")), None] {
+            assert_eq!(in_place_of(on_path, [homebrew.path()]), None);
+        }
         Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn runs_homebrews_git_or_the_real_one_in_place_of_macos_shim() -> Result<()> {
+        let shim = Some(Path::new("/usr/bin/git"));
+        let homebrew = tempfile::tempdir()?;
+        let real = in_place_of(shim, [homebrew.path()]).context("no git")?;
+        assert_ne!(real, "/usr/bin/git");
+        assert!(Command::new(&real).arg("version").status()?.success());
+
+        let git = homebrew.path().join("opt/git/bin/git");
+        std::fs::create_dir_all(git.parent().context("no directory")?)?;
+        std::fs::write(&git, "")?;
+        let found = in_place_of(shim, [Path::new("/nowhere"), homebrew.path()]);
+        assert_eq!(found, Some(git.into()));
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_a_git_that_isnt_there() {
+        for program in ["no-such-git", "/no/such/git", "./git", "/", ""] {
+            let error = use_git(program).expect_err(program).to_string();
+            assert!(
+                error.contains(&format!("`git.path` is '{program}'")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -2513,7 +2579,7 @@ mod tests {
     ) -> Result<String> {
         let paths: Vec<&BStr> = paths.iter().map(|path| path.as_bytes().as_bstr()).collect();
         let command = repo.commands().diff_command(&paths, side, options)?;
-        let output = Command::new("git")
+        let output = Command::new(git_program())
             .current_dir(&command.workdir)
             .args(&command.args)
             .output()?;
@@ -2599,7 +2665,7 @@ mod tests {
         let show = |paths: &[&str]| -> Result<String> {
             let paths: Vec<&BStr> = paths.iter().map(|path| path.as_bytes().as_bstr()).collect();
             let command = repo.commands().show_command("HEAD", &paths, &plain)?;
-            let output = Command::new("git")
+            let output = Command::new(git_program())
                 .current_dir(&command.workdir)
                 .args(&command.args)
                 .output()?;
@@ -2643,7 +2709,7 @@ mod tests {
                 &["a".as_bytes().as_bstr()],
                 &plain,
             )?;
-            let output = Command::new("git")
+            let output = Command::new(git_program())
                 .current_dir(&command.workdir)
                 .args(&command.args)
                 .output()?;
@@ -2681,7 +2747,7 @@ mod tests {
             let command = repo
                 .commands()
                 .range_diff_command(parent, &third.hash, &plain);
-            let output = Command::new("git")
+            let output = Command::new(git_program())
                 .current_dir(&command.workdir)
                 .args(&command.args)
                 .output()?;
@@ -2718,7 +2784,7 @@ mod tests {
     }
 
     fn index_content(scratch: &Scratch, path: &str) -> Result<String> {
-        let output = Command::new("git")
+        let output = Command::new(git_program())
             .current_dir(scratch.path())
             .args(["show", &format!(":{path}")])
             .output()?;
@@ -2899,7 +2965,7 @@ mod tests {
     }
 
     fn log(scratch: &Scratch) -> Result<String> {
-        let output = Command::new("git")
+        let output = Command::new(git_program())
             .current_dir(scratch.path())
             .args(["log", "--format=%B--"])
             .output()?;
@@ -3190,7 +3256,7 @@ mod tests {
                 ],
                 "{init_args:?}"
             );
-            let log = Command::new("git")
+            let log = Command::new(git_program())
                 .current_dir(clone.path())
                 .args(["log", "--format=%H %P %an %ae %at"])
                 .output()?;
@@ -3362,7 +3428,7 @@ mod tests {
                 .collect())
         };
         let git = |args: &[&str]| -> Result<Vec<String>> {
-            let output = Command::new("git")
+            let output = Command::new(git_program())
                 .current_dir(scratch.path())
                 .args(args)
                 .output()?;
@@ -3950,7 +4016,7 @@ mod tests {
                     ..diff_options()
                 },
             );
-            let output = Command::new("git")
+            let output = Command::new(git_program())
                 .current_dir(&show.workdir)
                 .args(&show.args)
                 .output()?;
@@ -4093,7 +4159,7 @@ mod tests {
             );
             repo.push_tag_command("origin", "annotated")
                 .run_with_credentials(|_| None)?;
-            let pushed = Command::new("git")
+            let pushed = Command::new(git_program())
                 .current_dir(upstream.path())
                 .args(["tag", "--list"])
                 .output()?;
@@ -4302,7 +4368,7 @@ mod tests {
         for delete in repo.delete_remote_branches_commands(&[feature]) {
             delete.run_with_credentials(|_| None)?;
         }
-        let left = Command::new("git")
+        let left = Command::new(git_program())
             .current_dir(upstream.path())
             .args(["branch", "--format=%(refname:short)"])
             .output()?;

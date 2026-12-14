@@ -63,8 +63,9 @@ libgit2 2.0's release candidate is no faster, but reads reftable and SHA-256 rep
   `git status` take 34 ms rather than 17 ms, so poorgit doesn't write such an index. A split one
   it does write whole, since gix doesn't say that it was split; that cost nothing measurable.
 - **macOS's `/usr/bin/git`** finds the real git on each call: 7.2 ms for `git --version`, to the
-  real git's 3.5 ms. poorgit finds it once. It also sets `SDKROOT`, `CPATH`, `LIBRARY_PATH` and
-  `MANPATH`, which the hooks of commands run from poorgit therefore don't get.
+  real git's 3.5 ms. poorgit and its tests run Homebrew's instead, or find the real one once
+  (`git_program`). Apple's also sets `SDKROOT`, `CPATH`, `LIBRARY_PATH` and `MANPATH`, which the
+  hooks of commands run from poorgit therefore don't get.
 
 ## Profiling
 

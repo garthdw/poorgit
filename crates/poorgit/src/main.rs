@@ -73,6 +73,10 @@ fn main() -> Result<()> {
         Some(config_path) => poorgit_config::load(&config_path)?,
         None => poorgit_config::Loaded::default(),
     };
+    let git = &config.config.git.path;
+    if !git.is_empty() {
+        poorgit_git::use_git(git)?;
+    }
     run(
         Repo::open(&path)?,
         config,
