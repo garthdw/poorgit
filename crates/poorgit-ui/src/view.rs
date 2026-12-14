@@ -1538,18 +1538,8 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         };
         frame.render_widget(Paragraph::new(marks), gutter.intersection(inner(area)));
     }
-    // Only the pane with focus shows its selection, as in lazygit.
-    if let Some((selection, shown)) = pane
-        .selection
-        .filter(|_| app.main_focused && app.focused_pane == id)
-        .zip(pane.shown.as_ref())
-    {
-        let visible = pane.offset..pane.offset + height;
-        let selected = shown.screen_rows(selection.rows());
-        for row in selected.start.max(visible.start)..selected.end.min(visible.end) {
-            let row = row - pane.offset;
-            highlight_row(frame, inner(area), row, app.theme.selected_line);
-        }
+    for row in selected_in_view(app, id, height).unwrap_or_default() {
+        highlight_row(frame, inner(area), row, app.theme.selected_line);
     }
     if let Some((search, cursor)) = app.search(Searched::Pane(id))
         && let Some(area) = app.diff_area(id)
@@ -2163,6 +2153,18 @@ pub fn thread_page_and_limit(
     let (popup, rows) = thread_layout(area, thread, theme, tab_width);
     let page = popup.height.saturating_sub(2).max(1).into();
     (page, scroll_limit(popup, rows.len()))
+}
+
+/// The rows that the selection of `id` takes of its view `height` rows tall, from the view's top.
+/// Only the pane with focus shows its selection, as in lazygit.
+fn selected_in_view(app: &App, id: PaneId, height: usize) -> Option<Range<usize>> {
+    let pane = app.pane(id);
+    let selection = pane
+        .selection
+        .filter(|_| app.main_focused && app.focused_pane == id)?;
+    let selected = pane.shown.as_ref()?.screen_rows(selection.rows());
+    let in_view = |row: usize| row.saturating_sub(pane.offset).min(height);
+    Some(in_view(selected.start)..in_view(selected.end))
 }
 
 /// The thread being read, under where it is, and which of how many it is where there are more.
