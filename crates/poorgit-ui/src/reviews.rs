@@ -2,7 +2,7 @@
 //! (`docs/contributing/internals/pull-requests.md`).
 
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_hosting::github::DiffLine;
@@ -223,6 +223,14 @@ impl Mark {
             state: thread.state(),
         })
     }
+}
+
+/// The rows from the first to the last that `thread` is on, of those showing `lines`.
+pub fn rows_of(thread: &Thread, lines: &[Vec<Shown>]) -> Option<Range<usize>> {
+    let is_on = |lines: &Vec<Shown>| Mark::of(thread, lines).is_some();
+    let first = lines.iter().position(is_on)?;
+    let last = lines.iter().rposition(is_on)?;
+    Some(first..last + 1)
 }
 
 /// Whether a comment at `place` ends on `line` of its file, if it is on it.
