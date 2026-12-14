@@ -71,13 +71,13 @@ A mark beside the diff shows each comment: `●` on the line that it ends on, wh
 | Blue | Submitted, and not resolved. |
 | Grey | Resolved. |
 
-To read the comments on a line, select it and press `<enter>`. Each shows who wrote it and how long ago, with the replies below it. poorgit shows the Markdown source.
+To read the comments on a line, select it and press `<enter>`. Each shows who wrote it and how long ago, with the replies below it. poorgit shows the Markdown source, and highlights the lines that the comment is on.
 
 | Key | Action |
 |-----|--------|
 | `j`, `k` | Scroll. |
 | `,`, `.` | Scroll by a page. |
-| `<left>`, `<right>` | Show the previous or next comment, if the selection has several, and select its lines. |
+| `<left>`, `<right>` | Show the previous or next comment, if the selection has several. |
 | `<esc>` | Close. |
 
 To delete a pending comment or reply, select a line that it is on and press `d`. poorgit shows the comment and asks first.

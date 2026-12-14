@@ -4000,7 +4000,7 @@ impl App {
             Action::StageChangeUnit => return self.stage_by_entity(true),
             Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
-            Action::ReadComments => self.read_selected_threads(),
+            Action::ReadComments => return self.read_selected_threads(),
             Action::Comment => return self.write_comment(),
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
@@ -4852,13 +4852,18 @@ impl App {
             .collect()
     }
 
-    fn read_selected_threads(&mut self) {
-        let threads = self.selected_threads().into_iter().cloned().collect();
+    fn read_selected_threads(&mut self) -> Vec<Effect> {
+        let threads: Vec<_> = self.selected_threads().into_iter().cloned().collect();
+        let Some(first) = threads.first().cloned() else {
+            return vec![];
+        };
         self.open(Popup::Threads(ThreadReader {
             threads,
             shown: 0,
             offset: 0,
+            before: self.main.place(),
         }));
+        self.select_thread(&first)
     }
 
     /// Selects the rows of the pull request's diff that `thread` is on.
@@ -8970,6 +8975,7 @@ impl App {
                 (reader.shown + 1).min(last)
             } else {
                 if keys.return_.contains(key) || keys.confirm.contains(key) {
+                    self.main.go_back(reader.before);
                     self.popup = None;
                 }
                 return vec![];
@@ -17542,7 +17548,7 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn selects_the_lines_of_the_thread_gone_to() {
+    fn selects_the_lines_of_the_thread_shown() {
         use poorgit_hosting::github::DiffLine::New;
         let mut app = app_reviewing(&[7]);
         key(&mut app, "<enter>");
@@ -17555,20 +17561,23 @@ diff --git a/file1 b/file1
         assert!(first_marked < row);
 
         let before = selected(&app, PaneId::Main);
+        let line_selected = Some((row..row + 1, selection::Mode::Line));
+        assert_ne!(before, line_selected);
         key(&mut app, "<enter>");
-        key(&mut app, "h");
-        assert_eq!(selected(&app, PaneId::Main), before);
+        assert_eq!(selected(&app, PaneId::Main), line_selected);
         let rows = |app: &App| selected(app, PaneId::Main).map(|(rows, _)| rows);
         key(&mut app, "l");
         assert_eq!(rows(&app), Some(first_marked..row + 1));
         key(&mut app, "h");
-        assert_eq!(
-            selected(&app, PaneId::Main),
-            Some((row..row + 1, selection::Mode::Line))
-        );
-        key(&mut app, "l");
+        assert_eq!(selected(&app, PaneId::Main), line_selected);
         key(&mut app, "<esc>");
-        assert_eq!(rows(&app), Some(first_marked..row + 1));
+        assert_eq!(selected(&app, PaneId::Main), before);
+
+        // Its rows may be others in a rendering drawn while the popup was open.
+        key(&mut app, "<enter>");
+        app.main.swaps += 1;
+        key(&mut app, "<esc>");
+        assert_eq!(selected(&app, PaneId::Main), line_selected);
     }
 
     #[test]
