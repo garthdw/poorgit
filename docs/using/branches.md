@@ -7,7 +7,7 @@ weight: 40
 
 # Branches
 
-Press `3` to focus the branches panel. Its tabs hold local branches, remotes, tags and the open [pull requests](pull-requests.md#read-the-open-pull-requests).
+Press `3` to focus the branches panel. Its tabs hold local branches, remotes, tags and the open [pull requests](pull-requests.md#review-a-pull-request).
 
 ## Check out a branch
 

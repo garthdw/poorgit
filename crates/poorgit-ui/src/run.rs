@@ -49,6 +49,7 @@ use crate::commits::GraphedCommits;
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
+use crate::popup::{TextBox, Written};
 use crate::pull_requests::Fetched;
 use crate::reviews;
 use crate::view;
@@ -487,6 +488,9 @@ struct Runner {
     limit_commits: bool,
     /// Where the answer to what a fetch, pull or push asked for goes.
     credential_answer: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
+    /// Held while a comment or review is sent: GitHub allows one pending review, which two
+    /// comments sent at once would both try to start.
+    reviewing: Arc<Mutex<()>>,
     /// `state.yml`, or `None` to remember nothing.
     state_path: Option<PathBuf>,
 }
@@ -536,6 +540,7 @@ impl Runner {
             renders: Arc::default(),
             limit_commits: true,
             credential_answer: Arc::default(),
+            reviewing: Arc::default(),
             state_path,
         }
     }
@@ -1071,6 +1076,18 @@ impl Runner {
                     send(&sender, fetched);
                 });
             }
+            Effect::Review(written) => {
+                let reviewing = self.reviewing.clone();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = {
+                        let _one_at_a_time = lock(&reviewing);
+                        send_review(&written).map_err(error_text)
+                    };
+                    let written = *written;
+                    send(&sender, Message::Reviewed { written, result });
+                });
+            }
             Effect::SetGithubBaseRemote(remote) => self.with_repo(move |repo, _| {
                 let result = repo.set_github_base_remote(&remote).map_err(error_text);
                 Message::GithubBaseRemoteSet(result)
@@ -1299,6 +1316,22 @@ fn fetch_from_base<T>(
         Some(base) => Fetched::PullRequests(fetch(&gh, base)?),
         None => Fetched::AskBase(remotes),
     })
+}
+
+/// Adds the comment or submits the review that `written` is.
+fn send_review(written: &TextBox) -> Result<()> {
+    let gh = github::Gh::from_env();
+    let text = written.input.text().trim();
+    match &written.then {
+        Written::ReviewComment {
+            pull_request,
+            place,
+        } => gh.comment(pull_request, place, text),
+        Written::Review {
+            pull_request,
+            verdict,
+        } => gh.submit_review(pull_request, *verdict, text),
+    }
 }
 
 /// Copies `text` to the clipboard, as `os` says to.
@@ -2886,6 +2919,7 @@ mod tests {
             renders: Arc::default(),
             limit_commits: true,
             credential_answer: Arc::default(),
+            reviewing: Arc::default(),
             state_path: None,
         }
     }

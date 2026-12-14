@@ -43,6 +43,20 @@ GitHub's diff is from the merge base of the base and head branches to the head, 
 
 The diff is a `Source::CommitRange`, drawn as the diff of a range of commits is. The commits needn't be on any local branch, so discarding lines from them and opening the branch's pull request at a line aren't offered there.
 
+## Reviewing
+
+`main.comment` (`t`) comments on the selected rows of a pull request's diff, and `branches.submitReview` (`S`) submits the review. `main.comment` is meant to be the one key for commenting on any diff, whoever the comment is for. The box it opens, `Popup::TextBox`, is generic too: what its text is for is its `Written`.
+
+`reviews::place_of` maps the rows to the lines that GitHub takes a comment on, `RIGHT` for the new file's and `LEFT` for the old one's:
+
+- **Lines** are the first and last one selected, which may be on different sides, as from a deleted line to an added one.
+- **Change units and entities** are the first to the last of their new lines. Starting from a deletion would take in the neighbouring units' changes, as git puts a hunk's deletions first. Only where nothing is added are they the old lines.
+- **A file's header** is the file.
+
+GitHub's documentation says little about these, but its GraphQL API takes a range across sides and hunks. It refuses one that runs backwards, or a line outside the 3 lines of context it shows, by giving no thread and no error.
+
+`Gh::comment` adds to the user's pending review, of which GitHub allows one for each pull request, so the runner sends one thing at a time. If there is none, it starts one at the commit shown, and deletes it if GitHub then refuses the comment and nothing is in it. Comments are refused once the pull request has moved on from the commit shown, as its lines may be others. The box travels with the request, and opens again with the reason if it fails.
+
 ## Hosting services
 
 `poorgit-hosting` ports lazygit's `hosting_service`. It finds the service by the first domain the remote's URL contains: those lazygit knows (`github.com`, `bitbucket.org`, `gitlab.com`, `dev.azure.com`, `try.gitea.io`, `codeberg.org`), then those of `services`. `services` maps a domain in remote URLs, such as an SSH alias, to `provider:webDomain`. The provider is one of `github`, `bitbucket`, `gitlab`, `azuredevops`, `bitbucketServer`, `gitea` and `codeberg`, and the web domain may have a port. Branch names are escaped as Go's `url.QueryEscape` escapes them, so the URLs match lazygit's.

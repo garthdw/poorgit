@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use poorgit_config::{Key, KeyCode};
 use ratatui::text::Line;
+use unicode_width::UnicodeWidthChar as _;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextInput {
@@ -45,6 +46,33 @@ impl TextInput {
             before.matches('\n').count(),
             Line::raw(&before[line_start..]).width(),
         )
+    }
+
+    /// The text in rows of at most `width` cells, broken after a space where there is one, and
+    /// the cursor's row and its column in cells.
+    pub fn wrapped(&self, width: usize) -> (Vec<&str>, (usize, usize)) {
+        let mut starts = Vec::new();
+        let mut rows = Vec::new();
+        let mut line_start = 0;
+        for line in self.text.split('\n') {
+            let mut rest = line;
+            loop {
+                starts.push(line_start + line.len() - rest.len());
+                let (row, after) = rest.split_at(row_end(rest, width));
+                rows.push(row);
+                if after.is_empty() {
+                    break;
+                }
+                rest = after;
+            }
+            line_start += line.len() + 1;
+        }
+        let row = starts
+            .partition_point(|&start| start <= self.cursor)
+            .saturating_sub(1);
+        let start = starts.get(row).copied().unwrap_or_default();
+        let column = Line::raw(&self.text[start..self.cursor]).width();
+        (rows, (row, column))
     }
 
     /// Types `text` at the cursor.
@@ -165,6 +193,22 @@ impl TextInput {
     }
 }
 
+/// Where the first row of `line`, of at most `width` cells, ends: at least a character in.
+fn row_end(line: &str, width: usize) -> usize {
+    let mut columns = 0;
+    let mut after_space = None;
+    for (index, character) in line.char_indices() {
+        columns += character.width().unwrap_or_default();
+        if columns > width && index > 0 {
+            return after_space.unwrap_or(index);
+        }
+        if character == ' ' {
+            after_space = Some(index + 1);
+        }
+    }
+    line.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +267,21 @@ mod tests {
         typed(&mut input, &["<enter>", "x", "<c-u>"]);
         assert_eq!(shown(&input), "first \nsecond\n|");
         assert_eq!(input.cursor_position(), (2, 0));
+    }
+
+    #[test]
+    fn wraps_lines_keeping_the_cursor_in_its_place() {
+        let mut input = TextInput::new("one two three\n\nabcdefghij", true);
+        assert_eq!(
+            input.wrapped(8),
+            (vec!["one two ", "three", "", "abcdefgh", "ij"], (4, 2))
+        );
+        typed(&mut input, &["<up>", "<up>"]);
+        assert_eq!(input.wrapped(8).1, (0, 0));
+        typed(&mut input, &["<end>"]);
+        assert_eq!(input.wrapped(8).1, (1, 5));
+        assert_eq!(TextInput::new("", true).wrapped(8), (vec![""], (0, 0)));
+        assert_eq!(TextInput::new("日本", true).wrapped(3).1, (1, 2));
     }
 
     #[test]

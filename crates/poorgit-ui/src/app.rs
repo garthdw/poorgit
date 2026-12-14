@@ -20,7 +20,7 @@ use poorgit_git::{
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::github::{GithubRemote, PullRequest};
-use poorgit_hosting::review::Reviewable;
+use poorgit_hosting::review::{Reviewable, Verdict};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
 use poorgit_term::Image;
@@ -39,7 +39,7 @@ use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
-    Prompted, PullRequestInto, Purpose,
+    Prompted, PullRequestInto, Purpose, TextBox, Written,
 };
 use crate::pull_requests::{self, Fetch, Fetched, PullRequestDiff, PullRequests};
 use crate::reviews::{self, Reviews};
@@ -155,6 +155,8 @@ pub enum Action {
     /// Discards the selected lines, or unstages them in the staged pane.
     DiscardLines,
     ShowConsumers,
+    Comment,
+    SubmitReview,
     Select(Move),
     ScrollUpMain,
     ScrollDownMain,
@@ -353,6 +355,8 @@ impl Action {
             Action::StageEntity => "Stage entity",
             Action::StageChangeUnit => "Stage change unit",
             Action::ShowConsumers => "Show consumers",
+            Action::Comment => "Comment",
+            Action::SubmitReview => "Submit review",
             Action::Select(Move::PrevHunk) => "Go to previous hunk",
             Action::Select(Move::NextHunk) => "Go to next hunk",
             Action::Select(Move::PrevFile) => "Go to previous file",
@@ -594,6 +598,11 @@ pub enum Message {
         commits: reviews::Commits,
         merge_base: Result<String, String>,
     },
+    /// What was typed for GitHub has been sent, or why it couldn't be.
+    Reviewed {
+        written: TextBox,
+        result: Result<(), String>,
+    },
     /// The remote pull requests go into has been chosen, or why it couldn't be.
     GithubBaseRemoteSet(Result<(), String>),
     /// A toast has been shown long enough.
@@ -780,6 +789,7 @@ const FINDING_CONSUMERS: &str = "Finding consumers";
 const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected rows belong to";
 const FETCHING: &str = "Fetching";
 const LOADING_REVIEWS: &str = "Loading pull requests";
+const SENDING: &str = "Sending to GitHub";
 const PULLING: &str = "Pulling";
 const PUSHING: &str = "Pushing";
 const FAST_FORWARDING: &str = "Fast-forwarding";
@@ -1520,6 +1530,8 @@ pub enum Effect {
     LoadReviews(Vec<GithubRemote>),
     /// Fetches the commits of a pull request that are missing, to show its diff.
     FetchReviewCommits(reviews::Commits),
+    /// Adds the comment or submits the review typed.
+    Review(Box<TextBox>),
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`.
     SetGithubBaseRemote(String),
     /// Opens a link with the platform's opener.
@@ -1687,6 +1699,8 @@ pub struct App {
     pub reflog: Listed<ReflogEntry>,
     pub tags: Listed<Tag>,
     pub reviews: Reviews,
+    /// What was typed in a box closed without sending it, to go on with.
+    unsent: Option<TextBox>,
     /// The rebase, merge or the like under way.
     pub operation: Option<Operation>,
     pub rebased_branch: Option<String>,
@@ -1801,6 +1815,7 @@ impl App {
             reflog: Listed::default(),
             tags: Listed::default(),
             reviews: Reviews::default(),
+            unsent: None,
             operation: None,
             rebased_branch: None,
             aborted_merge: None,
@@ -2010,6 +2025,7 @@ impl App {
                 self.pull_requests_failed(&error);
             }
             Message::ReviewsLoaded(result) => return self.reviews_loaded(result),
+            Message::Reviewed { written, result } => return self.reviewed(written, result),
             Message::ReviewCommitsFetched {
                 commits,
                 merge_base,
@@ -2360,6 +2376,7 @@ impl App {
         }
         match &mut self.popup {
             Some(Popup::CommitMessage(popup)) => popup.paste(text),
+            Some(Popup::TextBox(text_box)) => text_box.input.insert(text),
             Some(Popup::Prompt { input, .. } | Popup::Credential { input, .. }) => {
                 input.insert(&line);
             }
@@ -3089,6 +3106,15 @@ impl App {
                     .then_some((&universal.remove, Action::DiscardLines)),
                 )
                 .chain(commit_keys)
+                .chain(
+                    (self.view(self.focused) == View::PullRequests)
+                        .then_some([
+                            (&keys.main.comment, Action::Comment),
+                            (&keys.branches.submit_review, Action::SubmitReview),
+                        ])
+                        .into_iter()
+                        .flatten(),
+                )
                 .chain(self.shows_commit_diff().then_some((
                     &keys.commits.open_pull_request_in_browser,
                     Action::OpenPullRequestAtLine,
@@ -3472,6 +3498,11 @@ impl App {
             ],
             View::PullRequests => vec![
                 (&universal.go_into, Action::FocusMainView, Some("Review")),
+                (
+                    &keys.branches.submit_review,
+                    Action::SubmitReview,
+                    Some("Submit review"),
+                ),
                 (
                     &keys.branches.open_pull_request_in_browser,
                     Action::OpenPullRequest,
@@ -3920,6 +3951,8 @@ impl App {
             Action::StageChangeUnit => return self.stage_by_entity(true),
             Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
+            Action::Comment => return self.write_comment(),
+            Action::SubmitReview => self.open_submit_review_menu(),
             Action::PrevItem | Action::NextItem => {
                 let scroll_off = self.config.gui.scroll_off();
                 return self.focus_side_panel_at(self.focused, |list, len, height| {
@@ -4649,11 +4682,120 @@ impl App {
             }
         };
         let height = self.panel_height(Panel::Branches);
-        self.reviews.loaded(loaded, height);
-        if self.view(self.focused) == View::PullRequests {
-            return self.show_selected_diff();
+        let mut effects = Vec::new();
+        if self.reviews.loaded(loaded, height) {
+            effects.extend(self.load_reviews());
         }
+        if self.view(self.focused) == View::PullRequests {
+            effects.extend(self.show_selected_diff());
+        }
+        effects
+    }
+
+    /// Asks for a comment on the selected lines, change unit or entity of the pull request's diff.
+    fn write_comment(&mut self) -> Vec<Effect> {
+        let (Some(pull_request), Some(selection), Some(shown)) = (
+            self.reviews.list.selected(),
+            self.main.selection,
+            &self.main.shown,
+        ) else {
+            return vec![];
+        };
+        // New commits leave the last diff shown until theirs is drawn.
+        if !matches!(&shown.request.source, Source::CommitRange { last, .. } if *last == pull_request.head)
+        {
+            return vec![];
+        }
+        let lines = shown.diff_lines();
+        let selected: Vec<_> = selection
+            .rows()
+            .filter_map(|row| lines.get(row))
+            .flatten()
+            .collect();
+        let place = match reviews::place_of(&selected, selection.selects_blocks()) {
+            Ok(place) => place,
+            Err(refused) => return self.refuse(refused),
+        };
+        let number = pull_request.pull_request.number;
+        let name = [
+            self.selected_breadcrumb(PaneId::Main),
+            Some(reviews::place_name(&place)),
+        ];
+        let name: Vec<_> = name.into_iter().flatten().collect();
+        self.write(
+            format!("Comment on #{number} · {}", name.join(" · ")),
+            Written::ReviewComment {
+                pull_request: pull_request.clone(),
+                place,
+            },
+        );
         vec![]
+    }
+
+    /// Opens a box to type text in, with what was typed in it before if it was closed without
+    /// sending it.
+    fn write(&mut self, title: String, then: Written) {
+        let unsent = self.unsent.take_if(|unsent| unsent.title == title);
+        self.popup = Some(Popup::TextBox(TextBox {
+            title,
+            input: unsent.map_or_else(|| TextInput::new("", true), |unsent| unsent.input),
+            then,
+            failed: None,
+        }));
+    }
+
+    fn open_submit_review_menu(&mut self) {
+        let Some(selected) = self.reviews.list.selected().cloned() else {
+            return;
+        };
+        let title = format!(
+            "Submit review of #{} ({} pending)",
+            selected.pull_request.number, selected.pending
+        );
+        let items = [
+            ("Comment", 'c', Verdict::Comment),
+            ("Approve", 'a', Verdict::Approve),
+            ("Request changes", 'r', Verdict::RequestChanges),
+        ];
+        self.open_menu(
+            title,
+            items.map(|(label, key, verdict)| {
+                let then = Chosen::SubmitReview(selected.clone(), verdict);
+                (label, Some(key), then)
+            }),
+        );
+    }
+
+    fn reviewed(&mut self, written: TextBox, result: Result<(), String>) -> Vec<Effect> {
+        self.statuses.stop(SENDING);
+        if let Err(error) = result {
+            self.open(Popup::TextBox(TextBox {
+                failed: Some(error),
+                ..written
+            }));
+            return vec![];
+        }
+        let toast = match &written.then {
+            Written::ReviewComment { pull_request, .. } => format!(
+                "Added to your pending review of #{}",
+                pull_request.pull_request.number
+            ),
+            Written::Review {
+                pull_request,
+                verdict,
+            } => {
+                let number = pull_request.pull_request.number;
+                match verdict {
+                    Verdict::Comment => format!("Reviewed #{number}"),
+                    Verdict::Approve => format!("Approved #{number}"),
+                    Verdict::RequestChanges => format!("Requested changes to #{number}"),
+                }
+            }
+        };
+        // The newest status shows, so the toast comes after the one for loading.
+        let mut effects: Vec<_> = self.load_reviews().into_iter().collect();
+        effects.push(self.toast(toast, status::Kind::Toast));
+        effects
     }
 
     fn open_fixup_menu(&mut self) {
@@ -5710,6 +5852,7 @@ impl App {
                 Some(
                     Popup::Menu(_)
                         | Popup::CommitMessage(_)
+                        | Popup::TextBox(_)
                         | Popup::Consumers(_)
                         | Popup::Credential { .. }
                 )
@@ -8271,6 +8414,7 @@ impl App {
                 vec![]
             }
             Some(Popup::CommitMessage(_)) => self.commit_message_key(key),
+            Some(Popup::TextBox(_)) => self.text_box_key(key),
             Some(Popup::Menu(_)) => self.menu_key(key),
             Some(Popup::Credential { input, .. }) => {
                 // As lazygit, closing the popup answers with nothing rather than stopping git.
@@ -8408,6 +8552,22 @@ impl App {
             }
             Chosen::CreatePullRequest { from, into } => self.create_pull_request(&from, &into),
             Chosen::SetGithubBaseRemote(remote) => vec![Effect::SetGithubBaseRemote(remote)],
+            Chosen::SubmitReview(pull_request, verdict) => {
+                let number = pull_request.pull_request.number;
+                let title = match verdict {
+                    Verdict::Comment => format!("Review #{number} with a summary (optional)"),
+                    Verdict::Approve => format!("Approve #{number} with a summary (optional)"),
+                    Verdict::RequestChanges => format!("Request changes to #{number}"),
+                };
+                self.write(
+                    title,
+                    Written::Review {
+                        pull_request,
+                        verdict,
+                    },
+                );
+                vec![]
+            }
             Chosen::PickPullRequestRemote { from } => self.pick_pull_request_remote(from),
             Chosen::PickPullRequestBranch { from, remote } => {
                 self.pick_pull_request_branch(from, &remote)
@@ -8581,6 +8741,35 @@ impl App {
             ]
             .iter()
             .any(|binding| binding.contains(key))
+    }
+
+    /// A key while a box to type text in is open: typing, sending it, or closing it with the text
+    /// kept for next time.
+    fn text_box_key(&mut self, key: &Key) -> Vec<Effect> {
+        let keys = &self.config.keybinding.universal;
+        let sends = keys.confirm_in_editor.contains(key);
+        if !sends && !keys.return_.contains(key) {
+            if let Some(Popup::TextBox(text_box)) = &mut self.popup {
+                text_box.input.key(key);
+            }
+            return vec![];
+        }
+        let Some(Popup::TextBox(text_box)) = self.popup.take() else {
+            return vec![];
+        };
+        let is_empty = text_box.input.text().trim().is_empty();
+        if !sends {
+            if !is_empty {
+                self.unsent = Some(text_box);
+            }
+            return vec![];
+        }
+        if let Some(refused) = text_box.then.refuses_empty().filter(|_| is_empty) {
+            self.popup = Some(Popup::TextBox(text_box));
+            return self.refuse(refused);
+        }
+        self.statuses.start(SENDING);
+        vec![Effect::Review(Box::new(text_box))]
     }
 
     /// A key while the commit message popup is open: typing, switching between the summary
@@ -16819,9 +17008,13 @@ diff --git a/file1 b/file1
             [Effect::Refresh],
             "they are being loaded already"
         );
-        assert_eq!(
-            load_reviews(&mut app, &[7, 6]),
-            [Effect::FetchReviewCommits(review_commits(7))]
+        assert!(
+            matches!(
+                &load_reviews(&mut app, &[7, 6])[..],
+                [Effect::LoadReviews(_), Effect::FetchReviewCommits(commits)]
+                    if *commits == review_commits(7)
+            ),
+            "they are loaded again, for the second time asked"
         );
     }
 
@@ -16866,7 +17059,10 @@ diff --git a/file1 b/file1
     #[test]
     fn opens_the_selected_pull_request_to_review_or_in_the_browser() {
         let mut app = app_reviewing(&[7, 6]);
-        assert_eq!(hint_names(&app), ["Review", "Open in browser"]);
+        assert_eq!(
+            hint_names(&app),
+            ["Review", "Submit review", "Open in browser"]
+        );
         assert_eq!(app.pane_title(PaneId::Main), "Pull request #7 · PR 7");
         assert_eq!(
             key(&mut app, "G"),
@@ -16885,6 +17081,102 @@ diff --git a/file1 b/file1
             .collect();
         assert!(!actions.contains(&Action::DiscardLines));
         assert!(!actions.contains(&Action::OpenPullRequestAtLine));
+    }
+
+    fn text_box(app: &App) -> &TextBox {
+        match &app.popup {
+            Some(Popup::TextBox(text_box)) => text_box,
+            popup => panic!("{popup:?}"),
+        }
+    }
+
+    /// The box sent by the `key` that sends it.
+    fn sent(app: &mut App) -> TextBox {
+        match &key(app, "<ctrl+s>")[..] {
+            [Effect::Review(written)] => (**written).clone(),
+            effects => panic!("{effects:?}"),
+        }
+    }
+
+    #[test]
+    fn comments_on_the_selected_lines_and_keeps_the_text_until_it_is_sent() {
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        assert_eq!(key(&mut app, "t"), []);
+        let title = text_box(&app).title.clone();
+        assert!(title.starts_with("Comment on #7 · "), "{title}");
+        assert_eq!(key(&mut app, "<ctrl+s>"), []);
+        assert_eq!(app.notice.as_deref(), Some("A comment needs some text"));
+
+        type_text(&mut app, "Why");
+        key(&mut app, "<enter>");
+        app.update(Message::Paste("not?\nReally".into()));
+        key(&mut app, "<esc>");
+        assert_eq!(app.popup, None);
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "Why\nnot?\nReally");
+
+        let written = sent(&mut app);
+        assert_eq!(app.popup, None);
+        assert_eq!(shown_status(&app).as_deref(), Some("Sending to GitHub"));
+        app.update(Message::Reviewed {
+            written: written.clone(),
+            result: Err("no network".into()),
+        });
+        assert_eq!(text_box(&app).failed.as_deref(), Some("no network"));
+        assert_eq!(text_box(&app).input, written.input);
+
+        let written = sent(&mut app);
+        let effects = app.update(Message::Reviewed {
+            written,
+            result: Ok(()),
+        });
+        assert!(matches!(effects[0], Effect::LoadReviews(_)));
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("Added to your pending review of #7")
+        );
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "");
+    }
+
+    #[test]
+    fn submits_a_review_with_a_summary() {
+        let mut app = app_reviewing(&[7]);
+        for (chosen, text, verdict, toast) in [
+            ("c", "", Verdict::Comment, "Reviewed #7"),
+            ("a", "Nice", Verdict::Approve, "Approved #7"),
+            (
+                "r",
+                "Not yet",
+                Verdict::RequestChanges,
+                "Requested changes to #7",
+            ),
+        ] {
+            key(&mut app, "S");
+            assert!(matches!(
+                &app.popup,
+                Some(Popup::Menu(menu)) if menu.title == "Submit review of #7 (0 pending)"
+            ));
+            key(&mut app, chosen);
+            if verdict == Verdict::RequestChanges {
+                assert_eq!(key(&mut app, "<ctrl+s>"), []);
+                assert_eq!(app.notice.as_deref(), Some("Say which changes you request"));
+            }
+            type_text(&mut app, text);
+            let written = sent(&mut app);
+            assert_eq!(written.input.text(), text);
+            assert!(matches!(
+                &written.then,
+                Written::Review { verdict: sent, .. } if *sent == verdict
+            ));
+            app.update(Message::Reviewed {
+                written,
+                result: Ok(()),
+            });
+            assert_eq!(shown_status(&app).as_deref(), Some(toast));
+            load_reviews(&mut app, &[7]);
+        }
     }
 
     #[test]
@@ -24220,7 +24512,11 @@ index 1111111..2222222 100644
         app.main_focused = true;
         let mut commits = app_over_a_pull_requests_diff();
         commits.main_focused = true;
-        let diff = app.bindings().0.into_iter().chain(commits.bindings().0);
+        let mut reviewing = app_reviewing(&[7]);
+        reviewing.main_focused = true;
+        let diff = [&app, &commits, &reviewing]
+            .into_iter()
+            .flat_map(|app| app.bindings().0);
         tables.push(keybindings_table("Diff", diff.collect()));
         let mut merging = merging_app();
         merging.main_focused = true;

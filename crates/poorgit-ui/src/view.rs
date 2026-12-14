@@ -29,7 +29,7 @@ use crate::icons::{self, FileKind};
 use crate::list::{List, ListState, StashEntry};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
-use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup};
+use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
 use crate::text_input::TextInput;
@@ -350,6 +350,7 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
             offset,
         }) => draw_message(frame, app, title, message, *offset, body),
         Some(Popup::CommitMessage(popup)) => draw_commit_message(frame, app, popup, body),
+        Some(Popup::TextBox(text_box)) => draw_text_box(frame, app, text_box, body),
         Some(Popup::Prompt { title, input, .. }) => {
             draw_prompt(frame, app, title, input, false, body);
         }
@@ -421,6 +422,13 @@ fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
         ],
         Some(Popup::Prompt { .. } | Popup::Credential { .. }) => vec![
             ("Confirm", first(&keys.universal.confirm)),
+            ("Close", first(&keys.universal.return_)),
+        ],
+        Some(Popup::TextBox(text_box)) => vec![
+            (
+                text_box.then.label(),
+                first(&keys.universal.confirm_in_editor),
+            ),
             ("Close", first(&keys.universal.return_)),
         ],
         Some(Popup::CommitMessage(popup)) => vec![
@@ -537,6 +545,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
         }
         let pane = app.pane(app.focused_pane);
         let staging = app.diffs_files();
+        let reviewing = app.view(app.focused) == View::PullRequests && pane.selection.is_some();
         let has_entities = crate::selection::has_entities(&pane.select_rows());
         let entities = staging && has_entities;
         let consumers = has_entities
@@ -558,7 +567,12 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 app.shows(PaneId::Secondary).then_some("Switch diff pane"),
                 first(&universal.toggle_panel),
             ),
+            (reviewing.then_some("Comment"), first(&keys.main.comment)),
             (app.select_mode_hint(), first(&keys.main.toggle_select_hunk)),
+            (
+                reviewing.then_some("Submit review"),
+                first(&keys.branches.submit_review),
+            ),
             (stage, first(&universal.select)),
             (
                 discards
@@ -1012,10 +1026,16 @@ fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
 }
 
 /// An open pull request: the branches' mark for one, and its number in the colour of its state,
-/// its title and its author.
+/// its title and its author, then how many comments the user has yet to submit.
 fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
     let pull_request = &review.pull_request;
-    Line::from(vec![
+    let pending = (review.pending > 0).then(|| {
+        Span::styled(
+            format!(" {} pending", review.pending),
+            Style::new().fg(app.theme.palette.yellow),
+        )
+    });
+    let spans = [
         branches::pull_request_icon(pull_request, &app.theme, app.icons()),
         Span::styled(
             format!(" #{} ", pull_request.number),
@@ -1026,7 +1046,8 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
             format!(" {}", review.author),
             Style::new().fg(app.theme.palette.blue),
         ),
-    ])
+    ];
+    spans.into_iter().chain(pending).collect()
 }
 
 /// The branches panel's tab: the local branches, the remotes, a remote's branches, the tags or
@@ -2033,6 +2054,46 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
     }
 }
 
+/// A box of text to type, wrapped, over why it couldn't be sent if it was tried.
+fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
+    let popup = area.centered(
+        Constraint::Length(popup_width(area)),
+        Constraint::Length(12.min(area.height)),
+    );
+    let border = app.theme.active_border;
+    draw_popup_frame(frame, popup, text_box.title.clone(), border);
+    let Keybinding(send) = &app.config.keybinding.universal.confirm_in_editor;
+    if !send.is_empty() {
+        let send: Vec<String> = send.iter().map(ToString::to_string).collect();
+        let hint = format!("Press {} to send", send.join(" or "));
+        // The title may take up the top.
+        let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
+        draw_subtitle(frame, bottom, &hint, border);
+    }
+    let inside = Block::bordered().inner(popup);
+    let failed = text_box.failed.as_deref().unwrap_or_default();
+    let failed = wrap(failed, inside.width.into());
+    let [typing, below] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(u16::try_from(failed.len()).unwrap_or(u16::MAX)),
+    ])
+    .areas(inside);
+    let red = Style::new().fg(app.theme.palette.red);
+    let failed: Vec<Line> = failed.into_iter().map(Line::raw).collect();
+    frame.render_widget(Paragraph::new(failed).style(red), below);
+
+    // A column is left for the cursor after a full row.
+    let (rows, (row, column)) = text_box
+        .input
+        .wrapped(typing.width.saturating_sub(1).into());
+    let top = (row + 1).saturating_sub(typing.height.into());
+    let rows: Vec<Line> = rows.into_iter().skip(top).map(Line::raw).collect();
+    frame.render_widget(Paragraph::new(rows).style(app.theme.default_text), typing);
+    if let (Ok(y), Ok(x)) = (u16::try_from(row - top), u16::try_from(column)) {
+        frame.set_cursor_position((typing.x + x, typing.y + y));
+    }
+}
+
 /// A line of text to type, under its title, shown as `*`s if `masked`.
 fn draw_prompt(
     frame: &mut Frame,
@@ -2446,7 +2507,7 @@ mod tests {
             }),
             5,
         );
-        assert_eq!(panel(&app)?, "✓ #7 Add feature contributor");
+        assert_eq!(panel(&app)?, "✓ #7 Add feature contributor 2 pending");
         Ok(())
     }
 
