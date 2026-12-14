@@ -60,7 +60,7 @@ pub struct Reviewable {
     pub repo: HostedRepo,
     /// What its hosting service knows it by.
     pub id: String,
-    pub pull_request: PullRequest,
+    pub summary: PullRequest,
     /// Empty once the account is deleted.
     pub author: String,
     /// Its description, as Markdown.

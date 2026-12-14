@@ -3066,7 +3066,10 @@ impl App {
     pub fn pane_title(&self, pane: PaneId) -> String {
         if self.view(self.focused) == View::PullRequests {
             return match self.reviews.list.selected() {
-                Some(Reviewable { pull_request, .. }) => {
+                Some(Reviewable {
+                    summary: pull_request,
+                    ..
+                }) => {
                     let showing = self
                         .selected_breadcrumb(pane)
                         .filter(|_| self.review_page().is_none())
@@ -4957,7 +4960,7 @@ impl App {
             Ok(place) => place,
             Err(refused) => return self.refuse(refused),
         };
-        let number = pull_request.pull_request.number;
+        let number = pull_request.summary.number;
         let name = [
             self.selected_breadcrumb(PaneId::Main),
             Some(reviews::place_name(&place)),
@@ -5120,7 +5123,7 @@ impl App {
         if let Some(thread) = reader.thread() {
             let title = format!(
                 "Reply on #{} · {}",
-                reader.pull_request.pull_request.number,
+                reader.pull_request.summary.number,
                 reviews::place_name(&thread.place)
             );
             self.write(title, Written::Reply(reader));
@@ -5223,7 +5226,7 @@ impl App {
         };
         let title = format!(
             "Submit review of #{} ({} pending)",
-            selected.pull_request.number, selected.pending
+            selected.summary.number, selected.pending
         );
         let items = [
             ("Comment", 'c', Verdict::Comment),
@@ -5254,14 +5257,14 @@ impl App {
             | Written::Reply(ThreadReader { pull_request, .. }) => {
                 format!(
                     "Added to your pending review of #{}",
-                    pull_request.pull_request.number
+                    pull_request.summary.number
                 )
             }
             Written::Review {
                 pull_request,
                 verdict,
             } => {
-                let number = pull_request.pull_request.number;
+                let number = pull_request.summary.number;
                 match verdict {
                     Verdict::Comment => format!("Reviewed #{number}"),
                     Verdict::Approve => format!("Approved #{number}"),
@@ -5679,7 +5682,7 @@ impl App {
     /// panel, else the checked-out branch's.
     fn pull_request_to_open(&self) -> Option<&PullRequest> {
         let branch = match self.view(self.focused) {
-            View::PullRequests => return Some(&self.reviews.list.selected()?.pull_request),
+            View::PullRequests => return Some(&self.reviews.list.selected()?.summary),
             View::LocalBranches => self.branches.selected(),
             _ => self.checked_out_branch(),
         }?;
@@ -9167,7 +9170,7 @@ impl App {
                 vec![]
             }
             Chosen::SubmitReview(pull_request, verdict) => {
-                let number = pull_request.pull_request.number;
+                let number = pull_request.summary.number;
                 let title = match verdict {
                     Verdict::Comment => format!("Review #{number} with a summary (optional)"),
                     Verdict::Approve => format!("Approve #{number} with a summary (optional)"),
@@ -17805,7 +17808,7 @@ diff --git a/file1 b/file1
                 .repo
                 .clone(),
             id: format!("PR_{number}"),
-            pull_request: fetched_pull_request("topic", "fork", number),
+            summary: fetched_pull_request("topic", "fork", number),
             author: "contributor".into(),
             body: String::new(),
             base: "base".into(),
@@ -17958,7 +17961,7 @@ diff --git a/file1 b/file1
         load_reviews(&mut app, &[8, 5, 6, 7]);
         let selected = |app: &App| {
             let selected = app.reviews.list.selected();
-            selected.map(|it| it.pull_request.number)
+            selected.map(|it| it.summary.number)
         };
         assert_eq!(selected(&app), Some(6));
         app.update(Message::ReviewsLoaded(Err("no network".into())));
@@ -18570,7 +18573,7 @@ diff --git a/file1 b/file1
                 .reviews
                 .list
                 .shown_from(0)
-                .map(|it| it.pull_request.number)
+                .map(|it| it.summary.number)
                 .collect();
             assert_eq!(numbers, shown);
         }

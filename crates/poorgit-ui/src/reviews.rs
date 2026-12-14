@@ -123,7 +123,7 @@ impl Reviews {
         if let Some(loaded) = loaded {
             self.remote = loaded.remote;
             self.list
-                .set_keeping(loaded.pull_requests, height, |it| it.pull_request.number);
+                .set_keeping(loaded.pull_requests, height, |it| it.summary.number);
         }
         std::mem::take(&mut self.again)
     }

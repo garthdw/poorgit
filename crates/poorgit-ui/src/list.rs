@@ -84,7 +84,7 @@ impl Entry for Tag {
 
 impl Entry for Reviewable {
     fn fields(&self) -> Vec<&str> {
-        let pull_request = &self.pull_request;
+        let pull_request = &self.summary;
         // Its URL ends in its number.
         let number = pull_request.url.rsplit('/').next();
         [&pull_request.title, &self.author]

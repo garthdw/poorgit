@@ -1104,7 +1104,7 @@ fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
 /// An open pull request: the branches' mark for one, and its number in the colour of its state,
 /// its title and its author, then how many comments the user has yet to submit.
 fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
-    let pull_request = &review.pull_request;
+    let pull_request = &review.summary;
     let pending = (review.pending > 0).then(|| {
         Span::styled(
             format!(" {} pending", review.pending),
@@ -2293,7 +2293,7 @@ fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<Line<'static>>
 
 /// What `selected` is about: its title, who it is by and from which branch, and its description.
 fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<Line<'static>> {
-    let pull_request = &selected.pull_request;
+    let pull_request = &selected.summary;
     let title = wrap(&pull_request.title, width);
     let mut by = vec![
         author_span(&selected.author, &app.theme),
@@ -2900,7 +2900,7 @@ mod tests {
         Ok(Reviewable {
             repo: poorgit_hosting::HostedRepo::of_remote(remote, &Default::default())?,
             id: "PR_7".into(),
-            pull_request: PullRequest {
+            summary: PullRequest {
                 head_ref_name: "topic".into(),
                 head_owner: "me".into(),
                 number: 7,

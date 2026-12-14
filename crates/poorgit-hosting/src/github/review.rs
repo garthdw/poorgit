@@ -212,7 +212,7 @@ impl Gh {
             .map(|node| Reviewable {
                 repo: repo.clone(),
                 id: node.id,
-                pull_request: node.pull_request.into(),
+                summary: node.pull_request.into(),
                 author: login(node.author),
                 body: node.body,
                 base: node.base_ref_oid,
@@ -436,7 +436,7 @@ impl Gh {
         if node.head_ref_oid != pull_request.head {
             bail!(
                 "#{} has new commits. Refresh to see them",
-                pull_request.pull_request.number
+                pull_request.summary.number
             );
         }
         if let Some(Id { id }) = node.reviews.nodes.first() {
@@ -552,7 +552,7 @@ JSON"#,
         let add_feature = Reviewable {
             repo: repo.clone(),
             id: "PR_2".into(),
-            pull_request: PullRequest {
+            summary: PullRequest {
                 head_ref_name: "feature".into(),
                 head_owner: "contributor".into(),
                 number: 2,
@@ -569,7 +569,7 @@ JSON"#,
         };
         let draft = Reviewable {
             id: "PR_1".into(),
-            pull_request: PullRequest {
+            summary: PullRequest {
                 head_ref_name: "draft".into(),
                 head_owner: String::new(),
                 number: 1,
@@ -592,7 +592,7 @@ JSON"#,
         Ok(Reviewable {
             repo: HostedRepo::of_remote("git@github.com:me/repo.git", &BTreeMap::new())?,
             id: "PR_2".into(),
-            pull_request: PullRequest {
+            summary: PullRequest {
                 head_ref_name: "feature".into(),
                 head_owner: "contributor".into(),
                 number: 2,
