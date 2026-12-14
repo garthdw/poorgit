@@ -8547,12 +8547,14 @@ impl App {
             Some(Popup::Alert {
                 message, offset, ..
             }) => {
+                let limit = view::message_scroll_limit(body, message);
                 if keys.confirm.contains(key) || keys.return_.contains(key) {
                     self.popup = None;
                 } else if keys.prev_item.contains(key) {
-                    *offset = offset.saturating_sub(1);
+                    // It may be past the end of a popup that has grown since.
+                    *offset = (*offset).min(limit).saturating_sub(1);
                 } else if keys.next_item.contains(key) {
-                    *offset = (*offset + 1).min(view::message_scroll_limit(body, message));
+                    *offset = (*offset + 1).min(limit);
                 }
                 vec![]
             }
@@ -15387,6 +15389,13 @@ diff --git a/file1 b/file1
         let limit = view::message_scroll_limit(app.body_area(), &message.join("\n"));
         assert!(limit > 0);
         assert!(matches!(app.popup, Some(Popup::Alert { offset, .. }) if offset == limit));
+
+        // A taller popup reaches the end sooner.
+        let (width, height) = (app.width, app.height + 10);
+        app.update(Message::Resize { width, height });
+        key(&mut app, "k");
+        let above = limit - 10 - 1;
+        assert!(matches!(app.popup, Some(Popup::Alert { offset, .. }) if offset == above));
     }
 
     fn git_commit(hash: &str, parents: &[&str]) -> GitCommit {
