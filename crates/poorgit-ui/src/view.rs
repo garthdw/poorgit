@@ -2205,10 +2205,11 @@ fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect)
     }
     let border = app.theme.active_border;
     draw_popup_frame(frame, popup, title, border);
-    if reader.threads.len() > 1 {
-        let footer = format!("{} of {}", reader.shown + 1, reader.threads.len());
-        draw_list_footer(frame, popup, &footer, border);
-    }
+    let place = (reader.threads.len() > 1)
+        .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
+    let reply = press_to(&app.config.keybinding.main.comment, "reply");
+    let footer: Vec<_> = [reply, place].into_iter().flatten().collect();
+    draw_list_footer(frame, popup, &footer.join("─"), border);
     frame.render_widget(
         Paragraph::new(rows.into_iter().skip(offset).collect::<Vec<_>>()),
         Block::bordered().inner(popup).inner(Margin::new(1, 0)),
@@ -2729,7 +2730,10 @@ mod tests {
                 "Because".into(),
             ]
         );
-        assert!(shown[8].ends_with("─2 of 2─╯"), "{shown:?}");
+        assert!(
+            shown[8].ends_with("─Press t to reply─2 of 2─╯"),
+            "{shown:?}"
+        );
         Ok(())
     }
 
