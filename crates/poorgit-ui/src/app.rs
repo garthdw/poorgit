@@ -4969,7 +4969,8 @@ impl App {
             return vec![];
         }
         let toast = match &written.then {
-            Written::ReviewComment { pull_request, .. } | Written::Reply { pull_request, .. } => {
+            Written::ReviewComment { pull_request, .. }
+            | Written::Reply(ThreadReader { pull_request, .. }) => {
                 format!(
                     "Added to your pending review of #{}",
                     pull_request.pull_request.number
@@ -8958,7 +8959,7 @@ impl App {
         let Some(Popup::Threads(reader)) = &mut self.popup else {
             return vec![];
         };
-        let Some(thread) = reader.threads.get(reader.shown) else {
+        let Some(thread) = reader.thread() else {
             return vec![];
         };
         if self.config.keybinding.main.comment.contains(key) {
@@ -8967,10 +8968,7 @@ impl App {
                 reader.pull_request.pull_request.number,
                 reviews::place_name(&thread.place)
             );
-            let then = Written::Reply {
-                pull_request: reader.pull_request.clone(),
-                thread: thread.id.clone(),
-            };
+            let then = Written::Reply(reader.clone());
             self.write(title, then);
             return vec![];
         }
@@ -9016,7 +9014,7 @@ impl App {
     }
 
     /// A key while a box to type text in is open: typing, sending it, or closing it with the text
-    /// kept for next time.
+    /// kept for next time. A reply then goes back to the comments it is to.
     fn text_box_key(&mut self, key: &Key) -> Vec<Effect> {
         let keys = &self.config.keybinding.universal;
         let sends = keys.confirm_in_editor.contains(key);
@@ -9031,6 +9029,9 @@ impl App {
         };
         let is_empty = text_box.input.text().trim().is_empty();
         if !sends {
+            if let Written::Reply(reader) = &text_box.then {
+                self.popup = Some(Popup::Threads(reader.clone()));
+            }
             if !is_empty {
                 self.unsent = Some(text_box);
             }
@@ -9039,6 +9040,9 @@ impl App {
         if let Some(refused) = text_box.then.refuses_empty().filter(|_| is_empty) {
             self.popup = Some(Popup::TextBox(text_box));
             return self.refuse(refused);
+        }
+        if let Written::Reply(reader) = &text_box.then {
+            self.main.go_back(reader.before);
         }
         self.statuses.start(SENDING);
         vec![Effect::Review(Box::new(text_box))]
@@ -17578,30 +17582,28 @@ diff --git a/file1 b/file1
         let (line, _) = first_added(&app);
         let threads = ["one", "two"].map(|body| thread(line, ThreadState::Open, body));
         threads_loaded(&mut app, 7, "head7", threads.to_vec());
+        let before = selected(&app, PaneId::Main);
         key(&mut app, "<enter>");
         key(&mut app, "l");
+        let reading = app.popup.clone();
         key(&mut app, "t");
         assert_eq!(text_box(&app).title, format!("Reply on #7 · file1 R{line}"));
         type_text(&mut app, "Because");
         key(&mut app, "<esc>");
+        assert_eq!(app.popup, reading);
 
         // The other thread is on the same line.
-        key(&mut app, "<enter>");
+        key(&mut app, "h");
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "");
         key(&mut app, "<esc>");
-        key(&mut app, "<enter>");
         key(&mut app, "l");
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "Because");
+        assert_ne!(selected(&app, PaneId::Main), before);
         let written = sent(&mut app);
-        assert_eq!(
-            written.then,
-            Written::Reply {
-                pull_request: reviewable(&app, 7),
-                thread: "thread of two".into(),
-            }
-        );
+        assert_eq!(selected(&app, PaneId::Main), before);
+        assert_eq!(written.then.thread(), Some("thread of two"));
         app.update(Message::Reviewed {
             written,
             result: Ok(()),

@@ -72,6 +72,13 @@ pub struct ThreadReader {
     pub before: pane::Place,
 }
 
+impl ThreadReader {
+    /// The one shown.
+    pub fn thread(&self) -> Option<&Thread> {
+        self.threads.get(self.shown)
+    }
+}
+
 /// Several lines of text to type, such as a comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBox {
@@ -91,11 +98,8 @@ pub enum Written {
         pull_request: Reviewable,
         place: Place,
     },
-    /// Adds it to the pending review as a reply to the thread with GitHub's node ID `thread`.
-    Reply {
-        pull_request: Reviewable,
-        thread: String,
-    },
+    /// Adds it to the pending review as a reply to the thread shown.
+    Reply(ThreadReader),
     /// Submits the pending review with it as the summary.
     Review {
         pull_request: Reviewable,
@@ -104,10 +108,10 @@ pub enum Written {
 }
 
 impl Written {
-    /// The thread it replies to, if it does.
+    /// GitHub's node ID of the thread it replies to, if it does.
     pub fn thread(&self) -> Option<&str> {
         match self {
-            Written::Reply { thread, .. } => Some(thread),
+            Written::Reply(reader) => Some(&reader.thread()?.id),
             Written::ReviewComment { .. } | Written::Review { .. } => None,
         }
     }
@@ -116,7 +120,7 @@ impl Written {
     pub fn label(&self) -> &'static str {
         match self {
             Written::ReviewComment { .. } => "Add comment",
-            Written::Reply { .. } => "Add reply",
+            Written::Reply(_) => "Add reply",
             Written::Review { .. } => "Submit review",
         }
     }
@@ -124,9 +128,7 @@ impl Written {
     /// Why it needs some text, if it does.
     pub fn refuses_empty(&self) -> Option<&'static str> {
         match self {
-            Written::ReviewComment { .. } | Written::Reply { .. } => {
-                Some("A comment needs some text")
-            }
+            Written::ReviewComment { .. } | Written::Reply(_) => Some("A comment needs some text"),
             Written::Review {
                 verdict: Verdict::RequestChanges,
                 ..

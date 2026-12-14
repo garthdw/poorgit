@@ -29,7 +29,7 @@ use crate::icons::{self, FileKind};
 use crate::list::{List, ListState, StashEntry};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
-use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader};
+use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader, Written};
 use crate::reviews::{self, Mark};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
@@ -2191,25 +2191,42 @@ fn clear_of(popup: Rect, rows: &Range<u16>, area: Rect) -> Rect {
     Rect { y, ..popup }
 }
 
-/// The thread being read, under where it is, and which of how many it is where there are more.
+/// `popup` moved off the selected lines, where `area` has room.
+fn off_selection(app: &App, popup: Rect, area: Rect) -> Rect {
+    selected_on_screen(app).map_or(popup, |rows| clear_of(popup, &rows, area))
+}
+
+/// The thread being read, and which of how many it is where there are more.
 fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
-    let Some(thread) = reader.threads.get(reader.shown) else {
+    let Some(thread) = reader.thread() else {
         return;
     };
-    let (popup, rows) = thread_layout(area, thread, &app.theme, app.config.gui.tab_width);
-    let popup = selected_on_screen(app).map_or(popup, |rows| clear_of(popup, &rows, area));
+    let (popup, _) = thread_layout(area, thread, &app.theme, app.config.gui.tab_width);
+    let popup = off_selection(app, popup, area);
+    draw_thread(frame, app, reader, popup);
+    let place = (reader.threads.len() > 1)
+        .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
+    let reply = press_to(&app.config.keybinding.main.comment, "reply");
+    let footer: Vec<_> = [reply, place].into_iter().flatten().collect();
+    draw_list_footer(frame, popup, &footer.join("─"), app.theme.active_border);
+}
+
+/// The thread that `reader` shows, under where it is, in `popup`.
+fn draw_thread(frame: &mut Frame, app: &App, reader: &ThreadReader, popup: Rect) {
+    let Some(thread) = reader.thread() else {
+        return;
+    };
+    let width = Block::bordered()
+        .inner(popup)
+        .inner(Margin::new(1, 0))
+        .width;
+    let rows = thread_rows(thread, width.into(), &app.theme, app.config.gui.tab_width);
     let offset = reader.offset.min(scroll_limit(popup, rows.len()));
     let mut title = reviews::place_name(&thread.place);
     if thread.is_resolved {
         title.push_str(" · resolved");
     }
-    let border = app.theme.active_border;
-    draw_popup_frame(frame, popup, title, border);
-    let place = (reader.threads.len() > 1)
-        .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
-    let reply = press_to(&app.config.keybinding.main.comment, "reply");
-    let footer: Vec<_> = [reply, place].into_iter().flatten().collect();
-    draw_list_footer(frame, popup, &footer.join("─"), border);
+    draw_popup_frame(frame, popup, title, app.theme.active_border);
     frame.render_widget(
         Paragraph::new(rows.into_iter().skip(offset).collect::<Vec<_>>()),
         Block::bordered().inner(popup).inner(Margin::new(1, 0)),
@@ -2222,12 +2239,32 @@ fn press_to(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
     (!keys.is_empty()).then(|| format!("Press {} to {does}", keys.join(" or ")))
 }
 
-/// A box of text to type, wrapped, over why it couldn't be sent if it was tried.
+/// A box of text to type, wrapped, over why it couldn't be sent if it was tried. A reply is under
+/// the thread it is to.
 fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
-    let popup = area.centered(
+    let height = 12.min(area.height);
+    let replied_to = match &text_box.then {
+        Written::Reply(reader) => reader.thread().map(|thread| (reader, thread)),
+        Written::ReviewComment { .. } | Written::Review { .. } => None,
+    };
+    let replied_to = replied_to
+        .map(|(reader, thread)| {
+            let tab_width = app.config.gui.tab_width;
+            let (popup, _) = thread_layout(area, thread, &app.theme, tab_width);
+            (reader, popup.height.min(area.height - height))
+        })
+        // Its border and a row of it.
+        .filter(|&(_, height)| height > 2);
+    let above = replied_to.map_or(0, |(_, height)| height);
+    let both = area.centered(
         Constraint::Length(popup_width(area)),
-        Constraint::Length(12.min(area.height)),
+        Constraint::Length(above + height),
     );
+    let [thread, popup] = Layout::vertical([Constraint::Length(above), Constraint::Length(height)])
+        .areas(off_selection(app, both, area));
+    if let Some((reader, _)) = replied_to {
+        draw_thread(frame, app, reader, thread);
+    }
     let border = app.theme.active_border;
     draw_popup_frame(frame, popup, text_box.title.clone(), border);
     if let Some(hint) = press_to(&app.config.keybinding.universal.confirm_in_editor, "send") {
@@ -2735,6 +2772,25 @@ mod tests {
             shown[8].ends_with("─Press t to reply─2 of 2─╯"),
             "{shown:?}"
         );
+
+        let Some(Popup::Threads(reader)) = app.popup.take() else {
+            panic!("closed");
+        };
+        app.popup = Some(Popup::TextBox(TextBox {
+            title: "Reply".into(),
+            input: TextInput::new("Since", true),
+            then: Written::Reply(reader),
+            failed: None,
+        }));
+        for (height, above) in [(40, 9), (18, 5), (14, 0)] {
+            app.update(Message::Resize { width: 120, height });
+            let shown = screen(&app, 120, height)?;
+            let row = |text| shown.iter().position(|row| row.contains(text));
+            let reply = row("╭─Reply─").ok_or("no box")?;
+            let thread = row("╭─a.rs · resolved─");
+            assert_eq!(thread.map_or(0, |thread| reply - thread), above);
+            assert!(shown[reply + 1].contains("│Since"), "{shown:?}");
+        }
         Ok(())
     }
 
