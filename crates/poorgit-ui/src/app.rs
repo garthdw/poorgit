@@ -1,4 +1,6 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1317,6 +1319,7 @@ pub fn operation_words(operation: Operation) -> OperationWords {
 }
 
 /// Why a branch's pull request can't be acted on, as lazygit's `NoPullRequestForBranch`.
+const NO_COMMENTS: &str = "There are no comments to read";
 const NO_PULL_REQUEST: &str = "No pull request found for this branch";
 
 /// Asks whether to continue a rebase that goes on without `merge`, aborted in it.
@@ -3886,9 +3889,9 @@ impl App {
                     .then_some("Selected item is not a branch")
             }
             Action::ReadComments => self
-                .selected_threads()
+                .threads_under_review()
                 .is_empty()
-                .then_some("There is no comment here"),
+                .then_some(NO_COMMENTS),
             Action::DeleteComment => self
                 .selected_pending_comments()
                 .is_empty()
@@ -4000,7 +4003,7 @@ impl App {
             Action::StageChangeUnit => return self.stage_by_entity(true),
             Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
-            Action::ReadComments => return self.read_selected_threads(),
+            Action::ReadComments => return self.read_threads(),
             Action::Comment => return self.write_comment(),
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
@@ -4832,34 +4835,56 @@ impl App {
         Some(rows.map(|row| lines.get(row).and_then(mark)).collect())
     }
 
+    /// The threads on the pull request whose diff the main pane shows, if it shows one.
+    fn threads_under_review(&self) -> &[Thread] {
+        let shown = self.main.shown.as_ref();
+        shown
+            .and_then(|shown| self.under_review(&shown.request.source))
+            .map_or(&[], |pull_request| self.reviews.threads_of(pull_request))
+    }
+
     /// The threads on the selected rows of the pull request's diff.
     fn selected_threads(&self) -> Vec<&Thread> {
         let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
             return Vec::new();
         };
-        let Some(pull_request) = self.under_review(&shown.request.source) else {
-            return Vec::new();
-        };
         let lines = shown.diff_lines();
         let selected = lines.get(selection.rows()).unwrap_or_default();
-        self.reviews
-            .threads_of(pull_request)
+        self.threads_under_review()
             .iter()
-            .filter(|thread| {
-                let mut rows = selected.iter();
-                rows.any(|lines| reviews::Mark::of(thread, lines).is_some())
-            })
+            .filter(|thread| reviews::rows_of(thread, selected).is_some())
             .collect()
     }
 
-    fn read_selected_threads(&mut self) -> Vec<Effect> {
-        let threads: Vec<_> = self.selected_threads().into_iter().cloned().collect();
-        let Some(first) = threads.first().cloned() else {
+    /// Reads the threads of the pull request's diff, from the top down, starting with the one that
+    /// the gutter marks at the selection, or else with the next below it.
+    fn read_threads(&mut self) -> Vec<Effect> {
+        let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
             return vec![];
         };
+        let lines = shown.diff_lines();
+        let mut threads: Vec<_> = self
+            .threads_under_review()
+            .iter()
+            .filter_map(|thread| Some((reviews::rows_of(thread, &lines)?, thread.clone())))
+            .collect();
+        let Some(last) = threads.len().checked_sub(1) else {
+            return self.refuse(NO_COMMENTS);
+        };
+        threads.sort_by_key(|(rows, thread)| (rows.end, Reverse(thread.state())));
+        let selected = selection.rows();
+        let find = |is_it: &dyn Fn(&Range<usize>) -> bool| {
+            threads.iter().position(|(rows, _)| is_it(rows))
+        };
+        let shown = find(&|rows| selected.contains(&(rows.end - 1)))
+            .or_else(|| find(&|rows| rows.start < selected.end && selected.start < rows.end))
+            .or_else(|| find(&|rows| selected.end <= rows.start))
+            .unwrap_or(last);
+        let threads: Vec<_> = threads.into_iter().map(|(_, thread)| thread).collect();
+        let first = threads[shown].clone();
         self.open(Popup::Threads(ThreadReader {
             threads,
-            shown: 0,
+            shown,
             offset: 0,
             before: self.main.place(),
         }));
@@ -4868,21 +4893,16 @@ impl App {
 
     /// Selects the rows of the pull request's diff that `thread` is on.
     fn select_thread(&mut self, thread: &Thread) -> Vec<Effect> {
-        let lines = self.main.shown.as_ref().map(|shown| shown.diff_lines());
-        let mut rows = lines
-            .iter()
-            .flat_map(|lines| lines.iter().enumerate())
-            .filter(|(_, lines)| reviews::Mark::of(thread, lines).is_some())
-            .map(|(row, _)| row);
-        let Some(first) = rows.next() else {
+        let shown = self.main.shown.as_ref();
+        let Some(rows) = shown.and_then(|shown| reviews::rows_of(thread, &shown.diff_lines()))
+        else {
             return vec![];
         };
-        let last = rows.next_back().unwrap_or(first);
         self.move_selection(|_, _| {
-            if first == last {
-                Selection::line(first)
+            if rows.len() == 1 {
+                Selection::line(rows.start)
             } else {
-                selection::drag(first, last)
+                selection::drag(rows.start, rows.end - 1)
             }
         })
     }
@@ -17493,11 +17513,11 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn reads_the_threads_under_the_selection() {
+    fn reads_the_threads_of_the_diff() {
         let mut app = app_reviewing(&[7]);
         key(&mut app, "<enter>");
         key(&mut app, "<enter>");
-        assert_eq!(app.notice.as_deref(), Some("There is no comment here"));
+        assert_eq!(app.notice.as_deref(), Some("There are no comments to read"));
 
         let (line, _) = first_added(&app);
         let long = (1..=200)
@@ -17545,6 +17565,49 @@ diff --git a/file1 b/file1
         key(&mut app, "<esc>");
         assert_eq!(app.popup, None);
         assert!(app.main_focused);
+    }
+
+    #[test]
+    fn reads_first_the_thread_marked_at_the_selection_then_the_others_in_order() {
+        use poorgit_hosting::github::DiffLine::New;
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        let (line, row) = first_added(&app);
+        // Around the added line are unchanged ones, which are in no hunk.
+        let mut across = thread(line, ThreadState::Open, "across");
+        across.place.lines = Some((New(line - 1), New(line + 1)));
+        let threads = vec![
+            across,
+            thread(line + 1, ThreadState::Resolved, "below"),
+            thread(line, ThreadState::Resolved, "resolved"),
+            thread(line, ThreadState::Open, "open"),
+        ];
+        threads_loaded(&mut app, 7, "head7", threads);
+        let reading = |app: &App| match &app.popup {
+            Some(Popup::Threads(reader)) => reader.threads[reader.shown].comments[0].body.clone(),
+            popup => panic!("{popup:?}"),
+        };
+        for (selected, first) in [
+            (row - 3, "open"),
+            (row - 2, "across"),
+            (row - 1, "across"),
+            (row, "open"),
+            (row + 1, "across"),
+            (row + 2, "below"),
+        ] {
+            app.main.selection = Some(Selection::line(selected));
+            key(&mut app, "<enter>");
+            assert_eq!(reading(&app), first, "row {selected}");
+            key(&mut app, "<esc>");
+        }
+        app.main.selection = Some(Selection::line(row));
+        key(&mut app, "<enter>");
+        let mut read = vec![reading(&app)];
+        for _ in 0..3 {
+            key(&mut app, "l");
+            read.push(reading(&app));
+        }
+        assert_eq!(read, ["open", "resolved", "across", "below"]);
     }
 
     #[test]
