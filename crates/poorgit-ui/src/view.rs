@@ -1840,7 +1840,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                     Line::from(spans)
                 }
             };
-            scrolled(&line, menu.left, menu_width(area))
+            scrolled(&line, menu.left, popup_text_width(area))
         })
         .collect();
     // As lazygit, a filtered menu stays as tall as it was, and the fork keeps the row its
@@ -1958,42 +1958,45 @@ fn popup_width(area: Rect) -> u16 {
         .min(area.width.saturating_sub(4))
 }
 
-/// The columns a menu over `area` has for its items, inside its border and margin.
-pub fn menu_width(area: Rect) -> usize {
-    popup_width(area).saturating_sub(4).into()
-}
-
 /// Where a popup of `text` is drawn over `area`, and the lines it wraps to inside its border
 /// and margin.
 fn message_layout(area: Rect, text: &str) -> (Rect, Vec<String>) {
-    let width = popup_width(area);
-    let lines = wrap(text, usize::from(width.saturating_sub(4)));
-    let height = u16::try_from(lines.len())
+    let lines = wrap(text, popup_text_width(area));
+    (popup_of_rows(area, lines.len()), lines)
+}
+
+/// The columns a popup over `area` has for text, inside its border and margin.
+pub fn popup_text_width(area: Rect) -> usize {
+    popup_width(area).saturating_sub(4).into()
+}
+
+/// Where a popup is drawn over `area` to show `rows` rows, or as many as fit.
+fn popup_of_rows(area: Rect, rows: usize) -> Rect {
+    let height = u16::try_from(rows)
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(area.height);
-    (
-        area.centered(Constraint::Length(width), Constraint::Length(height)),
-        lines,
+    area.centered(
+        Constraint::Length(popup_width(area)),
+        Constraint::Length(height),
     )
 }
 
 /// The furthest a popup of `message` over `area` scrolls: to its last line at the bottom.
 pub fn message_scroll_limit(area: Rect, message: &str) -> usize {
     let (popup, lines) = message_layout(area, message);
-    scroll_limit(popup, &lines)
+    scroll_limit(popup, lines.len())
 }
 
-fn scroll_limit(popup: Rect, lines: &[String]) -> usize {
-    lines
-        .len()
-        .saturating_sub(usize::from(popup.height.saturating_sub(2)))
+/// The first row shown of `rows` in `popup` once scrolled to the last one.
+fn scroll_limit(popup: Rect, rows: usize) -> usize {
+    rows.saturating_sub(popup.height.saturating_sub(2).into())
 }
 
 /// A question or an error, centred over `area` with its lines wrapped, from line `offset`.
 fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: usize, area: Rect) {
     let (popup, lines) = message_layout(area, text);
-    let offset = offset.min(scroll_limit(popup, &lines));
+    let offset = offset.min(scroll_limit(popup, lines.len()));
     let lines: Vec<Line> = lines.into_iter().skip(offset).map(Line::raw).collect();
     draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
     frame.render_widget(

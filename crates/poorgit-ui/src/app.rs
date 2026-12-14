@@ -8841,9 +8841,9 @@ impl App {
             } else if let Some(to) = jump_in_popup(keys, key, list.selected, len, height) {
                 list.selected = to;
             } else if keys.scroll_left.contains(key) {
-                menu.left = menu.left.saturating_sub(view::menu_width(body) / 3);
+                menu.left = menu.left.saturating_sub(view::popup_text_width(body) / 3);
             } else if keys.scroll_right.contains(key) {
-                menu.left += view::menu_width(body) / 3;
+                menu.left += view::popup_text_width(body) / 3;
             } else if keys.start_search.contains(key) {
                 return self.start_search();
             } else if keys.return_.contains(key) {
