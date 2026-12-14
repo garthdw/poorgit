@@ -11,7 +11,7 @@ use poorgit_git::{
 };
 
 use poorgit_hosting::HostedRepo;
-use poorgit_hosting::review::{Comment, Place, Reviewable, Verdict};
+use poorgit_hosting::review::{Comment, Place, Reviewable, Thread, Verdict};
 
 use crate::app::{
     Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees,
@@ -41,6 +41,8 @@ pub enum Popup {
     },
     CommitMessage(CommitMessage),
     TextBox(TextBox),
+    /// Comments on a pull request, to read.
+    Threads(ThreadReader),
     /// A line of text to type, such as a branch's name.
     Prompt {
         title: String,
@@ -53,6 +55,16 @@ pub enum Popup {
         input: TextInput,
     },
     Menu(Menu),
+}
+
+/// Threads to read, one at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadReader {
+    pub threads: Vec<Thread>,
+    /// The index of the one shown.
+    pub shown: usize,
+    /// The first row shown, of a thread too long for the popup.
+    pub offset: usize,
 }
 
 /// Several lines of text to type, such as a comment.

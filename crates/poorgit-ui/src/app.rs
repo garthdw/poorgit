@@ -40,7 +40,7 @@ use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
-    Prompted, PullRequestInto, Purpose, TextBox, Written,
+    Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
 use crate::pull_requests::{self, Fetch, Fetched, PullRequestDiff, PullRequests};
 use crate::reviews::{self, Reviews};
@@ -156,6 +156,7 @@ pub enum Action {
     /// Discards the selected lines, or unstages them in the staged pane.
     DiscardLines,
     ShowConsumers,
+    ReadComments,
     Comment,
     DeleteComment,
     SubmitReview,
@@ -357,6 +358,7 @@ impl Action {
             Action::StageEntity => "Stage entity",
             Action::StageChangeUnit => "Stage change unit",
             Action::ShowConsumers => "Show consumers",
+            Action::ReadComments => "Read comments",
             Action::Comment => "Comment",
             Action::DeleteComment => "Delete pending comment",
             Action::SubmitReview => "Submit review",
@@ -3146,6 +3148,7 @@ impl App {
                 .chain(
                     (self.view(self.focused) == View::PullRequests)
                         .then_some([
+                            (&universal.go_into, Action::ReadComments),
                             (&keys.main.comment, Action::Comment),
                             (&universal.remove, Action::DeleteComment),
                             (&keys.branches.submit_review, Action::SubmitReview),
@@ -3882,6 +3885,10 @@ impl App {
                 (self.branches.selected()?.revision().is_none())
                     .then_some("Selected item is not a branch")
             }
+            Action::ReadComments => self
+                .selected_threads()
+                .is_empty()
+                .then_some("There is no comment here"),
             Action::DeleteComment => self
                 .selected_pending_comments()
                 .is_empty()
@@ -3993,6 +4000,7 @@ impl App {
             Action::StageChangeUnit => return self.stage_by_entity(true),
             Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
+            Action::ReadComments => self.read_selected_threads(),
             Action::Comment => return self.write_comment(),
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
@@ -4842,6 +4850,15 @@ impl App {
                 rows.any(|lines| reviews::Mark::of(thread, lines).is_some())
             })
             .collect()
+    }
+
+    fn read_selected_threads(&mut self) {
+        let threads = self.selected_threads().into_iter().cloned().collect();
+        self.open(Popup::Threads(ThreadReader {
+            threads,
+            shown: 0,
+            offset: 0,
+        }));
     }
 
     /// The comments of the pending review on the selected rows, each with its thread.
@@ -5996,6 +6013,7 @@ impl App {
                     Popup::Menu(_)
                         | Popup::CommitMessage(_)
                         | Popup::TextBox(_)
+                        | Popup::Threads(_)
                         | Popup::Consumers(_)
                         | Popup::Credential { .. }
                 )
@@ -8560,6 +8578,10 @@ impl App {
             }
             Some(Popup::CommitMessage(_)) => self.commit_message_key(key),
             Some(Popup::TextBox(_)) => self.text_box_key(key),
+            Some(Popup::Threads(_)) => {
+                self.threads_key(key);
+                vec![]
+            }
             Some(Popup::Menu(_)) => self.menu_key(key),
             Some(Popup::Credential { input, .. }) => {
                 // As lazygit, closing the popup answers with nothing rather than stopping git.
@@ -8894,6 +8916,53 @@ impl App {
             ]
             .iter()
             .any(|binding| binding.contains(key))
+    }
+
+    /// A key while comments are read: scrolling, showing the next thread, or closing them.
+    fn threads_key(&mut self, key: &Key) {
+        let body = self.body_area();
+        let keys = &self.config.keybinding.universal;
+        let Some(Popup::Threads(reader)) = &mut self.popup else {
+            return;
+        };
+        let Some(thread) = reader.threads.get(reader.shown) else {
+            return;
+        };
+        let tab_width = self.config.gui.tab_width;
+        let (page, limit) = view::thread_page_and_limit(body, thread, &self.theme, tab_width);
+        // It may be past the end of a popup that has grown since.
+        let offset = reader.offset.min(limit);
+        let scrolled = if keys.prev_item.contains(key) {
+            offset.saturating_sub(1)
+        } else if keys.next_item.contains(key) {
+            offset + 1
+        } else if keys.prev_page.contains(key) {
+            offset.saturating_sub(page)
+        } else if keys.next_page.contains(key) {
+            offset + page
+        } else if keys.goto_top.contains(key) {
+            0
+        } else if keys.goto_bottom.contains(key) {
+            limit
+        } else {
+            let last = reader.threads.len() - 1;
+            let shown = if keys.prev_block.contains(key) {
+                reader.shown.saturating_sub(1)
+            } else if keys.next_block.contains(key) {
+                (reader.shown + 1).min(last)
+            } else {
+                if keys.return_.contains(key) || keys.confirm.contains(key) {
+                    self.popup = None;
+                }
+                return;
+            };
+            if shown != reader.shown {
+                reader.shown = shown;
+                reader.offset = 0;
+            }
+            return;
+        };
+        reader.offset = scrolled.min(limit);
     }
 
     /// A key while a box to type text in is open: typing, sending it, or closing it with the text
@@ -17394,6 +17463,61 @@ diff --git a/file1 b/file1
             [load]
         );
         assert_eq!(threads_loaded(&mut app, 7, "head7", Vec::new()), []);
+    }
+
+    #[test]
+    fn reads_the_threads_under_the_selection() {
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        key(&mut app, "<enter>");
+        assert_eq!(app.notice.as_deref(), Some("There is no comment here"));
+
+        let (line, _) = first_added(&app);
+        let long = (1..=200)
+            .map(|row| format!("row {row}\n"))
+            .collect::<String>();
+        let threads = vec![
+            thread(line, ThreadState::Open, &long),
+            thread(line + 1000, ThreadState::Open, "elsewhere"),
+            thread(line, ThreadState::Resolved, "short"),
+        ];
+        threads_loaded(&mut app, 7, "head7", threads);
+        key(&mut app, "<enter>");
+        let reading = |app: &App| match &app.popup {
+            Some(Popup::Threads(reader)) => {
+                let shown = &reader.threads[reader.shown].comments[0].body;
+                (reader.threads.len(), shown.clone(), reader.offset)
+            }
+            popup => panic!("{popup:?}"),
+        };
+        assert_eq!(reading(&app), (2, long.clone(), 0));
+        key(&mut app, "j");
+        key(&mut app, "j");
+        key(&mut app, "k");
+        assert_eq!(reading(&app).2, 1);
+        key(&mut app, ".");
+        let page = reading(&app).2 - 1;
+        assert!(page > 1, "{page}");
+        key(&mut app, ">");
+        // The rows are who wrote it, then what they wrote.
+        assert_eq!(reading(&app).2, 201 - page);
+        key(&mut app, "j");
+        assert_eq!(reading(&app).2, 201 - page);
+        // A taller popup reaches the end sooner.
+        let (width, height) = (app.width, app.height + 10);
+        app.update(Message::Resize { width, height });
+        key(&mut app, "k");
+        assert_eq!(reading(&app).2, 201 - page - 10 - 1);
+        key(&mut app, "l");
+        assert_eq!(reading(&app), (2, "short".into(), 0));
+        key(&mut app, "l");
+        key(&mut app, "j");
+        assert_eq!(reading(&app), (2, "short".into(), 0));
+        key(&mut app, "h");
+        assert_eq!(reading(&app), (2, long, 0));
+        key(&mut app, "<esc>");
+        assert_eq!(app.popup, None);
+        assert!(app.main_focused);
     }
 
     #[test]

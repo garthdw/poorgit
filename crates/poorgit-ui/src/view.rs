@@ -2,11 +2,11 @@ use std::cell::LazyCell;
 use std::ops::Range;
 
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
-use poorgit_config::Keybinding;
+use poorgit_config::{Keybinding, Theme};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
-use poorgit_hosting::review::{Reviewable, ThreadState};
+use poorgit_hosting::review::{Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
@@ -29,8 +29,8 @@ use crate::icons::{self, FileKind};
 use crate::list::{List, ListState, StashEntry};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
-use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox};
-use crate::reviews::Mark;
+use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader};
+use crate::reviews::{self, Mark};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
 use crate::text_input::TextInput;
@@ -352,6 +352,7 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
         }) => draw_message(frame, app, title, message, *offset, body),
         Some(Popup::CommitMessage(popup)) => draw_commit_message(frame, app, popup, body),
         Some(Popup::TextBox(text_box)) => draw_text_box(frame, app, text_box, body),
+        Some(Popup::Threads(reader)) => draw_threads(frame, app, reader, body),
         Some(Popup::Prompt { title, input, .. }) => {
             draw_prompt(frame, app, title, input, false, body);
         }
@@ -425,6 +426,13 @@ fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
             ("Confirm", first(&keys.universal.confirm)),
             ("Close", first(&keys.universal.return_)),
         ],
+        Some(Popup::Threads(reader)) => {
+            let others = reader.threads.len() > 1;
+            let next = others.then(|| ("Next comment", first(&keys.universal.next_block)));
+            next.into_iter()
+                .chain([("Close", first(&keys.universal.return_))])
+                .collect()
+        }
         Some(Popup::TextBox(text_box)) => vec![
             (
                 text_box.then.label(),
@@ -567,6 +575,11 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             (
                 app.shows(PaneId::Secondary).then_some("Switch diff pane"),
                 first(&universal.toggle_panel),
+            ),
+            (
+                (reviewing && app.refusal(Action::ReadComments).is_none())
+                    .then_some("Read comments"),
+                first(&universal.go_into),
             ),
             (reviewing.then_some("Comment"), first(&keys.main.comment)),
             (
@@ -2086,6 +2099,95 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
     }
 }
 
+/// The rows a thread is read in, at most `width` columns wide: each comment under who wrote it.
+fn thread_rows(thread: &Thread, width: usize, theme: &Theme, tab_width: u16) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    for comment in &thread.comments {
+        if !rows.is_empty() {
+            rows.push(Line::default());
+        }
+        let author = match comment.author.as_str() {
+            // As GitHub names a deleted account.
+            "" => "ghost",
+            author => author,
+        };
+        let mut heading = vec![
+            Span::styled(
+                author.to_owned(),
+                Style::new().fg(theme.palette.blue).bold(),
+            ),
+            Span::styled(
+                format!(" {} ago", branches::time_ago(comment.created)),
+                theme.inactive_border,
+            ),
+        ];
+        if comment.is_pending {
+            heading.push(Span::styled(
+                " pending",
+                Style::new().fg(theme.palette.yellow),
+            ));
+        }
+        rows.push(Line::from(heading));
+        let body: Vec<_> = comment
+            .body
+            .lines()
+            .map(|line| expand_tabs(line, tab_width))
+            .collect();
+        let body = wrap(body.join("\n").trim_end(), width);
+        rows.extend(
+            body.into_iter()
+                .map(|row| Line::styled(row, theme.default_text)),
+        );
+    }
+    rows
+}
+
+/// Where the popup to read `thread` in is drawn over `area`, and its rows.
+fn thread_layout(
+    area: Rect,
+    thread: &Thread,
+    theme: &Theme,
+    tab_width: u16,
+) -> (Rect, Vec<Line<'static>>) {
+    let rows = thread_rows(thread, popup_text_width(area), theme, tab_width);
+    (popup_of_rows(area, rows.len()), rows)
+}
+
+/// How many rows of `thread` the popup over `area` shows at once, and how far it scrolls.
+pub fn thread_page_and_limit(
+    area: Rect,
+    thread: &Thread,
+    theme: &Theme,
+    tab_width: u16,
+) -> (usize, usize) {
+    let (popup, rows) = thread_layout(area, thread, theme, tab_width);
+    let page = popup.height.saturating_sub(2).max(1).into();
+    (page, scroll_limit(popup, rows.len()))
+}
+
+/// The thread being read, under where it is, and which of how many it is where there are more.
+fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
+    let Some(thread) = reader.threads.get(reader.shown) else {
+        return;
+    };
+    let (popup, rows) = thread_layout(area, thread, &app.theme, app.config.gui.tab_width);
+    let offset = reader.offset.min(scroll_limit(popup, rows.len()));
+    let mut title = reviews::place_name(&thread.place);
+    if thread.is_resolved {
+        title.push_str(" · resolved");
+    }
+    let border = app.theme.active_border;
+    draw_popup_frame(frame, popup, title, border);
+    if reader.threads.len() > 1 {
+        let footer = format!("{} of {}", reader.shown + 1, reader.threads.len());
+        draw_list_footer(frame, popup, &footer, border);
+    }
+    frame.render_widget(
+        Paragraph::new(rows.into_iter().skip(offset).collect::<Vec<_>>()),
+        Block::bordered().inner(popup).inner(Margin::new(1, 0)),
+    );
+}
+
 /// A box of text to type, wrapped, over why it couldn't be sent if it was tried.
 fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     let popup = area.centered(
@@ -2256,6 +2358,7 @@ mod tests {
     use poorgit_config::Key;
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::github::{Checks, PullRequest, State};
+    use poorgit_hosting::review::{Comment, Place};
     use poorgit_renderer::Update;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -2540,6 +2643,57 @@ mod tests {
             5,
         );
         assert_eq!(panel(&app)?, "✓ #7 Add feature contributor 2 pending");
+        Ok(())
+    }
+
+    #[test]
+    fn shows_a_thread_with_who_wrote_each_comment() -> Result<(), Box<dyn std::error::Error>> {
+        let comment = |author: &str, body: &str, is_pending| Comment {
+            id: String::new(),
+            author: author.into(),
+            created: 0,
+            body: body.into(),
+            is_pending,
+        };
+        let thread = Thread {
+            place: Place {
+                path: "a.rs".into(),
+                lines: None,
+            },
+            is_resolved: true,
+            comments: vec![
+                comment("somebody", "Why?\r\n\r\n\tcode\r\n", false),
+                comment("", "Because", true),
+            ],
+        };
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.popup = Some(Popup::Threads(ThreadReader {
+            threads: vec![thread.clone(), thread],
+            shown: 1,
+            offset: 0,
+        }));
+        let shown: Vec<_> = screen(&app, 120, 40)?
+            .iter()
+            .skip_while(|row| !row.contains("a.rs · resolved"))
+            .take(9)
+            .map(|row| row.chars().skip(20).take(80).collect::<String>())
+            .map(|row| row.trim_matches(['│', ' ']).to_owned())
+            .collect();
+        let age = branches::time_ago(0);
+        assert!(shown[0].starts_with("╭─a.rs · resolved─"), "{shown:?}");
+        assert_eq!(
+            shown[1..8],
+            [
+                format!("somebody {age} ago"),
+                "Why?".into(),
+                String::new(),
+                "code".into(),
+                String::new(),
+                format!("ghost {age} ago pending"),
+                "Because".into(),
+            ]
+        );
+        assert!(shown[8].ends_with("─2 of 2─╯"), "{shown:?}");
         Ok(())
     }
 

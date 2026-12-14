@@ -59,6 +59,8 @@ GitHub's documentation says little about these, but its GraphQL API takes a rang
 
 The threads on the selected pull request are loaded with the list and each time another is selected, for the marks in the gutter (`reviews::Mark`). They come with the head they are on, and aren't shown over a diff of another. Each brings its first 100 comments, the replies included, and is pending if one of them is. On a row with several, one that ends there comes first, then a pending one, then an open one. An entity's header gets no mark, as its span covers all its units. A thread across both sides is marked only at its ends, as only the whole diff says which lines lie between.
 
+`universal.goInto` (`<enter>`) reads the threads on the selected rows in `Popup::Threads`, one at a time, which `universal.prevBlock` and `universal.nextBlock` move between. They are those loaded for the marks, so nothing is fetched then.
+
 `universal.remove` (`d`) deletes a pending comment on the selected rows. `Gh::delete_pending_comment` first checks that it is still pending, as it may have been submitted elsewhere and others may have read it. GitHub deletes the review itself with its last comment.
 
 ## Hosting services

@@ -278,7 +278,7 @@ pub fn recency(timestamp: i64, theme: &Theme) -> Span<'static> {
 }
 
 /// lazygit's `UnixToTimeAgo`: the time since `timestamp` in its largest whole unit.
-fn time_ago(timestamp: i64) -> String {
+pub fn time_ago(timestamp: i64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
