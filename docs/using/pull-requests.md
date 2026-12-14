@@ -78,7 +78,7 @@ To read the comments on a line, select it and press `<enter>`. Each shows who wr
 | `j`, `k` | Scroll. |
 | `,`, `.` | Scroll by a page. |
 | `<left>`, `<right>` | Show the previous or next comment, if the selection has several. |
-| `t` | Reply. The comment stays above the box. |
+| `t` | Reply. The comment stays above the box, from its latest reply if there is no room for all of it. |
 | `<esc>` | Close. |
 
 Your reply goes into your pending review, as a new comment does, so others see it once you submit that.

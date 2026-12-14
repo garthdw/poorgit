@@ -2203,7 +2203,7 @@ fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect)
     };
     let (popup, _) = thread_layout(area, thread, &app.theme, app.config.gui.tab_width);
     let popup = off_selection(app, popup, area);
-    draw_thread(frame, app, reader, popup);
+    draw_thread(frame, app, thread, reader.offset, popup);
     let place = (reader.threads.len() > 1)
         .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
     let reply = press_to(&app.config.keybinding.main.comment, "reply");
@@ -2211,17 +2211,14 @@ fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect)
     draw_list_footer(frame, popup, &footer.join("─"), app.theme.active_border);
 }
 
-/// The thread that `reader` shows, under where it is, in `popup`.
-fn draw_thread(frame: &mut Frame, app: &App, reader: &ThreadReader, popup: Rect) {
-    let Some(thread) = reader.thread() else {
-        return;
-    };
+/// `thread` in `popup`, under where it is, from row `offset` or as near as fills the popup.
+fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, popup: Rect) {
     let width = Block::bordered()
         .inner(popup)
         .inner(Margin::new(1, 0))
         .width;
     let rows = thread_rows(thread, width.into(), &app.theme, app.config.gui.tab_width);
-    let offset = reader.offset.min(scroll_limit(popup, rows.len()));
+    let offset = offset.min(scroll_limit(popup, rows.len()));
     let mut title = reviews::place_name(&thread.place);
     if thread.is_resolved {
         title.push_str(" · resolved");
@@ -2244,14 +2241,14 @@ fn press_to(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
 fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     let height = 12.min(area.height);
     let replied_to = match &text_box.then {
-        Written::Reply(reader) => reader.thread().map(|thread| (reader, thread)),
+        Written::Reply(reader) => reader.thread(),
         Written::ReviewComment { .. } | Written::Review { .. } => None,
     };
     let replied_to = replied_to
-        .map(|(reader, thread)| {
+        .map(|thread| {
             let tab_width = app.config.gui.tab_width;
             let (popup, _) = thread_layout(area, thread, &app.theme, tab_width);
-            (reader, popup.height.min(area.height - height))
+            (thread, popup.height.min(area.height - height))
         })
         // Its border and a row of it.
         .filter(|&(_, height)| height > 2);
@@ -2260,10 +2257,11 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
         Constraint::Length(popup_width(area)),
         Constraint::Length(above + height),
     );
-    let [thread, popup] = Layout::vertical([Constraint::Length(above), Constraint::Length(height)])
+    let [above, popup] = Layout::vertical([Constraint::Length(above), Constraint::Length(height)])
         .areas(off_selection(app, both, area));
-    if let Some((reader, _)) = replied_to {
-        draw_thread(frame, app, reader, thread);
+    if let Some((thread, _)) = replied_to {
+        // Its end, as the latest comment is most likely the one being answered.
+        draw_thread(frame, app, thread, usize::MAX, above);
     }
     let border = app.theme.active_border;
     draw_popup_frame(frame, popup, text_box.title.clone(), border);
@@ -2790,6 +2788,11 @@ mod tests {
             let thread = row("╭─a.rs · resolved─");
             assert_eq!(thread.map_or(0, |thread| reply - thread), above);
             assert!(shown[reply + 1].contains("│Since"), "{shown:?}");
+            // The latest comment shows, whatever of the thread is cut.
+            assert!(
+                above == 0 || shown[reply - 2].contains("│ Because"),
+                "{shown:?}"
+            );
         }
         Ok(())
     }
