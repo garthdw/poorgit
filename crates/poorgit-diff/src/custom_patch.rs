@@ -111,7 +111,7 @@ impl CustomPatch {
             return Some(diff.to_owned());
         }
         let lines: Vec<ChangeLine> = if file.all {
-            let parsed = Patch::parse(&diff.lines().collect::<Vec<_>>())?;
+            let parsed = Patch::parse_text(diff)?;
             parsed
                 .change_lines()
                 .filter(|line| !file.toggled.contains(line))

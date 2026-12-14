@@ -3420,6 +3420,20 @@ mod tests {
     }
 
     #[test]
+    fn stages_and_unstages_a_line_that_ends_in_a_carriage_return() -> Result<()> {
+        let (dir, repo) = repo_with("one\r\ntwo\r\n", "one\r\nADD1\r\nADD2\r\ntwo\r\n")?;
+        let git_config = config::Git::default();
+        for (side, index) in [
+            (DiffSide::Unstaged, "one\r\nADD1\r\ntwo\r\n"),
+            (DiffSide::Staged, "one\r\ntwo\r\n"),
+        ] {
+            stage(&repo, &git_config, &[file("file1", side, vec![added(2)])])?;
+            assert_eq!(git(dir.path(), &["show", ":file1"])?, index);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn stages_part_of_a_block_of_changes() -> Result<()> {
         let before = "a\nold1\nold2\nold3\nz\n";
         let after = "a\nnew1\nnew2\nnew3\nz\n";

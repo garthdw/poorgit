@@ -89,6 +89,12 @@ impl Patch {
         Some(Self { header, hunks })
     }
 
+    /// [`Self::parse`] for the diff as git prints it. Unlike `str::lines`, this keeps the
+    /// carriage return a line of a file may end in, without which git can't apply the patch.
+    pub fn parse_text(diff: &str) -> Option<Self> {
+        Self::parse(&diff.split_terminator('\n').collect::<Vec<_>>())
+    }
+
     /// Whether every hunk's body matches the lengths its header declares. A faithful unified
     /// diff always does; a rendering that restructured the body doesn't. A renderer that puts
     /// line numbers in a gutter shifts the `+`/`-` off the start of each line, so every line
@@ -601,8 +607,7 @@ index e69de29..c6568ea 100644
 ";
 
     fn select(diff: &str, included: &[usize], path: &str, reverse: bool) -> String {
-        let lines: Vec<&str> = diff.lines().collect();
-        Patch::parse(&lines)
+        Patch::parse_text(diff)
             .expect("a patch")
             .select(included, path, reverse)
             .to_text()
@@ -823,8 +828,7 @@ index 0000000..1111111 100644
 
     #[test]
     fn finds_change_lines() {
-        let lines: Vec<&str> = TWO_CHANGES_IN_ONE_HUNK.lines().collect();
-        let patch = Patch::parse(&lines).expect("a patch");
+        let patch = Patch::parse_text(TWO_CHANGES_IN_ONE_HUNK).expect("a patch");
         let added = |line| ChangeLine {
             line,
             deleted: false,
