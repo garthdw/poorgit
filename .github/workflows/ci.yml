@@ -9,20 +9,19 @@ permissions:
   contents: read
 
 jobs:
+  # Only on Linux, as macOS runners are hard to get and development is on macOS.
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The name that `main` requires.
+    name: test (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      # `main` requires this job for each OS, so a change to only the docs skips its steps: a pull
-      # request whose required job never starts can't be merged. A test reads the keybindings page.
+      # `main` requires this job, so a change to only the docs skips its steps: a pull request whose
+      # required job never starts can't be merged. A test reads the keybindings page.
       - id: changes
         env:
           # A push can bring several commits. A pull request is checked out merged into its base.
