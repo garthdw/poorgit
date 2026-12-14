@@ -2741,6 +2741,7 @@ dependencies = [
  "libghostty-vt",
  "md-5",
  "osc1717e",
+ "poorgit-agents",
  "poorgit-config",
  "poorgit-diff",
  "poorgit-filetree",

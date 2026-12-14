@@ -9,6 +9,7 @@ weight: 50
 
 - [Files](files.md): stage, edit, stash and discard changes.
 - [The diff](diff.md): stage lines and hunks, and change how the diff looks.
+- [Comments to agents](agents.md): send a comment on a diff to a coding agent.
 - [Commits](commits.md): commit, reword, squash, reorder and rebase.
 - [Branches](branches.md): check out, push, pull, merge and delete.
 - [Pull requests](pull-requests.md): see and open them from a branch.

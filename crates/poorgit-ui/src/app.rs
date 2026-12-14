@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use poorgit_agents::{Agent, Comment, Delivery, Found, Place, Via};
 use poorgit_config::{
     Background, Config, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, Key,
     KeyCode, Keybinding, MainPanelSplitMode, SplitDiff, Theme, UniversalKeys,
 };
-use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch};
+use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
 use poorgit_git::command_log::Logged;
@@ -151,6 +152,7 @@ pub enum Action {
     /// Discards the selected lines, or unstages them in the staged pane.
     DiscardLines,
     ShowConsumers,
+    CommentToAgent,
     Select(Move),
     ScrollUpMain,
     ScrollDownMain,
@@ -349,6 +351,7 @@ impl Action {
             Action::StageEntity => "Stage entity",
             Action::StageChangeUnit => "Stage change unit",
             Action::ShowConsumers => "Show consumers",
+            Action::CommentToAgent => "Comment to agent",
             Action::Select(Move::PrevHunk) => "Go to previous hunk",
             Action::Select(Move::NextHunk) => "Go to next hunk",
             Action::Select(Move::PrevFile) => "Go to previous file",
@@ -575,6 +578,19 @@ pub enum Message {
     PopupRead(u64),
     /// What the commands logged next are for.
     ActionStarted(&'static str),
+    /// The comment with the lines it is on, or why they can't be read.
+    CommentWritten(Result<Comment, String>),
+    /// The agents to give the comment to.
+    AgentsFound {
+        comment: Comment,
+        found: Found,
+    },
+    /// The agent called `to` has the comment, or why not.
+    CommentSent {
+        comment: Comment,
+        to: String,
+        result: Result<Delivery, String>,
+    },
     /// `what`, such as `Patch`, is copied to the clipboard, or why not.
     Copied {
         what: &'static str,
@@ -717,6 +733,13 @@ pub struct PaneFile {
     pub side: DiffSide,
 }
 
+/// The lines of a diff that a comment is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentOn {
+    Changes(Vec<(PaneFile, FileLines)>),
+    Commit { hash: String, files: Vec<FileLines> },
+}
+
 impl PaneFile {
     /// Its path, and the one it had before a rename, so that git diffs it as one.
     pub fn paths(&self) -> Vec<&BStr> {
@@ -767,6 +790,8 @@ const CHECKING_OUT: &str = "Checking out";
 const COMMITTING: &str = "Committing";
 const AMENDING: &str = "Amending";
 const FINDING_CONSUMERS: &str = "Finding consumers";
+const SENDING_COMMENT: &str = "Sending comment";
+const FINDING_AGENTS: &str = "Finding agents";
 const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected rows belong to";
 const FETCHING: &str = "Fetching";
 const PULLING: &str = "Pulling";
@@ -1522,6 +1547,20 @@ pub enum Effect {
     },
     /// Asks the renderer's `consumersCommand`.
     FindConsumers(ConsumersRequest),
+    /// Reads the lines a comment is on, as git's diff has them.
+    WriteComment {
+        on: CommentOn,
+        text: String,
+    },
+    /// Looks for coding agents to give the comment to.
+    FindAgents {
+        comment: Comment,
+        worktrees: Vec<PathBuf>,
+    },
+    SendComment {
+        agent: Agent,
+        comment: Comment,
+    },
     /// Stages or unstages these lines, all of them or none.
     Stage(Vec<SelectedLines>),
     /// Stages or unstages these entities and units, one after the other, with the
@@ -1724,6 +1763,8 @@ pub struct App {
     sides: Sides,
     /// An error, shown in place of the key hints until the next key press.
     pub notice: Option<String>,
+    /// The comment typed last, until an agent has it or it is copied.
+    comment_draft: String,
     /// What is under way, and toasts, before the key hints.
     pub statuses: Statuses,
     pub popup: Option<Popup>,
@@ -1812,6 +1853,7 @@ impl App {
             side_left: 0,
             sides: Sides::default(),
             notice: None,
+            comment_draft: String::new(),
             statuses: Statuses::default(),
             popup: None,
             prompt: None,
@@ -1960,6 +2002,37 @@ impl App {
                     }
                     Err(error) => self.notice = Some(error),
                 }
+            }
+            Message::CommentWritten(Ok(comment)) => return vec![self.find_agents(comment)],
+            Message::CommentWritten(Err(error)) => self.alert(error),
+            Message::AgentsFound { comment, found } => {
+                self.statuses.stop(FINDING_AGENTS);
+                self.open_agents_menu(comment, found.agents);
+                if !found.problems.is_empty() {
+                    self.notice = Some(found.problems.join("; "));
+                }
+            }
+            Message::CommentSent {
+                comment,
+                to,
+                result,
+            } => {
+                self.statuses.stop(SENDING_COMMENT);
+                if result.is_ok() {
+                    self.forget_draft(&comment);
+                }
+                let toast = match result {
+                    Ok(Delivery::Sent) => format!("Comment sent to {to}"),
+                    Ok(Delivery::Pasted) => {
+                        format!("Comment pasted into {to}: press enter there to send it")
+                    }
+                    Err(error) => {
+                        self.alert(error);
+                        // Offered again once the error is read, rather than losing the comment.
+                        return vec![self.find_agents(comment)];
+                    }
+                };
+                return vec![self.toast(toast, status::Kind::Toast)];
             }
             Message::Notice(notice) => self.notice = Some(notice),
             Message::EditorFound(command) => return vec![Effect::RunEditor(command)],
@@ -3026,6 +3099,7 @@ impl App {
                     (&keys.main.stage_entity, Action::StageEntity),
                     (&keys.main.stage_change_unit, Action::StageChangeUnit),
                     (&keys.main.show_consumers, Action::ShowConsumers),
+                    (&keys.main.comment_to_agent, Action::CommentToAgent),
                     (&keys.main.prev_hunk, Action::Select(Move::PrevHunk)),
                     (&keys.main.next_hunk, Action::Select(Move::NextHunk)),
                     (&keys.main.prev_file, Action::Select(Move::PrevFile)),
@@ -3871,6 +3945,7 @@ impl App {
             Action::StageChangeUnit => return self.stage_by_entity(true),
             Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
+            Action::CommentToAgent => return self.comment_to_agent(),
             Action::PrevItem | Action::NextItem => {
                 let scroll_off = self.config.gui.scroll_off();
                 return self.focus_side_panel_at(self.focused, |list, len, height| {
@@ -4738,6 +4813,12 @@ impl App {
                     _ => BranchOp::Checkout(name.into()),
                 };
                 self.checkout(op)
+            }
+            Prompted::Comment(_) if text.trim().is_empty() => self.refuse("No comment was typed"),
+            Prompted::Comment(on) => {
+                let text = text.trim().to_owned();
+                self.comment_draft = text.clone();
+                vec![Effect::WriteComment { on, text }]
             }
             Prompted::Author { co_author, target } => {
                 let author = text.trim().to_owned();
@@ -8086,6 +8167,112 @@ impl App {
         }
     }
 
+    /// `commentToAgent`: asks for a comment on the selected lines of the focused pane.
+    fn comment_to_agent(&mut self) -> Vec<Effect> {
+        match self.comment_on() {
+            Ok(on) => {
+                let files = match &on {
+                    CommentOn::Changes(files) => files.iter().map(|(_, lines)| lines).collect(),
+                    CommentOn::Commit { files, .. } => files.iter().collect::<Vec<_>>(),
+                };
+                let title = match files.as_slice() {
+                    [file] => format!("Comment on {} {}", file.path, file.describe()),
+                    files => format!("Comment on {} files", files.len()),
+                };
+                let draft = self.comment_draft.clone();
+                self.ask(title.trim_end().to_owned(), draft, Prompted::Comment(on));
+                vec![]
+            }
+            Err(error) => self.refuse(error),
+        }
+    }
+
+    fn comment_on(&self) -> Result<CommentOn, String> {
+        const NOTHING: &str = "There are no lines of a file to comment on";
+        let id = self.focused_pane;
+        let pane = self.pane(id);
+        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+            return Err(NOTHING.into());
+        };
+        let lines = shown.diff_lines();
+        let files = FileLines::of(selection.rows().filter_map(|row| lines.get(row)).flatten());
+        if files.is_empty() {
+            return Err(NOTHING.into());
+        }
+        let source = &shown.request.source;
+        if let Some(hash) = self.patch_commit(source) {
+            return Ok(CommentOn::Commit {
+                hash: hash.to_owned(),
+                files,
+            });
+        }
+        let (Source::Side(_), Some(node)) = (source, self.selected_node()) else {
+            return Err("Can't comment on the diff of several commits".into());
+        };
+        let files = files
+            .into_iter()
+            .map(|lines| Ok((pane_file(node, id, &lines.path)?, lines)))
+            .collect::<Result<_, String>>()?;
+        Ok(CommentOn::Changes(files))
+    }
+
+    /// Forgets the draft if it is `comment`, and not one typed since.
+    fn forget_draft(&mut self, comment: &Comment) {
+        if self.comment_draft == comment.text {
+            self.comment_draft.clear();
+        }
+    }
+
+    fn find_agents(&mut self, comment: Comment) -> Effect {
+        self.statuses.start(FINDING_AGENTS);
+        let worktrees = self.worktrees.items.iter();
+        Effect::FindAgents {
+            comment,
+            worktrees: worktrees.map(|worktree| worktree.path.clone()).collect(),
+        }
+    }
+
+    /// Offers the `agents`, with none selected that may have nothing to do with the repository:
+    /// those come after copying the comment.
+    fn open_agents_menu(&mut self, comment: Comment, agents: Vec<Agent>) {
+        let (elsewhere, agents): (Vec<_>, Vec<_>) = agents
+            .into_iter()
+            .partition(|agent| agent.place == Place::Elsewhere);
+        let (nearby, in_repository): (Vec<_>, Vec<_>) = agents
+            .into_iter()
+            .partition(|agent| agent.place == Place::Nearby);
+        let item = |agent| agent_item(agent, comment.clone());
+        let mut items: Vec<MenuItem> = in_repository.into_iter().map(item).collect();
+        items.push(MenuItem {
+            label: "Copy to clipboard".into(),
+            keys: vec![Key::new(KeyCode::Char('y'))],
+            section: Some("No agent"),
+            then: Chosen::CopyComment(comment.clone()),
+        });
+        items.extend(nearby.into_iter().map(item));
+        if !elsewhere.is_empty() {
+            items.push(MenuItem {
+                label: format!("Agents in other folders ({})…", elsewhere.len()),
+                keys: vec![Key::new(KeyCode::Char('o'))],
+                section: Some("Elsewhere"),
+                then: Chosen::AgentsElsewhere {
+                    agents: elsewhere,
+                    comment,
+                },
+            });
+        }
+        self.open_comment_menu(items);
+    }
+
+    fn open_comment_menu(&mut self, items: Vec<MenuItem>) {
+        self.open(Popup::Menu(Menu {
+            title: "Send comment to".into(),
+            items: items.into(),
+            left: 0,
+            filters_as_typed: false,
+        }));
+    }
+
     /// The renderer that drew the focused pane, if it has the `command`.
     fn acting_renderer(&self, command: impl Fn(&DiffRenderer) -> &str) -> Option<usize> {
         let shown = self.pane(self.focused_pane).shown.as_ref()?;
@@ -8187,6 +8374,9 @@ impl App {
                     return self.prompted(&text, then);
                 }
                 if keys.return_.contains(key) {
+                    if matches!(then, Prompted::Comment(_)) {
+                        self.comment_draft = input.text().trim().to_owned();
+                    }
                     self.popup = None;
                 } else {
                     input.key(key);
@@ -8281,6 +8471,25 @@ impl App {
             }
             Chosen::ResolveConflict { path, resolution } => {
                 vec![Effect::ResolveConflict { path, resolution }]
+            }
+            Chosen::SendComment { agent, comment } => {
+                self.statuses.start(SENDING_COMMENT);
+                vec![Effect::SendComment { agent, comment }]
+            }
+            Chosen::CopyComment(comment) => {
+                self.forget_draft(&comment);
+                vec![Effect::Copy {
+                    text: comment.message(),
+                    what: "Comment",
+                }]
+            }
+            Chosen::AgentsElsewhere { agents, comment } => {
+                let items = agents
+                    .into_iter()
+                    .map(|agent| agent_item(agent, comment.clone()))
+                    .collect();
+                self.open_comment_menu(items);
+                vec![]
             }
             Chosen::MergeTool => vec![Effect::MergeTool],
             Chosen::ViewCommits(of) => vec![of.open()],
@@ -11364,6 +11573,32 @@ fn pane_file(node: &Node, pane: PaneId, path: &str) -> Result<PaneFile, String> 
         previous_path: file.previous_path.clone(),
         side,
     })
+}
+
+/// Offers to give `agent` the comment.
+fn agent_item(agent: Agent, comment: Comment) -> MenuItem {
+    const NAME_WIDTH: usize = 40;
+    let mut label = branches::shorten(&agent.name, NAME_WIDTH);
+    if agent.place != Place::Worktree {
+        let folder = agent.cwd.file_name().unwrap_or(agent.cwd.as_os_str());
+        label.push_str(&format!(" in {}", folder.to_string_lossy()));
+    }
+    let pasted = matches!(agent.via, Via::Tmux { .. }).then_some("pasted, you press enter");
+    let notes: Vec<&str> = agent.status.as_deref().into_iter().chain(pasted).collect();
+    if !notes.is_empty() {
+        label.push_str(&format!(" ({})", notes.join(", ")));
+    }
+    MenuItem {
+        label,
+        keys: Vec::new(),
+        section: Some(match agent.place {
+            Place::Worktree => "In this worktree",
+            Place::OtherWorktree => "In other worktrees of this repository",
+            Place::Nearby => "In the parent folder",
+            Place::Elsewhere => "Elsewhere",
+        }),
+        then: Chosen::SendComment { agent, comment },
+    }
 }
 
 #[cfg(test)]
@@ -14659,6 +14894,193 @@ diff --git a/file1 b/file1
                 character,
             ))));
         }
+    }
+
+    #[test]
+    fn sends_a_comment_on_the_selected_lines_to_an_agent() {
+        let mut app = diff_app(|_| {});
+        key(&mut app, "0");
+        assert_eq!(key(&mut app, "t"), []);
+        key(&mut app, "<enter>");
+        assert_eq!(app.notice.as_deref(), Some("No comment was typed"));
+        key(&mut app, "t");
+        type_text(&mut app, "why?");
+        let effects = key(&mut app, "<enter>");
+        let [
+            Effect::WriteComment {
+                on: CommentOn::Changes(files),
+                text,
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(text, "why?");
+        let [(file, lines)] = files.as_slice() else {
+            panic!("{files:?}");
+        };
+        assert_eq!((file.side, lines.changes.len()), (DiffSide::Unstaged, 2));
+
+        let comment = Comment {
+            text: "why?".into(),
+            workdir: "/repo".into(),
+            of: "unstaged changes".into(),
+            files: Vec::new(),
+        };
+        assert_eq!(
+            app.update(Message::CommentWritten(Ok(comment.clone()))),
+            [Effect::FindAgents {
+                comment: comment.clone(),
+                worktrees: Vec::new()
+            }]
+        );
+        let agent = Agent {
+            name: "fix the bug".into(),
+            cwd: "/repo/src".into(),
+            place: Place::Worktree,
+            status: Some("busy".into()),
+            via: Via::ClaudeInbox(7),
+        };
+        app.update(Message::AgentsFound {
+            comment: comment.clone(),
+            found: Found {
+                agents: vec![agent.clone()],
+                problems: Vec::new(),
+            },
+        });
+        let send = key(&mut app, "<enter>");
+        assert_eq!(
+            send,
+            [Effect::SendComment {
+                agent,
+                comment: comment.clone()
+            }]
+        );
+        let failed = app.update(Message::CommentSent {
+            comment: comment.clone(),
+            to: "fix the bug".into(),
+            result: Err("gone".into()),
+        });
+        assert!(
+            failed.contains(&Effect::FindAgents {
+                comment,
+                worktrees: Vec::new()
+            }),
+            "offered again, not lost"
+        );
+        assert!(matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "gone"));
+    }
+
+    fn agent_at(place: Place, name: &str, folder: &str, via: Via) -> Agent {
+        Agent {
+            name: name.into(),
+            cwd: folder.into(),
+            place,
+            status: None,
+            via,
+        }
+    }
+
+    fn comment_why() -> Comment {
+        Comment {
+            text: "why?".into(),
+            workdir: "/repo".into(),
+            of: "unstaged changes".into(),
+            files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn selects_no_agent_that_is_outside_the_repository() {
+        let mut app = diff_app(|_| {});
+        let other = agent_at(Place::Elsewhere, "other", "/other", Via::ClaudeInbox(8));
+        let found = Found {
+            agents: vec![
+                agent_at(Place::Nearby, "beside", "/own/beside", Via::ClaudeInbox(7)),
+                other.clone(),
+            ],
+            problems: vec!["Couldn't look in tmux".into()],
+        };
+        app.update(Message::AgentsFound {
+            comment: comment_why(),
+            found: found.clone(),
+        });
+        assert_eq!(
+            menu_labels(&app),
+            [
+                (Some('y'), "Copy to clipboard".into()),
+                (None, "beside in beside".into()),
+                (Some('o'), "Agents in other folders (1)…".into()),
+            ]
+        );
+        assert_eq!(app.notice.as_deref(), Some("Couldn't look in tmux"));
+        assert!(matches!(
+            key(&mut app, "<enter>")[..],
+            [Effect::Copy { .. }]
+        ));
+
+        app.update(Message::AgentsFound {
+            comment: comment_why(),
+            found,
+        });
+        assert_eq!(key(&mut app, "o"), []);
+        assert_eq!(menu_labels(&app), [(None, "other in other".into())]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::SendComment {
+                agent: other,
+                comment: comment_why()
+            }]
+        );
+    }
+
+    #[test]
+    fn says_what_an_agent_is_doing_and_what_is_left_to_the_user() {
+        let label = |agent| agent_item(agent, comment_why()).label;
+        let pasted = Via::Tmux { pane: "%1".into() };
+        assert_eq!(
+            label(agent_at(Place::Worktree, "agy", "/repo", pasted)),
+            "agy (pasted, you press enter)"
+        );
+        let mut busy = agent_at(
+            Place::OtherWorktree,
+            &"long ".repeat(20),
+            "/repo.fix",
+            Via::ClaudeInbox(7),
+        );
+        busy.status = Some("busy".into());
+        assert_eq!(
+            label(busy),
+            "long long long long long long long long… in repo.fix (busy)"
+        );
+    }
+
+    #[test]
+    fn keeps_a_comment_until_an_agent_has_it() {
+        let mut app = diff_app(|_| {});
+        let typed = |app: &App| match &app.popup {
+            Some(Popup::Prompt { input, .. }) => input.text().to_owned(),
+            popup => panic!("{popup:?}"),
+        };
+        key(&mut app, "0");
+        key(&mut app, "t");
+        type_text(&mut app, "why?");
+        key(&mut app, "<esc>");
+        key(&mut app, "t");
+        assert_eq!(typed(&app), "why?", "kept when the prompt is closed");
+        key(&mut app, "<enter>");
+        app.update(Message::CommentWritten(Err("changed since".into())));
+        key(&mut app, "<esc>");
+        key(&mut app, "t");
+        assert_eq!(typed(&app), "why?", "kept when it can't be written");
+        key(&mut app, "<esc>");
+        app.update(Message::CommentSent {
+            comment: comment_why(),
+            to: "other".into(),
+            result: Ok(Delivery::Sent),
+        });
+        key(&mut app, "t");
+        assert_eq!(typed(&app), "", "not once it is sent");
     }
 
     fn commit_popup(app: &App) -> Option<&CommitMessage> {

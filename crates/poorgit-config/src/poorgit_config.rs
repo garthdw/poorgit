@@ -848,6 +848,8 @@ pub struct MainKeys {
     pub stage_entity: Keybinding,
     pub stage_change_unit: Keybinding,
     pub show_consumers: Keybinding,
+    /// Gives a comment on the selected lines to a coding agent.
+    pub comment_to_agent: Keybinding,
     /// Keeps both sides of the selected conflict.
     pub pick_both_hunks: Keybinding,
 }
@@ -863,6 +865,7 @@ impl Default for MainKeys {
             stage_entity: keys(&["s"]),
             stage_change_unit: keys(&["u"]),
             show_consumers: keys(&["i"]),
+            comment_to_agent: keys(&["t"]),
             pick_both_hunks: keys(&["b"]),
         }
     }

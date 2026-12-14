@@ -270,6 +270,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `s` | Stage entity |
 | `u` | Stage change unit |
 | `i` | Show consumers |
+| `t` | Comment to agent |
 | `<left>`, `h` | Go to previous hunk |
 | `<right>`, `l` | Go to next hunk |
 | `N` | Go to previous file |

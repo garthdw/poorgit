@@ -575,6 +575,10 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 consumers.then_some("Show consumers"),
                 first(&keys.main.show_consumers),
             ),
+            (
+                app.describe(Action::CommentToAgent),
+                first(&keys.main.comment_to_agent),
+            ),
             (app.escape_hint(), first(&universal.return_)),
         ]
         .into_iter()

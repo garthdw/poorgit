@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use poorgit_agents::{Agent, Comment};
 use poorgit_config::Key;
 use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
@@ -11,8 +12,8 @@ use poorgit_git::{
 };
 
 use crate::app::{
-    Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees,
-    PatchToggle, RebaseOp, StashOp, SyncOp,
+    Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommentOn, CommitsOf, DiscardOp,
+    LeftWorktrees, PatchToggle, RebaseOp, StashOp, SyncOp,
 };
 use crate::consumers::ConsumersPopup;
 use crate::list::Listed;
@@ -110,6 +111,18 @@ pub enum Chosen {
     ResolveConflict {
         path: BString,
         resolution: Resolution,
+    },
+    /// Gives the comment to the agent.
+    SendComment {
+        agent: Agent,
+        comment: Comment,
+    },
+    /// Copies the comment to the clipboard.
+    CopyComment(Comment),
+    /// Offers the agents that work outside the repository.
+    AgentsElsewhere {
+        agents: Vec<Agent>,
+        comment: Comment,
     },
     /// Runs `git mergetool` in the terminal.
     MergeTool,
@@ -211,6 +224,8 @@ pub enum Prompted {
         base: String,
         branch: Option<String>,
     },
+    /// Comments on these lines with it, to a coding agent.
+    Comment(CommentOn),
     /// Makes it, `Name <email>`, the author of `target`'s commits, or a co-author if
     /// `co_author`.
     Author {

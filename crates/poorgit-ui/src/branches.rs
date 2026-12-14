@@ -219,7 +219,7 @@ fn worktree_label(
 
 /// `name` cut to `width` columns with an ellipsis, though never to fewer than four, as lazygit
 /// cuts a branch's.
-fn shorten(name: &str, width: usize) -> String {
+pub fn shorten(name: &str, width: usize) -> String {
     let width = width.max(4);
     if Span::raw(name).width() <= width {
         return name.to_owned();
