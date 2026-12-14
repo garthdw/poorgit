@@ -12,15 +12,13 @@ jobs:
     strategy:
       matrix:
         include:
+          # On Linux too, as macOS runners are hard to get.
           - target: aarch64-apple-darwin
-            runner: macos-latest
-            cargo: build
+            runner: ubuntu-24.04-arm
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-latest
-            cargo: zigbuild
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
-            cargo: zigbuild
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -28,17 +26,20 @@ jobs:
 
       - run: rustup target add ${{ matrix.target }}
 
-      # libghostty-vt builds with zig, and cargo-zigbuild links against musl with it.
+      # libghostty-vt builds with zig, and cargo-zigbuild links against musl and macOS's system
+      # libraries with it.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - if: matrix.cargo == 'zigbuild'
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-zigbuild
 
       # Matches goreleaser's `.Version`, which strips the tag's `v`.
-      - run: POORGIT_VERSION="${GITHUB_REF_NAME#v}" cargo ${{ matrix.cargo }} --release --bin=poorgit --target=${{ matrix.target }}
+      - run: POORGIT_VERSION="${GITHUB_REF_NAME#v}" cargo zigbuild --release --bin=poorgit --target=${{ matrix.target }}
+        env:
+          # Rust's own minimum. Zig's default is newer and shuts out older Macs.
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
