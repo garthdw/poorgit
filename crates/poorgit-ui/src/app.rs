@@ -4792,7 +4792,10 @@ impl App {
     /// Opens a box to type text in, with what was typed in it before if it was closed without
     /// sending it.
     fn write(&mut self, title: String, then: Written) {
-        let unsent = self.unsent.take_if(|unsent| unsent.title == title);
+        // Several threads may be on the same lines.
+        let unsent = self
+            .unsent
+            .take_if(|unsent| unsent.title == title && unsent.then.thread() == then.thread());
         self.popup = Some(Popup::TextBox(TextBox {
             title,
             input: unsent.map_or_else(|| TextInput::new("", true), |unsent| unsent.input),
@@ -4853,8 +4856,12 @@ impl App {
     }
 
     fn read_selected_threads(&mut self) {
+        let Some(pull_request) = self.reviews.list.selected().cloned() else {
+            return;
+        };
         let threads = self.selected_threads().into_iter().cloned().collect();
         self.open(Popup::Threads(ThreadReader {
+            pull_request,
             threads,
             shown: 0,
             offset: 0,
@@ -4936,10 +4943,12 @@ impl App {
             return vec![];
         }
         let toast = match &written.then {
-            Written::ReviewComment { pull_request, .. } => format!(
-                "Added to your pending review of #{}",
-                pull_request.pull_request.number
-            ),
+            Written::ReviewComment { pull_request, .. } | Written::Reply { pull_request, .. } => {
+                format!(
+                    "Added to your pending review of #{}",
+                    pull_request.pull_request.number
+                )
+            }
             Written::Review {
                 pull_request,
                 verdict,
@@ -8918,7 +8927,8 @@ impl App {
             .any(|binding| binding.contains(key))
     }
 
-    /// A key while comments are read: scrolling, showing the next thread, or closing them.
+    /// A key while comments are read: scrolling, showing the next thread, replying to the one
+    /// shown, or closing them.
     fn threads_key(&mut self, key: &Key) {
         let body = self.body_area();
         let keys = &self.config.keybinding.universal;
@@ -8928,6 +8938,18 @@ impl App {
         let Some(thread) = reader.threads.get(reader.shown) else {
             return;
         };
+        if self.config.keybinding.main.comment.contains(key) {
+            let title = format!(
+                "Reply on #{} · {}",
+                reader.pull_request.pull_request.number,
+                reviews::place_name(&thread.place)
+            );
+            let then = Written::Reply {
+                pull_request: reader.pull_request.clone(),
+                thread: thread.id.clone(),
+            };
+            return self.write(title, then);
+        }
         let tab_width = self.config.gui.tab_width;
         let (page, limit) = view::thread_page_and_limit(body, thread, &self.theme, tab_width);
         // It may be past the end of a popup that has grown since.
@@ -17377,6 +17399,7 @@ diff --git a/file1 b/file1
     fn thread(line: u32, state: ThreadState, body: &str) -> Thread {
         use poorgit_hosting::github::DiffLine::New;
         Thread {
+            id: format!("thread of {body}"),
             place: poorgit_hosting::review::Place {
                 path: "file1".into(),
                 lines: Some((New(line), New(line))),
@@ -17518,6 +17541,47 @@ diff --git a/file1 b/file1
         key(&mut app, "<esc>");
         assert_eq!(app.popup, None);
         assert!(app.main_focused);
+    }
+
+    #[test]
+    fn replies_to_the_thread_shown() {
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        let (line, _) = first_added(&app);
+        let threads = ["one", "two"].map(|body| thread(line, ThreadState::Open, body));
+        threads_loaded(&mut app, 7, "head7", threads.to_vec());
+        key(&mut app, "<enter>");
+        key(&mut app, "l");
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).title, format!("Reply on #7 · file1 R{line}"));
+        type_text(&mut app, "Because");
+        key(&mut app, "<esc>");
+
+        // The other thread is on the same line.
+        key(&mut app, "<enter>");
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "");
+        key(&mut app, "<esc>");
+        key(&mut app, "<enter>");
+        key(&mut app, "l");
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "Because");
+        let written = sent(&mut app);
+        assert_eq!(
+            written.then,
+            Written::Reply {
+                pull_request: reviewable(&app, 7),
+                thread: "thread of two".into(),
+            }
+        );
+        app.update(Message::Reviewed {
+            written,
+            result: Ok(()),
+        });
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("Added to your pending review of #7")
+        );
     }
 
     #[test]

@@ -376,6 +376,7 @@ mod tests {
         ];
         let marks = |lines| -> String {
             let thread = Thread {
+                id: String::new(),
                 place: Place {
                     path: "a".into(),
                     lines,

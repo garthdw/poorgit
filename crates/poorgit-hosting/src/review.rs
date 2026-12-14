@@ -42,6 +42,8 @@ pub struct Threads {
 /// A comment and the replies to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thread {
+    /// GitHub's node ID.
+    pub id: String,
     pub place: Place,
     pub is_resolved: bool,
     /// The oldest first.
@@ -137,6 +139,7 @@ struct Id {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadNode {
+    id: String,
     path: String,
     /// None where later commits changed the lines.
     line: Option<u32>,
@@ -221,6 +224,7 @@ impl ThreadNode {
             }
         };
         Some(Thread {
+            id: self.id,
             place: Place {
                 path: self.path,
                 lines,
@@ -287,7 +291,7 @@ impl Gh {
   node(id: $id) { ... on PullRequest {
     headRefOid
     reviewThreads(last: 100) { nodes {
-      path line startLine diffSide startDiffSide subjectType isResolved
+      id path line startLine diffSide startDiffSide subjectType isResolved
       comments(first: 100) { nodes { id author { login } createdAt body state } }
     } }
   } }
@@ -374,6 +378,22 @@ impl Gh {
                 data.add_pull_request_review_thread.thread.is_some(),
                 "GitHub only takes comments on changed lines and the 3 lines around them"
             );
+            Ok(())
+        })
+    }
+
+    /// Adds a reply to thread `id` to the user's pending review of `pull_request`.
+    pub fn reply(&self, pull_request: &Reviewable, id: &str, body: &str) -> Result<()> {
+        self.in_pending_review(pull_request, |review| {
+            self.graphql::<serde_json::Value>(
+                &pull_request.repo.web_domain,
+                "mutation($review: ID!, $thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {
+    pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body
+  }) { clientMutationId }
+}",
+                &[("review", review), ("thread", id), ("body", body)],
+            )?;
             Ok(())
         })
     }
@@ -722,6 +742,22 @@ esac"#;
     }
 
     #[test]
+    fn replies_in_the_pending_review() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = reviewing_gh(dir.path(), "head", PENDING, THREAD, 1)?;
+        gh.reply(&reviewed()?, "T1", "Because")?;
+        assert_eq!(
+            changes(dir.path())?,
+            [
+                "addPullRequestReviewThreadReply(input: { pullRequestReviewId: $review, \
+                 pullRequestReviewThreadId: $thread, body: $body }) review=pending -f thread=T1 \
+                 -f body=Because"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn refuses_to_review_a_commit_that_is_no_longer_the_head() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let gh = reviewing_gh(dir.path(), "newer", PENDING, THREAD, 1)?;
@@ -774,24 +810,24 @@ esac"#;
             dir.path(),
             r#"cat <<'JSON'
 {"data": {"node": {"headRefOid": "head", "reviewThreads": {"nodes": [
-  {"path": "a", "line": 9, "startLine": 9, "diffSide": "RIGHT", "startDiffSide": null,
+  {"id": "T1", "path": "a", "line": 9, "startLine": 9, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "LINE", "isResolved": false,
    "comments": {"nodes": [
      {"id": "1", "author": {"login": "me"}, "createdAt": "1970-01-01T00:01:00Z",
       "body": "one line", "state": "PENDING"}]}},
-  {"path": "a", "line": 9, "startLine": 8, "diffSide": "RIGHT", "startDiffSide": "LEFT",
+  {"id": "T2", "path": "a", "line": 9, "startLine": 8, "diffSide": "RIGHT", "startDiffSide": "LEFT",
    "subjectType": "LINE", "isResolved": false,
    "comments": {"nodes": [
      {"id": "2", "author": {"login": "me"}, "createdAt": "1970-01-01T00:02:00Z",
       "body": "range", "state": "SUBMITTED"},
      {"id": "5", "author": null, "createdAt": "1970-01-01T00:05:00Z",
       "body": "reply", "state": "SUBMITTED"}]}},
-  {"path": "a", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
+  {"id": "T3", "path": "a", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "LINE", "isResolved": false,
    "comments": {"nodes": [
      {"id": "3", "author": {"login": "me"}, "createdAt": "1970-01-01T00:03:00Z",
       "body": "outdated", "state": "SUBMITTED"}]}},
-  {"path": "b", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
+  {"id": "T4", "path": "b", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "FILE", "isResolved": true,
    "comments": {"nodes": [
      {"id": "4", "author": {"login": "me"}, "createdAt": "1970-01-01T00:04:00Z",
@@ -808,7 +844,8 @@ JSON"#,
             body: body.into(),
             is_pending,
         };
-        let thread = |path: &str, lines, is_resolved, comments| Thread {
+        let thread = |id: &str, path: &str, lines, is_resolved, comments| Thread {
+            id: id.into(),
             place: Place {
                 path: path.into(),
                 lines,
@@ -820,12 +857,14 @@ JSON"#,
             threads.threads,
             [
                 thread(
+                    "T1",
                     "a",
                     Some((New(9), New(9))),
                     false,
                     vec![comment("1", "me", 60, "one line", true)]
                 ),
                 thread(
+                    "T2",
                     "a",
                     Some((Old(8), New(9))),
                     false,
@@ -835,6 +874,7 @@ JSON"#,
                     ]
                 ),
                 thread(
+                    "T4",
                     "b",
                     None,
                     true,

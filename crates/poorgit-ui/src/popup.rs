@@ -60,6 +60,8 @@ pub enum Popup {
 /// Threads to read, one at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadReader {
+    /// The one they are on.
+    pub pull_request: Reviewable,
     pub threads: Vec<Thread>,
     /// The index of the one shown.
     pub shown: usize,
@@ -70,7 +72,7 @@ pub struct ThreadReader {
 /// Several lines of text to type, such as a comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBox {
-    /// Names what the text is for, and tells apart those kept to go on with.
+    /// Names what the text is for.
     pub title: String,
     pub input: TextInput,
     pub then: Written,
@@ -86,6 +88,11 @@ pub enum Written {
         pull_request: Reviewable,
         place: Place,
     },
+    /// Adds it to the pending review as a reply to the thread with GitHub's node ID `thread`.
+    Reply {
+        pull_request: Reviewable,
+        thread: String,
+    },
     /// Submits the pending review with it as the summary.
     Review {
         pull_request: Reviewable,
@@ -94,10 +101,19 @@ pub enum Written {
 }
 
 impl Written {
+    /// The thread it replies to, if it does.
+    pub fn thread(&self) -> Option<&str> {
+        match self {
+            Written::Reply { thread, .. } => Some(thread),
+            Written::ReviewComment { .. } | Written::Review { .. } => None,
+        }
+    }
+
     /// What the options bar calls it.
     pub fn label(&self) -> &'static str {
         match self {
             Written::ReviewComment { .. } => "Add comment",
+            Written::Reply { .. } => "Add reply",
             Written::Review { .. } => "Submit review",
         }
     }
@@ -105,7 +121,9 @@ impl Written {
     /// Why it needs some text, if it does.
     pub fn refuses_empty(&self) -> Option<&'static str> {
         match self {
-            Written::ReviewComment { .. } => Some("A comment needs some text"),
+            Written::ReviewComment { .. } | Written::Reply { .. } => {
+                Some("A comment needs some text")
+            }
             Written::Review {
                 verdict: Verdict::RequestChanges,
                 ..

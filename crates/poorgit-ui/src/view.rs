@@ -429,7 +429,9 @@ fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
         Some(Popup::Threads(reader)) => {
             let others = reader.threads.len() > 1;
             let next = others.then(|| ("Next comment", first(&keys.universal.next_block)));
-            next.into_iter()
+            [("Reply", first(&keys.main.comment))]
+                .into_iter()
+                .chain(next)
                 .chain([("Close", first(&keys.universal.return_))])
                 .collect()
         }
@@ -2600,6 +2602,27 @@ mod tests {
             .collect())
     }
 
+    fn reviewable() -> Result<Reviewable, Box<dyn std::error::Error>> {
+        let remote = "git@github.com:me/repo.git";
+        Ok(Reviewable {
+            repo: poorgit_hosting::HostedRepo::of_remote(remote, &Default::default())?,
+            id: "PR_7".into(),
+            pull_request: PullRequest {
+                head_ref_name: "topic".into(),
+                head_owner: "me".into(),
+                number: 7,
+                title: "Add feature".into(),
+                state: State::Open,
+                checks: Some(Checks::Success),
+                url: "https://github.com/me/repo/pull/7".into(),
+            },
+            author: "contributor".into(),
+            base: "base".into(),
+            head: "head".into(),
+            pending: 2,
+        })
+    }
+
     #[test]
     fn lists_the_open_pull_requests_once_they_are_loaded() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -2617,24 +2640,7 @@ mod tests {
             Ok(text.trim_end().to_owned())
         };
         assert_eq!(panel(&app)?, "loading...");
-        let remote = "git@github.com:me/repo.git";
-        let pull_request = Reviewable {
-            repo: poorgit_hosting::HostedRepo::of_remote(remote, &Default::default())?,
-            id: "PR_7".into(),
-            pull_request: PullRequest {
-                head_ref_name: "topic".into(),
-                head_owner: "me".into(),
-                number: 7,
-                title: "Add feature".into(),
-                state: State::Open,
-                checks: Some(Checks::Success),
-                url: "https://github.com/me/repo/pull/7".into(),
-            },
-            author: "contributor".into(),
-            base: "base".into(),
-            head: "head".into(),
-            pending: 2,
-        };
+        let pull_request = reviewable()?;
         app.reviews.loaded(
             Some(Loaded {
                 remote: "origin".into(),
@@ -2656,6 +2662,7 @@ mod tests {
             is_pending,
         };
         let thread = Thread {
+            id: String::new(),
             place: Place {
                 path: "a.rs".into(),
                 lines: None,
@@ -2668,6 +2675,7 @@ mod tests {
         };
         let mut app = app_with_file(*b" M", 120, 40);
         app.popup = Some(Popup::Threads(ThreadReader {
+            pull_request: reviewable()?,
             threads: vec![thread.clone(), thread],
             shown: 1,
             offset: 0,
