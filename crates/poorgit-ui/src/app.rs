@@ -2926,21 +2926,21 @@ impl App {
             PaneId::Main => "Unstaged changes",
             PaneId::Secondary => "Staged changes",
         };
-        let shown = self.pane(pane);
-        let breadcrumb = shown
-            .selection
-            .filter(|selection| {
-                self.main_focused && self.focused_pane == pane && selection.selects_blocks()
-            })
-            .zip(shown.shown.as_ref())
-            .and_then(|(selection, rendering)| {
-                let records: Vec<_> = rendering.rows.iter().map(|row| &row.records).collect();
-                poorgit_diff::entity_breadcrumb_at(&records, selection.cursor).map(str::to_owned)
-            });
-        match breadcrumb {
+        match self.selected_breadcrumb(pane) {
             Some(breadcrumb) => format!("{title} · {breadcrumb}"),
             None => title.to_owned(),
         }
+    }
+
+    /// The name of the entity of the unit or entity selected in `pane`, if it has focus.
+    fn selected_breadcrumb(&self, pane: PaneId) -> Option<String> {
+        let shown = self.pane(pane);
+        let selection = shown.selection.filter(|selection| {
+            self.main_focused && self.focused_pane == pane && selection.selects_blocks()
+        })?;
+        let rows = &shown.shown.as_ref()?.rows;
+        let records: Vec<_> = rows.iter().map(|row| &row.records).collect();
+        poorgit_diff::entity_breadcrumb_at(&records, selection.cursor).map(str::to_owned)
     }
 
     /// The select toggle's hint in the options bar while a diff pane has a selection: what it
