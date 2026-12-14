@@ -119,16 +119,14 @@ impl Repo {
             args.extend(["-b", branch]);
         }
         args.extend([path, base]);
-        self.git_stdout(&args)?;
-        Ok(())
+        self.run_git(&args)
     }
 
     /// Detaches the worktree at `path` at the commit it has checked out, keeping its changes, as
     /// lazygit's `WorktreeCommands.Detach`.
     pub fn detach_worktree(&self, path: &Path) -> Result<()> {
         let args = ["-C", "checkout", "--detach"].map(OsStr::new);
-        self.git_stdout(&[args[0], path.as_os_str(), args[1], args[2]])?;
-        Ok(())
+        self.run_git(&[args[0], path.as_os_str(), args[1], args[2]])
     }
 
     /// Removes the linked worktree at `path`, losing no more than is `accepted`.

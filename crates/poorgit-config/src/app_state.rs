@@ -31,11 +31,7 @@ impl AppState {
 
     /// Reads `path`, falling back to the defaults where it is missing or says nothing.
     pub fn load(path: &Path) -> Result<Self> {
-        let yaml = match std::fs::read_to_string(path) {
-            Ok(yaml) => yaml,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-        };
+        let yaml = crate::read_if_present(path)?;
         if yaml.trim().is_empty() {
             return Ok(Self::default());
         }

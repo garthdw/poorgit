@@ -159,6 +159,17 @@ impl Selection {
         }
     }
 
+    /// The cursor moved to `row`, stretching a sticky range and ending any other.
+    fn moved_to(self, row: usize) -> Self {
+        match self.mode {
+            Mode::Range { sticky: true, .. } => Self {
+                cursor: row,
+                ..self
+            },
+            _ => Self::line(row),
+        }
+    }
+
     pub fn rows(&self) -> Range<usize> {
         self.cursor.min(self.anchor)..self.cursor.max(self.anchor) + 1
     }
@@ -460,14 +471,7 @@ pub fn step(selection: Selection, rows: &[Row], by: isize) -> Selection {
             None => selection,
         };
     }
-    let cursor = clamp(rows, selection.cursor.saturating_add_signed(by));
-    match selection.mode {
-        Mode::Range { sticky: true, .. } => Selection {
-            cursor,
-            ..selection
-        },
-        _ => Selection::line(cursor),
-    }
+    selection.moved_to(clamp(rows, selection.cursor.saturating_add_signed(by)))
 }
 
 /// By a page of `by` rows, as by line, ending hunk mode too.
@@ -481,18 +485,11 @@ pub fn page(selection: Selection, rows: &[Row], by: isize) -> Selection {
 
 /// To the first or last row, ending a range that isn't sticky.
 pub fn jump(selection: Selection, rows: &[Row], to_end: bool) -> Selection {
-    let cursor = if to_end {
+    selection.moved_to(if to_end {
         rows.len().saturating_sub(1)
     } else {
         0
-    };
-    match selection.mode {
-        Mode::Range { sticky: true, .. } => Selection {
-            cursor,
-            ..selection
-        },
-        _ => Selection::line(cursor),
-    }
+    })
 }
 
 /// Extends the selection with shift: by a row, from a hunk growing from its far end; or where
@@ -592,11 +589,7 @@ pub fn next_hunk(selection: Selection, rows: &[Row], forward: bool) -> Selection
     };
     match selection.mode {
         Mode::Hunk { user_enabled, .. } => Selection::hunk(block, user_enabled, blocks),
-        Mode::Range { sticky: true, .. } => Selection {
-            cursor: block.start,
-            ..selection
-        },
-        _ => Selection::line(block.start),
+        _ => selection.moved_to(block.start),
     }
 }
 
@@ -637,11 +630,7 @@ pub fn at_file(selection: Selection, rows: &[Row], row: usize) -> Selection {
             .map_or(Selection::line(row), |block| {
                 Selection::hunk(block, user_enabled, by)
             }),
-        Mode::Range { sticky: true, .. } => Selection {
-            cursor: row,
-            ..selection
-        },
-        _ => Selection::line(row),
+        _ => selection.moved_to(row),
     }
 }
 

@@ -72,10 +72,7 @@ pub fn branch_line(
     let recency = if branch.head {
         Span::styled("  *", Style::new().fg(palette.green))
     } else {
-        Span::styled(
-            format!("{:<3}", time_ago(branch.timestamp)),
-            Style::new().fg(palette.cyan),
-        )
+        recency(branch.timestamp, theme)
     };
     let pull_request = match pull_request {
         PullRequestColumn::Absent => None,
@@ -207,7 +204,7 @@ fn worktree_label(
     room: usize,
     icons: Option<Icons>,
 ) -> String {
-    let marker = icons.map_or("worktree", |icons| icons.linked_worktree(false));
+    let marker = icons.map_or("worktree", |icons| icons.linked_worktree());
     let named = format!("({marker} {})", worktree.name);
     if worktree.name != branch.name
         && Span::raw(&branch.name).width() + 1 + Span::raw(&named).width() <= room
@@ -263,13 +260,7 @@ pub fn remote_branch_line(branch: &RemoteBranch, look: BranchLook) -> Line<'stat
         icons,
     } = look;
     let style = colors.style(&branch.name, theme.default_text);
-    let mut spans = vec![
-        Span::styled(
-            format!("{:<3}", time_ago(branch.timestamp)),
-            Style::new().fg(theme.palette.cyan),
-        ),
-        Span::raw(" "),
-    ];
+    let mut spans = vec![recency(branch.timestamp, theme), Span::raw(" ")];
     // In the branch's colour, as lazygit draws it.
     if let Some(icons) = icons {
         spans.extend([Span::styled(icons.branch(), style), Span::raw(" ")]);
@@ -278,8 +269,16 @@ pub fn remote_branch_line(branch: &RemoteBranch, look: BranchLook) -> Line<'stat
     Line::from(spans)
 }
 
+/// How long ago `timestamp` was, as the branches and stash panels start each row.
+pub fn recency(timestamp: i64, theme: &Theme) -> Span<'static> {
+    Span::styled(
+        format!("{:<3}", time_ago(timestamp)),
+        Style::new().fg(theme.palette.cyan),
+    )
+}
+
 /// lazygit's `UnixToTimeAgo`: the time since `timestamp` in its largest whole unit.
-pub fn time_ago(timestamp: i64) -> String {
+fn time_ago(timestamp: i64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

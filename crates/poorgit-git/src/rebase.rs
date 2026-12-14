@@ -8,7 +8,7 @@ use gix::bstr::ByteSlice as _;
 use serde::{Deserialize, Serialize};
 
 use crate::history::{Commit, CommitStatus, TodoAction};
-use crate::{DiscardLoss, GitCommand, LockRecovery, RebaseStop, Repo};
+use crate::{DiscardLoss, ENGLISH, GitCommand, LockRecovery, RebaseStop, Repo};
 
 /// The argument that runs poorgit as git's sequence editor, followed by the todo file's path.
 pub const EDIT_TODO_ARG: &str = "--edit-rebase-todo";
@@ -145,6 +145,16 @@ pub struct TodoChange {
     pub hash: String,
     pub command: TodoCommand,
     pub flag: String,
+}
+
+impl TodoChange {
+    pub fn new(hash: impl Into<String>, command: TodoCommand) -> Self {
+        Self {
+            hash: hash.into(),
+            command,
+            flag: String::new(),
+        }
+    }
 }
 
 /// What is under way that stops for the user, and that `--continue` or `--abort` finishes.
@@ -458,10 +468,8 @@ impl Repo {
 
     /// Commit `hash`'s whole message, with its line breaks as `\n`.
     pub fn commit_message(&self, hash: &str) -> Result<String> {
-        let commit = self
-            .repo
-            .find_commit(gix::ObjectId::from_hex(hash.as_bytes())?)?;
-        Ok(commit
+        Ok(self
+            .find_commit(hash)?
             .message_raw()?
             .to_str_lossy()
             .trim()
@@ -539,12 +547,10 @@ impl Repo {
     }
 
     fn drop_rescheduled_todo(&self) -> Result<()> {
-        let comment_char = self.comment_char();
-        let Ok(done) = std::fs::read_to_string(self.rebase_merge_dir().join("done")) else {
+        let Some(done) = self.done_todos()? else {
             return Ok(());
         };
-        let done = parse_todos(&done, comment_char)?;
-        edit_todos_at(&self.rebase_todo_path(), comment_char, |mut todos| {
+        self.edit_rebase_todos(|mut todos| {
             if was_rescheduled(&done, &todos) {
                 todos.remove(0);
             }
@@ -604,11 +610,10 @@ impl Repo {
             progress: self.repo.git_dir().join(file),
         };
         command.on_lock_error = match (operation, step) {
-            (_, "--abort") => LockRecovery::Retry,
+            (_, "--abort") | (Operation::Merge | Operation::SquashMerge, _) => LockRecovery::Retry,
             (Operation::Rebase, _) => self.resume_rebase(),
             (Operation::CherryPick | Operation::Revert, _) => progress("sequencer/todo"),
             (Operation::ApplyPatches, _) => progress("rebase-apply/next"),
-            (Operation::Merge | Operation::SquashMerge, _) => LockRecovery::Retry,
         };
         command
     }
@@ -670,11 +675,8 @@ impl Repo {
         {
             return true;
         }
-        std::fs::read_to_string(rebase.join("done"))
-            .ok()
-            .and_then(|done| parse_todos(&done, self.comment_char()).ok())
-            .and_then(|done| done.last().map(|todo| names(&todo.commit)))
-            .unwrap_or(false)
+        let done = self.done_todos().ok().flatten().unwrap_or_default();
+        done.last().is_some_and(|todo| names(&todo.commit))
     }
 
     /// Whether the rebase under way applied a pick but stopped before committing it, as
@@ -692,18 +694,15 @@ impl Repo {
     /// them, each with its commit; below them the commit the rebase stopped at for conflicts,
     /// as lazygit's `getRebasingCommits` has them.
     pub fn rebasing_commits(&self) -> Result<Vec<Commit>> {
-        let todo_path = self.rebase_todo_path();
-        let Ok(content) = std::fs::read_to_string(&todo_path) else {
+        let Some(todos) = read_todos(&self.rebase_todo_path(), self.comment_char())? else {
             return Ok(Vec::new());
         };
-        let comment_char = self.comment_char();
-        let todos = parse_todos(&content, comment_char)?;
         let mut commits = Vec::new();
         // A merge that conflicts in a rebase is under way too, and is the todo it stopped at.
         if matches!(
             self.operation(),
             Some(Operation::Rebase | Operation::Merge | Operation::SquashMerge)
-        ) && let Some(conflicted) = self.conflicted_todo(&todos, comment_char)?
+        ) && let Some(conflicted) = self.conflicted_todo(&todos)?
             && let Some(commit) = self.todo_commit(&conflicted, CommitStatus::Conflicted)?
         {
             commits.push(commit);
@@ -723,12 +722,11 @@ impl Repo {
         if self.operation() != Some(Operation::Rebase) {
             return Ok(None);
         }
-        let Ok(todos) = std::fs::read_to_string(self.rebase_todo_path()) else {
+        let Some(todos) = read_todos(&self.rebase_todo_path(), self.comment_char())? else {
             return Ok(None);
         };
-        let comment_char = self.comment_char();
         let Some(merge) = self
-            .conflicted_todo(&parse_todos(&todos, comment_char)?, comment_char)?
+            .conflicted_todo(&todos)?
             .filter(|todo| todo.command == TodoCommand::Merge)
         else {
             return Ok(None);
@@ -793,50 +791,41 @@ impl Repo {
     /// Changes the todos of the interactive rebase under way, as lazygit's `EditRebaseTodo`.
     pub fn change_rebase_todos(&self, changes: &[TodoChange]) -> Result<()> {
         let edit = TodoEdit::Change(changes.to_vec());
-        edit_todos_at(&self.rebase_todo_path(), self.comment_char(), |todos| {
-            edit_todos(todos, &edit)
-        })
+        self.edit_rebase_todos(|todos| edit_todos(todos, &edit))
     }
 
     /// Moves `targets` past `by` of the todos the commits panel shows, down the panel (earlier
     /// in the list) for a positive `by` and up it for a negative one, as lazygit's `MoveTodos`.
     pub fn move_rebase_todos(&self, targets: &[TodoTarget], by: isize) -> Result<()> {
-        edit_todos_at(
-            &self.rebase_todo_path(),
-            self.comment_char(),
-            |mut todos| {
-                for _ in 0..by.unsigned_abs() {
-                    todos = move_todos(todos, targets, by < 0)?;
-                }
-                Ok(todos)
-            },
-        )
+        self.edit_rebase_todos(|mut todos| {
+            for _ in 0..by.unsigned_abs() {
+                todos = move_todos(todos, targets, by < 0)?;
+            }
+            Ok(todos)
+        })
     }
 
     /// Makes the stopped rebase's todo of commit `hash` act on `replacement` instead, as
     /// lazygit's `ChangeTodoCommit`.
     pub fn replace_rebase_todo_commit(&self, hash: &str, replacement: &str) -> Result<()> {
-        edit_todos_at(
-            &self.rebase_todo_path(),
-            self.comment_char(),
-            |mut todos| {
-                let todo = todos
-                    .iter_mut()
-                    .find(|todo| same_commit(&todo.commit, hash))
-                    .with_context(|| format!("{hash} isn't in the rebase's todos"))?;
-                replacement.clone_into(&mut todo.commit);
-                Ok(todos)
-            },
-        )
+        self.edit_rebase_todos(|mut todos| {
+            let todo = todos
+                .iter_mut()
+                .find(|todo| same_commit(&todo.commit, hash))
+                .with_context(|| format!("{hash} isn't in the rebase's todos"))?;
+            replacement.clone_into(&mut todo.commit);
+            Ok(todos)
+        })
+    }
+
+    fn edit_rebase_todos(&self, change: impl FnOnce(Vec<Todo>) -> Result<Vec<Todo>>) -> Result<()> {
+        edit_todos_at(&self.rebase_todo_path(), self.comment_char(), change)
     }
 
     /// Whether commit `hash` is the last the rebase under way got to, not to be done again.
     pub(crate) fn rebase_reached(&self, hash: &str) -> bool {
-        let todos = |name| {
-            let content = std::fs::read_to_string(self.rebase_merge_dir().join(name)).ok()?;
-            parse_todos(&content, self.comment_char()).ok()
-        };
-        let (Some(done), Some(todos)) = (todos("done"), todos("git-rebase-todo")) else {
+        let todos = read_todos(&self.rebase_todo_path(), self.comment_char());
+        let (Ok(Some(done)), Ok(Some(todos))) = (self.done_todos(), todos) else {
             return false;
         };
         done.last()
@@ -849,6 +838,11 @@ impl Repo {
         let content = std::fs::read_to_string(&path)
             .with_context(|| format!("couldn't read {}", path.display()))?;
         parse_todos(&content, self.comment_char())
+    }
+
+    /// The todos that the rebase under way is done with, if it has got to any.
+    fn done_todos(&self) -> Result<Option<Vec<Todo>>> {
+        read_todos(&self.rebase_merge_dir().join("done"), self.comment_char())
     }
 
     fn rebase_todo_path(&self) -> PathBuf {
@@ -867,12 +861,9 @@ impl Repo {
 
     /// The commit git stopped at as it failed to apply it, as lazygit's
     /// `getConflictedCommitImpl` finds it in the todos done.
-    fn conflicted_todo(&self, todos: &[Todo], comment_char: char) -> Result<Option<Todo>> {
+    fn conflicted_todo(&self, todos: &[Todo]) -> Result<Option<Todo>> {
         let dir = self.rebase_merge_dir();
-        let Ok(done) = std::fs::read_to_string(dir.join("done")) else {
-            return Ok(None);
-        };
-        let done = parse_todos(&done, comment_char)?;
+        let done = self.done_todos()?.unwrap_or_default();
         let Some(last) = done.last() else {
             return Ok(None);
         };
@@ -898,20 +889,20 @@ impl Repo {
             command: todo.command,
             flag: todo.flag.clone(),
         });
-        let named = |subject: &str| Commit {
-            hash: String::new(),
-            parents: Vec::new(),
-            author_name: String::new(),
-            author_email: String::new(),
-            timestamp: 0,
-            subject: subject.to_owned(),
-            tags: Vec::new(),
-            status,
-            action: action.clone(),
-        };
         match todo.command {
-            TodoCommand::UpdateRef => return Ok(Some(named(&todo.text))),
-            TodoCommand::Exec => return Ok(Some(named(&todo.text))),
+            TodoCommand::UpdateRef | TodoCommand::Exec => {
+                return Ok(Some(Commit {
+                    hash: String::new(),
+                    parents: Vec::new(),
+                    author_name: String::new(),
+                    author_email: String::new(),
+                    timestamp: 0,
+                    subject: todo.text.clone(),
+                    tags: Vec::new(),
+                    status,
+                    action,
+                }));
+            }
             _ if todo.commit.is_empty() => return Ok(None),
             _ => {}
         }
@@ -1010,6 +1001,14 @@ fn comment_char_from(configured: Option<String>) -> char {
     }
 }
 
+/// The todo list at `path`, if it can be read.
+pub(crate) fn read_todos(path: &Path, comment_char: char) -> Result<Option<Vec<Todo>>> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => parse_todos(&content, comment_char).map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Rewrites the todo list at `path` as `change` has it.
 fn edit_todos_at(
     path: &Path,
@@ -1041,72 +1040,21 @@ fn without_copied_branch_refs(todos: Vec<Todo>) -> Vec<Todo> {
 
 /// The todos as `edit` leaves them.
 fn edit_todos(mut todos: Vec<Todo>, edit: &TodoEdit) -> Result<Vec<Todo>> {
-    let find = |todos: &[Todo], hash: &str, is: fn(TodoCommand) -> bool| {
-        todos
-            .iter()
-            .position(|todo| is(todo.command) && same_commit(&todo.commit, hash))
-            .with_context(|| format!("{hash} isn't in the rebase's todos"))
-    };
     match edit {
         TodoEdit::MoveCommits {
             hashes,
             after,
             refs_after,
-        } => {
-            let indices = hashes
-                .iter()
-                .map(|hash| find(&todos, hash, |_| true))
-                .collect::<Result<Vec<_>>>()?;
-            let (Some(&start), Some(&end)) = (indices.iter().min(), indices.iter().max()) else {
-                return Ok(todos);
-            };
-            // The update-refs between them move along, so each commit stays on its branch.
-            let between = todos.get(start..=end).unwrap_or_default();
-            let commits = between
-                .iter()
-                .filter(|todo| !todo.commit.is_empty())
-                .count();
-            if commits != hashes.len()
-                || between.iter().any(|todo| {
-                    todo.commit.is_empty()
-                        && !matches!(todo.command, TodoCommand::UpdateRef | TodoCommand::Comment)
-                })
-            {
-                bail!("the commits to move don't follow one another in the rebase's todos");
-            }
-            let moved: Vec<Todo> = todos.drain(start..=end).collect();
-            let start = match after {
-                Some(after) => find(&todos, after, |_| true)? + 1,
-                // At the start, after the labels and resets that set up for the commits.
-                None => todos
-                    .iter()
-                    .position(|todo| {
-                        !todo.commit.is_empty() || todo.command == TodoCommand::UpdateRef
-                    })
-                    .unwrap_or(todos.len()),
-            };
-            let end = todos[start..]
-                .iter()
-                .position(|todo| {
-                    !matches!(todo.command, TodoCommand::UpdateRef | TodoCommand::Comment)
-                })
-                .map_or(todos.len(), |skip| start + skip);
-            // The branches pointing at the commit they go above stay with that commit, but for
-            // those of `refs_after`, which point at the last of them instead.
-            let (later, earlier): (Vec<Todo>, Vec<Todo>) =
-                todos.drain(start..end).partition(|todo| {
-                    todo.command == TodoCommand::UpdateRef && refs_after.contains(&todo.text)
-                });
-            todos.splice(start..start, earlier.into_iter().chain(moved).chain(later));
-        }
+        } => move_commits(&mut todos, hashes, after.as_deref(), refs_after)?,
         TodoEdit::MoveFixupDown {
             original,
             fixup,
             change_to_fixup,
         } => {
-            let mut moved =
-                todos.remove(find(&todos, fixup, |command| command == TodoCommand::Pick)?);
-            let index = find(&todos, original, |command| {
+            let mut moved = todos.remove(find_todo(&todos, fixup, |command| {
+                command == TodoCommand::Pick
+            })?);
+            let index = find_todo(&todos, original, |command| {
                 matches!(command, TodoCommand::Pick | TodoCommand::Merge)
             })?;
             if *change_to_fixup {
@@ -1152,6 +1100,63 @@ fn edit_todos(mut todos: Vec<Todo>, edit: &TodoEdit) -> Result<Vec<Todo>> {
         }
     }
     Ok(todos)
+}
+
+fn find_todo(todos: &[Todo], hash: &str, is: impl Fn(TodoCommand) -> bool) -> Result<usize> {
+    todos
+        .iter()
+        .position(|todo| is(todo.command) && same_commit(&todo.commit, hash))
+        .with_context(|| format!("{hash} isn't in the rebase's todos"))
+}
+
+/// Moves the todos of commits `hashes` after that of `after`, or to the start.
+fn move_commits(
+    todos: &mut Vec<Todo>,
+    hashes: &[String],
+    after: Option<&str>,
+    refs_after: &[String],
+) -> Result<()> {
+    let indices = hashes
+        .iter()
+        .map(|hash| find_todo(todos, hash, |_| true))
+        .collect::<Result<Vec<_>>>()?;
+    let (Some(&start), Some(&end)) = (indices.iter().min(), indices.iter().max()) else {
+        return Ok(());
+    };
+    // The update-refs between them move along, so each commit stays on its branch.
+    let between = todos.get(start..=end).unwrap_or_default();
+    let commits = between
+        .iter()
+        .filter(|todo| !todo.commit.is_empty())
+        .count();
+    if commits != hashes.len()
+        || between.iter().any(|todo| {
+            todo.commit.is_empty()
+                && !matches!(todo.command, TodoCommand::UpdateRef | TodoCommand::Comment)
+        })
+    {
+        bail!("the commits to move don't follow one another in the rebase's todos");
+    }
+    let moved: Vec<Todo> = todos.drain(start..=end).collect();
+    let start = match after {
+        Some(after) => find_todo(todos, after, |_| true)? + 1,
+        // At the start, after the labels and resets that set up for the commits.
+        None => todos
+            .iter()
+            .position(|todo| !todo.commit.is_empty() || todo.command == TodoCommand::UpdateRef)
+            .unwrap_or(todos.len()),
+    };
+    let end = todos[start..]
+        .iter()
+        .position(|todo| !matches!(todo.command, TodoCommand::UpdateRef | TodoCommand::Comment))
+        .map_or(todos.len(), |skip| start + skip);
+    // The branches pointing at the commit they go above stay with that commit, but for those of
+    // `refs_after`, which point at the last of them instead.
+    let (later, earlier): (Vec<Todo>, Vec<Todo>) = todos.drain(start..end).partition(|todo| {
+        todo.command == TodoCommand::UpdateRef && refs_after.contains(&todo.text)
+    });
+    todos.splice(start..start, earlier.into_iter().chain(moved).chain(later));
+    Ok(())
 }
 
 fn change_todos(todos: &mut [Todo], changes: &[TodoChange]) -> Result<()> {
@@ -1360,13 +1365,11 @@ fn shell_quote(text: &str) -> String {
 
 /// git in English, so that its conflicts are recognised, taking the messages it suggests for
 /// commits rather than opening an editor.
-pub(crate) fn english_without_editor() -> [(String, String); 4] {
-    [
-        ("LANG".to_owned(), "C".to_owned()),
-        ("LC_ALL".to_owned(), "C".to_owned()),
-        ("LC_MESSAGES".to_owned(), "C".to_owned()),
-        ("GIT_EDITOR".to_owned(), "true".to_owned()),
-    ]
+pub(crate) fn english_without_editor() -> impl Iterator<Item = (String, String)> {
+    ENGLISH
+        .into_iter()
+        .chain([("GIT_EDITOR", "true")])
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
 }
 
 #[cfg(test)]
@@ -1462,16 +1465,8 @@ update-ref refs/heads/copy
     fn changes_commands_by_abbreviated_hash_and_drops_comments_and_trailing_update_refs()
     -> Result<()> {
         let edit = TodoEdit::Change(vec![
-            TodoChange {
-                hash: "1a2b3c4d5e6f".into(),
-                command: TodoCommand::Edit,
-                flag: String::new(),
-            },
-            TodoChange {
-                hash: "9a8b7c6".into(),
-                command: TodoCommand::Fixup,
-                flag: String::new(),
-            },
+            TodoChange::new("1a2b3c4d5e6f", TodoCommand::Edit),
+            TodoChange::new("9a8b7c6", TodoCommand::Fixup),
         ]);
         let edited = edit_todos(without_copied_branch_refs(parse_todos(TODOS, '#')?), &edit)?;
         assert_eq!(
@@ -1491,11 +1486,7 @@ update-ref refs/heads/copy
             &path,
             "pick 1a2b3c4 a\n# a comment\nupdate-ref refs/heads/topic\n",
         )?;
-        let edit = TodoEdit::Change(vec![TodoChange {
-            hash: "1a2b3c4".into(),
-            command: TodoCommand::Drop,
-            flag: String::new(),
-        }]);
+        let edit = TodoEdit::Change(vec![TodoChange::new("1a2b3c4", TodoCommand::Drop)]);
         edit_todos_at(&path, '#', |todos| edit_todos(todos, &edit))?;
         assert_eq!(
             std::fs::read_to_string(&path)?,
@@ -1506,11 +1497,7 @@ update-ref refs/heads/copy
 
     #[test]
     fn says_when_a_commit_to_change_isnt_there() -> Result<()> {
-        let edit = TodoEdit::Change(vec![TodoChange {
-            hash: "fffffff".into(),
-            command: TodoCommand::Drop,
-            flag: String::new(),
-        }]);
+        let edit = TodoEdit::Change(vec![TodoChange::new("fffffff", TodoCommand::Drop)]);
         assert!(edit_todos(parse_todos(TODOS, '#')?, &edit).is_err());
         Ok(())
     }
@@ -1525,11 +1512,7 @@ update-ref refs/heads/copy
             ),
             "break\npick 1a2b3c4 a\nmerge -C abcdef0 topic\n"
         );
-        let edit = TodoEdit::Break(vec![TodoChange {
-            hash: "1a2b3c4d".into(),
-            command: TodoCommand::Edit,
-            flag: String::new(),
-        }]);
+        let edit = TodoEdit::Break(vec![TodoChange::new("1a2b3c4d", TodoCommand::Edit)]);
         assert_eq!(
             write_todos(&edit_todos(todos.clone(), &edit)?, '#'),
             "break\nedit 1a2b3c4 a\nmerge -C abcdef0 topic\n"

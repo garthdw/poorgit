@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use poorgit_config::Key;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    Credential, DiscardLoss, Lease, MergeStrategy, NewUpstream, Operation, OperationStep,
-    PushTarget, Resolution, StashKind,
+    Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Resolution,
+    StashKind,
 };
 
 use crate::app::{
@@ -61,6 +61,13 @@ pub struct Menu {
     /// picking the item it is the key of; and a filter starting with `@` looks through their
     /// keys, as the fork's keybindings menu.
     pub filters_as_typed: bool,
+}
+
+impl Menu {
+    /// The rows it keeps below it for a filter, if it filters as it is typed.
+    pub fn filter_rows(&self) -> u16 {
+        if self.filters_as_typed { 2 } else { 0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,8 +190,8 @@ pub enum Prompted {
     SetUpstream { branch: String },
     /// Stashes the changes the kind takes with it as the message.
     Stash(StashKind),
-    /// Gives stash entry `index` it as its message.
-    RenameStash { index: usize },
+    /// Gives the stash entry of commit `hash` it as its message.
+    RenameStash { hash: String },
     /// Pushes `tag` to the remote it names.
     PushTag { tag: String },
     /// Names a new remote, whose URL is asked for next.
@@ -219,16 +226,6 @@ pub enum Confirmed {
     /// Stages everything, then commits.
     StageAllThen(Commit),
     DeleteBranches(BranchDeletion),
-    SetUpstream {
-        branch: String,
-        upstream: NewUpstream,
-    },
-    /// Pushes the checked-out branch to `target`, replacing what `lease` says is there.
-    ForcePush {
-        branch: String,
-        lease: Lease,
-        target: PushTarget,
-    },
     /// Changes the stash, losing what is `accepted`.
     Stash {
         op: StashOp,
@@ -250,10 +247,8 @@ pub enum Confirmed {
     },
     /// Starts a rebase that drops or squashes commits.
     Rebase(RebaseOp),
-    /// Rewords the commit at this index of the commits panel in git's editor.
-    RewordInEditor(usize),
-    /// Continues what is under way.
-    Continue(Operation),
+    /// Rewords the commit of this hash in git's editor.
+    RewordInEditor(String),
     /// Continues what is under way, its conflicts resolved.
     ContinueAfterConflicts(Operation),
     /// Stages the files at `stage`, then continues what is under way.
@@ -302,7 +297,7 @@ impl Confirmed {
 }
 
 /// What the patch options menu does with the custom patch, as lazygit's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchAction {
     Reset,
     /// Applies it to the index and working tree, reversed if `reverse`.
@@ -317,15 +312,15 @@ pub enum PatchAction {
     NewCommit {
         before: bool,
     },
-    /// Moves it into the commit at this index of the commits panel.
-    MoveTo(usize),
+    /// Moves it into the commit of this hash.
+    MoveTo(String),
     /// Copies it to the clipboard.
     Copy,
 }
 
-/// A way of committing the staged changes. Commits of the commits panel are by index, which
-/// staging everything first leaves as it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A way of committing the staged changes. Commits of the commits panel are by hash, as a refresh
+/// can move them while a popup asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Commit {
     /// With a message typed into the commit message popup, skipping the hooks whatever the
     /// summary says if `skip_hooks`.
@@ -334,12 +329,12 @@ pub enum Commit {
     Amend,
     /// With a message written in git's editor.
     InEditor,
-    /// Into the commit at this index, as lazygit's amend-to.
-    AmendTo(usize),
-    /// As a `fixup!` of the commit at this index.
-    Fixup(usize),
-    /// As an `amend!` of the commit at this index, with a new message for it.
-    AmendOf(usize),
+    /// Into the commit of this hash, as lazygit's amend-to.
+    AmendTo(String),
+    /// As a `fixup!` of the commit of this hash.
+    Fixup(String),
+    /// As an `amend!` of the commit of this hash, with a new message for it.
+    AmendOf(String),
 }
 
 /// What a commit's message is opened for.

@@ -144,8 +144,8 @@ fn reads(args: &[impl AsRef<OsStr>]) -> bool {
             | "merge-base" | "rev-list" | "status" | "check-attr" | "check-ignore" | "name-rev"
             | "describe" | "var" | "grep" | "blame" | "shortlog" | "merge-file" | "version",
         ) => true,
-        // poorgit only reads trees into an index of its own.
-        Some("read-tree") => true,
+        // Without `-u`, poorgit only reads trees into an index of its own.
+        Some("read-tree") => !has(&["-u"]),
         Some("config") => has(&[
             "--get",
             "--get-all",
@@ -198,6 +198,7 @@ mod tests {
             &["symbolic-ref", "HEAD", "refs/heads/main"],
             &["branch", "-d", "topic"],
             &["apply", "--cached", "-"],
+            &["read-tree", "-m", "-u", "HEAD", "tree"],
         ] {
             assert!(!read(args), "{args:?} changes something");
         }

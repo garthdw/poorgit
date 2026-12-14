@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::GitCommand;
-use crate::rebase::{parse_todos, was_rescheduled};
+use crate::rebase::{read_todos, was_rescheduled};
 
 /// How many times a command that fails for a lock runs, waiting twice as long before each
 /// retry: a bit over a second in all, which outlasts the moment another git process, such as a
@@ -167,12 +167,9 @@ fn rebase_state(git_dir: &std::path::Path) -> String {
 /// Whether git put the todo it ran last back in the todos of the rebase under way in
 /// `git_dir`, as lazygit's `wasLastRebaseTodoRescheduled`.
 fn was_last_todo_rescheduled(git_dir: &std::path::Path, comment_char: char) -> bool {
-    let read = |file: &str| {
-        let content = std::fs::read_to_string(git_dir.join("rebase-merge").join(file)).ok()?;
-        parse_todos(&content, comment_char).ok()
-    };
+    let read = |file: &str| read_todos(&git_dir.join("rebase-merge").join(file), comment_char);
     match (read("done"), read("git-rebase-todo")) {
-        (Some(done), Some(todos)) => was_rescheduled(&done, &todos),
+        (Ok(Some(done)), Ok(Some(todos))) => was_rescheduled(&done, &todos),
         _ => false,
     }
 }

@@ -11,8 +11,7 @@ use gix::bstr::{BStr, BString, ByteSlice as _};
 use gix::index::entry::{Flags, Stage};
 
 use crate::{
-    File, GitCommand, Operation, PATHS_SIZE_LIMIT, Repo, git_program, repository_in,
-    size_in_arguments,
+    File, GitCommand, Operation, PATHS_SIZE_LIMIT, Repo, repository_in, size_in_arguments,
 };
 
 /// The changes to discard.
@@ -219,15 +218,14 @@ impl Repo {
         let mut chosen = BTreeMap::new();
         for path in files
             .iter()
-            .flat_map(|file| [Some(&file.path), file.previous_path.as_ref()])
-            .flatten()
+            .flat_map(File::paths)
             .filter(|path| !path.is_ascii())
         {
-            let name = composed(path.as_bstr());
-            if composes && name != *path {
+            let name = composed(path);
+            if composes && name != path {
                 bail!("git on macOS doesn't find {path}, for how its accents are encoded");
             }
-            chosen.insert(name, path.as_bstr());
+            chosen.insert(name, path);
         }
         if chosen.is_empty() {
             return Ok(());
@@ -349,11 +347,7 @@ impl Repo {
     pub(crate) fn losses(&self, paths: &BTreeSet<PathBuf>) -> Result<Vec<DiscardLoss>> {
         let git_dirs: BTreeSet<&Path> = paths
             .iter()
-            .flat_map(|path| {
-                path.ancestors()
-                    .skip(1)
-                    .take_while(|parent| *parent != self.workdir)
-            })
+            .flat_map(|path| self.parents(path))
             .filter(|parent| is_git_dir(parent))
             .collect();
         let mut losses = git_dirs
@@ -385,7 +379,7 @@ impl Repo {
         ]
         .concat();
         let status = self.git_stdout_with(&args, &[("GIT_LITERAL_PATHSPECS", "1")])?;
-        losses.extend(ignored(&status, ""));
+        losses.extend(ignored(&status));
         Ok(())
     }
 
@@ -490,11 +484,17 @@ impl Repo {
     /// The file in place of a directory above `full`, so that it isn't in the working tree. A
     /// link to a directory is one: what is there belongs elsewhere.
     pub(crate) fn file_above<'a>(&self, full: &'a Path) -> Option<&'a Path> {
+        self.parents(full)
+            .filter(|parent| exists(parent) && !is_directory(parent))
+            .last()
+    }
+
+    /// The directories of the working tree that `full` is in, the innermost first, less the
+    /// working tree itself.
+    pub(crate) fn parents<'a>(&self, full: &'a Path) -> impl Iterator<Item = &'a Path> {
         full.ancestors()
             .skip(1)
             .take_while(|parent| *parent != self.workdir)
-            .filter(|parent| exists(parent) && !is_directory(parent))
-            .last()
     }
 
     /// The full path of the file or link at `path`, unless it is gone, perhaps with something else
@@ -566,16 +566,7 @@ impl Repo {
         // One not checked out has no changes to keep, and git there would stash this repository's.
         let git_dir = submodule.join(".git");
         if exists(&git_dir) && self.file_above(&git_dir).is_none() {
-            crate::command_log::command(&["stash", "--include-untracked"]);
-            let mut stash = std::process::Command::new(git_program());
-            let output = stash
-                .current_dir(&submodule)
-                .args(["stash", "--include-untracked"])
-                .output()
-                .context("couldn't run git stash in the submodule")?;
-            if !output.status.success() {
-                bail!("{}", output.stderr.to_str_lossy().trim());
-            }
+            GitCommand::new(&submodule, ["stash", "--include-untracked"]).run()?;
         }
         if !self.modes_in_head(&[path])?.is_empty() {
             self.git_on_paths(&["reset", "--"], &[path])?;
@@ -688,13 +679,21 @@ const COMMITS_ON_NO_BRANCH: [&str; 9] = [
     "--remotes",
 ];
 
-/// What `status` ignores, of a repository at `root`.
-fn ignored(status: &[u8], root: &str) -> Option<DiscardLoss> {
-    let paths: Vec<String> = nul_separated(status)
+/// What `status` ignores.
+fn ignored(status: &[u8]) -> Option<DiscardLoss> {
+    let paths = nul_separated(status)
         .filter_map(|entry| entry.strip_prefix(IGNORED))
-        .map(|path| format!("{root}{}", path.to_str_lossy()))
-        .collect();
-    (!paths.is_empty()).then_some(DiscardLoss::Ignored(paths))
+        .map(|path| path.to_str_lossy());
+    loss(DiscardLoss::Ignored, paths)
+}
+
+/// The `kind` of loss that losing `paths` is, if there are any.
+pub(crate) fn loss(
+    kind: fn(Vec<String>) -> DiscardLoss,
+    paths: impl IntoIterator<Item: ToString>,
+) -> Option<DiscardLoss> {
+    let paths: Vec<String> = paths.into_iter().map(|path| path.to_string()).collect();
+    (!paths.is_empty()).then(|| kind(paths))
 }
 
 /// Whether `path` is a git dir itself, such as a bare repository.

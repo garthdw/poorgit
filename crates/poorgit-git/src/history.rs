@@ -6,7 +6,8 @@ use anyhow::{Context as _, Result, ensure};
 use gix::ObjectId;
 use gix::bstr::{BString, ByteSlice};
 
-use crate::{Head, Repo, TodoCommand, Worktree};
+use crate::discard::nul_separated;
+use crate::{File, Head, Repo, TodoCommand, Worktree};
 
 /// A commit of the commits panel, as lazygit's `models.Commit` has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,15 +508,20 @@ impl Repo {
         Ok(commits)
     }
 
+    /// The commit whose whole hash is `hash`.
+    pub(crate) fn find_commit(&self, hash: &str) -> Result<gix::Commit<'_>> {
+        Ok(self
+            .repo
+            .find_commit(ObjectId::from_hex(hash.as_bytes())?)?)
+    }
+
     /// The files commit `hash` changes from its first parent, or from nothing for a root
     /// commit, as `git diff --name-status --find-renames` lists them: each with its status
     /// first in `short_status`, sorted by path.
     pub fn commit_files(&self, hash: &str, rename_threshold: u32) -> Result<CommitChanges> {
         use gix::object::tree::EntryKind;
         use gix::object::tree::diff::ChangeDetached;
-        let commit = self
-            .repo
-            .find_commit(ObjectId::from_hex(hash.as_bytes())?)?;
+        let commit = self.find_commit(hash)?;
         let parent = commit.parent_ids().next();
         let old_tree = match parent {
             Some(parent) => parent.object()?.into_commit().tree()?,
@@ -596,11 +602,9 @@ impl Repo {
                 _ => continue,
             };
             versions.insert(path.clone(), version);
-            files.push(crate::File {
-                path,
+            files.push(File {
                 previous_path,
-                short_status: [status, b' '],
-                conflict_marker_size: crate::MARKER_SIZE,
+                ..File::new(path, [status, b' '])
             });
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -929,10 +933,7 @@ impl Repo {
         if !output.status.success() {
             return Ok(Vec::new());
         }
-        output
-            .stdout
-            .split(|&byte| byte == 0)
-            .filter(|entry| !entry.is_empty())
+        nul_separated(&output.stdout)
             .map(|entry| {
                 let mut fields = entry.splitn(3, |&byte| byte == 1);
                 let (Some(hash), Some(time), Some(message)) =

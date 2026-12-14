@@ -41,7 +41,6 @@ use crate::popup::{
     Prompted, PullRequestInto, Purpose,
 };
 use crate::pull_requests::{self, Fetch, Fetched, PullRequestDiff, PullRequests};
-use crate::restore;
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::selection::{self, Blocks, Row as SelectRow, Selection};
 use crate::status::{self, Item, Statuses};
@@ -167,7 +166,10 @@ pub enum Action {
     /// Adds `by` lines of context to the diff, or takes them away if negative.
     ChangeContext(i32),
     ToggleWhitespace,
-    Commit(Commit),
+    CommitChanges,
+    CommitWithoutHooks,
+    AmendLastCommit,
+    CommitInEditor,
     OpenCommitFiles,
     CloseCommitFiles,
     CheckoutBranch,
@@ -285,7 +287,10 @@ impl Action {
     fn needs_selection(&self) -> bool {
         !matches!(
             self,
-            Action::Commit(_)
+            Action::CommitChanges
+                | Action::CommitWithoutHooks
+                | Action::AmendLastCommit
+                | Action::CommitInEditor
                 | Action::Stash(_)
                 | Action::StashOptions
                 | Action::ResetOptions
@@ -331,13 +336,10 @@ impl Action {
             | Action::JumpToBlock(_)
             | Action::Select(Move::Match(_))
             | Action::ScrollCommandLog(LogMove::Up | LogMove::Down) => return None,
-            Action::Commit(Commit::Message { skip_hooks: false }) => "Commit",
-            Action::Commit(Commit::Message { skip_hooks: true }) => {
-                "Commit changes without pre-commit hook"
-            }
-            Action::Commit(Commit::Amend) => "Amend last commit",
-            Action::Commit(Commit::InEditor) => "Commit changes using git editor",
-            Action::Commit(_) => return None,
+            Action::CommitChanges => "Commit",
+            Action::CommitWithoutHooks => "Commit changes without pre-commit hook",
+            Action::AmendLastCommit => "Amend last commit",
+            Action::CommitInEditor => "Commit changes using git editor",
             Action::Quit => "Quit",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
@@ -763,6 +765,7 @@ const CHECKING_OUT: &str = "Checking out";
 const COMMITTING: &str = "Committing";
 const AMENDING: &str = "Amending";
 const FINDING_CONSUMERS: &str = "Finding consumers";
+const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected rows belong to";
 const FETCHING: &str = "Fetching";
 const PULLING: &str = "Pulling";
 const PUSHING: &str = "Pushing";
@@ -783,6 +786,7 @@ const REBASING: &str = "Rebasing";
 const BRANCH_GONE: &str = "The branch is gone";
 const COMMIT_CHANGED: &str = "The commit has changed since";
 const PATCH_COMMIT_GONE: &str = "The patch's commit isn't among the commits";
+const COMMIT_GONE: &str = "That commit isn't among the commits any more";
 const CONFLICTS: &str = "Conflicts!";
 const ALREADY_REBASING: &str = "Can't perform this action during a rebase";
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
@@ -887,7 +891,7 @@ pub enum TagOp {
     Delete(String),
 }
 
-/// A change to the stash, its entries by index, newest first.
+/// A change to the stash, its entries by the hash of their commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StashOp {
     /// Stashes the changes `kind` takes.
@@ -895,11 +899,11 @@ pub enum StashOp {
         kind: StashKind,
         message: String,
     },
-    Apply(usize),
-    Pop(usize),
-    Drop(usize),
+    Apply(String),
+    Pop(String),
+    Drop(String),
     Rename {
-        index: usize,
+        hash: String,
         message: String,
     },
 }
@@ -1819,7 +1823,6 @@ impl App {
         }
     }
 
-    /// What to do as the app starts: read the repository, and probe the renderers.
     /// Focuses `tab`, in a repository just opened.
     pub fn open_on(&mut self, tab: OpenOn) {
         self.focused = match tab {
@@ -1834,6 +1837,7 @@ impl App {
         };
     }
 
+    /// What to do as the app starts: read the repository, and probe the renderers.
     pub fn start(&self) -> Vec<Effect> {
         let probes = (0..self.config.git.diff_renderers.len()).map(Effect::Probe);
         [Effect::LoadCachedPullRequests, Effect::Refresh]
@@ -1894,33 +1898,13 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Vec<Effect> {
         match message {
-            Message::Key(key) => {
-                self.notice = None;
-                self.awaited_match = None;
-                if self.prompt.is_some() {
-                    return self.prompt_key(&key);
-                }
-                if self.popup.is_some() {
-                    return self.popup_key(&key);
-                }
-                // As the fork's `handleCommitDragCancel`: nothing happens on release then.
-                if self.commit_drag.is_some()
-                    && self.config.keybinding.universal.return_.contains(&key)
-                {
-                    self.commit_drag = None;
-                    return vec![];
-                }
-                if let Some(effects) = self.search_key(&key) {
-                    return effects;
-                }
-                if let Some(action) = self.action(&key) {
-                    return self.act(action);
-                }
-            }
+            Message::Key(key) => return self.key(&key),
             Message::Resize { width, height } => {
                 self.width = width;
                 self.height = height;
-                self.scroll_files_to_selection();
+                let rows = self.files.rows().len();
+                let height = self.panel_height(Panel::Files);
+                self.files_list.scroll_as_little(rows, height);
                 return self.show_selected_diff();
             }
             Message::Refresh => return vec![Effect::Refresh],
@@ -1928,93 +1912,7 @@ impl App {
                 self.notice = None;
                 return self.mouse(kind, Position::new(column, row));
             }
-            Message::Refreshed(Ok(snapshot)) => {
-                self.conflicts_refreshed(&snapshot);
-                self.say_what_stayed_stashed(&snapshot);
-                self.head = Some(snapshot.head);
-                // This refresh shows what staging did: the renders it starts are the ones the
-                // selection carries on in.
-                let swaps = [self.main.swaps, self.secondary.swaps];
-                if let Some(carry_on) = &mut self.carry_on {
-                    carry_on.swaps.get_or_insert(swaps);
-                }
-                let [files_height, branches_height, commits_height, stash_height] =
-                    [Panel::Files, Panel::Branches, Panel::Commits, Panel::Stash]
-                        .map(|panel| self.panel_height(panel));
-                // A refresh reading the first commits may land after the one asking for all.
-                if self.commits.items.is_empty()
-                    || self.commit_limit.is_some()
-                    || snapshot.commit_limit.is_none()
-                {
-                    self.commits.set(snapshot.commits.commits, commits_height);
-                    self.commit_graph = snapshot.commits.graph;
-                    self.commit_limit = snapshot.commit_limit;
-                }
-                self.branches.set(snapshot.branches, branches_height);
-                self.remotes.set(snapshot.remotes, branches_height);
-                self.pushes_to_current = snapshot.pushes_to_current;
-                self.updates_refs = snapshot.updates_refs;
-                let stash = snapshot.stash.into_iter().map(StashEntry).collect();
-                self.stash.set(stash, stash_height);
-                self.reflog.set(snapshot.reflog, commits_height);
-                self.tags.set(snapshot.tags, branches_height);
-                self.operation = snapshot.operation;
-                self.rebased_branch = snapshot.rebased_branch;
-                self.aborted_merge = snapshot.aborted_merge;
-                self.worktrees.set(snapshot.worktrees, files_height);
-                self.submodules.set(snapshot.submodules, files_height);
-                self.stack_branch_heads =
-                    self.stack_branch_heads_in(&self.commits.items, self.current_branch());
-                if let Some(open) = &mut self.remote_branches {
-                    let mut remotes = self.remotes.items.iter();
-                    match remotes.find(|remote| remote.name == open.remote) {
-                        Some(remote) => open.branches.set(remote.branches.clone(), branches_height),
-                        None => self.remote_branches = None,
-                    }
-                }
-                // A refresh leaves the view where it is, even when the wheel has taken it away
-                // from the selection.
-                rebuild_tree(&mut self.files, &mut self.files_list, |files| {
-                    let shown_only = conflicted_files_shown(files, &snapshot.files);
-                    files.set_files(snapshot.files);
-                    if files.shown_only() != shown_only.as_ref() {
-                        files.show_only(shown_only);
-                    }
-                });
-                let mut effects = self.show_selected_diff();
-                self.clamp_files_offset();
-                // A squash merge whose changes are all discarded is kept under way by its
-                // `SQUASH_MSG`, and would give the next commit its message. Untracked files
-                // don't count, as it stages those it adds.
-                if std::mem::take(&mut self.discarded_all)
-                    && self.operation == Some(Operation::SquashMerge)
-                    && !self
-                        .files
-                        .files()
-                        .iter()
-                        .any(|file| file.is_tracked() || file.has_staged_changes())
-                {
-                    effects.extend(self.start_rebase(RebaseOp::Step(
-                        Operation::SquashMerge,
-                        OperationStep::Abort,
-                    )));
-                }
-                effects.extend(self.follow_amended_commit());
-                effects.extend(self.follow_marked_base());
-                effects.extend(self.go_to_awaited_match(View::Commits));
-                // As lazygit refreshes its sub-commits.
-                effects.extend(self.branch_commits.as_ref().map(BranchCommits::reload));
-                let fetch = self.pull_requests.refreshed(
-                    &self.branches.items,
-                    &self.remotes.items,
-                    &self.config.services,
-                );
-                match fetch {
-                    Ok(fetch) => effects.extend(fetch.map(Effect::FetchPullRequests)),
-                    Err(error) => self.pull_requests_failed(&error),
-                }
-                return effects;
-            }
+            Message::Refreshed(Ok(snapshot)) => return self.refreshed(snapshot),
             Message::Refreshed(Err(error)) => {
                 self.notice = Some(error);
                 self.carry_on = None;
@@ -2113,28 +2011,7 @@ impl App {
                 };
             }
             Message::Paste(_) if self.popup_read != self.popups_opened => {}
-            Message::Paste(text) => {
-                let line = text.trim_matches(['\r', '\n']);
-                let line = line.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
-                let mut effects = Vec::new();
-                if matches!(&self.popup, Some(Popup::Menu(menu)) if menu.filters_as_typed)
-                    && self.prompt.is_none()
-                {
-                    effects = self.start_search();
-                }
-                if let Some(prompt) = &mut self.prompt {
-                    prompt.input.insert(&line);
-                    effects.extend(self.filter_as_typed());
-                    return effects;
-                }
-                match &mut self.popup {
-                    Some(Popup::CommitMessage(popup)) => popup.paste(&text),
-                    Some(Popup::Prompt { input, .. } | Popup::Credential { input, .. }) => {
-                        input.insert(&line);
-                    }
-                    _ => {}
-                }
-            }
+            Message::Paste(text) => return self.paste(&text),
             Message::StagedAll { then, result } => {
                 let mut effects = match result {
                     // Asked for twice.
@@ -2184,46 +2061,7 @@ impl App {
                     return vec![self.toast(toast, status::Kind::Toast)];
                 }
             }
-            Message::Synced { op, result } => {
-                if let Some(status) = self.syncing.take() {
-                    self.statuses.expire(status);
-                }
-                // As lazygit's `PostFetchRefresh`, whatever the sync did.
-                self.pull_requests.want();
-                self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
-                match (result, op) {
-                    (Ok(()), SyncOp::DeleteBranches(_)) => self.branches.list.collapse_to_top(),
-                    (Ok(()), _) => {}
-                    (Err(SyncFailure::Deleting(failure)), SyncOp::DeleteBranches(deletion)) => {
-                        self.deletion_failed(failure, deletion);
-                    }
-                    (Err(SyncFailure::Rejected(tip)), SyncOp::Push { branch, target, .. }) => {
-                        let replaced = format!(
-                            "'{branch}' has diverged from '{}' of {}, which may have commits that \
-                             aren't here.",
-                            short_ref_name(&tip.of.branch),
-                            tip.of.remote
-                        );
-                        self.open(self.force_push_popup(
-                            &replaced,
-                            branch,
-                            Lease::Tip(tip),
-                            target,
-                        ));
-                    }
-                    (Err(SyncFailure::Diverged), SyncOp::Pull { .. }) => self.offer_to_reconcile(),
-                    (
-                        Err(
-                            SyncFailure::Rejected(_)
-                            | SyncFailure::Deleting(_)
-                            | SyncFailure::Diverged,
-                        ),
-                        _,
-                    ) => {}
-                    (Err(SyncFailure::Failed(error)), _) => self.alert(error),
-                }
-                return vec![Effect::Refresh];
-            }
+            Message::Synced { op, result } => return self.synced(op, result),
             Message::RemoteDone { op, result } => {
                 if let Err(error) = result {
                     self.alert(error);
@@ -2263,51 +2101,7 @@ impl App {
                 }
                 return vec![Effect::Refresh];
             }
-            Message::Discarded { op, result } => {
-                match &op {
-                    DiscardOp::Reset(_) => self.statuses.stop(RESETTING),
-                    DiscardOp::Worktree(path) => self
-                        .statuses
-                        .stop_on(DELETING, &[Item::Worktree(path.clone())]),
-                    _ => {}
-                }
-                match result {
-                    // As lazygit's `AbortSquashMergeIfNoChangesAreLeft`, once the refresh says
-                    // whether any are left.
-                    Ok(losses) if losses.is_empty() => {
-                        if let DiscardOp::Files {
-                            discards, files, ..
-                        } = &op
-                        {
-                            self.discarded_all = *discards == Discards::All;
-                            let nodes = self.selected_nodes();
-                            let selected = nodes.iter().flat_map(|node| node.files());
-                            if selected
-                                .map(|file| &file.path)
-                                .eq(files.iter().map(|file| &file.path))
-                            {
-                                self.files_list.collapse_to_top();
-                            }
-                        }
-                        // As lazygit's `ResetToRef`.
-                        if let DiscardOp::Reset(Reset::To { to, .. }) = &op
-                            && to != "HEAD"
-                        {
-                            self.commits.list = ListState::default();
-                            self.reflog.list = ListState::default();
-                        }
-                    }
-                    Ok(losses) => {
-                        self.confirm_losing(Confirmed::Discard {
-                            op,
-                            accepted: losses,
-                        });
-                        return vec![];
-                    }
-                    Err(error) => self.alert(error),
-                }
-                return vec![Effect::Refresh];
-            }
+            Message::Discarded { op, result } => return self.discarded(op, result),
             Message::TagDone { op, result } => {
                 if let TagOp::Delete(name) = &op {
                     self.statuses.stop_on(DELETING, &[Item::Tag(name.clone())]);
@@ -2322,59 +2116,7 @@ impl App {
                 limit,
                 reload,
                 result,
-            } => {
-                let height = self.branch_commits_height(of.diverged_from.is_some());
-                let stack_branch_heads = match &result {
-                    Ok(read) if of.diverged_from.is_none() => {
-                        self.stack_branch_heads_in(&read.commits, Some(of.name()))
-                    }
-                    _ => HashSet::new(),
-                };
-                let shown = self.branch_commits.as_mut().filter(|shown| shown.of == of);
-                match (result, shown) {
-                    // Closed, or another opened, while a refresh read them.
-                    (_, None) if reload => {}
-                    // Asked for before all of them were.
-                    (Ok(_), Some(shown)) if reload && limit.is_some() && shown.limit.is_none() => {}
-                    (Ok(read), Some(shown)) if reload => {
-                        // Commits fetched come in above the local ones.
-                        let moved =
-                            shown.local_from.is_some() && shown.follow_selected(&read.commits);
-                        shown.commits.set(read.commits, height);
-                        if moved {
-                            let len = shown.commits.items.len();
-                            shown.commits.list.scroll_as_little(len, height);
-                        }
-                        shown.graph = read.graph;
-                        shown.local_from = read.local_from;
-                        shown.stack_branch_heads = stack_branch_heads;
-                    }
-                    (Ok(read), _) => {
-                        let mut listed = Listed::default();
-                        listed.set(read.commits, height);
-                        self.branch_commits = Some(BranchCommits {
-                            of,
-                            limit,
-                            commits: listed,
-                            graph: read.graph,
-                            local_from: read.local_from,
-                            stack_branch_heads,
-                        });
-                    }
-                    // The branch is gone, deleted say.
-                    (Err(error), _) if reload => {
-                        self.branch_commits = None;
-                        self.notice = Some(error);
-                    }
-                    (Err(error), _) => {
-                        self.alert(error);
-                        return vec![];
-                    }
-                }
-                let mut effects = self.show_selected_diff();
-                effects.extend(self.go_to_awaited_match(View::BranchCommits));
-                return effects;
-            }
+            } => return self.branch_commits_loaded(of, limit, reload, result),
             Message::MergePlanned { branch, .. }
                 if !self.may_open_planned(Effect::PlanMerge(branch.clone())) => {}
             Message::RebasePlanned { branch, name, .. }
@@ -2403,253 +2145,15 @@ impl App {
                 Ok(base_branch) => self.open_upstream_options(&branch, base_branch),
                 Err(error) => self.alert(error),
             },
-            Message::StashDone { op, result } => {
-                self.statuses.stop(stash_status(&op));
-                match result {
-                    Ok(accepted) if !accepted.is_empty() => {
-                        self.confirm_losing(Confirmed::Stash { op, accepted });
-                        return vec![];
-                    }
-                    Ok(_) => match op {
-                        StashOp::Apply(_) | StashOp::Pop(_)
-                            if self.config.gui.switch_to_files_after_stash_apply =>
-                        {
-                            let mut effects = self.focus_side_panel(Panel::Files);
-                            effects.push(Effect::Refresh);
-                            return effects;
-                        }
-                        // The entry renamed is stored again as the newest.
-                        StashOp::Rename { .. } => self.stash.list = ListState::default(),
-                        _ => {}
-                    },
-                    Err(error) => {
-                        self.alert(error);
-                    }
-                }
-                return vec![Effect::Refresh];
-            }
-            Message::BranchDone { op, result } => {
-                if matches!(
-                    op,
-                    BranchOp::Checkout(_)
-                        | BranchOp::CheckoutPrevious
-                        | BranchOp::CheckoutRemote(_)
-                        | BranchOp::Create { .. }
-                ) {
-                    self.statuses.stop(CHECKING_OUT);
-                }
-                if let BranchOp::Delete(deletion) = &op {
-                    self.statuses.stop_on(DELETING, &deletion.items());
-                }
-                match (result, op) {
-                    (
-                        Ok(()),
-                        BranchOp::Checkout(_)
-                        | BranchOp::CheckoutPrevious
-                        | BranchOp::CheckoutRemote(_)
-                        | BranchOp::Create { .. },
-                    ) => {
-                        // The branch checked out comes first.
-                        self.branches_tab = BranchesTab::Local;
-                        self.remote_branches = None;
-                        self.branches.list = ListState::default();
-                    }
-                    (Ok(()), BranchOp::Delete(_)) => self.branches.list.collapse_to_top(),
-                    (Ok(()), _) => {}
-                    (Err(failure), BranchOp::Delete(deletion)) => {
-                        self.deletion_failed(failure, deletion);
-                    }
-                    // As lazygit's `checkoutByName`, the branch can be made off the selected one.
-                    (Err(BranchFailure::NotFound), BranchOp::Checkout(name)) => {
-                        let base = self.branches.selected().and_then(Branch::revision);
-                        self.open(Popup::Confirm {
-                            title: "Branch not found".into(),
-                            prompt: format!("Branch not found. Create a new branch named {name}?"),
-                            then: Confirmed::Branch(BranchOp::Create { name, base }),
-                        });
-                    }
-                    (Err(BranchFailure::Losing(accepted)), op) => {
-                        self.confirm_losing(Confirmed::Checkout(Checkout {
-                            op,
-                            stashes: false,
-                            accepted,
-                        }));
-                    }
-                    (Err(BranchFailure::ChangesInTheWay { accepted }), op) => {
-                        self.open(Popup::Confirm {
-                            title: "Autostash?".into(),
-                            prompt: "You must stash and pop your changes to bring them across. \
-                                     Do this automatically? (enter/esc)"
-                                .into(),
-                            then: Confirmed::Checkout(Checkout {
-                                op,
-                                stashes: true,
-                                accepted,
-                            }),
-                        });
-                    }
-                    (Err(BranchFailure::NotFound | BranchFailure::NotMerged), _) => {}
-                    (Err(BranchFailure::Failed(error)), _) => {
-                        self.alert(error);
-                    }
-                }
-                return vec![Effect::Refresh];
-            }
+            Message::StashDone { op, result } => return self.stash_done(op, result),
+            Message::BranchDone { op, result } => return self.branch_done(op, result),
             Message::CommitFilesLoaded {
                 panel,
                 hash,
                 reload,
                 result,
-            } => {
-                if reload {
-                    return self.commit_files_reloaded(hash, result);
-                }
-                let view = self.view(panel);
-                if self.selected_hash(view) != Some(&hash) {
-                    return vec![];
-                }
-                match result {
-                    Ok(CommitChanges {
-                        parent,
-                        files,
-                        versions,
-                    }) => {
-                        let mut tree = FileTree::new(tree_options(&self.config));
-                        tree.set_files(files);
-                        self.commit_files = Some(CommitFiles {
-                            panel,
-                            parent,
-                            hash,
-                            can_rebase: view == View::Commits,
-                            branch: self.branch_worked_on().map(str::to_owned),
-                            becomes: None,
-                            files: tree,
-                            versions,
-                            list: ListState::default(),
-                        });
-                        return self.show_selected_diff();
-                    }
-                    Err(error) => self.notice = Some(error),
-                }
-            }
-            Message::Rebased { op, result } => {
-                if let Some(status) = rebase_status(&op) {
-                    self.statuses.stop(status);
-                }
-                if let Err(RebaseFailure::WouldLose(accepted)) = result {
-                    self.confirm_losing(Confirmed::LosingRebase {
-                        op,
-                        accepted,
-                        head: self.head_commit().map(str::to_owned),
-                    });
-                    return vec![];
-                }
-                let result = match result {
-                    Err(RebaseFailure::NotPutBack(said)) => {
-                        self.alert(said);
-                        Ok(())
-                    }
-                    result => result,
-                };
-                // As lazygit, a patch moved is done with, though its move stopped for conflicts.
-                let resets_patch = match &op {
-                    RebaseOp::Patch { op, .. } => !matches!(op, PatchOp::Apply { .. }),
-                    RebaseOp::DiscardFromCommit { .. } => true,
-                    _ => false,
-                };
-                if resets_patch && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. })) {
-                    self.patch = None;
-                }
-                // As lazygit's `selectRebaseResultCommit`: the first selected commit is gone,
-                // and the one left in its place is selected.
-                if let RebaseOp::Start {
-                    edit: TodoEdit::Change(changes),
-                    ..
-                } = &op
-                    && changes.iter().any(|change| {
-                        matches!(
-                            change.command,
-                            TodoCommand::Drop | TodoCommand::Squash | TodoCommand::Fixup
-                        )
-                    })
-                {
-                    self.commits.list.collapse_to_top();
-                }
-                if let RebaseOp::Onto(_) = &op
-                    && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. }))
-                {
-                    self.marked_base = None;
-                }
-                let (len, height) = (self.commits.items.len(), self.panel_height(Panel::Commits));
-                match result {
-                    Ok(()) => {
-                        if let RebaseOp::RewordInEditor { base, hash } = op {
-                            return vec![Effect::RewordInEditor { base, hash }];
-                        }
-                        // Its todos are there to be changed.
-                        if let RebaseOp::Onto(rebase) = &op
-                            && rebase.interactive
-                        {
-                            self.commits_tab = CommitsTab::Commits;
-                            if self.commit_files_in(Panel::Commits) {
-                                self.commit_files = None;
-                            }
-                            let mut effects = self.focus_side_panel(Panel::Commits);
-                            effects.push(Effect::Refresh);
-                            return effects;
-                        }
-                        if let RebaseOp::Move { by, .. } | RebaseOp::MoveTodos { by, .. } = op {
-                            self.commits.list.shift(by, len, height);
-                        }
-                        if let RebaseOp::DeleteUpdateRefs { references, .. } = &op {
-                            self.commits.list.shrink_range(references.len());
-                        }
-                        // As lazygit, pasted commits are no longer marked once the paste lands;
-                        // one that stopped for conflicts leaves them, to paste again if aborted.
-                        if matches!(op, RebaseOp::CherryPick { .. }) {
-                            self.copied.pasted = true;
-                        }
-                        // As lazygit's `CheckMergeOrRebaseAndSelectHeadCommit`.
-                        if matches!(op, RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. }) {
-                            self.commits.list.range = None;
-                            self.commits.list.select(0, len, height);
-                        }
-                    }
-                    Err(RebaseFailure::Conflicts { operation, left }) => {
-                        // As lazygit, a squash merge left uncommitted isn't continued once its
-                        // conflicts are resolved: the user asked for its changes alone.
-                        self.stopped_here =
-                            !matches!(op, RebaseOp::SquashMerge { commit: false, .. });
-                        // Others can stop for conflicts in a rebase that a patch's move has stopped.
-                        if !left.is_empty() {
-                            self.patch_steps_left = left;
-                        }
-                        let abort = operation.map(|operation| {
-                            (
-                                format!("Abort {}", operation_words(operation).name),
-                                Some('a'),
-                                Chosen::Step(operation, OperationStep::Abort),
-                            )
-                        });
-                        let view = ("View conflicts".to_owned(), None, Chosen::ViewConflicts);
-                        // The one for an earlier stop is out of date.
-                        self.close_if(is_conflicts_menu);
-                        self.open_menu(CONFLICTS, std::iter::once(view).chain(abort));
-                    }
-                    Err(RebaseFailure::StepFailed { error, left }) => {
-                        self.patch_steps_left = left;
-                        self.alert(error);
-                        self.reopen_message(op);
-                    }
-                    // Seen to above.
-                    Err(RebaseFailure::WouldLose(_) | RebaseFailure::NotPutBack(_)) => {}
-                    Err(RebaseFailure::Failed(error)) => {
-                        self.alert(error);
-                        self.reopen_message(op);
-                    }
-                }
-                return vec![Effect::Refresh];
-            }
+            } => return self.commit_files_loaded(panel, hash, reload, result),
+            Message::Rebased { op, result } => return self.rebased(op, result),
             Message::MarkedBaseChecked { hash, in_branch } => match in_branch {
                 Ok(true) => {}
                 Ok(false) => {
@@ -2697,6 +2201,534 @@ impl App {
             }
         }
         vec![]
+    }
+
+    fn key(&mut self, key: &Key) -> Vec<Effect> {
+        self.notice = None;
+        self.awaited_match = None;
+        if self.prompt.is_some() {
+            return self.prompt_key(key);
+        }
+        if self.popup.is_some() {
+            return self.popup_key(key);
+        }
+        // As the fork's `handleCommitDragCancel`: nothing happens on release then.
+        if self.commit_drag.is_some() && self.config.keybinding.universal.return_.contains(key) {
+            self.commit_drag = None;
+            return vec![];
+        }
+        if let Some(effects) = self.search_key(key) {
+            return effects;
+        }
+        if let Some(action) = self.action(key) {
+            return self.act(action);
+        }
+        vec![]
+    }
+
+    fn refreshed(&mut self, snapshot: Snapshot) -> Vec<Effect> {
+        self.conflicts_refreshed(&snapshot);
+        self.say_what_stayed_stashed(&snapshot);
+        self.head = Some(snapshot.head);
+        // This refresh shows what staging did: the renders it starts are the ones the
+        // selection carries on in.
+        let swaps = [self.main.swaps, self.secondary.swaps];
+        if let Some(carry_on) = &mut self.carry_on {
+            carry_on.swaps.get_or_insert(swaps);
+        }
+        let [files_height, branches_height, commits_height, stash_height] =
+            [Panel::Files, Panel::Branches, Panel::Commits, Panel::Stash]
+                .map(|panel| self.panel_height(panel));
+        // A refresh reading the first commits may land after the one asking for all.
+        if self.commits.items.is_empty()
+            || self.commit_limit.is_some()
+            || snapshot.commit_limit.is_none()
+        {
+            self.commits.set(snapshot.commits.commits, commits_height);
+            self.commit_graph = snapshot.commits.graph;
+            self.commit_limit = snapshot.commit_limit;
+        }
+        self.branches.set(snapshot.branches, branches_height);
+        self.remotes.set(snapshot.remotes, branches_height);
+        self.pushes_to_current = snapshot.pushes_to_current;
+        self.updates_refs = snapshot.updates_refs;
+        let stash = snapshot.stash.into_iter().map(StashEntry).collect();
+        self.stash.set(stash, stash_height);
+        self.reflog.set(snapshot.reflog, commits_height);
+        self.tags.set(snapshot.tags, branches_height);
+        self.operation = snapshot.operation;
+        self.rebased_branch = snapshot.rebased_branch;
+        self.aborted_merge = snapshot.aborted_merge;
+        self.worktrees.set(snapshot.worktrees, files_height);
+        self.submodules.set(snapshot.submodules, files_height);
+        self.stack_branch_heads =
+            self.stack_branch_heads_in(&self.commits.items, self.current_branch());
+        if let Some(open) = &mut self.remote_branches {
+            let mut remotes = self.remotes.items.iter();
+            match remotes.find(|remote| remote.name == open.remote) {
+                Some(remote) => open.branches.set(remote.branches.clone(), branches_height),
+                None => self.remote_branches = None,
+            }
+        }
+        // A refresh leaves the view where it is, even when the wheel has taken it away
+        // from the selection.
+        rebuild_tree(&mut self.files, &mut self.files_list, |files| {
+            let shown_only = conflicted_files_shown(files, &snapshot.files);
+            files.set_files(snapshot.files);
+            if files.shown_only() != shown_only.as_ref() {
+                files.show_only(shown_only);
+            }
+        });
+        let mut effects = self.show_selected_diff();
+        let height = self.panel_height(Panel::Files);
+        self.files_list.clamp(self.files.rows().len(), height);
+        // A squash merge whose changes are all discarded is kept under way by its
+        // `SQUASH_MSG`, and would give the next commit its message. Untracked files
+        // don't count, as it stages those it adds.
+        if std::mem::take(&mut self.discarded_all)
+            && self.operation == Some(Operation::SquashMerge)
+            && !self
+                .files
+                .files()
+                .iter()
+                .any(|file| file.is_tracked() || file.has_staged_changes())
+        {
+            effects.extend(
+                self.start_rebase(RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort)),
+            );
+        }
+        effects.extend(self.follow_amended_commit());
+        effects.extend(self.follow_marked_base());
+        effects.extend(self.go_to_awaited_match(View::Commits));
+        // As lazygit refreshes its sub-commits.
+        effects.extend(self.branch_commits.as_ref().map(BranchCommits::reload));
+        let fetch = self.pull_requests.refreshed(
+            &self.branches.items,
+            &self.remotes.items,
+            &self.config.services,
+        );
+        match fetch {
+            Ok(fetch) => effects.extend(fetch.map(Effect::FetchPullRequests)),
+            Err(error) => self.pull_requests_failed(&error),
+        }
+        effects
+    }
+
+    fn paste(&mut self, text: &str) -> Vec<Effect> {
+        let line = text.trim_matches(['\r', '\n']);
+        let line = line.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+        let mut effects = Vec::new();
+        if matches!(&self.popup, Some(Popup::Menu(menu)) if menu.filters_as_typed)
+            && self.prompt.is_none()
+        {
+            effects = self.start_search();
+        }
+        if let Some(prompt) = &mut self.prompt {
+            prompt.input.insert(&line);
+            effects.extend(self.filter_as_typed());
+            return effects;
+        }
+        match &mut self.popup {
+            Some(Popup::CommitMessage(popup)) => popup.paste(text),
+            Some(Popup::Prompt { input, .. } | Popup::Credential { input, .. }) => {
+                input.insert(&line);
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
+        if let Some(status) = self.syncing.take() {
+            self.statuses.expire(status);
+        }
+        // As lazygit's `PostFetchRefresh`, whatever the sync did.
+        self.pull_requests.want();
+        self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
+        match (result, op) {
+            (Ok(()), SyncOp::DeleteBranches(_)) => self.branches.list.collapse_to_top(),
+            (Ok(()), _) => {}
+            (Err(SyncFailure::Deleting(failure)), SyncOp::DeleteBranches(deletion)) => {
+                self.deletion_failed(failure, deletion);
+            }
+            (Err(SyncFailure::Rejected(tip)), SyncOp::Push { branch, target, .. }) => {
+                let replaced = format!(
+                    "'{branch}' has diverged from '{}' of {}, which may have commits that \
+                     aren't here.",
+                    short_ref_name(&tip.of.branch),
+                    tip.of.remote
+                );
+                self.open(self.force_push_popup(&replaced, branch, Lease::Tip(tip), target));
+            }
+            (Err(SyncFailure::Diverged), SyncOp::Pull { .. }) => self.offer_to_reconcile(),
+            (
+                Err(SyncFailure::Rejected(_) | SyncFailure::Deleting(_) | SyncFailure::Diverged),
+                _,
+            ) => {}
+            (Err(SyncFailure::Failed(error)), _) => self.alert(error),
+        }
+        vec![Effect::Refresh]
+    }
+
+    fn discarded(
+        &mut self,
+        op: DiscardOp,
+        result: Result<Vec<DiscardLoss>, String>,
+    ) -> Vec<Effect> {
+        match &op {
+            DiscardOp::Reset(_) => self.statuses.stop(RESETTING),
+            DiscardOp::Worktree(path) => self
+                .statuses
+                .stop_on(DELETING, &[Item::Worktree(path.clone())]),
+            _ => {}
+        }
+        match result {
+            // As lazygit's `AbortSquashMergeIfNoChangesAreLeft`, once the refresh says
+            // whether any are left.
+            Ok(losses) if losses.is_empty() => {
+                if let DiscardOp::Files {
+                    discards, files, ..
+                } = &op
+                {
+                    self.discarded_all = *discards == Discards::All;
+                    let nodes = self.selected_nodes();
+                    let selected = nodes.iter().flat_map(|node| node.files());
+                    if selected
+                        .map(|file| &file.path)
+                        .eq(files.iter().map(|file| &file.path))
+                    {
+                        self.files_list.collapse_to_top();
+                    }
+                }
+                // As lazygit's `ResetToRef`.
+                if let DiscardOp::Reset(Reset::To { to, .. }) = &op
+                    && to != "HEAD"
+                {
+                    self.commits.list = ListState::default();
+                    self.reflog.list = ListState::default();
+                }
+            }
+            Ok(losses) => {
+                self.confirm_losing(Confirmed::Discard {
+                    op,
+                    accepted: losses,
+                });
+                return vec![];
+            }
+            Err(error) => self.alert(error),
+        }
+        vec![Effect::Refresh]
+    }
+
+    fn branch_commits_loaded(
+        &mut self,
+        of: CommitsOf,
+        limit: Option<usize>,
+        reload: bool,
+        result: Result<GraphedCommits, String>,
+    ) -> Vec<Effect> {
+        let height = self.branch_commits_height(of.diverged_from.is_some());
+        let stack_branch_heads = match &result {
+            Ok(read) if of.diverged_from.is_none() => {
+                self.stack_branch_heads_in(&read.commits, Some(of.name()))
+            }
+            _ => HashSet::new(),
+        };
+        let shown = self.branch_commits.as_mut().filter(|shown| shown.of == of);
+        match (result, shown) {
+            // Closed, or another opened, while a refresh read them.
+            (_, None) if reload => {}
+            // Asked for before all of them were.
+            (Ok(_), Some(shown)) if reload && limit.is_some() && shown.limit.is_none() => {}
+            (Ok(read), Some(shown)) if reload => {
+                // Commits fetched come in above the local ones.
+                let moved = shown.local_from.is_some() && shown.follow_selected(&read.commits);
+                shown.commits.set(read.commits, height);
+                if moved {
+                    let len = shown.commits.items.len();
+                    shown.commits.list.scroll_as_little(len, height);
+                }
+                shown.graph = read.graph;
+                shown.local_from = read.local_from;
+                shown.stack_branch_heads = stack_branch_heads;
+            }
+            (Ok(read), _) => {
+                let mut listed = Listed::default();
+                listed.set(read.commits, height);
+                self.branch_commits = Some(BranchCommits {
+                    of,
+                    limit,
+                    commits: listed,
+                    graph: read.graph,
+                    local_from: read.local_from,
+                    stack_branch_heads,
+                });
+            }
+            // The branch is gone, deleted say.
+            (Err(error), _) if reload => {
+                self.branch_commits = None;
+                self.notice = Some(error);
+            }
+            (Err(error), _) => {
+                self.alert(error);
+                return vec![];
+            }
+        }
+        let mut effects = self.show_selected_diff();
+        effects.extend(self.go_to_awaited_match(View::BranchCommits));
+        effects
+    }
+
+    fn stash_done(&mut self, op: StashOp, result: Result<Vec<DiscardLoss>, String>) -> Vec<Effect> {
+        self.statuses.stop(stash_status(&op));
+        match result {
+            Ok(accepted) if !accepted.is_empty() => {
+                self.confirm_losing(Confirmed::Stash { op, accepted });
+                return vec![];
+            }
+            Ok(_) => match op {
+                StashOp::Apply(_) | StashOp::Pop(_)
+                    if self.config.gui.switch_to_files_after_stash_apply =>
+                {
+                    let mut effects = self.focus_side_panel(Panel::Files);
+                    effects.push(Effect::Refresh);
+                    return effects;
+                }
+                // The entry renamed is stored again as the newest.
+                StashOp::Rename { .. } => self.stash.list = ListState::default(),
+                _ => {}
+            },
+            Err(error) => {
+                self.alert(error);
+            }
+        }
+        vec![Effect::Refresh]
+    }
+
+    fn branch_done(&mut self, op: BranchOp, result: Result<(), BranchFailure>) -> Vec<Effect> {
+        if matches!(
+            op,
+            BranchOp::Checkout(_)
+                | BranchOp::CheckoutPrevious
+                | BranchOp::CheckoutRemote(_)
+                | BranchOp::Create { .. }
+        ) {
+            self.statuses.stop(CHECKING_OUT);
+        }
+        if let BranchOp::Delete(deletion) = &op {
+            self.statuses.stop_on(DELETING, &deletion.items());
+        }
+        match (result, op) {
+            (
+                Ok(()),
+                BranchOp::Checkout(_)
+                | BranchOp::CheckoutPrevious
+                | BranchOp::CheckoutRemote(_)
+                | BranchOp::Create { .. },
+            ) => {
+                // The branch checked out comes first.
+                self.branches_tab = BranchesTab::Local;
+                self.remote_branches = None;
+                self.branches.list = ListState::default();
+            }
+            (Ok(()), BranchOp::Delete(_)) => self.branches.list.collapse_to_top(),
+            (Ok(()), _) => {}
+            (Err(failure), BranchOp::Delete(deletion)) => {
+                self.deletion_failed(failure, deletion);
+            }
+            // As lazygit's `checkoutByName`, the branch can be made off the selected one.
+            (Err(BranchFailure::NotFound), BranchOp::Checkout(name)) => {
+                let base = self.branches.selected().and_then(Branch::revision);
+                self.open(Popup::Confirm {
+                    title: "Branch not found".into(),
+                    prompt: format!("Branch not found. Create a new branch named {name}?"),
+                    then: Confirmed::Branch(BranchOp::Create { name, base }),
+                });
+            }
+            (Err(BranchFailure::Losing(accepted)), op) => {
+                self.confirm_losing(Confirmed::Checkout(Checkout {
+                    op,
+                    stashes: false,
+                    accepted,
+                }));
+            }
+            (Err(BranchFailure::ChangesInTheWay { accepted }), op) => {
+                self.open(Popup::Confirm {
+                    title: "Autostash?".into(),
+                    prompt: "You must stash and pop your changes to bring them across. \
+                             Do this automatically? (enter/esc)"
+                        .into(),
+                    then: Confirmed::Checkout(Checkout {
+                        op,
+                        stashes: true,
+                        accepted,
+                    }),
+                });
+            }
+            (Err(BranchFailure::NotFound | BranchFailure::NotMerged), _) => {}
+            (Err(BranchFailure::Failed(error)), _) => {
+                self.alert(error);
+            }
+        }
+        vec![Effect::Refresh]
+    }
+
+    fn commit_files_loaded(
+        &mut self,
+        panel: Panel,
+        hash: String,
+        reload: bool,
+        result: Result<CommitChanges, String>,
+    ) -> Vec<Effect> {
+        if reload {
+            return self.commit_files_reloaded(hash, result);
+        }
+        let view = self.view(panel);
+        if self.selected_hash(view) != Some(&hash) {
+            return vec![];
+        }
+        match result {
+            Ok(CommitChanges {
+                parent,
+                files,
+                versions,
+            }) => {
+                let mut tree = FileTree::new(tree_options(&self.config));
+                tree.set_files(files);
+                self.commit_files = Some(CommitFiles {
+                    panel,
+                    parent,
+                    hash,
+                    can_rebase: view == View::Commits,
+                    branch: self.branch_worked_on().map(str::to_owned),
+                    becomes: None,
+                    files: tree,
+                    versions,
+                    list: ListState::default(),
+                });
+                return self.show_selected_diff();
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        vec![]
+    }
+
+    fn rebased(&mut self, op: RebaseOp, result: Result<(), RebaseFailure>) -> Vec<Effect> {
+        if let Some(status) = rebase_status(&op) {
+            self.statuses.stop(status);
+        }
+        if let Err(RebaseFailure::WouldLose(accepted)) = result {
+            self.confirm_losing(Confirmed::LosingRebase {
+                op,
+                accepted,
+                head: self.head_commit().map(str::to_owned),
+            });
+            return vec![];
+        }
+        let result = match result {
+            Err(RebaseFailure::NotPutBack(said)) => {
+                self.alert(said);
+                Ok(())
+            }
+            result => result,
+        };
+        // As lazygit, a patch moved is done with, though its move stopped for conflicts.
+        let resets_patch = match &op {
+            RebaseOp::Patch { op, .. } => !matches!(op, PatchOp::Apply { .. }),
+            RebaseOp::DiscardFromCommit { .. } => true,
+            _ => false,
+        };
+        if resets_patch && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. })) {
+            self.patch = None;
+        }
+        // As lazygit's `selectRebaseResultCommit`: the first selected commit is gone,
+        // and the one left in its place is selected.
+        if let RebaseOp::Start {
+            edit: TodoEdit::Change(changes),
+            ..
+        } = &op
+            && changes.iter().any(|change| {
+                matches!(
+                    change.command,
+                    TodoCommand::Drop | TodoCommand::Squash | TodoCommand::Fixup
+                )
+            })
+        {
+            self.commits.list.collapse_to_top();
+        }
+        if let RebaseOp::Onto(_) = &op
+            && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. }))
+        {
+            self.marked_base = None;
+        }
+        let (len, height) = (self.commits.items.len(), self.panel_height(Panel::Commits));
+        match result {
+            Ok(()) => {
+                if let RebaseOp::RewordInEditor { base, hash } = op {
+                    return vec![Effect::RewordInEditor { base, hash }];
+                }
+                // Its todos are there to be changed.
+                if let RebaseOp::Onto(rebase) = &op
+                    && rebase.interactive
+                {
+                    self.commits_tab = CommitsTab::Commits;
+                    if self.commit_files_in(Panel::Commits) {
+                        self.commit_files = None;
+                    }
+                    let mut effects = self.focus_side_panel(Panel::Commits);
+                    effects.push(Effect::Refresh);
+                    return effects;
+                }
+                if let RebaseOp::Move { by, .. } | RebaseOp::MoveTodos { by, .. } = op {
+                    self.commits.list.shift(by, len, height);
+                }
+                if let RebaseOp::DeleteUpdateRefs { references, .. } = &op {
+                    self.commits.list.shrink_range(references.len());
+                }
+                // As lazygit, pasted commits are no longer marked once the paste lands;
+                // one that stopped for conflicts leaves them, to paste again if aborted.
+                if matches!(op, RebaseOp::CherryPick { .. }) {
+                    self.copied.pasted = true;
+                }
+                // As lazygit's `CheckMergeOrRebaseAndSelectHeadCommit`.
+                if matches!(op, RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. }) {
+                    self.commits.list.range = None;
+                    self.commits.list.select(0, len, height);
+                }
+            }
+            Err(RebaseFailure::Conflicts { operation, left }) => {
+                // As lazygit, a squash merge left uncommitted isn't continued once its
+                // conflicts are resolved: the user asked for its changes alone.
+                self.stopped_here = !matches!(op, RebaseOp::SquashMerge { commit: false, .. });
+                // Others can stop for conflicts in a rebase that a patch's move has stopped.
+                if !left.is_empty() {
+                    self.patch_steps_left = left;
+                }
+                let abort = operation.map(|operation| {
+                    (
+                        format!("Abort {}", operation_words(operation).name),
+                        Some('a'),
+                        Chosen::Step(operation, OperationStep::Abort),
+                    )
+                });
+                let view = ("View conflicts".to_owned(), None, Chosen::ViewConflicts);
+                // The one for an earlier stop is out of date.
+                self.close_if(is_conflicts_menu);
+                self.open_menu(CONFLICTS, std::iter::once(view).chain(abort));
+            }
+            Err(RebaseFailure::StepFailed { error, left }) => {
+                self.patch_steps_left = left;
+                self.alert(error);
+                self.reopen_message(op);
+            }
+            // Seen to above.
+            Err(RebaseFailure::WouldLose(_) | RebaseFailure::NotPutBack(_)) => {}
+            Err(RebaseFailure::Failed(error)) => {
+                self.alert(error);
+                self.reopen_message(op);
+            }
+        }
+        vec![Effect::Refresh]
     }
 
     fn rendered(
@@ -3172,20 +3204,16 @@ impl App {
     fn commit_keys(&self) -> [ViewKey<'_>; 4] {
         let keys = &self.config.keybinding.files;
         [
-            (
-                &keys.commit_changes,
-                Action::Commit(Commit::Message { skip_hooks: false }),
-                Some("Commit"),
-            ),
+            (&keys.commit_changes, Action::CommitChanges, Some("Commit")),
             (
                 &keys.commit_changes_without_hook,
-                Action::Commit(Commit::Message { skip_hooks: true }),
+                Action::CommitWithoutHooks,
                 None,
             ),
-            (&keys.amend_last_commit, Action::Commit(Commit::Amend), None),
+            (&keys.amend_last_commit, Action::AmendLastCommit, None),
             (
                 &keys.commit_changes_with_editor,
-                Action::Commit(Commit::InEditor),
+                Action::CommitInEditor,
                 None,
             ),
         ]
@@ -3665,11 +3693,25 @@ impl App {
                 let nodes = self.selected_nodes();
                 let mut files: Vec<&File> = nodes.iter().flat_map(|node| node.files()).collect();
                 files.dedup_by_key(|file| &file.path);
+                // Drawing asks each time, for as many files as there may be.
+                let submodules = self.submodules.items.iter();
+                let submodules = submodules
+                    .filter_map(|submodule| self.in_open_worktree(&submodule.path))
+                    .collect();
+                let worktrees = self.worktrees.items.iter();
+                let worktrees = worktrees
+                    .filter_map(|worktree| self.in_open_worktree(&worktree.path))
+                    .collect();
+                let any_at = |paths: &HashSet<&[u8]>| {
+                    files
+                        .iter()
+                        .any(|file| paths.contains(file.path.as_slice()))
+                };
                 if files.len() <= 1 {
                     None
-                } else if files.iter().any(|file| self.is_submodule(file)) {
+                } else if any_at(&submodules) {
                     Some("Multiselection not supported for submodules")
-                } else if files.iter().any(|file| self.worktree_at(file).is_some()) {
+                } else if any_at(&worktrees) {
                     Some("Multiselection not supported for worktrees")
                 } else {
                     None
@@ -3826,32 +3868,7 @@ impl App {
             }
             Action::JumpToBlock(panel) => return self.focus_side_panel(panel),
             Action::FocusMainView => return self.focus_pane(self.main_view_pane()),
-            Action::TogglePanel => {
-                let other = self.focused_pane.other();
-                if self.shows(other) {
-                    let user_blocks = match self.pane(self.focused_pane).selection {
-                        Some(Selection {
-                            mode:
-                                selection::Mode::Hunk {
-                                    user_enabled: true,
-                                    blocks,
-                                },
-                            ..
-                        }) => Some(blocks),
-                        _ => None,
-                    };
-                    self.focused_pane = other;
-                    self.establish_selection(other);
-                    let pane = self.pane_mut(other);
-                    if let (Some(blocks), Some(selection)) = (user_blocks, pane.selection) {
-                        pane.selection = Some(selection::carry_hunk_mode(
-                            selection,
-                            &pane.select_rows(),
-                            blocks,
-                        ));
-                    }
-                }
-            }
+            Action::TogglePanel => self.switch_pane(),
             // As lazygit, escape ends a range before it leaves.
             Action::Return | Action::CloseBranchCommits | Action::CloseCommitFiles
                 if !self.main_focused
@@ -3942,30 +3959,7 @@ impl App {
                 return self.focus_pane(self.main_view_pane());
             }
             Action::TogglePatchFile | Action::TogglePatchAll => {
-                let Some(commit_files) = &self.commit_files else {
-                    return vec![];
-                };
-                let mut files = Vec::new();
-                if action == Action::TogglePatchAll {
-                    files.extend(commit_files.files.root().files());
-                } else {
-                    let nodes = self.selected_commit_nodes();
-                    files.extend(nodes.into_iter().flat_map(Node::files));
-                }
-                let toggle = PatchToggle {
-                    source: PatchSource {
-                        commit: commit_files.hash.clone(),
-                        can_rebase: commit_files.can_rebase,
-                    },
-                    files: files
-                        .into_iter()
-                        .map(|file| PatchFile {
-                            path: file.path.to_string(),
-                            lines: None,
-                        })
-                        .collect(),
-                };
-                return self.toggle_patch(toggle);
+                return self.toggle_patch_files(action == Action::TogglePatchAll);
             }
             Action::CheckoutCommitFile => {
                 if let Some(commit_files) = &self.commit_files
@@ -4009,11 +4003,8 @@ impl App {
             Action::ToggleDirectory => {
                 let height = self.panel_height(self.focused);
                 if let Some((tree, list)) = self.tree_mut(self.view(self.focused)) {
-                    let node = tree.rows().get(list.selected).map(|row| row.node.clone());
-                    if let Some(node) = node.filter(|node| !node.is_file()) {
-                        tree.toggle_collapsed(&node);
-                        list.scroll_to_selection(tree.rows().len(), height);
-                    }
+                    tree.toggle_collapsed(list.selected);
+                    list.scroll_to_selection(tree.rows().len(), height);
                 }
             }
             Action::CollapseAll => return self.change_tree(FileTree::collapse_all),
@@ -4023,16 +4014,20 @@ impl App {
                 self.pull_requests.want();
                 return vec![Effect::Refresh];
             }
-            Action::Commit(Commit::Amend) if !self.config.gui.skip_amend_warning => {
-                self.popup = Some(Popup::Confirm {
-                    title: "Amend last commit".into(),
-                    prompt: "Are you sure you want to amend last commit? Afterwards, you can \
-                             change the commit message from the commits panel."
-                        .into(),
-                    then: Confirmed::Commit(Commit::Amend),
-                });
+            Action::CommitChanges => return self.commit(Commit::Message { skip_hooks: false }),
+            Action::CommitWithoutHooks => return self.commit(Commit::Message { skip_hooks: true }),
+            Action::CommitInEditor => return self.commit(Commit::InEditor),
+            Action::AmendLastCommit if self.config.gui.skip_amend_warning => {
+                return self.commit(Commit::Amend);
             }
-            Action::Commit(commit) => return self.commit(commit),
+            Action::AmendLastCommit => {
+                self.confirm(
+                    "Amend last commit",
+                    "Are you sure you want to amend last commit? Afterwards, you can \
+                     change the commit message from the commits panel.",
+                    Confirmed::Commit(Commit::Amend),
+                );
+            }
             Action::OpenCommitFiles => {
                 let panel = self.focused;
                 if let Some(hash) = self.selected_hash(self.view(panel)) {
@@ -4048,100 +4043,38 @@ impl App {
                 self.commit_files = None;
                 return self.show_selected_diff();
             }
-            Action::CheckoutBranch => {
-                let op = match self.view(Panel::Branches) {
-                    View::Tags => self
-                        .selected_ref()
-                        .map(|(reference, _)| BranchOp::Checkout(reference)),
-                    View::RemoteBranches => self
-                        .selected_as_upstream()
-                        .map(|branch| self.checkout_remote(branch)),
-                    _ => {
-                        let Some(branch) = self.branches.selected().filter(|branch| !branch.head)
-                        else {
-                            return vec![];
-                        };
-                        // git refuses to check out a branch another worktree has checked out.
-                        if let Some(worktree) = branch.other_worktree(&self.worktrees.items) {
-                            let path = worktree.path.clone();
-                            if self.config.gui.skip_switch_worktree_on_checkout_warning {
-                                return vec![Effect::OpenRepo {
-                                    path,
-                                    return_here: false,
-                                    open_on: Some(OpenOn::LocalBranches),
-                                }];
-                            }
-                            self.popup = Some(Popup::Confirm {
-                                title: "Switch to worktree".into(),
-                                prompt: format!(
-                                    "This branch is checked out by worktree {}. Do you want to \
-                                     switch to that worktree?",
-                                    worktree.name
-                                ),
-                                then: Confirmed::SwitchWorktree(path),
-                            });
-                            return vec![];
-                        }
-                        Some(BranchOp::Checkout(branch.name.clone()))
-                    }
-                };
-                if let Some(op) = op {
-                    return self.checkout(op);
-                }
-            }
+            Action::CheckoutBranch => return self.checkout_selected(),
             Action::CheckoutByName => {
-                self.popup = Some(Popup::Prompt {
-                    title: "Branch name:".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::CheckoutByName,
-                });
+                self.ask("Branch name:", "", Prompted::CheckoutByName);
             }
             Action::CheckoutPrevious => return self.checkout(BranchOp::CheckoutPrevious),
             Action::NewBranch => {
                 if let Some(branch) = self.branches.selected() {
-                    self.popup = Some(Popup::Prompt {
-                        title: format!("New branch name (branch is off of '{}')", branch.name),
-                        input: TextInput::new("", false),
-                        then: Prompted::NewBranch {
+                    self.ask(
+                        format!("New branch name (branch is off of '{}')", branch.name),
+                        "",
+                        Prompted::NewBranch {
                             base: branch.revision(),
                         },
-                    });
+                    );
                 }
             }
             Action::RenameBranch => {
                 if let Some(branch) = self.branches.selected() {
-                    self.popup = Some(Popup::Prompt {
-                        title: "Enter new branch name for branch".into(),
-                        input: TextInput::new(&branch.name, false),
-                        then: Prompted::RenameBranch {
+                    self.ask(
+                        "Enter new branch name for branch",
+                        branch.name.clone(),
+                        Prompted::RenameBranch {
                             from: branch.name.clone(),
                         },
-                    });
+                    );
                 }
             }
             Action::DeleteBranch => self.offer_branch_deletion(),
-            Action::NextTab | Action::PrevTab => {
-                let forward = action == Action::NextTab;
-                match self.focused {
-                    Panel::Files => {
-                        let tabs = [FilesTab::Files, FilesTab::Worktrees, FilesTab::Submodules];
-                        self.files_tab = cycle(&tabs, self.files_tab, forward);
-                    }
-                    Panel::Commits => {
-                        let tabs = [CommitsTab::Commits, CommitsTab::Reflog];
-                        self.commits_tab = cycle(&tabs, self.commits_tab, forward);
-                    }
-                    Panel::Branches => {
-                        let tabs = [BranchesTab::Local, BranchesTab::Remotes, BranchesTab::Tags];
-                        self.branches_tab = cycle(&tabs, self.branches_tab, forward);
-                    }
-                    _ => return vec![],
-                }
-                return self.show_selected_diff();
-            }
+            Action::NextTab | Action::PrevTab => return self.switch_tab(action == Action::NextTab),
             Action::SwitchWorktree => match self.worktrees.selected() {
                 Some(worktree) if worktree.current => {
-                    self.notice = Some("You are already in the selected worktree".into());
+                    return self.refuse("You are already in the selected worktree");
                 }
                 Some(worktree) => {
                     return vec![Effect::OpenRepo {
@@ -4153,18 +4086,14 @@ impl App {
                 None => {}
             },
             Action::NewWorktree => {
-                self.popup = Some(Popup::Prompt {
-                    title: "New worktree for branch".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::NewWorktreeBranch,
-                });
+                self.ask("New worktree for branch", "", Prompted::NewWorktreeBranch);
             }
             Action::RemoveWorktree => match self.worktrees.selected() {
                 Some(worktree) if worktree.main => {
-                    self.notice = Some("You cannot remove the main worktree!".into());
+                    return self.refuse("You cannot remove the main worktree!");
                 }
                 Some(worktree) if worktree.current => {
-                    self.notice = Some("You cannot remove the current worktree!".into());
+                    return self.refuse("You cannot remove the current worktree!");
                 }
                 Some(worktree) => {
                     let path = worktree.path.clone();
@@ -4183,11 +4112,11 @@ impl App {
             }
             Action::CheckoutReflogCommit => {
                 if let Some(entry) = self.reflog.selected() {
-                    self.popup = Some(Popup::Confirm {
-                        title: "Checkout commit".into(),
-                        prompt: "Are you sure you want to checkout this commit?".into(),
-                        then: Confirmed::CheckoutCommit(entry.hash.clone()),
-                    });
+                    self.confirm(
+                        "Checkout commit",
+                        "Are you sure you want to checkout this commit?",
+                        Confirmed::CheckoutCommit(entry.hash.clone()),
+                    );
                 }
             }
             Action::TagCommit => {
@@ -4208,37 +4137,7 @@ impl App {
                 return self.move_commit(action == Action::MoveCommitDown);
             }
             Action::SetFixupMessage => return self.set_fixup_message(),
-            Action::CreateFixupCommit => {
-                let index = self.commits.list.selected;
-                if let Some(commit) = self.selected_commit() {
-                    let hash = commit.hash.clone();
-                    self.open_menu(
-                        "Create fixup commit",
-                        vec![
-                            (
-                                "fixup! commit",
-                                Some('f'),
-                                Chosen::Commit(Commit::Fixup(index)),
-                            ),
-                            (
-                                "amend! commit with changes",
-                                Some('a'),
-                                Chosen::Commit(Commit::AmendOf(index)),
-                            ),
-                            (
-                                "amend! commit without changes (pure reword)",
-                                Some('r'),
-                                Chosen::EditMessage {
-                                    hash,
-                                    then: MessageFor::Amend {
-                                        with_changes: false,
-                                    },
-                                },
-                            ),
-                        ],
-                    );
-                }
-            }
+            Action::CreateFixupCommit => self.open_fixup_menu(),
             Action::SquashAbove => return self.squash_above(),
             Action::MergeOptions => {
                 if let Some(file) = self.selected_conflict() {
@@ -4246,47 +4145,20 @@ impl App {
                 }
             }
             Action::AmendTo => {
-                let index = self.commits.list.selected;
-                if self.selected_commit().is_none() {
+                let Some(commit) = self.selected_commit() else {
                     return vec![];
-                }
-                if self.config.gui.skip_amend_warning {
-                    return self.commit(Commit::AmendTo(index));
-                }
-                self.popup = Some(Popup::Confirm {
-                    title: "Amend commit".into(),
-                    prompt: "Are you sure you want to amend this commit with your staged files?"
-                        .into(),
-                    then: Confirmed::Commit(Commit::AmendTo(index)),
-                });
-            }
-            Action::QuickStartRebase => {
-                if self.operation.is_some() {
-                    return self.refuse(ALREADY_REBASING);
-                }
-                let edit_key = self
-                    .config
-                    .keybinding
-                    .universal
-                    .edit
-                    .first()
-                    .map_or_else(String::new, ToString::to_string);
-                return match self.first_commit_off_branch() {
-                    Some(index) if index > 0 => {
-                        let base = Some(self.commits.items[index].hash.clone());
-                        self.start_rebase(RebaseOp::Start {
-                            base,
-                            edit: TodoEdit::Break(Vec::new()),
-                        })
-                    }
-                    _ => self.refuse(format!(
-                        "Cannot start interactive rebase: the HEAD commit is a merge commit or is \
-                         present on the main branch, so there is no appropriate base commit to \
-                         start the rebase from. You can start an interactive rebase from a \
-                         specific commit by selecting the commit and pressing `{edit_key}`."
-                    )),
                 };
+                let amend = Commit::AmendTo(commit.hash.clone());
+                if self.config.gui.skip_amend_warning {
+                    return self.commit(amend);
+                }
+                self.confirm(
+                    "Amend commit",
+                    "Are you sure you want to amend this commit with your staged files?",
+                    Confirmed::Commit(amend),
+                );
             }
+            Action::QuickStartRebase => return self.quick_start_rebase(),
             Action::CommandLogMenu => {
                 self.open_menu(
                     "Command log",
@@ -4320,7 +4192,7 @@ impl App {
             Action::LeaveCommandLog => self.leave_command_log(),
             Action::RebaseOptions => match self.operation {
                 None => {
-                    self.notice = Some("You are currently neither rebasing nor merging".into());
+                    return self.refuse("You are currently neither rebasing nor merging");
                 }
                 Some(operation) => {
                     let steps = [
@@ -4337,74 +4209,32 @@ impl App {
                     self.open_menu(operation_words(operation).options, items);
                 }
             },
-            Action::Undo | Action::Redo => {
-                let redo = action == Action::Redo;
-                if self.operation.is_some() {
-                    let verb = if redo { "redo" } else { "undo" };
-                    return self.refuse(format!("Can't {verb} while rebasing"));
-                }
-                let planned = if redo {
-                    undo::redo(&self.reflog.items)
-                } else {
-                    undo::undo(&self.reflog.items)
-                };
-                if let Some((step, _)) = planned {
-                    let prompt = match &step {
-                        undo::Step::SoftReset(to) => {
-                            format!(
-                                "Are you sure you want to soft reset to '{}'?",
-                                short_hash(to)
-                            )
-                        }
-                        undo::Step::HardReset(to) => format!(
-                            "Are you sure you want to hard reset to '{}'? An auto-stash will be \
-                             performed if necessary.",
-                            short_hash(to)
-                        ),
-                        undo::Step::ResetBack(to) => format!(
-                            "Are you sure you want to reset to '{}'? Uncommitted changes are kept.",
-                            short_hash(to)
-                        ),
-                        undo::Step::Checkout(to) => format!(
-                            "Are you sure you want to checkout '{to}'? An auto-stash will be \
-                             performed if necessary."
-                        ),
-                    };
-                    self.popup = Some(Popup::Confirm {
-                        title: if redo { "Redo" } else { "Undo" }.into(),
-                        prompt,
-                        then: Confirmed::Undo { step, redo },
-                    });
-                }
-            }
+            Action::Undo | Action::Redo => return self.confirm_undo(action == Action::Redo),
             Action::NewRemote => {
-                self.popup = Some(Popup::Prompt {
-                    title: "New remote name:".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::NewRemoteName,
-                });
+                self.ask("New remote name:", "", Prompted::NewRemoteName);
             }
-            Action::EditRemote | Action::RemoveRemote | Action::FetchRemote => {
-                let Some(remote) = self.remotes.selected() else {
-                    return vec![];
-                };
-                let name = remote.name.clone();
-                match action {
-                    Action::EditRemote => {
-                        self.popup = Some(Popup::Prompt {
-                            title: format!("Enter updated remote name for {name}:"),
-                            input: TextInput::new(&name, false),
-                            then: Prompted::EditRemoteName { name },
-                        });
-                    }
-                    Action::RemoveRemote => {
-                        self.popup = Some(Popup::Confirm {
-                            title: "Remove remote".into(),
-                            prompt: "Are you sure you want to remove remote?".into(),
-                            then: Confirmed::RemoveRemote(name),
-                        });
-                    }
-                    _ => return self.sync(SyncOp::FetchRemote(name)),
+            Action::EditRemote => {
+                if let Some(remote) = self.remotes.selected() {
+                    let name = remote.name.clone();
+                    self.ask(
+                        format!("Enter updated remote name for {name}:"),
+                        name.clone(),
+                        Prompted::EditRemoteName { name },
+                    );
+                }
+            }
+            Action::RemoveRemote => {
+                if let Some(remote) = self.remotes.selected() {
+                    self.confirm(
+                        "Remove remote",
+                        "Are you sure you want to remove remote?",
+                        Confirmed::RemoveRemote(remote.name.clone()),
+                    );
+                }
+            }
+            Action::FetchRemote => {
+                if let Some(remote) = self.remotes.selected() {
+                    return self.sync(SyncOp::FetchRemote(remote.name.clone()));
                 }
             }
             Action::DeleteRemoteBranches => {
@@ -4423,22 +4253,22 @@ impl App {
             }
             Action::DeleteTag => {
                 if let Some(tag) = self.tags.selected() {
-                    self.popup = Some(Popup::Confirm {
-                        title: format!("Delete tag '{}'?", tag.name),
-                        prompt: "Are you sure you want to delete the local tag?".into(),
-                        then: Confirmed::DeleteTag(tag.name.clone()),
-                    });
+                    self.confirm(
+                        format!("Delete tag '{}'?", tag.name),
+                        "Are you sure you want to delete the local tag?",
+                        Confirmed::DeleteTag(tag.name.clone()),
+                    );
                 }
             }
             Action::PushTag => {
                 if let Some(tag) = self.tags.selected() {
-                    self.popup = Some(Popup::Prompt {
-                        title: format!("Remote to push tag '{}' to:", tag.name),
-                        input: TextInput::new(self.suggested_remote(), false),
-                        then: Prompted::PushTag {
+                    self.ask(
+                        format!("Remote to push tag '{}' to:", tag.name),
+                        self.suggested_remote().to_owned(),
+                        Prompted::PushTag {
                             tag: tag.name.clone(),
                         },
-                    });
+                    );
                 }
             }
             Action::OpenRemote => {
@@ -4457,14 +4287,10 @@ impl App {
                 return self.show_selected_diff();
             }
             Action::Stash(kind) if !self.has_changes_to_stash(kind) => {
-                self.notice = Some("You have no files to stash".into());
+                return self.refuse("You have no files to stash");
             }
             Action::Stash(kind) => {
-                self.popup = Some(Popup::Prompt {
-                    title: "Stash changes".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::Stash(kind),
-                });
+                self.ask("Stash changes", "", Prompted::Stash(kind));
             }
             Action::StashOptions => {
                 let items = [
@@ -4482,47 +4308,7 @@ impl App {
                 );
             }
             Action::StashApply | Action::StashPop | Action::StashDrop | Action::StashRename => {
-                let (Some(index), Some(StashEntry(entry))) =
-                    (self.stash.selected_index(), self.stash.selected())
-                else {
-                    return vec![];
-                };
-                let (title, prompt, op) = match action {
-                    Action::StashApply if self.config.gui.skip_stash_warning => {
-                        return self.change_stash(StashOp::Apply(index));
-                    }
-                    Action::StashApply => (
-                        "Stash apply",
-                        "Are you sure you want to apply this stash entry?",
-                        StashOp::Apply(index),
-                    ),
-                    Action::StashPop => (
-                        "Stash pop",
-                        "Are you sure you want to pop this stash entry?",
-                        StashOp::Pop(index),
-                    ),
-                    Action::StashDrop => (
-                        "Stash drop",
-                        "Are you sure you want to drop the selected stash entry(ies)?",
-                        StashOp::Drop(index),
-                    ),
-                    _ => {
-                        self.popup = Some(Popup::Prompt {
-                            title: format!("Rename stash: refs/stash@{{{index}}}"),
-                            input: TextInput::new(&entry.message, false),
-                            then: Prompted::RenameStash { index },
-                        });
-                        return vec![];
-                    }
-                };
-                self.popup = Some(Popup::Confirm {
-                    title: title.into(),
-                    prompt: prompt.into(),
-                    then: Confirmed::Stash {
-                        op,
-                        accepted: Vec::new(),
-                    },
-                });
+                return self.act_on_stash(action);
             }
             Action::Fetch => return self.sync(SyncOp::Fetch),
             Action::FastForward => return self.fast_forward(),
@@ -4568,39 +4354,21 @@ impl App {
                     .into_iter()
                     .collect();
             }
-            Action::CopyPullRequestUrl => {
-                let Some(branch) = self.branches.selected() else {
-                    return vec![];
-                };
-                let url = match self.pull_requests.of(&branch.name) {
-                    Some(pull_request) => Ok(pull_request.url.clone()),
-                    None => self.pull_request_url(&branch.name, &PullRequestInto::DefaultBranch),
-                };
-                return match url {
-                    Ok(text) => vec![Effect::Copy {
-                        text,
-                        what: "Pull request URL",
-                    }],
-                    Err(error) => {
-                        self.alert(error);
-                        vec![]
-                    }
-                };
-            }
+            Action::CopyPullRequestUrl => return self.copy_pull_request_url(),
             Action::SetAsUpstream => {
                 if let (Some(branch), Some(upstream)) =
                     (self.checked_out_branch(), self.selected_as_upstream())
                 {
                     let branch = branch.name.clone();
-                    self.popup = Some(Popup::Confirm {
-                        title: "Set upstream branch".into(),
-                        prompt: format!(
+                    self.confirm(
+                        "Set upstream branch",
+                        format!(
                             "Are you sure you want to set the upstream branch of '{branch}' to \
                              '{}'?",
                             upstream.name()
                         ),
-                        then: Confirmed::SetUpstream { branch, upstream },
-                    });
+                        Confirmed::Branch(BranchOp::SetUpstream { branch, upstream }),
+                    );
                 }
             }
             Action::DiscardChanges => self.discard_changes(),
@@ -4648,6 +4416,287 @@ impl App {
         vec![]
     }
 
+    fn switch_pane(&mut self) {
+        let other = self.focused_pane.other();
+        if self.shows(other) {
+            let user_blocks = match self.pane(self.focused_pane).selection {
+                Some(Selection {
+                    mode:
+                        selection::Mode::Hunk {
+                            user_enabled: true,
+                            blocks,
+                        },
+                    ..
+                }) => Some(blocks),
+                _ => None,
+            };
+            self.focused_pane = other;
+            self.establish_selection(other);
+            let pane = self.pane_mut(other);
+            if let (Some(blocks), Some(selection)) = (user_blocks, pane.selection) {
+                pane.selection = Some(selection::carry_hunk_mode(
+                    selection,
+                    &pane.select_rows(),
+                    blocks,
+                ));
+            }
+        }
+    }
+
+    fn toggle_patch_files(&mut self, all: bool) -> Vec<Effect> {
+        let Some(commit_files) = &self.commit_files else {
+            return vec![];
+        };
+        let mut files = Vec::new();
+        if all {
+            files.extend(commit_files.files.root().files());
+        } else {
+            let nodes = self.selected_commit_nodes();
+            files.extend(nodes.into_iter().flat_map(Node::files));
+        }
+        let toggle = PatchToggle {
+            source: PatchSource {
+                commit: commit_files.hash.clone(),
+                can_rebase: commit_files.can_rebase,
+            },
+            files: files
+                .into_iter()
+                .map(|file| PatchFile {
+                    path: file.path.to_string(),
+                    lines: None,
+                })
+                .collect(),
+        };
+        self.toggle_patch(toggle)
+    }
+
+    fn checkout_selected(&mut self) -> Vec<Effect> {
+        let op = match self.view(Panel::Branches) {
+            View::Tags => self
+                .selected_ref()
+                .map(|(reference, _)| BranchOp::Checkout(reference)),
+            View::RemoteBranches => self
+                .selected_as_upstream()
+                .map(|branch| self.checkout_remote(branch)),
+            _ => {
+                let Some(branch) = self.branches.selected().filter(|branch| !branch.head) else {
+                    return vec![];
+                };
+                // git refuses to check out a branch another worktree has checked out.
+                if let Some(worktree) = branch.other_worktree(&self.worktrees.items) {
+                    let path = worktree.path.clone();
+                    if self.config.gui.skip_switch_worktree_on_checkout_warning {
+                        return vec![Effect::OpenRepo {
+                            path,
+                            return_here: false,
+                            open_on: Some(OpenOn::LocalBranches),
+                        }];
+                    }
+                    self.confirm(
+                        "Switch to worktree",
+                        format!(
+                            "This branch is checked out by worktree {}. Do you want to \
+                             switch to that worktree?",
+                            worktree.name
+                        ),
+                        Confirmed::SwitchWorktree(path),
+                    );
+                    return vec![];
+                }
+                Some(BranchOp::Checkout(branch.name.clone()))
+            }
+        };
+        if let Some(op) = op {
+            return self.checkout(op);
+        }
+        vec![]
+    }
+
+    fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
+        match self.focused {
+            Panel::Files => {
+                let tabs = [FilesTab::Files, FilesTab::Worktrees, FilesTab::Submodules];
+                self.files_tab = cycle(&tabs, self.files_tab, forward);
+            }
+            Panel::Commits => {
+                let tabs = [CommitsTab::Commits, CommitsTab::Reflog];
+                self.commits_tab = cycle(&tabs, self.commits_tab, forward);
+            }
+            Panel::Branches => {
+                let tabs = [BranchesTab::Local, BranchesTab::Remotes, BranchesTab::Tags];
+                self.branches_tab = cycle(&tabs, self.branches_tab, forward);
+            }
+            _ => return vec![],
+        }
+        self.show_selected_diff()
+    }
+
+    fn open_fixup_menu(&mut self) {
+        if let Some(commit) = self.selected_commit() {
+            let hash = commit.hash.clone();
+            self.open_menu(
+                "Create fixup commit",
+                vec![
+                    (
+                        "fixup! commit",
+                        Some('f'),
+                        Chosen::Commit(Commit::Fixup(hash.clone())),
+                    ),
+                    (
+                        "amend! commit with changes",
+                        Some('a'),
+                        Chosen::Commit(Commit::AmendOf(hash.clone())),
+                    ),
+                    (
+                        "amend! commit without changes (pure reword)",
+                        Some('r'),
+                        Chosen::EditMessage {
+                            hash,
+                            then: MessageFor::Amend {
+                                with_changes: false,
+                            },
+                        },
+                    ),
+                ],
+            );
+        }
+    }
+
+    fn quick_start_rebase(&mut self) -> Vec<Effect> {
+        if self.operation.is_some() {
+            return self.refuse(ALREADY_REBASING);
+        }
+        let edit_key = self
+            .config
+            .keybinding
+            .universal
+            .edit
+            .first()
+            .map_or_else(String::new, ToString::to_string);
+        match self.first_commit_off_branch() {
+            Some(index) if index > 0 => {
+                let base = Some(self.commits.items[index].hash.clone());
+                self.start_rebase(RebaseOp::Start {
+                    base,
+                    edit: TodoEdit::Break(Vec::new()),
+                })
+            }
+            _ => self.refuse(format!(
+                "Cannot start interactive rebase: the HEAD commit is a merge commit or is \
+                 present on the main branch, so there is no appropriate base commit to \
+                 start the rebase from. You can start an interactive rebase from a \
+                 specific commit by selecting the commit and pressing `{edit_key}`."
+            )),
+        }
+    }
+
+    fn confirm_undo(&mut self, redo: bool) -> Vec<Effect> {
+        if self.operation.is_some() {
+            let verb = if redo { "redo" } else { "undo" };
+            return self.refuse(format!("Can't {verb} while rebasing"));
+        }
+        let planned = if redo {
+            undo::redo(&self.reflog.items)
+        } else {
+            undo::undo(&self.reflog.items)
+        };
+        if let Some(step) = planned {
+            let prompt = match &step {
+                undo::Step::SoftReset(to) => {
+                    format!(
+                        "Are you sure you want to soft reset to '{}'?",
+                        short_hash(to)
+                    )
+                }
+                undo::Step::HardReset(to) => format!(
+                    "Are you sure you want to hard reset to '{}'? An auto-stash will be \
+                     performed if necessary.",
+                    short_hash(to)
+                ),
+                undo::Step::ResetBack(to) => format!(
+                    "Are you sure you want to reset to '{}'? Uncommitted changes are kept.",
+                    short_hash(to)
+                ),
+                undo::Step::Checkout(to) => format!(
+                    "Are you sure you want to checkout '{to}'? An auto-stash will be \
+                     performed if necessary."
+                ),
+            };
+            self.confirm(
+                if redo { "Redo" } else { "Undo" },
+                prompt,
+                Confirmed::Undo { step, redo },
+            );
+        }
+        vec![]
+    }
+
+    fn act_on_stash(&mut self, action: Action) -> Vec<Effect> {
+        let (Some(index), Some(StashEntry(entry))) =
+            (self.stash.selected_index(), self.stash.selected())
+        else {
+            return vec![];
+        };
+        let hash = entry.hash.clone();
+        let (title, prompt, op) = match action {
+            Action::StashApply if self.config.gui.skip_stash_warning => {
+                return self.change_stash(StashOp::Apply(hash));
+            }
+            Action::StashApply => (
+                "Stash apply",
+                "Are you sure you want to apply this stash entry?",
+                StashOp::Apply(hash),
+            ),
+            Action::StashPop => (
+                "Stash pop",
+                "Are you sure you want to pop this stash entry?",
+                StashOp::Pop(hash),
+            ),
+            Action::StashDrop => (
+                "Stash drop",
+                "Are you sure you want to drop the selected stash entry(ies)?",
+                StashOp::Drop(hash),
+            ),
+            _ => {
+                self.ask(
+                    format!("Rename stash: refs/stash@{{{index}}}"),
+                    entry.message.clone(),
+                    Prompted::RenameStash { hash },
+                );
+                return vec![];
+            }
+        };
+        self.confirm(
+            title,
+            prompt,
+            Confirmed::Stash {
+                op,
+                accepted: Vec::new(),
+            },
+        );
+        vec![]
+    }
+
+    fn copy_pull_request_url(&mut self) -> Vec<Effect> {
+        let Some(branch) = self.branches.selected() else {
+            return vec![];
+        };
+        let url = match self.pull_requests.of(&branch.name) {
+            Some(pull_request) => Ok(pull_request.url.clone()),
+            None => self.pull_request_url(&branch.name, &PullRequestInto::DefaultBranch),
+        };
+        match url {
+            Ok(text) => vec![Effect::Copy {
+                text,
+                what: "Pull request URL",
+            }],
+            Err(error) => {
+                self.alert(error);
+                vec![]
+            }
+        }
+    }
+
     /// Acts on the text typed into a prompt.
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
         // As lazygit's `SanitizedBranchName`.
@@ -4657,14 +4706,11 @@ impl App {
             Prompted::CheckoutByName => {
                 let name = text.trim();
                 let op = match name.split_once('/') {
-                    Some((remote, branch))
-                        if self.remotes.items.iter().any(|known| known.name == remote) =>
-                    {
-                        self.checkout_remote(NewUpstream {
+                    Some((remote, branch)) if self.remote(remote).is_some() => self
+                        .checkout_remote(NewUpstream {
                             remote: remote.into(),
                             branch: branch.into(),
-                        })
-                    }
+                        }),
                     _ => BranchOp::Checkout(name.into()),
                 };
                 self.checkout(op)
@@ -4746,20 +4792,13 @@ impl App {
                 };
                 // Beside the worktree poorgit has open, as lazygit suggests it first.
                 let path = self
-                    .worktrees
-                    .items
-                    .iter()
-                    .find(|worktree| worktree.current)
+                    .current_worktree()
                     .and_then(|worktree| worktree.path.parent())
                     .map_or_else(
                         || dir.clone(),
                         |parent| parent.join(&dir).display().to_string(),
                     );
-                self.popup = Some(Popup::Prompt {
-                    title: prompt,
-                    input: TextInput::new(&path, false),
-                    then: Prompted::NewWorktreePath { base, branch },
-                });
+                self.ask(prompt, &path, Prompted::NewWorktreePath { base, branch });
                 vec![]
             }
             Prompted::NewWorktreePath { base, branch } => {
@@ -4774,13 +4813,13 @@ impl App {
                 message: text.to_owned(),
             }),
             Prompted::NewRemoteName => {
-                self.popup = Some(Popup::Prompt {
-                    title: "New remote url:".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::NewRemoteUrl {
+                self.ask(
+                    "New remote url:",
+                    "",
+                    Prompted::NewRemoteUrl {
                         name: text.trim().to_owned(),
                     },
-                });
+                );
                 vec![]
             }
             Prompted::NewRemoteUrl { name } => vec![Effect::Remote(RemoteOp::Add {
@@ -4789,19 +4828,17 @@ impl App {
             })],
             Prompted::EditRemoteName { name } => {
                 let url = self
-                    .remotes
-                    .items
-                    .iter()
-                    .find(|remote| remote.name == name)
-                    .map_or("", |remote| remote.url.as_str());
-                self.popup = Some(Popup::Prompt {
-                    title: format!("Enter updated remote url for {name}:"),
-                    input: TextInput::new(url, false),
-                    then: Prompted::EditRemoteUrl {
+                    .remote(&name)
+                    .map(|remote| remote.url.clone())
+                    .unwrap_or_default();
+                self.ask(
+                    format!("Enter updated remote url for {name}:"),
+                    url,
+                    Prompted::EditRemoteUrl {
                         name,
                         new_name: text.trim().to_owned(),
                     },
-                });
+                );
                 vec![]
             }
             Prompted::EditRemoteUrl { name, new_name } => {
@@ -4811,8 +4848,8 @@ impl App {
                     url: text.trim().to_owned(),
                 })]
             }
-            Prompted::RenameStash { index } => self.change_stash(StashOp::Rename {
-                index,
+            Prompted::RenameStash { hash } => self.change_stash(StashOp::Rename {
+                hash,
                 message: text.to_owned(),
             }),
             Prompted::PullUpstream => match parse_upstream(text) {
@@ -4975,10 +5012,7 @@ impl App {
             PullRequestInto::Branch(branch) => Some(branch.as_str()),
         };
         let origin = self
-            .remotes
-            .items
-            .iter()
-            .find(|remote| remote.name == "origin")
+            .remote("origin")
             .ok_or("A remote named 'origin' does not exist")?;
         let repo = poorgit_hosting::HostedRepo::of_remote(&origin.url, &self.config.services)
             .map_err(|error| format!("{error:#}"))?;
@@ -5102,22 +5136,26 @@ impl App {
             .find(|branch| branch.head && !branch.detached)
     }
 
+    fn current_worktree(&self) -> Option<&Worktree> {
+        self.worktrees
+            .items
+            .iter()
+            .find(|worktree| worktree.current)
+    }
+
+    fn remote(&self, name: &str) -> Option<&Remote> {
+        self.remotes.items.iter().find(|remote| remote.name == name)
+    }
+
     /// Asks for an upstream for `then`, offering `branch` of the remote lazygit suggests.
     fn ask_for_upstream(&mut self, branch: &str, then: Prompted) {
         let suggested = format!("{} {branch}", self.suggested_remote());
-        self.popup = Some(Popup::Prompt {
-            title: "Enter upstream as '<remote> <branchname>'".into(),
-            input: TextInput::new(&suggested, false),
-            then,
-        });
+        self.ask("Enter upstream as '<remote> <branchname>'", suggested, then);
     }
 
     /// `origin`, or the first remote there is.
     fn suggested_remote(&self) -> &str {
-        self.remotes
-            .items
-            .iter()
-            .find(|remote| remote.name == "origin")
+        self.remote("origin")
             .or_else(|| self.remotes.items.first())
             .map_or("origin", |remote| &remote.name)
     }
@@ -5188,11 +5226,11 @@ impl App {
                 key(&keys.return_).unwrap_or_default(),
                 key(&keys.confirm).unwrap_or_default()
             ),
-            then: Confirmed::ForcePush {
+            then: Confirmed::Sync(SyncOp::Push {
                 branch,
-                lease,
+                lease: Some(lease),
                 target,
-            },
+            }),
         }
     }
 
@@ -5229,19 +5267,18 @@ impl App {
             if update_refs.is_empty() {
                 return self.start_rebase(RebaseOp::ChangeTodos(changes));
             }
-            self.popup = Some(Popup::Confirm {
-                title: "Drop commit".into(),
-                prompt: "Are you sure you want to delete the selected update-ref todo(s)? This \
-                         is irreversible except by aborting the rebase."
-                    .into(),
-                then: Confirmed::Rebase(RebaseOp::DeleteUpdateRefs {
+            self.confirm(
+                "Drop commit",
+                "Are you sure you want to delete the selected update-ref todo(s)? This \
+                 is irreversible except by aborting the rebase.",
+                Confirmed::Rebase(RebaseOp::DeleteUpdateRefs {
                     references: update_refs
                         .iter()
                         .map(|commit| commit.subject.clone())
                         .collect(),
                     changes,
                 }),
-            });
+            );
             return vec![];
         }
         let squashes = matches!(command, TodoCommand::Squash | TodoCommand::Fixup);
@@ -5298,11 +5335,11 @@ impl App {
                 return self.start_rebase(RebaseOp::Start { base, edit });
             }
         };
-        self.popup = Some(Popup::Confirm {
-            title: title.into(),
-            prompt: prompt.into(),
-            then: Confirmed::Rebase(RebaseOp::Start { base, edit }),
-        });
+        self.confirm(
+            title,
+            prompt,
+            Confirmed::Rebase(RebaseOp::Start { base, edit }),
+        );
         vec![]
     }
 
@@ -5349,6 +5386,24 @@ impl App {
             }
             None => Err("The commit below isn't loaded yet; scroll down to load the rest"),
         }
+    }
+
+    /// Asks for a yes before `then`, in place of any popup open.
+    fn confirm(&mut self, title: impl Into<String>, prompt: impl Into<String>, then: Confirmed) {
+        self.popup = Some(Popup::Confirm {
+            title: title.into(),
+            prompt: prompt.into(),
+            then,
+        });
+    }
+
+    /// Asks for a line of text, starting as `initial`, in place of any popup open.
+    fn ask(&mut self, title: impl Into<String>, initial: impl Into<String>, then: Prompted) {
+        self.popup = Some(Popup::Prompt {
+            title: title.into(),
+            input: TextInput::new(&initial.into(), false),
+            then,
+        });
     }
 
     /// Opens `popup`, once the one in use, if any, is closed.
@@ -5436,7 +5491,12 @@ impl App {
                 (!deletion.names.iter().all(exists)).then_some(BRANCH_GONE)
             }
             Popup::Confirm {
-                then: Confirmed::ForcePush { branch, .. },
+                then:
+                    Confirmed::Sync(SyncOp::Push {
+                        branch,
+                        lease: Some(_),
+                        ..
+                    }),
                 ..
             } => {
                 let checked_out = self.checked_out_branch();
@@ -5757,8 +5817,7 @@ impl App {
         self.close_if(|popup| match popup {
             Popup::Confirm {
                 then:
-                    Confirmed::Continue(operation)
-                    | Confirmed::ContinueAfterConflicts(operation)
+                    Confirmed::ContinueAfterConflicts(operation)
                     | Confirmed::StageAndContinue { operation, .. },
                 ..
             } => conflicts_again || snapshot.operation != Some(*operation),
@@ -5936,9 +5995,8 @@ impl App {
             .selected_commit_nodes()
             .into_iter()
             .flat_map(Node::files)
-            .flat_map(|file| [Some(&file.path), file.previous_path.as_ref()])
-            .flatten()
-            .cloned()
+            .flat_map(File::paths)
+            .map(ToOwned::to_owned)
             .collect();
         if paths.is_empty() {
             return;
@@ -5951,11 +6009,11 @@ impl App {
         if self.patch.is_some() {
             prompt.push_str("\n\nNote: This will reset the active custom patch!");
         }
-        self.popup = Some(Popup::Confirm {
-            title: "Discard file changes".into(),
+        self.confirm(
+            "Discard file changes",
             prompt,
-            then: Confirmed::DiscardFromCommit { hash, paths },
-        });
+            Confirmed::DiscardFromCommit { hash, paths },
+        );
     }
 
     /// Takes the changes to the files at `paths` out of commit `hash`.
@@ -6097,21 +6155,14 @@ impl App {
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return vec![];
         };
-        let lines = shown.diff_lines();
-        let mut files: Vec<PatchFile> = Vec::new();
-        for line in selection.rows().filter_map(|row| lines.get(row)).flatten() {
-            let changes = line.change_lines();
-            if changes.is_empty() {
-                continue;
-            }
-            match files.iter_mut().find(|file| file.path == line.path) {
-                Some(file) => file.lines.get_or_insert_default().extend(changes),
-                None => files.push(PatchFile {
-                    path: line.path.clone(),
-                    lines: Some(changes),
-                }),
-            }
-        }
+        let files: Vec<PatchFile> = shown
+            .changes_by_file(selection)
+            .into_iter()
+            .map(|(path, lines)| PatchFile {
+                path,
+                lines: Some(lines),
+            })
+            .collect();
         if files.is_empty() {
             return vec![];
         }
@@ -6127,34 +6178,27 @@ impl App {
             .as_ref()
             .is_some_and(|patch| patch.commit != toggle.source.commit)
         {
-            self.popup = Some(Popup::Confirm {
-                title: "Discard patch".into(),
-                prompt: "You can only build a patch from one commit/stash-entry at a time. \
-                         Discard current patch?"
-                    .into(),
-                then: Confirmed::DiscardPatch(toggle),
-            });
+            self.confirm(
+                "Discard patch",
+                "You can only build a patch from one commit/stash-entry at a time. \
+                 Discard current patch?",
+                Confirmed::DiscardPatch(toggle),
+            );
             return vec![];
         }
         let patch = self.patch.get_or_insert_with(|| {
             CustomPatch::new(toggle.source.commit.clone(), toggle.source.can_rebase)
         });
-        let all_in = toggle.files.iter().all(|file| match &file.lines {
+        let is_in = |file: &PatchFile| match &file.lines {
             None => patch.file_status(&file.path) == FileInPatch::Whole,
             Some(lines) => lines
                 .first()
                 .is_some_and(|&line| patch.includes(&file.path, line)),
-        });
+        };
         // Lines go by the first of them, as lazygit's selection does.
         let include = match toggle.files.first() {
-            Some(PatchFile {
-                path,
-                lines: Some(lines),
-                ..
-            }) => !lines
-                .first()
-                .is_some_and(|&line| patch.includes(path, line)),
-            _ => !all_in,
+            Some(first) if first.lines.is_some() => !is_in(first),
+            _ => !toggle.files.iter().all(is_in),
         };
         for file in &toggle.files {
             match &file.lines {
@@ -6238,7 +6282,7 @@ impl App {
                     (
                         format!("Move patch to selected commit ({short})"),
                         Some('m'),
-                        Chosen::Patch(PatchAction::MoveTo(selected)),
+                        Chosen::Patch(PatchAction::MoveTo(commit.hash.clone())),
                     ),
                 );
             }
@@ -6276,14 +6320,13 @@ impl App {
                     .filter(|path| patch.files().any(|patched| patched == path))
                     .collect();
                 if !stage.is_empty() && !confirmed {
-                    self.popup = Some(Popup::Confirm {
-                        title: "Must stage files".into(),
-                        prompt: "Applying a patch to the index requires staging the unstaged \
-                                 files that are affected by the patch. Note that you might get \
-                                 conflicts when applying the patch. Continue?"
-                            .into(),
-                        then: Confirmed::Patch(action),
-                    });
+                    self.confirm(
+                        "Must stage files",
+                        "Applying a patch to the index requires staging the unstaged \
+                         files that are affected by the patch. Note that you might get \
+                         conflicts when applying the patch. Continue?",
+                        Confirmed::Patch(action),
+                    );
                     return vec![];
                 }
                 PatchOp::Apply { reverse, stage }
@@ -6303,28 +6346,35 @@ impl App {
                 let Some(index) = index else {
                     return self.refuse(PATCH_COMMIT_GONE);
                 };
-                let stop = match action {
-                    PatchAction::MoveTo(to) if to > index => {
+                let to = match &action {
+                    PatchAction::MoveTo(hash) => {
+                        let Some(to) = self.position_of(hash) else {
+                            return self.refuse(COMMIT_GONE);
+                        };
+                        Some(to)
+                    }
+                    _ => None,
+                };
+                let stop = match to {
+                    Some(to) if to > index => {
                         if self.commits.items.get(to).is_some_and(GitCommit::is_merge) {
                             return self.refuse("Cannot move a patch to a merge commit");
                         }
                         self.rebase_stop(to)
                     }
-                    PatchAction::MoveTo(to) => self.rebase_base(index + 1).map(|base| RebaseStop {
+                    Some(to) => self.rebase_base(index + 1).map(|base| RebaseStop {
                         base,
                         edit: TodoEdit::Change(
                             [index, to]
                                 .into_iter()
                                 .filter_map(|at| self.commits.items.get(at))
-                                .map(|commit| TodoChange {
-                                    hash: commit.hash.clone(),
-                                    command: TodoCommand::Edit,
-                                    flag: String::new(),
+                                .map(|commit| {
+                                    TodoChange::new(commit.hash.clone(), TodoCommand::Edit)
                                 })
                                 .collect(),
                         ),
                     }),
-                    _ => self.rebase_stop(index),
+                    None => self.rebase_stop(index),
                 };
                 let stop = match stop {
                     Ok(stop) => stop,
@@ -6332,23 +6382,19 @@ impl App {
                 };
                 match action {
                     PatchAction::Remove => PatchOp::Remove(stop),
-                    PatchAction::MoveTo(to) if to > index => PatchOp::MoveDown(stop),
-                    PatchAction::MoveTo(to) => PatchOp::MoveUp {
-                        stop,
-                        target: self.commits.items[to].hash.clone(),
-                    },
+                    PatchAction::MoveTo(_) if to > Some(index) => PatchOp::MoveDown(stop),
+                    PatchAction::MoveTo(target) => PatchOp::MoveUp { stop, target },
                     _ => {
                         let dirty = self.has_changes_to_stash(StashKind::Tracked);
                         if dirty && !confirmed {
-                            self.popup = Some(Popup::Confirm {
-                                title: "Must stash".into(),
-                                prompt: "Pulling a patch out into the index requires stashing \
-                                         and unstashing your changes. If something goes wrong, \
-                                         you'll be able to access your files from the stash. \
-                                         Continue?"
-                                    .into(),
-                                then: Confirmed::Patch(action),
-                            });
+                            self.confirm(
+                                "Must stash",
+                                "Pulling a patch out into the index requires stashing \
+                                 and unstashing your changes. If something goes wrong, \
+                                 you'll be able to access your files from the stash. \
+                                 Continue?",
+                                Confirmed::Patch(action),
+                            );
                             return vec![];
                         }
                         let short = short_hash(&patch.commit);
@@ -6388,11 +6434,10 @@ impl App {
         }
         Ok(RebaseStop {
             base: self.rebase_base(index + 1)?,
-            edit: TodoEdit::Change(vec![TodoChange {
-                hash: commit.hash.clone(),
-                command: TodoCommand::Edit,
-                flag: String::new(),
-            }]),
+            edit: TodoEdit::Change(vec![TodoChange::new(
+                commit.hash.clone(),
+                TodoCommand::Edit,
+            )]),
         })
     }
 
@@ -6413,35 +6458,34 @@ impl App {
     /// lazygit's reword: the selected commit's message to edit in the commit message popup, or
     /// in git's editor.
     fn reword(&mut self, in_editor: bool) -> Vec<Effect> {
-        let index = self.commits.list.selected;
-        let Some(commit) = self.commits.items.get(index) else {
+        let Some(commit) = self.commits.items.get(self.commits.list.selected) else {
             return vec![];
         };
+        let hash = commit.hash.clone();
         if !in_editor {
             return vec![Effect::LoadCommitMessage {
-                hash: commit.hash.clone(),
+                hash,
                 then: MessageFor::Reword,
             }];
         }
         if self.config.gui.skip_reword_in_editor_warning {
-            return self.reword_in_editor(index);
+            return self.reword_in_editor(hash);
         }
-        self.popup = Some(Popup::Confirm {
-            title: "Reword in editor".into(),
-            prompt: "Are you sure you want to reword this commit in your editor?".into(),
-            then: Confirmed::RewordInEditor(index),
-        });
+        self.confirm(
+            "Reword in editor",
+            "Are you sure you want to reword this commit in your editor?",
+            Confirmed::RewordInEditor(hash),
+        );
         vec![]
     }
 
-    fn reword_in_editor(&mut self, index: usize) -> Vec<Effect> {
-        let Some(commit) = self.commits.items.get(index) else {
-            return vec![];
+    fn reword_in_editor(&mut self, hash: String) -> Vec<Effect> {
+        let Some(index) = self.position_of(&hash) else {
+            return self.refuse(COMMIT_GONE);
         };
         if self.is_head(index) {
             return vec![Effect::RewordHeadInEditor];
         }
-        let hash = commit.hash.clone();
         match self.rebase_base(index + 1) {
             Ok(base) => self.start_rebase(RebaseOp::RewordInEditor { base, hash }),
             Err(refused) => self.refuse(refused),
@@ -6858,17 +6902,17 @@ impl App {
             return;
         }
         let dirty = self.has_changes_to_stash(StashKind::Tracked);
-        self.popup = Some(Popup::Confirm {
-            title: "Cherry-pick".into(),
-            prompt: format!(
+        self.confirm(
+            "Cherry-pick",
+            format!(
                 "Are you sure you want to cherry-pick the {} copied commit(s) onto this branch?",
                 self.copied.hashes.len()
             ),
-            then: Confirmed::Rebase(RebaseOp::CherryPick {
+            Confirmed::Rebase(RebaseOp::CherryPick {
                 hashes: self.copied.hashes.iter().rev().cloned().collect(),
                 stash: dirty.then(|| "Auto-stashing changes for cherry-picking commits".into()),
             }),
-        });
+        );
     }
 
     /// lazygit's revert of the selected commits, once confirmed, stashing the changes in the
@@ -6890,14 +6934,14 @@ impl App {
         };
         let hashes = commits.iter().map(|commit| commit.hash.clone()).collect();
         let dirty = self.has_changes_to_stash(StashKind::Tracked);
-        self.popup = Some(Popup::Confirm {
-            title: "Revert commit".into(),
+        self.confirm(
+            "Revert commit",
             prompt,
-            then: Confirmed::Rebase(RebaseOp::Revert {
+            Confirmed::Rebase(RebaseOp::Revert {
                 hashes,
                 stash: dirty.then(|| "Auto-stashing changes for reverting commits".into()),
             }),
-        });
+        );
     }
 
     /// The files whose unstaged changes have to go before git can abort `operation`, as
@@ -7102,12 +7146,14 @@ impl App {
 
     /// Whether `file`, in the open worktree, is at `path`, in full.
     fn is_at(&self, file: &File, path: &Path) -> bool {
-        self.worktrees
-            .items
-            .iter()
-            .find(|worktree| worktree.current)
-            .and_then(|worktree| path.strip_prefix(&worktree.path).ok())
-            .is_some_and(|path| path.as_os_str().as_encoded_bytes() == file.path)
+        self.in_open_worktree(path) == Some(file.path.as_slice())
+    }
+
+    /// `path`, in full, as git has it in the open worktree, if it is in there.
+    fn in_open_worktree<'a>(&self, path: &'a Path) -> Option<&'a [u8]> {
+        let open = self.current_worktree()?;
+        let path = path.strip_prefix(&open.path).ok()?;
+        Some(path.as_os_str().as_encoded_bytes())
     }
 
     /// lazygit's amend attribute menu for the selected commits: resetting or setting their
@@ -7529,11 +7575,11 @@ impl App {
                       machine, and their remote branches from their respective remotes?"
                     .into(),
             };
-            self.popup = Some(Popup::Confirm {
-                title: "Delete local and remote branch".into(),
+            self.confirm(
+                "Delete local and remote branch",
                 prompt,
-                then: Confirmed::DeleteBranches(deletion),
-            });
+                Confirmed::DeleteBranches(deletion),
+            );
             return vec![];
         }
         let worktree_names: Vec<&str> = worktrees
@@ -7624,11 +7670,8 @@ impl App {
                     .into(),
             ),
         };
-        self.popup = Some(Popup::Confirm {
-            title,
-            prompt,
-            then: Confirmed::Sync(SyncOp::DeleteRemoteBranches(branches)),
-        });
+        let delete = Confirmed::Sync(SyncOp::DeleteRemoteBranches(branches));
+        self.confirm(title, prompt, delete);
     }
 
     /// lazygit's `fastForward` for the selected branches, refusing all of them if one's upstream
@@ -7736,11 +7779,11 @@ impl App {
         if self.config.gui.skip_no_staged_files_warning {
             return vec![Effect::StageAll(commit)];
         }
-        self.popup = Some(Popup::Confirm {
-            title: "No files staged".into(),
-            prompt: "You have not staged any files. Commit all files?".into(),
-            then: Confirmed::StageAllThen(commit),
-        });
+        self.confirm(
+            "No files staged",
+            "You have not staged any files. Commit all files?",
+            Confirmed::StageAllThen(commit),
+        );
         vec![]
     }
 
@@ -7771,34 +7814,29 @@ impl App {
                 self.preserved_message = (String::new(), String::new());
                 vec![Effect::CommitInEditor]
             }
-            Commit::AmendTo(index) if self.is_head(index) => {
-                self.statuses.start(AMENDING);
-                vec![Effect::Amend]
-            }
-            Commit::AmendTo(index) | Commit::Fixup(index) | Commit::AmendOf(index) => {
-                let Some(hash) = self
-                    .commits
-                    .items
-                    .get(index)
-                    .map(|commit| commit.hash.clone())
-                else {
-                    return vec![];
+            Commit::AmendTo(hash) => {
+                let Some(index) = self.position_of(&hash) else {
+                    return self.refuse(COMMIT_GONE);
                 };
-                match commit {
-                    Commit::Fixup(_) => {
-                        let into_branch = self.fixup_into_branch(index);
-                        self.start_rebase(RebaseOp::CreateFixup { hash, into_branch })
-                    }
-                    Commit::AmendOf(_) => vec![Effect::LoadCommitMessage {
-                        hash,
-                        then: MessageFor::Amend { with_changes: true },
-                    }],
-                    _ => match self.rebase_base(index + 1) {
-                        Ok(base) => self.start_rebase(RebaseOp::AmendTo { base, hash }),
-                        Err(refused) => self.refuse(refused),
-                    },
+                if self.is_head(index) {
+                    return self.start_commit(Commit::Amend);
+                }
+                match self.rebase_base(index + 1) {
+                    Ok(base) => self.start_rebase(RebaseOp::AmendTo { base, hash }),
+                    Err(refused) => self.refuse(refused),
                 }
             }
+            Commit::Fixup(hash) => {
+                let Some(index) = self.position_of(&hash) else {
+                    return self.refuse(COMMIT_GONE);
+                };
+                let into_branch = self.fixup_into_branch(index);
+                self.start_rebase(RebaseOp::CreateFixup { hash, into_branch })
+            }
+            Commit::AmendOf(hash) => vec![Effect::LoadCommitMessage {
+                hash,
+                then: MessageFor::Amend { with_changes: true },
+            }],
         }
     }
 
@@ -7943,38 +7981,33 @@ impl App {
                 self.statuses.start(FINDING_CONSUMERS);
                 vec![Effect::FindConsumers(request)]
             }
-            Err(error) => {
-                self.notice = Some(error.into());
-                vec![]
-            }
+            Err(error) => self.refuse(error),
         }
+    }
+
+    /// The renderer that drew the focused pane, if it has the `command`.
+    fn acting_renderer(&self, command: impl Fn(&DiffRenderer) -> &str) -> Option<usize> {
+        let shown = self.pane(self.focused_pane).shown.as_ref()?;
+        let index = shown.request.renderer?;
+        let renderer = self.config.git.diff_renderers.get(index)?;
+        (!command(renderer).trim().is_empty()).then_some(index)
     }
 
     fn consumers_request(&self) -> Result<ConsumersRequest, &'static str> {
         let pane = self.pane(self.focused_pane);
-        let renderer = pane
-            .shown
-            .as_ref()
-            .and_then(|shown| shown.request.renderer)
-            .filter(|&renderer| {
-                self.config
-                    .git
-                    .diff_renderers
-                    .get(renderer)
-                    .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty())
-            })
+        let renderer = self
+            .acting_renderer(|renderer| &renderer.consumers_command)
             .ok_or("The diff renderer has no consumersCommand")?;
-        let no_entity = "The diff renderer doesn't say which entity the selected rows belong to";
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
-            return Err(no_entity);
+            return Err(NO_ENTITY);
         };
-        let lines = restore::diff_lines(&shown.rows);
+        let lines = shown.diff_lines();
         let (line, entity) = lines
             .get(selection.cursor)
             .into_iter()
             .flatten()
             .find_map(|line| Some((line, line.entity.as_ref()?)))
-            .ok_or(no_entity)?;
+            .ok_or(NO_ENTITY)?;
         Ok(ConsumersRequest {
             renderer,
             entity: entity.id.clone(),
@@ -8003,76 +8036,7 @@ impl App {
                 let then = then.clone();
                 if keys.confirm.contains(key) {
                     self.popup = None;
-                    match then {
-                        Confirmed::Commit(commit) => self.commit(commit),
-                        Confirmed::StageAllThen(commit) => vec![Effect::StageAll(commit)],
-                        Confirmed::DeleteBranches(deletion) => self.delete(deletion),
-                        Confirmed::SetUpstream { branch, upstream } => {
-                            vec![Effect::Branch(BranchOp::SetUpstream { branch, upstream })]
-                        }
-                        Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
-                        Confirmed::Checkout(checkout) => {
-                            let mut effects = self.show_checking_out(&checkout.op);
-                            effects.push(Effect::Checkout(checkout));
-                            effects
-                        }
-                        Confirmed::DeleteTag(name) => {
-                            self.start_on(DELETING, vec![Item::Tag(name.clone())]);
-                            vec![Effect::Tag(TagOp::Delete(name))]
-                        }
-                        Confirmed::Undo { step, redo } => {
-                            self.statuses.start(if redo { REDOING } else { UNDOING });
-                            vec![Effect::Undo { step, redo }]
-                        }
-                        Confirmed::RemoveRemote(name) => {
-                            vec![Effect::Remote(RemoteOp::Remove(name))]
-                        }
-                        Confirmed::Sync(op) => self.sync(op),
-                        Confirmed::Branch(op) => vec![Effect::Branch(op)],
-                        Confirmed::SwitchWorktree(path) => vec![Effect::OpenRepo {
-                            path,
-                            return_here: false,
-                            open_on: Some(OpenOn::LocalBranches),
-                        }],
-                        Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
-                        Confirmed::ForcePush {
-                            branch,
-                            lease,
-                            target,
-                        } => self.sync(SyncOp::Push {
-                            branch,
-                            lease: Some(lease),
-                            target,
-                        }),
-                        Confirmed::Rebase(op) => self.start_rebase(op),
-                        Confirmed::RewordInEditor(index) => self.reword_in_editor(index),
-                        Confirmed::Continue(operation) => {
-                            self.continue_operation(operation, Vec::new())
-                        }
-                        Confirmed::ContinueAfterConflicts(operation) => {
-                            vec![Effect::FindUnstaged(operation)]
-                        }
-                        Confirmed::StageAndContinue { operation, stage } => {
-                            self.continue_operation(operation, stage)
-                        }
-                        Confirmed::Discard { op, accepted } => self.discard(op, accepted),
-                        Confirmed::DiscardFromCommit { hash, paths } => {
-                            self.discard_from_commit(hash, paths)
-                        }
-                        Confirmed::LosingRebase { op, accepted, head } => {
-                            if self.head_commit() == head.as_deref() {
-                                self.start_losing_rebase(op, accepted)
-                            } else {
-                                self.reopen_message(op);
-                                self.refuse("The commits have changed since; nothing was done")
-                            }
-                        }
-                        Confirmed::DiscardPatch(toggle) => {
-                            self.patch = None;
-                            self.toggle_patch(toggle)
-                        }
-                        Confirmed::Patch(action) => self.patch_action(action, true),
-                    }
+                    self.confirmed(then)
                 } else {
                     if keys.return_.contains(key) {
                         self.popup = None;
@@ -8132,6 +8096,63 @@ impl App {
         }
     }
 
+    /// Does what was asked about, now that the answer is yes.
+    fn confirmed(&mut self, then: Confirmed) -> Vec<Effect> {
+        match then {
+            Confirmed::Commit(commit) => self.commit(commit),
+            Confirmed::StageAllThen(commit) => vec![Effect::StageAll(commit)],
+            Confirmed::DeleteBranches(deletion) => self.delete(deletion),
+            Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
+            Confirmed::Checkout(checkout) => {
+                let mut effects = self.show_checking_out(&checkout.op);
+                effects.push(Effect::Checkout(checkout));
+                effects
+            }
+            Confirmed::DeleteTag(name) => {
+                self.start_on(DELETING, vec![Item::Tag(name.clone())]);
+                vec![Effect::Tag(TagOp::Delete(name))]
+            }
+            Confirmed::Undo { step, redo } => {
+                self.statuses.start(if redo { REDOING } else { UNDOING });
+                vec![Effect::Undo { step, redo }]
+            }
+            Confirmed::RemoveRemote(name) => {
+                vec![Effect::Remote(RemoteOp::Remove(name))]
+            }
+            Confirmed::Sync(op) => self.sync(op),
+            Confirmed::Branch(op) => vec![Effect::Branch(op)],
+            Confirmed::SwitchWorktree(path) => vec![Effect::OpenRepo {
+                path,
+                return_here: false,
+                open_on: Some(OpenOn::LocalBranches),
+            }],
+            Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
+            Confirmed::Rebase(op) => self.start_rebase(op),
+            Confirmed::RewordInEditor(hash) => self.reword_in_editor(hash),
+            Confirmed::ContinueAfterConflicts(operation) => {
+                vec![Effect::FindUnstaged(operation)]
+            }
+            Confirmed::StageAndContinue { operation, stage } => {
+                self.continue_operation(operation, stage)
+            }
+            Confirmed::Discard { op, accepted } => self.discard(op, accepted),
+            Confirmed::DiscardFromCommit { hash, paths } => self.discard_from_commit(hash, paths),
+            Confirmed::LosingRebase { op, accepted, head } => {
+                if self.head_commit() == head.as_deref() {
+                    self.start_losing_rebase(op, accepted)
+                } else {
+                    self.reopen_message(op);
+                    self.refuse("The commits have changed since; nothing was done")
+                }
+            }
+            Confirmed::DiscardPatch(toggle) => {
+                self.patch = None;
+                self.toggle_patch(toggle)
+            }
+            Confirmed::Patch(action) => self.patch_action(action, true),
+        }
+    }
+
     /// Does what the menu item picked does.
     fn chosen(&mut self, chosen: Chosen) -> Vec<Effect> {
         match chosen {
@@ -8178,22 +8199,21 @@ impl App {
             }],
             Chosen::Discard(op) => self.discard(op, Vec::new()),
             Chosen::Prompt { title, then } => {
-                self.popup = Some(Popup::Prompt {
-                    title,
-                    input: TextInput::new("", false),
-                    then,
-                });
+                self.ask(title, "", then);
                 vec![]
             }
             Chosen::Step(operation, OperationStep::Continue) => {
                 let Some(merge) = &self.aborted_merge else {
                     return self.continue_operation(operation, Vec::new());
                 };
-                self.popup = Some(Popup::Confirm {
-                    title: "Continue".into(),
-                    prompt: without_merge_prompt(merge),
-                    then: Confirmed::Continue(operation),
-                });
+                self.confirm(
+                    "Continue",
+                    without_merge_prompt(merge),
+                    Confirmed::StageAndContinue {
+                        operation,
+                        stage: Vec::new(),
+                    },
+                );
                 vec![]
             }
             Chosen::Step(operation, OperationStep::Abort) => {
@@ -8203,15 +8223,15 @@ impl App {
                 }
                 let name = operation_words(operation).name;
                 let paths: Vec<String> = files.iter().map(|file| file.path.to_string()).collect();
-                self.popup = Some(Popup::Confirm {
-                    title: format!("Abort {name}"),
-                    prompt: format!(
+                self.confirm(
+                    format!("Abort {name}"),
+                    format!(
                         "Aborting {name} also discards the unstaged changes of these files. Are \
                          you sure?\n\n- {}",
                         paths.join("\n- ")
                     ),
-                    then: Confirmed::Rebase(RebaseOp::DiscardAndAbort { operation, files }),
-                });
+                    Confirmed::Rebase(RebaseOp::DiscardAndAbort { operation, files }),
+                );
                 vec![]
             }
             Chosen::Step(Operation::Rebase, OperationStep::Skip)
@@ -8269,13 +8289,8 @@ impl App {
             .iter()
             .filter(|_| !menu.filters_as_typed)
             .find(|item| item.keys.contains(key));
-        let filter_rows = if menu.filters_as_typed {
-            view::MENU_FILTER_ROWS
-        } else {
-            0
-        };
         let body = Rect {
-            height: body.height.saturating_sub(filter_rows),
+            height: body.height.saturating_sub(menu.filter_rows()),
             ..body
         };
         let (len, height) = (menu.items.len(), popup_height(body));
@@ -8388,10 +8403,7 @@ impl App {
                     with_changes,
                 } => {
                     let into_branch = self
-                        .commits
-                        .items
-                        .iter()
-                        .position(|commit| commit.hash == hash)
+                        .position_of(&hash)
                         .and_then(|index| self.fixup_into_branch(index));
                     Ok(RebaseOp::CreateAmend {
                         hash,
@@ -8494,24 +8506,12 @@ impl App {
         else {
             return Ok(None);
         };
-        let lines = restore::diff_lines(&shown.rows);
-        // A directory's diff is of several files, and a patch of one.
-        let mut by_path: Vec<(&str, Vec<ChangeLine>)> = Vec::new();
-        for line in selection.rows().filter_map(|row| lines.get(row)).flatten() {
-            let changes = line.change_lines();
-            if changes.is_empty() {
-                continue;
-            }
-            match by_path.iter_mut().find(|(path, _)| *path == line.path) {
-                Some((_, lines)) => lines.extend(changes),
-                None => by_path.push((&line.path, changes)),
-            }
-        }
-        let files = by_path
+        let files = shown
+            .changes_by_file(selection)
             .into_iter()
             .map(|(path, lines)| {
                 Ok(StagedFile {
-                    file: pane_file(node, id, path)?,
+                    file: pane_file(node, id, &path)?,
                     lines,
                 })
             })
@@ -8527,29 +8527,19 @@ impl App {
     fn entity_stage(&self, by_unit: bool) -> Result<StageAction, String> {
         let id = self.focused_pane;
         let pane = self.pane(id);
-        let renderer = pane
-            .shown
-            .as_ref()
-            .and_then(|shown| shown.request.renderer)
-            .filter(|&renderer| {
-                self.config
-                    .git
-                    .diff_renderers
-                    .get(renderer)
-                    .is_some_and(|renderer| !renderer.entity_patch_command.trim().is_empty())
-            })
+        let renderer = self
+            .acting_renderer(|renderer| &renderer.entity_patch_command)
             .ok_or("The diff renderer has no entityPatchCommand")?;
-        let no_entity = "The diff renderer doesn't say which entity the selected rows belong to";
         let (Some(selection), Some(shown), Some(node)) =
             (pane.selection, &pane.shown, self.selected_node())
         else {
-            return Err(no_entity.into());
+            return Err(NO_ENTITY.into());
         };
-        let lines = restore::diff_lines(&shown.rows);
+        let lines = shown.diff_lines();
         let selected = selection.rows().filter_map(|row| lines.get(row)).flatten();
         let targets = poorgit_diff::entity_targets(selected, by_unit);
         if targets.is_empty() {
-            return Err(no_entity.into());
+            return Err(NO_ENTITY.into());
         }
         let stagings = targets
             .into_iter()
@@ -9007,12 +8997,12 @@ impl App {
         pane.select(selection, page)
     }
 
-    /// The pane the scroll keys scroll: the focused one, or the upper one from a side panel.
+    /// The pane the scroll keys scroll: the focused one, or the upper one shown from a side panel.
     fn scrolled_pane(&self) -> PaneId {
-        if self.main_focused || !self.shows(PaneId::Main) {
+        if self.main_focused {
             self.focused_pane
         } else {
-            PaneId::Main
+            self.main_view_pane()
         }
     }
 
@@ -9198,9 +9188,6 @@ impl App {
         self.selected_as_upstream().map(|branch| branch.name())
     }
 
-    /// Checks out remote branch `branch` as lazygit's `CheckoutRemoteBranch`: as the local
-    /// branch of its name if there is one, which git would refuse to make again, else as a new
-    /// one tracking it.
     /// Checks out as `op` says, showing that it is under way: on the local branch it names, if
     /// there is one, as lazygit's `CheckoutRef`, which first focuses the local branches for the
     /// status to show there.
@@ -9237,6 +9224,9 @@ impl App {
         effects
     }
 
+    /// Checks out remote branch `branch` as lazygit's `CheckoutRemoteBranch`: as the local
+    /// branch of its name if there is one, which git would refuse to make again, else as a new
+    /// one tracking it.
     fn checkout_remote(&self, branch: NewUpstream) -> BranchOp {
         if self
             .branches
@@ -9354,13 +9344,9 @@ impl App {
     }
 
     fn list_mut(&mut self, panel: Panel) -> Option<&mut ListState> {
-        self.state_mut(self.view(panel))
-    }
-
-    fn state_mut(&mut self, view: View) -> Option<&mut ListState> {
-        match view {
-            View::Files | View::CommitFiles => self.tree_mut(view).map(|(_, list)| list),
-            _ => self.listed_mut(view).map(List::state_mut),
+        match self.view(panel) {
+            view @ (View::Files | View::CommitFiles) => self.tree_mut(view).map(|(_, list)| list),
+            view => self.listed_mut(view).map(List::state_mut),
         }
     }
 
@@ -9498,8 +9484,8 @@ impl App {
         else {
             return vec![];
         };
-        match (kind, panel) {
-            (Mouse::Click, _) => {
+        match kind {
+            Mouse::Click => {
                 let inner = view::inner(areas.panel(panel));
                 let row = inner
                     .contains(position)
@@ -9518,7 +9504,7 @@ impl App {
                     }
                 })
             }
-            (Mouse::ScrollUp | Mouse::ScrollDown, _) => {
+            Mouse::ScrollUp | Mouse::ScrollDown => {
                 let rows = isize::try_from(scroll).unwrap_or(isize::MAX);
                 let rows = if kind == Mouse::ScrollUp { -rows } else { rows };
                 let (len, height) = (self.list_len(panel), self.panel_height(panel));
@@ -9527,7 +9513,7 @@ impl App {
                 }
                 vec![]
             }
-            (Mouse::Drag | Mouse::Release, _) => vec![],
+            Mouse::Drag | Mouse::Release => vec![],
         }
     }
 
@@ -10020,18 +10006,16 @@ impl App {
         let Some(shown) = &self.pane(pane).shown else {
             return vec![];
         };
-        let lines = restore::diff_lines(&shown.rows);
-        let mut starts: Vec<(&str, usize)> = Vec::new();
-        for (row, lines) in lines.iter().enumerate() {
-            for line in lines {
-                if !starts.iter().any(|(path, _)| *path == line.path) {
-                    starts.push((&line.path, row));
-                }
-            }
-        }
-        let paths: Vec<&str> = starts.iter().map(|(path, _)| *path).collect();
-        match diffstat::file_named(&entry, &paths).and_then(|index| starts.get(index)) {
-            Some(&(_, row)) => {
+        let lines = shown.diff_lines();
+        let mut seen = HashSet::new();
+        let (paths, rows): (Vec<&str>, Vec<usize>) = lines
+            .iter()
+            .enumerate()
+            .flat_map(|(row, lines)| lines.iter().map(move |line| (line.path.as_str(), row)))
+            .filter(|(path, _)| seen.insert(*path))
+            .unzip();
+        match diffstat::file_named(&entry, &paths).and_then(|index| rows.get(index)) {
+            Some(&row) => {
                 self.pane_mut(pane).scroll_to(row);
                 vec![]
             }
@@ -10093,18 +10077,6 @@ impl App {
     /// The selected files and directories, less those inside a directory also selected.
     fn selected_nodes(&self) -> Vec<&Node> {
         self.files.nodes(self.files_list.selected_range())
-    }
-
-    fn scroll_files_to_selection(&mut self) {
-        let height = self.panel_height(Panel::Files);
-        let rows = self.files.rows().len();
-        self.files_list.scroll_as_little(rows, height);
-    }
-
-    fn clamp_files_offset(&mut self) {
-        let height = self.panel_height(Panel::Files);
-        let rows = self.files.rows().len();
-        self.files_list.clamp(rows, height);
     }
 
     /// How many rows of its list `panel` shows.
@@ -11266,7 +11238,7 @@ fn pane_file(node: &Node, pane: PaneId, path: &str) -> Result<PaneFile, String> 
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
@@ -11283,13 +11255,11 @@ mod tests {
         }
     }
 
-    fn app_with(files: Vec<File>) -> (App, Vec<Effect>) {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
+    /// A refresh of a repository on `main`, which has nothing but `files` to show.
+    pub fn empty_snapshot(files: Vec<File>) -> Snapshot {
+        Snapshot {
+            head: Head::Branch("main".into()),
+            files,
             pushes_to_current: false,
             updates_refs: false,
             stash: Vec::new(),
@@ -11304,9 +11274,26 @@ mod tests {
             commit_limit: Some(300),
             branches: Vec::new(),
             remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files,
-        })));
+        }
+    }
+
+    /// An app on a screen of 120 by 40, yet to read its repository.
+    pub fn empty_app() -> App {
+        configured_app(Config::default())
+    }
+
+    pub fn configured_app(config: Config) -> App {
+        let mut app = App::new("repo".into(), config, Background::Dark);
+        app.update(Message::Resize {
+            width: 120,
+            height: 40,
+        });
+        app
+    }
+
+    fn app_with(files: Vec<File>) -> (App, Vec<Effect>) {
+        let mut app = empty_app();
+        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(files))));
         (app, effects)
     }
 
@@ -11615,24 +11602,7 @@ mod tests {
             (20, 0),
             "the selection stays put"
         );
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files,
-        })));
+        app.update(Message::Refreshed(Ok(empty_snapshot(files))));
         assert_eq!(
             app.files_list.offset, 20,
             "a refresh leaves the view where the wheel put it"
@@ -11644,24 +11614,11 @@ mod tests {
         let (mut app, _) = app_with(vec![file(b" M", "b"), file(b" M", "c")]);
         key(&mut app, "j");
         key(&mut app, "j");
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a"), file(b" M", "b"), file(b" M", "c")],
-        })));
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![
+            file(b" M", "a"),
+            file(b" M", "b"),
+            file(b" M", "c"),
+        ]))));
         assert_eq!(
             app.selected_node().map(|node| node.path().to_string()),
             Some("c".into())
@@ -11708,24 +11665,10 @@ mod tests {
         key(&mut app, "J");
         let offset = app.main.offset;
         assert!(offset > 0);
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a"), file(b" M", "b")],
-        })));
+        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(vec![
+            file(b" M", "a"),
+            file(b" M", "b"),
+        ]))));
         let again = render_request(&effects);
         app.update(Message::RenderSlow {
             pane: pane_of(&again),
@@ -11830,24 +11773,9 @@ mod tests {
     }
 
     fn refresh(app: &mut App) -> DiffRequest {
-        render_request(&app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "file1")],
-        }))))
+        render_request(&app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
+            b" M", "file1",
+        )])))))
     }
 
     fn pending_request(app: &App) -> DiffRequest {
@@ -12102,6 +12030,15 @@ mod tests {
     }
 
     #[test]
+    fn scrolls_the_staged_pane_shown_alone_from_the_files() {
+        let (mut app, effects) = app_with(vec![file(b"M ", "a")]);
+        let staged = render_into(&effects, PaneId::Secondary);
+        rendered(&mut app, &staged, 0, rows(200, "staged"), true);
+        key(&mut app, "<pgdown>");
+        assert_eq!((app.main.offset, app.secondary.offset), (0, 2));
+    }
+
+    #[test]
     fn fits_the_staged_pane_to_its_content() {
         let (mut app, effects) = app_with(vec![file(b"MM", "a")]);
         let section = app.areas().main;
@@ -12126,11 +12063,7 @@ mod tests {
     fn splits_a_diff_with_one_side_when_asked_to() {
         let mut config = Config::default();
         config.gui.split_diff = SplitDiff::Always;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b" M", "a")]);
         let staged = render_into(&effects, PaneId::Secondary);
         rendered(&mut app, &staged, 0, Vec::new(), true);
@@ -12191,11 +12124,7 @@ mod tests {
     fn focus_leaves_an_always_split_pane_left_empty() {
         let mut config = Config::default();
         config.gui.split_diff = SplitDiff::Always;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         snapshot(&mut app, vec![file(b"MM", "a")]);
         key(&mut app, "0");
         key(&mut app, "<tab>");
@@ -12246,11 +12175,7 @@ mod tests {
     fn diff_app(configure: impl FnOnce(&mut Config)) -> App {
         let mut config = Config::default();
         configure(&mut config);
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b" M", "file1")]);
         let request = render_into(&effects, PaneId::Main);
         rendered(
@@ -12566,11 +12491,7 @@ mod tests {
     fn carries_hunk_mode_the_user_chose_into_the_other_pane() {
         let mut config = Config::default();
         config.gui.use_hunk_mode_in_diff_view = false;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b"MM", "file1")]);
         let diff = plain_rows(&forty_hunks(&[]), 0);
         for pane in PaneId::ALL {
@@ -12924,11 +12845,7 @@ diff --git a/file2 b/file2
     fn focused_on(rows: Vec<Row>, complete: bool) -> App {
         let mut config = Config::default();
         config.gui.use_hunk_mode_in_diff_view = false;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b" M", "file1")]);
         rendered(
             &mut app,
@@ -13413,11 +13330,7 @@ diff --git a/file2 b/file2
     fn stages_the_selected_line_and_carries_on_at_the_next_change() {
         let mut config = Config::default();
         config.gui.use_hunk_mode_in_diff_view = false;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b" M", "file1")]);
         let diff = text_rows(TWO_ADDITIONS_AND_A_CHANGE);
         let request = render_into(&effects, PaneId::Main);
@@ -13680,29 +13593,11 @@ diff --git a/file1 b/file1
     fn follows_configured_keys() {
         let mut config = Config::default();
         config.keybinding.universal.next_item = Keybinding(Key::parse("n").into_iter().collect());
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a"), file(b" M", "b")],
-        })));
+        let mut app = configured_app(config);
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![
+            file(b" M", "a"),
+            file(b" M", "b"),
+        ]))));
         assert_eq!(key(&mut app, "j"), [], "j is no longer bound");
         assert_eq!(
             renders(&key(&mut app, "n")),
@@ -13735,32 +13630,13 @@ diff --git a/file1 b/file1
         let mut config = Config::default();
         config.git.diff_renderers = renderers;
         config.git.focused_diff_renderer = focused.into();
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         for (renderer, &speaks) in speaks.iter().enumerate() {
             app.update(Message::Probed { renderer, speaks });
         }
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "file1")],
-        })));
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
+            b" M", "file1",
+        )]))));
         app
     }
 
@@ -13983,11 +13859,7 @@ diff --git a/file1 b/file1
             ..DiffRenderer::default()
         }];
         configure(&mut config);
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         app.update(Message::Probed {
             renderer: 0,
             speaks: true,
@@ -14142,11 +14014,7 @@ diff --git a/file1 b/file1
     fn carries_units_into_a_pane_without_entities() {
         let mut config = Config::default();
         config.gui.use_hunk_mode_in_diff_view = false;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = configured_app(config);
         let effects = snapshot(&mut app, vec![file(b"MM", "file1")]);
         let main = render_into(&effects, PaneId::Main);
         rendered(&mut app, &main, 0, entity_rows(false), true);
@@ -14664,24 +14532,9 @@ diff --git a/file1 b/file1
         assert_eq!(app.popup, None, "cancelled");
 
         let mut app = diff_app(|config| config.gui.skip_no_staged_files_warning = true);
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a")],
-        })));
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
+            b" M", "a",
+        )]))));
         app.update(Message::Key(
             Key::parse("<esc>").unwrap_or_else(|| panic!()),
         ));
@@ -14711,29 +14564,10 @@ diff --git a/file1 b/file1
 
         let mut config = Config::default();
         config.gui.skip_amend_warning = true;
-        let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![file(b"M ", "a")],
-        })));
+        let mut app = configured_app(config);
+        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
+            b"M ", "a",
+        )]))));
         assert_eq!(key(&mut app, "A"), [Effect::Amend]);
     }
 
@@ -14794,28 +14628,11 @@ diff --git a/file1 b/file1
         let commits: Vec<GitCommit> = (0..count)
             .map(|index| git_commit(&format!("c{index}"), &[&format!("c{}", index + 1)]))
             .collect();
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![file(b"MM", "a")],
             commits: commits.into(),
             commit_limit,
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![file(b"MM", "a")])
         })));
         app
     }
@@ -14999,22 +14816,8 @@ diff --git a/file1 b/file1
             .map(|index| git_commit(&format!("s{index}"), &[]))
             .collect();
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![],
             commits: stale.into(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![])
         })));
         assert_eq!(
             app.commits.items.first().map(|commit| commit.hash.as_str()),
@@ -15203,26 +15006,8 @@ diff --git a/file1 b/file1
     }
 
     fn app_with_local_branches(branches: Vec<Branch>) -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches,
             remotes: vec![Remote {
                 name: "origin".into(),
@@ -15233,6 +15018,7 @@ diff --git a/file1 b/file1
                     timestamp: 0,
                 }],
             }],
+            ..empty_snapshot(vec![])
         })));
         key(&mut app, "3");
         app
@@ -15256,28 +15042,11 @@ diff --git a/file1 b/file1
 
     #[test]
     fn shows_the_selected_branchs_log() {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: vec![branch("main", true), branch("feature", false)],
             remotes: vec![],
+            ..empty_snapshot(vec![])
         })));
         assert_eq!(
             log_render(&key(&mut app, "3")).as_deref(),
@@ -15874,16 +15643,9 @@ diff --git a/file1 b/file1
     }
 
     fn app_on_branch(upstream: Option<poorgit_git::Upstream>, pushes_to_current: bool) -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
             head: Head::Branch("topic".into()),
-            files: vec![file(b" M", "a")],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: vec![Branch {
                 upstream,
                 ..branch("topic", true)
@@ -15894,15 +15656,7 @@ diff --git a/file1 b/file1
                 branches: vec![],
             }],
             pushes_to_current,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![file(b" M", "a")])
         })));
         app
     }
@@ -16323,22 +16077,9 @@ diff --git a/file1 b/file1
     /// requests that follows, if any.
     fn refresh_pull_requests(app: &mut App) -> Option<Fetch> {
         let effects = app.update(Message::Refreshed(Ok(Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            head: Head::Branch("main".into()),
-            files: vec![],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: app.branches.items.clone(),
             remotes: app.remotes.items.clone(),
+            ..empty_snapshot(vec![])
         })));
         effects.into_iter().find_map(|effect| match effect {
             Effect::FetchPullRequests(fetch) => Some(fetch),
@@ -18150,12 +17891,11 @@ diff --git a/file1 b/file1
         assert_eq!(shown_status(&app), None);
     }
 
+    const NEWEST_STASH: &str = "On main: newest-hash";
+    const OLDER_STASH: &str = "On main: older-hash";
+
     fn app_with_stash() -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         let entry = |message: &str| ReflogEntry {
             hash: format!("{message}-hash"),
             timestamp: 0,
@@ -18163,22 +17903,10 @@ diff --git a/file1 b/file1
             amends: None,
         };
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![file(b" M", "a")],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: vec![],
             remotes: vec![],
-            pushes_to_current: false,
-            updates_refs: false,
             stash: vec![entry("On main: newest"), entry("On main: older")],
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![file(b" M", "a")])
         })));
         app
     }
@@ -18196,7 +17924,7 @@ diff --git a/file1 b/file1
         key(&mut app, "5");
         key(&mut app, "g");
         key(&mut app, "<enter>");
-        let op = StashOp::Pop(0);
+        let op = StashOp::Pop(NEWEST_STASH.into());
         let accepted = vec![DiscardLoss::Ignored(vec![".env".into()])];
         app.update(Message::StashDone {
             op: op.clone(),
@@ -18227,9 +17955,9 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "j");
         for (label, op) in [
-            ("<space>", StashOp::Apply(1)),
-            ("g", StashOp::Pop(1)),
-            ("d", StashOp::Drop(1)),
+            ("<space>", StashOp::Apply(OLDER_STASH.into())),
+            ("g", StashOp::Pop(OLDER_STASH.into())),
+            ("d", StashOp::Drop(OLDER_STASH.into())),
         ] {
             assert_eq!(key(&mut app, label), [], "{label} asks first");
             assert_eq!(key(&mut app, "<enter>"), [stash_effect(op)], "{label}");
@@ -18245,13 +17973,13 @@ diff --git a/file1 b/file1
         assert_eq!(
             key(&mut app, "<enter>"),
             [stash_effect(StashOp::Rename {
-                index: 1,
+                hash: OLDER_STASH.into(),
                 message: "kept".into()
             })]
         );
         app.update(Message::StashDone {
             op: StashOp::Rename {
-                index: 1,
+                hash: OLDER_STASH.into(),
                 message: "kept".into(),
             },
             result: Ok(Vec::new()),
@@ -18264,7 +17992,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_stash();
         key(&mut app, "5");
         let effects = app.update(Message::StashDone {
-            op: StashOp::Pop(0),
+            op: StashOp::Pop(NEWEST_STASH.into()),
             result: Ok(Vec::new()),
         });
         assert_eq!(app.focused, Panel::Files);
@@ -18329,24 +18057,15 @@ diff --git a/file1 b/file1
     }
 
     fn app_with_reflog_and_tags() -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         app.update(Message::Refreshed(Ok(Snapshot {
-            head: Head::Branch("main".into()),
-            files: vec![],
             commits: vec![git_commit("c0", &["c1"]), git_commit("c1", &[])].into(),
-            commit_limit: Some(300),
             branches: vec![branch("main", true)],
             remotes: vec![Remote {
                 name: "origin".into(),
                 url: String::new(),
                 branches: vec![],
             }],
-            pushes_to_current: false,
-            updates_refs: false,
             stash: vec![],
             reflog: vec![
                 ReflogEntry {
@@ -18367,11 +18086,7 @@ diff --git a/file1 b/file1
                 hash: "c1".into(),
                 message: "first release".into(),
             }],
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
+            ..empty_snapshot(vec![])
         })));
         app
     }
@@ -18830,11 +18545,7 @@ diff --git a/file1 b/file1
     }
 
     fn app_with_worktrees() -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
+        let mut app = empty_app();
         let worktree = |name: &str, main: bool, current: bool| Worktree {
             name: name.into(),
             path: PathBuf::from("/code").join(name),
@@ -18847,19 +18558,11 @@ diff --git a/file1 b/file1
         };
         app.update(Message::Refreshed(Ok(Snapshot {
             head: Head::Branch("repo".into()),
-            files: vec![],
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
             branches: vec![branch("repo", true), branch("existing", false)],
             remotes: vec![],
-            pushes_to_current: false,
-            updates_refs: false,
             stash: vec![],
             reflog: vec![],
             tags: vec![],
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
             worktrees: vec![
                 worktree("repo", true, true),
                 worktree("linked", false, false),
@@ -18868,6 +18571,7 @@ diff --git a/file1 b/file1
                 name: "lib".into(),
                 path: "/code/repo/lib".into(),
             }],
+            ..empty_snapshot(vec![])
         })));
         key(&mut app, "2");
         key(&mut app, "]");
@@ -19820,6 +19524,27 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn changes_the_commit_asked_about_once_others_come_above_it() {
+        let amend = RebaseOp::AmendTo {
+            base: Some("c2".into()),
+            hash: "c1".into(),
+        };
+        let reword = RebaseOp::RewordInEditor {
+            base: Some("c2".into()),
+            hash: "c1".into(),
+        };
+        for (label, op) in [("A", amend), ("R", reword)] {
+            let mut app = commits_panel(3);
+            key(&mut app, "j");
+            key(&mut app, label);
+            let mut newer = app.commits.items[0].clone();
+            newer.hash = "newer".into();
+            app.commits.items.insert(0, newer);
+            assert_eq!(key(&mut app, "<enter>"), rebase_effect(op));
+        }
+    }
+
+    #[test]
     fn rewords_in_the_editor_once_confirmed() {
         let mut app = commits_panel(3);
         key(&mut app, "R");
@@ -20713,27 +20438,6 @@ diff --git a/file1 b/file1
             operation,
             ..empty_snapshot(files)
         })))
-    }
-
-    fn empty_snapshot(files: Vec<File>) -> Snapshot {
-        Snapshot {
-            pushes_to_current: false,
-            updates_refs: false,
-            stash: Vec::new(),
-            reflog: Vec::new(),
-            tags: Vec::new(),
-            operation: None,
-            rebased_branch: None,
-            aborted_merge: None,
-            worktrees: Vec::new(),
-            submodules: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit: Some(300),
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            head: Head::Branch("main".into()),
-            files,
-        }
     }
 
     /// The files panel on `a`, conflicted, its conflicts read; `b`, changed, is left out while
@@ -22499,15 +22203,6 @@ index 1111111..2222222 100644
         assert_eq!(patch_status(&app, "file1"), FileInPatch::Part);
     }
 
-    fn empty_app() -> App {
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        app.update(Message::Resize {
-            width: 120,
-            height: 40,
-        });
-        app
-    }
-
     fn hint_names(app: &App) -> Vec<&str> {
         app.view_hints().iter().map(|(hint, _)| *hint).collect()
     }
@@ -23264,7 +22959,7 @@ index 1111111..2222222 100644
         assert_eq!(key(&mut app, "d"), []);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [stash_effect(StashOp::Drop(1))],
+            [stash_effect(StashOp::Drop(OLDER_STASH.into()))],
             "its index in the stash"
         );
         assert!(

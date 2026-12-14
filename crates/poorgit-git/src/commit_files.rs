@@ -8,7 +8,8 @@ use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice as _};
 use gix::index::entry::{Flags, Mode, Stage};
 
-use crate::discard::{composed, exists, is_directory, nul_separated};
+use crate::conflicts::is_binary;
+use crate::discard::{composed, exists, is_directory, loss, nul_separated};
 use crate::{DiscardLoss, File, PatchStep, RebaseStop, Repo, TodoCommand, TodoEdit};
 
 /// What has a git command that prints a diff list the files it deletes or replaces, for
@@ -71,9 +72,8 @@ impl Repo {
             .collect();
         if changed
             .iter()
-            .flat_map(|file| [Some(&file.path), file.previous_path.as_ref()])
-            .flatten()
-            .any(|changed| is_within(changed.as_bstr(), path))
+            .flat_map(File::paths)
+            .any(|changed| is_within(changed, path))
         {
             bail!(
                 "You have local modifications for the file(s) you are trying to check out. You \
@@ -122,11 +122,7 @@ impl Repo {
                 ),
             }
         }
-        Ok(if overwritten.is_empty() {
-            Vec::new()
-        } else {
-            vec![DiscardLoss::Overwritten(overwritten)]
-        })
+        Ok(Vec::from_iter(loss(DiscardLoss::Overwritten, overwritten)))
     }
 
     /// Has the file or directory `path` be as it is in commit `hash`, in the index too. Other
@@ -145,8 +141,7 @@ impl Repo {
     pub fn discard_steps(hash: &str, stop: &RebaseStop, paths: &[BString]) -> Vec<PatchStep> {
         vec![
             PatchStep::Rebase {
-                base: stop.base.clone(),
-                edit: stop.edit.clone(),
+                stop: stop.clone(),
                 keep_emptied: false,
             },
             PatchStep::TakeBack {
@@ -315,14 +310,9 @@ impl Repo {
         }
         let mut losses = self.losses(&lost_paths)?;
         // Those that end so are repositories.
-        let files: Vec<String> = lost
-            .iter()
-            .filter(|path| !path.ends_with(b"/"))
-            .map(|path| path.to_str_lossy().into_owned())
-            .collect();
-        if !files.is_empty() {
-            losses.push(DiscardLoss::Ignored(files));
-        }
+        let files = lost.iter().filter(|path| !path.ends_with(b"/"));
+        let files = files.map(|path| path.to_str_lossy());
+        losses.extend(loss(DiscardLoss::Ignored, files));
         Ok(losses)
     }
 
@@ -350,10 +340,7 @@ impl Repo {
             .map(|path| path.to_str_lossy().into_owned())
             .collect();
         lost.extend(self.only_staged([&["--cached", "HEAD"], &[], &["HEAD"]], &paths)?);
-        if lost.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(vec![DiscardLoss::Staged(lost.into_iter().collect())])
+        Ok(Vec::from_iter(loss(DiscardLoss::Staged, lost)))
     }
 
     /// The files with changes that only the index of stash entry `stash` has.
@@ -478,7 +465,7 @@ impl Repo {
             } else {
                 continue;
             };
-            if content.iter().take(8000).any(|byte| *byte == 0) {
+            if is_binary(&content) {
                 return Ok(false);
             }
         }
@@ -543,10 +530,8 @@ impl Repo {
     }
 
     pub(crate) fn first_parent(&self, hash: &str) -> Result<Option<String>> {
-        let commit = self
-            .repo
-            .find_commit(gix::ObjectId::from_hex(hash.as_bytes())?)?;
-        Ok(commit.parent_ids().next().map(|parent| parent.to_string()))
+        let parent = self.find_commit(hash)?.parent_ids().next();
+        Ok(parent.map(|parent| parent.to_string()))
     }
 
     /// Has the index and working tree, which have no changes, have the files at `paths` as the
@@ -596,8 +581,7 @@ impl Repo {
             "HEAD",
             &tree,
         ];
-        self.git_stdout(&read_tree)?;
-        Ok(())
+        self.run_git(&read_tree)
     }
 }
 

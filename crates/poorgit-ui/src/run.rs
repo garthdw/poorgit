@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, stdout};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -34,6 +33,7 @@ use poorgit_renderer::{
     speaks_osc1717,
 };
 use ratatui::DefaultTerminal;
+use ratatui::layout::Size;
 use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -153,6 +153,15 @@ async fn suspended<T>(
     Ok((EventStream::new(), result))
 }
 
+fn start(app: &mut App, size: Size) -> Vec<Effect> {
+    let mut effects = app.update(Message::Resize {
+        width: size.width,
+        height: size.height,
+    });
+    effects.extend(app.start());
+    effects
+}
+
 async fn event_loop(
     terminal: &mut DefaultTerminal,
     mut app: App,
@@ -185,12 +194,7 @@ async fn event_loop(
         .then(|| every(refresher.fetch_interval));
     let mut spinner = tokio::time::interval(view::SPINNER_RATE);
     spinner.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let size = terminal.size()?;
-    let mut effects = app.update(Message::Resize {
-        width: size.width,
-        height: size.height,
-    });
-    effects.extend(app.start());
+    let mut effects = start(&mut app, terminal.size()?);
     let mouse_events = app.config.gui.mouse_events;
     let prompt_to_return = app.config.prompt_to_return_from_subprocess;
     // Events that change nothing, such as the pointer moving, draw no frame.
@@ -207,7 +211,7 @@ async fn event_loop(
                     (events, result) =
                         suspended(events, mouse_events, run_in_terminal(command)).await?;
                     if let Err(error) = result {
-                        app.notice = Some(format!("{error:#}"));
+                        app.notice = Some(error_text(error));
                     }
                     resumed = true;
                     runner.run(Effect::Refresh);
@@ -224,7 +228,7 @@ async fn event_loop(
                         }
                         runner.run(Effect::StopRender(PaneId::Main));
                         runner.run(Effect::StopRender(PaneId::Secondary));
-                        runner.limit_commits.store(true, Ordering::Relaxed);
+                        runner.limit_commits = true;
                         let name = repo_name(&opened);
                         runner.commands = opened.commands();
                         *lock(&runner.repo) = opened;
@@ -234,14 +238,9 @@ async fn event_loop(
                         if let Some(tab) = open_on {
                             app.open_on(tab);
                         }
-                        let size = terminal.size()?;
-                        opened_effects = app.update(Message::Resize {
-                            width: size.width,
-                            height: size.height,
-                        });
-                        opened_effects.extend(app.start());
+                        opened_effects = start(&mut app, terminal.size()?);
                     }
-                    Err(error) => app.notice = Some(format!("{error:#}")),
+                    Err(error) => app.notice = Some(error_text(error)),
                 },
                 Effect::Commit { .. }
                 | Effect::Amend
@@ -289,7 +288,7 @@ async fn event_loop(
                 } => {
                     let in_terminal = {
                         let repo = lock(&runner.repo);
-                        signs_in_terminal(&runner.git(), || repo.signs_commits()).map(|signs| {
+                        signs_in_terminal(&runner.git, || repo.signs_commits()).map(|signs| {
                             signs.then(|| repo.reword_head_command(&summary, &description))
                         })
                     };
@@ -318,7 +317,7 @@ async fn event_loop(
                             accepted: Vec::new(),
                         }),
                         Err(error) => {
-                            let result = Err(RebaseFailure::Failed(error_text(error)));
+                            let result = Err(error.into());
                             send(&runner.sender, Message::Rebased { op, result });
                         }
                     }
@@ -328,7 +327,7 @@ async fn event_loop(
                 Effect::Tag(TagOp::Create { name, at, message }) => {
                     let in_terminal = {
                         let repo = lock(&runner.repo);
-                        signs_in_terminal(&runner.git(), || repo.signs_tags()).map(|signs| {
+                        signs_in_terminal(&runner.git, || repo.signs_tags()).map(|signs| {
                             signs.then(|| repo.create_tag_command(&name, at.as_deref(), &message))
                         })
                     };
@@ -438,7 +437,7 @@ struct Runner {
     commands: Commands,
     sender: Sender,
     /// The git settings, which the diff's context and whitespace toggles change as it runs.
-    git: Mutex<Arc<config::Git>>,
+    git: Arc<config::Git>,
     os: Arc<config::Os>,
     background: Background,
     /// `gui.tabWidth`, for the renders.
@@ -447,7 +446,7 @@ struct Runner {
     wrap_diffs: bool,
     renders: Arc<Mutex<Renders>>,
     /// Whether a refresh reads only the first commits.
-    limit_commits: Arc<AtomicBool>,
+    limit_commits: bool,
     /// Where the answer to what a fetch, pull or push asked for goes.
     credential_answer: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
     /// `state.yml`, or `None` to remember nothing.
@@ -491,20 +490,16 @@ impl Runner {
             repo,
             commands,
             sender,
-            git: Mutex::new(Arc::new(config.git.clone())),
+            git: Arc::new(config.git.clone()),
             os: Arc::new(config.os.clone()),
             background,
             tab_width: config.gui.tab_width,
             wrap_diffs: config.gui.wrap_lines_in_diff_view,
             renders: Arc::default(),
-            limit_commits: Arc::new(AtomicBool::new(true)),
+            limit_commits: true,
             credential_answer: Arc::default(),
             state_path,
         }
-    }
-
-    fn git(&self) -> Arc<config::Git> {
-        lock(&self.git).clone()
     }
 
     /// Runs `job` on a blocking thread with the repository locked, and sends the message it
@@ -512,23 +507,28 @@ impl Runner {
     fn with_repo(&self, job: impl FnOnce(&Repo, &config::Git) -> Message + Send + 'static) {
         let repo = self.repo.clone();
         let sender = self.sender.clone();
-        let git = self.git();
+        let git = self.git.clone();
         tokio::task::spawn_blocking(move || {
             let message = job(&lock(&repo), &git);
             send(&sender, message);
         });
     }
 
-    fn run(&self, effect: Effect) {
+    fn send_after(&self, delay: Duration, message: Message) {
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            send(&sender, message);
+        });
+    }
+
+    fn run(&mut self, effect: Effect) {
         match effect {
             Effect::Refresh => {
                 let repo = self.repo.clone();
                 let sender = self.sender.clone();
-                let git = self.git();
-                let commit_limit = self
-                    .limit_commits
-                    .load(Ordering::Relaxed)
-                    .then_some(COMMIT_LIMIT);
+                let git = self.git.clone();
+                let commit_limit = self.limit_commits.then_some(COMMIT_LIMIT);
                 tokio::task::spawn_blocking(move || {
                     let snapshot = read_snapshot(&repo, &git, commit_limit).map_err(error_text);
                     send(&sender, Message::Refreshed(snapshot));
@@ -538,7 +538,7 @@ impl Runner {
                 let repo = self.repo.clone();
                 let sender = self.sender.clone();
                 let answers = self.credential_answer.clone();
-                let fetch_all = self.git().fetch_all;
+                let fetch_all = self.git.fetch_all;
                 tokio::task::spawn_blocking(move || {
                     let ask = |credential| {
                         let (answer, answered) = std::sync::mpsc::channel();
@@ -564,31 +564,18 @@ impl Runner {
                 context,
                 ignore_whitespace,
             } => {
-                let mut git = (*self.git()).clone();
+                let git = Arc::make_mut(&mut self.git);
                 git.diff_context_size = context;
                 git.ignore_whitespace_in_diff_view = ignore_whitespace;
-                *lock(&self.git) = Arc::new(git);
             }
             Effect::Autoscroll(tick) => {
-                let sender = self.sender.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(tick.after).await;
-                    send(&sender, Message::Autoscroll(tick.generation));
-                });
+                self.send_after(tick.after, Message::Autoscroll(tick.generation))
             }
             Effect::ExpireStatus { id, after } => {
-                let sender = self.sender.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(after).await;
-                    send(&sender, Message::StatusExpired(id));
-                });
+                self.send_after(after, Message::StatusExpired(id))
             }
             Effect::GiveTimeToRead(popup) => {
-                let sender = self.sender.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(TIME_TO_READ).await;
-                    send(&sender, Message::PopupRead(popup));
-                });
+                self.send_after(TIME_TO_READ, Message::PopupRead(popup))
             }
             Effect::AnswerCredential(answer) => {
                 if let Some(answers) = lock(&self.credential_answer).take()
@@ -776,17 +763,10 @@ impl Runner {
                     send(&sender, Message::Refresh);
                 });
             }
-            Effect::MergeFile { path, strategy } => {
-                let repo = self.repo.clone();
-                let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) = lock(&repo).merge_file(path.as_bytes().as_bstr(), strategy)
-                    {
-                        send(&sender, Message::Notice(format!("{error:#}")));
-                    }
-                    send(&sender, Message::Refresh);
-                });
-            }
+            Effect::MergeFile { path, strategy } => self.with_repo(move |repo, _| {
+                let merged = repo.merge_file(path.as_bytes().as_bstr(), strategy);
+                Message::Staged(merged.map(|()| Vec::new()).map_err(error_text))
+            }),
             Effect::ResolveConflict { path, resolution } => self.with_repo(move |repo, _| {
                 let resolved = repo.resolve_whole(path.as_bstr(), resolution);
                 Message::Staged(resolved.map(|()| Vec::new()).map_err(error_text))
@@ -811,7 +791,7 @@ impl Runner {
                 }
             }),
             Effect::LoadAllCommits => {
-                self.limit_commits.store(false, Ordering::Relaxed);
+                self.limit_commits = false;
                 self.run(Effect::Refresh);
             }
             Effect::Render {
@@ -826,17 +806,14 @@ impl Runner {
                     slot.current = None;
                     slot.generation
                 };
-                tokio::spawn({
-                    let sender = self.sender.clone();
-                    let request = request.clone();
-                    async move {
-                        tokio::time::sleep(LOADING_DELAY).await;
-                        send(&sender, Message::RenderSlow { pane, request });
-                    }
-                });
+                let slow = Message::RenderSlow {
+                    pane,
+                    request: request.clone(),
+                };
+                self.send_after(LOADING_DELAY, slow);
                 let commands = self.commands.clone();
                 let sender = self.sender.clone();
-                let git = self.git();
+                let git = self.git.clone();
                 let values = Values {
                     width: request.columns,
                     height: request.rows,
@@ -864,7 +841,7 @@ impl Runner {
                             }
                         }
                         Err(error) => {
-                            let update = Err(format!("{error:#}"));
+                            let update = Err(error_text(error));
                             send(
                                 &sender,
                                 Message::Rendered {
@@ -931,7 +908,7 @@ impl Runner {
                             send(&sender, Message::EditorFound(command.command));
                         }
                         Ok(command) => run_in_background(&sender, command.command),
-                        Err(error) => send(&sender, Message::Notice(format!("{error:#}"))),
+                        Err(error) => send(&sender, Message::Notice(error_text(error))),
                     }
                 });
             }
@@ -942,14 +919,15 @@ impl Runner {
                             run_in_background(&self.sender, self.os.open(&path));
                         }
                     }
-                    Err(error) => send(&self.sender, Message::Notice(format!("{error:#}"))),
+                    Err(error) => send(&self.sender, Message::Notice(error_text(error))),
                 }
             }
             Effect::OpenLink(link) => run_in_background(&self.sender, self.os.open_link(&link)),
             Effect::CopyPatch(patch) => {
                 let os = self.os.clone();
                 self.with_repo(move |repo, git| {
-                    let result = custom_patch_text(repo, git, &patch, false)
+                    let result = custom_patch_diffs(repo, git, &patch)
+                        .and_then(|diffs| custom_patch_text(&patch, &diffs, false))
                         .and_then(|text| copy_to_clipboard(&os, &text))
                         .map_err(error_text);
                     Message::Copied {
@@ -1024,7 +1002,7 @@ impl Runner {
             | Effect::OpenRepo { .. } => {}
             Effect::Probe(renderer) => {
                 let sender = self.sender.clone();
-                let git = self.git();
+                let git = self.git.clone();
                 tokio::task::spawn_blocking(move || {
                     let speaks = git.diff_renderers.get(renderer).is_some_and(speaks_osc1717);
                     send(&sender, Message::Probed { renderer, speaks });
@@ -1033,7 +1011,7 @@ impl Runner {
             Effect::FindConsumers(request) => {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
-                let git = self.git();
+                let git = self.git.clone();
                 tokio::task::spawn_blocking(move || {
                     let report = find_consumers(&git, &workdir, &request).map_err(error_text);
                     send(&sender, Message::FoundConsumers { request, report });
@@ -1049,8 +1027,7 @@ impl Runner {
     /// `git.overrideGpg`.
     fn commit_command(&self, effect: &Effect) -> Result<(GitCommand, bool)> {
         let repo = lock(&self.repo);
-        let git = self.git();
-        let signs = || signs_in_terminal(&git, || repo.signs_commits());
+        let signs = || signs_in_terminal(&self.git, || repo.signs_commits());
         Ok(match effect {
             Effect::Commit {
                 summary,
@@ -1064,15 +1041,10 @@ impl Runner {
             Effect::RewordHeadInEditor => (repo.reword_head_in_editor_command(), true),
             Effect::MergeTool => (repo.mergetool_command(), true),
             Effect::RewordInEditor { base, hash } => {
-                let reword = TodoEdit::Change(vec![TodoChange {
-                    hash: hash.clone(),
-                    command: TodoCommand::Reword,
-                    flag: String::new(),
-                }]);
-                let editor = std::env::current_exe()
-                    .context("couldn't find poorgit's executable for git to run")?;
+                let reword =
+                    TodoEdit::Change(vec![TodoChange::new(hash.clone(), TodoCommand::Reword)]);
                 (
-                    repo.rebase_in_editor_command(&editor, base.as_deref(), &reword)?,
+                    repo.rebase_in_editor_command(&sequence_editor()?, base.as_deref(), &reword)?,
                     true,
                 )
             }
@@ -1134,7 +1106,7 @@ impl Runner {
     fn fetch_in_background(&self) {
         let repo = self.repo.clone();
         let sender = self.sender.clone();
-        let fetch_all = self.git().fetch_all;
+        let fetch_all = self.git.fetch_all;
         tokio::task::spawn_blocking(move || {
             // As lazygit's `FetchBackgroundCmdObj`, which isn't logged.
             let command = GitCommand {
@@ -1179,7 +1151,7 @@ fn run_in_background(sender: &Sender, command: String) {
             .map_err(Into::into)
             .and_then(|printed| run_in_shell(&command, Some(printed)));
         if let Err(error) = result {
-            send(&sender, Message::Notice(format!("{error:#}")));
+            send(&sender, Message::Notice(error_text(error)));
         }
     });
 }
@@ -1283,6 +1255,18 @@ fn copy_to_clipboard(os: &config::Os, text: &str) -> Result<()> {
 /// An error with its causes, for the UI to show.
 fn error_text(error: anyhow::Error) -> String {
     format!("{error:#}")
+}
+
+impl From<anyhow::Error> for RebaseFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Failed(error_text(error))
+    }
+}
+
+impl From<anyhow::Error> for BranchFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Failed(error_text(error))
+    }
 }
 
 impl From<anyhow::Error> for SyncFailure {
@@ -1676,8 +1660,8 @@ fn change_stash(
     accepted: &[DiscardLoss],
     started: impl FnOnce(),
 ) -> Result<Vec<DiscardLoss>> {
-    if let StashOp::Apply(index) | StashOp::Pop(index) = op {
-        let losses = repo.stash_losses(*index)?;
+    if let StashOp::Apply(hash) | StashOp::Pop(hash) = op {
+        let losses = repo.stash_losses(repo.stash_index(hash)?)?;
         if loses_more(&losses, accepted) {
             return Ok(losses);
         }
@@ -1685,10 +1669,10 @@ fn change_stash(
     started();
     match op {
         StashOp::Push { kind, message } => repo.stash_push(*kind, message),
-        StashOp::Apply(index) => repo.stash_apply(*index),
-        StashOp::Pop(index) => repo.stash_pop(*index),
-        StashOp::Drop(index) => repo.stash_drop(*index),
-        StashOp::Rename { index, message } => repo.stash_rename(*index, message),
+        StashOp::Apply(hash) => repo.stash_apply(repo.stash_index(hash)?),
+        StashOp::Pop(hash) => repo.stash_pop(repo.stash_index(hash)?),
+        StashOp::Drop(hash) => repo.stash_drop(repo.stash_index(hash)?),
+        StashOp::Rename { hash, message } => repo.stash_rename(repo.stash_index(hash)?, message),
     }?;
     Ok(Vec::new())
 }
@@ -1702,6 +1686,11 @@ const DISABLED_FOR_GPG: &str = "Feature not available for users using GPG.\n\nIf
 /// lazygit's `NeedsGpgSubprocess`: not with `git.overrideGpg`, which says an agent has it.
 fn signs_in_terminal(git: &config::Git, signs: impl FnOnce() -> Result<bool>) -> Result<bool> {
     Ok(!git.override_gpg && signs()?)
+}
+
+/// What git runs as the sequence editor: poorgit itself.
+fn sequence_editor() -> Result<PathBuf> {
+    std::env::current_exe().context("couldn't find poorgit's executable for git to run")
 }
 
 /// What `op` would lose for good.
@@ -1746,8 +1735,25 @@ fn rebase_losses(repo: &Repo, op: &RebaseOp) -> Result<Vec<DiscardLoss>> {
         }
         RebaseOp::CherryPick { hashes, .. } => repo.cherry_pick_losses(hashes),
         RebaseOp::Revert { hashes, .. } => repo.revert_losses(hashes),
-        // The others start no rebase.
-        _ => Ok(Vec::new()),
+        // These start no rebase.
+        RebaseOp::ChangeTodos(_)
+        | RebaseOp::MoveTodos { .. }
+        | RebaseOp::DeleteUpdateRefs { .. }
+        | RebaseOp::Step(..)
+        | RebaseOp::StageAndContinue { .. }
+        | RebaseOp::DiscardAndAbort { .. }
+        | RebaseOp::Resume { .. }
+        | RebaseOp::RewordHead { .. }
+        | RebaseOp::AmendAttribute {
+            target: AmendTarget::Head(_),
+            ..
+        }
+        | RebaseOp::CreateFixup {
+            into_branch: None, ..
+        }
+        | RebaseOp::CreateAmend {
+            into_branch: None, ..
+        } => Ok(Vec::new()),
     }
 }
 
@@ -1759,14 +1765,8 @@ fn rebase(
     accepted: &[DiscardLoss],
     started: impl FnOnce(),
 ) -> Result<(), RebaseFailure> {
-    let failed = |error: anyhow::Error| RebaseFailure::Failed(format!("{error:#}"));
-    // git runs poorgit itself as the sequence editor.
-    let editor =
-        || std::env::current_exe().context("couldn't find poorgit's executable for git to run");
     let start = |base: &Option<String>, edit: &TodoEdit| {
-        editor()
-            .and_then(|editor| repo.rebase_command(&editor, base.as_deref(), edit))
-            .map_err(failed)
+        Ok(repo.rebase_command(&sequence_editor()?, base.as_deref(), edit)?)
     };
     // As lazygit's `DisabledForGPG`: these stop a rebase to commit at a commit, then continue,
     // and a commit git signs without the terminal fails partway where gpg asks for a passphrase.
@@ -1779,10 +1779,10 @@ fn rebase(
             }
             | RebaseOp::DiscardFromCommit { .. }
     ) || matches!(op, RebaseOp::Patch { op, .. } if !matches!(op, PatchOp::Apply { .. }));
-    if steps && signs_in_terminal(git, || repo.signs_commits()).map_err(failed)? {
+    if steps && signs_in_terminal(git, || repo.signs_commits())? {
         return Err(RebaseFailure::Failed(DISABLED_FOR_GPG.to_owned()));
     }
-    let losses = rebase_losses(repo, op).map_err(failed)?;
+    let losses = rebase_losses(repo, op)?;
     if loses_more(&losses, accepted) {
         return Err(RebaseFailure::WouldLose(losses));
     }
@@ -1792,34 +1792,31 @@ fn rebase(
             run_through(repo, start(base, edit)?)
         }
         RebaseOp::Onto(rebase) => {
-            let command = editor().and_then(|editor| repo.rebase_onto_command(&editor, rebase));
-            run_through(repo, command.map_err(failed)?)
+            run_through(repo, repo.rebase_onto_command(&sequence_editor()?, rebase)?)
         }
-        RebaseOp::ChangeTodos(changes) => repo.change_rebase_todos(changes).map_err(failed),
-        RebaseOp::MoveTodos { targets, by } => repo.move_rebase_todos(targets, *by).map_err(failed),
+        RebaseOp::ChangeTodos(changes) => Ok(repo.change_rebase_todos(changes)?),
+        RebaseOp::MoveTodos { targets, by } => Ok(repo.move_rebase_todos(targets, *by)?),
         RebaseOp::Step(operation, OperationStep::Continue) => continue_operation(repo, *operation),
         RebaseOp::Step(operation, step) => {
             run_through(repo, repo.operation_command(*operation, *step))
         }
         RebaseOp::DiscardAndAbort { operation, files } => {
-            let plan = repo
-                .plan_discard(Discards::Unstaged, files, &[])
-                .map_err(failed)?;
-            repo.carry_out(&plan).map_err(failed)?;
+            let plan = repo.plan_discard(Discards::Unstaged, files, &[])?;
+            repo.carry_out(&plan)?;
             run_through(
                 repo,
                 repo.operation_command(*operation, OperationStep::Abort),
             )
         }
         RebaseOp::CherryPick { hashes, stash } => stashed_around(repo, stash.as_deref(), || {
-            run_through(repo, repo.cherry_pick_command(hashes).map_err(failed)?)
+            run_through(repo, repo.cherry_pick_command(hashes)?)
         }),
         RebaseOp::Revert { hashes, stash } => stashed_around(repo, stash.as_deref(), || {
-            run_through(repo, repo.revert_command(hashes).map_err(failed)?)
+            run_through(repo, repo.revert_command(hashes)?)
         }),
         RebaseOp::Merge { branch, variant } => {
             let merge = repo.merge_command(branch, *variant, &git.merging.args);
-            run_through(repo, merge.map_err(failed)?)
+            run_through(repo, merge?)
         }
         // As lazygit's `SquashMerge`: the message goes in even if the merge stopped for
         // conflicts, for the commit that finishes it.
@@ -1829,8 +1826,8 @@ fn rebase(
             commit,
         } => {
             let merge = repo.merge_command(branch, MergeVariant::Squash, &git.merging.args);
-            let merge = run_through(repo, merge.map_err(failed)?);
-            repo.set_squash_message(message).map_err(failed)?;
+            let merge = run_through(repo, merge?);
+            repo.set_squash_message(message)?;
             merge?;
             if *commit {
                 let finish =
@@ -1843,54 +1840,46 @@ fn rebase(
             patch,
             op: PatchOp::Apply { reverse, stage },
         } => {
-            let text = custom_patch_text(repo, git, patch, *reverse).map_err(failed)?;
+            let text = custom_patch_text(patch, &custom_patch_diffs(repo, git, patch)?, *reverse)?;
             for path in stage {
-                repo.stage_file(path.as_bytes().as_bstr()).map_err(failed)?;
+                repo.stage_file(path.as_bytes().as_bstr())?;
             }
-            repo.apply_patch(&text, *reverse).map_err(failed)
+            Ok(repo.apply_patch(&text, *reverse)?)
         }
         RebaseOp::Patch { patch, op } => {
-            let forward = custom_patch_text(repo, git, patch, false).map_err(failed)?;
-            let reverse = custom_patch_text(repo, git, patch, true).map_err(failed)?;
-            run_patch_steps(repo, editor, op.steps(&patch.commit, forward, reverse))
+            let diffs = custom_patch_diffs(repo, git, patch)?;
+            let forward = custom_patch_text(patch, &diffs, false)?;
+            let reverse = custom_patch_text(patch, &diffs, true)?;
+            run_patch_steps(repo, op.steps(&patch.commit, forward, reverse))
         }
         RebaseOp::DiscardFromCommit { hash, stop, paths } => {
-            run_patch_steps(repo, editor, Repo::discard_steps(hash, stop, paths))
+            run_patch_steps(repo, Repo::discard_steps(hash, stop, paths))
         }
         RebaseOp::Resume { stage, steps } => {
             repo.stage_unstaged(stage)
                 .map_err(|error| RebaseFailure::StepFailed {
-                    error: format!("{error:#}"),
+                    error: error_text(error),
                     left: steps.clone(),
                 })?;
-            run_patch_steps(repo, editor, steps.clone())
+            run_patch_steps(repo, steps.clone())
         }
         RebaseOp::StageAndContinue { operation, stage } => {
-            repo.stage_unstaged(stage).map_err(failed)?;
+            repo.stage_unstaged(stage)?;
             continue_operation(repo, *operation)
         }
         RebaseOp::AmendAttribute { target, attribute } => match target {
-            AmendTarget::Head(hash) => repo
-                .amend_attribute_command(hash, attribute)
-                .and_then(|command| command.run())
-                .map_err(failed),
+            AmendTarget::Head(hash) => Ok(repo.amend_attribute_command(hash, attribute)?.run()?),
             // As lazygit's `GenericAmend`: stopped at each commit, it is `HEAD` to amend.
             AmendTarget::Range { base, hashes } => {
                 let stop_at_each = TodoEdit::Change(
                     hashes
                         .iter()
-                        .map(|hash| TodoChange {
-                            hash: hash.clone(),
-                            command: TodoCommand::Edit,
-                            flag: String::new(),
-                        })
+                        .map(|hash| TodoChange::new(hash.clone(), TodoCommand::Edit))
                         .collect(),
                 );
                 run_through(repo, start(base, &stop_at_each)?)?;
                 for hash in hashes {
-                    repo.amend_attribute_command(hash, attribute)
-                        .and_then(|command| command.run())
-                        .map_err(failed)?;
+                    repo.amend_attribute_command(hash, attribute)?.run()?;
                     continue_operation(repo, Operation::Rebase)?;
                 }
                 Ok(())
@@ -1900,10 +1889,7 @@ fn rebase(
             summary,
             description,
             ..
-        } => repo
-            .reword_head_command(summary, description)
-            .run()
-            .map_err(failed),
+        } => Ok(repo.reword_head_command(summary, description).run()?),
         RebaseOp::Reword {
             stop,
             summary,
@@ -1911,13 +1897,13 @@ fn rebase(
             ..
         } => ended(
             repo,
-            repo.reword_commit(&editor().map_err(failed)?, stop, summary, description),
+            repo.reword_commit(&sequence_editor()?, stop, summary, description),
         ),
         // Run in the terminal, now that there is nothing to ask.
         RebaseOp::RewordInEditor { .. } => Ok(()),
         RebaseOp::AmendTo { base, hash } => ended(
             repo,
-            repo.amend_into_commit(&editor().map_err(failed)?, base.as_deref(), hash),
+            repo.amend_into_commit(&sequence_editor()?, base.as_deref(), hash),
         ),
         RebaseOp::Autosquash(commit) => {
             run_through(repo, repo.autosquash_command(commit.as_deref()))
@@ -1925,12 +1911,11 @@ fn rebase(
         RebaseOp::DeleteUpdateRefs {
             references,
             changes,
-        } => repo
-            .delete_update_ref_todos_command(&editor().map_err(failed)?, references, changes)
-            .and_then(|command| command.run())
-            .map_err(failed),
+        } => Ok(repo
+            .delete_update_ref_todos_command(&sequence_editor()?, references, changes)?
+            .run()?),
         RebaseOp::CreateFixup { hash, into_branch } => {
-            repo.fixup_commit_command(hash).run().map_err(failed)?;
+            repo.fixup_commit_command(hash).run()?;
             move_into_branch(repo, into_branch.as_ref(), start)
         }
         RebaseOp::CreateAmend {
@@ -1942,8 +1927,7 @@ fn rebase(
             ..
         } => {
             repo.amend_commit_command(original_subject, summary, description, *with_changes)
-                .run()
-                .map_err(failed)?;
+                .run()?;
             move_into_branch(repo, into_branch.as_ref(), start)
         }
     }
@@ -1952,11 +1936,8 @@ fn rebase(
 /// Continues `operation` as lazygit's `GenericMergeOrRebaseAction` does, readying a cherry-pick
 /// or revert of several commits so that git doesn't skip the commit it stopped before.
 fn continue_operation(repo: &Repo, operation: Operation) -> Result<(), RebaseFailure> {
-    let failed = |error: anyhow::Error| RebaseFailure::Failed(format!("{error:#}"));
     let repeated = match operation {
-        Operation::CherryPick | Operation::Revert => {
-            repo.repeat_current_sequencer_todo().map_err(failed)?
-        }
+        Operation::CherryPick | Operation::Revert => repo.repeat_current_sequencer_todo()?,
         Operation::Rebase => return ended(repo, repo.continue_rebase()),
         _ => None,
     };
@@ -1967,7 +1948,7 @@ fn continue_operation(repo: &Repo, operation: Operation) -> Result<(), RebaseFai
     if continued.is_err()
         && let Some(repeated) = repeated
     {
-        repeated.undo().map_err(failed)?;
+        repeated.undo()?;
     }
     continued
 }
@@ -1980,15 +1961,13 @@ fn stashed_around(
     stash: Option<&str>,
     run: impl FnOnce() -> Result<(), RebaseFailure>,
 ) -> Result<(), RebaseFailure> {
-    let failed = |error: anyhow::Error| RebaseFailure::Failed(format!("{error:#}"));
     if let Some(message) = stash {
-        repo.stash_push(StashKind::Tracked, message)
-            .map_err(failed)?;
+        repo.stash_push(StashKind::Tracked, message)?;
     }
     run()?;
     if let Some(message) = stash {
         repo.unstash(message)
-            .map_err(|error| RebaseFailure::NotPutBack(format!("{error:#}")))?;
+            .map_err(|error| RebaseFailure::NotPutBack(error_text(error)))?;
     }
     Ok(())
 }
@@ -2002,9 +1981,7 @@ fn move_into_branch(
     let Some(into_branch) = into_branch else {
         return Ok(());
     };
-    let fixup = repo
-        .head_hash()
-        .map_err(|error| RebaseFailure::Failed(format!("{error:#}")))?;
+    let fixup = repo.head_hash()?;
     let edit = TodoEdit::MoveFixupDown {
         original: into_branch.head.clone(),
         fixup,
@@ -2013,38 +1990,32 @@ fn move_into_branch(
     run_through(repo, start(&into_branch.base, &edit)?)
 }
 
-fn run_patch_steps(
-    repo: &Repo,
-    editor: impl Fn() -> Result<PathBuf>,
-    mut steps: Vec<PatchStep>,
-) -> Result<(), RebaseFailure> {
-    match repo.run_patch_steps(editor, &mut steps) {
+fn run_patch_steps(repo: &Repo, mut steps: Vec<PatchStep>) -> Result<(), RebaseFailure> {
+    match repo.run_patch_steps(sequence_editor, &mut steps) {
         Ok(Ran::Done) => Ok(()),
         Ok(Ran::Conflicts) => Err(stopped_for_conflicts(repo, steps)),
         Err(error) => Err(RebaseFailure::StepFailed {
-            error: format!("{error:#}"),
+            error: error_text(error),
             left: steps,
         }),
     }
 }
 
-/// The custom patch's text, for `git apply`, or with `reverse`, `git apply --reverse`: each of
-/// its files' part of the file's diff in its commit.
-fn custom_patch_text(
-    repo: &Repo,
-    git: &config::Git,
-    patch: &CustomPatch,
-    reverse: bool,
-) -> Result<String> {
-    let options = diff_options(None, git);
+/// The diff in its commit of each of the custom patch's files.
+fn custom_patch_diffs(repo: &Repo, git: &config::Git, patch: &CustomPatch) -> Result<Vec<String>> {
     let paths: Vec<&BStr> = patch
         .files()
         .map(|path| path.as_bytes().as_bstr())
         .collect();
-    let diffs = repo.commit_plain_diffs(&patch.commit, &paths, &options)?;
+    repo.commit_plain_diffs(&patch.commit, &paths, &diff_options(None, git))
+}
+
+/// The custom patch's text, for `git apply`, or with `reverse`, `git apply --reverse`: each of
+/// its files' part of that file's diff among `diffs`.
+fn custom_patch_text(patch: &CustomPatch, diffs: &[String], reverse: bool) -> Result<String> {
     let mut text = String::new();
     for (path, diff) in patch.files().zip(diffs) {
-        let file_patch = patch.file_patch(path, &diff, reverse).with_context(|| {
+        let file_patch = patch.file_patch(path, diff, reverse).with_context(|| {
             format!(
                 "{path} has changed in {} since the patch was built",
                 patch.commit
@@ -2069,7 +2040,7 @@ fn ended(repo: &Repo, ran: Result<Ran>) -> Result<(), RebaseFailure> {
     match ran {
         Ok(Ran::Done) => Ok(()),
         Ok(Ran::Conflicts) => Err(stopped_for_conflicts(repo, Vec::new())),
-        Err(error) => Err(RebaseFailure::Failed(format!("{error:#}"))),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -2081,7 +2052,6 @@ fn stopped_for_conflicts(repo: &Repo, left: Vec<PatchStep>) -> RebaseFailure {
 }
 
 fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> {
-    let failed = |error: anyhow::Error| BranchFailure::Failed(format!("{error:#}"));
     match op {
         BranchOp::Checkout(name) if !repo.resolves(name) => Err(BranchFailure::NotFound),
         BranchOp::Checkout(_)
@@ -2090,11 +2060,11 @@ fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> {
         | BranchOp::Create { .. } => {
             checkout(repo, op, &[]).map_err(|error| branch_failure(error, Vec::new()))
         }
-        BranchOp::Rename { from, to } => repo.rename_branch(from, to).map_err(failed),
+        BranchOp::Rename { from, to } => Ok(repo.rename_branch(from, to)?),
         BranchOp::SetUpstream { branch, upstream } => {
-            repo.set_upstream(Some(branch), upstream).map_err(failed)
+            Ok(repo.set_upstream(Some(branch), upstream)?)
         }
-        BranchOp::UnsetUpstream(branch) => repo.unset_upstream(branch).map_err(failed),
+        BranchOp::UnsetUpstream(branch) => Ok(repo.unset_upstream(branch)?),
         BranchOp::Delete(deletion) => delete_branches(repo, deletion),
     }
 }
@@ -2117,28 +2087,27 @@ fn branch_failure(error: anyhow::Error, accepted: Vec<DiscardLoss>) -> BranchFai
     }
     match error.downcast() {
         Ok(WouldLose(losses)) => BranchFailure::Losing(losses),
-        Err(error) => BranchFailure::Failed(format!("{error:#}")),
+        Err(error) => error.into(),
     }
 }
 
 /// Deletes branches, once `check_deletion` finds nothing to ask about.
 fn delete_branches(repo: &Repo, deletion: &BranchDeletion) -> Result<(), BranchFailure> {
     let losses = check_deletion(repo, deletion)?;
-    let failed = |error: anyhow::Error| BranchFailure::Failed(format!("{error:#}"));
     match &deletion.worktrees {
         LeftWorktrees::None => {}
         LeftWorktrees::Detach(paths) => {
             for path in paths {
-                repo.detach_worktree(path).map_err(failed)?;
+                repo.detach_worktree(path)?;
             }
         }
         LeftWorktrees::Remove { paths, .. } => {
             for path in paths {
-                repo.remove_worktree(path, &losses).map_err(failed)?;
+                repo.remove_worktree(path, &losses)?;
             }
         }
     }
-    repo.delete_branches(&deletion.names).map_err(failed)
+    Ok(repo.delete_branches(&deletion.names)?)
 }
 
 /// What removing the worktrees the branches are checked out in would lose, unless deleting them
@@ -2147,10 +2116,9 @@ fn check_deletion(
     repo: &Repo,
     deletion: &BranchDeletion,
 ) -> Result<Vec<DiscardLoss>, BranchFailure> {
-    let failed = |error: anyhow::Error| BranchFailure::Failed(format!("{error:#}"));
     if !deletion.force {
         for name in &deletion.names {
-            if !repo.is_merged(name).map_err(failed)? {
+            if !repo.is_merged(name)? {
                 return Err(BranchFailure::NotMerged);
             }
         }
@@ -2160,7 +2128,7 @@ fn check_deletion(
     };
     let mut losses = Vec::new();
     for path in paths {
-        losses.extend(repo.worktree_losses(path).map_err(failed)?);
+        losses.extend(repo.worktree_losses(path)?);
     }
     if loses_more(&losses, accepted) {
         return Err(BranchFailure::Losing(losses));
@@ -2187,16 +2155,13 @@ fn read_snapshot(
             Ok(files)
         });
         let refs = repo.refs()?;
-        let commits = [
-            repo.sequencer_commits()?,
-            repo.rebasing_commits()?,
-            repo.commits(
-                &refs,
-                commit_limit.unwrap_or(usize::MAX),
-                &git.main_branches,
-            )?,
-        ]
-        .concat();
+        let mut commits = repo.sequencer_commits()?;
+        commits.extend(repo.rebasing_commits()?);
+        commits.extend(repo.commits(
+            &refs,
+            commit_limit.unwrap_or(usize::MAX),
+            &git.main_branches,
+        )?);
         let snapshot = Snapshot {
             head: refs.head().clone(),
             files: Vec::new(),
@@ -2241,21 +2206,6 @@ fn start_render(
         .renderer
         .and_then(|index| git.diff_renderers.get(index));
     let paths: Vec<&BStr> = request.paths.iter().map(AsRef::as_ref).collect();
-    let on_update = || {
-        let sender = sender.clone();
-        let request = request.clone();
-        move |update: Result<Update>| {
-            let update = update.map_err(error_text);
-            send(
-                &sender,
-                Message::Rendered {
-                    pane,
-                    request: request.clone(),
-                    update,
-                },
-            );
-        }
-    };
     let command = |renderer| {
         let options = diff_options(renderer, git);
         match &request.source {
@@ -2290,25 +2240,31 @@ fn start_render(
         } => format!("{header}\r\n{}\r\n", "─".repeat(values.width.into())).into_bytes(),
         _ => Vec::new(),
     };
-    match Render::start(
-        command(renderer)?,
-        prefix.clone(),
-        renderer,
-        values,
-        rows_wanted,
-        on_update(),
-    ) {
+    let start = |command, renderer| {
+        let sender = sender.clone();
+        let request = request.clone();
+        let on_update = move |update: Result<Update>| {
+            let rendered = Message::Rendered {
+                pane,
+                request: request.clone(),
+                update: update.map_err(error_text),
+            };
+            send(&sender, rendered);
+        };
+        Render::start(
+            command,
+            prefix.clone(),
+            renderer,
+            values,
+            rows_wanted,
+            on_update,
+        )
+    };
+    match start(command(renderer)?, renderer) {
         // As lazygit does, git's own diff stands in for a renderer whose command can't be used.
         Err(error) if renderer.is_some() => {
-            send(sender, Message::Notice(format!("{error:#}")));
-            Render::start(
-                command(None)?,
-                prefix,
-                None,
-                values,
-                rows_wanted,
-                on_update(),
-            )
+            send(sender, Message::Notice(error_text(error)));
+            start(command(None)?, None)
         }
         result => result,
     }
@@ -2476,7 +2432,7 @@ mod tests {
         config.os.edit = "edit {{filename}}".into();
         config.os.edit_in_terminal = Some(true);
         let sender = Sender { channel, repo: 0 };
-        let runner = Runner::new(repo.clone(), sender, &config, Background::Dark, None);
+        let mut runner = Runner::new(repo.clone(), sender, &config, Background::Dark, None);
         let runtime = tokio::runtime::Runtime::new()?;
         let _entered = runtime.enter();
         let _committing = lock(&repo);
@@ -2744,13 +2700,13 @@ mod tests {
             commands: repo.commands(),
             repo: Arc::new(Mutex::new(repo)),
             sender: Sender { channel, repo: 0 },
-            git: Mutex::default(),
+            git: Arc::default(),
             os: Arc::default(),
             background: Background::Dark,
             tab_width: 4,
             wrap_diffs: true,
             renders: Arc::default(),
-            limit_commits: Arc::new(AtomicBool::new(true)),
+            limit_commits: true,
             credential_answer: Arc::default(),
             state_path: None,
         }
@@ -2772,7 +2728,7 @@ mod tests {
         assert!(stopped.git(command).is_err());
 
         let (channel, mut messages) = mpsc::unbounded_channel();
-        let runner = Runner {
+        let mut runner = Runner {
             sender: Sender { channel, repo: 0 },
             ..runner(Repo::open(stopped.dir.path())?)
         };
@@ -2855,7 +2811,7 @@ mod tests {
         std::fs::write(path.join("local.conf"), "mine\n")?;
         std::fs::write(path.join("file1"), "1\n2\n3\n4\nmine\n")?;
         let (channel, mut messages) = mpsc::unbounded_channel();
-        let runner = Runner {
+        let mut runner = Runner {
             sender: Sender { channel, repo: 0 },
             ..runner(repo)
         };
@@ -2901,7 +2857,7 @@ mod tests {
     async fn tells_of_a_state_it_cannot_save() -> Result<()> {
         let (dir, repo) = repo_with("one\n", "one")?;
         let (channel, mut messages) = mpsc::unbounded_channel();
-        let runner = Runner {
+        let mut runner = Runner {
             sender: Sender { channel, repo: 0 },
             state_path: Some(dir.path().join("file1").join("state.yml")),
             ..runner(repo)
@@ -2922,7 +2878,7 @@ mod tests {
         let (dir, repo) = repo_with("one\n", &long)?;
         git(dir.path(), &["commit", "-q", "--allow-empty", "-m", &long])?;
         let (channel, mut messages) = mpsc::unbounded_channel();
-        let runner = Runner {
+        let mut runner = Runner {
             sender: Sender { channel, repo: 0 },
             wrap_diffs: false,
             ..runner(repo)

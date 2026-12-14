@@ -80,8 +80,7 @@ impl Repo {
 
     fn has_merge(&self, hashes: &[String]) -> Result<bool> {
         for hash in hashes {
-            let id = gix::ObjectId::from_hex(hash.as_bytes())?;
-            if self.repo.find_commit(id)?.parent_ids().count() > 1 {
+            if self.find_commit(hash)?.parent_ids().count() > 1 {
                 return Ok(true);
             }
         }

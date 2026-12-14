@@ -172,7 +172,7 @@ impl Patch {
         self.hunks
             .iter()
             .flat_map(|hunk| &hunk.body)
-            .filter(|line| matches!(line.kind, LineKind::Added | LineKind::Deleted))
+            .filter(|line| line.is_change())
             .map(|line| line.content.as_str())
     }
 
@@ -223,15 +223,17 @@ impl Patch {
         let mut offset: i64 = 0;
         let mut first_index = self.header.len();
         for hunk in &self.hunks {
-            let body = hunk.select(first_index + 1, &included, reverse);
-            first_index += hunk.body.len() + 1;
-            let count = |change| {
-                let lines = body
-                    .iter()
-                    .filter(|line| line.kind == change || line.kind == LineKind::Context);
-                i64::try_from(lines.count()).unwrap_or(i64::MAX)
+            let mut selected = Hunk {
+                old_start: hunk.old_start,
+                new_start: 0,
+                declared_old_len: 0,
+                declared_new_len: 0,
+                context: hunk.context.clone(),
+                body: hunk.select(first_index + 1, &included, reverse),
             };
-            let (old_len, new_len) = (count(LineKind::Deleted), count(LineKind::Added));
+            first_index += hunk.body.len() + 1;
+            let old_len = i64::from(selected.len(LineKind::Deleted));
+            let new_len = i64::from(selected.len(LineKind::Added));
             // A hunk of a side that is empty starts a line before the first line of the side.
             let empty_side = if old_len == 0 {
                 1
@@ -241,16 +243,10 @@ impl Patch {
                 0
             };
             let new_start = i64::from(hunk.old_start) + offset + empty_side;
+            selected.new_start = u32::try_from(new_start).unwrap_or(0);
             offset += new_len - old_len;
-            if body.iter().any(PatchLine::is_change) {
-                hunks.push(Hunk {
-                    old_start: hunk.old_start,
-                    new_start: u32::try_from(new_start).unwrap_or(0),
-                    declared_old_len: 0,
-                    declared_new_len: 0,
-                    context: hunk.context.clone(),
-                    body,
-                });
+            if selected.body.iter().any(PatchLine::is_change) {
+                hunks.push(selected);
             }
         }
         Self {

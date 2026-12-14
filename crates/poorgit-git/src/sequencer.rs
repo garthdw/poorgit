@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 
-use crate::rebase::{Todo, parse_todos};
+use crate::rebase::{Todo, read_todos};
 use crate::{Commit, CommitStatus, GitCommand, Operation, OperationStep, Repo, TodoCommand};
 
 /// How far git got with the todo the cherry-pick or revert under way stopped at.
@@ -41,17 +41,22 @@ impl RepeatedTodo {
 }
 
 impl Repo {
-    fn sequencer_todo_path(&self) -> PathBuf {
-        self.repo.git_dir().join("sequencer").join("todo")
-    }
-
     /// The command of the first todo of the cherry-pick or revert of several commits under way,
     /// as lazygit's `sequencerCommand`. git keeps one going where it stopped before applying a
     /// commit, without a `CHERRY_PICK_HEAD` or `REVERT_HEAD`, as `git status` does.
     pub(crate) fn sequencer_command(&self) -> Option<TodoCommand> {
-        let content = std::fs::read_to_string(self.sequencer_todo_path()).ok()?;
-        let todos = parse_todos(&content, self.comment_char()).ok()?;
-        todos.first().map(|todo| todo.command)
+        self.sequencer_todos().first().map(|todo| todo.command)
+    }
+
+    /// The todos of the cherry-pick or revert of several commits under way; none if there is
+    /// none, or they can't be read.
+    fn sequencer_todos(&self) -> Vec<Todo> {
+        let todos = read_todos(&self.sequencer_todo_path(), self.comment_char());
+        todos.ok().flatten().unwrap_or_default()
+    }
+
+    fn sequencer_todo_path(&self) -> PathBuf {
+        self.repo.git_dir().join("sequencer").join("todo")
     }
 
     /// As lazygit's `getCurrentSequencerTodoState`: without a `CHERRY_PICK_HEAD` or
@@ -82,11 +87,8 @@ impl Repo {
     /// conflicted if git started it, and left out if the user committed it since. One of a single
     /// commit has no todos, and its `CHERRY_PICK_HEAD` or `REVERT_HEAD` is the one it stopped at.
     pub fn sequencer_commits(&self) -> Result<Vec<Commit>> {
-        let todos = std::fs::read_to_string(self.sequencer_todo_path())
-            .ok()
-            .and_then(|content| parse_todos(&content, self.comment_char()).ok())
-            .unwrap_or_default();
-        let mut todos: Vec<(Todo, CommitStatus)> = todos
+        let mut todos: Vec<(Todo, CommitStatus)> = self
+            .sequencer_todos()
             .into_iter()
             .filter(|todo| !todo.commit.is_empty())
             .map(|todo| (todo, CommitStatus::CherryPickingOrReverting))

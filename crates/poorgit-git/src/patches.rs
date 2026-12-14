@@ -6,7 +6,10 @@ use gix::bstr::{BStr, BString, ByteSlice as _};
 
 use std::path::PathBuf;
 
-use crate::{DiffOptions, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit};
+use crate::{
+    DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit,
+    with_temporary_index,
+};
 
 /// A step of moving a custom patch between commits, as lazygit's `PatchCommands` take them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,11 +17,10 @@ pub enum PatchStep {
     /// Stashes every change with this message.
     Stash(String),
     StashPop,
-    /// Starts an interactive rebase onto `base`, or from the root, changing its todos as `edit`
-    /// says, keeping commits that become empty if `keep_emptied`.
+    /// Starts an interactive rebase that stops at `stop`, keeping commits that become empty if
+    /// `keep_emptied`.
     Rebase {
-        base: Option<String>,
-        edit: TodoEdit,
+        stop: RebaseStop,
         keep_emptied: bool,
     },
     /// Makes the stopped rebase pick, in place of commit `hash`, a copy of it whose parent has
@@ -115,8 +117,7 @@ impl PatchOp {
     /// the patch's text to apply, `reverse` to take it out with.
     pub fn steps(&self, hash: &str, forward: String, reverse: String) -> Vec<PatchStep> {
         let rebase = |stop: &RebaseStop, keep_emptied| PatchStep::Rebase {
-            base: stop.base.clone(),
-            edit: stop.edit.clone(),
+            stop: stop.clone(),
             keep_emptied,
         };
         let take_out = |stop: &RebaseStop, keep_emptied| {
@@ -248,11 +249,7 @@ impl Repo {
                             crate::short_hash(hash)
                         )
                     })?;
-                let paths: Vec<&BStr> =
-                    [Some(path), file.previous_path.as_ref().map(|p| p.as_bstr())]
-                        .into_iter()
-                        .flatten()
-                        .collect();
+                let paths: Vec<&BStr> = file.paths().collect();
                 let command = self.commands().commit_diff_command(
                     hash,
                     changes.parent.as_deref(),
@@ -267,14 +264,15 @@ impl Repo {
     }
 
     /// Applies `patch` to the index and the working tree, three-way so that what doesn't apply
-    /// cleanly leaves conflicts, or with `reverse` takes it out of them.
+    /// cleanly leaves conflicts, or with `reverse` takes it out of them. In English, to tell
+    /// conflicts from a patch that can't be applied.
     pub fn apply_patch(&self, patch: &str, reverse: bool) -> Result<()> {
         let mut args = vec!["apply", "--index", "--3way"];
         if reverse {
             args.push("--reverse");
         }
         args.push("-");
-        self.git_with_stdin(&args, patch, &[])?;
+        self.git_with_stdin(&args, patch, &ENGLISH)?;
         Ok(())
     }
 
@@ -297,14 +295,9 @@ impl Repo {
     /// lazygit's `copyCommitWithPatchInParent`. A rebase picking it rather than the commit
     /// doesn't have to tell that the patch, applied before it, is in it already.
     pub fn copy_commit_with_patch_in_parent(&self, hash: &str, patch: &str) -> Result<String> {
-        let commit = self
-            .repo
-            .find_commit(gix::ObjectId::from_hex(hash.as_bytes())?)?;
-        let parent = commit
-            .parent_ids()
-            .next()
-            .with_context(|| format!("{hash} has no parent to apply the patch to"))?
-            .to_string();
+        let parent = self
+            .first_parent(hash)?
+            .with_context(|| format!("{hash} has no parent to apply the patch to"))?;
         let tree = self.changed_tree(&parent, &["apply", "--cached", "-"], patch)?;
         let object = self.git_stdout(&["cat-file", "commit", hash])?;
         let object = object.to_str_lossy();
@@ -315,14 +308,12 @@ impl Repo {
     /// The tree that commit `from` would have once git with `args`, given `input`, has changed the
     /// index, made without touching the repository's own.
     pub(crate) fn changed_tree(&self, from: &str, args: &[&str], input: &str) -> Result<String> {
-        let index = tempfile::tempdir().context("couldn't make a directory for an index")?;
-        let index_file = index.path().join("index");
-        let index_file = index_file.to_string_lossy();
-        let env = [("GIT_INDEX_FILE", index_file.as_ref())];
-        self.git_stdout_with(&["read-tree", from], &env)?;
-        self.git_with_stdin(args, input, &env)?;
-        let tree = self.git_stdout_with(&["write-tree"], &env)?;
-        Ok(tree.to_str_lossy().trim().to_owned())
+        with_temporary_index(|env| {
+            self.git_stdout_with(&["read-tree", from], env)?;
+            self.git_with_stdin(args, input, env)?;
+            let tree = self.git_stdout_with(&["write-tree"], env)?;
+            Ok(tree.to_str_lossy().trim().to_owned())
+        })
     }
 
     /// Runs `steps`, with what `editor` finds, poorgit's executable, as the sequence editor of a
@@ -393,8 +384,7 @@ impl Repo {
             PatchStep::Stash(message) => self.stash_push(StashKind::Tracked, message)?,
             PatchStep::StashPop => self.stash_pop(0)?,
             PatchStep::Rebase {
-                base,
-                edit,
+                stop: RebaseStop { base, edit },
                 keep_emptied,
             } => {
                 let editor = editor()?;
@@ -599,8 +589,7 @@ mod tests {
 
     fn rebase_step(keep_emptied: bool) -> PatchStep {
         PatchStep::Rebase {
-            base: Some("base".into()),
-            edit: TodoEdit::Break(Vec::new()),
+            stop: stop(),
             keep_emptied,
         }
     }

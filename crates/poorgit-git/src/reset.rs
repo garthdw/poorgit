@@ -9,8 +9,11 @@ use gix::bstr::{BString, ByteSlice as _};
 use gix::index::entry::{Flags, Mode};
 
 use crate::commit_files::DELETED;
-use crate::discard::{exists, is_directory, is_git_dir, nul_separated};
-use crate::{DiscardLoss, DiscardPlan, Discards, File, Operation, Repo, parse_porcelain};
+use crate::discard::{exists, is_directory, is_git_dir, loss, nul_separated};
+use crate::{
+    DiscardLoss, DiscardPlan, Discards, File, Operation, Repo, parse_porcelain,
+    with_temporary_index,
+};
 
 /// What a reset moves besides `HEAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,13 +286,7 @@ impl Repo {
         if paths.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let directory = tempfile::tempdir().context("couldn't make a directory for an index")?;
-        let index_file = directory.path().join("index");
-        let index_file = index_file.to_string_lossy();
-        let env = [("GIT_INDEX_FILE", index_file.as_ref())];
-        self.git_stdout_with(&["read-tree", commit], &env)?;
-        let committed = self.git_on_paths_with(&["ls-files", "-z", "--"], paths, &env)?;
-        let committed: BTreeSet<&[u8]> = nul_separated(&committed).collect();
+
         let diff = [
             "-c",
             // Or files with only another time than in the index are listed.
@@ -302,7 +299,14 @@ impl Repo {
             "--ignore-submodules",
             "--",
         ];
-        let differing = self.git_on_paths_with(&diff, paths, &env)?;
+        let (committed, differing) = with_temporary_index(|env| {
+            self.git_stdout_with(&["read-tree", commit], env)?;
+            Ok((
+                self.git_on_paths_with(&["ls-files", "-z", "--"], paths, env)?,
+                self.git_on_paths_with(&diff, paths, env)?,
+            ))
+        })?;
+        let committed: BTreeSet<&[u8]> = nul_separated(&committed).collect();
         let differing: BTreeSet<&[u8]> = nul_separated(&differing).collect();
         let index = self.repo.index_or_empty()?;
         let mut changed = BTreeSet::new();
@@ -326,12 +330,7 @@ impl Repo {
 
     /// The repository that `path` is in, or the first that is in it, other than this one.
     fn repository_at(&self, path: &Path) -> Result<Option<PathBuf>> {
-        let above = path
-            .ancestors()
-            .skip(1)
-            .take_while(|parent| *parent != self.workdir)
-            .find(|parent| is_repository(parent));
-        match above {
+        match self.parents(path).find(|parent| is_repository(parent)) {
             Some(above) => Ok(Some(above.to_owned())),
             None => repository_within(path),
         }
@@ -350,15 +349,6 @@ const STATUS: [&str; 6] = [
 
 fn paths(files: &[File]) -> impl Iterator<Item = &BString> {
     files.iter().map(|file| &file.path)
-}
-
-/// The `kind` of loss that losing `paths` is, if there are any.
-fn loss<'a>(
-    kind: fn(Vec<String>) -> DiscardLoss,
-    paths: impl IntoIterator<Item = &'a BString>,
-) -> Option<DiscardLoss> {
-    let paths: Vec<String> = paths.into_iter().map(ToString::to_string).collect();
-    (!paths.is_empty()).then(|| kind(paths))
 }
 
 /// Whether `directory` has a repository checked out in it, or is a git dir.
