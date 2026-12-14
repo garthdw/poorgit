@@ -1304,11 +1304,17 @@ fn edit_command(
     Ok(os.edit(&config::user_shell(), &editor, &paths, line))
 }
 
+/// Runs `job` on a thread that quitting doesn't wait for, as it does for tokio's blocking ones: for
+/// what may be slow, such as the network, and loses nothing by being cut off.
+fn spawn_detached(job: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(job);
+}
+
 /// Runs `command` in the user's shell while poorgit carries on, saying so if it fails.
 fn run_in_background(sender: &Sender, command: String) {
     let sender = sender.clone();
-    // Not one of tokio's threads, which quitting would wait for: the command may be an editor.
-    std::thread::spawn(move || {
+    // The command may be an editor.
+    spawn_detached(move || {
         // Not a pipe, which an application the command leaves running would hold open, and be
         // killed for writing to once poorgit quits.
         let result = tempfile::tempfile()
@@ -2682,18 +2688,23 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn quits_while_an_editor_is_open() -> Result<()> {
-        let (channel, _receiver) = mpsc::unbounded_channel();
+    /// Checks that poorgit quits without waiting for what `start` starts, which takes 3 seconds.
+    fn assert_quits_during(start: impl FnOnce()) -> Result<()> {
         let runtime = tokio::runtime::Runtime::new()?;
         runtime.block_on(async {
-            run_in_background(&Sender { channel, repo: 0 }, "sleep 3".into());
+            start();
             tokio::time::sleep(Duration::from_millis(200)).await;
         });
         let quitting = Instant::now();
         drop(runtime);
         assert!(quitting.elapsed() < Duration::from_secs(2));
         Ok(())
+    }
+
+    #[test]
+    fn quits_while_an_editor_is_open() -> Result<()> {
+        let (channel, _receiver) = mpsc::unbounded_channel();
+        assert_quits_during(|| run_in_background(&Sender { channel, repo: 0 }, "sleep 3".into()))
     }
 
     #[test]
