@@ -41,7 +41,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 use crate::app::{
     AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, DiffRequest,
     DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message, Mouse, OfDiff,
-    PaneFile, RebaseFailure, RebaseOp, RemoteOp, Snapshot, Source, StagedFile, StashOp,
+    PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, Source, StashOp,
     SyncFailure, SyncOp, TagOp, Version, commit_status,
 };
 use crate::command_log;
@@ -1346,29 +1346,103 @@ fn send(sender: &Sender, message: Message) {
     }
 }
 
-/// Stages `files`' lines, or unstages those on the staged side, from each file's plain diff. Every
-/// file's patch is built before any is applied, so that lines that can't be found leave every
-/// file as it was.
-fn stage(repo: &Repo, git: &config::Git, files: &[StagedFile]) -> Result<()> {
+/// The selected lines of a file, found again in its plain `diff`.
+struct FoundLines<'a> {
+    file: &'a PaneFile,
+    diff: String,
+    staging: Staging,
+}
+
+/// Finds the lines of `files` in each file's plain diff, for a patch of them to be applied, in
+/// reverse where `reverse` says so of their side. Fails if those of any file are gone, so that
+/// every file can be left as it was.
+fn find_lines<'a>(
+    repo: &Repo,
+    git: &config::Git,
+    files: &'a [SelectedLines],
+    reverse: impl Fn(DiffSide) -> bool,
+) -> Result<Vec<FoundLines<'a>>> {
     let options = diff_options(None, git);
-    let mut stagings = Vec::new();
-    for StagedFile { file, lines } in files {
-        let diff = repo.plain_diff(&file.paths(), file.side, &options)?;
-        let path = file.path.to_str().with_context(|| {
-            format!("can't stage lines of {}, whose path isn't UTF-8", file.path)
-        })?;
-        let reverse = file.side == DiffSide::Staged;
-        let staging = poorgit_diff::staging(&diff, lines, path, reverse)
-            .with_context(|| format!("{path} has changed since its diff was shown"))?;
-        stagings.push((file, staging));
-    }
-    for (file, staging) in stagings {
+    files
+        .iter()
+        .map(|SelectedLines { file, lines }| {
+            let diff = repo.plain_diff(&file.paths(), file.side, &options)?;
+            let path = file.path.to_str().with_context(|| {
+                format!(
+                    "can't make a patch of lines of {}, whose path isn't UTF-8",
+                    file.path
+                )
+            })?;
+            let staging = poorgit_diff::staging(&diff, lines, path, reverse(file.side))
+                .with_context(|| format!("{path} has changed since its diff was shown"))?;
+            Ok(FoundLines {
+                file,
+                diff,
+                staging,
+            })
+        })
+        .collect()
+}
+
+/// Stages the lines of `files`, or unstages those on the staged side.
+fn stage(repo: &Repo, git: &config::Git, files: &[SelectedLines]) -> Result<()> {
+    let is_staged = |side| side == DiffSide::Staged;
+    for FoundLines { file, staging, .. } in find_lines(repo, git, files, is_staged)? {
         match staging {
             Staging::WholeFile => stage_whole_file(repo, file)?,
-            Staging::Lines(patch) => repo.apply_to_index(&patch, file.side == DiffSide::Staged)?,
+            Staging::Lines(patch) => repo.apply_to_index(&patch, is_staged(file.side))?,
         }
     }
     Ok(())
+}
+
+/// What discarding the lines of `files` from the working tree takes.
+struct LinesDiscard {
+    /// Makes the changes to discard.
+    patch: String,
+    /// The files that go whole, of which the index has only that they are to be added.
+    new: Vec<BString>,
+}
+
+fn plan_discarding_lines(
+    repo: &Repo,
+    git: &config::Git,
+    files: &[SelectedLines],
+) -> Result<LinesDiscard> {
+    let mut discard = LinesDiscard {
+        patch: String::new(),
+        new: Vec::new(),
+    };
+    for FoundLines {
+        file,
+        diff,
+        staging,
+    } in find_lines(repo, git, files, |_| true)?
+    {
+        let path = &file.path;
+        if repo.is_submodule(path.as_bstr())? {
+            anyhow::bail!(
+                "{path} is a submodule. Discard its changes from the files panel instead."
+            );
+        }
+        match staging {
+            // Unlike a patch of its lines, git's own says whether the file is new, deleted, renamed
+            // or of another mode.
+            Staging::WholeFile => {
+                let mut header = diff.lines().take_while(|line| !line.starts_with("@@"));
+                if file.side == DiffSide::Unstaged
+                    && header.any(|line| {
+                        line.starts_with("new file mode ") || line.starts_with("rename to ")
+                    })
+                {
+                    discard.new.push(path.clone());
+                }
+                discard.patch.push_str(&diff);
+            }
+            Staging::Lines(patch) => discard.patch.push_str(&patch),
+        }
+    }
+    Ok(discard)
 }
 
 /// Stages `stagings`, or unstages those on the staged side, with the patches the `renderer`'s
@@ -1656,6 +1730,27 @@ fn discard(
             }
             started();
             repo.carry_out(&plan)?;
+        }
+        DiscardOp::Lines { files, ask } => {
+            let LinesDiscard { patch, new } = plan_discarding_lines(repo, git, files)?;
+            if *ask {
+                let paths = files.iter().map(|file| file.file.path.to_string());
+                let losses = vec![DiscardLoss::Lines {
+                    paths: paths.collect(),
+                    patch: patch.clone(),
+                }];
+                if accepted.is_empty() {
+                    return Ok(losses);
+                }
+                // Asking again wouldn't tell what is different.
+                anyhow::ensure!(
+                    accepted == losses,
+                    "The changes are different from those you were asked about. Nothing was \
+                     discarded."
+                );
+            }
+            started();
+            repo.discard_patch(&patch, &new)?;
         }
         DiscardOp::Submodule(path) => {
             started();
@@ -3309,8 +3404,8 @@ mod tests {
         }
     }
 
-    fn file(path: &str, side: DiffSide, lines: Vec<ChangeLine>) -> StagedFile {
-        StagedFile {
+    fn file(path: &str, side: DiffSide, lines: Vec<ChangeLine>) -> SelectedLines {
+        SelectedLines {
             file: PaneFile {
                 path: path.into(),
                 previous_path: None,
@@ -3420,6 +3515,20 @@ mod tests {
     }
 
     #[test]
+    fn stages_and_unstages_a_line_that_ends_in_a_carriage_return() -> Result<()> {
+        let (dir, repo) = repo_with("one\r\ntwo\r\n", "one\r\nADD1\r\nADD2\r\ntwo\r\n")?;
+        let git_config = config::Git::default();
+        for (side, index) in [
+            (DiffSide::Unstaged, "one\r\nADD1\r\ntwo\r\n"),
+            (DiffSide::Staged, "one\r\ntwo\r\n"),
+        ] {
+            stage(&repo, &git_config, &[file("file1", side, vec![added(2)])])?;
+            assert_eq!(git(dir.path(), &["show", ":file1"])?, index);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn stages_part_of_a_block_of_changes() -> Result<()> {
         let before = "a\nold1\nold2\nold3\nz\n";
         let after = "a\nnew1\nnew2\nnew3\nz\n";
@@ -3514,6 +3623,188 @@ mod tests {
             TEN,
             "the first left alone too"
         );
+        Ok(())
+    }
+
+    /// Discards the lines of `files`, as confirmed if it is to `ask`.
+    fn discard_lines(repo: &Repo, files: Vec<SelectedLines>, ask: bool) -> Result<()> {
+        let op = DiscardOp::Lines { files, ask };
+        let git_config = config::Git::default();
+        let losses = discard(repo, &git_config, &op, &[], || ())?;
+        assert_eq!(losses.is_empty(), !ask);
+        if ask {
+            assert_eq!(discard(repo, &git_config, &op, &losses, || ())?, []);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn discards_a_line_then_a_hunk_and_leaves_the_index() -> Result<()> {
+        let staged = "one\nSTAGED\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+        let (dir, repo) = repo_with("one\ntwo\nthree\nfour\nfive\nsix\nseven\n", staged)?;
+        git(dir.path(), &["add", "file1"])?;
+        let on_disk = dir.path().join("file1");
+        std::fs::write(
+            &on_disk,
+            "one\nSTAGED\ntwo\nADD1\nADD2\nthree\nfour\nfive\nsix\nSEVEN\n",
+        )?;
+        discard_lines(
+            &repo,
+            vec![file("file1", DiffSide::Unstaged, vec![added(4)])],
+            true,
+        )?;
+        assert_eq!(
+            std::fs::read_to_string(&on_disk)?,
+            "one\nSTAGED\ntwo\nADD2\nthree\nfour\nfive\nsix\nSEVEN\n"
+        );
+        discard_lines(
+            &repo,
+            vec![file(
+                "file1",
+                DiffSide::Unstaged,
+                vec![deleted(8), added(9)],
+            )],
+            false,
+        )?;
+        assert_eq!(
+            std::fs::read_to_string(&on_disk)?,
+            "one\nSTAGED\ntwo\nADD2\nthree\nfour\nfive\nsix\nseven\n"
+        );
+        assert_eq!(git(dir.path(), &["show", ":file1"])?, staged);
+        Ok(())
+    }
+
+    #[test]
+    fn discards_every_line_of_a_file_as_the_file() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let two = vec![added(1), added(2)];
+        for (script, path, side, lines) in [
+            (
+                "printf 'a\\nb\\n' > new",
+                "new",
+                DiffSide::Untracked,
+                two.clone(),
+            ),
+            (
+                "printf 'a\\nb\\n' > new; git add -N new",
+                "new",
+                DiffSide::Unstaged,
+                two.clone(),
+            ),
+            (
+                "rm file1",
+                "file1",
+                DiffSide::Unstaged,
+                vec![deleted(1), deleted(2)],
+            ),
+            // Not as the patch of a new file, which would delete it.
+            (
+                "printf 'a\\nb\\n' > empty",
+                "empty",
+                DiffSide::Unstaged,
+                two,
+            ),
+        ] {
+            let (dir, repo) = repo_with("one\ntwo\n", "one\ntwo\n")?;
+            let sh = |script: &str| -> Result<()> {
+                let status = std::process::Command::new("sh")
+                    .args(["-ec", script])
+                    .current_dir(dir.path())
+                    .envs(poorgit_git::test_support::ISOLATED)
+                    .status()?;
+                anyhow::ensure!(status.success(), "{script} failed");
+                Ok(())
+            };
+            sh("chmod +x file1; : > empty; git add .; git commit -qm two")?;
+            sh(script)?;
+            discard_lines(&repo, vec![file(path, side, lines)], true)?;
+            assert_eq!(git(dir.path(), &["status", "--short"])?, "", "{script}");
+            assert!(!dir.path().join("new").exists(), "{script}");
+            let mode = std::fs::metadata(dir.path().join("file1"))?.permissions();
+            assert_eq!(mode.mode() & 0o111, 0o111, "{script}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn discards_part_of_new_and_deleted_files() -> Result<()> {
+        let (dir, repo) = repo_with("one\ntwo\nthree\n", "")?;
+        std::fs::remove_file(dir.path().join("file1"))?;
+        std::fs::write(dir.path().join("new"), "a\nb\nc\n")?;
+        discard_lines(
+            &repo,
+            vec![
+                file("file1", DiffSide::Unstaged, vec![deleted(2)]),
+                file("new", DiffSide::Untracked, vec![added(2)]),
+            ],
+            true,
+        )?;
+        let read = |name| std::fs::read_to_string(dir.path().join(name));
+        assert_eq!(read("file1")?, "two\n");
+        assert_eq!(read("new")?, "a\nc\n");
+        Ok(())
+    }
+
+    #[test]
+    fn puts_back_what_there_was_whatever_the_whitespace() -> Result<()> {
+        let before = "one\r\ntwo  \r\nthree\r\n";
+        let (dir, repo) = repo_with(before, "one\r\nTWO\r\nthree\r\n")?;
+        git(dir.path(), &["config", "apply.whitespace", "fix"])?;
+        let lines = vec![deleted(2), added(2)];
+        discard_lines(&repo, vec![file("file1", DiffSide::Unstaged, lines)], true)?;
+        assert_eq!(std::fs::read_to_string(dir.path().join("file1"))?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn discards_nothing_that_wasnt_asked_about() -> Result<()> {
+        let (dir, repo) = repo_with("one\ntwo\n", "one\nTWO\n")?;
+        let new = dir.path().join("new");
+        std::fs::write(&new, "a\n")?;
+        let git_config = config::Git::default();
+        let op = DiscardOp::Lines {
+            files: vec![
+                file("file1", DiffSide::Unstaged, vec![deleted(2), added(2)]),
+                file("new", DiffSide::Untracked, vec![added(1)]),
+            ],
+            ask: true,
+        };
+        let losses = discard(&repo, &git_config, &op, &[], || ())?;
+        assert!(
+            matches!(&losses[..], [DiscardLoss::Lines { paths, .. }] if paths == &["file1", "new"])
+        );
+        std::fs::write(&new, "b\n")?;
+        let error = discard(&repo, &git_config, &op, &losses, || ())
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some(
+                "The changes are different from those you were asked about. Nothing was discarded."
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&new)?, "b\n");
+        let file1 = std::fs::read_to_string(dir.path().join("file1"))?;
+        assert_eq!(file1, "one\nTWO\n", "the file that hasn't changed too");
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_to_discard_the_lines_of_a_submodule() -> Result<()> {
+        let (dir, repo) = repo_with("one\n", "one\n")?;
+        let commit = ["commit", "-q", "--allow-empty", "-m", "inner"];
+        let inner = dir.path().join("inner");
+        git(dir.path(), &["init", "-q", "inner"])?;
+        git(&inner, &commit)?;
+        git(dir.path(), &["add", "inner"])?;
+        git(&inner, &commit)?;
+        let checked_out = git(&inner, &["rev-parse", "HEAD"])?;
+        let lines = vec![deleted(1), added(1)];
+        let files = vec![file("inner", DiffSide::Unstaged, lines)];
+        let error = discard_lines(&repo, files, true).err();
+        assert!(error.is_some_and(|error| error.to_string().contains("is a submodule")));
+        assert_eq!(git(&inner, &["rev-parse", "HEAD"])?, checked_out);
         Ok(())
     }
 

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use poorgit_config::Key;
+use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Resolution,
@@ -266,6 +267,8 @@ pub enum Confirmed {
         hash: String,
         paths: Vec<BString>,
     },
+    /// Takes these lines, which aren't those of the custom patch, out of their commit.
+    DiscardLinesFromCommit(CustomPatch),
     /// Does `op`, losing what is `accepted`, if `HEAD` is still at commit `head`.
     LosingRebase {
         op: RebaseOp,

@@ -46,6 +46,7 @@ Press `0` to focus the diff. poorgit selects the first *change unit*: the smalle
 | `<space>` | Stage the selection. |
 | `s` | Stage the whole entity, whatever you selected in it. |
 | `u` | Stage the change unit. |
+| `d` | Discard the selected lines. In the staged pane, unstage the selection. |
 | `<shift+down>` | Extend the selection. |
 | `<tab>` | Go to the staged pane, where the same keys unstage. |
 

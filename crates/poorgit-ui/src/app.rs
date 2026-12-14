@@ -148,6 +148,8 @@ pub enum Action {
     ToggleStagedAll,
     StageEntity,
     StageChangeUnit,
+    /// Discards the selected lines, or unstages them in the staged pane.
+    DiscardLines,
     ShowConsumers,
     Select(Move),
     ScrollUpMain,
@@ -394,7 +396,7 @@ impl Action {
             Action::FastForward => "Fast-forward",
             Action::RebaseOntoBranch => "Rebase branch",
             Action::MergeIntoCurrentBranch => "Merge",
-            Action::DiscardChanges | Action::DiscardCommitFiles => "Discard",
+            Action::DiscardChanges | Action::DiscardCommitFiles | Action::DiscardLines => "Discard",
             Action::ResetOptions | Action::ResetToSelected => "Reset",
             Action::ResetToUpstream => "View upstream reset options",
             Action::AmendAttribute => "Amend commit attribute",
@@ -726,9 +728,9 @@ impl PaneFile {
     }
 }
 
-/// Change lines of one file to stage, or to unstage when they are on the staged side.
+/// The change lines of one file that are selected, on the side that `file` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StagedFile {
+pub struct SelectedLines {
     pub file: PaneFile,
     pub lines: Vec<ChangeLine>,
 }
@@ -742,9 +744,9 @@ pub struct EntityStaging {
     pub units: Vec<u32>,
 }
 
-/// Staging to start, and the row it goes from, whose place among the changes the selection
-/// carries on from.
-struct StageAction {
+/// Staging of entities to start, and the row it goes from, whose place among the changes the
+/// selection carries on from.
+struct EntityStage {
     effect: Effect,
     from: usize,
 }
@@ -785,6 +787,7 @@ const REDOING: &str = "Redoing";
 const REBASING: &str = "Rebasing";
 const BRANCH_GONE: &str = "The branch is gone";
 const COMMIT_CHANGED: &str = "The commit has changed since";
+const RESETS_PATCH: &str = "\n\nNote: This will reset the active custom patch!";
 const PATCH_COMMIT_GONE: &str = "The patch's commit isn't among the commits";
 const COMMIT_GONE: &str = "That commit isn't among the commits any more";
 const CONFLICTS: &str = "Conflicts!";
@@ -1520,7 +1523,7 @@ pub enum Effect {
     /// Asks the renderer's `consumersCommand`.
     FindConsumers(ConsumersRequest),
     /// Stages or unstages these lines, all of them or none.
-    Stage(Vec<StagedFile>),
+    Stage(Vec<SelectedLines>),
     /// Stages or unstages these entities and units, one after the other, with the
     /// `entityPatchCommand` of the renderer at this index.
     StageEntities {
@@ -2415,7 +2418,10 @@ impl App {
                 });
                 return vec![];
             }
-            Err(error) => self.alert(error),
+            Err(error) => {
+                self.carry_on = None;
+                self.alert(error);
+            }
         }
         vec![Effect::Refresh]
     }
@@ -2684,6 +2690,18 @@ impl App {
                 }
                 if let RebaseOp::DeleteUpdateRefs { references, .. } = &op {
                     self.commits.list.shrink_range(references.len());
+                }
+                // The lines taken out of the commit are gone from its diff.
+                if self.main_focused
+                    && matches!(
+                        &op,
+                        RebaseOp::Patch {
+                            op: PatchOp::Remove(_),
+                            ..
+                        }
+                    )
+                {
+                    self.carry_on_from(None);
                 }
                 // As lazygit, pasted commits are no longer marked once the paste lands;
                 // one that stopped for conflicts leaves them, to paste again if aborted.
@@ -3026,6 +3044,12 @@ impl App {
                         Action::Select(Move::ExtendDown),
                     ),
                 ])
+                .chain(
+                    (self.diffs_files()
+                        || self.shows_commit_diff()
+                        || self.patch_source(PaneId::Main).is_some())
+                    .then_some((&universal.remove, Action::DiscardLines)),
+                )
                 .chain(commit_keys)
                 .chain(self.shows_commit_diff().then_some((
                     &keys.commits.open_pull_request_in_browser,
@@ -3098,6 +3122,8 @@ impl App {
             Action::Stage if self.patch_source(PaneId::Main).is_some() => {
                 Some("Toggle lines in patch")
             }
+            Action::Stage | Action::DiscardLines if staged => Some("Unstage"),
+            Action::DiscardLines if !self.diffs_files() => Some("Remove lines from commit"),
             Action::StageEntity if staged => Some("Unstage entity"),
             Action::StageChangeUnit if staged => Some("Unstage change unit"),
             Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
@@ -3580,7 +3606,7 @@ impl App {
 
     /// Why `action` can't be done to what is selected, which leaves its key out of the options
     /// bar.
-    fn refusal(&self, action: Action) -> Option<&'static str> {
+    pub fn refusal(&self, action: Action) -> Option<&'static str> {
         let acts_on_one = matches!(
             action,
             Action::Reword
@@ -3719,15 +3745,12 @@ impl App {
             }
             Action::DiscardCommitFiles => {
                 let commit_files = self.commit_files.as_ref()?;
-                if !commit_files.can_rebase || self.position_of(&commit_files.hash).is_none() {
-                    Some("Changes can only be discarded from local commits")
-                } else {
-                    (self.operation.is_some()).then_some(
-                        "You cannot build a patch or run patch commands while in a merging or \
-                         rebasing state",
-                    )
-                }
+                self.discard_from_commit_refusal(&commit_files.hash, commit_files.can_rebase)
             }
+            Action::DiscardLines if !self.diffs_files() => match self.patch_source(PaneId::Main) {
+                Some(source) => self.discard_from_commit_refusal(&source.commit, source.can_rebase),
+                None => Some("Changes cannot be discarded from a multiselection of commits"),
+            },
             Action::EditFiles if self.list_len(self.focused) > 0 => self
                 .selected_files()
                 .is_empty()
@@ -3846,6 +3869,7 @@ impl App {
             Action::ToggleStagedAll => return self.toggle_staged(&[self.files.root()]),
             Action::StageEntity => return self.stage_by_entity(false),
             Action::StageChangeUnit => return self.stage_by_entity(true),
+            Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
             Action::PrevItem | Action::NextItem => {
                 let scroll_off = self.config.gui.scroll_off();
@@ -6007,7 +6031,7 @@ impl App {
                           you may need to resolve conflicts."
             .to_owned();
         if self.patch.is_some() {
-            prompt.push_str("\n\nNote: This will reset the active custom patch!");
+            prompt.push_str(RESETS_PATCH);
         }
         self.confirm(
             "Discard file changes",
@@ -6016,13 +6040,55 @@ impl App {
         );
     }
 
-    /// Takes the changes to the files at `paths` out of commit `hash`.
-    fn discard_from_commit(&mut self, hash: String, paths: Vec<BString>) -> Vec<Effect> {
-        let Some(index) = self.position_of(&hash) else {
+    /// Why changes can't be discarded from commit `hash`, which may be rebased if `can_rebase`.
+    fn discard_from_commit_refusal(&self, hash: &str, can_rebase: bool) -> Option<&'static str> {
+        if !can_rebase || self.position_of(hash).is_none() {
+            Some("Changes can only be discarded from local commits")
+        } else {
+            (self.operation.is_some()).then_some(
+                "You cannot build a patch or run patch commands while in a merging or rebasing \
+                 state",
+            )
+        }
+    }
+
+    /// Asks before taking the lines the main pane has selected out of the commit at `source`, as
+    /// the fork's `CommitDiffActions.DiscardSelection`.
+    fn confirm_discarding_commit_lines(&mut self, source: PatchSource) {
+        let pane = self.pane(PaneId::Main);
+        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+            return;
+        };
+        let mut lines = CustomPatch::new(source.commit, source.can_rebase);
+        for (path, changes) in shown.changes_by_file(selection) {
+            lines.set_lines(&path, &changes, true);
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let mut prompt =
+            "Are you sure you want to discard the selected lines from this commit?".to_owned();
+        if self.patch.is_some() {
+            prompt.push_str(RESETS_PATCH);
+        }
+        self.confirm(
+            "Discard lines from commit",
+            prompt,
+            Confirmed::DiscardLinesFromCommit(lines),
+        );
+    }
+
+    /// Takes changes out of commit `hash` by the rebase that `op` gives for where it stops.
+    fn discard_from_commit(
+        &mut self,
+        hash: &str,
+        op: impl FnOnce(RebaseStop) -> RebaseOp,
+    ) -> Vec<Effect> {
+        let Some(index) = self.position_of(hash) else {
             return self.refuse("The commit has changed since; nothing was discarded");
         };
         match self.rebase_stop(index) {
-            Ok(stop) => self.start_rebase(RebaseOp::DiscardFromCommit { hash, stop, paths }),
+            Ok(stop) => self.start_rebase(op(stop)),
             Err(refused) => self.refuse(refused),
         }
     }
@@ -7107,6 +7173,9 @@ impl App {
             DiscardOp::Worktree(path) => {
                 self.start_on(DELETING, vec![Item::Worktree(path.clone())]);
             }
+            DiscardOp::Lines { ask, .. } if !ask || !accepted.is_empty() => {
+                self.carry_on_from(None);
+            }
             _ => {}
         }
         vec![Effect::Discard { op, accepted }]
@@ -7942,19 +8011,51 @@ impl App {
             .map(|selection| selection.blocks())
             && let Ok(stage) = self.entity_stage(blocks == Blocks::Hunks)
         {
-            return self.start_staging(stage);
+            return self.start_staging_entities(stage);
         }
         // A patch is placed by its context lines; without them git can't apply it.
         if self.config.git.diff_context_size == 0 {
             return self.refuse_without_context("Staging or unstaging changes");
         }
-        match self.line_stage() {
-            Ok(Some(stage)) => self.start_staging(stage),
-            Ok(None) => vec![],
+        match self.selected_lines() {
+            Ok(files) if files.is_empty() => vec![],
+            Ok(files) => {
+                self.carry_on_from(None);
+                vec![Effect::Stage(files)]
+            }
             Err(error) => {
                 self.notice = Some(error);
                 vec![]
             }
+        }
+    }
+
+    /// Discards the lines the focused pane has selected, from the working tree or the commit whose
+    /// diff it is, or in the staged pane unstages what it has, which loses nothing.
+    fn discard_lines(&mut self) -> Vec<Effect> {
+        if self.focused_pane == PaneId::Secondary {
+            return self.stage();
+        }
+        if let Some(source) = self.patch_source(PaneId::Main) {
+            if self.config.git.diff_context_size == 0 {
+                return self.refuse_without_context("Removing lines from a commit");
+            }
+            self.confirm_discarding_commit_lines(source);
+            return vec![];
+        }
+        if self.carry_on.is_some() {
+            return vec![];
+        }
+        if self.config.git.diff_context_size == 0 {
+            return self.refuse_without_context("Discarding changes");
+        }
+        match self.selected_lines() {
+            Ok(files) if files.is_empty() => vec![],
+            Ok(files) => {
+                let ask = !self.config.gui.skip_discard_change_warning;
+                self.discard(DiscardOp::Lines { files, ask }, Vec::new())
+            }
+            Err(error) => self.refuse(error),
         }
     }
 
@@ -7965,7 +8066,7 @@ impl App {
             return vec![];
         }
         match self.entity_stage(by_unit) {
-            Ok(stage) => self.start_staging(stage),
+            Ok(stage) => self.start_staging_entities(stage),
             Err(error) => {
                 self.notice = Some(error);
                 vec![]
@@ -8136,7 +8237,19 @@ impl App {
                 self.continue_operation(operation, stage)
             }
             Confirmed::Discard { op, accepted } => self.discard(op, accepted),
-            Confirmed::DiscardFromCommit { hash, paths } => self.discard_from_commit(hash, paths),
+            Confirmed::DiscardFromCommit { hash, paths } => {
+                self.discard_from_commit(&hash.clone(), |stop| RebaseOp::DiscardFromCommit {
+                    hash,
+                    stop,
+                    paths,
+                })
+            }
+            Confirmed::DiscardLinesFromCommit(lines) => {
+                self.discard_from_commit(&lines.commit.clone(), |stop| RebaseOp::Patch {
+                    patch: lines,
+                    op: PatchOp::Remove(stop),
+                })
+            }
             Confirmed::LosingRebase { op, accepted, head } => {
                 if self.head_commit() == head.as_deref() {
                     self.start_losing_rebase(op, accepted)
@@ -8497,34 +8610,30 @@ impl App {
         }
     }
 
-    /// The change lines the focused pane has selected, by file, or `None` when it has none.
-    fn line_stage(&self) -> Result<Option<StageAction>, String> {
+    /// The change lines the focused pane has selected, by file.
+    fn selected_lines(&self) -> Result<Vec<SelectedLines>, String> {
         let id = self.focused_pane;
         let pane = self.pane(id);
         let (Some(selection), Some(shown), Some(node)) =
             (pane.selection, &pane.shown, self.selected_node())
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let files = shown
+        shown
             .changes_by_file(selection)
             .into_iter()
             .map(|(path, lines)| {
-                Ok(StagedFile {
+                Ok(SelectedLines {
                     file: pane_file(node, id, &path)?,
                     lines,
                 })
             })
-            .collect::<Result<Vec<_>, String>>()?;
-        Ok((!files.is_empty()).then(|| StageAction {
-            effect: Effect::Stage(files),
-            from: selection.rows().start,
-        }))
+            .collect()
     }
 
     /// The entities, or `by_unit` the change units, of the focused pane's selected rows, as the
     /// renderer that drew them says, with that renderer's `entityPatchCommand` to stage them.
-    fn entity_stage(&self, by_unit: bool) -> Result<StageAction, String> {
+    fn entity_stage(&self, by_unit: bool) -> Result<EntityStage, String> {
         let id = self.focused_pane;
         let pane = self.pane(id);
         let renderer = self
@@ -8551,7 +8660,7 @@ impl App {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(StageAction {
+        Ok(EntityStage {
             effect: Effect::StageEntities { renderer, stagings },
             // The rows of the unit or entity above the selection go with it.
             from: selection::entity_target_start(
@@ -8562,20 +8671,24 @@ impl App {
         })
     }
 
-    /// Starts `stage`, remembering the place among the changes of the row it goes from, to
-    /// carry on there.
-    fn start_staging(&mut self, stage: StageAction) -> Vec<Effect> {
-        let Some(selection) = self.pane(self.focused_pane).selection else {
-            return vec![];
-        };
-        let mode = selection.carried_mode();
-        let rows = self.pane(self.focused_pane).select_rows();
-        self.carry_on = Some(CarryOn {
-            ordinal: selection::change_ordinal(&rows, stage.from, mode),
-            mode,
-            swaps: None,
-        });
+    fn start_staging_entities(&mut self, stage: EntityStage) -> Vec<Effect> {
+        self.carry_on_from(Some(stage.from));
         vec![stage.effect]
+    }
+
+    /// Remembers the place among the changes of the row `from`, or else of the first one
+    /// selected, for the selection to carry on there once the changes selected are gone.
+    fn carry_on_from(&mut self, from: Option<usize>) {
+        let pane = self.pane(self.focused_pane);
+        self.carry_on = pane.selection.map(|selection| {
+            let mode = selection.carried_mode();
+            let from = from.unwrap_or(selection.rows().start);
+            CarryOn {
+                ordinal: selection::change_ordinal(&pane.select_rows(), from, mode),
+                mode,
+                swaps: None,
+            }
+        });
     }
 
     /// Once `pane` shows the diff as staging left it, and has focus, puts the selection on the
@@ -9129,6 +9242,10 @@ impl App {
             return false;
         }
         self.main_focused = false;
+        // The diff of a commit as it was isn't rendered again, so it wouldn't be taken up.
+        if !self.diffs_files() {
+            self.carry_on = None;
+        }
         if let Some(browsing) = self.browsing_renderer.take() {
             self.renderer = browsing;
         }
@@ -10732,6 +10849,11 @@ pub enum DiscardOp {
         files: Vec<File>,
         directories: Vec<BString>,
     },
+    /// These lines of the working tree's diff, once confirmed if it is to `ask`.
+    Lines {
+        files: Vec<SelectedLines>,
+        ask: bool,
+    },
     /// The uncommitted changes of the submodule at this path.
     Submodule(String),
     /// The linked worktree at this path, in full.
@@ -10784,6 +10906,10 @@ fn losing_popup(then: Confirmed) -> Popup {
             "Checkout file",
             "Checking this out also discards the following.",
         ),
+        Confirmed::Discard {
+            op: DiscardOp::Lines { .. },
+            ..
+        } => ("Discard lines", "This discards the following for good."),
         Confirmed::Discard {
             op: op @ DiscardOp::Reset(_),
             ..
@@ -10854,6 +10980,9 @@ fn losing_popup(then: Confirmed) -> Popup {
             }
             DiscardLoss::Operation(operation) => {
                 format!("- {}, which ends", operation_words(*operation).name)
+            }
+            DiscardLoss::Lines { paths, .. } => {
+                format!("- the selected lines of: {}", first_of(paths, ", "))
             }
             DiscardLoss::Overwritten(paths) => {
                 format!(
@@ -13364,7 +13493,7 @@ index 3333333..2222222 100644
         );
         assert_eq!(
             effects,
-            [Effect::Stage(vec![StagedFile {
+            [Effect::Stage(vec![SelectedLines {
                 file: PaneFile {
                     path: "file1".into(),
                     previous_path: None,
@@ -13520,6 +13649,171 @@ diff --git a/file1 b/file1
                 "Staging or unstaging changes is not possible with a diff context size of 0. \
                  Increase the context using '}'."
             )
+        );
+    }
+
+    /// The popup's title and prompt, once the lines `effects` discard are found.
+    fn asked_to_discard(app: &mut App, effects: &[Effect]) -> (String, String) {
+        let [Effect::Discard { op, accepted }] = effects else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(accepted, &[]);
+        app.update(Message::Discarded {
+            op: op.clone(),
+            result: Ok(vec![DiscardLoss::Lines {
+                paths: vec!["file1".into()],
+                patch: "the patch".into(),
+            }]),
+        });
+        match &app.popup {
+            Some(Popup::Confirm { title, prompt, .. }) => (title.clone(), prompt.clone()),
+            popup => panic!("{popup:?}"),
+        }
+    }
+
+    #[test]
+    fn asks_then_discards_the_selected_line_and_carries_on_at_the_next_change() {
+        let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
+        let effects = key(&mut app, "d");
+        assert!(
+            matches!(
+                &effects[..],
+                [Effect::Discard { op: DiscardOp::Lines { files, ask: true }, .. }]
+                    if files[0].lines == [ChangeLine { line: 2, deleted: false }]
+                        && files[0].file.side == DiffSide::Unstaged
+            ),
+            "{effects:?}"
+        );
+        let (title, prompt) = asked_to_discard(&mut app, &effects);
+        assert_eq!(title, "Discard lines");
+        assert_eq!(
+            prompt,
+            "This discards the following for good. Are you sure?\n\n\
+             - the selected lines of: file1"
+        );
+        assert_eq!(key(&mut app, "<esc>"), []);
+        assert!(
+            app.carry_on.is_none(),
+            "what is selected can still be staged"
+        );
+
+        let effects = key(&mut app, "d");
+        asked_to_discard(&mut app, &effects);
+        let effects = key(&mut app, "<enter>");
+        let [Effect::Discard { op, accepted }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(key(&mut app, "d"), [], "the diff on screen is out of date");
+        let discarded = Message::Discarded {
+            op: op.clone(),
+            result: Ok(Vec::new()),
+        };
+        assert_eq!(app.update(discarded), [Effect::Refresh]);
+        let renders = snapshot(&mut app, vec![file(b" M", "file1")]);
+        let left = TWO_ADDITIONS_AND_A_CHANGE
+            .replace("+ADD1\n", "")
+            .replace("+1,6", "+1,5")
+            .replace("+9,4", "+8,4");
+        let request = render_into(&renders, PaneId::Main);
+        rendered(&mut app, &request, 0, text_rows(&left), true);
+        assert_eq!(selected(&app, PaneId::Main), Some((6..7, LINE)), "+ADD2");
+    }
+
+    #[test]
+    fn discards_lines_without_asking_if_configured() {
+        let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
+        app.config.gui.skip_discard_change_warning = true;
+        let effects = key(&mut app, "d");
+        let [
+            Effect::Discard {
+                op: op @ DiscardOp::Lines { ask: false, .. },
+                ..
+            },
+        ] = &effects[..]
+        else {
+            panic!("{effects:?}");
+        };
+        app.update(Message::Discarded {
+            op: op.clone(),
+            result: Err("it failed".into()),
+        });
+        assert!(matches!(&app.popup, Some(Popup::Alert { .. })));
+        key(&mut app, "<esc>");
+        assert!(matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]));
+    }
+
+    #[test]
+    fn stages_again_after_discarding_the_last_change() {
+        let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
+        app.config.gui.skip_discard_change_warning = true;
+        let effects = key(&mut app, "d");
+        let [Effect::Discard { op, .. }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        app.update(Message::Discarded {
+            op: op.clone(),
+            result: Ok(Vec::new()),
+        });
+        snapshot(&mut app, Vec::new());
+        let renders = snapshot(&mut app, vec![file(b" M", "file1")]);
+        let diff = || text_rows(TWO_ADDITIONS_AND_A_CHANGE);
+        rendered(
+            &mut app,
+            &render_into(&renders, PaneId::Main),
+            0,
+            diff(),
+            true,
+        );
+        if !app.main_focused {
+            let effects = key(&mut app, "0");
+            rendered(
+                &mut app,
+                &render_into(&effects, PaneId::Main),
+                0,
+                diff(),
+                true,
+            );
+        }
+        assert!(matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]));
+    }
+
+    #[test]
+    fn unstages_with_discards_key_in_the_staged_pane() {
+        let (mut app, effects) = app_with(vec![file(b"M ", "file1")]);
+        let diff = || text_rows(TWO_ADDITIONS_AND_A_CHANGE);
+        rendered(
+            &mut app,
+            &render_into(&effects, PaneId::Secondary),
+            0,
+            diff(),
+            true,
+        );
+        let effects = key(&mut app, "0");
+        rendered(
+            &mut app,
+            &render_into(&effects, PaneId::Secondary),
+            0,
+            diff(),
+            true,
+        );
+        assert_eq!(app.describe(Action::DiscardLines), Some("Unstage"));
+        let effects = key(&mut app, "d");
+        assert!(
+            matches!(&effects[..], [Effect::Stage(files)] if files[0].file.side == DiffSide::Staged),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn discards_no_lines_without_context() {
+        let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
+        app.config.git.diff_context_size = 0;
+        assert_eq!(key(&mut app, "d"), []);
+        assert!(
+            app.notice
+                .as_deref()
+                .is_some_and(|notice| notice.starts_with("Discarding changes is not possible"))
         );
     }
 
@@ -22513,6 +22807,95 @@ index 1111111..2222222 100644
         assert_eq!(
             app.patch.as_ref().map(|patch| patch.commit.as_str()),
             Some("c1")
+        );
+    }
+
+    /// `app` with the diff of the commit or file selected focused, its first hunk selected.
+    fn commit_diff_focused(mut app: App) -> App {
+        let request = pending_request(&app);
+        rendered(&mut app, &request, 0, text_rows(FILE1_DIFF), true);
+        let effects = key(&mut app, "0");
+        if effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Render { .. }))
+        {
+            let request = render_into(&effects, PaneId::Main);
+            rendered(&mut app, &request, 0, text_rows(FILE1_DIFF), true);
+        }
+        app
+    }
+
+    #[test]
+    fn discards_the_selected_lines_from_a_commit_once_confirmed() {
+        let commit = || {
+            let mut app = commits_panel(3);
+            key(&mut app, "j");
+            app
+        };
+        for app in [commit(), commit_files_app()] {
+            let mut app = commit_diff_focused(app);
+            assert_eq!(
+                app.describe(Action::DiscardLines),
+                Some("Remove lines from commit")
+            );
+            app.patch = Some(CustomPatch::new("c0".into(), true));
+            assert_eq!(key(&mut app, "d"), []);
+            let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
+                panic!("{:?}", app.popup);
+            };
+            assert_eq!(title, "Discard lines from commit");
+            assert_eq!(
+                prompt,
+                "Are you sure you want to discard the selected lines from this commit?\n\n\
+                 Note: This will reset the active custom patch!"
+            );
+            let mut lines = CustomPatch::new("c1".into(), true);
+            let line = |deleted| ChangeLine { line: 2, deleted };
+            lines.set_lines("file1", &[line(true), line(false)], true);
+            let op = RebaseOp::Patch {
+                patch: lines,
+                op: PatchOp::Remove(stop_at(Some("c2"), &["c1"])),
+            };
+            assert_eq!(key(&mut app, "<enter>"), [rebasing(op.clone())]);
+            app.update(Message::Rebased { op, result: Ok(()) });
+            assert_eq!(app.patch, None);
+            assert!(app.carry_on.is_some(), "at the change in their place");
+            key(&mut app, "<esc>");
+            assert!(app.carry_on.is_none(), "nothing is to be staged there");
+        }
+    }
+
+    #[test]
+    fn discards_no_lines_from_what_isnt_a_commit_to_rewrite() {
+        let refused = |app: &mut App| {
+            assert_eq!(key(app, "d"), []);
+            assert_eq!(app.popup, None);
+            app.notice.clone().unwrap_or_default()
+        };
+        let mut stash = app_with_stash();
+        key(&mut stash, "5");
+        let mut stash = commit_diff_focused(stash);
+        let only_local = "Changes can only be discarded from local commits";
+        assert_eq!(refused(&mut stash), only_local);
+
+        let mut rebasing = commit_diff_focused(commits_panel(3));
+        rebasing.operation = Some(Operation::Rebase);
+        assert!(refused(&mut rebasing).starts_with("You cannot build a patch"));
+
+        let mut range = commits_panel(3);
+        key(&mut range, "v");
+        key(&mut range, "j");
+        let mut range = commit_diff_focused(range);
+        assert_eq!(
+            refused(&mut range),
+            "Changes cannot be discarded from a multiselection of commits"
+        );
+
+        let mut without_context = commit_diff_focused(commits_panel(3));
+        without_context.config.git.diff_context_size = 0;
+        assert!(
+            refused(&mut without_context)
+                .starts_with("Removing lines from a commit is not possible")
         );
     }
 

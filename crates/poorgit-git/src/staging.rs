@@ -48,11 +48,17 @@ impl Repo {
         Ok(())
     }
 
+    /// Whether the index has a commit of another repository at `path`.
+    pub fn is_submodule(&self, path: &BStr) -> Result<bool> {
+        let index = self.repo.index_or_empty()?;
+        let entry = index.entry_by_path(path);
+        Ok(entry.is_some_and(|entry| entry.mode == Mode::COMMIT))
+    }
+
     /// Those of `files` with something to stage, which is none of them where they are to be
     /// unstaged. Fails where they can be neither staged nor unstaged.
     pub fn stageable(&self, files: &[File]) -> Result<Vec<File>> {
         self.check_resolved(files)?;
-        let index = self.repo.index_or_empty()?;
         let mut submodules = Vec::new();
         let mut nested = None;
         let mut stageable = Vec::new();
@@ -63,10 +69,7 @@ impl Repo {
                 continue;
             } else if file.is_untracked() && is_directory(&full) && exists(&full.join(".git")) {
                 nested = Some(path);
-            } else if index
-                .entry_by_path(path)
-                .is_some_and(|entry| entry.mode == Mode::COMMIT)
-            {
+            } else if self.is_submodule(path)? {
                 submodules.push(path);
             } else {
                 stageable.push(file.clone());

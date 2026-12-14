@@ -148,8 +148,7 @@ pub use patch::ChangeLine;
 /// Where line `line` of a file is after the changes `diff` makes to it, which is of the file alone
 /// and without context, as lazygit's `AdjustLineNumber`.
 pub fn line_after(diff: &str, line: u32) -> u32 {
-    let diff: Vec<&str> = diff.lines().collect();
-    patch::Patch::parse(&diff).map_or(line, |patch| patch.line_after(line))
+    patch::Patch::parse_text(diff).map_or(line, |patch| patch.line_after(line))
 }
 
 /// The file to open for `row` of a rendering's `lines`, and the new file's line to open it at: none
@@ -237,8 +236,7 @@ pub enum Staging {
 /// --reverse` if `reverse`. `None` when the diff has none of the lines, so isn't the one they
 /// were selected in.
 pub fn staging(diff: &str, lines: &[ChangeLine], path: &str, reverse: bool) -> Option<Staging> {
-    let diff: Vec<&str> = diff.lines().collect();
-    let patch = patch::Patch::parse(&diff)?;
+    let patch = patch::Patch::parse_text(diff)?;
     let included = patch.change_line_indices(lines);
     if included.is_empty() {
         return None;
@@ -313,8 +311,7 @@ pub fn entity_targets<'a>(
 /// A patch that unstages, from the staged side's `diff`, is `reversed`.
 pub fn makes_every_change(patch: &str, diff: &str, reversed: bool) -> bool {
     let changes = |text: &str, flip: bool| {
-        let lines: Vec<&str> = text.lines().collect();
-        let mut changes: Vec<String> = patch::Patch::parse(&lines)?
+        let mut changes: Vec<String> = patch::Patch::parse_text(text)?
             .change_contents()
             .map(|line| match line.split_at_checked(1) {
                 Some(("+", rest)) if flip => format!("-{rest}"),
