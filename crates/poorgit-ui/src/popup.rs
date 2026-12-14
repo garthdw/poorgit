@@ -19,6 +19,7 @@ use crate::app::{
 };
 use crate::consumers::ConsumersPopup;
 use crate::list::Listed;
+use crate::pane;
 use crate::text_input::TextInput;
 use poorgit_git::undo;
 
@@ -67,6 +68,8 @@ pub struct ThreadReader {
     pub shown: usize,
     /// The first row shown, of a thread too long for the popup.
     pub offset: usize,
+    /// Where the diff was, to go back to once they are read.
+    pub before: pane::Place,
 }
 
 /// Several lines of text to type, such as a comment.

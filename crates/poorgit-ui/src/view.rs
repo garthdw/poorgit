@@ -2708,6 +2708,7 @@ mod tests {
             threads: vec![thread.clone(), thread],
             shown: 1,
             offset: 0,
+            before: app.main.place(),
         }));
         let shown: Vec<_> = screen(&app, 120, 40)?
             .iter()
