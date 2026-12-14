@@ -167,7 +167,10 @@ pub enum Action {
     /// Adds `by` lines of context to the diff, or takes them away if negative.
     ChangeContext(i32),
     ToggleWhitespace,
-    Commit(Commit),
+    CommitChanges,
+    CommitWithoutHooks,
+    AmendLastCommit,
+    CommitInEditor,
     OpenCommitFiles,
     CloseCommitFiles,
     CheckoutBranch,
@@ -285,7 +288,10 @@ impl Action {
     fn needs_selection(&self) -> bool {
         !matches!(
             self,
-            Action::Commit(_)
+            Action::CommitChanges
+                | Action::CommitWithoutHooks
+                | Action::AmendLastCommit
+                | Action::CommitInEditor
                 | Action::Stash(_)
                 | Action::StashOptions
                 | Action::ResetOptions
@@ -331,13 +337,10 @@ impl Action {
             | Action::JumpToBlock(_)
             | Action::Select(Move::Match(_))
             | Action::ScrollCommandLog(LogMove::Up | LogMove::Down) => return None,
-            Action::Commit(Commit::Message { skip_hooks: false }) => "Commit",
-            Action::Commit(Commit::Message { skip_hooks: true }) => {
-                "Commit changes without pre-commit hook"
-            }
-            Action::Commit(Commit::Amend) => "Amend last commit",
-            Action::Commit(Commit::InEditor) => "Commit changes using git editor",
-            Action::Commit(_) => return None,
+            Action::CommitChanges => "Commit",
+            Action::CommitWithoutHooks => "Commit changes without pre-commit hook",
+            Action::AmendLastCommit => "Amend last commit",
+            Action::CommitInEditor => "Commit changes using git editor",
             Action::Quit => "Quit",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
@@ -783,6 +786,7 @@ const REBASING: &str = "Rebasing";
 const BRANCH_GONE: &str = "The branch is gone";
 const COMMIT_CHANGED: &str = "The commit has changed since";
 const PATCH_COMMIT_GONE: &str = "The patch's commit isn't among the commits";
+const COMMIT_GONE: &str = "That commit isn't among the commits any more";
 const CONFLICTS: &str = "Conflicts!";
 const ALREADY_REBASING: &str = "Can't perform this action during a rebase";
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
@@ -887,7 +891,7 @@ pub enum TagOp {
     Delete(String),
 }
 
-/// A change to the stash, its entries by index, newest first.
+/// A change to the stash, its entries by the hash of their commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StashOp {
     /// Stashes the changes `kind` takes.
@@ -895,11 +899,11 @@ pub enum StashOp {
         kind: StashKind,
         message: String,
     },
-    Apply(usize),
-    Pop(usize),
-    Drop(usize),
+    Apply(String),
+    Pop(String),
+    Drop(String),
     Rename {
-        index: usize,
+        hash: String,
         message: String,
     },
 }
@@ -3172,20 +3176,16 @@ impl App {
     fn commit_keys(&self) -> [ViewKey<'_>; 4] {
         let keys = &self.config.keybinding.files;
         [
-            (
-                &keys.commit_changes,
-                Action::Commit(Commit::Message { skip_hooks: false }),
-                Some("Commit"),
-            ),
+            (&keys.commit_changes, Action::CommitChanges, Some("Commit")),
             (
                 &keys.commit_changes_without_hook,
-                Action::Commit(Commit::Message { skip_hooks: true }),
+                Action::CommitWithoutHooks,
                 None,
             ),
-            (&keys.amend_last_commit, Action::Commit(Commit::Amend), None),
+            (&keys.amend_last_commit, Action::AmendLastCommit, None),
             (
                 &keys.commit_changes_with_editor,
-                Action::Commit(Commit::InEditor),
+                Action::CommitInEditor,
                 None,
             ),
         ]
@@ -4023,7 +4023,13 @@ impl App {
                 self.pull_requests.want();
                 return vec![Effect::Refresh];
             }
-            Action::Commit(Commit::Amend) if !self.config.gui.skip_amend_warning => {
+            Action::CommitChanges => return self.commit(Commit::Message { skip_hooks: false }),
+            Action::CommitWithoutHooks => return self.commit(Commit::Message { skip_hooks: true }),
+            Action::CommitInEditor => return self.commit(Commit::InEditor),
+            Action::AmendLastCommit if self.config.gui.skip_amend_warning => {
+                return self.commit(Commit::Amend);
+            }
+            Action::AmendLastCommit => {
                 self.popup = Some(Popup::Confirm {
                     title: "Amend last commit".into(),
                     prompt: "Are you sure you want to amend last commit? Afterwards, you can \
@@ -4032,7 +4038,6 @@ impl App {
                     then: Confirmed::Commit(Commit::Amend),
                 });
             }
-            Action::Commit(commit) => return self.commit(commit),
             Action::OpenCommitFiles => {
                 let panel = self.focused;
                 if let Some(hash) = self.selected_hash(self.view(panel)) {
@@ -4209,7 +4214,6 @@ impl App {
             }
             Action::SetFixupMessage => return self.set_fixup_message(),
             Action::CreateFixupCommit => {
-                let index = self.commits.list.selected;
                 if let Some(commit) = self.selected_commit() {
                     let hash = commit.hash.clone();
                     self.open_menu(
@@ -4218,12 +4222,12 @@ impl App {
                             (
                                 "fixup! commit",
                                 Some('f'),
-                                Chosen::Commit(Commit::Fixup(index)),
+                                Chosen::Commit(Commit::Fixup(hash.clone())),
                             ),
                             (
                                 "amend! commit with changes",
                                 Some('a'),
-                                Chosen::Commit(Commit::AmendOf(index)),
+                                Chosen::Commit(Commit::AmendOf(hash.clone())),
                             ),
                             (
                                 "amend! commit without changes (pure reword)",
@@ -4246,18 +4250,18 @@ impl App {
                 }
             }
             Action::AmendTo => {
-                let index = self.commits.list.selected;
-                if self.selected_commit().is_none() {
+                let Some(commit) = self.selected_commit() else {
                     return vec![];
-                }
+                };
+                let amend = Commit::AmendTo(commit.hash.clone());
                 if self.config.gui.skip_amend_warning {
-                    return self.commit(Commit::AmendTo(index));
+                    return self.commit(amend);
                 }
                 self.popup = Some(Popup::Confirm {
                     title: "Amend commit".into(),
                     prompt: "Are you sure you want to amend this commit with your staged files?"
                         .into(),
-                    then: Confirmed::Commit(Commit::AmendTo(index)),
+                    then: Confirmed::Commit(amend),
                 });
             }
             Action::QuickStartRebase => {
@@ -4487,30 +4491,31 @@ impl App {
                 else {
                     return vec![];
                 };
+                let hash = entry.hash.clone();
                 let (title, prompt, op) = match action {
                     Action::StashApply if self.config.gui.skip_stash_warning => {
-                        return self.change_stash(StashOp::Apply(index));
+                        return self.change_stash(StashOp::Apply(hash));
                     }
                     Action::StashApply => (
                         "Stash apply",
                         "Are you sure you want to apply this stash entry?",
-                        StashOp::Apply(index),
+                        StashOp::Apply(hash),
                     ),
                     Action::StashPop => (
                         "Stash pop",
                         "Are you sure you want to pop this stash entry?",
-                        StashOp::Pop(index),
+                        StashOp::Pop(hash),
                     ),
                     Action::StashDrop => (
                         "Stash drop",
                         "Are you sure you want to drop the selected stash entry(ies)?",
-                        StashOp::Drop(index),
+                        StashOp::Drop(hash),
                     ),
                     _ => {
                         self.popup = Some(Popup::Prompt {
                             title: format!("Rename stash: refs/stash@{{{index}}}"),
                             input: TextInput::new(&entry.message, false),
-                            then: Prompted::RenameStash { index },
+                            then: Prompted::RenameStash { hash },
                         });
                         return vec![];
                     }
@@ -4811,8 +4816,8 @@ impl App {
                     url: text.trim().to_owned(),
                 })]
             }
-            Prompted::RenameStash { index } => self.change_stash(StashOp::Rename {
-                index,
+            Prompted::RenameStash { hash } => self.change_stash(StashOp::Rename {
+                hash,
                 message: text.to_owned(),
             }),
             Prompted::PullUpstream => match parse_upstream(text) {
@@ -6238,7 +6243,7 @@ impl App {
                     (
                         format!("Move patch to selected commit ({short})"),
                         Some('m'),
-                        Chosen::Patch(PatchAction::MoveTo(selected)),
+                        Chosen::Patch(PatchAction::MoveTo(commit.hash.clone())),
                     ),
                 );
             }
@@ -6303,14 +6308,23 @@ impl App {
                 let Some(index) = index else {
                     return self.refuse(PATCH_COMMIT_GONE);
                 };
-                let stop = match action {
-                    PatchAction::MoveTo(to) if to > index => {
+                let to = match &action {
+                    PatchAction::MoveTo(hash) => {
+                        let Some(to) = self.position_of(hash) else {
+                            return self.refuse(COMMIT_GONE);
+                        };
+                        Some(to)
+                    }
+                    _ => None,
+                };
+                let stop = match to {
+                    Some(to) if to > index => {
                         if self.commits.items.get(to).is_some_and(GitCommit::is_merge) {
                             return self.refuse("Cannot move a patch to a merge commit");
                         }
                         self.rebase_stop(to)
                     }
-                    PatchAction::MoveTo(to) => self.rebase_base(index + 1).map(|base| RebaseStop {
+                    Some(to) => self.rebase_base(index + 1).map(|base| RebaseStop {
                         base,
                         edit: TodoEdit::Change(
                             [index, to]
@@ -6324,7 +6338,7 @@ impl App {
                                 .collect(),
                         ),
                     }),
-                    _ => self.rebase_stop(index),
+                    None => self.rebase_stop(index),
                 };
                 let stop = match stop {
                     Ok(stop) => stop,
@@ -6332,11 +6346,8 @@ impl App {
                 };
                 match action {
                     PatchAction::Remove => PatchOp::Remove(stop),
-                    PatchAction::MoveTo(to) if to > index => PatchOp::MoveDown(stop),
-                    PatchAction::MoveTo(to) => PatchOp::MoveUp {
-                        stop,
-                        target: self.commits.items[to].hash.clone(),
-                    },
+                    PatchAction::MoveTo(_) if to > Some(index) => PatchOp::MoveDown(stop),
+                    PatchAction::MoveTo(target) => PatchOp::MoveUp { stop, target },
                     _ => {
                         let dirty = self.has_changes_to_stash(StashKind::Tracked);
                         if dirty && !confirmed {
@@ -6413,35 +6424,34 @@ impl App {
     /// lazygit's reword: the selected commit's message to edit in the commit message popup, or
     /// in git's editor.
     fn reword(&mut self, in_editor: bool) -> Vec<Effect> {
-        let index = self.commits.list.selected;
-        let Some(commit) = self.commits.items.get(index) else {
+        let Some(commit) = self.commits.items.get(self.commits.list.selected) else {
             return vec![];
         };
+        let hash = commit.hash.clone();
         if !in_editor {
             return vec![Effect::LoadCommitMessage {
-                hash: commit.hash.clone(),
+                hash,
                 then: MessageFor::Reword,
             }];
         }
         if self.config.gui.skip_reword_in_editor_warning {
-            return self.reword_in_editor(index);
+            return self.reword_in_editor(hash);
         }
         self.popup = Some(Popup::Confirm {
             title: "Reword in editor".into(),
             prompt: "Are you sure you want to reword this commit in your editor?".into(),
-            then: Confirmed::RewordInEditor(index),
+            then: Confirmed::RewordInEditor(hash),
         });
         vec![]
     }
 
-    fn reword_in_editor(&mut self, index: usize) -> Vec<Effect> {
-        let Some(commit) = self.commits.items.get(index) else {
-            return vec![];
+    fn reword_in_editor(&mut self, hash: String) -> Vec<Effect> {
+        let Some(index) = self.position_of(&hash) else {
+            return self.refuse(COMMIT_GONE);
         };
         if self.is_head(index) {
             return vec![Effect::RewordHeadInEditor];
         }
-        let hash = commit.hash.clone();
         match self.rebase_base(index + 1) {
             Ok(base) => self.start_rebase(RebaseOp::RewordInEditor { base, hash }),
             Err(refused) => self.refuse(refused),
@@ -7771,34 +7781,29 @@ impl App {
                 self.preserved_message = (String::new(), String::new());
                 vec![Effect::CommitInEditor]
             }
-            Commit::AmendTo(index) if self.is_head(index) => {
-                self.statuses.start(AMENDING);
-                vec![Effect::Amend]
-            }
-            Commit::AmendTo(index) | Commit::Fixup(index) | Commit::AmendOf(index) => {
-                let Some(hash) = self
-                    .commits
-                    .items
-                    .get(index)
-                    .map(|commit| commit.hash.clone())
-                else {
-                    return vec![];
+            Commit::AmendTo(hash) => {
+                let Some(index) = self.position_of(&hash) else {
+                    return self.refuse(COMMIT_GONE);
                 };
-                match commit {
-                    Commit::Fixup(_) => {
-                        let into_branch = self.fixup_into_branch(index);
-                        self.start_rebase(RebaseOp::CreateFixup { hash, into_branch })
-                    }
-                    Commit::AmendOf(_) => vec![Effect::LoadCommitMessage {
-                        hash,
-                        then: MessageFor::Amend { with_changes: true },
-                    }],
-                    _ => match self.rebase_base(index + 1) {
-                        Ok(base) => self.start_rebase(RebaseOp::AmendTo { base, hash }),
-                        Err(refused) => self.refuse(refused),
-                    },
+                if self.is_head(index) {
+                    return self.start_commit(Commit::Amend);
+                }
+                match self.rebase_base(index + 1) {
+                    Ok(base) => self.start_rebase(RebaseOp::AmendTo { base, hash }),
+                    Err(refused) => self.refuse(refused),
                 }
             }
+            Commit::Fixup(hash) => {
+                let Some(index) = self.position_of(&hash) else {
+                    return self.refuse(COMMIT_GONE);
+                };
+                let into_branch = self.fixup_into_branch(index);
+                self.start_rebase(RebaseOp::CreateFixup { hash, into_branch })
+            }
+            Commit::AmendOf(hash) => vec![Effect::LoadCommitMessage {
+                hash,
+                then: MessageFor::Amend { with_changes: true },
+            }],
         }
     }
 
@@ -8045,7 +8050,7 @@ impl App {
                             target,
                         }),
                         Confirmed::Rebase(op) => self.start_rebase(op),
-                        Confirmed::RewordInEditor(index) => self.reword_in_editor(index),
+                        Confirmed::RewordInEditor(hash) => self.reword_in_editor(hash),
                         Confirmed::Continue(operation) => {
                             self.continue_operation(operation, Vec::new())
                         }
@@ -8388,10 +8393,7 @@ impl App {
                     with_changes,
                 } => {
                     let into_branch = self
-                        .commits
-                        .items
-                        .iter()
-                        .position(|commit| commit.hash == hash)
+                        .position_of(&hash)
                         .and_then(|index| self.fixup_into_branch(index));
                     Ok(RebaseOp::CreateAmend {
                         hash,
@@ -18159,6 +18161,9 @@ diff --git a/file1 b/file1
         assert_eq!(shown_status(&app), None);
     }
 
+    const NEWEST_STASH: &str = "On main: newest-hash";
+    const OLDER_STASH: &str = "On main: older-hash";
+
     fn app_with_stash() -> App {
         let mut app = App::new("repo".into(), Config::default(), Background::Dark);
         app.update(Message::Resize {
@@ -18205,7 +18210,7 @@ diff --git a/file1 b/file1
         key(&mut app, "5");
         key(&mut app, "g");
         key(&mut app, "<enter>");
-        let op = StashOp::Pop(0);
+        let op = StashOp::Pop(NEWEST_STASH.into());
         let accepted = vec![DiscardLoss::Ignored(vec![".env".into()])];
         app.update(Message::StashDone {
             op: op.clone(),
@@ -18236,9 +18241,9 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "j");
         for (label, op) in [
-            ("<space>", StashOp::Apply(1)),
-            ("g", StashOp::Pop(1)),
-            ("d", StashOp::Drop(1)),
+            ("<space>", StashOp::Apply(OLDER_STASH.into())),
+            ("g", StashOp::Pop(OLDER_STASH.into())),
+            ("d", StashOp::Drop(OLDER_STASH.into())),
         ] {
             assert_eq!(key(&mut app, label), [], "{label} asks first");
             assert_eq!(key(&mut app, "<enter>"), [stash_effect(op)], "{label}");
@@ -18254,13 +18259,13 @@ diff --git a/file1 b/file1
         assert_eq!(
             key(&mut app, "<enter>"),
             [stash_effect(StashOp::Rename {
-                index: 1,
+                hash: OLDER_STASH.into(),
                 message: "kept".into()
             })]
         );
         app.update(Message::StashDone {
             op: StashOp::Rename {
-                index: 1,
+                hash: OLDER_STASH.into(),
                 message: "kept".into(),
             },
             result: Ok(Vec::new()),
@@ -18273,7 +18278,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_stash();
         key(&mut app, "5");
         let effects = app.update(Message::StashDone {
-            op: StashOp::Pop(0),
+            op: StashOp::Pop(NEWEST_STASH.into()),
             result: Ok(Vec::new()),
         });
         assert_eq!(app.focused, Panel::Files);
@@ -19826,6 +19831,27 @@ diff --git a/file1 b/file1
                 description: String::new(),
             })
         );
+    }
+
+    #[test]
+    fn changes_the_commit_asked_about_once_others_come_above_it() {
+        let amend = RebaseOp::AmendTo {
+            base: Some("c2".into()),
+            hash: "c1".into(),
+        };
+        let reword = RebaseOp::RewordInEditor {
+            base: Some("c2".into()),
+            hash: "c1".into(),
+        };
+        for (label, op) in [("A", amend), ("R", reword)] {
+            let mut app = commits_panel(3);
+            key(&mut app, "j");
+            key(&mut app, label);
+            let mut newer = app.commits.items[0].clone();
+            newer.hash = "newer".into();
+            app.commits.items.insert(0, newer);
+            assert_eq!(key(&mut app, "<enter>"), rebase_effect(op));
+        }
     }
 
     #[test]
@@ -23273,7 +23299,7 @@ index 1111111..2222222 100644
         assert_eq!(key(&mut app, "d"), []);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [stash_effect(StashOp::Drop(1))],
+            [stash_effect(StashOp::Drop(OLDER_STASH.into()))],
             "its index in the stash"
         );
         assert!(

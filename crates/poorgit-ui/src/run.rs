@@ -1676,8 +1676,8 @@ fn change_stash(
     accepted: &[DiscardLoss],
     started: impl FnOnce(),
 ) -> Result<Vec<DiscardLoss>> {
-    if let StashOp::Apply(index) | StashOp::Pop(index) = op {
-        let losses = repo.stash_losses(*index)?;
+    if let StashOp::Apply(hash) | StashOp::Pop(hash) = op {
+        let losses = repo.stash_losses(repo.stash_index(hash)?)?;
         if loses_more(&losses, accepted) {
             return Ok(losses);
         }
@@ -1685,10 +1685,10 @@ fn change_stash(
     started();
     match op {
         StashOp::Push { kind, message } => repo.stash_push(*kind, message),
-        StashOp::Apply(index) => repo.stash_apply(*index),
-        StashOp::Pop(index) => repo.stash_pop(*index),
-        StashOp::Drop(index) => repo.stash_drop(*index),
-        StashOp::Rename { index, message } => repo.stash_rename(*index, message),
+        StashOp::Apply(hash) => repo.stash_apply(repo.stash_index(hash)?),
+        StashOp::Pop(hash) => repo.stash_pop(repo.stash_index(hash)?),
+        StashOp::Drop(hash) => repo.stash_drop(repo.stash_index(hash)?),
+        StashOp::Rename { hash, message } => repo.stash_rename(repo.stash_index(hash)?, message),
     }?;
     Ok(Vec::new())
 }

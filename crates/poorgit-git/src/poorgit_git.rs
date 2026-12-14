@@ -852,6 +852,14 @@ impl Repo {
         Ok(())
     }
 
+    /// The index of the stash entry of commit `hash`, which changes as others come and go.
+    pub fn stash_index(&self, hash: &str) -> Result<usize> {
+        self.reflog("refs/stash")?
+            .iter()
+            .position(|entry| entry.hash == hash)
+            .context("That stash entry is no longer there")
+    }
+
     /// Applies stash entry `index`, keeping it.
     pub fn stash_apply(&self, index: usize) -> Result<()> {
         self.stash(&["apply"], index)
@@ -3941,6 +3949,9 @@ mod tests {
                     .map(|entry| entry.message)
                     .collect())
             };
+            let oldest = repo.reflog("refs/stash")?.remove(1).hash;
+            assert_eq!(repo.stash_index(&oldest)?, 1);
+            assert!(repo.stash_index("gone").is_err());
             let listed = messages(&repo)?;
             assert_eq!(listed.len(), 2, "{init_args:?}");
             assert!(listed[0].starts_with("WIP on main: "), "{listed:?}");
