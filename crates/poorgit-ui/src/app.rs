@@ -4041,13 +4041,12 @@ impl App {
                 return self.commit(Commit::Amend);
             }
             Action::AmendLastCommit => {
-                self.popup = Some(Popup::Confirm {
-                    title: "Amend last commit".into(),
-                    prompt: "Are you sure you want to amend last commit? Afterwards, you can \
-                             change the commit message from the commits panel."
-                        .into(),
-                    then: Confirmed::Commit(Commit::Amend),
-                });
+                self.confirm(
+                    "Amend last commit",
+                    "Are you sure you want to amend last commit? Afterwards, you can \
+                         change the commit message from the commits panel.",
+                    Confirmed::Commit(Commit::Amend),
+                );
             }
             Action::OpenCommitFiles => {
                 let panel = self.focused;
@@ -4087,15 +4086,15 @@ impl App {
                                     open_on: Some(OpenOn::LocalBranches),
                                 }];
                             }
-                            self.popup = Some(Popup::Confirm {
-                                title: "Switch to worktree".into(),
-                                prompt: format!(
+                            self.confirm(
+                                "Switch to worktree",
+                                format!(
                                     "This branch is checked out by worktree {}. Do you want to \
-                                     switch to that worktree?",
+                                 switch to that worktree?",
                                     worktree.name
                                 ),
-                                then: Confirmed::SwitchWorktree(path),
-                            });
+                                Confirmed::SwitchWorktree(path),
+                            );
                             return vec![];
                         }
                         Some(BranchOp::Checkout(branch.name.clone()))
@@ -4106,33 +4105,29 @@ impl App {
                 }
             }
             Action::CheckoutByName => {
-                self.popup = Some(Popup::Prompt {
-                    title: "Branch name:".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::CheckoutByName,
-                });
+                self.ask("Branch name:", "", Prompted::CheckoutByName);
             }
             Action::CheckoutPrevious => return self.checkout(BranchOp::CheckoutPrevious),
             Action::NewBranch => {
                 if let Some(branch) = self.branches.selected() {
-                    self.popup = Some(Popup::Prompt {
-                        title: format!("New branch name (branch is off of '{}')", branch.name),
-                        input: TextInput::new("", false),
-                        then: Prompted::NewBranch {
+                    self.ask(
+                        format!("New branch name (branch is off of '{}')", branch.name),
+                        "",
+                        Prompted::NewBranch {
                             base: branch.revision(),
                         },
-                    });
+                    );
                 }
             }
             Action::RenameBranch => {
                 if let Some(branch) = self.branches.selected() {
-                    self.popup = Some(Popup::Prompt {
-                        title: "Enter new branch name for branch".into(),
-                        input: TextInput::new(&branch.name, false),
-                        then: Prompted::RenameBranch {
+                    self.ask(
+                        "Enter new branch name for branch",
+                        branch.name.clone(),
+                        Prompted::RenameBranch {
                             from: branch.name.clone(),
                         },
-                    });
+                    );
                 }
             }
             Action::DeleteBranch => self.offer_branch_deletion(),
@@ -4169,11 +4164,7 @@ impl App {
                 None => {}
             },
             Action::NewWorktree => {
-                self.popup = Some(Popup::Prompt {
-                    title: "New worktree for branch".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::NewWorktreeBranch,
-                });
+                self.ask("New worktree for branch", "", Prompted::NewWorktreeBranch);
             }
             Action::RemoveWorktree => match self.worktrees.selected() {
                 Some(worktree) if worktree.main => {
@@ -4199,11 +4190,11 @@ impl App {
             }
             Action::CheckoutReflogCommit => {
                 if let Some(entry) = self.reflog.selected() {
-                    self.popup = Some(Popup::Confirm {
-                        title: "Checkout commit".into(),
-                        prompt: "Are you sure you want to checkout this commit?".into(),
-                        then: Confirmed::CheckoutCommit(entry.hash.clone()),
-                    });
+                    self.confirm(
+                        "Checkout commit",
+                        "Are you sure you want to checkout this commit?",
+                        Confirmed::CheckoutCommit(entry.hash.clone()),
+                    );
                 }
             }
             Action::TagCommit => {
@@ -4268,12 +4259,11 @@ impl App {
                 if self.config.gui.skip_amend_warning {
                     return self.commit(amend);
                 }
-                self.popup = Some(Popup::Confirm {
-                    title: "Amend commit".into(),
-                    prompt: "Are you sure you want to amend this commit with your staged files?"
-                        .into(),
-                    then: Confirmed::Commit(amend),
-                });
+                self.confirm(
+                    "Amend commit",
+                    "Are you sure you want to amend this commit with your staged files?",
+                    Confirmed::Commit(amend),
+                );
             }
             Action::QuickStartRebase => {
                 if self.operation.is_some() {
@@ -4385,19 +4375,15 @@ impl App {
                              performed if necessary."
                         ),
                     };
-                    self.popup = Some(Popup::Confirm {
-                        title: if redo { "Redo" } else { "Undo" }.into(),
+                    self.confirm(
+                        if redo { "Redo" } else { "Undo" },
                         prompt,
-                        then: Confirmed::Undo { step, redo },
-                    });
+                        Confirmed::Undo { step, redo },
+                    );
                 }
             }
             Action::NewRemote => {
-                self.popup = Some(Popup::Prompt {
-                    title: "New remote name:".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::NewRemoteName,
-                });
+                self.ask("New remote name:", "", Prompted::NewRemoteName);
             }
             Action::EditRemote | Action::RemoveRemote | Action::FetchRemote => {
                 let Some(remote) = self.remotes.selected() else {
@@ -4406,18 +4392,18 @@ impl App {
                 let name = remote.name.clone();
                 match action {
                     Action::EditRemote => {
-                        self.popup = Some(Popup::Prompt {
-                            title: format!("Enter updated remote name for {name}:"),
-                            input: TextInput::new(&name, false),
-                            then: Prompted::EditRemoteName { name },
-                        });
+                        self.ask(
+                            format!("Enter updated remote name for {name}:"),
+                            name.clone(),
+                            Prompted::EditRemoteName { name },
+                        );
                     }
                     Action::RemoveRemote => {
-                        self.popup = Some(Popup::Confirm {
-                            title: "Remove remote".into(),
-                            prompt: "Are you sure you want to remove remote?".into(),
-                            then: Confirmed::RemoveRemote(name),
-                        });
+                        self.confirm(
+                            "Remove remote",
+                            "Are you sure you want to remove remote?",
+                            Confirmed::RemoveRemote(name),
+                        );
                     }
                     _ => return self.sync(SyncOp::FetchRemote(name)),
                 }
@@ -4438,22 +4424,22 @@ impl App {
             }
             Action::DeleteTag => {
                 if let Some(tag) = self.tags.selected() {
-                    self.popup = Some(Popup::Confirm {
-                        title: format!("Delete tag '{}'?", tag.name),
-                        prompt: "Are you sure you want to delete the local tag?".into(),
-                        then: Confirmed::DeleteTag(tag.name.clone()),
-                    });
+                    self.confirm(
+                        format!("Delete tag '{}'?", tag.name),
+                        "Are you sure you want to delete the local tag?",
+                        Confirmed::DeleteTag(tag.name.clone()),
+                    );
                 }
             }
             Action::PushTag => {
                 if let Some(tag) = self.tags.selected() {
-                    self.popup = Some(Popup::Prompt {
-                        title: format!("Remote to push tag '{}' to:", tag.name),
-                        input: TextInput::new(self.suggested_remote(), false),
-                        then: Prompted::PushTag {
+                    self.ask(
+                        format!("Remote to push tag '{}' to:", tag.name),
+                        self.suggested_remote().to_owned(),
+                        Prompted::PushTag {
                             tag: tag.name.clone(),
                         },
-                    });
+                    );
                 }
             }
             Action::OpenRemote => {
@@ -4475,11 +4461,7 @@ impl App {
                 self.notice = Some("You have no files to stash".into());
             }
             Action::Stash(kind) => {
-                self.popup = Some(Popup::Prompt {
-                    title: "Stash changes".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::Stash(kind),
-                });
+                self.ask("Stash changes", "", Prompted::Stash(kind));
             }
             Action::StashOptions => {
                 let items = [
@@ -4523,22 +4505,22 @@ impl App {
                         StashOp::Drop(hash),
                     ),
                     _ => {
-                        self.popup = Some(Popup::Prompt {
-                            title: format!("Rename stash: refs/stash@{{{index}}}"),
-                            input: TextInput::new(&entry.message, false),
-                            then: Prompted::RenameStash { hash },
-                        });
+                        self.ask(
+                            format!("Rename stash: refs/stash@{{{index}}}"),
+                            entry.message.clone(),
+                            Prompted::RenameStash { hash },
+                        );
                         return vec![];
                     }
                 };
-                self.popup = Some(Popup::Confirm {
-                    title: title.into(),
-                    prompt: prompt.into(),
-                    then: Confirmed::Stash {
+                self.confirm(
+                    title,
+                    prompt,
+                    Confirmed::Stash {
                         op,
                         accepted: Vec::new(),
                     },
-                });
+                );
             }
             Action::Fetch => return self.sync(SyncOp::Fetch),
             Action::FastForward => return self.fast_forward(),
@@ -4608,15 +4590,15 @@ impl App {
                     (self.checked_out_branch(), self.selected_as_upstream())
                 {
                     let branch = branch.name.clone();
-                    self.popup = Some(Popup::Confirm {
-                        title: "Set upstream branch".into(),
-                        prompt: format!(
+                    self.confirm(
+                        "Set upstream branch",
+                        format!(
                             "Are you sure you want to set the upstream branch of '{branch}' to \
-                             '{}'?",
+                         '{}'?",
                             upstream.name()
                         ),
-                        then: Confirmed::SetUpstream { branch, upstream },
-                    });
+                        Confirmed::SetUpstream { branch, upstream },
+                    );
                 }
             }
             Action::DiscardChanges => self.discard_changes(),
@@ -4771,11 +4753,7 @@ impl App {
                         || dir.clone(),
                         |parent| parent.join(&dir).display().to_string(),
                     );
-                self.popup = Some(Popup::Prompt {
-                    title: prompt,
-                    input: TextInput::new(&path, false),
-                    then: Prompted::NewWorktreePath { base, branch },
-                });
+                self.ask(prompt, &path, Prompted::NewWorktreePath { base, branch });
                 vec![]
             }
             Prompted::NewWorktreePath { base, branch } => {
@@ -4790,13 +4768,13 @@ impl App {
                 message: text.to_owned(),
             }),
             Prompted::NewRemoteName => {
-                self.popup = Some(Popup::Prompt {
-                    title: "New remote url:".into(),
-                    input: TextInput::new("", false),
-                    then: Prompted::NewRemoteUrl {
+                self.ask(
+                    "New remote url:",
+                    "",
+                    Prompted::NewRemoteUrl {
                         name: text.trim().to_owned(),
                     },
-                });
+                );
                 vec![]
             }
             Prompted::NewRemoteUrl { name } => vec![Effect::Remote(RemoteOp::Add {
@@ -4809,15 +4787,16 @@ impl App {
                     .items
                     .iter()
                     .find(|remote| remote.name == name)
-                    .map_or("", |remote| remote.url.as_str());
-                self.popup = Some(Popup::Prompt {
-                    title: format!("Enter updated remote url for {name}:"),
-                    input: TextInput::new(url, false),
-                    then: Prompted::EditRemoteUrl {
+                    .map(|remote| remote.url.clone())
+                    .unwrap_or_default();
+                self.ask(
+                    format!("Enter updated remote url for {name}:"),
+                    url,
+                    Prompted::EditRemoteUrl {
                         name,
                         new_name: text.trim().to_owned(),
                     },
-                });
+                );
                 vec![]
             }
             Prompted::EditRemoteUrl { name, new_name } => {
@@ -5121,11 +5100,7 @@ impl App {
     /// Asks for an upstream for `then`, offering `branch` of the remote lazygit suggests.
     fn ask_for_upstream(&mut self, branch: &str, then: Prompted) {
         let suggested = format!("{} {branch}", self.suggested_remote());
-        self.popup = Some(Popup::Prompt {
-            title: "Enter upstream as '<remote> <branchname>'".into(),
-            input: TextInput::new(&suggested, false),
-            then,
-        });
+        self.ask("Enter upstream as '<remote> <branchname>'", suggested, then);
     }
 
     /// `origin`, or the first remote there is.
@@ -5245,19 +5220,18 @@ impl App {
             if update_refs.is_empty() {
                 return self.start_rebase(RebaseOp::ChangeTodos(changes));
             }
-            self.popup = Some(Popup::Confirm {
-                title: "Drop commit".into(),
-                prompt: "Are you sure you want to delete the selected update-ref todo(s)? This \
-                         is irreversible except by aborting the rebase."
-                    .into(),
-                then: Confirmed::Rebase(RebaseOp::DeleteUpdateRefs {
+            self.confirm(
+                "Drop commit",
+                "Are you sure you want to delete the selected update-ref todo(s)? This \
+                     is irreversible except by aborting the rebase.",
+                Confirmed::Rebase(RebaseOp::DeleteUpdateRefs {
                     references: update_refs
                         .iter()
                         .map(|commit| commit.subject.clone())
                         .collect(),
                     changes,
                 }),
-            });
+            );
             return vec![];
         }
         let squashes = matches!(command, TodoCommand::Squash | TodoCommand::Fixup);
@@ -5314,11 +5288,11 @@ impl App {
                 return self.start_rebase(RebaseOp::Start { base, edit });
             }
         };
-        self.popup = Some(Popup::Confirm {
-            title: title.into(),
-            prompt: prompt.into(),
-            then: Confirmed::Rebase(RebaseOp::Start { base, edit }),
-        });
+        self.confirm(
+            title,
+            prompt,
+            Confirmed::Rebase(RebaseOp::Start { base, edit }),
+        );
         vec![]
     }
 
@@ -5365,6 +5339,24 @@ impl App {
             }
             None => Err("The commit below isn't loaded yet; scroll down to load the rest"),
         }
+    }
+
+    /// Asks for a yes before `then`, in place of any popup open.
+    fn confirm(&mut self, title: impl Into<String>, prompt: impl Into<String>, then: Confirmed) {
+        self.popup = Some(Popup::Confirm {
+            title: title.into(),
+            prompt: prompt.into(),
+            then,
+        });
+    }
+
+    /// Asks for a line of text, starting as `initial`, in place of any popup open.
+    fn ask(&mut self, title: impl Into<String>, initial: impl Into<String>, then: Prompted) {
+        self.popup = Some(Popup::Prompt {
+            title: title.into(),
+            input: TextInput::new(&initial.into(), false),
+            then,
+        });
     }
 
     /// Opens `popup`, once the one in use, if any, is closed.
@@ -5966,11 +5958,11 @@ impl App {
         if self.patch.is_some() {
             prompt.push_str("\n\nNote: This will reset the active custom patch!");
         }
-        self.popup = Some(Popup::Confirm {
-            title: "Discard file changes".into(),
+        self.confirm(
+            "Discard file changes",
             prompt,
-            then: Confirmed::DiscardFromCommit { hash, paths },
-        });
+            Confirmed::DiscardFromCommit { hash, paths },
+        );
     }
 
     /// Takes the changes to the files at `paths` out of commit `hash`.
@@ -6142,13 +6134,12 @@ impl App {
             .as_ref()
             .is_some_and(|patch| patch.commit != toggle.source.commit)
         {
-            self.popup = Some(Popup::Confirm {
-                title: "Discard patch".into(),
-                prompt: "You can only build a patch from one commit/stash-entry at a time. \
-                         Discard current patch?"
-                    .into(),
-                then: Confirmed::DiscardPatch(toggle),
-            });
+            self.confirm(
+                "Discard patch",
+                "You can only build a patch from one commit/stash-entry at a time. \
+                     Discard current patch?",
+                Confirmed::DiscardPatch(toggle),
+            );
             return vec![];
         }
         let patch = self.patch.get_or_insert_with(|| {
@@ -6291,14 +6282,13 @@ impl App {
                     .filter(|path| patch.files().any(|patched| patched == path))
                     .collect();
                 if !stage.is_empty() && !confirmed {
-                    self.popup = Some(Popup::Confirm {
-                        title: "Must stage files".into(),
-                        prompt: "Applying a patch to the index requires staging the unstaged \
-                                 files that are affected by the patch. Note that you might get \
-                                 conflicts when applying the patch. Continue?"
-                            .into(),
-                        then: Confirmed::Patch(action),
-                    });
+                    self.confirm(
+                        "Must stage files",
+                        "Applying a patch to the index requires staging the unstaged \
+                             files that are affected by the patch. Note that you might get \
+                             conflicts when applying the patch. Continue?",
+                        Confirmed::Patch(action),
+                    );
                     return vec![];
                 }
                 PatchOp::Apply { reverse, stage }
@@ -6359,15 +6349,14 @@ impl App {
                     _ => {
                         let dirty = self.has_changes_to_stash(StashKind::Tracked);
                         if dirty && !confirmed {
-                            self.popup = Some(Popup::Confirm {
-                                title: "Must stash".into(),
-                                prompt: "Pulling a patch out into the index requires stashing \
-                                         and unstashing your changes. If something goes wrong, \
-                                         you'll be able to access your files from the stash. \
-                                         Continue?"
-                                    .into(),
-                                then: Confirmed::Patch(action),
-                            });
+                            self.confirm(
+                                "Must stash",
+                                "Pulling a patch out into the index requires stashing \
+                                     and unstashing your changes. If something goes wrong, \
+                                     you'll be able to access your files from the stash. \
+                                     Continue?",
+                                Confirmed::Patch(action),
+                            );
                             return vec![];
                         }
                         let short = short_hash(&patch.commit);
@@ -6444,11 +6433,11 @@ impl App {
         if self.config.gui.skip_reword_in_editor_warning {
             return self.reword_in_editor(hash);
         }
-        self.popup = Some(Popup::Confirm {
-            title: "Reword in editor".into(),
-            prompt: "Are you sure you want to reword this commit in your editor?".into(),
-            then: Confirmed::RewordInEditor(hash),
-        });
+        self.confirm(
+            "Reword in editor",
+            "Are you sure you want to reword this commit in your editor?",
+            Confirmed::RewordInEditor(hash),
+        );
         vec![]
     }
 
@@ -6875,17 +6864,17 @@ impl App {
             return;
         }
         let dirty = self.has_changes_to_stash(StashKind::Tracked);
-        self.popup = Some(Popup::Confirm {
-            title: "Cherry-pick".into(),
-            prompt: format!(
+        self.confirm(
+            "Cherry-pick",
+            format!(
                 "Are you sure you want to cherry-pick the {} copied commit(s) onto this branch?",
                 self.copied.hashes.len()
             ),
-            then: Confirmed::Rebase(RebaseOp::CherryPick {
+            Confirmed::Rebase(RebaseOp::CherryPick {
                 hashes: self.copied.hashes.iter().rev().cloned().collect(),
                 stash: dirty.then(|| "Auto-stashing changes for cherry-picking commits".into()),
             }),
-        });
+        );
     }
 
     /// lazygit's revert of the selected commits, once confirmed, stashing the changes in the
@@ -6907,14 +6896,14 @@ impl App {
         };
         let hashes = commits.iter().map(|commit| commit.hash.clone()).collect();
         let dirty = self.has_changes_to_stash(StashKind::Tracked);
-        self.popup = Some(Popup::Confirm {
-            title: "Revert commit".into(),
+        self.confirm(
+            "Revert commit",
             prompt,
-            then: Confirmed::Rebase(RebaseOp::Revert {
+            Confirmed::Rebase(RebaseOp::Revert {
                 hashes,
                 stash: dirty.then(|| "Auto-stashing changes for reverting commits".into()),
             }),
-        });
+        );
     }
 
     /// The files whose unstaged changes have to go before git can abort `operation`, as
@@ -7548,11 +7537,11 @@ impl App {
                       machine, and their remote branches from their respective remotes?"
                     .into(),
             };
-            self.popup = Some(Popup::Confirm {
-                title: "Delete local and remote branch".into(),
+            self.confirm(
+                "Delete local and remote branch",
                 prompt,
-                then: Confirmed::DeleteBranches(deletion),
-            });
+                Confirmed::DeleteBranches(deletion),
+            );
             return vec![];
         }
         let worktree_names: Vec<&str> = worktrees
@@ -7643,11 +7632,8 @@ impl App {
                     .into(),
             ),
         };
-        self.popup = Some(Popup::Confirm {
-            title,
-            prompt,
-            then: Confirmed::Sync(SyncOp::DeleteRemoteBranches(branches)),
-        });
+        let delete = Confirmed::Sync(SyncOp::DeleteRemoteBranches(branches));
+        self.confirm(title, prompt, delete);
     }
 
     /// lazygit's `fastForward` for the selected branches, refusing all of them if one's upstream
@@ -7755,11 +7741,11 @@ impl App {
         if self.config.gui.skip_no_staged_files_warning {
             return vec![Effect::StageAll(commit)];
         }
-        self.popup = Some(Popup::Confirm {
-            title: "No files staged".into(),
-            prompt: "You have not staged any files. Commit all files?".into(),
-            then: Confirmed::StageAllThen(commit),
-        });
+        self.confirm(
+            "No files staged",
+            "You have not staged any files. Commit all files?",
+            Confirmed::StageAllThen(commit),
+        );
         vec![]
     }
 
@@ -8192,22 +8178,18 @@ impl App {
             }],
             Chosen::Discard(op) => self.discard(op, Vec::new()),
             Chosen::Prompt { title, then } => {
-                self.popup = Some(Popup::Prompt {
-                    title,
-                    input: TextInput::new("", false),
-                    then,
-                });
+                self.ask(title, "", then);
                 vec![]
             }
             Chosen::Step(operation, OperationStep::Continue) => {
                 let Some(merge) = &self.aborted_merge else {
                     return self.continue_operation(operation, Vec::new());
                 };
-                self.popup = Some(Popup::Confirm {
-                    title: "Continue".into(),
-                    prompt: without_merge_prompt(merge),
-                    then: Confirmed::Continue(operation),
-                });
+                self.confirm(
+                    "Continue",
+                    without_merge_prompt(merge),
+                    Confirmed::Continue(operation),
+                );
                 vec![]
             }
             Chosen::Step(operation, OperationStep::Abort) => {
@@ -8217,15 +8199,15 @@ impl App {
                 }
                 let name = operation_words(operation).name;
                 let paths: Vec<String> = files.iter().map(|file| file.path.to_string()).collect();
-                self.popup = Some(Popup::Confirm {
-                    title: format!("Abort {name}"),
-                    prompt: format!(
+                self.confirm(
+                    format!("Abort {name}"),
+                    format!(
                         "Aborting {name} also discards the unstaged changes of these files. Are \
-                         you sure?\n\n- {}",
+                     you sure?\n\n- {}",
                         paths.join("\n- ")
                     ),
-                    then: Confirmed::Rebase(RebaseOp::DiscardAndAbort { operation, files }),
-                });
+                    Confirmed::Rebase(RebaseOp::DiscardAndAbort { operation, files }),
+                );
                 vec![]
             }
             Chosen::Step(Operation::Rebase, OperationStep::Skip)
