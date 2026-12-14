@@ -106,6 +106,7 @@ The names and defaults are lazygit's, except for `git.path`, which is poorgit's 
 |---------|---------|-------------|
 | `gui.skipNoStagedFilesWarning` | `false` | Commits everything, without asking, when you have staged nothing. |
 | `gui.skipAmendWarning` | `false` | Amends without asking. |
+| `gui.skipDiscardChangeWarning` | `false` | Discards lines of the diff without asking. |
 | `gui.skipStashWarning` | `false` | Applies a stash entry without asking. |
 | `gui.skipRewordInEditorWarning` | `false` | Rewords in the editor without asking. |
 | `gui.skipSwitchWorktreeOnCheckoutWarning` | `false` | Switches worktree without asking when another one has the branch. |

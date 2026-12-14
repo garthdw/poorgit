@@ -148,6 +148,8 @@ pub enum Action {
     ToggleStagedAll,
     StageEntity,
     StageChangeUnit,
+    /// Discards the selected lines, or unstages them in the staged pane.
+    DiscardLines,
     ShowConsumers,
     Select(Move),
     ScrollUpMain,
@@ -394,7 +396,7 @@ impl Action {
             Action::FastForward => "Fast-forward",
             Action::RebaseOntoBranch => "Rebase branch",
             Action::MergeIntoCurrentBranch => "Merge",
-            Action::DiscardChanges | Action::DiscardCommitFiles => "Discard",
+            Action::DiscardChanges | Action::DiscardCommitFiles | Action::DiscardLines => "Discard",
             Action::ResetOptions | Action::ResetToSelected => "Reset",
             Action::ResetToUpstream => "View upstream reset options",
             Action::AmendAttribute => "Amend commit attribute",
@@ -2415,7 +2417,10 @@ impl App {
                 });
                 return vec![];
             }
-            Err(error) => self.alert(error),
+            Err(error) => {
+                self.carry_on = None;
+                self.alert(error);
+            }
         }
         vec![Effect::Refresh]
     }
@@ -3026,6 +3031,10 @@ impl App {
                         Action::Select(Move::ExtendDown),
                     ),
                 ])
+                .chain(
+                    self.diffs_files()
+                        .then_some((&universal.remove, Action::DiscardLines)),
+                )
                 .chain(commit_keys)
                 .chain(self.shows_commit_diff().then_some((
                     &keys.commits.open_pull_request_in_browser,
@@ -3098,6 +3107,7 @@ impl App {
             Action::Stage if self.patch_source(PaneId::Main).is_some() => {
                 Some("Toggle lines in patch")
             }
+            Action::Stage | Action::DiscardLines if staged => Some("Unstage"),
             Action::StageEntity if staged => Some("Unstage entity"),
             Action::StageChangeUnit if staged => Some("Unstage change unit"),
             Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
@@ -3846,6 +3856,7 @@ impl App {
             Action::ToggleStagedAll => return self.toggle_staged(&[self.files.root()]),
             Action::StageEntity => return self.stage_by_entity(false),
             Action::StageChangeUnit => return self.stage_by_entity(true),
+            Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
             Action::PrevItem | Action::NextItem => {
                 let scroll_off = self.config.gui.scroll_off();
@@ -7107,6 +7118,9 @@ impl App {
             DiscardOp::Worktree(path) => {
                 self.start_on(DELETING, vec![Item::Worktree(path.clone())]);
             }
+            DiscardOp::Lines { ask, .. } if !ask || !accepted.is_empty() => {
+                self.carry_on_from(None);
+            }
             _ => {}
         }
         vec![Effect::Discard { op, accepted }]
@@ -7958,6 +7972,28 @@ impl App {
                 self.notice = Some(error);
                 vec![]
             }
+        }
+    }
+
+    /// Discards the lines the focused pane has selected, or in the staged pane unstages what it
+    /// has, which loses nothing.
+    fn discard_lines(&mut self) -> Vec<Effect> {
+        if self.focused_pane == PaneId::Secondary {
+            return self.stage();
+        }
+        if self.carry_on.is_some() {
+            return vec![];
+        }
+        if self.config.git.diff_context_size == 0 {
+            return self.refuse_without_context("Discarding changes");
+        }
+        match self.selected_lines() {
+            Ok(files) if files.is_empty() => vec![],
+            Ok(files) => {
+                let ask = !self.config.gui.skip_discard_change_warning;
+                self.discard(DiscardOp::Lines { files, ask }, Vec::new())
+            }
+            Err(error) => self.refuse(error),
         }
     }
 
@@ -10735,6 +10771,11 @@ pub enum DiscardOp {
         files: Vec<File>,
         directories: Vec<BString>,
     },
+    /// These lines of the working tree's diff, once confirmed if it is to `ask`.
+    Lines {
+        files: Vec<SelectedLines>,
+        ask: bool,
+    },
     /// The uncommitted changes of the submodule at this path.
     Submodule(String),
     /// The linked worktree at this path, in full.
@@ -10787,6 +10828,10 @@ fn losing_popup(then: Confirmed) -> Popup {
             "Checkout file",
             "Checking this out also discards the following.",
         ),
+        Confirmed::Discard {
+            op: DiscardOp::Lines { .. },
+            ..
+        } => ("Discard lines", "This discards the following for good."),
         Confirmed::Discard {
             op: op @ DiscardOp::Reset(_),
             ..
@@ -10857,6 +10902,9 @@ fn losing_popup(then: Confirmed) -> Popup {
             }
             DiscardLoss::Operation(operation) => {
                 format!("- {}, which ends", operation_words(*operation).name)
+            }
+            DiscardLoss::Lines { paths, .. } => {
+                format!("- the selected lines of: {}", first_of(paths, ", "))
             }
             DiscardLoss::Overwritten(paths) => {
                 format!(
@@ -13523,6 +13571,171 @@ diff --git a/file1 b/file1
                 "Staging or unstaging changes is not possible with a diff context size of 0. \
                  Increase the context using '}'."
             )
+        );
+    }
+
+    /// The popup's title and prompt, once the lines `effects` discard are found.
+    fn asked_to_discard(app: &mut App, effects: &[Effect]) -> (String, String) {
+        let [Effect::Discard { op, accepted }] = effects else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(accepted, &[]);
+        app.update(Message::Discarded {
+            op: op.clone(),
+            result: Ok(vec![DiscardLoss::Lines {
+                paths: vec!["file1".into()],
+                patch: "the patch".into(),
+            }]),
+        });
+        match &app.popup {
+            Some(Popup::Confirm { title, prompt, .. }) => (title.clone(), prompt.clone()),
+            popup => panic!("{popup:?}"),
+        }
+    }
+
+    #[test]
+    fn asks_then_discards_the_selected_line_and_carries_on_at_the_next_change() {
+        let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
+        let effects = key(&mut app, "d");
+        assert!(
+            matches!(
+                &effects[..],
+                [Effect::Discard { op: DiscardOp::Lines { files, ask: true }, .. }]
+                    if files[0].lines == [ChangeLine { line: 2, deleted: false }]
+                        && files[0].file.side == DiffSide::Unstaged
+            ),
+            "{effects:?}"
+        );
+        let (title, prompt) = asked_to_discard(&mut app, &effects);
+        assert_eq!(title, "Discard lines");
+        assert_eq!(
+            prompt,
+            "This discards the following for good. Are you sure?\n\n\
+             - the selected lines of: file1"
+        );
+        assert_eq!(key(&mut app, "<esc>"), []);
+        assert!(
+            app.carry_on.is_none(),
+            "what is selected can still be staged"
+        );
+
+        let effects = key(&mut app, "d");
+        asked_to_discard(&mut app, &effects);
+        let effects = key(&mut app, "<enter>");
+        let [Effect::Discard { op, accepted }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(key(&mut app, "d"), [], "the diff on screen is out of date");
+        let discarded = Message::Discarded {
+            op: op.clone(),
+            result: Ok(Vec::new()),
+        };
+        assert_eq!(app.update(discarded), [Effect::Refresh]);
+        let renders = snapshot(&mut app, vec![file(b" M", "file1")]);
+        let left = TWO_ADDITIONS_AND_A_CHANGE
+            .replace("+ADD1\n", "")
+            .replace("+1,6", "+1,5")
+            .replace("+9,4", "+8,4");
+        let request = render_into(&renders, PaneId::Main);
+        rendered(&mut app, &request, 0, text_rows(&left), true);
+        assert_eq!(selected(&app, PaneId::Main), Some((6..7, LINE)), "+ADD2");
+    }
+
+    #[test]
+    fn discards_lines_without_asking_if_configured() {
+        let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
+        app.config.gui.skip_discard_change_warning = true;
+        let effects = key(&mut app, "d");
+        let [
+            Effect::Discard {
+                op: op @ DiscardOp::Lines { ask: false, .. },
+                ..
+            },
+        ] = &effects[..]
+        else {
+            panic!("{effects:?}");
+        };
+        app.update(Message::Discarded {
+            op: op.clone(),
+            result: Err("it failed".into()),
+        });
+        assert!(matches!(&app.popup, Some(Popup::Alert { .. })));
+        key(&mut app, "<esc>");
+        assert!(matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]));
+    }
+
+    #[test]
+    fn stages_again_after_discarding_the_last_change() {
+        let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
+        app.config.gui.skip_discard_change_warning = true;
+        let effects = key(&mut app, "d");
+        let [Effect::Discard { op, .. }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        app.update(Message::Discarded {
+            op: op.clone(),
+            result: Ok(Vec::new()),
+        });
+        snapshot(&mut app, Vec::new());
+        let renders = snapshot(&mut app, vec![file(b" M", "file1")]);
+        let diff = || text_rows(TWO_ADDITIONS_AND_A_CHANGE);
+        rendered(
+            &mut app,
+            &render_into(&renders, PaneId::Main),
+            0,
+            diff(),
+            true,
+        );
+        if !app.main_focused {
+            let effects = key(&mut app, "0");
+            rendered(
+                &mut app,
+                &render_into(&effects, PaneId::Main),
+                0,
+                diff(),
+                true,
+            );
+        }
+        assert!(matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]));
+    }
+
+    #[test]
+    fn unstages_with_discards_key_in_the_staged_pane() {
+        let (mut app, effects) = app_with(vec![file(b"M ", "file1")]);
+        let diff = || text_rows(TWO_ADDITIONS_AND_A_CHANGE);
+        rendered(
+            &mut app,
+            &render_into(&effects, PaneId::Secondary),
+            0,
+            diff(),
+            true,
+        );
+        let effects = key(&mut app, "0");
+        rendered(
+            &mut app,
+            &render_into(&effects, PaneId::Secondary),
+            0,
+            diff(),
+            true,
+        );
+        assert_eq!(app.describe(Action::DiscardLines), Some("Unstage"));
+        let effects = key(&mut app, "d");
+        assert!(
+            matches!(&effects[..], [Effect::Stage(files)] if files[0].file.side == DiffSide::Staged),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn discards_no_lines_without_context() {
+        let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
+        app.config.git.diff_context_size = 0;
+        assert_eq!(key(&mut app, "d"), []);
+        assert!(
+            app.notice
+                .as_deref()
+                .is_some_and(|notice| notice.starts_with("Discarding changes is not possible"))
         );
     }
 

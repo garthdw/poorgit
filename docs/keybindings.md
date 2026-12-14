@@ -278,6 +278,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
 | `<shift+down>` | Range select down |
+| `d` | Discard |
 | `c` | Commit |
 | `w` | Commit changes without pre-commit hook |
 | `A` | Amend last commit |

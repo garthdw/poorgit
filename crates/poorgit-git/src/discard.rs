@@ -47,6 +47,8 @@ pub enum DiscardLoss {
     Untracked(Vec<String>),
     /// What is under way, which would end.
     Operation(Operation),
+    /// The changes to these files that `patch` makes.
+    Lines { paths: Vec<String>, patch: String },
 }
 
 /// Whether some of `losses` aren't among those `accepted`.
@@ -341,6 +343,22 @@ impl Repo {
         }
         self.git_on_paths(&["checkout", "--"], &plan.restore)?;
         Ok(())
+    }
+
+    /// Takes the changes that `patch` makes out of the working tree, all of them or, where a file
+    /// no longer has them, none. `new` are files it takes out whole, of which the index has only
+    /// that they are to be added.
+    pub fn discard_patch(&self, patch: &str, new: &[BString]) -> Result<()> {
+        // Whatever git's config says, what is put back is what there was.
+        let args = [
+            "apply",
+            "--reverse",
+            "--whitespace=nowarn",
+            "--no-ignore-whitespace",
+            "-",
+        ];
+        self.git_with_stdin(&args, patch, &[])?;
+        self.remove_from_index(new)
     }
 
     /// What deleting `paths` would lose for good.

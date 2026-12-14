@@ -58,6 +58,14 @@ A submodule offers to stash its uncommitted changes, untracked ones too, and che
 
 A squash merge whose changes are all discarded would be kept under way by its `SQUASH_MSG`, giving the next commit its message, so the refresh after discarding everything aborts it, as lazygit's `AbortSquashMergeIfNoChangesAreLeft`.
 
+### Lines of a diff
+
+`d` in a focused diff of the working tree discards the selected lines, as the fork's `WorkingTreeDiffActions.DiscardSelection`: a patch of them, built as for staging, is applied to the working tree in reverse. In the staged pane it does what `space` does. It goes by lines under every renderer, as an `entityPatchCommand` only makes patches for the index.
+
+Where every line of a file is selected, git's own diff is reversed instead, which deletes a new file and restores a deleted one with its mode. lazygit leaves a new file empty. Restoring only some lines of a deleted executable loses its mode, as in lazygit.
+
+The patch is found before asking (`DiscardLoss::Lines`) and again once confirmed. If it is different by then, nothing is discarded: the lines are known by their numbers, which other changes may have taken. One patch holds every file's lines, so if a file has changed, none is touched. A submodule's are refused, as git would try to delete its directory.
+
 ### What would be lost for good
 
 Nothing is deleted unless it was selected, or listed in a question answered yes. So the plan has what deleting directories would lose besides the changes shown (`DiscardLoss`), and discarding asks before it loses any, as lazygit's `confirmDiscardingNestedRepositories`, and removing a worktree does likewise:

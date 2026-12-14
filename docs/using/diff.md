@@ -1,6 +1,6 @@
 ---
 title: The diff
-description: Stage lines and hunks from the diff, and change how it looks.
+description: Stage and discard lines and hunks from the diff, and change how it looks.
 page_type: guide
 weight: 20
 ---
@@ -19,6 +19,14 @@ The diff of the selected file shows its unstaged and staged changes in a pane ea
 3. Press `<space>` to stage it.
 
 Press `<tab>` to go to the staged pane, where `<space>` unstages. You can commit with `c` without leaving the diff.
+
+## Discard lines and hunks
+
+Press `d` to discard what you selected from the file on disk. Git has no copy of it, so poorgit asks first. To stop it asking, set [`gui.skipDiscardChangeWarning`](../configuration.md#questions-to-skip).
+
+Discarding every line of a new file deletes it, and discarding every line of a deleted one restores it. In the staged pane, `d` unstages, as `<space>` does.
+
+## Stage by function
 
 With semdiff, you can also [stage functions and statements](../semdiff.md).
 

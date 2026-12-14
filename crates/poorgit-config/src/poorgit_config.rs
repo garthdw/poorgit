@@ -95,6 +95,8 @@ pub struct Gui {
     pub skip_no_staged_files_warning: bool,
     /// Whether amending the last commit goes ahead without asking first.
     pub skip_amend_warning: bool,
+    /// Whether discarding lines of a diff goes ahead without asking first.
+    pub skip_discard_change_warning: bool,
     /// Whether applying a stash entry goes ahead without asking first.
     pub skip_stash_warning: bool,
     /// Whether rewording a commit in the editor goes ahead without asking first.
@@ -179,6 +181,7 @@ impl Default for Gui {
             theme: ThemeConfig::default(),
             skip_no_staged_files_warning: false,
             skip_amend_warning: false,
+            skip_discard_change_warning: false,
             skip_stash_warning: false,
             skip_reword_in_editor_warning: false,
             skip_switch_worktree_on_checkout_warning: false,

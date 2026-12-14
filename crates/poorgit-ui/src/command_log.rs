@@ -263,6 +263,8 @@ pub fn discard_action(op: &DiscardOp) -> &'static str {
             discards: Discards::Unstaged,
             ..
         } => "Discard all unstaged changes selected file(s)",
+        // As lazygit logs it.
+        DiscardOp::Lines { .. } => "Apply patch",
         DiscardOp::Submodule(_) => "Reset submodule",
         DiscardOp::Worktree(_) => "Remove worktree",
         DiscardOp::Checkout { .. } => "Checkout file",
