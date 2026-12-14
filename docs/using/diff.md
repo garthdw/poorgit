@@ -26,6 +26,8 @@ Press `d` to discard what you selected from the file on disk. Git has no copy of
 
 Discarding every line of a new file deletes it, and discarding every line of a deleted one restores it. In the staged pane, `d` unstages, as `<space>` does.
 
+In the diff of one of your branch's commits, `d` takes the selected lines out of the commit. This rewrites the commit and those after it. If a later commit changes the same lines, [resolve the conflicts](conflicts.md) and continue.
+
 ## Stage by function
 
 With semdiff, you can also [stage functions and statements](../semdiff.md).

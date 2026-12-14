@@ -547,7 +547,8 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             .then(|| app.describe(Action::Stage))
             .flatten();
         // In the staged pane it does what staging's key does.
-        let discards = staging && app.focused_pane == PaneId::Main;
+        let discards =
+            app.focused_pane == PaneId::Main && app.refusal(Action::DiscardLines).is_none();
         let entity_hint = |action| entities.then(|| app.describe(action)).flatten();
         return [
             (
@@ -556,7 +557,12 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             ),
             (app.select_mode_hint(), first(&keys.main.toggle_select_hunk)),
             (stage, first(&universal.select)),
-            (discards.then_some("Discard"), first(&universal.remove)),
+            (
+                discards
+                    .then(|| app.describe(Action::DiscardLines))
+                    .flatten(),
+                first(&universal.remove),
+            ),
             (
                 entity_hint(Action::StageEntity),
                 first(&keys.main.stage_entity),

@@ -787,6 +787,7 @@ const REDOING: &str = "Redoing";
 const REBASING: &str = "Rebasing";
 const BRANCH_GONE: &str = "The branch is gone";
 const COMMIT_CHANGED: &str = "The commit has changed since";
+const RESETS_PATCH: &str = "\n\nNote: This will reset the active custom patch!";
 const PATCH_COMMIT_GONE: &str = "The patch's commit isn't among the commits";
 const COMMIT_GONE: &str = "That commit isn't among the commits any more";
 const CONFLICTS: &str = "Conflicts!";
@@ -2690,6 +2691,18 @@ impl App {
                 if let RebaseOp::DeleteUpdateRefs { references, .. } = &op {
                     self.commits.list.shrink_range(references.len());
                 }
+                // The lines taken out of the commit are gone from its diff.
+                if self.main_focused
+                    && matches!(
+                        &op,
+                        RebaseOp::Patch {
+                            op: PatchOp::Remove(_),
+                            ..
+                        }
+                    )
+                {
+                    self.carry_on_from(None);
+                }
                 // As lazygit, pasted commits are no longer marked once the paste lands;
                 // one that stopped for conflicts leaves them, to paste again if aborted.
                 if matches!(op, RebaseOp::CherryPick { .. }) {
@@ -3032,8 +3045,10 @@ impl App {
                     ),
                 ])
                 .chain(
-                    self.diffs_files()
-                        .then_some((&universal.remove, Action::DiscardLines)),
+                    (self.diffs_files()
+                        || self.shows_commit_diff()
+                        || self.patch_source(PaneId::Main).is_some())
+                    .then_some((&universal.remove, Action::DiscardLines)),
                 )
                 .chain(commit_keys)
                 .chain(self.shows_commit_diff().then_some((
@@ -3108,6 +3123,7 @@ impl App {
                 Some("Toggle lines in patch")
             }
             Action::Stage | Action::DiscardLines if staged => Some("Unstage"),
+            Action::DiscardLines if !self.diffs_files() => Some("Remove lines from commit"),
             Action::StageEntity if staged => Some("Unstage entity"),
             Action::StageChangeUnit if staged => Some("Unstage change unit"),
             Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
@@ -3590,7 +3606,7 @@ impl App {
 
     /// Why `action` can't be done to what is selected, which leaves its key out of the options
     /// bar.
-    fn refusal(&self, action: Action) -> Option<&'static str> {
+    pub fn refusal(&self, action: Action) -> Option<&'static str> {
         let acts_on_one = matches!(
             action,
             Action::Reword
@@ -3729,15 +3745,12 @@ impl App {
             }
             Action::DiscardCommitFiles => {
                 let commit_files = self.commit_files.as_ref()?;
-                if !commit_files.can_rebase || self.position_of(&commit_files.hash).is_none() {
-                    Some("Changes can only be discarded from local commits")
-                } else {
-                    (self.operation.is_some()).then_some(
-                        "You cannot build a patch or run patch commands while in a merging or \
-                         rebasing state",
-                    )
-                }
+                self.discard_from_commit_refusal(&commit_files.hash, commit_files.can_rebase)
             }
+            Action::DiscardLines if !self.diffs_files() => match self.patch_source(PaneId::Main) {
+                Some(source) => self.discard_from_commit_refusal(&source.commit, source.can_rebase),
+                None => Some("Changes cannot be discarded from a multiselection of commits"),
+            },
             Action::EditFiles if self.list_len(self.focused) > 0 => self
                 .selected_files()
                 .is_empty()
@@ -6018,7 +6031,7 @@ impl App {
                           you may need to resolve conflicts."
             .to_owned();
         if self.patch.is_some() {
-            prompt.push_str("\n\nNote: This will reset the active custom patch!");
+            prompt.push_str(RESETS_PATCH);
         }
         self.confirm(
             "Discard file changes",
@@ -6027,13 +6040,55 @@ impl App {
         );
     }
 
-    /// Takes the changes to the files at `paths` out of commit `hash`.
-    fn discard_from_commit(&mut self, hash: String, paths: Vec<BString>) -> Vec<Effect> {
-        let Some(index) = self.position_of(&hash) else {
+    /// Why changes can't be discarded from commit `hash`, which may be rebased if `can_rebase`.
+    fn discard_from_commit_refusal(&self, hash: &str, can_rebase: bool) -> Option<&'static str> {
+        if !can_rebase || self.position_of(hash).is_none() {
+            Some("Changes can only be discarded from local commits")
+        } else {
+            (self.operation.is_some()).then_some(
+                "You cannot build a patch or run patch commands while in a merging or rebasing \
+                 state",
+            )
+        }
+    }
+
+    /// Asks before taking the lines the main pane has selected out of the commit at `source`, as
+    /// the fork's `CommitDiffActions.DiscardSelection`.
+    fn confirm_discarding_commit_lines(&mut self, source: PatchSource) {
+        let pane = self.pane(PaneId::Main);
+        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+            return;
+        };
+        let mut lines = CustomPatch::new(source.commit, source.can_rebase);
+        for (path, changes) in shown.changes_by_file(selection) {
+            lines.set_lines(&path, &changes, true);
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let mut prompt =
+            "Are you sure you want to discard the selected lines from this commit?".to_owned();
+        if self.patch.is_some() {
+            prompt.push_str(RESETS_PATCH);
+        }
+        self.confirm(
+            "Discard lines from commit",
+            prompt,
+            Confirmed::DiscardLinesFromCommit(lines),
+        );
+    }
+
+    /// Takes changes out of commit `hash` by the rebase that `op` gives for where it stops.
+    fn discard_from_commit(
+        &mut self,
+        hash: &str,
+        op: impl FnOnce(RebaseStop) -> RebaseOp,
+    ) -> Vec<Effect> {
+        let Some(index) = self.position_of(hash) else {
             return self.refuse("The commit has changed since; nothing was discarded");
         };
         match self.rebase_stop(index) {
-            Ok(stop) => self.start_rebase(RebaseOp::DiscardFromCommit { hash, stop, paths }),
+            Ok(stop) => self.start_rebase(op(stop)),
             Err(refused) => self.refuse(refused),
         }
     }
@@ -7975,11 +8030,18 @@ impl App {
         }
     }
 
-    /// Discards the lines the focused pane has selected, or in the staged pane unstages what it
-    /// has, which loses nothing.
+    /// Discards the lines the focused pane has selected, from the working tree or the commit whose
+    /// diff it is, or in the staged pane unstages what it has, which loses nothing.
     fn discard_lines(&mut self) -> Vec<Effect> {
         if self.focused_pane == PaneId::Secondary {
             return self.stage();
+        }
+        if let Some(source) = self.patch_source(PaneId::Main) {
+            if self.config.git.diff_context_size == 0 {
+                return self.refuse_without_context("Removing lines from a commit");
+            }
+            self.confirm_discarding_commit_lines(source);
+            return vec![];
         }
         if self.carry_on.is_some() {
             return vec![];
@@ -8175,7 +8237,19 @@ impl App {
                 self.continue_operation(operation, stage)
             }
             Confirmed::Discard { op, accepted } => self.discard(op, accepted),
-            Confirmed::DiscardFromCommit { hash, paths } => self.discard_from_commit(hash, paths),
+            Confirmed::DiscardFromCommit { hash, paths } => {
+                self.discard_from_commit(&hash.clone(), |stop| RebaseOp::DiscardFromCommit {
+                    hash,
+                    stop,
+                    paths,
+                })
+            }
+            Confirmed::DiscardLinesFromCommit(lines) => {
+                self.discard_from_commit(&lines.commit.clone(), |stop| RebaseOp::Patch {
+                    patch: lines,
+                    op: PatchOp::Remove(stop),
+                })
+            }
             Confirmed::LosingRebase { op, accepted, head } => {
                 if self.head_commit() == head.as_deref() {
                     self.start_losing_rebase(op, accepted)
@@ -9168,6 +9242,10 @@ impl App {
             return false;
         }
         self.main_focused = false;
+        // The diff of a commit as it was isn't rendered again, so it wouldn't be taken up.
+        if !self.diffs_files() {
+            self.carry_on = None;
+        }
         if let Some(browsing) = self.browsing_renderer.take() {
             self.renderer = browsing;
         }
@@ -22729,6 +22807,95 @@ index 1111111..2222222 100644
         assert_eq!(
             app.patch.as_ref().map(|patch| patch.commit.as_str()),
             Some("c1")
+        );
+    }
+
+    /// `app` with the diff of the commit or file selected focused, its first hunk selected.
+    fn commit_diff_focused(mut app: App) -> App {
+        let request = pending_request(&app);
+        rendered(&mut app, &request, 0, text_rows(FILE1_DIFF), true);
+        let effects = key(&mut app, "0");
+        if effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Render { .. }))
+        {
+            let request = render_into(&effects, PaneId::Main);
+            rendered(&mut app, &request, 0, text_rows(FILE1_DIFF), true);
+        }
+        app
+    }
+
+    #[test]
+    fn discards_the_selected_lines_from_a_commit_once_confirmed() {
+        let commit = || {
+            let mut app = commits_panel(3);
+            key(&mut app, "j");
+            app
+        };
+        for app in [commit(), commit_files_app()] {
+            let mut app = commit_diff_focused(app);
+            assert_eq!(
+                app.describe(Action::DiscardLines),
+                Some("Remove lines from commit")
+            );
+            app.patch = Some(CustomPatch::new("c0".into(), true));
+            assert_eq!(key(&mut app, "d"), []);
+            let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
+                panic!("{:?}", app.popup);
+            };
+            assert_eq!(title, "Discard lines from commit");
+            assert_eq!(
+                prompt,
+                "Are you sure you want to discard the selected lines from this commit?\n\n\
+                 Note: This will reset the active custom patch!"
+            );
+            let mut lines = CustomPatch::new("c1".into(), true);
+            let line = |deleted| ChangeLine { line: 2, deleted };
+            lines.set_lines("file1", &[line(true), line(false)], true);
+            let op = RebaseOp::Patch {
+                patch: lines,
+                op: PatchOp::Remove(stop_at(Some("c2"), &["c1"])),
+            };
+            assert_eq!(key(&mut app, "<enter>"), [rebasing(op.clone())]);
+            app.update(Message::Rebased { op, result: Ok(()) });
+            assert_eq!(app.patch, None);
+            assert!(app.carry_on.is_some(), "at the change in their place");
+            key(&mut app, "<esc>");
+            assert!(app.carry_on.is_none(), "nothing is to be staged there");
+        }
+    }
+
+    #[test]
+    fn discards_no_lines_from_what_isnt_a_commit_to_rewrite() {
+        let refused = |app: &mut App| {
+            assert_eq!(key(app, "d"), []);
+            assert_eq!(app.popup, None);
+            app.notice.clone().unwrap_or_default()
+        };
+        let mut stash = app_with_stash();
+        key(&mut stash, "5");
+        let mut stash = commit_diff_focused(stash);
+        let only_local = "Changes can only be discarded from local commits";
+        assert_eq!(refused(&mut stash), only_local);
+
+        let mut rebasing = commit_diff_focused(commits_panel(3));
+        rebasing.operation = Some(Operation::Rebase);
+        assert!(refused(&mut rebasing).starts_with("You cannot build a patch"));
+
+        let mut range = commits_panel(3);
+        key(&mut range, "v");
+        key(&mut range, "j");
+        let mut range = commit_diff_focused(range);
+        assert_eq!(
+            refused(&mut range),
+            "Changes cannot be discarded from a multiselection of commits"
+        );
+
+        let mut without_context = commit_diff_focused(commits_panel(3));
+        without_context.config.git.diff_context_size = 0;
+        assert!(
+            refused(&mut without_context)
+                .starts_with("Removing lines from a commit is not possible")
         );
     }
 

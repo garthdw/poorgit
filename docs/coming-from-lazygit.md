@@ -25,7 +25,7 @@ poorgit doesn't have these features of lazygit:
 
 | Area | Missing |
 |------|---------|
-| Diff | Discarding selected lines from a commit, comparing any two refs, larger screen modes, the external diff tool |
+| Diff | Comparing any two refs, larger screen modes, the external diff tool |
 | Files | Ignoring a file, filtering by status, stashing only staged or only unstaged changes |
 | Commits | Bisect, checking out a commit or branching from it, filtering the log by path or author, finding the commit to fix up |
 | Branches | Forced checkout, moving commits to a new branch, the log of all branches |
