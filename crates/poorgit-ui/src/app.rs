@@ -9007,12 +9007,12 @@ impl App {
         pane.select(selection, page)
     }
 
-    /// The pane the scroll keys scroll: the focused one, or the upper one from a side panel.
+    /// The pane the scroll keys scroll: the focused one, or the upper one shown from a side panel.
     fn scrolled_pane(&self) -> PaneId {
-        if self.main_focused || !self.shows(PaneId::Main) {
+        if self.main_focused {
             self.focused_pane
         } else {
-            PaneId::Main
+            self.main_view_pane()
         }
     }
 
@@ -12099,6 +12099,15 @@ mod tests {
         render_into(&effects, PaneId::Secondary);
         assert_eq!(app.pane_area(PaneId::Main), None);
         assert_eq!(app.pane_area(PaneId::Secondary), Some(app.areas().main));
+    }
+
+    #[test]
+    fn scrolls_the_staged_pane_shown_alone_from_the_files() {
+        let (mut app, effects) = app_with(vec![file(b"M ", "a")]);
+        let staged = render_into(&effects, PaneId::Secondary);
+        rendered(&mut app, &staged, 0, rows(200, "staged"), true);
+        key(&mut app, "<pgdown>");
+        assert_eq!((app.main.offset, app.secondary.offset), (0, 2));
     }
 
     #[test]
