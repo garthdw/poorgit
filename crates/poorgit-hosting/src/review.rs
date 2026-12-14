@@ -1,7 +1,7 @@
 //! Reviewing a repository's open pull requests on GitHub. Comments are collected in a pending
 //! review, which only its author sees until it is submitted.
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::HostedRepo;
@@ -29,6 +29,34 @@ pub struct Place {
     pub path: String,
     /// The first and last line it is on, or none for the file.
     pub lines: Option<(DiffLine, DiffLine)>,
+}
+
+/// The comments on a pull request's diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Threads {
+    /// The commit whose lines they are on.
+    pub head: String,
+    pub threads: Vec<Thread>,
+}
+
+/// A comment and the replies to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thread {
+    pub place: Place,
+    pub state: ThreadState,
+    /// GitHub's node ID of the first comment.
+    pub comment: String,
+    /// What the first comment says.
+    pub body: String,
+}
+
+/// Ordered by which matters most where several are on a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ThreadState {
+    Resolved,
+    Open,
+    /// In the user's pending review.
+    Pending,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +110,89 @@ struct Id {
     id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadNode {
+    path: String,
+    /// None where later commits changed the lines.
+    line: Option<u32>,
+    start_line: Option<u32>,
+    diff_side: Side,
+    /// None for a thread on one line.
+    start_diff_side: Option<Side>,
+    subject_type: Subject,
+    is_resolved: bool,
+    comments: Nodes<CommentNode>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    fn line(self, line: u32) -> DiffLine {
+        match self {
+            Side::Left => DiffLine::Old(line),
+            Side::Right => DiffLine::New(line),
+        }
+    }
+}
+
+#[derive(PartialEq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum Subject {
+    Line,
+    File,
+}
+
+#[derive(Deserialize)]
+struct CommentNode {
+    id: String,
+    body: String,
+    state: CommentState,
+}
+
+#[derive(PartialEq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum CommentState {
+    Pending,
+    Submitted,
+}
+
+impl ThreadNode {
+    /// The thread, unless its lines are no longer in the diff.
+    fn thread(self) -> Option<Thread> {
+        let lines = match self.subject_type {
+            Subject::File => None,
+            Subject::Line => {
+                let last = self.diff_side.line(self.line?);
+                let first = self
+                    .start_line
+                    .zip(self.start_diff_side)
+                    .map_or(last, |(line, side)| side.line(line));
+                Some((first, last))
+            }
+        };
+        let comment = self.comments.nodes.into_iter().next()?;
+        Some(Thread {
+            place: Place {
+                path: self.path,
+                lines,
+            },
+            state: match comment.state {
+                CommentState::Pending => ThreadState::Pending,
+                CommentState::Submitted if self.is_resolved => ThreadState::Resolved,
+                CommentState::Submitted => ThreadState::Open,
+            },
+            comment: comment.id,
+            body: comment.body,
+        })
+    }
+}
+
 impl Gh {
     /// The open pull requests into `repo`, the last updated first, as many as 50.
     pub fn reviewable(&self, repo: &HostedRepo) -> Result<Vec<Reviewable>> {
@@ -117,6 +228,69 @@ impl Gh {
                     .map_or(0, |review| review.comments.total_count),
             })
             .collect())
+    }
+
+    /// The newest 100 threads of `pull_request`, those on lines since changed left out.
+    pub fn threads(&self, pull_request: &Reviewable) -> Result<Threads> {
+        #[derive(Deserialize)]
+        struct Data {
+            node: Node,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Node {
+            head_ref_oid: String,
+            review_threads: Nodes<ThreadNode>,
+        }
+        let Data { node } = self.graphql(
+            &pull_request.repo.web_domain,
+            "query($id: ID!) {
+  node(id: $id) { ... on PullRequest {
+    headRefOid
+    reviewThreads(last: 100) { nodes {
+      path line startLine diffSide startDiffSide subjectType isResolved
+      comments(first: 1) { nodes { id body state } }
+    } }
+  } }
+}",
+            &[("id", &pull_request.id)],
+        )?;
+        let threads = node.review_threads.nodes.into_iter();
+        Ok(Threads {
+            head: node.head_ref_oid,
+            threads: threads.filter_map(ThreadNode::thread).collect(),
+        })
+    }
+
+    /// Deletes comment `id` of the user's pending review, which GitHub deletes with its last one.
+    pub fn delete_pending_comment(&self, repo: &HostedRepo, id: &str) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Data {
+            node: Option<Node>,
+        }
+        #[derive(Deserialize)]
+        struct Node {
+            state: CommentState,
+        }
+        let data: Data = self.graphql(
+            &repo.web_domain,
+            "query($id: ID!) { node(id: $id) { ... on PullRequestReviewComment { state } } }",
+            &[("id", id)],
+        )?;
+        let comment = data.node.context("The comment is already gone")?;
+        // It may have been submitted elsewhere since, so that others have seen it.
+        ensure!(
+            comment.state == CommentState::Pending,
+            "The comment has been submitted, so it is no longer pending"
+        );
+        self.graphql::<serde_json::Value>(
+            &repo.web_domain,
+            "mutation($id: ID!) {
+  deletePullRequestReviewComment(input: {id: $id}) { clientMutationId }
+}",
+            &[("id", id)],
+        )?;
+        Ok(())
     }
 
     /// Adds a comment at `place` to the user's pending review of `pull_request`.
@@ -549,6 +723,86 @@ esac"#;
             let gh = reviewing_gh(dir.path(), "head", reviews, THREAD, 0)?;
             gh.submit_review(&reviewed()?, verdict, summary)?;
             assert_eq!(changes(dir.path())?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_threads_on_lines_still_in_the_diff() -> Result<()> {
+        use DiffLine::{New, Old};
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(
+            dir.path(),
+            r#"cat <<'JSON'
+{"data": {"node": {"headRefOid": "head", "reviewThreads": {"nodes": [
+  {"path": "a", "line": 9, "startLine": 9, "diffSide": "RIGHT", "startDiffSide": null,
+   "subjectType": "LINE", "isResolved": false,
+   "comments": {"nodes": [{"id": "1", "body": "one line", "state": "PENDING"}]}},
+  {"path": "a", "line": 9, "startLine": 8, "diffSide": "RIGHT", "startDiffSide": "LEFT",
+   "subjectType": "LINE", "isResolved": false,
+   "comments": {"nodes": [{"id": "2", "body": "range", "state": "SUBMITTED"}]}},
+  {"path": "a", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
+   "subjectType": "LINE", "isResolved": false,
+   "comments": {"nodes": [{"id": "3", "body": "outdated", "state": "SUBMITTED"}]}},
+  {"path": "b", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
+   "subjectType": "FILE", "isResolved": true,
+   "comments": {"nodes": [{"id": "4", "body": "file", "state": "SUBMITTED"}]}}
+]}}}}
+JSON"#,
+        )?;
+        let threads = gh.threads(&reviewed()?)?;
+        assert_eq!(threads.head, "head");
+        let found: Vec<_> = threads
+            .threads
+            .iter()
+            .map(|thread| {
+                let Place { path, lines } = &thread.place;
+                (path.as_str(), *lines, thread.state, thread.body.as_str())
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "a",
+                    Some((New(9), New(9))),
+                    ThreadState::Pending,
+                    "one line"
+                ),
+                ("a", Some((Old(8), New(9))), ThreadState::Open, "range"),
+                ("b", None, ThreadState::Resolved, "file"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deletes_a_comment_only_while_it_is_pending() -> Result<()> {
+        let repo = reviewed()?.repo;
+        for (node, refused) in [
+            (r#"{"state": "PENDING"}"#, None),
+            (
+                r#"{"state": "SUBMITTED"}"#,
+                Some("The comment has been submitted, so it is no longer pending"),
+            ),
+            ("null", Some("The comment is already gone")),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let deleted = dir.path().join("deleted");
+            let script = r#"case "$*" in
+  *deletePullRequestReviewComment*id=comment*) touch 'DELETED'; echo '{"data": {}}' ;;
+  *) echo '{"data": {"node": NODE}}' ;;
+esac"#;
+            let script = script
+                .replace("DELETED", &deleted.display().to_string())
+                .replace("NODE", node);
+            let gh = fake_gh(dir.path(), &script)?;
+            let result = gh.delete_pending_comment(&repo, "comment");
+            assert_eq!(
+                result.map_err(|error| error.to_string()).err().as_deref(),
+                refused
+            );
+            assert_eq!(deleted.exists(), refused.is_none());
         }
         Ok(())
     }
