@@ -261,6 +261,8 @@ pub enum FileTreeSortOrder {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Git {
+    /// The git to run, by its path or its name on `PATH`, or empty for the one poorgit finds.
+    pub path: String,
     /// Whether to refresh every `refresher.refreshInterval` seconds.
     pub auto_refresh: bool,
     /// What draws the main pane's diff, in the order `|` cycles them; git's own diff if none.
@@ -313,6 +315,7 @@ impl Default for Merging {
 impl Default for Git {
     fn default() -> Self {
         Self {
+            path: String::new(),
             auto_refresh: true,
             diff_renderers: Vec::new(),
             focused_diff_renderer: String::new(),
