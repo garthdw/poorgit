@@ -2199,7 +2199,13 @@ pub fn review_page_rows(app: &App) -> Vec<Line<'static>> {
     match (app.review_page(), app.reviews.list.selected()) {
         (Some(Tab::Description), Some(selected)) => description_rows(app, selected, width),
         (Some(Tab::Comments), Some(_)) => match app.reviews.items() {
-            None => vec![Line::styled("loading...", app.theme.default_text)],
+            None => {
+                let text = app.reviews.items_error().unwrap_or("loading...");
+                wrap(text, width)
+                    .into_iter()
+                    .map(|row| Line::styled(row, app.theme.default_text))
+                    .collect()
+            }
             Some(items) if items.is_empty() => {
                 vec![Line::styled("No comments", app.theme.inactive_border)]
             }
@@ -2993,7 +2999,13 @@ mod tests {
             rows.iter().map(ToString::to_string).collect()
         };
         assert_eq!(rows(&app), ["loading..."]);
-        app.reviews.threads_loaded("PR_7".into(), None);
+        let offline = || Err("gh gave no answer".to_owned());
+        app.reviews.threads_loaded("PR_7".into(), offline());
+        assert_eq!(rows(&app), ["gh gave no answer"]);
+        app.reviews
+            .threads_loaded("PR_7".into(), Ok(Threads::default()));
+        assert_eq!(rows(&app), ["No comments"]);
+        app.reviews.threads_loaded("PR_7".into(), offline());
         assert_eq!(rows(&app), ["No comments"]);
 
         let thread = Thread {
@@ -3024,7 +3036,7 @@ mod tests {
             threads: vec![thread],
             remarks: vec![remark],
         };
-        app.reviews.threads_loaded("PR_7".into(), Some(threads));
+        app.reviews.threads_loaded("PR_7".into(), Ok(threads));
         let age = branches::time_ago(0);
         let shown = rows(&app);
         assert!(shown[1].starts_with("───"), "{shown:?}");

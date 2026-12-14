@@ -90,9 +90,10 @@ pub struct Reviews {
     /// Only one is fetched at a time, so that moving through the list fetches just the ones
     /// stopped at.
     fetching: Option<Commits>,
-    /// The threads of each pull request selected so far, by its ID, and how often everything had
-    /// been asked for again by the time they were, after which they are out of date.
-    threads: HashMap<String, (u64, Threads)>,
+    /// The threads of each pull request selected so far, by its ID, or why they couldn't be
+    /// loaded, and how often everything had been asked for again by the time they were, after
+    /// which they are out of date.
+    threads: HashMap<String, (u64, Result<Threads, String>)>,
     /// Counts the times everything was asked for.
     asked: u64,
     /// What `asked` was as the threads being loaded were asked for, one pull request's at a time.
@@ -180,15 +181,12 @@ impl Reviews {
     }
 
     /// Takes the threads of pull request `id`. The last ones stay if they couldn't be loaded.
-    pub fn threads_loaded(&mut self, id: String, threads: Option<Threads>) {
+    pub fn threads_loaded(&mut self, id: String, threads: Result<Threads, String>) {
         let asked = self.loading_threads.take().unwrap_or_default();
         match (threads, self.threads.get_mut(&id)) {
-            (Some(threads), _) => {
+            (Err(_), Some((last, Ok(_)))) => *last = asked,
+            (threads, _) => {
                 self.threads.insert(id, (asked, threads));
-            }
-            (None, Some((last, _))) => *last = asked,
-            (None, None) => {
-                self.threads.insert(id, (asked, Threads::default()));
             }
         }
     }
@@ -196,15 +194,24 @@ impl Reviews {
     /// The threads on the diff of `pull_request`, if those known are of the same commit.
     pub fn threads_of(&self, pull_request: &Reviewable) -> &[Thread] {
         match self.threads.get(&pull_request.id) {
-            Some((_, threads)) if threads.head == pull_request.head => &threads.threads,
+            Some((_, Ok(threads))) if threads.head == pull_request.head => &threads.threads,
             _ => &[],
         }
     }
 
-    /// What the comments tab lists, unless it is still to be loaded.
-    pub fn items(&self) -> Option<Vec<Item<'_>>> {
+    fn selected_threads(&self) -> Option<&Result<Threads, String>> {
         let (_, threads) = self.threads.get(&self.list.selected()?.id)?;
-        Some(items(threads))
+        Some(threads)
+    }
+
+    /// What the comments tab lists, unless it is still to be loaded or couldn't be.
+    pub fn items(&self) -> Option<Vec<Item<'_>>> {
+        Some(items(self.selected_threads()?.as_ref().ok()?))
+    }
+
+    /// Why the comments tab has nothing to list, if it couldn't be loaded.
+    pub fn items_error(&self) -> Option<&str> {
+        self.selected_threads()?.as_ref().err().map(String::as_str)
     }
 
     /// The index of the item selected in the comments tab, which may have lost some since.

@@ -2130,13 +2130,9 @@ impl App {
             }
             Message::ReviewsLoaded(result) => return self.reviews_loaded(result),
             Message::ReviewThreadsLoaded { id, threads } => {
-                let threads = match threads {
-                    Ok(threads) => Some(threads),
-                    Err(error) => {
-                        self.notice = Some(error);
-                        None
-                    }
-                };
+                if let Err(error) = &threads {
+                    self.notice = Some(error.clone());
+                }
                 self.reviews.threads_loaded(id, threads);
                 if self.view(self.focused) == View::PullRequests {
                     return self.load_review_threads();
