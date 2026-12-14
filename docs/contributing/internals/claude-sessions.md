@@ -7,7 +7,7 @@ weight: 150
 
 # Claude Code sessions
 
-`poorgit-claude` sends a message to a Claude Code session that is already running, without starting a model. To try it, list the sessions, then send one a message:
+`poorgit-claude` sends a message to a Claude Code session that is already running, without starting a model. `poorgit-agents` uses it for [comments on a diff](agents.md). To try it alone, list the sessions, then send one a message:
 
 ```sh
 claude agents --json

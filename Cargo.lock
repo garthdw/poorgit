@@ -2591,6 +2591,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "poorgit-agents"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "poorgit-claude",
+ "poorgit-config",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "poorgit-claude"
 version = "0.1.0"
 dependencies = [

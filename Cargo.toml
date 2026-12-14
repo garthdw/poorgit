@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/poorgit",
+    "crates/poorgit-agents",
     "crates/poorgit-claude",
     "crates/poorgit-config",
     "crates/poorgit-diff",
@@ -36,6 +37,8 @@ libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb
 md-5 = "0.11.0"
 minijinja = "3.1.0"
 osc1717e = { git = "https://github.com/garthdw/osc1717e", tag = "v0.2.0" }
+poorgit-agents = { path = "crates/poorgit-agents" }
+poorgit-claude = { path = "crates/poorgit-claude" }
 poorgit-config = { path = "crates/poorgit-config" }
 poorgit-diff = { path = "crates/poorgit-diff" }
 poorgit-filetree = { path = "crates/poorgit-filetree" }

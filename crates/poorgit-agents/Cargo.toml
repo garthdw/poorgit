@@ -1,0 +1,21 @@
+[package]
+name = "poorgit-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The coding agents running on this machine, and giving them comments on a diff"
+
+[lib]
+path = "src/poorgit_agents.rs"
+
+[dependencies]
+anyhow.workspace = true
+poorgit-claude.workspace = true
+poorgit-config.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true

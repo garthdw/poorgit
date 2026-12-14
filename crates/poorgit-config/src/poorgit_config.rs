@@ -28,6 +28,15 @@ pub struct Config {
     pub prompt_to_return_from_subprocess: bool,
     /// Hosting services by a domain in remote URLs, as `provider:webDomain`.
     pub services: BTreeMap<String, String>,
+    /// What to list beside the coding agents found running, to give a comment on a diff to.
+    pub agents: Vec<AgentCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AgentCommand {
+    pub name: String,
+    /// Run in the user's shell, with the comment on its stdin.
+    pub command: String,
 }
 
 impl Default for Config {
@@ -40,6 +49,7 @@ impl Default for Config {
             keybinding: Keybindings::default(),
             prompt_to_return_from_subprocess: true,
             services: BTreeMap::new(),
+            agents: Vec::new(),
         }
     }
 }
