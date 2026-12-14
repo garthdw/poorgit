@@ -22,9 +22,10 @@ use poorgit_git::{
     Worktree, short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
-use poorgit_hosting::HostedRepo;
 use poorgit_hosting::github::{self, Fetched, GithubRemote};
-use poorgit_hosting::pull_request::{Comment, PullRequest, Reviewable, Thread, Threads, Verdict};
+use poorgit_hosting::pull_request::{
+    Comment, PullRequest, ReviewChange, ReviewRequest, Reviewable, Thread, Threads, Verdict,
+};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
 use poorgit_term::Image;
@@ -634,6 +635,7 @@ pub enum Message {
     CommentDeleted(Result<(), String>),
     /// What was typed for GitHub has been sent, or why it couldn't be.
     Reviewed {
+        request: Box<ReviewRequest>,
         written: TextBox,
         result: Result<(), String>,
     },
@@ -1575,13 +1577,16 @@ pub enum Effect {
     /// Fetches the commits of a pull request that are missing, to show its diff.
     FetchReviewCommits(reviews::Commits),
     LoadReviewThreads(Box<Reviewable>),
-    /// Deletes comment `id` of the pending review on `repo`.
+    /// Deletes comment `id` of the pending review of `pull_request`.
     DeleteComment {
-        repo: HostedRepo,
+        pull_request: Box<Reviewable>,
         id: String,
     },
-    /// Adds the comment or submits the review typed.
-    Review(Box<TextBox>),
+    /// Sends GitHub `request`, which was typed in `written`.
+    Review {
+        request: Box<ReviewRequest>,
+        written: Box<TextBox>,
+    },
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`.
     SetGithubBaseRemote(String),
     /// Opens a link with the platform's opener.
@@ -2146,7 +2151,11 @@ impl App {
                 // It may be gone already, or submitted.
                 return self.load_reviews();
             }
-            Message::Reviewed { written, result } => return self.reviewed(written, result),
+            Message::Reviewed {
+                request,
+                written,
+                result,
+            } => return self.reviewed(&request, written, result),
             Message::ReviewCommitsFetched {
                 commits,
                 merge_base,
@@ -5187,20 +5196,20 @@ impl App {
     }
 
     fn delete_selected_comment(&mut self) {
-        let Some(repo) = self.reviews.list.selected().map(|it| it.repo.clone()) else {
+        let Some(pull_request) = self.reviews.list.selected().cloned() else {
             return;
         };
         let comments = self.selected_pending_comments();
         if let [(_, comment)] = comments[..] {
             let comment = comment.clone();
-            return self.confirm_deleting_comment(repo, comment);
+            return self.confirm_deleting_comment(pull_request, comment);
         }
         let items = comments.into_iter().map(|(thread, comment)| {
             let place = reviews::place_name(&thread.place);
             let text = comment.body.lines().next().unwrap_or_default();
             let label = format!("{place}  {text}");
             let then = Chosen::DeleteComment {
-                repo: repo.clone(),
+                pull_request: pull_request.clone(),
                 comment: comment.clone(),
             };
             (label, None, then)
@@ -5209,12 +5218,12 @@ impl App {
         self.open_menu("Delete which pending comment?", items);
     }
 
-    fn confirm_deleting_comment(&mut self, repo: HostedRepo, comment: Comment) {
+    fn confirm_deleting_comment(&mut self, pull_request: Reviewable, comment: Comment) {
         self.confirm(
             "Delete pending comment?",
             comment.body,
             Confirmed::DeleteComment {
-                repo,
+                pull_request,
                 id: comment.id,
             },
         );
@@ -5242,7 +5251,12 @@ impl App {
         );
     }
 
-    fn reviewed(&mut self, written: TextBox, result: Result<(), String>) -> Vec<Effect> {
+    fn reviewed(
+        &mut self,
+        request: &ReviewRequest,
+        written: TextBox,
+        result: Result<(), String>,
+    ) -> Vec<Effect> {
         self.statuses.stop(SENDING);
         if let Err(error) = result {
             self.open(Popup::TextBox(TextBox {
@@ -5251,26 +5265,16 @@ impl App {
             }));
             return vec![];
         }
-        let toast = match &written.then {
-            Written::AgentComment(_) => return vec![],
-            Written::ReviewComment { pull_request, .. }
-            | Written::Reply(ThreadReader { pull_request, .. }) => {
-                format!(
-                    "Added to your pending review of #{}",
-                    pull_request.summary.number
-                )
+        let number = request.pull_request.summary.number;
+        let toast = match &request.change {
+            ReviewChange::Comment { .. } | ReviewChange::Reply { .. } => {
+                format!("Added to your pending review of #{number}")
             }
-            Written::Review {
-                pull_request,
-                verdict,
-            } => {
-                let number = pull_request.summary.number;
-                match verdict {
-                    Verdict::Comment => format!("Reviewed #{number}"),
-                    Verdict::Approve => format!("Approved #{number}"),
-                    Verdict::RequestChanges => format!("Requested changes to #{number}"),
-                }
-            }
+            ReviewChange::Submit { verdict, .. } => match verdict {
+                Verdict::Comment => format!("Reviewed #{number}"),
+                Verdict::Approve => format!("Approved #{number}"),
+                Verdict::RequestChanges => format!("Requested changes to #{number}"),
+            },
         };
         // The newest status shows, so the toast comes after the one for loading.
         let mut effects = self.load_reviews();
@@ -9053,9 +9057,12 @@ impl App {
                 effects.push(Effect::Checkout(checkout));
                 effects
             }
-            Confirmed::DeleteComment { repo, id } => {
+            Confirmed::DeleteComment { pull_request, id } => {
                 self.statuses.start(DELETING);
-                vec![Effect::DeleteComment { repo, id }]
+                vec![Effect::DeleteComment {
+                    pull_request: Box::new(pull_request),
+                    id,
+                }]
             }
             Confirmed::DeleteTag(name) => {
                 self.start_on(DELETING, vec![Item::Tag(name.clone())]);
@@ -9165,8 +9172,11 @@ impl App {
             }
             Chosen::CreatePullRequest { from, into } => self.create_pull_request(&from, &into),
             Chosen::SetGithubBaseRemote(remote) => vec![Effect::SetGithubBaseRemote(remote)],
-            Chosen::DeleteComment { repo, comment } => {
-                self.confirm_deleting_comment(repo, comment);
+            Chosen::DeleteComment {
+                pull_request,
+                comment,
+            } => {
+                self.confirm_deleting_comment(pull_request, comment);
                 vec![]
             }
             Chosen::SubmitReview(pull_request, verdict) => {
@@ -9447,19 +9457,51 @@ impl App {
             self.popup = Some(Popup::TextBox(text_box));
             return self.refuse(refused);
         }
-        if let Written::AgentComment(on) = &text_box.then {
-            let comment = Effect::WriteComment {
-                on: on.clone(),
-                text: text_box.input.text().trim().to_owned(),
-            };
-            self.unsent = Some(text_box);
-            return vec![comment];
-        }
-        if let Written::Reply(reader) = &text_box.then {
-            self.main.go_back(reader.before);
-        }
+        let text = text_box.input.text().trim().to_owned();
+        let (pull_request, change) = match &text_box.then {
+            Written::AgentComment(on) => {
+                let on = on.clone();
+                self.unsent = Some(text_box);
+                return vec![Effect::WriteComment { on, text }];
+            }
+            Written::ReviewComment {
+                pull_request,
+                place,
+            } => {
+                let place = place.clone();
+                (pull_request, ReviewChange::Comment { place, body: text })
+            }
+            Written::Reply(reader) => {
+                let Some(thread) = reader.thread() else {
+                    return self.refuse("There is no comment to reply to");
+                };
+                self.main.go_back(reader.before);
+                let thread = thread.id.clone();
+                (
+                    &reader.pull_request,
+                    ReviewChange::Reply { thread, body: text },
+                )
+            }
+            Written::Review {
+                pull_request,
+                verdict,
+            } => (
+                pull_request,
+                ReviewChange::Submit {
+                    verdict: *verdict,
+                    summary: text,
+                },
+            ),
+        };
+        let request = ReviewRequest {
+            pull_request: pull_request.clone(),
+            change,
+        };
         self.statuses.start(SENDING);
-        vec![Effect::Review(Box::new(text_box))]
+        vec![Effect::Review {
+            request: Box::new(request),
+            written: Box::new(text_box),
+        }]
     }
 
     /// A key while the commit message popup is open: typing, switching between the summary
@@ -18026,10 +18068,10 @@ diff --git a/file1 b/file1
         }
     }
 
-    /// The box sent by the `key` that sends it.
-    fn sent(app: &mut App) -> TextBox {
+    /// What the key that sends the box sends, and the box.
+    fn sent(app: &mut App) -> (Box<ReviewRequest>, TextBox) {
         match &key(app, "<ctrl+s>")[..] {
-            [Effect::Review(written)] => (**written).clone(),
+            [Effect::Review { request, written }] => (request.clone(), (**written).clone()),
             effects => panic!("{effects:?}"),
         }
     }
@@ -18052,18 +18094,20 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "Why\nnot?\nReally");
 
-        let written = sent(&mut app);
+        let (request, written) = sent(&mut app);
         assert_eq!(app.popup, None);
         assert_eq!(shown_status(&app).as_deref(), Some("Sending to GitHub"));
         app.update(Message::Reviewed {
+            request,
             written: written.clone(),
             result: Err("no network".into()),
         });
         assert_eq!(text_box(&app).failed.as_deref(), Some("no network"));
         assert_eq!(text_box(&app).input, written.input);
 
-        let written = sent(&mut app);
+        let (request, written) = sent(&mut app);
         let effects = app.update(Message::Reviewed {
+            request,
             written,
             result: Ok(()),
         });
@@ -18389,10 +18433,14 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "Because");
         assert_ne!(selected(&app, PaneId::Main), before);
-        let written = sent(&mut app);
+        let (request, written) = sent(&mut app);
         assert_eq!(selected(&app, PaneId::Main), before);
-        assert_eq!(written.then.thread(), Some("thread of two"));
+        assert!(matches!(
+            &request.change,
+            ReviewChange::Reply { thread, .. } if thread == "thread of two"
+        ));
         app.update(Message::Reviewed {
+            request,
             written,
             result: Ok(()),
         });
@@ -18493,7 +18541,7 @@ diff --git a/file1 b/file1
         assert_eq!(app.notice.as_deref(), none);
 
         let delete = |app: &App, body: &str| Effect::DeleteComment {
-            repo: reviewable(app, 7).repo,
+            pull_request: Box::new(reviewable(app, 7)),
             id: format!("id of {body}"),
         };
         key(&mut app, "R");
@@ -18548,13 +18596,12 @@ diff --git a/file1 b/file1
                 assert_eq!(app.notice.as_deref(), Some("Say which changes you request"));
             }
             type_text(&mut app, text);
-            let written = sent(&mut app);
+            let (request, written) = sent(&mut app);
             assert_eq!(written.input.text(), text);
-            assert!(matches!(
-                &written.then,
-                Written::Review { verdict: sent, .. } if *sent == verdict
-            ));
+            let summary = text.to_owned();
+            assert_eq!(request.change, ReviewChange::Submit { verdict, summary });
             app.update(Message::Reviewed {
+                request,
                 written,
                 result: Ok(()),
             });

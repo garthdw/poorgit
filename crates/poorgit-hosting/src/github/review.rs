@@ -7,7 +7,8 @@ use serde::Deserialize;
 use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
-    Comment, DiffLine, Place, Remark, RemarkKind, Reviewable, Thread, Threads, Verdict,
+    Comment, DiffLine, Place, Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Thread,
+    Threads, Verdict,
 };
 
 #[derive(Deserialize)]
@@ -274,8 +275,9 @@ impl Gh {
         })
     }
 
-    /// Deletes comment `id` of the user's pending review, which GitHub deletes with its last one.
-    pub fn delete_pending_comment(&self, repo: &HostedRepo, id: &str) -> Result<()> {
+    /// Deletes comment `id` of the user's pending review of `pull_request`, which GitHub deletes
+    /// with its last one.
+    pub fn delete_pending_comment(&self, pull_request: &Reviewable, id: &str) -> Result<()> {
         #[derive(Deserialize)]
         struct Data {
             node: Option<Node>,
@@ -284,8 +286,9 @@ impl Gh {
         struct Node {
             state: CommentState,
         }
+        let host = &pull_request.repo.web_domain;
         let data: Data = self.graphql(
-            &repo.web_domain,
+            host,
             "query($id: ID!) { node(id: $id) { ... on PullRequestReviewComment { state } } }",
             &[("id", id)],
         )?;
@@ -296,7 +299,7 @@ impl Gh {
             "The comment has been submitted, so it is no longer pending"
         );
         self.graphql::<serde_json::Value>(
-            &repo.web_domain,
+            host,
             "mutation($id: ID!) {
   deletePullRequestReviewComment(input: {id: $id}) { clientMutationId }
 }",
@@ -305,8 +308,20 @@ impl Gh {
         Ok(())
     }
 
+    /// Makes the change that `request` asks for.
+    pub fn review(&self, request: &ReviewRequest) -> Result<()> {
+        let pull_request = &request.pull_request;
+        match &request.change {
+            ReviewChange::Comment { place, body } => self.comment(pull_request, place, body),
+            ReviewChange::Reply { thread, body } => self.reply(pull_request, thread, body),
+            ReviewChange::Submit { verdict, summary } => {
+                self.submit_review(pull_request, *verdict, summary)
+            }
+        }
+    }
+
     /// Adds a comment at `place` to the user's pending review of `pull_request`.
-    pub fn comment(&self, pull_request: &Reviewable, place: &Place, body: &str) -> Result<()> {
+    fn comment(&self, pull_request: &Reviewable, place: &Place, body: &str) -> Result<()> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Data {
@@ -352,7 +367,7 @@ impl Gh {
     }
 
     /// Adds a reply to thread `id` to the user's pending review of `pull_request`.
-    pub fn reply(&self, pull_request: &Reviewable, id: &str, body: &str) -> Result<()> {
+    fn reply(&self, pull_request: &Reviewable, id: &str, body: &str) -> Result<()> {
         self.in_pending_review(pull_request, |review| {
             self.graphql::<serde_json::Value>(
                 &pull_request.repo.web_domain,
@@ -369,7 +384,7 @@ impl Gh {
 
     /// Submits the user's pending review of `pull_request` with `verdict` and, unless it is
     /// empty, `summary`.
-    pub fn submit_review(
+    fn submit_review(
         &self,
         pull_request: &Reviewable,
         verdict: Verdict,
@@ -903,7 +918,6 @@ JSON"#,
 
     #[test]
     fn deletes_a_comment_only_while_it_is_pending() -> Result<()> {
-        let repo = reviewed()?.repo;
         for (node, refused) in [
             (r#"{"state": "PENDING"}"#, None),
             (
@@ -922,7 +936,7 @@ esac"#;
                 .replace("DELETED", &deleted.display().to_string())
                 .replace("NODE", node);
             let gh = fake_gh(dir.path(), &script)?;
-            let result = gh.delete_pending_comment(&repo, "comment");
+            let result = gh.delete_pending_comment(&reviewed()?, "comment");
             assert_eq!(
                 result.map_err(|error| error.to_string()).err().as_deref(),
                 refused

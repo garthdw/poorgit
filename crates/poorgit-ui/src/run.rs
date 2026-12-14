@@ -26,7 +26,7 @@ use poorgit_git::{
     Operation, OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand,
     TodoEdit, WouldLose, loses_more,
 };
-use poorgit_hosting::github::{self, Fetched, Gh};
+use poorgit_hosting::github::{Fetched, Gh};
 use poorgit_hosting::pull_request;
 use poorgit_renderer::{
     Consumers, ConsumersValues, EntityPatchValues, Render, Update, Values, consumers_command,
@@ -50,7 +50,6 @@ use crate::commits::GraphedCommits;
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
-use crate::popup::{TextBox, Written};
 use crate::reviews;
 use crate::view;
 
@@ -1123,29 +1122,33 @@ impl Runner {
                     send(&sender, Message::ReviewThreadsLoaded { id, threads });
                 });
             }
-            Effect::DeleteComment { repo, id } => {
+            Effect::DeleteComment { pull_request, id } => {
                 let reviewing = self.reviewing.clone();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = {
                         let _one_at_a_time = lock(&reviewing);
-                        github::Gh::from_env()
-                            .delete_pending_comment(&repo, &id)
+                        Gh::from_env()
+                            .delete_pending_comment(&pull_request, &id)
                             .map_err(error_text)
                     };
                     send(&sender, Message::CommentDeleted(result));
                 });
             }
-            Effect::Review(written) => {
+            Effect::Review { request, written } => {
                 let reviewing = self.reviewing.clone();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = {
                         let _one_at_a_time = lock(&reviewing);
-                        send_review(&written).map_err(error_text)
+                        Gh::from_env().review(&request).map_err(error_text)
                     };
-                    let written = *written;
-                    send(&sender, Message::Reviewed { written, result });
+                    let reviewed = Message::Reviewed {
+                        request,
+                        written: *written,
+                        result,
+                    };
+                    send(&sender, reviewed);
                 });
             }
             Effect::SetGithubBaseRemote(remote) => self.with_repo(move |repo, _| {
@@ -1347,27 +1350,6 @@ fn run_in_shell(command: &str, mut printed: Option<File>) -> Result<()> {
 /// Runs `command` in the terminal, which has to be given to it first: it starts once awaited.
 async fn run_in_terminal(command: String) -> Result<()> {
     tokio::task::spawn_blocking(move || run_in_shell(&command, None)).await?
-}
-
-/// Adds the comment or submits the review that `written` is.
-fn send_review(written: &TextBox) -> Result<()> {
-    let gh = github::Gh::from_env();
-    let text = written.input.text().trim();
-    match &written.then {
-        Written::AgentComment(_) => anyhow::bail!("A comment to an agent isn't part of a review"),
-        Written::ReviewComment {
-            pull_request,
-            place,
-        } => gh.comment(pull_request, place, text),
-        Written::Reply(reader) => {
-            let thread = reader.thread().context("no comment to reply to")?;
-            gh.reply(&reader.pull_request, &thread.id, text)
-        }
-        Written::Review {
-            pull_request,
-            verdict,
-        } => gh.submit_review(pull_request, *verdict, text),
-    }
 }
 
 /// Copies `text` to the clipboard, as `os` says to.

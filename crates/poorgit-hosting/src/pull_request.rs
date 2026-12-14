@@ -170,6 +170,31 @@ pub enum Verdict {
     RequestChanges,
 }
 
+/// A change to the user's pending review of a pull request, which is started if there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewRequest {
+    pub pull_request: Reviewable,
+    pub change: ReviewChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewChange {
+    Comment {
+        place: Place,
+        body: String,
+    },
+    Reply {
+        /// The ID of the thread it is to.
+        thread: String,
+        body: String,
+    },
+    Submit {
+        verdict: Verdict,
+        /// Perhaps empty.
+        summary: String,
+    },
+}
+
 /// A local branch's upstream, as its config names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tracking<'a> {
