@@ -35,6 +35,8 @@ Read [Architecture](docs/contributing/architecture.md) first. The [contributor d
 
 poorgit doesn't aim to have all of lazygit's features. [The issues](https://github.com/garthdw/poorgit/issues) list the planned ones. For anything else, open an issue before you write the code.
 
+A new issue gets the `unverified` label, unless the repository's owner opened it. Once someone has reproduced the bug, or checked that poorgit lacks the feature, a maintainer removes it.
+
 Where poorgit has a feature of lazygit's, it behaves as lazygit does, unless that loses work. If you change that, say why in the area's notes.
 
 ## Make a change
