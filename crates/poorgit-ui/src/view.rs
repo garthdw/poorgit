@@ -6,7 +6,7 @@ use poorgit_config::{Keybinding, Theme};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
-use poorgit_hosting::review::{RemarkKind, Reviewable, Thread, ThreadState};
+use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
@@ -2651,8 +2651,9 @@ mod tests {
     use crate::reviews::Loaded;
     use poorgit_config::Key;
     use poorgit_git::command_log::Logged;
-    use poorgit_hosting::github::{Checks, PullRequest, State};
-    use poorgit_hosting::review::{Comment, Place, Remark, Threads};
+    use poorgit_hosting::pull_request::{
+        Checks, Comment, Place, PullRequest, Remark, State, Threads,
+    };
     use poorgit_renderer::Update;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;

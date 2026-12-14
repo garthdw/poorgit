@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use poorgit_git::{
     Branch, Commit, ReflogEntry, Remote, RemoteBranch, Submodule, Tag, Worktree, short_hash,
 };
-use poorgit_hosting::review::Reviewable;
+use poorgit_hosting::pull_request::Reviewable;
 use poorgit_search::Filter;
 
 use crate::popup::MenuItem;

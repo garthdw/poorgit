@@ -5,123 +5,10 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::HostedRepo;
-use crate::github::{self, DiffLine, Gh, Login, NODE_FIELDS, PullRequest};
-
-/// An open pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reviewable {
-    pub repo: HostedRepo,
-    /// GitHub's node ID.
-    pub id: String,
-    pub pull_request: PullRequest,
-    /// Empty once the account is deleted.
-    pub author: String,
-    /// Its description, as Markdown.
-    pub body: String,
-    /// The tip of the branch it goes into.
-    pub base: String,
-    pub head: String,
-    /// How many comments the user's pending review of it has.
-    pub pending: usize,
-}
-
-/// Where in a pull request's diff a comment goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Place {
-    pub path: String,
-    /// The first and last line it is on, or none for the file.
-    pub lines: Option<(DiffLine, DiffLine)>,
-}
-
-/// The comments on a pull request.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Threads {
-    /// The commit whose lines they are on.
-    pub head: String,
-    pub threads: Vec<Thread>,
-    /// The oldest first.
-    pub remarks: Vec<Remark>,
-}
-
-/// A comment on a pull request as a whole, or a review of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Remark {
-    /// Empty once the account is deleted.
-    pub author: String,
-    /// When it was written, in seconds since the Unix epoch.
-    pub created: i64,
-    /// Markdown.
-    pub body: String,
-    pub kind: RemarkKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RemarkKind {
-    #[serde(skip)]
-    Comment,
-    Commented,
-    Approved,
-    ChangesRequested,
-    Dismissed,
-}
-
-/// A comment and the replies to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Thread {
-    /// GitHub's node ID.
-    pub id: String,
-    pub place: Place,
-    /// Whether commits since changed its lines, so that `place` is where they were.
-    pub is_outdated: bool,
-    /// The hunk it was written on, down to its last line; empty for one on a file.
-    pub code: String,
-    pub is_resolved: bool,
-    /// The oldest first.
-    pub comments: Vec<Comment>,
-}
-
-impl Thread {
-    pub fn state(&self) -> ThreadState {
-        if self.comments.iter().any(|comment| comment.is_pending) {
-            ThreadState::Pending
-        } else if self.is_resolved {
-            ThreadState::Resolved
-        } else {
-            ThreadState::Open
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Comment {
-    /// GitHub's node ID.
-    pub id: String,
-    /// Empty once the account is deleted.
-    pub author: String,
-    /// When it was written, in seconds since the Unix epoch.
-    pub created: i64,
-    /// Markdown.
-    pub body: String,
-    /// Whether it is in the user's pending review.
-    pub is_pending: bool,
-}
-
-/// Ordered by which matters most where several are on a line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ThreadState {
-    Resolved,
-    Open,
-    /// With a comment in the user's pending review.
-    Pending,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
-    Comment,
-    Approve,
-    RequestChanges,
-}
+use crate::github::{self, Gh, Login, NODE_FIELDS};
+use crate::pull_request::{
+    Comment, DiffLine, Place, Remark, RemarkKind, Reviewable, Thread, Threads, Verdict,
+};
 
 #[derive(Deserialize)]
 struct Found {
@@ -636,7 +523,8 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::github::{Checks, State, fake_gh};
+    use crate::github::fake_gh;
+    use crate::pull_request::{Checks, PullRequest, State, ThreadState};
 
     #[test]
     fn lists_the_open_pull_requests() -> Result<()> {

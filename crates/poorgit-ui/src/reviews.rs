@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 
 use poorgit_diff::{DiffLine as Shown, Kind};
-use poorgit_hosting::github::DiffLine;
-use poorgit_hosting::review::{Place, Remark, Reviewable, Thread, ThreadState, Threads};
+use poorgit_hosting::pull_request::{
+    DiffLine, Place, Remark, Reviewable, Thread, ThreadState, Threads,
+};
 
 use crate::list::Listed;
 use crate::pull_requests::github_line;

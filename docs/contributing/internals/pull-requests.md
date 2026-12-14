@@ -37,7 +37,7 @@ Focused on the diff of commits, from the commits panel, a local branch's commits
 
 ## Browsing the open ones
 
-The last tab of the branches panel lists the 50 open pull requests of the base remote's repository that were updated last. lazygit has no such tab. `reviews.rs` in `poorgit-ui` holds the list, and `review.rs` in `poorgit-hosting` asks for it. It is loaded on switching to the tab, on `R` there, and after the menu above chooses a base remote, never two at once. Nothing is cached. The selected one stays selected by its number, as each comment or push moves a pull request to the top.
+The last tab of the branches panel lists the 50 open pull requests of the base remote's repository that were updated last. lazygit has no such tab. `reviews.rs` in `poorgit-ui` holds the list, and `github/review.rs` in `poorgit-hosting` asks for it. It is loaded on switching to the tab, on `R` there, and after the menu above chooses a base remote, never two at once. Nothing is cached. The selected one stays selected by its number, as each comment or push moves a pull request to the top.
 
 GitHub's diff is from the merge base of the base and head branches to the head, so `Commands::fetch_merge_base` finds that commit, after fetching both tips by hash if either is missing. No ref keeps them, so `git gc` may drop them later, and they are then fetched again. Only the selected pull request's commits are fetched, one fetch at a time, so moving through the list doesn't fetch each one passed. The fetch doesn't hold the repository, which can be refreshed and changed meanwhile. One that fails shows why, and is tried again once the list is loaded again.
 
@@ -68,6 +68,8 @@ The threads on the selected pull request are loaded with the list and each time 
 `universal.remove` (`d`) deletes a pending comment on the selected rows. `Gh::delete_pending_comment` first checks that it is still pending, as it may have been submitted elsewhere and others may have read it. GitHub deletes the review itself with its last comment.
 
 ## Hosting services
+
+In `poorgit-hosting`, `pull_request.rs` holds what is the same on any service: the pull requests, their threads, the changes to a review, matching them to branches, and the cache. `github.rs` and `github/review.rs` hold what is GitHub's: `Gh`, its queries and responses, the base remote, and the URLs of a pull request's lines and checks. Only GitHub's pull requests can be read, so there is no trait over services.
 
 `poorgit-hosting` ports lazygit's `hosting_service`. It finds the service by the first domain the remote's URL contains: those lazygit knows (`github.com`, `bitbucket.org`, `gitlab.com`, `dev.azure.com`, `try.gitea.io`, `codeberg.org`), then those of `services`. `services` maps a domain in remote URLs, such as an SSH alias, to `provider:webDomain`. The provider is one of `github`, `bitbucket`, `gitlab`, `azuredevops`, `bitbucketServer`, `gitea` and `codeberg`, and the web domain may have a port. Branch names are escaped as Go's `url.QueryEscape` escapes them, so the URLs match lazygit's.
 

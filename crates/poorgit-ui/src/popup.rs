@@ -12,7 +12,7 @@ use poorgit_git::{
 };
 
 use poorgit_hosting::HostedRepo;
-use poorgit_hosting::review::{Comment, Place, Reviewable, Thread, Verdict};
+use poorgit_hosting::pull_request::{Comment, Place, Reviewable, Thread, Verdict};
 
 use crate::app::{
     Action, AmendTarget, BranchDeletion, BranchOp, Checkout, CommentOn, CommitsOf, DiscardOp,

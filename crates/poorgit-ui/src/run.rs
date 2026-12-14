@@ -27,6 +27,7 @@ use poorgit_git::{
     TodoEdit, WouldLose, loses_more,
 };
 use poorgit_hosting::github::{self, GithubRemote};
+use poorgit_hosting::pull_request;
 use poorgit_renderer::{
     Consumers, ConsumersValues, EntityPatchValues, Render, Update, Values, consumers_command,
     diff_options, entity_patch_command, run_consumers_command, run_entity_patch_command,
@@ -1049,7 +1050,7 @@ impl Runner {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let cached = github::Cache::new()
+                    let cached = pull_request::Cache::new()
                         .map_or(Ok(Vec::new()), |cache| cache.load(&workdir))
                         .map_err(error_text);
                     send(&sender, Message::PullRequestsCached(cached));
@@ -1066,7 +1067,7 @@ impl Runner {
                         |gh, base| gh.pull_requests(&base.repo, &fetch.branches),
                     );
                     let cached = match &fetched {
-                        Ok(Fetched::PullRequests(pull_requests)) => github::Cache::new()
+                        Ok(Fetched::PullRequests(pull_requests)) => pull_request::Cache::new()
                             .map_or(Ok(()), |cache| cache.save(&workdir, pull_requests)),
                         _ => Ok(()),
                     };

@@ -23,8 +23,8 @@ use poorgit_git::{
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::HostedRepo;
-use poorgit_hosting::github::{GithubRemote, PullRequest};
-use poorgit_hosting::review::{Comment, Reviewable, Thread, Threads, Verdict};
+use poorgit_hosting::github::{self, GithubRemote};
+use poorgit_hosting::pull_request::{Comment, PullRequest, Reviewable, Thread, Threads, Verdict};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_search::Filter;
 use poorgit_term::Image;
@@ -5741,7 +5741,8 @@ impl App {
         let main = &self.main;
         let lines = main.shown.as_ref()?.diff_lines();
         let line = lines.get(main.selection?.cursor)?.first()?;
-        Some(pull_request.line_url(
+        Some(github::line_url(
+            pull_request,
             &diff.commit_range()?,
             &line.path,
             pull_requests::github_line(&line.kind),
@@ -12435,7 +12436,7 @@ pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
-    use poorgit_hosting::review::{Remark, RemarkKind, ThreadState};
+    use poorgit_hosting::pull_request::{Remark, RemarkKind, ThreadState};
     use poorgit_term::Row;
     use pretty_assertions::assert_eq;
     use std::ops::Range;
@@ -17647,7 +17648,7 @@ diff --git a/file1 b/file1
             head_owner: owner.into(),
             number,
             title: format!("PR {number}"),
-            state: poorgit_hosting::github::State::Open,
+            state: poorgit_hosting::pull_request::State::Open,
             checks: None,
             url: format!("https://github.com/parent/repo/pull/{number}"),
         }
@@ -17745,7 +17746,7 @@ diff --git a/file1 b/file1
         assert_eq!(header(key(&mut app, "j")), Some(None));
         let open = fetched_pull_request("topic", "fork", 7);
         let merged = PullRequest {
-            state: poorgit_hosting::github::State::Merged,
+            state: poorgit_hosting::pull_request::State::Merged,
             ..fetched_pull_request("main", "fork", 6)
         };
         let fetched = Fetched::PullRequests(vec![open.clone(), merged]);
@@ -18073,10 +18074,10 @@ diff --git a/file1 b/file1
     }
 
     fn thread(line: u32, state: ThreadState, body: &str) -> Thread {
-        use poorgit_hosting::github::DiffLine::New;
+        use poorgit_hosting::pull_request::DiffLine::New;
         Thread {
             id: format!("thread of {body}"),
-            place: poorgit_hosting::review::Place {
+            place: poorgit_hosting::pull_request::Place {
                 path: "file1".into(),
                 lines: Some((New(line), New(line))),
             },
@@ -18400,7 +18401,7 @@ diff --git a/file1 b/file1
 
     #[test]
     fn reads_first_the_thread_marked_at_the_selection_then_the_others_in_order() {
-        use poorgit_hosting::github::DiffLine::New;
+        use poorgit_hosting::pull_request::DiffLine::New;
         let mut app = app_reviewing(&[7]);
         key(&mut app, "<enter>");
         let (line, row) = first_added(&app);
@@ -18443,7 +18444,7 @@ diff --git a/file1 b/file1
 
     #[test]
     fn selects_the_lines_of_the_thread_shown() {
-        use poorgit_hosting::github::DiffLine::New;
+        use poorgit_hosting::pull_request::DiffLine::New;
         let mut app = app_reviewing(&[7]);
         key(&mut app, "<enter>");
         let (line, row) = first_added(&app);

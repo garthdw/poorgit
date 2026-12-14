@@ -6,7 +6,8 @@ use std::ops::RangeInclusive;
 
 use poorgit_diff::Kind;
 use poorgit_git::{Branch, Commit, CommitStatus, Remote};
-use poorgit_hosting::github::{self, DiffLine, GithubRemote, PullRequest, State, Tracking};
+use poorgit_hosting::github::GithubRemote;
+use poorgit_hosting::pull_request::{self, DiffLine, PullRequest, State, Tracking};
 
 /// What a fetch asks for: the newest pull requests from each of `branches`, by their names on
 /// their remotes, into one of `remotes`.
@@ -291,7 +292,7 @@ impl PullRequests {
             .iter()
             .map(|remote| (remote.name.as_str(), remote.url.as_str()))
             .collect();
-        self.by_branch = github::by_branch(&self.fetched, tracking, &remotes)
+        self.by_branch = pull_request::by_branch(&self.fetched, tracking, &remotes)
             .map_err(|error| format!("{error:#}"))?;
         Ok(())
     }
