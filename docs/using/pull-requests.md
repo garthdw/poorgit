@@ -77,7 +77,7 @@ To read the comments on a line, select it and press `<enter>`. Each shows who wr
 |-----|--------|
 | `j`, `k` | Scroll. |
 | `,`, `.` | Scroll by a page. |
-| `<left>`, `<right>` | Show the previous or next comment, if the selection has several. |
+| `<left>`, `<right>` | Show the previous or next comment, if the selection has several, and select its lines. |
 | `<esc>` | Close. |
 
 To delete a pending comment or reply, select a line that it is on and press `d`. poorgit shows the comment and asks first.
