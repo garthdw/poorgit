@@ -880,16 +880,7 @@ fn keys(labels: &[&str]) -> Keybinding {
 
 impl<'de> Deserialize<'de> for Keybinding {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let labels = deserializer.deserialize_any(LabelsVisitor)?;
-        labels
-            .iter()
-            .filter(|label| !label.is_empty() && *label != "<disabled>")
-            .map(|label| {
-                Key::parse(label)
-                    .ok_or_else(|| serde::de::Error::custom(format!("unrecognised key {label:?}")))
-            })
-            .collect::<Result<_, _>>()
-            .map(Keybinding)
+        deserializer.deserialize_any(LabelsVisitor)
     }
 }
 
@@ -898,60 +889,35 @@ impl<'de> Deserialize<'de> for Keybinding {
 struct LabelsVisitor;
 
 impl<'de> Visitor<'de> for LabelsVisitor {
-    type Value = Vec<String>;
+    type Value = Keybinding;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("a key, or a list of keys")
     }
 
     fn visit_str<E: serde::de::Error>(self, label: &str) -> Result<Self::Value, E> {
-        Ok(vec![label.to_owned()])
+        if label.is_empty() || label == "<disabled>" {
+            return Ok(Keybinding::default());
+        }
+        let key =
+            Key::parse(label).ok_or_else(|| E::custom(format!("unrecognised key {label:?}")))?;
+        Ok(Keybinding(vec![key]))
     }
 
     fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Self::Value, E> {
-        Ok(vec![number.to_string()])
+        self.visit_str(&number.to_string())
     }
 
     fn visit_i64<E: serde::de::Error>(self, number: i64) -> Result<Self::Value, E> {
-        Ok(vec![number.to_string()])
+        self.visit_str(&number.to_string())
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
-        let mut labels = Vec::new();
-        while let Some(Label(label)) = items.next_element()? {
-            labels.push(label);
+        let mut keys = Vec::new();
+        while let Some(Keybinding(label)) = items.next_element()? {
+            keys.extend(label);
         }
-        Ok(labels)
-    }
-}
-
-struct Label(String);
-
-impl<'de> Deserialize<'de> for Label {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct LabelVisitor;
-
-        impl Visitor<'_> for LabelVisitor {
-            type Value = String;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a key")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, label: &str) -> Result<Self::Value, E> {
-                Ok(label.to_owned())
-            }
-
-            fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Self::Value, E> {
-                Ok(number.to_string())
-            }
-
-            fn visit_i64<E: serde::de::Error>(self, number: i64) -> Result<Self::Value, E> {
-                Ok(number.to_string())
-            }
-        }
-
-        deserializer.deserialize_any(LabelVisitor).map(Label)
+        Ok(Keybinding(keys))
     }
 }
 
@@ -1137,12 +1103,16 @@ pub fn config_path(config_dir: Option<&Path>) -> Option<PathBuf> {
 
 /// Reads `path`, falling back to the defaults where it is missing or says nothing.
 pub fn load(path: &Path) -> Result<Loaded> {
-    let yaml = match std::fs::read_to_string(path) {
-        Ok(yaml) => yaml,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-    };
+    let yaml = read_if_present(path)?;
     parse(&yaml).with_context(|| format!("reading {}", path.display()))
+}
+
+/// What is in the file at `path`, or nothing if there is none.
+fn read_if_present(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 /// Every setting lazygit has, as dotted paths, from `scripts/lazygit-settings.sh`.

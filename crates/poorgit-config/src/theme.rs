@@ -135,70 +135,52 @@ pub struct Theme {
 
 impl Theme {
     pub fn new(config: &ThemeConfig, background: Background) -> Self {
-        let cyberdream = cyberdream_lazygit_theme(background);
-        let pick = |set: &Option<Vec<String>>, default: &[&str]| -> Vec<String> {
-            set.clone()
-                .unwrap_or_else(|| default.iter().map(ToString::to_string).collect())
+        // The defaults are cyberdream's own lazygit theme, from its
+        // `extras/lazygit/cyberdream.yml` and `cyberdream-light.yml`.
+        let palette = Palette::cyberdream(background);
+        let (selected_line, unstaged_changes) = match background {
+            Background::Dark => (0x3c4048, 0xffbd5e),
+            Background::Light => (0xacacac, 0xd17c00),
         };
-        let fg = |set, default| text_style(&pick(set, default), false);
-        let bg = |set, default| text_style(&pick(set, default), true);
+        let fg = |set: &Option<Vec<String>>, default: Color| {
+            set.as_ref()
+                .map_or(Style::new().fg(default), |set| text_style(set, false))
+        };
+        let bg = |set: &Option<Vec<String>>, default: Style| {
+            set.as_ref().map_or(default, |set| text_style(set, true))
+        };
         Self {
-            active_border: fg(&config.active_border_color, cyberdream.active_border),
-            inactive_border: fg(&config.inactive_border_color, cyberdream.inactive_border),
-            searching_border: fg(
-                &config.searching_active_border_color,
-                cyberdream.searching_border,
+            active_border: fg(&config.active_border_color, palette.cyan),
+            inactive_border: fg(&config.inactive_border_color, COMMENT_GREY),
+            searching_border: fg(&config.searching_active_border_color, palette.magenta),
+            // cyberdream's options colour is too faint to read, at under 2.3:1 against the
+            // background.
+            options_text: fg(&config.options_text_color, COMMENT_GREY),
+            selected_line: bg(
+                &config.selected_line_bg_color,
+                Style::new().bg(Color::from_u32(selected_line)),
             ),
-            options_text: fg(&config.options_text_color, cyberdream.options_text),
-            selected_line: bg(&config.selected_line_bg_color, cyberdream.selected_line_bg),
-            inactive_selected_line: bg(&config.inactive_view_selected_line_bg_color, &["bold"]),
-            unstaged_changes: fg(&config.unstaged_changes_color, cyberdream.unstaged_changes),
-            default_text: fg(&config.default_fg_color, cyberdream.default_fg),
-            cherry_picked_commit: bg(&config.cherry_picked_commit_bg_color, &["cyan"])
-                .patch(fg(&config.cherry_picked_commit_fg_color, &["blue"])),
-            palette: Palette::cyberdream(background),
+            inactive_selected_line: bg(
+                &config.inactive_view_selected_line_bg_color,
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+            unstaged_changes: fg(
+                &config.unstaged_changes_color,
+                Color::from_u32(unstaged_changes),
+            ),
+            default_text: fg(&config.default_fg_color, palette.fg),
+            cherry_picked_commit: bg(
+                &config.cherry_picked_commit_bg_color,
+                Style::new().bg(Color::Cyan),
+            )
+            .patch(fg(&config.cherry_picked_commit_fg_color, Color::Blue)),
+            palette,
         }
     }
 }
 
-/// cyberdream's own lazygit theme, from its `extras/lazygit/cyberdream.yml` and
-/// `cyberdream-light.yml`.
-struct CyberdreamLazygitTheme {
-    active_border: &'static [&'static str],
-    inactive_border: &'static [&'static str],
-    searching_border: &'static [&'static str],
-    options_text: &'static [&'static str],
-    selected_line_bg: &'static [&'static str],
-    unstaged_changes: &'static [&'static str],
-    default_fg: &'static [&'static str],
-}
-
-/// cyberdream's comment grey, for the options bar on either background: its lazygit theme's
-/// options colour is too faint to read, at under 2.3:1 against the background.
-const OPTIONS_TEXT: &[&str] = &["#7b8496"];
-
-fn cyberdream_lazygit_theme(background: Background) -> CyberdreamLazygitTheme {
-    match background {
-        Background::Dark => CyberdreamLazygitTheme {
-            active_border: &["#5ef1ff"],
-            inactive_border: &["#7b8496"],
-            searching_border: &["#ff5ef1"],
-            options_text: OPTIONS_TEXT,
-            selected_line_bg: &["#3c4048"],
-            unstaged_changes: &["#ffbd5e"],
-            default_fg: &["#ffffff"],
-        },
-        Background::Light => CyberdreamLazygitTheme {
-            active_border: &["#008c99"],
-            inactive_border: &["#7b8496"],
-            searching_border: &["#d100bf"],
-            options_text: OPTIONS_TEXT,
-            selected_line_bg: &["#acacac"],
-            unstaged_changes: &["#d17c00"],
-            default_fg: &["#16181a"],
-        },
-    }
-}
+/// cyberdream's comment grey, the same on either background.
+const COMMENT_GREY: Color = Color::from_u32(0x7b8496);
 
 /// A theme setting's style, as lazygit's `GetTextStyle` reads it: attributes, colour names and
 /// `#rrggbb`, with anything else ignored. A colour is the background's when `background` is set.
