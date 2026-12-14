@@ -24,27 +24,20 @@ pub(crate) fn stash_message(to: &str) -> String {
 }
 
 /// An action of the user's, as the reflog records it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action {
+struct Action {
+    kind: Kind,
+    from: String,
+    to: String,
+}
+
+enum Kind {
     /// `HEAD` moved from one branch or commit to another.
-    Checkout {
-        from: String,
-        to: String,
-    },
-    Commit {
-        from: String,
-        to: String,
-    },
-    Reset {
-        from: String,
-        to: String,
-    },
+    Checkout,
+    Commit,
+    Reset,
     /// `HEAD` moved from one commit to another in any other way, such as a merge, cherry-pick or
     /// pull, or a rebase from start to finish.
-    Move {
-        from: String,
-        to: String,
-    },
+    Move,
 }
 
 /// What undoing or redoing takes.
@@ -148,11 +141,7 @@ impl Repo {
 /// lazygit's patterns for the reflog entries it recognises.
 static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| {
     Some(Patterns {
-        undo: Regex::new(r"^\[lazygit undo\]").ok()?,
-        redo: Regex::new(r"^\[lazygit redo\]").ok()?,
         checkout: Regex::new(r"^checkout: moving from ([\S]+) to ([\S]+)").ok()?,
-        commit: Regex::new(r"^commit").ok()?,
-        reset: Regex::new(r"^reset: moving to").ok()?,
         // A pull that rebases begins with its arguments, and one continued ends as a rebase. The
         // first step named is git's, as the commit's subject follows it. A commit that a rebase
         // keeps as it is has no step named, and a pull that is no rebase does a `Fast-forward`.
@@ -162,40 +151,34 @@ static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| {
 });
 
 struct Patterns {
-    undo: Regex,
-    redo: Regex,
     checkout: Regex,
-    commit: Regex,
-    reset: Regex,
     rebase_step: Regex,
 }
 
-/// What undoing the last action takes, and the action, or `None` if there is nothing to undo.
-pub fn undo(reflog: &[ReflogEntry]) -> Option<(Step, Action)> {
-    let action = find_action(reflog, |counter| (counter == 0).then_some(true))?;
-    let step = match &action {
-        Action::Commit { from, .. } => Step::SoftReset(from.clone()),
-        Action::Reset { from, .. } => Step::ResetBack(from.clone()),
-        Action::Move { from, .. } => Step::HardReset(from.clone()),
-        Action::Checkout { from, .. } => Step::Checkout(from.clone()),
-    };
-    Some((step, action))
+/// What undoing the last action takes, or `None` if there is nothing to undo.
+pub fn undo(reflog: &[ReflogEntry]) -> Option<Step> {
+    let Action { kind, from, .. } = find_action(reflog, |counter| (counter == 0).then_some(true))?;
+    Some(match kind {
+        Kind::Commit => Step::SoftReset(from),
+        Kind::Reset => Step::ResetBack(from),
+        Kind::Move => Step::HardReset(from),
+        Kind::Checkout => Step::Checkout(from),
+    })
 }
 
-/// What redoing the last action undone takes, and the action, or `None` if nothing is undone.
-pub fn redo(reflog: &[ReflogEntry]) -> Option<(Step, Action)> {
-    let action = find_action(reflog, |counter| match counter {
+/// What redoing the last action undone takes, or `None` if nothing is undone.
+pub fn redo(reflog: &[ReflogEntry]) -> Option<Step> {
+    let Action { kind, to, .. } = find_action(reflog, |counter| match counter {
         0 => Some(false),
         counter if counter > 1 => None,
         _ => Some(true),
     })?;
-    let step = match &action {
+    Some(match kind {
         // Undoing a commit is a reset too.
-        Action::Commit { to, .. } | Action::Reset { to, .. } => Step::ResetBack(to.clone()),
-        Action::Move { to, .. } => Step::HardReset(to.clone()),
-        Action::Checkout { to, .. } => Step::Checkout(to.clone()),
-    };
-    Some((step, action))
+        Kind::Commit | Kind::Reset => Step::ResetBack(to),
+        Kind::Move => Step::HardReset(to),
+        Kind::Checkout => Step::Checkout(to),
+    })
 }
 
 /// lazygit's `parseReflogForActions`: walks the reflog keeping count of undos less redos less
@@ -221,19 +204,16 @@ fn find_action(reflog: &[ReflogEntry], wanted: impl Fn(i64) -> Option<bool>) -> 
             .rebase_step
             .captures(message)
             .map(|captures| captures.get(1).map_or("", |step| step.as_str()));
-        let action = if let Some(finished) = rebase_finished {
+        let (kind, from, to) = if let Some(finished) = rebase_finished {
             if rebase_step != Some("start") {
                 continue;
             }
             rebase_finished = None;
-            Action::Move {
-                from,
-                to: finished.to_owned(),
-            }
-        } else if patterns.undo.is_match(message) {
+            (Kind::Move, from, finished.to_owned())
+        } else if message.starts_with(UNDO_ACTION) {
             counter += 1;
             continue;
-        } else if patterns.redo.is_match(message) {
+        } else if message.starts_with(REDO_ACTION) {
             counter -= 1;
             continue;
         } else if let Some(step) = rebase_step {
@@ -242,30 +222,27 @@ fn find_action(reflog: &[ReflogEntry], wanted: impl Fn(i64) -> Option<bool>) -> 
                 rebase_finished = Some(&entry.hash);
                 continue;
             }
-            Action::Move { from, to }
+            (Kind::Move, from, to)
         } else if let Some(captures) = patterns.checkout.captures(message) {
-            Action::Checkout {
-                from: captures.get(1)?.as_str().to_owned(),
-                to: captures.get(2)?.as_str().to_owned(),
-            }
-        } else if patterns.commit.is_match(message) {
-            Action::Commit { from, to }
-        } else if patterns.reset.is_match(message) {
-            Action::Reset { from, to }
+            (
+                Kind::Checkout,
+                captures.get(1)?.as_str().to_owned(),
+                captures.get(2)?.as_str().to_owned(),
+            )
+        } else if message.starts_with("commit") {
+            (Kind::Commit, from, to)
+        } else if message.starts_with("reset: moving to") {
+            (Kind::Reset, from, to)
         } else {
-            Action::Move { from, to }
+            (Kind::Move, from, to)
         };
-        let (Action::Checkout { from, to }
-        | Action::Commit { from, to }
-        | Action::Reset { from, to }
-        | Action::Move { from, to }) = &action;
         // Going from one place to the same place is no action, and the first commit has
         // nowhere to go back to.
         if from == to || from.is_empty() {
             continue;
         }
         match wanted(counter) {
-            Some(true) => return Some(action),
+            Some(true) => return Some(Action { kind, from, to }),
             Some(false) => return None,
             None => counter -= 1,
         }
@@ -343,7 +320,7 @@ mod tests {
         git(path, &["commit", "-q", "-m", "two"])?;
         git(path, &["reset", "-q", mode, "HEAD~"])?;
         run(path, change)?;
-        let (step, _) = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+        let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
         let undone = repo.take_undo_step(&step, false);
         let read = |name| std::fs::read_to_string(path.join(name)).unwrap_or_default();
         let status = git(path, &["status", "--porcelain"])?;
@@ -434,7 +411,7 @@ mod tests {
         let script = "git commit -q --allow-empty -m two
             git rebase -q --force-rebase --keep-empty --exec false HEAD~1 || true";
         run(dir.path(), script)?;
-        let (step, _) = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+        let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
         assert!(repo.take_undo_step(&step, false).is_err());
         assert!(repo.operation().is_some());
         Ok(())
@@ -543,10 +520,10 @@ mod tests {
             run(path, &script)?;
             let after = git(path, &["rev-parse", "HEAD"])?;
             let repo = Repo::open(path)?;
-            let (step, _) = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+            let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
             repo.take_undo_step(&step, false)?;
             assert_eq!(git(path, &["rev-parse", "HEAD"])?, before, "{pull}");
-            let (step, _) = redo(&repo.reflog("HEAD")?).context("nothing to redo")?;
+            let step = redo(&repo.reflog("HEAD")?).context("nothing to redo")?;
             repo.take_undo_step(&step, true)?;
             assert_eq!(git(path, &["rev-parse", "HEAD"])?, after, "{pull}");
         }
@@ -571,7 +548,7 @@ mod tests {
             )?;
             let before = git(path, &["rev-parse", "HEAD"])?;
             run(path, bring)?;
-            let (step, _) = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+            let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
             assert_eq!(step, Step::HardReset(before.trim().into()), "{bring}");
         }
         Ok(())
@@ -592,10 +569,7 @@ mod tests {
 
     fn steps(entries: &[(&str, &str)]) -> (Option<Step>, Option<Step>) {
         let reflog = reflog(entries);
-        (
-            undo(&reflog).map(|(step, _)| step),
-            redo(&reflog).map(|(step, _)| step),
-        )
+        (undo(&reflog), redo(&reflog))
     }
 
     #[test]
@@ -665,10 +639,7 @@ mod tests {
             ("base", "rebase (start): checkout main"),
             ("c2", "commit: two"),
         ];
-        assert_eq!(
-            undo(&reflog(&rebased)).map(|(step, _)| step),
-            Some(Step::HardReset("c2".into()))
-        );
+        assert_eq!(undo(&reflog(&rebased)), Some(Step::HardReset("c2".into())));
         let detached = [
             ("r1", "rebase (pick): fix (finish): one"),
             ("base", "rebase (start): checkout main"),

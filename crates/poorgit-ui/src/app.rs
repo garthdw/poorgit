@@ -4363,7 +4363,7 @@ impl App {
                 } else {
                     undo::undo(&self.reflog.items)
                 };
-                if let Some((step, _)) = planned {
+                if let Some(step) = planned {
                     let prompt = match &step {
                         undo::Step::SoftReset(to) => {
                             format!(
