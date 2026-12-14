@@ -3711,6 +3711,7 @@ mod tests {
                 let status = std::process::Command::new("sh")
                     .args(["-ec", script])
                     .current_dir(dir.path())
+                    .envs(poorgit_git::test_support::ISOLATED)
                     .status()?;
                 anyhow::ensure!(status.success(), "{script} failed");
                 Ok(())
