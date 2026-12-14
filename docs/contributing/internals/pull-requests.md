@@ -45,6 +45,8 @@ The diff is a `Source::CommitRange`, drawn as the diff of a range of commits is.
 
 The main pane has tabs over a pull request, `reviews::Tab`. The diff is rendered whichever is shown, so that it is ready to switch to. `App::review_page` is the tab shown in its place, if one is, and then the pane takes none of the diff's keys. Selecting another pull request goes back to the description, and `universal.goInto` goes to the diff. HTML comments in the description are left out, as GitHub leaves them out.
 
+The comments tab lists `reviews::items`: the remarks on the pull request as a whole, then the threads by path and line. Unlike the diff's marks, these include threads whose lines have changed since (`Thread::is_outdated`), and they show whatever commit the diff is of. Each thread is under the end of the hunk that GitHub keeps from when it was written. Going from one to its lines reads the diff as far as it has to. A remark can't be replied to: GitHub publishes it at once, and everything else here waits for the review to be submitted.
+
 ## Reviewing
 
 `main.comment` (`t`) comments on the selected rows of a pull request's diff, and `branches.submitReview` (`S`) submits the review. `main.comment` is meant to be the one key for commenting on any diff, whoever the comment is for. The box it opens, `Popup::TextBox`, is generic too: what its text is for is its `Written`.

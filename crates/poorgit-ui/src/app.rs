@@ -161,6 +161,8 @@ pub enum Action {
     ReadComments,
     /// Reviews the selected pull request's diff.
     Review,
+    /// Goes from the comment selected in the comments tab to its lines in the diff.
+    GoToComment,
     Comment,
     DeleteComment,
     SubmitReview,
@@ -364,6 +366,7 @@ impl Action {
             Action::ShowConsumers => "Show consumers",
             Action::ReadComments => "Read comments",
             Action::Review => "Review",
+            Action::GoToComment => "Go to the comment's lines",
             Action::Comment => "Comment",
             Action::DeleteComment => "Delete pending comment",
             Action::SubmitReview => "Submit review",
@@ -2872,6 +2875,7 @@ impl App {
             if self.pane(pane).selection.is_none() {
                 self.establish_selection(pane);
             }
+            effects.extend(self.go_to_thread());
             match once_read {
                 Some(to) if done => effects.extend(self.select_in_pane(to)),
                 Some(_) => {
@@ -3134,8 +3138,15 @@ impl App {
             .chain([(&universal.return_, Action::LeaveCommandLog)])
             .collect()
         } else if self.main_focused && self.review_page().is_some() {
-            review_tabs
+            let comment_keys = [
+                (&universal.go_into, Action::GoToComment),
+                (&keys.main.comment, Action::Comment),
+                (&universal.remove, Action::DeleteComment),
+            ];
+            comment_keys
                 .into_iter()
+                .filter(|_| self.reviews.tab == reviews::Tab::Comments)
+                .chain(review_tabs)
                 .chain([
                     (&keys.branches.submit_review, Action::SubmitReview),
                     (
@@ -3922,8 +3933,23 @@ impl App {
             }
             Action::ReadComments => self
                 .threads_under_review()
-                .is_empty()
+                .iter()
+                .all(|thread| thread.is_outdated)
                 .then_some(NO_COMMENTS),
+            Action::GoToComment | Action::Comment
+                if self.review_page() == Some(reviews::Tab::Comments) =>
+            {
+                match self.reviews.selected_item() {
+                    None => Some(NO_COMMENTS),
+                    Some(reviews::Item::Remark(_)) if action == Action::Comment => {
+                        Some("Only comments on the diff can be replied to here")
+                    }
+                    Some(reviews::Item::Remark(_)) => Some("This is not on a line of the diff"),
+                    Some(reviews::Item::Thread(thread)) => (action == Action::GoToComment
+                        && thread.is_outdated)
+                        .then_some("Its lines have changed since, so the diff no longer has them"),
+                }
+            }
             Action::DeleteComment => self
                 .selected_pending_comments()
                 .is_empty()
@@ -4001,6 +4027,17 @@ impl App {
         }
         match action {
             Action::Quit => self.quit = true,
+            Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
+                if self.main_focused && self.review_page() == Some(reviews::Tab::Comments) =>
+            {
+                let selected = self.reviews.item_index();
+                self.select_review_item(match action {
+                    Action::PrevItem => selected.saturating_sub(1),
+                    Action::NextItem => selected + 1,
+                    Action::Select(Move::Top) => 0,
+                    _ => usize::MAX,
+                });
+            }
             Action::PrevItem | Action::NextItem | Action::Select(_)
                 if self.main_focused && self.review_page().is_some() =>
             {
@@ -4051,7 +4088,9 @@ impl App {
             Action::DiscardLines => return self.discard_lines(),
             Action::ShowConsumers => return self.show_consumers(),
             Action::ReadComments => return self.read_threads(),
+            Action::Comment if self.review_page().is_some() => self.reply_to_selected_item(),
             Action::Comment => return self.write_comment(),
+            Action::GoToComment => return self.go_to_selected_item(),
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::PrevItem | Action::NextItem => {
@@ -4903,8 +4942,12 @@ impl App {
             .map_or(&[], |pull_request| self.reviews.threads_of(pull_request))
     }
 
-    /// The threads on the selected rows of the pull request's diff.
+    /// The threads on the selected rows of the pull request's diff, or the one selected in the
+    /// comments tab.
     fn selected_threads(&self) -> Vec<&Thread> {
+        if self.review_page() == Some(reviews::Tab::Comments) {
+            return self.selected_item_thread().into_iter().collect();
+        }
         let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
             return Vec::new();
         };
@@ -4953,6 +4996,79 @@ impl App {
             before: self.main.place(),
         }));
         self.select_thread(&first)
+    }
+
+    /// Selects item `index` of the comments tab, or the last, and brings it into view.
+    fn select_review_item(&mut self, index: usize) {
+        self.reviews.select_item(index);
+        let rows = view::review_item_rows(self, self.reviews.item_index());
+        let page = self.page(PaneId::Main);
+        self.reviews.offset = selection::scroll_into_view(self.reviews.offset, page, rows);
+    }
+
+    /// The thread selected in the comments tab.
+    fn selected_item_thread(&self) -> Option<&Thread> {
+        match self.reviews.selected_item()? {
+            reviews::Item::Thread(thread) => Some(thread),
+            reviews::Item::Remark(_) => None,
+        }
+    }
+
+    fn reply_to_selected_item(&mut self) {
+        if let Some(pull_request) = self.reviews.list.selected().cloned()
+            && let Some(thread) = self.selected_item_thread().cloned()
+        {
+            self.reply(ThreadReader {
+                pull_request,
+                threads: vec![thread],
+                shown: 0,
+                offset: 0,
+                before: self.main.place(),
+            });
+        }
+    }
+
+    /// Asks for a reply to the thread that `reader` shows.
+    fn reply(&mut self, reader: ThreadReader) {
+        if let Some(thread) = reader.thread() {
+            let title = format!(
+                "Reply on #{} · {}",
+                reader.pull_request.pull_request.number,
+                reviews::place_name(&thread.place)
+            );
+            self.write(title, Written::Reply(reader));
+        }
+    }
+
+    fn go_to_selected_item(&mut self) -> Vec<Effect> {
+        let Some(thread) = self.selected_item_thread().cloned() else {
+            return vec![];
+        };
+        self.reviews.going_to = Some(thread);
+        self.go_to_thread()
+    }
+
+    /// Goes to the lines of the thread being gone to, reading more of the diff until it has them.
+    fn go_to_thread(&mut self) -> Vec<Effect> {
+        let Some(thread) = self.reviews.going_to.take() else {
+            return vec![];
+        };
+        // Until its commits are fetched, the pane shows nothing or the diff of another.
+        let shown = self.main.shown.as_ref();
+        let shown = shown.filter(|shown| self.under_review(&shown.request.source).is_some());
+        let Some(shown) = shown else {
+            self.reviews.going_to = Some(thread);
+            return vec![];
+        };
+        if reviews::rows_of(&thread, &shown.diff_lines()).is_some() {
+            self.reviews.show_tab(reviews::Tab::Diff);
+            return self.select_thread(&thread);
+        }
+        if shown.done {
+            return self.refuse("The diff doesn't show the comment's lines");
+        }
+        self.reviews.going_to = Some(thread);
+        vec![self.main.read_all()]
     }
 
     /// Selects the rows of the pull request's diff that `thread` is on.
@@ -9040,13 +9156,8 @@ impl App {
             return vec![];
         };
         if self.config.keybinding.main.comment.contains(key) {
-            let title = format!(
-                "Reply on #{} · {}",
-                reader.pull_request.pull_request.number,
-                reviews::place_name(&thread.place)
-            );
-            let then = Written::Reply(reader.clone());
-            self.write(title, then);
+            let reader = reader.clone();
+            self.reply(reader);
             return vec![];
         }
         let tab_width = self.config.gui.tab_width;
@@ -9106,7 +9217,9 @@ impl App {
         };
         let is_empty = text_box.input.text().trim().is_empty();
         if !sends {
-            if let Written::Reply(reader) = &text_box.then {
+            if let Written::Reply(reader) = &text_box.then
+                && self.review_page().is_none()
+            {
                 self.popup = Some(Popup::Threads(reader.clone()));
             }
             if !is_empty {
@@ -9909,6 +10022,7 @@ impl App {
             return false;
         }
         self.main_focused = false;
+        self.reviews.going_to = None;
         // The diff of a commit as it was isn't rendered again, so it wouldn't be taken up.
         if !self.diffs_files() {
             self.carry_on = None;
@@ -12075,7 +12189,7 @@ pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
-    use poorgit_hosting::review::ThreadState;
+    use poorgit_hosting::review::{Remark, RemarkKind, ThreadState};
     use poorgit_term::Row;
     use pretty_assertions::assert_eq;
     use std::ops::Range;
@@ -17532,6 +17646,8 @@ diff --git a/file1 b/file1
                 path: "file1".into(),
                 lines: Some((New(line), New(line))),
             },
+            is_outdated: false,
+            code: String::new(),
             is_resolved: state == ThreadState::Resolved,
             comments: vec![comment(body, state == ThreadState::Pending)],
         }
@@ -17553,6 +17669,7 @@ diff --git a/file1 b/file1
             threads: Ok(Threads {
                 head: head.into(),
                 threads,
+                remarks: Vec::new(),
             }),
         })
     }
@@ -17610,6 +17727,81 @@ diff --git a/file1 b/file1
         assert!(!app.main_focused);
         key(&mut app, "[");
         assert_eq!(app.review_tab(), None, "the side panel's tabs");
+    }
+
+    #[test]
+    fn goes_from_the_comments_tab_to_their_lines() {
+        use reviews::Tab::{Comments, Diff};
+        let mut app = app_reviewing(&[7]);
+        let (line, row) = first_added(&app);
+        let mut outdated = thread(line + 1, ThreadState::Open, "outdated");
+        outdated.is_outdated = true;
+        let threads = Threads {
+            head: "head7".into(),
+            threads: vec![
+                outdated,
+                thread(line + 1000, ThreadState::Open, "unseen"),
+                thread(line, ThreadState::Pending, "pending"),
+            ],
+            remarks: vec![Remark {
+                author: "somebody".into(),
+                created: 0,
+                body: "talk".into(),
+                kind: RemarkKind::Comment,
+            }],
+        };
+        app.update(Message::ReviewThreadsLoaded {
+            id: "PR_7".into(),
+            threads: Ok(threads),
+        });
+        assert_eq!(marked_rows(&app), [(row, ThreadState::Pending)]);
+        key(&mut app, "0");
+        key(&mut app, "[");
+        assert_eq!(app.review_tab(), Some(Comments));
+        let refused = |app: &mut App, label: &str| {
+            assert_eq!(key(app, label), []);
+            app.notice.take().unwrap_or_default()
+        };
+        assert_eq!(
+            refused(&mut app, "<enter>"),
+            "This is not on a line of the diff"
+        );
+        assert_eq!(
+            refused(&mut app, "t"),
+            "Only comments on the diff can be replied to here"
+        );
+
+        key(&mut app, "j");
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).title, format!("Reply on #7 · file1 R{line}"));
+        key(&mut app, "<esc>");
+        assert_eq!(app.popup, None, "the comment is still on the tab");
+        key(&mut app, "d");
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Confirm { prompt, .. }) if prompt == "pending"
+        ));
+        key(&mut app, "<esc>");
+
+        key(&mut app, "j");
+        assert_eq!(
+            refused(&mut app, "<enter>"),
+            "Its lines have changed since, so the diff no longer has them"
+        );
+        key(&mut app, ">");
+        assert_eq!(
+            refused(&mut app, "<enter>"),
+            "The diff doesn't show the comment's lines"
+        );
+        assert_eq!(app.review_tab(), Some(Comments));
+        key(&mut app, "<");
+        key(&mut app, "j");
+        key(&mut app, "<enter>");
+        assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), true));
+        assert_eq!(
+            selected(&app, PaneId::Main),
+            Some((row..row + 1, selection::Mode::Line))
+        );
     }
 
     #[test]
@@ -25273,6 +25465,9 @@ index 1111111..2222222 100644
             .into_iter()
             .flat_map(|app| app.bindings().0);
         tables.push(keybindings_table("Diff", diff.collect()));
+        reviewing.reviews.tab = reviews::Tab::Comments;
+        let comments = reviewing.bindings().0;
+        tables.push(keybindings_table("Comments of a pull request", comments));
         let mut merging = merging_app();
         merging.main_focused = true;
         let conflicts = merging.bindings().0.into_iter();

@@ -33,12 +33,37 @@ pub struct Place {
     pub lines: Option<(DiffLine, DiffLine)>,
 }
 
-/// The comments on a pull request's diff.
+/// The comments on a pull request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Threads {
     /// The commit whose lines they are on.
     pub head: String,
     pub threads: Vec<Thread>,
+    /// The oldest first.
+    pub remarks: Vec<Remark>,
+}
+
+/// A comment on a pull request as a whole, or a review of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remark {
+    /// Empty once the account is deleted.
+    pub author: String,
+    /// When it was written, in seconds since the Unix epoch.
+    pub created: i64,
+    /// Markdown.
+    pub body: String,
+    pub kind: RemarkKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RemarkKind {
+    #[serde(skip)]
+    Comment,
+    Commented,
+    Approved,
+    ChangesRequested,
+    Dismissed,
 }
 
 /// A comment and the replies to it.
@@ -47,6 +72,10 @@ pub struct Thread {
     /// GitHub's node ID.
     pub id: String,
     pub place: Place,
+    /// Whether commits since changed its lines, so that `place` is where they were.
+    pub is_outdated: bool,
+    /// The hunk it was written on, down to its last line; empty for one on a file.
+    pub code: String,
     pub is_resolved: bool,
     /// The oldest first.
     pub comments: Vec<Comment>,
@@ -147,12 +176,42 @@ struct ThreadNode {
     /// None where later commits changed the lines.
     line: Option<u32>,
     start_line: Option<u32>,
+    original_line: Option<u32>,
+    original_start_line: Option<u32>,
     diff_side: Side,
     /// None for a thread on one line.
     start_diff_side: Option<Side>,
     subject_type: Subject,
     is_resolved: bool,
+    first: Nodes<Hunk>,
     comments: Nodes<CommentNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Hunk {
+    diff_hunk: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemarkNode {
+    author: Option<Login>,
+    created_at: jiff::Timestamp,
+    body: String,
+    /// A review's.
+    state: Option<RemarkKind>,
+}
+
+impl From<RemarkNode> for Remark {
+    fn from(node: RemarkNode) -> Self {
+        Self {
+            author: login(node.author),
+            created: node.created_at.as_second(),
+            body: node.body,
+            kind: node.state.unwrap_or(RemarkKind::Comment),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -212,29 +271,33 @@ enum CommentState {
     Submitted,
 }
 
-impl ThreadNode {
-    /// The thread, unless its lines are no longer in the diff.
-    fn thread(self) -> Option<Thread> {
-        let lines = match self.subject_type {
-            Subject::File => None,
-            Subject::Line => {
-                let last = self.diff_side.line(self.line?);
-                let first = self
-                    .start_line
-                    .zip(self.start_diff_side)
-                    .map_or(last, |(line, side)| side.line(line));
-                Some((first, last))
-            }
+impl From<ThreadNode> for Thread {
+    fn from(node: ThreadNode) -> Self {
+        let is_outdated = node.subject_type == Subject::Line && node.line.is_none();
+        let (first, last) = if is_outdated {
+            (node.original_start_line, node.original_line)
+        } else {
+            (node.start_line, node.line)
         };
-        Some(Thread {
-            id: self.id,
+        let lines = last.map(|last| {
+            let last = node.diff_side.line(last);
+            let first = first
+                .zip(node.start_diff_side)
+                .map_or(last, |(line, side)| side.line(line));
+            (first, last)
+        });
+        let hunk = node.first.nodes.into_iter().next();
+        Self {
+            id: node.id,
             place: Place {
-                path: self.path,
-                lines,
+                path: node.path,
+                lines: lines.filter(|_| node.subject_type == Subject::Line),
             },
-            is_resolved: self.is_resolved,
-            comments: self.comments.nodes.into_iter().map(Into::into).collect(),
-        })
+            is_outdated,
+            code: hunk.map_or_else(String::new, |hunk| hunk.diff_hunk),
+            is_resolved: node.is_resolved,
+            comments: node.comments.nodes.into_iter().map(Into::into).collect(),
+        }
     }
 }
 
@@ -276,8 +339,8 @@ impl Gh {
             .collect())
     }
 
-    /// The newest 100 threads of `pull_request`, those on lines since changed left out, each with
-    /// its first 100 comments.
+    /// The newest 100 threads of `pull_request`, each with its first 100 comments, and its newest
+    /// 100 comments and reviews.
     pub fn threads(&self, pull_request: &Reviewable) -> Result<Threads> {
         #[derive(Deserialize)]
         struct Data {
@@ -288,6 +351,8 @@ impl Gh {
         struct Node {
             head_ref_oid: String,
             review_threads: Nodes<ThreadNode>,
+            comments: Nodes<RemarkNode>,
+            reviews: Nodes<RemarkNode>,
         }
         let Data { node } = self.graphql(
             &pull_request.repo.web_domain,
@@ -295,17 +360,30 @@ impl Gh {
   node(id: $id) { ... on PullRequest {
     headRefOid
     reviewThreads(last: 100) { nodes {
-      id path line startLine diffSide startDiffSide subjectType isResolved
+      id path line startLine originalLine originalStartLine diffSide startDiffSide
+      subjectType isResolved first: comments(first: 1) { nodes { diffHunk } }
       comments(first: 100) { nodes { id author { login } createdAt body state } }
     } }
+    comments(last: 100) { nodes { author { login } createdAt body } }
+    reviews(last: 100, states: [COMMENTED, APPROVED, CHANGES_REQUESTED, DISMISSED]) {
+      nodes { author { login } createdAt: submittedAt body state }
+    }
   } }
 }",
             &[("id", &pull_request.id)],
         )?;
+        let remarks = node.comments.nodes.into_iter().chain(node.reviews.nodes);
+        let mut remarks: Vec<Remark> = remarks
+            .map(Into::into)
+            // Each review of comments alone, replies included, has an empty one.
+            .filter(|it: &Remark| it.kind != RemarkKind::Commented || !it.body.is_empty())
+            .collect();
+        remarks.sort_by_key(|remark| remark.created);
         let threads = node.review_threads.nodes.into_iter();
         Ok(Threads {
             head: node.head_ref_oid,
-            threads: threads.filter_map(ThreadNode::thread).collect(),
+            threads: threads.map(Into::into).collect(),
+            remarks,
         })
     }
 
@@ -811,7 +889,7 @@ esac"#;
     }
 
     #[test]
-    fn reads_the_threads_on_lines_still_in_the_diff() -> Result<()> {
+    fn reads_the_comments() -> Result<()> {
         use DiffLine::{New, Old};
         let dir = tempfile::tempdir()?;
         let gh = fake_gh(
@@ -820,11 +898,13 @@ esac"#;
 {"data": {"node": {"headRefOid": "head", "reviewThreads": {"nodes": [
   {"id": "T1", "path": "a", "line": 9, "startLine": 9, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "LINE", "isResolved": false,
+   "originalLine": 7, "originalStartLine": null, "first": {"nodes": [{"diffHunk": "@@ T1"}]},
    "comments": {"nodes": [
      {"id": "1", "author": {"login": "me"}, "createdAt": "1970-01-01T00:01:00Z",
       "body": "one line", "state": "PENDING"}]}},
   {"id": "T2", "path": "a", "line": 9, "startLine": 8, "diffSide": "RIGHT", "startDiffSide": "LEFT",
    "subjectType": "LINE", "isResolved": false,
+   "originalLine": 7, "originalStartLine": 6, "first": {"nodes": [{"diffHunk": "@@ T2"}]},
    "comments": {"nodes": [
      {"id": "2", "author": {"login": "me"}, "createdAt": "1970-01-01T00:02:00Z",
       "body": "range", "state": "SUBMITTED"},
@@ -832,15 +912,23 @@ esac"#;
       "body": "reply", "state": "SUBMITTED"}]}},
   {"id": "T3", "path": "a", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "LINE", "isResolved": false,
+   "originalLine": 7, "originalStartLine": null, "first": {"nodes": [{"diffHunk": "@@ T3"}]},
    "comments": {"nodes": [
      {"id": "3", "author": {"login": "me"}, "createdAt": "1970-01-01T00:03:00Z",
       "body": "outdated", "state": "SUBMITTED"}]}},
   {"id": "T4", "path": "b", "line": null, "startLine": null, "diffSide": "RIGHT", "startDiffSide": null,
    "subjectType": "FILE", "isResolved": true,
+   "originalLine": 7, "originalStartLine": null, "first": {"nodes": [{"diffHunk": "@@ T4"}]},
    "comments": {"nodes": [
      {"id": "4", "author": {"login": "me"}, "createdAt": "1970-01-01T00:04:00Z",
       "body": "file", "state": "SUBMITTED"}]}}
-]}}}}
+]},
+"comments": {"nodes": [
+  {"author": {"login": "me"}, "createdAt": "1970-01-01T00:02:00Z", "body": "talk"}]},
+"reviews": {"nodes": [
+  {"author": null, "createdAt": "1970-01-01T00:01:00Z", "body": "", "state": "APPROVED"},
+  {"author": {"login": "me"}, "createdAt": "1970-01-01T00:03:00Z", "body": "", "state": "COMMENTED"}]}
+}}}
 JSON"#,
         )?;
         let threads = gh.threads(&reviewed()?)?;
@@ -853,6 +941,8 @@ JSON"#,
             is_pending,
         };
         let thread = |id: &str, path: &str, lines, is_resolved, comments| Thread {
+            is_outdated: id == "T3",
+            code: format!("@@ {id}"),
             id: id.into(),
             place: Place {
                 path: path.into(),
@@ -882,6 +972,13 @@ JSON"#,
                     ]
                 ),
                 thread(
+                    "T3",
+                    "a",
+                    Some((New(7), New(7))),
+                    false,
+                    vec![comment("3", "me", 180, "outdated", false)]
+                ),
+                thread(
                     "T4",
                     "b",
                     None,
@@ -896,7 +993,21 @@ JSON"#,
             [
                 ThreadState::Pending,
                 ThreadState::Open,
+                ThreadState::Open,
                 ThreadState::Resolved
+            ]
+        );
+        let remark = |author: &str, created, body: &str, kind| Remark {
+            author: author.into(),
+            created,
+            body: body.into(),
+            kind,
+        };
+        assert_eq!(
+            threads.remarks,
+            [
+                remark("", 60, "", RemarkKind::Approved),
+                remark("me", 120, "talk", RemarkKind::Comment),
             ]
         );
         Ok(())

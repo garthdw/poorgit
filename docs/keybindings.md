@@ -301,6 +301,18 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `]` | Next tab |
 | `[` | Previous tab |
 
+## Comments of a pull request
+
+| Key | Action |
+|-----|--------|
+| `<enter>` | Go to the comment's lines |
+| `t` | Comment |
+| `d` | Delete pending comment |
+| `]` | Next tab |
+| `[` | Previous tab |
+| `S` | Submit review |
+| `G` | Open pull request in browser |
+
 ## Merge conflicts
 
 | Key | Action |

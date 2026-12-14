@@ -6,7 +6,7 @@ use poorgit_config::{Keybinding, Theme};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
-use poorgit_hosting::review::{Reviewable, Thread, ThreadState};
+use poorgit_hosting::review::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
@@ -558,7 +558,16 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             ];
         }
         if app.review_page().is_some() {
-            return vec![
+            let on_item = |action, label, binding| {
+                let offered = app.review_page() == Some(Tab::Comments);
+                (offered && app.refusal(action).is_none()).then(|| (label, first(binding)))
+            };
+            let on_item = [
+                on_item(Action::Comment, "Reply", &keys.main.comment),
+                on_item(Action::GoToComment, "Go to lines", &universal.go_into),
+                on_item(Action::DeleteComment, "Delete comment", &universal.remove),
+            ];
+            let on_page = [
                 ("Next tab", first(&universal.next_tab)),
                 ("Submit review", first(&keys.branches.submit_review)),
                 (
@@ -567,6 +576,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 ),
                 ("Exit back to side panel", first(&universal.return_)),
             ];
+            return on_item.into_iter().flatten().chain(on_page).collect();
         }
         let pane = app.pane(app.focused_pane);
         let staging = app.diffs_files();
@@ -903,7 +913,14 @@ fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
     let label = jump_label(app, Some(&app.config.keybinding.universal.focus_main_view))
         .filter(|_| app.main_view_pane() == pane);
     let tabs = app.review_tab().map(|shown| {
-        let tabs = reviews::Tab::ALL.map(|tab| (tab.title().to_owned(), tab == shown));
+        let comments = app.reviews.items().map_or(0, |items| items.len());
+        let tabs = Tab::ALL.map(|tab| {
+            let title = match tab {
+                Tab::Comments if comments > 0 => format!("{} ({comments})", tab.title()),
+                _ => tab.title().to_owned(),
+            };
+            (title, tab == shown)
+        });
         let mut tabs = tab_spans(app, tabs.into());
         tabs.push(Span::raw(" · "));
         tabs
@@ -1532,6 +1549,12 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         let rows: Vec<_> = rows.into_iter().skip(offset).collect();
         frame.render_widget(block, area);
         frame.render_widget(Paragraph::new(rows), inner(area).inner(Margin::new(1, 0)));
+        if app.review_page() == Some(Tab::Comments) && app.main_focused {
+            let selected = review_item_rows(app, app.reviews.item_index());
+            for row in selected.start.max(offset)..selected.end.min(offset + height) {
+                highlight_row(frame, inner(area), row - offset, app.theme.selected_line);
+            }
+        }
         return;
     }
     let pane = app.pane(id);
@@ -1738,12 +1761,15 @@ fn thread_mark(app: &App, mark: Option<Mark>) -> Line<'static> {
     let Some(Mark { is_end, state }) = mark else {
         return Line::default();
     };
-    let style = match state {
+    Line::styled(if is_end { "●" } else { "│" }, thread_style(app, state))
+}
+
+fn thread_style(app: &App, state: ThreadState) -> Style {
+    match state {
         ThreadState::Pending => Style::new().fg(app.theme.palette.yellow),
         ThreadState::Open => Style::new().fg(app.theme.palette.blue),
         ThreadState::Resolved => app.theme.inactive_border,
-    };
-    Line::styled(if is_end { "●" } else { "│" }, style)
+    }
 }
 
 /// The columns beside a diff that mark its lines, such as those in the custom patch.
@@ -2158,15 +2184,101 @@ fn markdown_rows(text: &str, width: usize, theme: &Theme, tab_width: u16) -> Vec
         .collect()
 }
 
+fn review_page_width(app: &App) -> usize {
+    app.pane_area(PaneId::Main)
+        .map_or(0, |area| inner(area).inner(Margin::new(1, 0)).width.into())
+}
+
 /// The rows of the tab of the selected pull request that is shown in place of its diff.
 pub fn review_page_rows(app: &App) -> Vec<Line<'static>> {
-    let width = app
-        .pane_area(PaneId::Main)
-        .map_or(0, |area| inner(area).inner(Margin::new(1, 0)).width.into());
+    let width = review_page_width(app);
     match (app.review_page(), app.reviews.list.selected()) {
         (Some(Tab::Description), Some(selected)) => description_rows(app, selected, width),
+        (Some(Tab::Comments), Some(_)) => match app.reviews.items() {
+            None => vec![Line::styled("loading...", app.theme.default_text)],
+            Some(items) if items.is_empty() => {
+                vec![Line::styled("No comments", app.theme.inactive_border)]
+            }
+            Some(items) => {
+                let rule = Line::styled("─".repeat(width), app.theme.inactive_border);
+                let items = items.into_iter().map(|item| item_rows(app, item, width));
+                items
+                    .enumerate()
+                    .flat_map(|(index, rows)| {
+                        let rule = (index > 0).then(|| rule.clone());
+                        rule.into_iter().chain(rows)
+                    })
+                    .collect()
+            }
+        },
         _ => Vec::new(),
     }
+}
+
+/// Which rows of the comments tab its item `index` takes.
+pub fn review_item_rows(app: &App, index: usize) -> Range<usize> {
+    let width = review_page_width(app);
+    let items = app.reviews.items().unwrap_or_default();
+    let mut heights = items
+        .into_iter()
+        .map(|item| item_rows(app, item, width).len());
+    // A rule stands between each two.
+    let start = heights.by_ref().take(index).map(|height| height + 1).sum();
+    start..start + heights.next().unwrap_or_default()
+}
+
+/// A remark under who made it, or a thread under its place and the code it is on.
+fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<Line<'static>> {
+    let (theme, tab_width) = (&app.theme, app.config.gui.tab_width);
+    let grey = theme.inactive_border;
+    let thread = match item {
+        reviews::Item::Thread(thread) => thread,
+        reviews::Item::Remark(remark) => {
+            let (did, color) = match remark.kind {
+                RemarkKind::Comment => ("commented", None),
+                RemarkKind::Commented => ("reviewed", None),
+                RemarkKind::Approved => ("approved", Some(theme.palette.green)),
+                RemarkKind::ChangesRequested => ("requested changes", Some(theme.palette.red)),
+                RemarkKind::Dismissed => ("reviewed, since dismissed", None),
+            };
+            let heading = Line::from(vec![
+                author_span(&remark.author, theme),
+                Span::raw(" "),
+                Span::styled(did, color.map_or(grey, |color| Style::new().fg(color))),
+                Span::styled(format!(" {} ago", branches::time_ago(remark.created)), grey),
+            ]);
+            let body = markdown_rows(&remark.body, width, theme, tab_width);
+            return std::iter::once(heading).chain(body).collect();
+        }
+    };
+    let mut heading = vec![
+        Span::styled("● ", thread_style(app, thread.state())),
+        Span::styled(
+            reviews::place_name(&thread.place),
+            theme.default_text.bold(),
+        ),
+    ];
+    for (holds, label) in [
+        (thread.is_resolved, " · resolved"),
+        (thread.is_outdated, " · lines changed since"),
+    ] {
+        heading.extend(holds.then(|| Span::styled(label, grey)));
+    }
+    let code = reviews::code_of(thread).into_iter().map(|line| {
+        let style = match line.chars().next() {
+            Some('+') => Style::new().fg(theme.palette.green),
+            Some('-') => Style::new().fg(theme.palette.red),
+            _ => grey,
+        };
+        Line::from(vec![
+            Span::styled("│ ", grey),
+            Span::styled(expand_tabs(line, tab_width), style),
+        ])
+    });
+    std::iter::once(Line::from(heading))
+        .chain(code)
+        .chain(thread_rows(thread, width, theme, tab_width))
+        .collect()
 }
 
 /// What `selected` is about: its title, who it is by and from which branch, and its description.
@@ -2260,7 +2372,7 @@ fn selected_in_view(app: &App, id: PaneId, height: usize) -> Option<Range<usize>
     let pane = app.pane(id);
     let selection = pane
         .selection
-        .filter(|_| app.main_focused && app.focused_pane == id)?;
+        .filter(|_| app.main_focused && app.focused_pane == id && app.review_page().is_none())?;
     let selected = pane.shown.as_ref()?.screen_rows(selection.rows());
     let in_view = |row: usize| row.saturating_sub(pane.offset).min(height);
     Some(in_view(selected.start)..in_view(selected.end))
@@ -2530,7 +2642,7 @@ mod tests {
     use poorgit_config::Key;
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::github::{Checks, PullRequest, State};
-    use poorgit_hosting::review::{Comment, Place};
+    use poorgit_hosting::review::{Comment, Place, Remark, Threads};
     use poorgit_renderer::Update;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -2844,7 +2956,7 @@ mod tests {
             .map(|row| row.trim_matches(['│', ' ']).to_owned())
             .collect();
         assert!(
-            rows[0].starts_with("╭─[0]─Description - Diff · #7 · Add feature─"),
+            rows[0].starts_with("╭─[0]─Description - Diff - Comments · #7 · Add feature─"),
             "{rows:?}"
         );
         assert_eq!(
@@ -2856,6 +2968,78 @@ mod tests {
                 "Adds it."
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn lists_the_comments_of_a_pull_request() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.focused = Panel::Branches;
+        app.branches_tab = BranchesTab::PullRequests;
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![reviewable()?],
+            }),
+            10,
+        );
+        app.reviews.show_tab(Tab::Comments);
+        let rows = |app: &App| -> Vec<String> {
+            let rows = review_page_rows(app);
+            rows.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(rows(&app), ["loading..."]);
+        app.reviews.threads_loaded("PR_7".into(), None);
+        assert_eq!(rows(&app), ["No comments"]);
+
+        let thread = Thread {
+            id: String::new(),
+            place: Place {
+                path: "a.rs".into(),
+                lines: None,
+            },
+            is_outdated: true,
+            code: "@@ -1 +1 @@\n-old\n+new".into(),
+            is_resolved: true,
+            comments: vec![Comment {
+                id: String::new(),
+                author: "somebody".into(),
+                created: 0,
+                body: "Why?".into(),
+                is_pending: false,
+            }],
+        };
+        let remark = Remark {
+            author: "reviewer".into(),
+            created: 0,
+            body: String::new(),
+            kind: RemarkKind::Approved,
+        };
+        let threads = Threads {
+            head: "another".into(),
+            threads: vec![thread],
+            remarks: vec![remark],
+        };
+        app.reviews.threads_loaded("PR_7".into(), Some(threads));
+        let age = branches::time_ago(0);
+        let shown = rows(&app);
+        assert!(shown[1].starts_with("───"), "{shown:?}");
+        assert_eq!(shown[0], format!("reviewer approved {age} ago"));
+        assert_eq!(
+            shown[2..],
+            [
+                "● a.rs · resolved · lines changed since".to_owned(),
+                "│ -old".into(),
+                "│ +new".into(),
+                format!("somebody {age} ago"),
+                "Why?".into(),
+            ]
+        );
+        assert_eq!(
+            (review_item_rows(&app, 0), review_item_rows(&app, 1)),
+            (0..1, 2..7)
+        );
+        assert!(screen(&app, 120, 40)?[0].contains("Diff - Comments (2) · #7"));
         Ok(())
     }
 
@@ -2874,6 +3058,8 @@ mod tests {
                 path: "a.rs".into(),
                 lines: None,
             },
+            is_outdated: false,
+            code: String::new(),
             is_resolved: true,
             comments: vec![
                 comment("somebody", "Why?\r\n\r\n\tcode\r\n", false),
@@ -2954,6 +3140,8 @@ mod tests {
                     path: "a.rs".into(),
                     lines: None,
                 },
+                is_outdated: false,
+                code: String::new(),
                 is_resolved,
                 comments: Vec::new(),
             };

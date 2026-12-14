@@ -49,7 +49,7 @@ With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 
 
 Select a pull request to see its description. Press `<enter>` to review its diff, which is the one that GitHub shows, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
 
-The main panel has a tab for the description and one for the diff. Press `0` to focus it, then `]` or `[` to switch between them.
+The main panel has tabs for the description, the diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them.
 
 The marks are those of [your branches' pull requests](#see-your-pull-requests). Press `R` to load the list again, or `/` to filter it by title, author or number.
 
@@ -63,7 +63,7 @@ Comments go into your pending review, which only you can see. The list shows how
 
 GitHub only takes comments on changed lines and the 3 lines around them. If the pull request has new commits, press `R` to see them before you comment.
 
-### Read, answer and delete comments
+### Read, answer and delete comments in the diff
 
 A mark beside the diff shows each comment: `●` on the line that it ends on, which is where GitHub shows it, and `│` on the lines above. The colour shows its state:
 
@@ -87,7 +87,21 @@ Your reply goes into your pending review, as a new comment does, so others see i
 
 To delete a pending comment or reply, select a line that it is on and press `d`. poorgit shows the comment and asks first.
 
-poorgit marks the newest 100 comments, but not those on lines that have changed since. To see those, press `G` in the list to open the pull request on GitHub.
+The diff has no marks for comments on lines that have changed since. The comments tab lists those too.
+
+### See all the comments
+
+The **Comments** tab lists everything said on the pull request: first the general comments and reviews, then the comments on lines, each under its code. It shows the newest 100 of each.
+
+| Key | Action |
+|-----|--------|
+| `j`, `k` | Select the next or previous comment. |
+| `J`, `K` | Scroll. |
+| `<enter>` | Go to the comment's lines in the diff, unless they have changed since. |
+| `t` | Reply to a comment on lines. |
+| `d` | Delete your pending comment. |
+
+To answer a general comment, press `G` to open the pull request on GitHub.
 
 ### Submit the review
 
