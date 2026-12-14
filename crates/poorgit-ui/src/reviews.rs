@@ -83,9 +83,8 @@ pub struct Reviews {
     /// The ID of the pull request that `tab` is of.
     tab_of: String,
     remote: String,
-    loading: bool,
-    /// Whether to load them again once loaded, as what was asked for may be out of date.
-    again: bool,
+    /// What `asked` was as the pull requests being loaded were asked for.
+    loading: Option<u64>,
     /// Where the diff of each pull request selected so far starts, or why that can't be found.
     merge_bases: HashMap<Commits, Result<String, String>>,
     /// Only one is fetched at a time, so that moving through the list fetches just the ones
@@ -106,26 +105,29 @@ impl Reviews {
     /// do so again.
     pub fn start_loading(&mut self) -> bool {
         self.asked += 1;
-        self.again = std::mem::replace(&mut self.loading, true);
-        !self.again
+        if self.loading.is_some() {
+            return false;
+        }
+        self.loading = Some(self.asked);
+        true
     }
 
     /// Whether the list has nothing to show yet, rather than nothing to review.
     pub fn awaits_list(&self) -> bool {
-        self.loading && self.list.items.is_empty()
+        self.loading.is_some() && self.list.items.is_empty()
     }
 
     /// Takes the pull requests loaded, for a view `height` rows tall, or none if they couldn't
     /// be, and says whether to load them again.
     pub fn loaded(&mut self, loaded: Option<Loaded>, height: usize) -> bool {
-        self.loading = false;
+        let asked_since = self.loading.take().is_some_and(|asked| asked != self.asked);
         self.merge_bases.retain(|_, merge_base| merge_base.is_ok());
         if let Some(loaded) = loaded {
             self.remote = loaded.remote;
             self.list
                 .set_keeping(loaded.pull_requests, height, |it| it.summary.number);
         }
-        std::mem::take(&mut self.again)
+        asked_since
     }
 
     pub fn show_tab(&mut self, tab: Tab) {
