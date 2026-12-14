@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use regex::Regex;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -213,19 +214,37 @@ impl Gh {
     }
 
     fn request(&self, repo: &HostedRepo, branches: &[String]) -> Result<Vec<PullRequest>> {
+        let names: Vec<String> = (1..=branches.len())
+            .map(|index| format!("branch{index}"))
+            .collect();
+        let variables: Vec<(&str, &str)> = [("owner", &repo.owner), ("repo", &repo.name)]
+            .into_iter()
+            .chain(
+                names
+                    .iter()
+                    .zip(branches)
+                    .map(|(name, branch)| (name.as_str(), branch)),
+            )
+            .map(|(name, value)| (name, value.as_str()))
+            .collect();
+        let found = self.graphql(&repo.web_domain, &query(branches.len()), &variables)?;
+        Ok(pull_requests_in(found))
+    }
+
+    /// What GitHub's GraphQL API on `host` answers `query` with, given its string `variables`.
+    fn graphql<T: DeserializeOwned>(
+        &self,
+        host: &str,
+        query: &str,
+        variables: &[(&str, &str)],
+    ) -> Result<T> {
         let mut command = Command::new(&self.program);
         command
-            .args(["api", "graphql", "--hostname", &repo.web_domain])
+            .args(["api", "graphql", "--hostname", host])
             .arg("-f")
-            .arg(format!("query={}", query(branches.len())))
-            .arg("-f")
-            .arg(format!("owner={}", repo.owner))
-            .arg("-f")
-            .arg(format!("repo={}", repo.name));
-        for (index, branch) in branches.iter().enumerate() {
-            command
-                .arg("-f")
-                .arg(format!("branch{}={branch}", index + 1));
+            .arg(format!("query={query}"));
+        for (name, value) in variables {
+            command.arg("-f").arg(format!("{name}={value}"));
         }
         parse_response(&output_within(command, self.timeout)?)
     }
@@ -270,12 +289,12 @@ fragment pullRequests on PullRequestConnection {{
 }
 
 #[derive(Deserialize)]
-struct Response {
-    data: Data,
+struct Response<T> {
+    data: T,
 }
 
 #[derive(Deserialize)]
-struct Data {
+struct Found {
     repository: BTreeMap<String, Connection>,
 }
 
@@ -334,17 +353,20 @@ struct Login {
     login: String,
 }
 
+fn parse_response<T: DeserializeOwned>(response: &[u8]) -> Result<T> {
+    let response: Response<T> =
+        serde_json::from_slice(response).context("reading GitHub's response")?;
+    Ok(response.data)
+}
+
 /// lazygit's `parsePullRequestsResponse`, a draft counting as such until it is closed.
-fn parse_response(response: &[u8]) -> Result<Vec<PullRequest>> {
-    let response: Response =
-        serde_json::from_slice(response).context("reading GitHub's pull requests")?;
-    let nodes = response
-        .data
+fn pull_requests_in(found: Found) -> Vec<PullRequest> {
+    let nodes = found
         .repository
         .into_values()
         .flat_map(|connection| connection.edges)
         .map(|edge| edge.node);
-    Ok(nodes
+    nodes
         .map(|node| PullRequest {
             head_ref_name: node.head_ref_name,
             head_owner: node
@@ -364,7 +386,7 @@ fn parse_response(response: &[u8]) -> Result<Vec<PullRequest>> {
                 .map(|rollup| rollup.state),
             url: node.url,
         })
-        .collect())
+        .collect()
 }
 
 /// Runs `command` for its standard output, killing it once `timeout` has passed.
@@ -580,7 +602,7 @@ mod tests {
   }
 }"#;
         assert_eq!(
-            parse_response(response)?,
+            pull_requests_in(parse_response(response)?),
             [
                 PullRequest {
                     head_ref_name: "feature".into(),
@@ -611,8 +633,9 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(parse_response(br#"{"data":{"repository":{}}}"#)?, []);
-        assert!(parse_response(br#"{"data":"#).is_err());
+        let none = parse_response(br#"{"data":{"repository":{}}}"#)?;
+        assert_eq!(pull_requests_in(none), []);
+        assert!(parse_response::<Found>(br#"{"data":"#).is_err());
         Ok(())
     }
 
