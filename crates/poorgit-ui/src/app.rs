@@ -4023,11 +4023,8 @@ impl App {
             Action::ToggleDirectory => {
                 let height = self.panel_height(self.focused);
                 if let Some((tree, list)) = self.tree_mut(self.view(self.focused)) {
-                    let node = tree.rows().get(list.selected).map(|row| row.node.clone());
-                    if let Some(node) = node.filter(|node| !node.is_file()) {
-                        tree.toggle_collapsed(&node);
-                        list.scroll_to_selection(tree.rows().len(), height);
-                    }
+                    tree.toggle_collapsed(list.selected);
+                    list.scroll_to_selection(tree.rows().len(), height);
                 }
             }
             Action::CollapseAll => return self.change_tree(FileTree::collapse_all),

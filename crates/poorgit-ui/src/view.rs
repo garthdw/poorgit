@@ -1271,7 +1271,7 @@ fn commit_file_lines(app: &App, commit_files: &CommitFiles, area: Rect) -> Vec<L
                 }
             }
             spans.extend(file_icon(app, row, false, Style::new()));
-            spans.push(Span::styled(row.name.to_string(), name_style));
+            spans.push(Span::styled(row.name().to_string(), name_style));
             Line::from(spans)
         })
         .collect()
@@ -1364,7 +1364,7 @@ fn file_line(app: &App, row: &Row) -> Line<'static> {
         .iter()
         .any(|submodule| *submodule.path.as_os_str().as_encoded_bytes() == row.node.path()[..]);
     spans.extend(file_icon(app, row, submodule, name_style));
-    spans.push(Span::styled(row.name.to_string(), name_style));
+    spans.push(Span::styled(row.name().to_string(), name_style));
     Line::from(spans)
 }
 
@@ -1379,7 +1379,7 @@ fn file_icon(app: &App, row: &Row, submodule: bool, name_style: Style) -> Vec<Sp
         Some(_) if submodule => FileKind::Submodule,
         Some(_) => FileKind::File,
     };
-    let icon = icons.file(&row.name.to_string(), kind);
+    let icon = icons.file(&row.name().to_string(), kind);
     vec![
         Span::styled(icon.glyph, icon.style()),
         Span::styled(" ", name_style),

@@ -147,9 +147,9 @@ impl Node {
         rows.push(Row {
             node: self,
             depth,
-            name: self.name(directory_segments),
+            directory_segments,
         });
-        if !collapsed.contains(&self.internal_path) {
+        if !self.children.is_empty() && !collapsed.contains(&self.internal_path) {
             let directory_segments = segments(self.internal_path.as_bstr()).len();
             for child in &self.children {
                 child.push_rows(depth + 1, directory_segments, collapsed, rows);
@@ -199,8 +199,15 @@ pub struct Row<'a> {
     pub node: &'a Node,
     /// How far to indent the row. A compressed directory counts once.
     pub depth: usize,
-    /// What the row shows: its path less its directory's, or `old → new` for a rename.
-    pub name: BString,
+    directory_segments: usize,
+}
+
+impl Row<'_> {
+    /// What the row shows: its path less its directory's, or `old → new` for a rename. Made only
+    /// for the rows drawn, as there can be many thousands.
+    pub fn name(&self) -> BString {
+        self.node.name(self.directory_segments)
+    }
 }
 
 /// The files panel's tree of changed files, with its collapsed directories.
@@ -255,8 +262,11 @@ impl FileTree {
     }
 
     pub fn set_files(&mut self, files: Vec<File>) {
-        self.files = files;
-        self.rebuild();
+        // Most refreshes find the same files.
+        if self.files != files {
+            self.files = files;
+            self.rebuild();
+        }
     }
 
     /// Every changed file, collapsed or hidden or not.
@@ -378,9 +388,18 @@ impl FileTree {
         self.collapsed.contains(&node.internal_path)
     }
 
-    pub fn toggle_collapsed(&mut self, node: &Node) {
-        if !self.collapsed.remove(&node.internal_path) {
-            self.collapsed.insert(node.internal_path.clone());
+    /// Collapses the directory at `row`, or expands it.
+    pub fn toggle_collapsed(&mut self, row: usize) {
+        let rows = self.rows();
+        let Some(node) = rows.get(row).map(|row| row.node) else {
+            return;
+        };
+        if node.is_file() {
+            return;
+        }
+        let path = node.internal_path.clone();
+        if !self.collapsed.remove(&path) {
+            self.collapsed.insert(path);
         }
     }
 
@@ -885,10 +904,10 @@ mod tests {
     fn collapses_and_expands_directories() {
         let mut tree = tree(without_root_item(), &["dir1/a", "dir1/sub/b", "dir2/c"]);
         let dir1 = tree.rows()[0].node.clone();
-        tree.toggle_collapsed(&dir1);
+        tree.toggle_collapsed(0);
         assert!(tree.is_collapsed(&dir1));
         assert_eq!(render(&tree), ["dir1/", "dir2/", "  dir2/c"]);
-        tree.toggle_collapsed(&dir1);
+        tree.toggle_collapsed(0);
         assert_eq!(
             render(&tree),
             [
@@ -909,14 +928,16 @@ mod tests {
     #[test]
     fn keeps_directories_collapsed_across_status_refreshes() {
         let mut tree = tree(without_root_item(), &["dir/a", "dir/b"]);
-        let dir = tree.rows()[0].node.clone();
-        tree.toggle_collapsed(&dir);
+        tree.toggle_collapsed(0);
         tree.set_files(vec![file(b" M", "dir/a"), file(b" M", "dir/c")]);
         assert_eq!(render(&tree), ["dir/"]);
     }
 
     fn names(tree: &FileTree) -> Vec<String> {
-        tree.rows().iter().map(|row| row.name.to_string()).collect()
+        tree.rows()
+            .iter()
+            .map(|row| row.name().to_string())
+            .collect()
     }
 
     #[test]
