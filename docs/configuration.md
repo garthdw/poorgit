@@ -96,8 +96,8 @@ The names and defaults are lazygit's, except for `git.path`, which is poorgit's 
 |---------|---------|-------------|
 | `git.autoRefresh` | `true` | Reads the repository again at an interval. |
 | `refresher.refreshInterval` | `10` | That interval, in seconds. |
-| `git.autoFetch` | `true` | Fetches at an interval. |
-| `refresher.fetchInterval` | `60` | That interval, in seconds. |
+| `git.autoFetch` | `true` | Fetches when a repository opens, then at an interval. |
+| `refresher.fetchInterval` | `60` | That interval, in seconds. `0` turns these fetches off. |
 | `git.fetchAll` | `true` | Fetches every remote instead of the default one. |
 
 ## Questions to skip
