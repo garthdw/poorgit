@@ -16691,6 +16691,7 @@ diff --git a/file1 b/file1
             author: "contributor".into(),
             base: "base".into(),
             head: format!("head{number}"),
+            pending: 0,
         }
     }
 

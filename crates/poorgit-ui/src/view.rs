@@ -2437,6 +2437,7 @@ mod tests {
             author: "contributor".into(),
             base: "base".into(),
             head: "head".into(),
+            pending: 2,
         };
         app.reviews.loaded(
             Some(Loaded {
