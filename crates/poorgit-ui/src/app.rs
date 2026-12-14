@@ -726,9 +726,9 @@ impl PaneFile {
     }
 }
 
-/// Change lines of one file to stage, or to unstage when they are on the staged side.
+/// The change lines of one file that are selected, on the side that `file` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StagedFile {
+pub struct SelectedLines {
     pub file: PaneFile,
     pub lines: Vec<ChangeLine>,
 }
@@ -742,9 +742,9 @@ pub struct EntityStaging {
     pub units: Vec<u32>,
 }
 
-/// Staging to start, and the row it goes from, whose place among the changes the selection
-/// carries on from.
-struct StageAction {
+/// Staging of entities to start, and the row it goes from, whose place among the changes the
+/// selection carries on from.
+struct EntityStage {
     effect: Effect,
     from: usize,
 }
@@ -1520,7 +1520,7 @@ pub enum Effect {
     /// Asks the renderer's `consumersCommand`.
     FindConsumers(ConsumersRequest),
     /// Stages or unstages these lines, all of them or none.
-    Stage(Vec<StagedFile>),
+    Stage(Vec<SelectedLines>),
     /// Stages or unstages these entities and units, one after the other, with the
     /// `entityPatchCommand` of the renderer at this index.
     StageEntities {
@@ -7942,15 +7942,18 @@ impl App {
             .map(|selection| selection.blocks())
             && let Ok(stage) = self.entity_stage(blocks == Blocks::Hunks)
         {
-            return self.start_staging(stage);
+            return self.start_staging_entities(stage);
         }
         // A patch is placed by its context lines; without them git can't apply it.
         if self.config.git.diff_context_size == 0 {
             return self.refuse_without_context("Staging or unstaging changes");
         }
-        match self.line_stage() {
-            Ok(Some(stage)) => self.start_staging(stage),
-            Ok(None) => vec![],
+        match self.selected_lines() {
+            Ok(files) if files.is_empty() => vec![],
+            Ok(files) => {
+                self.carry_on_from(None);
+                vec![Effect::Stage(files)]
+            }
             Err(error) => {
                 self.notice = Some(error);
                 vec![]
@@ -7965,7 +7968,7 @@ impl App {
             return vec![];
         }
         match self.entity_stage(by_unit) {
-            Ok(stage) => self.start_staging(stage),
+            Ok(stage) => self.start_staging_entities(stage),
             Err(error) => {
                 self.notice = Some(error);
                 vec![]
@@ -8497,34 +8500,30 @@ impl App {
         }
     }
 
-    /// The change lines the focused pane has selected, by file, or `None` when it has none.
-    fn line_stage(&self) -> Result<Option<StageAction>, String> {
+    /// The change lines the focused pane has selected, by file.
+    fn selected_lines(&self) -> Result<Vec<SelectedLines>, String> {
         let id = self.focused_pane;
         let pane = self.pane(id);
         let (Some(selection), Some(shown), Some(node)) =
             (pane.selection, &pane.shown, self.selected_node())
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let files = shown
+        shown
             .changes_by_file(selection)
             .into_iter()
             .map(|(path, lines)| {
-                Ok(StagedFile {
+                Ok(SelectedLines {
                     file: pane_file(node, id, &path)?,
                     lines,
                 })
             })
-            .collect::<Result<Vec<_>, String>>()?;
-        Ok((!files.is_empty()).then(|| StageAction {
-            effect: Effect::Stage(files),
-            from: selection.rows().start,
-        }))
+            .collect()
     }
 
     /// The entities, or `by_unit` the change units, of the focused pane's selected rows, as the
     /// renderer that drew them says, with that renderer's `entityPatchCommand` to stage them.
-    fn entity_stage(&self, by_unit: bool) -> Result<StageAction, String> {
+    fn entity_stage(&self, by_unit: bool) -> Result<EntityStage, String> {
         let id = self.focused_pane;
         let pane = self.pane(id);
         let renderer = self
@@ -8551,7 +8550,7 @@ impl App {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(StageAction {
+        Ok(EntityStage {
             effect: Effect::StageEntities { renderer, stagings },
             // The rows of the unit or entity above the selection go with it.
             from: selection::entity_target_start(
@@ -8562,20 +8561,24 @@ impl App {
         })
     }
 
-    /// Starts `stage`, remembering the place among the changes of the row it goes from, to
-    /// carry on there.
-    fn start_staging(&mut self, stage: StageAction) -> Vec<Effect> {
-        let Some(selection) = self.pane(self.focused_pane).selection else {
-            return vec![];
-        };
-        let mode = selection.carried_mode();
-        let rows = self.pane(self.focused_pane).select_rows();
-        self.carry_on = Some(CarryOn {
-            ordinal: selection::change_ordinal(&rows, stage.from, mode),
-            mode,
-            swaps: None,
-        });
+    fn start_staging_entities(&mut self, stage: EntityStage) -> Vec<Effect> {
+        self.carry_on_from(Some(stage.from));
         vec![stage.effect]
+    }
+
+    /// Remembers the place among the changes of the row `from`, or else of the first one
+    /// selected, for the selection to carry on there once the changes selected are gone.
+    fn carry_on_from(&mut self, from: Option<usize>) {
+        let pane = self.pane(self.focused_pane);
+        self.carry_on = pane.selection.map(|selection| {
+            let mode = selection.carried_mode();
+            let from = from.unwrap_or(selection.rows().start);
+            CarryOn {
+                ordinal: selection::change_ordinal(&pane.select_rows(), from, mode),
+                mode,
+                swaps: None,
+            }
+        });
     }
 
     /// Once `pane` shows the diff as staging left it, and has focus, puts the selection on the
@@ -13364,7 +13367,7 @@ index 3333333..2222222 100644
         );
         assert_eq!(
             effects,
-            [Effect::Stage(vec![StagedFile {
+            [Effect::Stage(vec![SelectedLines {
                 file: PaneFile {
                     path: "file1".into(),
                     previous_path: None,

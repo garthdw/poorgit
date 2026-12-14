@@ -41,7 +41,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 use crate::app::{
     AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, DiffRequest,
     DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message, Mouse, OfDiff,
-    PaneFile, RebaseFailure, RebaseOp, RemoteOp, Snapshot, Source, StagedFile, StashOp,
+    PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, Source, StashOp,
     SyncFailure, SyncOp, TagOp, Version, commit_status,
 };
 use crate::command_log;
@@ -1346,26 +1346,46 @@ fn send(sender: &Sender, message: Message) {
     }
 }
 
-/// Stages `files`' lines, or unstages those on the staged side, from each file's plain diff. Every
-/// file's patch is built before any is applied, so that lines that can't be found leave every
-/// file as it was.
-fn stage(repo: &Repo, git: &config::Git, files: &[StagedFile]) -> Result<()> {
+/// The selected lines of a file, found again in its plain diff.
+struct FoundLines<'a> {
+    file: &'a PaneFile,
+    staging: Staging,
+}
+
+/// Finds the lines of `files` in each file's plain diff, for a patch of them to be applied, in
+/// reverse where `reverse` says so of their side. Fails if those of any file are gone, so that
+/// every file can be left as it was.
+fn find_lines<'a>(
+    repo: &Repo,
+    git: &config::Git,
+    files: &'a [SelectedLines],
+    reverse: impl Fn(DiffSide) -> bool,
+) -> Result<Vec<FoundLines<'a>>> {
     let options = diff_options(None, git);
-    let mut stagings = Vec::new();
-    for StagedFile { file, lines } in files {
-        let diff = repo.plain_diff(&file.paths(), file.side, &options)?;
-        let path = file.path.to_str().with_context(|| {
-            format!("can't stage lines of {}, whose path isn't UTF-8", file.path)
-        })?;
-        let reverse = file.side == DiffSide::Staged;
-        let staging = poorgit_diff::staging(&diff, lines, path, reverse)
-            .with_context(|| format!("{path} has changed since its diff was shown"))?;
-        stagings.push((file, staging));
-    }
-    for (file, staging) in stagings {
+    files
+        .iter()
+        .map(|SelectedLines { file, lines }| {
+            let diff = repo.plain_diff(&file.paths(), file.side, &options)?;
+            let path = file.path.to_str().with_context(|| {
+                format!(
+                    "can't make a patch of lines of {}, whose path isn't UTF-8",
+                    file.path
+                )
+            })?;
+            let staging = poorgit_diff::staging(&diff, lines, path, reverse(file.side))
+                .with_context(|| format!("{path} has changed since its diff was shown"))?;
+            Ok(FoundLines { file, staging })
+        })
+        .collect()
+}
+
+/// Stages the lines of `files`, or unstages those on the staged side.
+fn stage(repo: &Repo, git: &config::Git, files: &[SelectedLines]) -> Result<()> {
+    let is_staged = |side| side == DiffSide::Staged;
+    for FoundLines { file, staging } in find_lines(repo, git, files, is_staged)? {
         match staging {
             Staging::WholeFile => stage_whole_file(repo, file)?,
-            Staging::Lines(patch) => repo.apply_to_index(&patch, file.side == DiffSide::Staged)?,
+            Staging::Lines(patch) => repo.apply_to_index(&patch, is_staged(file.side))?,
         }
     }
     Ok(())
@@ -3309,8 +3329,8 @@ mod tests {
         }
     }
 
-    fn file(path: &str, side: DiffSide, lines: Vec<ChangeLine>) -> StagedFile {
-        StagedFile {
+    fn file(path: &str, side: DiffSide, lines: Vec<ChangeLine>) -> SelectedLines {
+        SelectedLines {
             file: PaneFile {
                 path: path.into(),
                 previous_path: None,
