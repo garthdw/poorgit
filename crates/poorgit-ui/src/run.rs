@@ -560,15 +560,16 @@ impl Runner {
     }
 
     /// Asks the user for a credential in a popup, and waits for the answer, or for nothing if
-    /// another command asks meanwhile.
+    /// another command asks meanwhile or poorgit quits.
     fn ask_for_credentials(
         &self,
     ) -> impl FnMut(poorgit_git::Credential) -> Option<String> + Send + 'static {
-        let answers = self.credential_answer.clone();
+        // Weak, for quitting to drop the sender of an answer that will never come.
+        let answers = Arc::downgrade(&self.credential_answer);
         let sender = self.sender.clone();
         move |credential| {
             let (answer, answered) = std::sync::mpsc::channel();
-            *lock(&answers) = Some(answer);
+            *lock(&*answers.upgrade()?) = Some(answer);
             send(&sender, Message::CredentialRequested(credential));
             answered.recv().ok()
         }
@@ -2716,6 +2717,35 @@ mod tests {
         let runner = runner(repo);
         assert_quits_during(|| runner.fetch_in_background())?;
         assert!(dir.path().join("fetching").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn stops_waiting_for_a_credential_on_quitting() -> Result<()> {
+        let (_dir, repo) = repo_with("one\n", "one\n")?;
+        let (channel, mut requests) = mpsc::unbounded_channel();
+        let runner = Runner {
+            sender: Sender { channel, repo: 0 },
+            ..runner(repo)
+        };
+        let mut ask = runner.ask_for_credentials();
+        let (answered, answers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The second is asked for once poorgit has quit.
+            for _ in 0..2 {
+                if answered
+                    .send(ask(poorgit_git::Credential::Password))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        assert!(requests.blocking_recv().is_some());
+        drop(runner);
+        for _ in 0..2 {
+            assert_eq!(answers.recv_timeout(Duration::from_secs(5))?, None);
+        }
         Ok(())
     }
 
