@@ -2215,6 +2215,12 @@ fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect)
     );
 }
 
+/// Tells which keys `does` something, if any.
+fn press_to(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
+    let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+    (!keys.is_empty()).then(|| format!("Press {} to {does}", keys.join(" or ")))
+}
+
 /// A box of text to type, wrapped, over why it couldn't be sent if it was tried.
 fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     let popup = area.centered(
@@ -2223,10 +2229,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     );
     let border = app.theme.active_border;
     draw_popup_frame(frame, popup, text_box.title.clone(), border);
-    let Keybinding(send) = &app.config.keybinding.universal.confirm_in_editor;
-    if !send.is_empty() {
-        let send: Vec<String> = send.iter().map(ToString::to_string).collect();
-        let hint = format!("Press {} to send", send.join(" or "));
+    if let Some(hint) = press_to(&app.config.keybinding.universal.confirm_in_editor, "send") {
         // The title may take up the top.
         let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
         draw_subtitle(frame, bottom, &hint, border);
