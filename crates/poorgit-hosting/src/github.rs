@@ -1,6 +1,7 @@
 //! The pull requests of a repository's branches on GitHub, fetched through `gh`, as lazygit's
 //! `GitHubCommands` fetches them.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::io::Read;
@@ -128,12 +129,18 @@ pub fn by_branch<'a>(
         by_head.entry(key).or_insert(pull_request);
     }
     let mut by_branch = HashMap::new();
+    // Reading an owner compiles regexes, and most branches share a remote.
+    let mut owners: HashMap<&str, Option<String>> = HashMap::new();
     for tracking in tracking {
         let url = remotes
             .iter()
             .find(|(name, _)| *name == tracking.remote)
             .map_or(tracking.remote, |(_, url)| url);
-        let Some(owner) = owner_of_url(url)? else {
+        let owner = match owners.entry(url) {
+            Entry::Occupied(owner) => owner.into_mut(),
+            Entry::Vacant(unread) => unread.insert(owner_of_url(url)?),
+        };
+        let Some(owner) = owner else {
             continue;
         };
         if let Some(pull_request) = by_head.get(&(owner.to_lowercase(), tracking.remote_branch)) {
