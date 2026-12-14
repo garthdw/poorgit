@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use poorgit_config::Key;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    Credential, DiscardLoss, Lease, MergeStrategy, NewUpstream, Operation, OperationStep,
-    PushTarget, Resolution, StashKind,
+    Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Resolution,
+    StashKind,
 };
 
 use crate::app::{
@@ -219,16 +219,6 @@ pub enum Confirmed {
     /// Stages everything, then commits.
     StageAllThen(Commit),
     DeleteBranches(BranchDeletion),
-    SetUpstream {
-        branch: String,
-        upstream: NewUpstream,
-    },
-    /// Pushes the checked-out branch to `target`, replacing what `lease` says is there.
-    ForcePush {
-        branch: String,
-        lease: Lease,
-        target: PushTarget,
-    },
     /// Changes the stash, losing what is `accepted`.
     Stash {
         op: StashOp,
@@ -252,8 +242,6 @@ pub enum Confirmed {
     Rebase(RebaseOp),
     /// Rewords the commit of this hash in git's editor.
     RewordInEditor(String),
-    /// Continues what is under way.
-    Continue(Operation),
     /// Continues what is under way, its conflicts resolved.
     ContinueAfterConflicts(Operation),
     /// Stages the files at `stage`, then continues what is under way.

@@ -4364,7 +4364,7 @@ impl App {
                              '{}'?",
                             upstream.name()
                         ),
-                        Confirmed::SetUpstream { branch, upstream },
+                        Confirmed::Branch(BranchOp::SetUpstream { branch, upstream }),
                     );
                 }
             }
@@ -4703,14 +4703,11 @@ impl App {
             Prompted::CheckoutByName => {
                 let name = text.trim();
                 let op = match name.split_once('/') {
-                    Some((remote, branch))
-                        if self.remotes.items.iter().any(|known| known.name == remote) =>
-                    {
-                        self.checkout_remote(NewUpstream {
+                    Some((remote, branch)) if self.remote(remote).is_some() => self
+                        .checkout_remote(NewUpstream {
                             remote: remote.into(),
                             branch: branch.into(),
-                        })
-                    }
+                        }),
                     _ => BranchOp::Checkout(name.into()),
                 };
                 self.checkout(op)
@@ -4792,10 +4789,7 @@ impl App {
                 };
                 // Beside the worktree poorgit has open, as lazygit suggests it first.
                 let path = self
-                    .worktrees
-                    .items
-                    .iter()
-                    .find(|worktree| worktree.current)
+                    .current_worktree()
                     .and_then(|worktree| worktree.path.parent())
                     .map_or_else(
                         || dir.clone(),
@@ -4831,10 +4825,7 @@ impl App {
             })],
             Prompted::EditRemoteName { name } => {
                 let url = self
-                    .remotes
-                    .items
-                    .iter()
-                    .find(|remote| remote.name == name)
+                    .remote(&name)
                     .map(|remote| remote.url.clone())
                     .unwrap_or_default();
                 self.ask(
@@ -5018,10 +5009,7 @@ impl App {
             PullRequestInto::Branch(branch) => Some(branch.as_str()),
         };
         let origin = self
-            .remotes
-            .items
-            .iter()
-            .find(|remote| remote.name == "origin")
+            .remote("origin")
             .ok_or("A remote named 'origin' does not exist")?;
         let repo = poorgit_hosting::HostedRepo::of_remote(&origin.url, &self.config.services)
             .map_err(|error| format!("{error:#}"))?;
@@ -5145,6 +5133,17 @@ impl App {
             .find(|branch| branch.head && !branch.detached)
     }
 
+    fn current_worktree(&self) -> Option<&Worktree> {
+        self.worktrees
+            .items
+            .iter()
+            .find(|worktree| worktree.current)
+    }
+
+    fn remote(&self, name: &str) -> Option<&Remote> {
+        self.remotes.items.iter().find(|remote| remote.name == name)
+    }
+
     /// Asks for an upstream for `then`, offering `branch` of the remote lazygit suggests.
     fn ask_for_upstream(&mut self, branch: &str, then: Prompted) {
         let suggested = format!("{} {branch}", self.suggested_remote());
@@ -5153,10 +5152,7 @@ impl App {
 
     /// `origin`, or the first remote there is.
     fn suggested_remote(&self) -> &str {
-        self.remotes
-            .items
-            .iter()
-            .find(|remote| remote.name == "origin")
+        self.remote("origin")
             .or_else(|| self.remotes.items.first())
             .map_or("origin", |remote| &remote.name)
     }
@@ -5227,11 +5223,11 @@ impl App {
                 key(&keys.return_).unwrap_or_default(),
                 key(&keys.confirm).unwrap_or_default()
             ),
-            then: Confirmed::ForcePush {
+            then: Confirmed::Sync(SyncOp::Push {
                 branch,
-                lease,
+                lease: Some(lease),
                 target,
-            },
+            }),
         }
     }
 
@@ -5492,7 +5488,12 @@ impl App {
                 (!deletion.names.iter().all(exists)).then_some(BRANCH_GONE)
             }
             Popup::Confirm {
-                then: Confirmed::ForcePush { branch, .. },
+                then:
+                    Confirmed::Sync(SyncOp::Push {
+                        branch,
+                        lease: Some(_),
+                        ..
+                    }),
                 ..
             } => {
                 let checked_out = self.checked_out_branch();
@@ -5813,8 +5814,7 @@ impl App {
         self.close_if(|popup| match popup {
             Popup::Confirm {
                 then:
-                    Confirmed::Continue(operation)
-                    | Confirmed::ContinueAfterConflicts(operation)
+                    Confirmed::ContinueAfterConflicts(operation)
                     | Confirmed::StageAndContinue { operation, .. },
                 ..
             } => conflicts_again || snapshot.operation != Some(*operation),
@@ -7161,7 +7161,7 @@ impl App {
 
     /// `path`, in full, as git has it in the open worktree, if it is in there.
     fn in_open_worktree<'a>(&self, path: &'a Path) -> Option<&'a [u8]> {
-        let open = self.worktrees.items.iter().find(|it| it.current)?;
+        let open = self.current_worktree()?;
         let path = path.strip_prefix(&open.path).ok()?;
         Some(path.as_os_str().as_encoded_bytes())
     }
@@ -8051,76 +8051,7 @@ impl App {
                 let then = then.clone();
                 if keys.confirm.contains(key) {
                     self.popup = None;
-                    match then {
-                        Confirmed::Commit(commit) => self.commit(commit),
-                        Confirmed::StageAllThen(commit) => vec![Effect::StageAll(commit)],
-                        Confirmed::DeleteBranches(deletion) => self.delete(deletion),
-                        Confirmed::SetUpstream { branch, upstream } => {
-                            vec![Effect::Branch(BranchOp::SetUpstream { branch, upstream })]
-                        }
-                        Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
-                        Confirmed::Checkout(checkout) => {
-                            let mut effects = self.show_checking_out(&checkout.op);
-                            effects.push(Effect::Checkout(checkout));
-                            effects
-                        }
-                        Confirmed::DeleteTag(name) => {
-                            self.start_on(DELETING, vec![Item::Tag(name.clone())]);
-                            vec![Effect::Tag(TagOp::Delete(name))]
-                        }
-                        Confirmed::Undo { step, redo } => {
-                            self.statuses.start(if redo { REDOING } else { UNDOING });
-                            vec![Effect::Undo { step, redo }]
-                        }
-                        Confirmed::RemoveRemote(name) => {
-                            vec![Effect::Remote(RemoteOp::Remove(name))]
-                        }
-                        Confirmed::Sync(op) => self.sync(op),
-                        Confirmed::Branch(op) => vec![Effect::Branch(op)],
-                        Confirmed::SwitchWorktree(path) => vec![Effect::OpenRepo {
-                            path,
-                            return_here: false,
-                            open_on: Some(OpenOn::LocalBranches),
-                        }],
-                        Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
-                        Confirmed::ForcePush {
-                            branch,
-                            lease,
-                            target,
-                        } => self.sync(SyncOp::Push {
-                            branch,
-                            lease: Some(lease),
-                            target,
-                        }),
-                        Confirmed::Rebase(op) => self.start_rebase(op),
-                        Confirmed::RewordInEditor(hash) => self.reword_in_editor(hash),
-                        Confirmed::Continue(operation) => {
-                            self.continue_operation(operation, Vec::new())
-                        }
-                        Confirmed::ContinueAfterConflicts(operation) => {
-                            vec![Effect::FindUnstaged(operation)]
-                        }
-                        Confirmed::StageAndContinue { operation, stage } => {
-                            self.continue_operation(operation, stage)
-                        }
-                        Confirmed::Discard { op, accepted } => self.discard(op, accepted),
-                        Confirmed::DiscardFromCommit { hash, paths } => {
-                            self.discard_from_commit(hash, paths)
-                        }
-                        Confirmed::LosingRebase { op, accepted, head } => {
-                            if self.head_commit() == head.as_deref() {
-                                self.start_losing_rebase(op, accepted)
-                            } else {
-                                self.reopen_message(op);
-                                self.refuse("The commits have changed since; nothing was done")
-                            }
-                        }
-                        Confirmed::DiscardPatch(toggle) => {
-                            self.patch = None;
-                            self.toggle_patch(toggle)
-                        }
-                        Confirmed::Patch(action) => self.patch_action(action, true),
-                    }
+                    self.confirmed(then)
                 } else {
                     if keys.return_.contains(key) {
                         self.popup = None;
@@ -8180,6 +8111,63 @@ impl App {
         }
     }
 
+    /// Does what was asked about, now that the answer is yes.
+    fn confirmed(&mut self, then: Confirmed) -> Vec<Effect> {
+        match then {
+            Confirmed::Commit(commit) => self.commit(commit),
+            Confirmed::StageAllThen(commit) => vec![Effect::StageAll(commit)],
+            Confirmed::DeleteBranches(deletion) => self.delete(deletion),
+            Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
+            Confirmed::Checkout(checkout) => {
+                let mut effects = self.show_checking_out(&checkout.op);
+                effects.push(Effect::Checkout(checkout));
+                effects
+            }
+            Confirmed::DeleteTag(name) => {
+                self.start_on(DELETING, vec![Item::Tag(name.clone())]);
+                vec![Effect::Tag(TagOp::Delete(name))]
+            }
+            Confirmed::Undo { step, redo } => {
+                self.statuses.start(if redo { REDOING } else { UNDOING });
+                vec![Effect::Undo { step, redo }]
+            }
+            Confirmed::RemoveRemote(name) => {
+                vec![Effect::Remote(RemoteOp::Remove(name))]
+            }
+            Confirmed::Sync(op) => self.sync(op),
+            Confirmed::Branch(op) => vec![Effect::Branch(op)],
+            Confirmed::SwitchWorktree(path) => vec![Effect::OpenRepo {
+                path,
+                return_here: false,
+                open_on: Some(OpenOn::LocalBranches),
+            }],
+            Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
+            Confirmed::Rebase(op) => self.start_rebase(op),
+            Confirmed::RewordInEditor(hash) => self.reword_in_editor(hash),
+            Confirmed::ContinueAfterConflicts(operation) => {
+                vec![Effect::FindUnstaged(operation)]
+            }
+            Confirmed::StageAndContinue { operation, stage } => {
+                self.continue_operation(operation, stage)
+            }
+            Confirmed::Discard { op, accepted } => self.discard(op, accepted),
+            Confirmed::DiscardFromCommit { hash, paths } => self.discard_from_commit(hash, paths),
+            Confirmed::LosingRebase { op, accepted, head } => {
+                if self.head_commit() == head.as_deref() {
+                    self.start_losing_rebase(op, accepted)
+                } else {
+                    self.reopen_message(op);
+                    self.refuse("The commits have changed since; nothing was done")
+                }
+            }
+            Confirmed::DiscardPatch(toggle) => {
+                self.patch = None;
+                self.toggle_patch(toggle)
+            }
+            Confirmed::Patch(action) => self.patch_action(action, true),
+        }
+    }
+
     /// Does what the menu item picked does.
     fn chosen(&mut self, chosen: Chosen) -> Vec<Effect> {
         match chosen {
@@ -8236,7 +8224,10 @@ impl App {
                 self.confirm(
                     "Continue",
                     without_merge_prompt(merge),
-                    Confirmed::Continue(operation),
+                    Confirmed::StageAndContinue {
+                        operation,
+                        stage: Vec::new(),
+                    },
                 );
                 vec![]
             }
