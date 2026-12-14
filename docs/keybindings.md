@@ -171,6 +171,16 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `]` | Next tab |
 | `[` | Previous tab |
 
+## Pull requests
+
+| Key | Action |
+|-----|--------|
+| `<enter>` | Focus main view |
+| `S` | Submit review |
+| `G` | Open pull request in browser |
+| `]` | Next tab |
+| `[` | Previous tab |
+
 ## Commits
 
 | Key | Action |
@@ -284,6 +294,9 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `A` | Amend last commit |
 | `C` | Commit changes using git editor |
 | `G` | Open pull request at selected line |
+| `t` | Comment |
+| `d` | Delete pending comment |
+| `S` | Submit review |
 
 ## Merge conflicts
 

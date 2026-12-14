@@ -26,7 +26,7 @@ use poorgit_git::{
     Operation, OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand,
     TodoEdit, WouldLose, loses_more,
 };
-use poorgit_hosting::github;
+use poorgit_hosting::github::{self, GithubRemote};
 use poorgit_renderer::{
     Consumers, ConsumersValues, EntityPatchValues, Render, Update, Values, consumers_command,
     diff_options, entity_patch_command, run_consumers_command, run_entity_patch_command,
@@ -49,7 +49,9 @@ use crate::commits::GraphedCommits;
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
-use crate::pull_requests::{Fetch, Fetched};
+use crate::popup::{TextBox, Written};
+use crate::pull_requests::Fetched;
+use crate::reviews;
 use crate::view;
 
 /// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.
@@ -486,6 +488,9 @@ struct Runner {
     limit_commits: bool,
     /// Where the answer to what a fetch, pull or push asked for goes.
     credential_answer: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
+    /// Held while a comment or review is sent: GitHub allows one pending review, which two
+    /// comments sent at once would both try to start.
+    reviewing: Arc<Mutex<()>>,
     /// `state.yml`, or `None` to remember nothing.
     state_path: Option<PathBuf>,
 }
@@ -535,6 +540,7 @@ impl Runner {
             renders: Arc::default(),
             limit_commits: true,
             credential_answer: Arc::default(),
+            reviewing: Arc::default(),
             state_path,
         }
     }
@@ -549,6 +555,21 @@ impl Runner {
             let message = job(&lock(&repo), &git);
             send(&sender, message);
         });
+    }
+
+    /// Asks the user for a credential in a popup, and waits for the answer, or for nothing if
+    /// another command asks meanwhile.
+    fn ask_for_credentials(
+        &self,
+    ) -> impl FnMut(poorgit_git::Credential) -> Option<String> + Send + 'static {
+        let answers = self.credential_answer.clone();
+        let sender = self.sender.clone();
+        move |credential| {
+            let (answer, answered) = std::sync::mpsc::channel();
+            *lock(&answers) = Some(answer);
+            send(&sender, Message::CredentialRequested(credential));
+            answered.recv().ok()
+        }
     }
 
     fn send_after(&self, delay: Duration, message: Message) {
@@ -574,15 +595,9 @@ impl Runner {
             Effect::Sync(op) => {
                 let repo = self.repo.clone();
                 let sender = self.sender.clone();
-                let answers = self.credential_answer.clone();
+                let ask = self.ask_for_credentials();
                 let fetch_all = self.git.fetch_all;
                 tokio::task::spawn_blocking(move || {
-                    let ask = |credential| {
-                        let (answer, answered) = std::sync::mpsc::channel();
-                        *lock(&answers) = Some(answer);
-                        send(&sender, Message::CredentialRequested(credential));
-                        answered.recv().ok()
-                    };
                     let hooked = match op {
                         SyncOp::Push { .. }
                         | SyncOp::PushTag { .. }
@@ -1008,7 +1023,11 @@ impl Runner {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let fetched = fetch_pull_requests(fetch, || lock(&repo).github_base_remote());
+                    let fetched = fetch_from_base(
+                        fetch.remotes,
+                        || lock(&repo).github_base_remote(),
+                        |gh, base| gh.pull_requests(&base.repo, &fetch.branches),
+                    );
                     let cached = match &fetched {
                         Ok(Fetched::PullRequests(pull_requests)) => github::Cache::new()
                             .map_or(Ok(()), |cache| cache.save(&workdir, pull_requests)),
@@ -1022,6 +1041,74 @@ impl Runner {
                         let error = format!("Error caching pull requests: {error:#}");
                         send(&sender, Message::CommandLogged(Logged::Command(error)));
                     }
+                });
+            }
+            Effect::LoadReviews(remotes) => {
+                let repo = self.repo.clone();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let loaded = fetch_from_base(
+                        remotes,
+                        || lock(&repo).github_base_remote(),
+                        |gh, base| {
+                            Ok(reviews::Loaded {
+                                remote: base.name.clone(),
+                                pull_requests: gh.reviewable(&base.repo)?,
+                            })
+                        },
+                    );
+                    send(&sender, Message::ReviewsLoaded(loaded.map_err(error_text)));
+                });
+            }
+            Effect::FetchReviewCommits(commits) => {
+                let commands = self.commands.clone();
+                let ask = self.ask_for_credentials();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let reviews::Commits { remote, base, head } = &commits;
+                    let merge_base = commands
+                        .fetch_merge_base(remote, base, head, ask)
+                        .map_err(error_text);
+                    let fetched = Message::ReviewCommitsFetched {
+                        commits,
+                        merge_base,
+                    };
+                    send(&sender, fetched);
+                });
+            }
+            Effect::LoadReviewThreads(pull_request) => {
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let threads = github::Gh::from_env()
+                        .threads(&pull_request)
+                        .map_err(error_text);
+                    let id = pull_request.id;
+                    send(&sender, Message::ReviewThreadsLoaded { id, threads });
+                });
+            }
+            Effect::DeleteComment { repo, id } => {
+                let reviewing = self.reviewing.clone();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = {
+                        let _one_at_a_time = lock(&reviewing);
+                        github::Gh::from_env()
+                            .delete_pending_comment(&repo, &id)
+                            .map_err(error_text)
+                    };
+                    send(&sender, Message::CommentDeleted(result));
+                });
+            }
+            Effect::Review(written) => {
+                let reviewing = self.reviewing.clone();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = {
+                        let _one_at_a_time = lock(&reviewing);
+                        send_review(&written).map_err(error_text)
+                    };
+                    let written = *written;
+                    send(&sender, Message::Reviewed { written, result });
                 });
             }
             Effect::SetGithubBaseRemote(remote) => self.with_repo(move |repo, _| {
@@ -1225,17 +1312,17 @@ async fn run_in_terminal(command: String) -> Result<()> {
     tokio::task::spawn_blocking(move || run_in_shell(&command, None)).await?
 }
 
-/// lazygit's `refreshGithubPullRequests`, past what the app works out: the remotes gh is
-/// logged in to the hosts of, the one pull requests go into, and its pull requests.
-/// `base_remote` reads the one `gh repo set-default` chose.
-fn fetch_pull_requests(
-    fetch: Fetch,
-    base_remote: impl FnOnce() -> Result<Option<String>>,
-) -> Result<Fetched> {
+/// lazygit's `refreshGithubPullRequests`, past what the app works out: what `fetch` gets from the
+/// one of `remotes` that pull requests go into, of those gh is logged in to the hosts of.
+/// `configured` reads the one `gh repo set-default` chose.
+fn fetch_from_base<T>(
+    remotes: Vec<GithubRemote>,
+    configured: impl FnOnce() -> Result<Option<String>>,
+    fetch: impl FnOnce(&github::Gh, &GithubRemote) -> Result<T>,
+) -> Result<Fetched<T>> {
     let gh = github::Gh::from_env();
     let mut logged_in = HashMap::new();
-    let remotes: Vec<_> = fetch
-        .remotes
+    let remotes: Vec<_> = remotes
         .into_iter()
         .filter(|remote| {
             let host = &remote.repo.web_domain;
@@ -1247,12 +1334,27 @@ fn fetch_pull_requests(
     if remotes.is_empty() {
         return Ok(Fetched::NoRemotes);
     }
-    let configured = base_remote()?;
-    let Some(base) = github::base_remote(&remotes, configured.as_deref()) else {
-        return Ok(Fetched::AskBase(remotes));
-    };
-    let pull_requests = gh.pull_requests(&base.repo, &fetch.branches)?;
-    Ok(Fetched::PullRequests(pull_requests))
+    let configured = configured()?;
+    Ok(match github::base_remote(&remotes, configured.as_deref()) {
+        Some(base) => Fetched::PullRequests(fetch(&gh, base)?),
+        None => Fetched::AskBase(remotes),
+    })
+}
+
+/// Adds the comment or submits the review that `written` is.
+fn send_review(written: &TextBox) -> Result<()> {
+    let gh = github::Gh::from_env();
+    let text = written.input.text().trim();
+    match &written.then {
+        Written::ReviewComment {
+            pull_request,
+            place,
+        } => gh.comment(pull_request, place, text),
+        Written::Review {
+            pull_request,
+            verdict,
+        } => gh.submit_review(pull_request, *verdict, text),
+    }
 }
 
 /// Copies `text` to the clipboard, as `os` says to.
@@ -2840,6 +2942,7 @@ mod tests {
             renders: Arc::default(),
             limit_commits: true,
             credential_answer: Arc::default(),
+            reviewing: Arc::default(),
             state_path: None,
         }
     }
