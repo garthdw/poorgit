@@ -12,7 +12,7 @@ use gix::bstr::ByteSlice as _;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use regex::Regex;
 
-use crate::{GitCommand, Refs, Repo, command_log, git_program};
+use crate::{ENGLISH, GitCommand, Refs, Repo, command_log, git_program};
 
 /// What git, or ssh under it, asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -648,8 +648,8 @@ impl GitCommand {
         self.log();
         let mut command = self.pty_command();
         // The questions are recognised in English.
-        for variable in ["LANG", "LC_ALL", "LC_MESSAGES"] {
-            command.env(variable, "C");
+        for (name, value) in ENGLISH {
+            command.env(name, value);
         }
         let pair = native_pty_system()
             .openpty(PtySize {

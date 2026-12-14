@@ -631,9 +631,8 @@ impl Repo {
         } else {
             "--no-overwrite-ignore"
         };
-        let english = [("LANG", "C"), ("LC_ALL", "C"), ("LC_MESSAGES", "C")];
         let args = [&["checkout", ignored], args].concat();
-        let Err(error) = self.git_stdout_with(&args, &english) else {
+        let Err(error) = self.git_stdout_with(&args, &ENGLISH) else {
             return Ok(());
         };
         let said = format!("{error:#}");
@@ -1635,6 +1634,9 @@ impl fmt::Display for WouldLose {
 }
 
 impl std::error::Error for WouldLose {}
+
+/// What has git print English, for what it says to be recognised.
+const ENGLISH: [(&str, &str); 3] = [("LANG", "C"), ("LC_ALL", "C"), ("LC_MESSAGES", "C")];
 
 /// `hash` abbreviated for a message, as lazygit's `ShortHash`.
 pub fn short_hash(hash: &str) -> &str {

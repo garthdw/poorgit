@@ -6,7 +6,7 @@ use gix::bstr::{BStr, BString, ByteSlice as _};
 
 use std::path::PathBuf;
 
-use crate::{DiffOptions, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit};
+use crate::{DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit};
 
 /// A step of moving a custom patch between commits, as lazygit's `PatchCommands` take them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,14 +267,15 @@ impl Repo {
     }
 
     /// Applies `patch` to the index and the working tree, three-way so that what doesn't apply
-    /// cleanly leaves conflicts, or with `reverse` takes it out of them.
+    /// cleanly leaves conflicts, or with `reverse` takes it out of them. In English, to tell
+    /// conflicts from a patch that can't be applied.
     pub fn apply_patch(&self, patch: &str, reverse: bool) -> Result<()> {
         let mut args = vec!["apply", "--index", "--3way"];
         if reverse {
             args.push("--reverse");
         }
         args.push("-");
-        self.git_with_stdin(&args, patch, &[])?;
+        self.git_with_stdin(&args, patch, &ENGLISH)?;
         Ok(())
     }
 

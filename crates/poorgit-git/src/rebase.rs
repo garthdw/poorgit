@@ -8,7 +8,7 @@ use gix::bstr::ByteSlice as _;
 use serde::{Deserialize, Serialize};
 
 use crate::history::{Commit, CommitStatus, TodoAction};
-use crate::{DiscardLoss, GitCommand, LockRecovery, RebaseStop, Repo};
+use crate::{DiscardLoss, ENGLISH, GitCommand, LockRecovery, RebaseStop, Repo};
 
 /// The argument that runs poorgit as git's sequence editor, followed by the todo file's path.
 pub const EDIT_TODO_ARG: &str = "--edit-rebase-todo";
@@ -1360,13 +1360,11 @@ fn shell_quote(text: &str) -> String {
 
 /// git in English, so that its conflicts are recognised, taking the messages it suggests for
 /// commits rather than opening an editor.
-pub(crate) fn english_without_editor() -> [(String, String); 4] {
-    [
-        ("LANG".to_owned(), "C".to_owned()),
-        ("LC_ALL".to_owned(), "C".to_owned()),
-        ("LC_MESSAGES".to_owned(), "C".to_owned()),
-        ("GIT_EDITOR".to_owned(), "true".to_owned()),
-    ]
+pub(crate) fn english_without_editor() -> impl Iterator<Item = (String, String)> {
+    ENGLISH
+        .into_iter()
+        .chain([("GIT_EDITOR", "true")])
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
 }
 
 #[cfg(test)]
