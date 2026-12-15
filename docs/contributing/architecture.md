@@ -33,7 +33,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-diff` | What a row of a diff stands for (from records, or by parsing a unified diff) and building the patches that stage it. |
 | `poorgit-search` | Matching text as filters and searches do ([notes](internals/search.md)). Pure. |
 | `poorgit-graph` | The commit graph beside each commit, as lazygit draws it. Pure, generic over the style it draws in. |
-| `poorgit-hosting` | A repository's hosting service and its pages, found from a remote's URL ([notes](internals/pull-requests.md)). |
+| `poorgit-hosting` | A repository's hosting service and its pages, found from a remote's URL, and the forges whose pull requests and reviews are read, GitHub behind a feature ([notes](internals/pull-requests.md)). |
 | `poorgit-claude` | Sending messages to running Claude Code sessions ([notes](internals/claude-sessions.md)). |
 | `poorgit-agents` | Finding the coding agents running on this machine, and giving them a comment on a diff ([notes](internals/agents.md)). |
 

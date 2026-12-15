@@ -5,18 +5,29 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow, bail};
 use regex::{Captures, Regex};
+use serde::{Deserialize, Serialize};
 
+pub mod forge;
+#[cfg(feature = "github")]
 pub mod github;
 pub mod pull_request;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Named as `services` names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Provider {
+    #[serde(rename = "github")]
     GitHub,
+    #[serde(rename = "bitbucket")]
     Bitbucket,
+    #[serde(rename = "gitlab")]
     GitLab,
+    #[serde(rename = "azuredevops")]
     AzureDevOps,
+    #[serde(rename = "bitbucketServer")]
     BitbucketServer,
+    #[serde(rename = "gitea")]
     Gitea,
+    #[serde(rename = "codeberg")]
     Codeberg,
 }
 

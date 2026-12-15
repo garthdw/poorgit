@@ -22,7 +22,7 @@ use poorgit_git::{
     Worktree, short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
-use poorgit_hosting::github::{self, Fetched, GithubRemote};
+use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
     Comment, PullRequest, ReviewChange, ReviewRequest, Reviewable, Thread, Threads, Verdict,
 };
@@ -1573,10 +1573,10 @@ pub enum Effect {
     },
     /// Reads the pull requests an earlier run fetched.
     LoadCachedPullRequests,
-    /// Fetches the branches' pull requests from GitHub, and caches them.
+    /// Fetches the branches' pull requests from their forge, and caches them.
     FetchPullRequests(Fetch),
     /// Lists the open pull requests into the one of these remotes that they go into.
-    LoadReviews(Vec<GithubRemote>),
+    LoadReviews(Vec<HostedRemote>),
     /// Fetches the commits of a pull request that are missing, to show its diff.
     FetchReviewCommits(reviews::Commits),
     LoadReviewThreads(Box<Reviewable>),
@@ -1728,6 +1728,8 @@ pub struct App {
     pub theme: Theme,
     /// `gui.theme.branchColorPatterns`, compiled.
     pub branch_colors: BranchColors,
+    /// The hosting services whose pull requests and reviews are read.
+    pub forges: Forges,
     pub repo_name: String,
     pub head: Option<Head>,
     pub files: FileTree,
@@ -1858,6 +1860,7 @@ impl App {
             command_log: CommandLog::new(&config),
             theme: Theme::new(&config.gui.theme, background),
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),
+            forges: Forges::default(),
             config,
             repo_name,
             head: None,
@@ -2484,6 +2487,7 @@ impl App {
         let fetch = self.pull_requests.refreshed(
             &self.branches.items,
             &self.remotes.items,
+            &self.forges,
             &self.config.services,
         );
         match fetch {
@@ -4896,7 +4900,7 @@ impl App {
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
             let remotes = self.remotes.items.iter();
-            effects.push(Effect::LoadReviews(GithubRemote::of(
+            effects.push(Effect::LoadReviews(self.forges.remotes(
                 remotes.map(|remote| (remote.name.as_str(), remote.url.as_str())),
                 &self.config.services,
             )));
@@ -4918,7 +4922,7 @@ impl App {
         let loaded = match result {
             Ok(Fetched::Found(loaded)) => Some(loaded),
             Ok(Fetched::NoRemotes) => {
-                self.notice = Some("No remote is on GitHub with gh logged in to its host".into());
+                self.notice = Some(self.forges.no_remotes());
                 None
             }
             Ok(Fetched::AskBase(remotes)) => {
@@ -5673,7 +5677,7 @@ impl App {
     }
 
     /// lazygit's `promptForBaseGithubRepo`: asks which of `remotes` pull requests go into.
-    fn ask_for_github_base_remote(&mut self, remotes: Vec<GithubRemote>) {
+    fn ask_for_github_base_remote(&mut self, remotes: Vec<HostedRemote>) {
         let items = remotes.into_iter().map(|remote| {
             let repo = format!("{}/{}", remote.repo.owner, remote.repo.name);
             (
@@ -5751,11 +5755,11 @@ impl App {
         let main = &self.main;
         let lines = main.shown.as_ref()?.diff_lines();
         let line = lines.get(main.selection?.cursor)?.first()?;
-        Some(github::line_url(
+        Some(self.forges.get(pull_request.provider)?.line_url(
             pull_request,
             &diff.commit_range()?,
             &line.path,
-            pull_requests::github_line(&line.kind),
+            pull_requests::pull_request_line(&line.kind),
         ))
     }
 
@@ -11524,6 +11528,7 @@ impl App {
                     .map(|pull_request| {
                         branches::pull_request_header(
                             pull_request,
+                            &self.forges,
                             &self.theme.palette,
                             self.icons(),
                         )
@@ -17697,6 +17702,7 @@ diff --git a/file1 b/file1
             state: poorgit_hosting::pull_request::State::Open,
             checks: None,
             url: format!("https://github.com/parent/repo/pull/{number}"),
+            provider: poorgit_hosting::Provider::GitHub,
         }
     }
 
@@ -17796,7 +17802,7 @@ diff --git a/file1 b/file1
             ..fetched_pull_request("main", "fork", 6)
         };
         let fetched = Fetched::Found(vec![open.clone(), merged]);
-        let expected = branches::pull_request_header(&open, &app.theme.palette, None);
+        let expected = branches::pull_request_header(&open, &app.forges, &app.theme.palette, None);
         assert_eq!(
             header(app.update(Message::PullRequestsFetched(Ok(fetched.clone())))),
             Some(Some(expected))
@@ -17847,7 +17853,7 @@ diff --git a/file1 b/file1
     fn reviewable(app: &App, number: u64) -> Reviewable {
         let remotes = [("upstream", app.remotes.items[1].url.as_str())];
         Reviewable {
-            repo: GithubRemote::of(remotes, &app.config.services)[0]
+            repo: app.forges.remotes(remotes, &app.config.services)[0]
                 .repo
                 .clone(),
             id: format!("PR_{number}"),

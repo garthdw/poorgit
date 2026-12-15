@@ -9,14 +9,19 @@ description = "The web pages of a repository's hosting service, as lazygit build
 [lib]
 path = "src/poorgit_hosting.rs"
 
+[features]
+default = ["github"]
+# Pull requests and reviews on GitHub, through `gh`.
+github = ["dep:jiff", "dep:sha2"]
+
 [dependencies]
 anyhow.workspace = true
 dirs.workspace = true
-jiff.workspace = true
+jiff = { workspace = true, optional = true }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+sha2 = { workspace = true, optional = true }
 tempfile.workspace = true
 
 [dev-dependencies]

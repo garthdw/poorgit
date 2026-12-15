@@ -1,7 +1,7 @@
 //! The pull requests of a repository's branches on GitHub, fetched through `gh`, as lazygit's
 //! `GitHubCommands` fetches them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -12,62 +12,13 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use crate::pull_request::{Checks, DiffLine, PullRequest, State};
+use crate::forge::Forge;
+use crate::pull_request::{
+    Checks, DiffLine, PullRequest, ReviewRequest, Reviewable, State, Threads,
+};
 use crate::{HostedRepo, Provider};
 
 mod review;
-
-/// A remote whose repository is on GitHub, or on a GitHub Enterprise host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GithubRemote {
-    pub name: String,
-    pub repo: HostedRepo,
-}
-
-impl GithubRemote {
-    /// Those of `remotes`, by name and URL, that are on GitHub, as `services` may also say.
-    pub fn of<'a>(
-        remotes: impl IntoIterator<Item = (&'a str, &'a str)>,
-        services: &BTreeMap<String, String>,
-    ) -> Vec<Self> {
-        remotes
-            .into_iter()
-            .filter_map(|(name, url)| {
-                // A remote on another service, or none, has no pull requests to show.
-                let repo = HostedRepo::of_remote(url, services).ok()?;
-                (repo.provider == Provider::GitHub).then(|| Self {
-                    name: name.to_owned(),
-                    repo,
-                })
-            })
-            .collect()
-    }
-}
-
-/// lazygit's `getGithubBaseRemote`: the remote whose repository pull requests are made into.
-/// That is the one `gh repo set-default` chose, `configured`, else the only one, else
-/// `upstream`, as the parent of a fork is often called.
-fn base_remote<'a>(
-    remotes: &'a [GithubRemote],
-    configured: Option<&str>,
-) -> Option<&'a GithubRemote> {
-    let named = |name: &str| remotes.iter().find(|remote| remote.name == name);
-    match (configured, remotes) {
-        (Some(name), _) => named(name),
-        (None, [only]) => Some(only),
-        (None, _) => named("upstream"),
-    }
-}
-
-/// What was fetched from the repository that pull requests go into.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fetched<T> {
-    Found(T),
-    /// No remote is on GitHub with gh logged in to its host.
-    NoRemotes,
-    /// Several remotes are, and none of them is known to be the one pull requests go into.
-    AskBase(Vec<GithubRemote>),
-}
 
 /// GitHub's CLI, which holds the user's logins, and talks to GitHub with them.
 pub struct Gh {
@@ -99,43 +50,10 @@ impl Gh {
             .is_ok_and(|status| status.success())
     }
 
-    /// lazygit's `refreshGithubPullRequests`: what `fetch` gets from the one of `remotes` that pull
-    /// requests go into, of those gh is logged in to the hosts of. `configured` reads the one
-    /// `gh repo set-default` chose.
-    pub fn fetch_from_base<T>(
-        &self,
-        remotes: Vec<GithubRemote>,
-        configured: impl FnOnce() -> Result<Option<String>>,
-        fetch: impl FnOnce(&GithubRemote) -> Result<T>,
-    ) -> Result<Fetched<T>> {
-        let mut logged_in = HashMap::new();
-        let remotes: Vec<_> = remotes
-            .into_iter()
-            .filter(|remote| {
-                let host = &remote.repo.web_domain;
-                *logged_in
-                    .entry(host.clone())
-                    .or_insert_with(|| self.is_logged_in(host))
-            })
-            .collect();
-        if remotes.is_empty() {
-            return Ok(Fetched::NoRemotes);
-        }
-        let configured = configured()?;
-        Ok(match base_remote(&remotes, configured.as_deref()) {
-            Some(base) => Fetched::Found(fetch(base)?),
-            None => Fetched::AskBase(remotes),
-        })
-    }
-
     /// lazygit's `FetchRecentPRs`: the newest few pull requests from each of `branches`, by
     /// their names on the remotes they are on, into `repo`. Up to five requests go at a time,
     /// each for at least ten branches.
-    pub fn pull_requests(
-        &self,
-        repo: &HostedRepo,
-        branches: &[String],
-    ) -> Result<Vec<PullRequest>> {
+    fn pull_requests(&self, repo: &HostedRepo, branches: &[String]) -> Result<Vec<PullRequest>> {
         if branches.is_empty() {
             return Ok(Vec::new());
         }
@@ -327,6 +245,7 @@ impl From<Node> for PullRequest {
                 .and_then(|head| head.target?.status_check_rollup)
                 .map(|rollup| rollup.state),
             url: node.url,
+            provider: Provider::GitHub,
         }
     }
 }
@@ -378,41 +297,79 @@ fn output_within(mut command: Command, timeout: Duration) -> Result<Vec<u8>> {
     Ok(stdout)
 }
 
-/// lazygit's `githubPullRequestLineURL`: the page of `pull_request` that shows the diff of
-/// `commits`, at `line` of the file at `path`, relative to the repository, or at the file.
-///
-/// GitHub names the file by the SHA-256 of its path. It documents none of this; the form was
-/// read off the URLs its own pages carry (https://github.com/orgs/community/discussions/55764).
-pub fn line_url(
-    pull_request: &PullRequest,
-    commits: &str,
-    path: &str,
-    line: Option<DiffLine>,
-) -> String {
-    let file: String = Sha256::digest(path.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let line = match line {
-        Some(DiffLine::New(line)) => format!("R{line}"),
-        Some(DiffLine::Old(line)) => format!("L{line}"),
-        None => String::new(),
-    };
-    format!("{}/changes/{commits}#diff-{file}{line}", pull_request.url)
-}
+impl Forge for Gh {
+    fn provider(&self) -> Provider {
+        Provider::GitHub
+    }
 
-/// The page of `pull_request` that lists its checks.
-pub fn checks_url(pull_request: &PullRequest) -> String {
-    format!("{}/checks", pull_request.url.trim_end_matches('/'))
+    fn no_remotes(&self) -> &'static str {
+        "No remote is on GitHub with gh logged in to its host"
+    }
+
+    fn is_signed_in(&self, host: &str) -> bool {
+        self.is_logged_in(host)
+    }
+
+    fn pull_requests(&self, repo: &HostedRepo, branches: &[String]) -> Result<Vec<PullRequest>> {
+        Gh::pull_requests(self, repo, branches)
+    }
+
+    fn reviewable(&self, repo: &HostedRepo) -> Result<Vec<Reviewable>> {
+        Gh::reviewable(self, repo)
+    }
+
+    fn threads(&self, pull_request: &Reviewable) -> Result<Threads> {
+        Gh::threads(self, pull_request)
+    }
+
+    fn delete_pending_comment(&self, pull_request: &Reviewable, id: &str) -> Result<()> {
+        Gh::delete_pending_comment(self, pull_request, id)
+    }
+
+    fn review(&self, request: &ReviewRequest) -> Result<()> {
+        Gh::review(self, request)
+    }
+
+    /// lazygit's `githubPullRequestLineURL`.
+    ///
+    /// GitHub names the file by the SHA-256 of its path. It documents none of this; the form was
+    /// read off the URLs its own pages carry (https://github.com/orgs/community/discussions/55764).
+    fn line_url(
+        &self,
+        pull_request: &PullRequest,
+        commits: &str,
+        path: &str,
+        line: Option<DiffLine>,
+    ) -> String {
+        let file: String = Sha256::digest(path.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let line = match line {
+            Some(DiffLine::New(line)) => format!("R{line}"),
+            Some(DiffLine::Old(line)) => format!("L{line}"),
+            None => String::new(),
+        };
+        format!("{}/changes/{commits}#diff-{file}{line}", pull_request.url)
+    }
+
+    fn checks_url(&self, pull_request: &PullRequest) -> String {
+        format!("{}/checks", pull_request.url.trim_end_matches('/'))
+    }
 }
 
 /// A `gh` that runs the shell `script`, kept in `dir`.
 #[cfg(all(test, unix))]
 pub(crate) fn fake_gh(dir: &std::path::Path, script: &str) -> Result<Gh> {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = dir.join("gh");
-    std::fs::write(&path, format!("#!/bin/sh\n{script}"))?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    // A child writes it: a test thread that forks while this process holds it open for writing
+    // passes that on, and Linux then refuses to run it ("Text file busy").
+    let written = Command::new("sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(&path)
+        .arg(format!("#!/bin/sh\n{script}"))
+        .status()?;
+    ensure!(written.success(), "couldn't write {}", path.display());
     Ok(Gh {
         program: path.into(),
         timeout: Duration::from_secs(5),
@@ -422,7 +379,9 @@ pub(crate) fn fake_gh(dir: &std::path::Path, script: &str) -> Result<Gh> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forge::{Fetched, Forges, HostedRemote};
     use pretty_assertions::assert_eq;
+    use std::sync::Arc;
 
     /// lazygit's `TestGithubPullRequestLineURL`.
     #[test]
@@ -441,7 +400,7 @@ mod tests {
             (None, ""),
         ] {
             assert_eq!(
-                line_url(&pull_request, hash, "dir/file1", line),
+                Gh::from_env().line_url(&pull_request, hash, "dir/file1", line),
                 format!("{page}#diff-{file}{anchor}")
             );
         }
@@ -456,14 +415,8 @@ mod tests {
             state: State::Open,
             checks: None,
             url: format!("https://github.com/jesseduffield/lazygit/pull/{number}"),
+            provider: Provider::GitHub,
         }
-    }
-
-    fn github_remote(name: &str, url: &str) -> Result<GithubRemote> {
-        Ok(GithubRemote {
-            name: name.into(),
-            repo: HostedRepo::of_remote(url, &BTreeMap::new())?,
-        })
     }
 
     /// lazygit's `TestParsePullRequestsResponse`.
@@ -518,6 +471,7 @@ mod tests {
                     state: State::Open,
                     checks: Some(Checks::Success),
                     url: "https://github.com/jesseduffield/lazygit/pull/42".into(),
+                    provider: Provider::GitHub,
                 },
                 PullRequest {
                     head_ref_name: "draft-feature".into(),
@@ -527,6 +481,7 @@ mod tests {
                     state: State::Draft,
                     checks: None,
                     url: "https://github.com/jesseduffield/lazygit/pull/43".into(),
+                    provider: Provider::GitHub,
                 },
                 PullRequest {
                     head_ref_name: "draft-feature".into(),
@@ -536,6 +491,7 @@ mod tests {
                     state: State::Closed,
                     checks: None,
                     url: "https://github.com/jesseduffield/lazygit/pull/41".into(),
+                    provider: Provider::GitHub,
                 },
             ]
         );
@@ -564,32 +520,11 @@ mod tests {
         assert!(!query.contains("contexts"), "{query}");
     }
 
-    /// lazygit's `TestGetGithubBaseRemote`.
-    #[test]
-    fn takes_the_base_remote_gh_chose_else_the_only_one_else_upstream() -> Result<()> {
-        let origin = github_remote("origin", "git@github.com:me/repo.git")?;
-        let upstream = github_remote("upstream", "git@github.com:them/repo.git")?;
-        let other = github_remote("other", "git@github.com:other/repo.git")?;
-        let names = |remotes: &[GithubRemote], configured| {
-            base_remote(remotes, configured).map(|remote| remote.name.clone())
-        };
-        let both = [origin.clone(), upstream.clone()];
-        assert_eq!(names(&both, Some("origin")), Some("origin".into()));
-        assert_eq!(names(&both, Some("gone")), None);
-        assert_eq!(names(&both, None), Some("upstream".into()));
-        assert_eq!(
-            names(std::slice::from_ref(&origin), None),
-            Some("origin".into())
-        );
-        assert_eq!(names(&[origin, other], None), None);
-        assert_eq!(names(&[], None), None);
-        Ok(())
-    }
-
     #[test]
     fn keeps_only_the_remotes_on_github() {
         let services = BTreeMap::from([("ghe.work".to_owned(), "github:ghe.work".to_owned())]);
-        let remotes = GithubRemote::of(
+        let forges = Forges::new(vec![Arc::new(Gh::from_env())]);
+        let remotes = forges.remotes(
             [
                 ("origin", "git@github.com:me/repo.git"),
                 ("lab", "git@gitlab.com:me/repo.git"),
@@ -668,7 +603,8 @@ mod tests {
     fn fetches_from_the_base_of_the_remotes_gh_is_logged_in_to() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let gh = fake_gh(dir.path(), "[ \"$4\" = github.com ]")?;
-        let remote = |name, host| GithubRemote {
+        let forges = Forges::new(vec![Arc::new(gh)]);
+        let remote = |name, host| HostedRemote {
             name: String::from(name),
             repo: HostedRepo {
                 provider: Provider::GitHub,
@@ -683,11 +619,11 @@ mod tests {
             remote("other", "github.com"),
         );
         let work = remote("upstream", "ghe.work");
-        let fetch = |remotes: &[&GithubRemote], configured: Option<&str>| {
-            gh.fetch_from_base(
+        let fetch = |remotes: &[&HostedRemote], configured: Option<&str>| {
+            forges.fetch_from_base(
                 remotes.iter().map(|&remote| remote.clone()).collect(),
                 || Ok(configured.map(str::to_owned)),
-                |base| Ok(base.name.clone()),
+                |_, base| Ok(base.name.clone()),
             )
         };
         assert_eq!(fetch(&[&work], None)?, Fetched::NoRemotes);

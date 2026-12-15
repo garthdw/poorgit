@@ -1,4 +1,4 @@
-//! The GitHub pull requests of the local branches, fetched through gh in the background, as
+//! The pull requests of the local branches, fetched from their forge in the background, as
 //! lazygit's `refreshGithubPullRequests` fetches them (`docs/contributing/internals/pull-requests.md`).
 
 use std::collections::{BTreeMap, HashMap};
@@ -6,14 +6,14 @@ use std::ops::RangeInclusive;
 
 use poorgit_diff::Kind;
 use poorgit_git::{Branch, Commit, CommitStatus, Remote};
-use poorgit_hosting::github::{Fetched, GithubRemote};
+use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{self, DiffLine, PullRequest, State, Tracking};
 
 /// What a fetch asks for: the newest pull requests from each of `branches`, by their names on
 /// their remotes, into one of `remotes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fetch {
-    pub remotes: Vec<GithubRemote>,
+    pub remotes: Vec<HostedRemote>,
     pub branches: Vec<String>,
 }
 
@@ -80,7 +80,7 @@ impl PullRequestDiff<'_> {
 /// The line of its file a row of a diff is, as a pull request's page names it, as lazygit's
 /// `githubDiffLineSuffix`: none for a row that is no line of the file, such as the header naming
 /// it, which then stands for the file.
-pub fn github_line(kind: &Kind) -> Option<DiffLine> {
+pub fn pull_request_line(kind: &Kind) -> Option<DiffLine> {
     match *kind {
         Kind::Deleted { old_line, .. } => Some(DiffLine::Old(old_line)),
         Kind::Added { new_line }
@@ -195,6 +195,7 @@ impl PullRequests {
         &mut self,
         branches: &[Branch],
         remotes: &[Remote],
+        forges: &Forges,
         services: &BTreeMap<String, String>,
     ) -> Result<Option<Fetch>, String> {
         self.match_branches(branches, remotes)?;
@@ -203,7 +204,7 @@ impl PullRequests {
             return Ok(None);
         }
         let fetch = Fetch {
-            remotes: GithubRemote::of(
+            remotes: forges.remotes(
                 remotes
                     .iter()
                     .map(|remote| (remote.name.as_str(), remote.url.as_str())),
@@ -228,7 +229,7 @@ impl PullRequests {
         fetched: Fetched<Vec<PullRequest>>,
         branches: &[Branch],
         remotes: &[Remote],
-    ) -> Result<Option<Vec<GithubRemote>>, String> {
+    ) -> Result<Option<Vec<HostedRemote>>, String> {
         self.in_flight = false;
         self.answered = true;
         let ask = match fetched {
@@ -327,6 +328,7 @@ mod tests {
             state: State::Open,
             checks: None,
             url: String::new(),
+            provider: poorgit_hosting::Provider::GitHub,
         }
     }
 
