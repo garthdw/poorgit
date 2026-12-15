@@ -24,6 +24,8 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `Branch` | `BranchDone`; a checkout this way goes ahead only if it loses nothing |
 | `Checkout` | `BranchDone`, stashing around the checkout if the user chose to |
 | `AddWorktree` | `WorktreeAdded` |
+| `LoadBranchCommits` | `BranchCommitsLoaded`, giving back `reload`, which says whether the frontend is refreshing what it shows |
+| `FindBaseBranch` | `BaseBranchFound`, with the main branch's full ref name |
 
 A callback, rather than a channel, lets each frontend choose where events go. The TUI's sends them to its run loop as messages, tagged with the repository open, so that those of a repository switched away from are dropped. Tests send them to a channel.
 
@@ -52,6 +54,6 @@ Dropping a session stops its timers. Opening another repository drops the old se
 
 ## What the TUI still does
 
-Every effect other than refreshing, staging, discarding, changing branches and adding worktrees still runs in `poorgit-ui`'s run loop, against `Session::repo`. Moving those into commands is the next steps of #52.
+Every effect other than refreshing, staging, discarding, changing branches, adding worktrees and reading a branch's commits still runs in `poorgit-ui`'s run loop, against `Session::repo`. Moving those into commands is the next steps of #52.
 
 The TUI keeps what a command is on the way to: `App` holds the commit to start once `StageAll` is answered.
