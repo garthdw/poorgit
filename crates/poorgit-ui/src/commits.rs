@@ -5,8 +5,9 @@ use crate::icons::Icons;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+use crate::theme::{Palette, Theme};
 use md5::{Digest as _, Md5};
-use poorgit_config::{Background, Palette, Theme};
+use poorgit_config::Background;
 use poorgit_git::{Commit, CommitStatus, TodoCommand};
 use poorgit_graph::Graph;
 use ratatui::style::{Color, Modifier, Style};

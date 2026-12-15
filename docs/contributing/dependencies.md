@@ -20,7 +20,7 @@ A dependency is added with `cargo add` at its latest version with the first code
 | Git writes | the `git` CLI via `tokio::process` | `poorgit-git` | Commit, `apply --cached`, rebase, stash, push and fetch, so that hooks, signing, credential helpers and the sequence editor behave as in git. |
 | Config | `serde`, `serde-saphyr` (YAML), `serde_ignored`, `dirs` | `poorgit-config` | `config.yml` with lazygit's key names. `serde-saphyr` runs with `strict_booleans`, since lazygit reads YAML 1.2, and `serde_ignored` lists the keys poorgit doesn't know so they warn rather than fail. |
 | Templates | `minijinja`, `shlex` | `poorgit-renderer` | Renderer and patch commands; values are shell-quoted |
-| Theme | `terminal-colorsaurus` | `poorgit-config` | Picks the dark or light [cyberdream](https://github.com/scottmckendry/cyberdream.nvim) palette and fills `colorScheme` |
+| Theme | `terminal-colorsaurus` | `poorgit-ui` | Picks the dark or light [cyberdream](https://github.com/scottmckendry/cyberdream.nvim) palette and fills `colorScheme` |
 | Width | `unicode-width` | `poorgit-ui` | |
 | Errors | `anyhow` | all | |
 | JSON | `serde_json` | `poorgit-renderer`, `poorgit-hosting` | `consumersCommand` output; GitHub's pull requests and their cache |

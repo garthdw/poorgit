@@ -2,11 +2,12 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use poorgit_config::{ColorPatterns, Palette, Theme};
+use poorgit_config::ColorPatterns;
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request::{Checks, PullRequest, State};
 
 use crate::icons::Icons;
+use crate::theme::{self, Palette, Theme};
 use poorgit_git::{Branch, RemoteBranch, UpstreamStatus, Worktree};
 use ratatui::backend::IntoCrossterm;
 use ratatui::crossterm::style::Stylize;
@@ -22,8 +23,13 @@ impl BranchColors {
     pub fn new(patterns: &ColorPatterns) -> Self {
         Self(
             patterns
-                .styles()
-                .filter_map(|(pattern, style)| Some((regex::Regex::new(pattern).ok()?, style)))
+                .0
+                .iter()
+                .filter_map(|(pattern, value)| {
+                    let style =
+                        theme::color(value).map_or_else(Style::new, |color| Style::new().fg(color));
+                    Some((regex::Regex::new(pattern).ok()?, style))
+                })
                 .collect(),
         )
     }

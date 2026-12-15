@@ -1,7 +1,8 @@
 //! lazygit's command log, in the extras window under the diff panes: a header saying how to
 //! hide or focus it, a random tip, and the git commands poorgit runs that change something.
 
-use poorgit_config::Config;
+use crate::Config;
+use crate::keybindings::Keybinding;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Discards, OperationStep, PatchOp, PatchStep, Reset, ResetMode, Resolution,
@@ -358,7 +359,7 @@ pub fn rebase_action(op: &RebaseOp) -> &'static str {
 }
 
 /// All of a binding's keys, as lazygit's `Keybinding.String` joins them.
-fn all_keys(binding: &poorgit_config::Keybinding) -> String {
+fn all_keys(binding: &Keybinding) -> String {
     let labels: Vec<String> = binding.0.iter().map(ToString::to_string).collect();
     labels.join(" or ")
 }

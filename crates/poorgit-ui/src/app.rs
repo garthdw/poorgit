@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Found, Place, Via};
 use poorgit_config::{
-    Background, Config, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, Key,
-    KeyCode, Keybinding, MainPanelSplitMode, SplitDiff, Theme, UniversalKeys,
+    Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
+    SplitDiff,
 };
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
@@ -32,6 +32,7 @@ use poorgit_term::Image;
 use ratatui::layout::{Direction, Position, Rect};
 use unicode_width::UnicodeWidthStr;
 
+use crate::Config;
 use crate::autoscroll::{Autoscroll, Tick};
 use crate::branches::{self, BranchColors, BranchLook};
 use crate::command_log::{self, CommandLog};
@@ -39,6 +40,7 @@ use crate::commits::{self, GraphedCommits};
 use crate::consumers::{ConsumersPopup, ConsumersRequest, Outcome};
 use crate::diffstat;
 use crate::icons::Icons;
+use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
 use crate::list::{FilterOn, List, ListState, Listed, StashEntry};
 use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
@@ -52,6 +54,7 @@ use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::selection::{self, Blocks, Row as SelectRow, Selection};
 use crate::status::{self, Item, Statuses};
 use crate::text_input::TextInput;
+use crate::theme::Theme;
 use crate::view::{self, Size};
 use poorgit_git::undo;
 
@@ -15771,9 +15774,7 @@ diff --git a/file1 b/file1
     /// depth 2 a complete one, and for all depths one found by name.
     fn type_text(app: &mut App, text: &str) {
         for character in text.chars() {
-            app.update(Message::Key(Key::new(poorgit_config::KeyCode::Char(
-                character,
-            ))));
+            app.update(Message::Key(Key::new(KeyCode::Char(character))));
         }
     }
 

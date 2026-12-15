@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::keybindings::Key;
 use poorgit_agents::{Agent, Comment as AgentComment};
-use poorgit_config::Key;
 use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{

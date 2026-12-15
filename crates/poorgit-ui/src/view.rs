@@ -1,8 +1,9 @@
 use std::cell::LazyCell;
 use std::ops::Range;
 
+use crate::keybindings::Keybinding;
+use crate::theme::Theme;
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
-use poorgit_config::{Keybinding, Theme};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
@@ -2647,9 +2648,9 @@ mod tests {
     use crate::app::tests::{empty_app, empty_snapshot};
     use crate::app::{CommitsOf, Effect, Message, Mouse, RemoteBranches, Snapshot};
     use crate::commits::GraphedCommits;
+    use crate::keybindings::Key;
     use crate::list::RangeStart;
     use crate::reviews::Loaded;
-    use poorgit_config::Key;
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{
         Checks, Comment, Place, PullRequest, Remark, State, Threads,
@@ -3209,7 +3210,7 @@ mod tests {
     ) -> (App, Vec<Effect>) {
         let mut app = App::new(
             "repo".into(),
-            poorgit_config::Config::default(),
+            crate::Config::default(),
             poorgit_config::Background::Dark,
         );
         app.update(Message::Resize { width, height });
@@ -4308,7 +4309,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = App::new(
             "repo".into(),
-            poorgit_config::Config::default(),
+            crate::Config::default(),
             poorgit_config::Background::Dark,
         );
         app.update(Message::Resize {

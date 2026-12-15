@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::keybindings::{self, Key};
+use crate::{Config, Loaded};
 use anyhow::{Context as _, Result};
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -16,7 +18,7 @@ use crossterm::style::Stylize as _;
 use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
-use poorgit_config::{self as config, AppState, Background, Key, Loaded};
+use poorgit_config::{self as config, AppState, Background};
 use poorgit_diff::{CustomPatch, FileLines, Staging};
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
@@ -57,7 +59,7 @@ use crate::view;
 pub async fn run(repo: Repo, loaded: Loaded, state_path: Option<PathBuf>) -> Result<()> {
     let repo_name = repo_name(&repo);
     // Asked before the UI starts reading stdin, or the two race for the terminal's answer.
-    let background = Background::detect();
+    let background = crate::theme::detect_background();
     let mut app = App::new(repo_name, loaded.config, background);
     let mut notices = Vec::new();
     if !loaded.unknown_keys.is_empty() {
@@ -532,7 +534,7 @@ impl Runner {
     fn new(
         repo: Arc<Mutex<Repo>>,
         sender: Sender,
-        config: &config::Config,
+        config: &Config,
         forges: Forges,
         background: Background,
         state_path: Option<PathBuf>,
@@ -2584,23 +2586,23 @@ fn mouse(event: &MouseEvent) -> Option<Mouse> {
 /// The config's key for a terminal's key event. Shift is in a character's case already.
 fn key(event: &KeyEvent) -> Option<Key> {
     let code = match event.code {
-        KeyCode::Char(character) => config::KeyCode::Char(character),
-        KeyCode::F(number) => config::KeyCode::F(number),
-        KeyCode::Insert => config::KeyCode::Insert,
-        KeyCode::Delete => config::KeyCode::Delete,
-        KeyCode::Home => config::KeyCode::Home,
-        KeyCode::End => config::KeyCode::End,
-        KeyCode::PageUp => config::KeyCode::PageUp,
-        KeyCode::PageDown => config::KeyCode::PageDown,
-        KeyCode::Up => config::KeyCode::Up,
-        KeyCode::Down => config::KeyCode::Down,
-        KeyCode::Left => config::KeyCode::Left,
-        KeyCode::Right => config::KeyCode::Right,
-        KeyCode::Tab => config::KeyCode::Tab,
-        KeyCode::BackTab => config::KeyCode::BackTab,
-        KeyCode::Enter => config::KeyCode::Enter,
-        KeyCode::Esc => config::KeyCode::Esc,
-        KeyCode::Backspace => config::KeyCode::Backspace,
+        KeyCode::Char(character) => keybindings::KeyCode::Char(character),
+        KeyCode::F(number) => keybindings::KeyCode::F(number),
+        KeyCode::Insert => keybindings::KeyCode::Insert,
+        KeyCode::Delete => keybindings::KeyCode::Delete,
+        KeyCode::Home => keybindings::KeyCode::Home,
+        KeyCode::End => keybindings::KeyCode::End,
+        KeyCode::PageUp => keybindings::KeyCode::PageUp,
+        KeyCode::PageDown => keybindings::KeyCode::PageDown,
+        KeyCode::Up => keybindings::KeyCode::Up,
+        KeyCode::Down => keybindings::KeyCode::Down,
+        KeyCode::Left => keybindings::KeyCode::Left,
+        KeyCode::Right => keybindings::KeyCode::Right,
+        KeyCode::Tab => keybindings::KeyCode::Tab,
+        KeyCode::BackTab => keybindings::KeyCode::BackTab,
+        KeyCode::Enter => keybindings::KeyCode::Enter,
+        KeyCode::Esc => keybindings::KeyCode::Esc,
+        KeyCode::Backspace => keybindings::KeyCode::Backspace,
         _ => return None,
     };
     let modifiers = event.modifiers;
@@ -2609,7 +2611,10 @@ fn key(event: &KeyEvent) -> Option<Key> {
         ctrl: modifiers.contains(KeyModifiers::CONTROL),
         alt: modifiers.contains(KeyModifiers::ALT),
         shift: modifiers.contains(KeyModifiers::SHIFT)
-            && !matches!(code, config::KeyCode::Char(_) | config::KeyCode::BackTab),
+            && !matches!(
+                code,
+                keybindings::KeyCode::Char(_) | keybindings::KeyCode::BackTab
+            ),
         meta: modifiers.contains(KeyModifiers::META),
     })
 }
@@ -2774,7 +2779,7 @@ mod tests {
         let (_dir, repo) = repo_with("one\n", "two\n")?;
         let repo = Arc::new(Mutex::new(repo));
         let (channel, mut receiver) = mpsc::unbounded_channel();
-        let mut config = config::Config::default();
+        let mut config = Config::default();
         config.os.edit = "edit {{filename}}".into();
         config.os.edit_in_terminal = Some(true);
         let sender = Sender { channel, repo: 0 };
@@ -3142,7 +3147,7 @@ mod tests {
             sender: Sender { channel, repo: 0 },
             ..runner(Repo::open(stopped.dir.path())?)
         };
-        let mut app = App::new("repo".into(), config::Config::default(), Background::Dark);
+        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
         let mut effects = app.update(Message::Rebased {
             op: RebaseOp::Step(operation, OperationStep::Continue),
             result: conflicts(operation),
