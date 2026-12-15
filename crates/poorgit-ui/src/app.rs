@@ -561,9 +561,11 @@ pub enum Message {
         width: u16,
         height: u16,
     },
-    /// Time to look at the repository again: the terminal regained focus, or a while has passed.
+    /// Time to look at the repository again: the terminal regained focus, or a file was written.
     Refresh,
     Refreshed(Result<Snapshot, String>),
+    /// The background fetch finished, and the refresh after it follows.
+    FetchedInBackground,
     /// More of a rendering, or why it failed.
     Rendered {
         pane: PaneId,
@@ -1989,6 +1991,8 @@ impl App {
                 return self.show_selected_diff();
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
+            // As lazygit's `PostFetchRefresh`.
+            Message::FetchedInBackground => self.pull_requests.want(),
             Message::Mouse { kind, column, row } => {
                 self.notice = None;
                 return self.mouse(kind, Position::new(column, row));
@@ -17710,7 +17714,7 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn fetches_pull_requests_again_after_a_sync_or_a_refresh_asked_for() {
+    fn fetches_pull_requests_again_after_any_fetch_or_a_refresh_asked_for() {
         let mut app = app_with_pull_requests();
         refresh_pull_requests(&mut app);
         app.update(Message::PullRequestsFetched(Ok(Fetched::NoRemotes)));
@@ -17724,6 +17728,12 @@ diff --git a/file1 b/file1
             result: Ok(()),
         });
         assert!(refresh_pull_requests(&mut app).is_some());
+        app.update(Message::PullRequestsFetched(Ok(Fetched::NoRemotes)));
+        app.update(Message::FetchedInBackground);
+        assert!(
+            refresh_pull_requests(&mut app).is_some(),
+            "after a background fetch"
+        );
     }
 
     #[test]

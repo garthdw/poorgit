@@ -1375,7 +1375,10 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
     let sender = sender.clone();
     Session::open(repo, settings, fetched, move |event| {
         let message = match event {
-            CoreEvent::Refreshed(snapshot) => Message::Refreshed(snapshot),
+            CoreEvent::Refreshed(snapshot) => {
+                Message::Refreshed(snapshot.map(|snapshot| *snapshot))
+            }
+            CoreEvent::Fetched => Message::FetchedInBackground,
         };
         send(&sender, message);
     })

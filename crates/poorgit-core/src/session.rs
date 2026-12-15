@@ -26,7 +26,9 @@ pub enum Command {
 #[derive(Debug)]
 pub enum Event {
     /// The repository's state, or why it couldn't be read.
-    Refreshed(Result<Snapshot, String>),
+    Refreshed(Result<Box<Snapshot>, String>),
+    /// The background fetch finished, whether or not it succeeded, and its refresh follows.
+    Fetched,
 }
 
 /// The settings a session works by.
@@ -159,6 +161,7 @@ impl Shared {
             .load(Ordering::Relaxed)
             .then_some(COMMIT_LIMIT);
         let snapshot = read_snapshot(&self.repo, &self.git, commit_limit)
+            .map(Box::new)
             .map_err(|error| format!("{error:#}"));
         (self.on_event)(Event::Refreshed(snapshot));
     }
@@ -178,6 +181,7 @@ impl Shared {
                 // As lazygit, a background fetch that fails, offline say, says nothing: the
                 // next one may succeed, and the user can fetch to see why.
             }
+            (shared.on_event)(Event::Fetched);
             shared.refresh_now();
         });
     }
@@ -270,12 +274,17 @@ mod tests {
         Ok((session, received))
     }
 
-    async fn refreshed(events: &mut UnboundedReceiver<Event>) -> Result<Snapshot> {
-        let event = tokio::time::timeout(Duration::from_secs(60), events.recv())
+    async fn next(events: &mut UnboundedReceiver<Event>) -> Result<Event> {
+        tokio::time::timeout(Duration::from_secs(60), events.recv())
             .await?
-            .context("the session went away")?;
-        let Event::Refreshed(snapshot) = event;
-        snapshot.map_err(anyhow::Error::msg)
+            .context("the session went away")
+    }
+
+    async fn refreshed(events: &mut UnboundedReceiver<Event>) -> Result<Box<Snapshot>> {
+        match next(events).await? {
+            Event::Refreshed(snapshot) => snapshot.map_err(anyhow::Error::msg),
+            event => anyhow::bail!("{event:?} rather than a refresh"),
+        }
     }
 
     #[tokio::test]
@@ -361,6 +370,8 @@ mod tests {
         )?;
         let (_session, mut events) = open(dir.path(), auto_fetching(), FetchTimes::default())?;
 
+        let fetched = next(&mut events).await?;
+        assert!(matches!(fetched, Event::Fetched), "{fetched:?}");
         let snapshot = refreshed(&mut events).await?;
 
         let origin = snapshot
