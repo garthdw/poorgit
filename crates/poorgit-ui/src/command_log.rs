@@ -447,6 +447,7 @@ fn tips(config: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use poorgit_core::Command;
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -580,7 +581,11 @@ mod tests {
             .as_deref(),
             Some("Create lightweight tag")
         );
-        assert_eq!(action(Effect::Refresh), None, "it changes nothing");
+        assert_eq!(
+            action(Effect::Core(Command::Refresh)),
+            None,
+            "it changes nothing"
+        );
     }
 
     #[test]

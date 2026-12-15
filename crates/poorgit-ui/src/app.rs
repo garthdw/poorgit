@@ -9,7 +9,7 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     SplitDiff,
 };
-use poorgit_core::{COMMIT_LIMIT, GraphedCommits, Snapshot};
+use poorgit_core::{COMMIT_LIMIT, Command, GraphedCommits, Snapshot};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
@@ -1431,9 +1431,8 @@ pub enum Version {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
-    Refresh,
-    /// Refreshes, reading every commit from now on rather than the first few hundred.
-    LoadAllCommits,
+    /// Asks the repository's session.
+    Core(Command),
     /// Changes the branches.
     Branch(BranchOp),
     /// Changes the stash, unless that would lose more than is `accepted`.
@@ -1919,10 +1918,13 @@ impl App {
     /// What to do as the app starts: read the repository, and probe the renderers.
     pub fn start(&self) -> Vec<Effect> {
         let probes = (0..self.config.git.diff_renderers.len()).map(Effect::Probe);
-        [Effect::LoadCachedPullRequests, Effect::Refresh]
-            .into_iter()
-            .chain(probes)
-            .collect()
+        [
+            Effect::LoadCachedPullRequests,
+            Effect::Core(Command::Refresh),
+        ]
+        .into_iter()
+        .chain(probes)
+        .collect()
     }
 
     /// Handles `message`, giving the effects to run, each labelled in the command log with the
@@ -1986,7 +1988,7 @@ impl App {
                 self.files_list.scroll_as_little(rows, height);
                 return self.show_selected_diff();
             }
-            Message::Refresh => return vec![Effect::Refresh],
+            Message::Refresh => return vec![Effect::Core(Command::Refresh)],
             Message::Mouse { kind, column, row } => {
                 self.notice = None;
                 return self.mouse(kind, Position::new(column, row));
@@ -2000,7 +2002,7 @@ impl App {
                 match result {
                     Ok(warnings) if !warnings.is_empty() => {
                         let toast = self.toast(warnings.join("; "), status::Kind::Toast);
-                        return vec![toast, Effect::Refresh];
+                        return vec![toast, Effect::Core(Command::Refresh)];
                     }
                     Ok(_) => {}
                     Err(error) => {
@@ -2009,7 +2011,7 @@ impl App {
                     }
                 }
                 // Even a failure may have staged some files.
-                return vec![Effect::Refresh];
+                return vec![Effect::Core(Command::Refresh)];
             }
             Message::Rendered {
                 pane,
@@ -2174,7 +2176,7 @@ impl App {
                         vec![]
                     }
                 };
-                effects.push(Effect::Refresh);
+                effects.push(Effect::Core(Command::Refresh));
                 return effects;
             }
             Message::UnstagedFound { operation, .. }
@@ -2214,14 +2216,14 @@ impl App {
             Message::RemoteDone { op, result } => {
                 if let Err(error) = result {
                     self.alert(error);
-                    return vec![Effect::Refresh];
+                    return vec![Effect::Core(Command::Refresh)];
                 }
                 // As lazygit, a remote added is fetched at once.
                 let mut effects = match op {
                     RemoteOp::Add { name, .. } => self.sync(SyncOp::FetchRemote(name)),
                     _ => vec![],
                 };
-                effects.push(Effect::Refresh);
+                effects.push(Effect::Core(Command::Refresh));
                 return effects;
             }
             Message::WorktreeAdded { path, result } => {
@@ -2229,7 +2231,10 @@ impl App {
                     // Switching would close the popup in use.
                     Ok(()) if self.in_use() => {
                         let toast = format!("Added worktree {path}");
-                        vec![self.toast(toast, status::Kind::Toast), Effect::Refresh]
+                        vec![
+                            self.toast(toast, status::Kind::Toast),
+                            Effect::Core(Command::Refresh),
+                        ]
                     }
                     // As lazygit, a new worktree is switched to.
                     Ok(()) => vec![Effect::OpenRepo {
@@ -2239,7 +2244,7 @@ impl App {
                     }],
                     Err(error) => {
                         self.alert(error);
-                        vec![Effect::Refresh]
+                        vec![Effect::Core(Command::Refresh)]
                     }
                 };
             }
@@ -2248,7 +2253,7 @@ impl App {
                 if let Err(error) = result {
                     self.alert(error);
                 }
-                return vec![Effect::Refresh];
+                return vec![Effect::Core(Command::Refresh)];
             }
             Message::Discarded { op, result } => return self.discarded(op, result),
             Message::TagDone { op, result } => {
@@ -2258,7 +2263,7 @@ impl App {
                 if let Err(error) = result {
                     self.alert(error);
                 }
-                return vec![Effect::Refresh];
+                return vec![Effect::Core(Command::Refresh)];
             }
             Message::BranchCommitsLoaded {
                 of,
@@ -2346,7 +2351,7 @@ impl App {
                         self.alert(error);
                     }
                 }
-                return vec![Effect::Refresh];
+                return vec![Effect::Core(Command::Refresh)];
             }
         }
         vec![]
@@ -2518,7 +2523,7 @@ impl App {
             ) => {}
             (Err(SyncFailure::Failed(error)), _) => self.alert(error),
         }
-        vec![Effect::Refresh]
+        vec![Effect::Core(Command::Refresh)]
     }
 
     fn discarded(
@@ -2571,7 +2576,7 @@ impl App {
                 self.alert(error);
             }
         }
-        vec![Effect::Refresh]
+        vec![Effect::Core(Command::Refresh)]
     }
 
     fn branch_commits_loaded(
@@ -2645,7 +2650,7 @@ impl App {
                     if self.config.gui.switch_to_files_after_stash_apply =>
                 {
                     let mut effects = self.focus_side_panel(Panel::Files);
-                    effects.push(Effect::Refresh);
+                    effects.push(Effect::Core(Command::Refresh));
                     return effects;
                 }
                 // The entry renamed is stored again as the newest.
@@ -2656,7 +2661,7 @@ impl App {
                 self.alert(error);
             }
         }
-        vec![Effect::Refresh]
+        vec![Effect::Core(Command::Refresh)]
     }
 
     fn branch_done(&mut self, op: BranchOp, result: Result<(), BranchFailure>) -> Vec<Effect> {
@@ -2724,7 +2729,7 @@ impl App {
                 self.alert(error);
             }
         }
-        vec![Effect::Refresh]
+        vec![Effect::Core(Command::Refresh)]
     }
 
     fn commit_files_loaded(
@@ -2830,7 +2835,7 @@ impl App {
                         self.commit_files = None;
                     }
                     let mut effects = self.focus_side_panel(Panel::Commits);
-                    effects.push(Effect::Refresh);
+                    effects.push(Effect::Core(Command::Refresh));
                     return effects;
                 }
                 if let RebaseOp::Move { by, .. } | RebaseOp::MoveTodos { by, .. } = op {
@@ -2894,7 +2899,7 @@ impl App {
                 self.reopen_message(op);
             }
         }
-        vec![Effect::Refresh]
+        vec![Effect::Core(Command::Refresh)]
     }
 
     fn rendered(
@@ -4854,7 +4859,7 @@ impl App {
     /// Reads everything again, what is on GitHub included.
     fn refresh_asked_for(&mut self) -> Vec<Effect> {
         self.pull_requests.want();
-        let mut effects = vec![Effect::Refresh];
+        let mut effects = vec![Effect::Core(Command::Refresh)];
         if self.view(Panel::Branches) == View::PullRequests {
             effects.extend(self.load_reviews());
         }
@@ -10241,7 +10246,7 @@ impl App {
         limit.take_if(|limit| len >= *limit && row + LOAD_ALL_COMMITS_MARGIN > *limit)?;
         self.listed_mut(view)?.start_reading();
         match view {
-            View::Commits => Some(Effect::LoadAllCommits),
+            View::Commits => Some(Effect::Core(Command::LoadAllCommits)),
             _ => self.branch_commits.as_ref().map(BranchCommits::reload),
         }
     }
@@ -14020,7 +14025,7 @@ index 1111111..2222222 100644
         let effects = key(app, "<space>");
         assert_eq!(
             app.update(Message::Staged(Ok(Vec::new()))),
-            [Effect::Refresh]
+            [Effect::Core(Command::Refresh)]
         );
         let renders = snapshot(app, files);
         for (pane, diff) in diffs {
@@ -14795,7 +14800,7 @@ diff --git a/file1 b/file1
             op: op.clone(),
             result: Ok(Vec::new()),
         };
-        assert_eq!(app.update(discarded), [Effect::Refresh]);
+        assert_eq!(app.update(discarded), [Effect::Core(Command::Refresh)]);
         let renders = snapshot(&mut app, vec![file(b" M", "file1")]);
         let left = TWO_ADDITIONS_AND_A_CHANGE
             .replace("+ADD1\n", "")
@@ -15603,7 +15608,7 @@ diff --git a/file1 b/file1
         let effects = app.update(Message::Staged(Ok(vec![
             "usesIntroduced: NINE is used by nothing staged".into(),
         ])));
-        assert!(effects.contains(&Effect::Refresh));
+        assert!(effects.contains(&Effect::Core(Command::Refresh)));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("usesIntroduced: NINE is used by nothing staged")
@@ -15964,7 +15969,7 @@ diff --git a/file1 b/file1
                 status: Some(COMMITTING),
                 result: Ok(()),
             }),
-            [Effect::Refresh]
+            [Effect::Core(Command::Refresh)]
         );
         key(&mut app, "c");
         assert_eq!(
@@ -16088,7 +16093,7 @@ diff --git a/file1 b/file1
                 then: Commit::Message { skip_hooks: false },
                 result: Ok(()),
             }),
-            [Effect::Refresh]
+            [Effect::Core(Command::Refresh)]
         );
         assert!(commit_popup(&app).is_some());
 
@@ -16355,7 +16360,7 @@ diff --git a/file1 b/file1
     fn reads_every_commit_from_the_bottom_of_those_read() {
         let mut app = app_with_commits(300, Some(300));
         key(&mut app, "4");
-        assert!(key(&mut app, ">").contains(&Effect::LoadAllCommits));
+        assert!(key(&mut app, ">").contains(&Effect::Core(Command::LoadAllCommits)));
         assert_eq!(app.commits.list.selected, 299);
     }
 
@@ -16380,7 +16385,7 @@ diff --git a/file1 b/file1
         for _ in 0..250 {
             loads += key(&mut app, "j")
                 .iter()
-                .filter(|effect| **effect == Effect::LoadAllCommits)
+                .filter(|effect| **effect == Effect::Core(Command::LoadAllCommits))
                 .count();
         }
         assert_eq!(loads, 1);
@@ -16645,7 +16650,7 @@ diff --git a/file1 b/file1
             op: BranchOp::Checkout("feature".into()),
             result: Ok(()),
         });
-        assert_eq!(effects, [Effect::Refresh]);
+        assert_eq!(effects, [Effect::Core(Command::Refresh)]);
         assert_eq!(
             app.branches.list.selected, 0,
             "the branch checked out comes first"
@@ -17711,7 +17716,7 @@ diff --git a/file1 b/file1
         app.update(Message::PullRequestsFetched(Ok(Fetched::NoRemotes)));
         // In the branches panel, `R` renames.
         key(&mut app, "2");
-        assert_eq!(key(&mut app, "R"), [Effect::Refresh]);
+        assert_eq!(key(&mut app, "R"), [Effect::Core(Command::Refresh)]);
         assert!(refresh_pull_requests(&mut app).is_some());
         app.update(Message::PullRequestsFetched(Ok(Fetched::NoRemotes)));
         app.update(Message::Synced {
@@ -17809,7 +17814,7 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             app.update(Message::GithubBaseRemoteSet(Ok(()))),
-            [Effect::Refresh]
+            [Effect::Core(Command::Refresh)]
         );
         assert!(refresh_pull_requests(&mut app).is_some());
         app.update(ask());
@@ -17953,11 +17958,11 @@ diff --git a/file1 b/file1
         let effects = key(&mut app, "R");
         assert!(matches!(
             &effects[..],
-            [Effect::Refresh, Effect::LoadReviews(_)]
+            [Effect::Core(Command::Refresh), Effect::LoadReviews(_)]
         ));
         assert_eq!(
             key(&mut app, "R"),
-            [Effect::Refresh],
+            [Effect::Core(Command::Refresh)],
             "they are being loaded already"
         );
         assert!(
@@ -18004,7 +18009,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert!(matches!(
             &app.update(Message::GithubBaseRemoteSet(Ok(())))[..],
-            [Effect::Refresh, Effect::LoadReviews(_)]
+            [Effect::Core(Command::Refresh), Effect::LoadReviews(_)]
         ));
     }
 
@@ -18318,7 +18323,7 @@ diff --git a/file1 b/file1
 
         // One asked for before the last time everything was is out of date.
         assert_eq!(key(&mut app, "R").last(), Some(&load));
-        assert_eq!(key(&mut app, "R"), [Effect::Refresh]);
+        assert_eq!(key(&mut app, "R"), [Effect::Core(Command::Refresh)]);
         assert_eq!(
             threads_loaded(&mut app, 7, "head7", threads(&[Open])),
             [load]
@@ -18718,7 +18723,10 @@ diff --git a/file1 b/file1
         key(&mut app, "n");
         let effects = app.update(added());
         assert!(
-            matches!(effects[..], [Effect::ExpireStatus { .. }, Effect::Refresh]),
+            matches!(
+                effects[..],
+                [Effect::ExpireStatus { .. }, Effect::Core(Command::Refresh)]
+            ),
             "{effects:?}"
         );
     }
@@ -19378,7 +19386,7 @@ diff --git a/file1 b/file1
             op: rebase_onto("refs/heads/feature", None, true),
             result: Ok(()),
         });
-        assert!(effects.contains(&Effect::Refresh));
+        assert!(effects.contains(&Effect::Core(Command::Refresh)));
         assert_eq!(app.focused, Panel::Commits);
         assert_eq!(app.view(Panel::Commits), View::Commits);
     }
@@ -19841,7 +19849,7 @@ diff --git a/file1 b/file1
                 op: push,
                 result: Ok(())
             }),
-            [Effect::Refresh]
+            [Effect::Core(Command::Refresh)]
         );
         assert_eq!(app.branch_operation("topic"), None);
         assert_eq!(
@@ -20355,7 +20363,7 @@ diff --git a/file1 b/file1
             result: Ok(Vec::new()),
         });
         assert_eq!(app.focused, Panel::Files);
-        assert!(effects.contains(&Effect::Refresh));
+        assert!(effects.contains(&Effect::Core(Command::Refresh)));
     }
 
     #[test]
@@ -20751,7 +20759,7 @@ diff --git a/file1 b/file1
             effects,
             [
                 Effect::Sync(SyncOp::FetchRemote("fork".into())),
-                Effect::Refresh
+                Effect::Core(Command::Refresh)
             ],
             "fetched as it is added"
         );
@@ -21407,7 +21415,7 @@ diff --git a/file1 b/file1
             edit: TodoEdit::Change(vec![todo_change("c0", TodoCommand::Squash, "")]),
         };
         let effects = app.update(Message::Rebased { op, result: Ok(()) });
-        assert_eq!(effects, [Effect::Refresh]);
+        assert_eq!(effects, [Effect::Core(Command::Refresh)]);
         assert_eq!(shown_status(&app), None);
     }
 
@@ -21671,7 +21679,10 @@ diff --git a/file1 b/file1
             op,
             result: conflicts(Operation::CherryPick),
         });
-        assert_eq!(effects, [Effect::Refresh, Effect::GiveTimeToRead(1)]);
+        assert_eq!(
+            effects,
+            [Effect::Core(Command::Refresh), Effect::GiveTimeToRead(1)]
+        );
         assert_eq!(
             menu_labels(&app),
             [
@@ -25631,7 +25642,10 @@ index 1111111..2222222 100644
             key(&mut app, "4");
             app.commits.list.selected = 150;
             let effects = search_for(&mut app, text);
-            assert_eq!(effects.first(), Some(&Effect::LoadAllCommits));
+            assert_eq!(
+                effects.first(),
+                Some(&Effect::Core(Command::LoadAllCommits))
+            );
             app
         };
         let mut app = started("c10");

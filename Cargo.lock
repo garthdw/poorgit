@@ -2748,6 +2748,9 @@ dependencies = [
  "poorgit-config",
  "poorgit-git",
  "poorgit-graph",
+ "pretty_assertions",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

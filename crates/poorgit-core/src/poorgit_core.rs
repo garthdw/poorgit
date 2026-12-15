@@ -1,5 +1,9 @@
 //! What any of poorgit's frontends shows of a repository, read without a UI.
 
+mod session;
+
+pub use session::{Command, Event, Session, Settings};
+
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;

@@ -14,3 +14,10 @@ anyhow.workspace = true
 poorgit-config.workspace = true
 poorgit-git.workspace = true
 poorgit-graph.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+poorgit-git = { workspace = true, features = ["test-support"] }
+pretty_assertions.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
