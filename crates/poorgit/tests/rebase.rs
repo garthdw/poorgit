@@ -10,7 +10,7 @@ use poorgit_git::{
     AuthorChange, CommitStatus, DiscardLoss, GitCommand, Operation, OperationStep, PatchOp,
     PatchStep, PatchText, Ran, RebaseOnto, RebaseStop, Repo, TodoChange, TodoCommand, TodoEdit,
     amended_versions, stopped_for_conflicts,
-    test_support::{ISOLATED, git},
+    test_support::{ISOLATED, git, write_executable},
     undo,
 };
 use pretty_assertions::assert_eq;
@@ -873,11 +873,10 @@ fn takes_a_patchs_steps_once_a_pick_that_couldnt_be_committed_can_be() -> Result
     rewritten.stage("conflicts")?;
     let hook = rewritten.dir.path().join(".git/hooks/prepare-commit-msg");
     std::fs::create_dir_all(rewritten.dir.path().join(".git/hooks"))?;
-    std::fs::write(
+    write_executable(
         &hook,
         "#!/bin/sh\n[ \"$(git log -1 --format=%s)\" = base ]\n",
     )?;
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
     let mut steps = vec![PatchStep::Continue];
     let mut run = || {
         rewritten
