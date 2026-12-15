@@ -1,0 +1,4 @@
+# libghostty-vt-sys builds Ghostty from source under target/, where its build
+# would read poorgit's tags as its own and panic on a tagged commit.
+[env]
+GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
