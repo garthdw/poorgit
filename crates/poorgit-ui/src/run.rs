@@ -18,10 +18,9 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::branches::{change_branches, check_deletion, check_out, delete_branches};
+use poorgit_core::branches::{check_deletion, delete_branches};
 use poorgit_core::{
-    BranchDeletion, Checkout, Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session,
-    Settings,
+    BranchDeletion, Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session, Settings,
 };
 use poorgit_diff::{CustomPatch, FileLines};
 use poorgit_git::DiffSide;
@@ -605,12 +604,10 @@ impl Runner {
                     // says why.
                 }
             }
-            Effect::AddWorktree { path, base, branch } => self.with_repo(move |repo, _| {
-                let result = repo
-                    .add_worktree(&path, &base, branch.as_deref())
-                    .map_err(error_text);
-                Message::WorktreeAdded { path, result }
-            }),
+            Effect::AddWorktree { path, base, branch } => {
+                self.session
+                    .send(Command::AddWorktree { path, base, branch });
+            }
             Effect::Undo { step, redo } => self.with_repo(move |repo, _| {
                 let result = repo.take_undo_step(&step, redo).map_err(error_text);
                 Message::Undone { redo, result }
@@ -727,18 +724,8 @@ impl Runner {
                     Message::Rebased { op, result }
                 });
             }
-            Effect::Branch(op) => self.with_repo(move |repo, _| {
-                let result = change_branches(repo, &op);
-                Message::BranchDone { op, result }
-            }),
-            Effect::Checkout(Checkout {
-                op,
-                stashes,
-                accepted,
-            }) => self.with_repo(move |repo, _| {
-                let result = check_out(repo, &op, stashes, accepted);
-                Message::BranchDone { op, result }
-            }),
+            Effect::Branch(op) => self.session.send(Command::Branch(op)),
+            Effect::Checkout(checkout) => self.session.send(Command::Checkout(checkout)),
             Effect::LoadConflicts(path) => {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
@@ -1335,6 +1322,8 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
             CoreEvent::Staged(result) => Message::Staged(result),
             CoreEvent::StagedAll(result) => Message::StagedAll(result),
             CoreEvent::Discarded { op, result } => Message::Discarded { op, result },
+            CoreEvent::BranchDone { op, result } => Message::BranchDone { op, result },
+            CoreEvent::WorktreeAdded { path, result } => Message::WorktreeAdded { path, result },
         };
         send(&sender, message);
     })
@@ -2133,7 +2122,7 @@ fn key(event: &KeyEvent) -> Option<Key> {
 mod tests {
     use std::time::Instant;
 
-    use poorgit_core::{BranchFailure, BranchOp, LeftWorktrees, PaneFile};
+    use poorgit_core::{BranchFailure, BranchOp, Checkout, LeftWorktrees, PaneFile};
     use poorgit_git::test_support::git;
     use poorgit_git::{PatchText, RebaseStop};
     use pretty_assertions::assert_eq;
