@@ -12,7 +12,7 @@ mod theme;
 
 pub use app_state::AppState;
 pub use os::{Clipboard, Os, ShellCommand, guess_default_editor, quote, shell_command, user_shell};
-pub use theme::{Background, ColorPatterns, Palette, Theme, ThemeConfig};
+pub use theme::{Background, ColorPatterns, ThemeConfig};
 
 /// The settings poorgit implements, under lazygit's key names and with its defaults.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1256,20 +1256,21 @@ mod tests {
             "gui:\n  theme:\n    branchColorPatterns:\n      main: \"#ff5ea0\"\n      \"^feat/\": magenta\n      \"^bug/\": \"#ff6e5e\"\n",
         )?;
         assert_eq!(loaded.unknown_keys, Vec::<String>::new());
-        let styles: Vec<(&str, ratatui::style::Style)> = loaded
+        let patterns: Vec<(&str, &str)> = loaded
             .config
             .gui
             .theme
             .branch_color_patterns
-            .styles()
+            .0
+            .iter()
+            .map(|(pattern, color)| (pattern.as_str(), color.as_str()))
             .collect();
-        let fg = |color| ratatui::style::Style::new().fg(color);
         assert_eq!(
-            styles,
+            patterns,
             [
-                ("main", fg(ratatui::style::Color::from_u32(0xff5ea0))),
-                ("^feat/", fg(ratatui::style::Color::Magenta)),
-                ("^bug/", fg(ratatui::style::Color::from_u32(0xff6e5e)))
+                ("main", "#ff5ea0"),
+                ("^feat/", "magenta"),
+                ("^bug/", "#ff6e5e")
             ]
         );
         Ok(())

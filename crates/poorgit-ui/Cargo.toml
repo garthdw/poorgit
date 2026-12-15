@@ -31,6 +31,7 @@ poorgit-term.workspace = true
 ratatui.workspace = true
 regex.workspace = true
 tempfile.workspace = true
+terminal-colorsaurus.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true
 

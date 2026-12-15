@@ -1,8 +1,9 @@
 use std::cell::LazyCell;
 use std::ops::Range;
 
+use crate::theme::Theme;
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
-use poorgit_config::{Keybinding, Theme};
+use poorgit_config::Keybinding;
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};

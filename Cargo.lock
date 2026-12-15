@@ -2734,12 +2734,10 @@ dependencies = [
  "anyhow",
  "dirs",
  "pretty_assertions",
- "ratatui",
  "serde",
  "serde-saphyr",
  "serde_ignored",
  "tempfile",
- "terminal-colorsaurus",
 ]
 
 [[package]]
@@ -2867,6 +2865,7 @@ dependencies = [
  "regex",
  "serde_json",
  "tempfile",
+ "terminal-colorsaurus",
  "tokio",
  "unicode-width",
 ]

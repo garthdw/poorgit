@@ -21,6 +21,7 @@ mod search;
 mod selection;
 mod status;
 mod text_input;
+mod theme;
 mod view;
 
 pub use run::run;

@@ -57,7 +57,7 @@ use crate::view;
 pub async fn run(repo: Repo, loaded: Loaded, state_path: Option<PathBuf>) -> Result<()> {
     let repo_name = repo_name(&repo);
     // Asked before the UI starts reading stdin, or the two race for the terminal's answer.
-    let background = Background::detect();
+    let background = crate::theme::detect_background();
     let mut app = App::new(repo_name, loaded.config, background);
     let mut notices = Vec::new();
     if !loaded.unknown_keys.is_empty() {

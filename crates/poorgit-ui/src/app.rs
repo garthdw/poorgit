@@ -7,7 +7,7 @@ use std::sync::Arc;
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Found, Place, Via};
 use poorgit_config::{
     Background, Config, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, Key,
-    KeyCode, Keybinding, MainPanelSplitMode, SplitDiff, Theme, UniversalKeys,
+    KeyCode, Keybinding, MainPanelSplitMode, SplitDiff, UniversalKeys,
 };
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
@@ -52,6 +52,7 @@ use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::selection::{self, Blocks, Row as SelectRow, Selection};
 use crate::status::{self, Item, Statuses};
 use crate::text_input::TextInput;
+use crate::theme::Theme;
 use crate::view::{self, Size};
 use poorgit_git::undo;
 

@@ -25,7 +25,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | --- | --- |
 | `poorgit` | Argument parsing and wiring the crates together. No logic. |
 | `poorgit-term` | The diff pane's terminal: feeds renderer output to libghostty-vt and yields the rows it printed, as text in runs of one style, OSC 8 link and OSC 1717 record, with the images it sent. |
-| `poorgit-config` | `config.yml`, `state.yml`, keybindings and the theme (cyberdream by default). |
+| `poorgit-config` | `config.yml`, `state.yml`, keybindings and the theme's settings, as data. No UI types: the `poorgit-ui` crate turns the theme into cyberdream's styles and asks the terminal for its background. |
 | `poorgit-git` | Repository access: gix reads, git CLI writes. |
 | `poorgit-filetree` | The tree or flat list of changed files: building, sorting and compressing it, and its collapsed directories. Shared by the files panel and a commit's files. |
 | `poorgit-ui` | The ratatui app: state, `update(Message) -> Vec<Effect>`, the view, and the tokio/crossterm run loop. |
