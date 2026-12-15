@@ -71,7 +71,7 @@ fn main() -> Result<()> {
     }
     let config = match poorgit_config::config_path(config_dir.as_deref()) {
         Some(config_path) => poorgit_config::load(&config_path)?,
-        None => poorgit_config::Loaded::default(),
+        None => poorgit_ui::Loaded::default(),
     };
     let git = &config.config.git.path;
     if !git.is_empty() {
@@ -85,10 +85,6 @@ fn main() -> Result<()> {
 }
 
 #[tokio::main]
-async fn run(
-    repo: Repo,
-    config: poorgit_config::Loaded,
-    state_path: Option<PathBuf>,
-) -> Result<()> {
+async fn run(repo: Repo, config: poorgit_ui::Loaded, state_path: Option<PathBuf>) -> Result<()> {
     poorgit_ui::run(repo, config, state_path).await
 }
