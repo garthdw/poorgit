@@ -2741,6 +2741,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "poorgit-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "poorgit-config",
+ "poorgit-git",
+ "poorgit-graph",
+ "pretty_assertions",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "poorgit-diff"
 version = "0.1.0"
 dependencies = [
@@ -2853,6 +2866,7 @@ dependencies = [
  "osc1717e",
  "poorgit-agents",
  "poorgit-config",
+ "poorgit-core",
  "poorgit-diff",
  "poorgit-filetree",
  "poorgit-git",

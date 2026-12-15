@@ -28,6 +28,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-config` | `config.yml` and `state.yml`, as data, with no UI types. A frontend reads the `keybinding` section into its own type; `poorgit-ui` has lazygit's keys, turns the theme's settings into cyberdream's styles and asks the terminal for its background. |
 | `poorgit-git` | Repository access: gix reads, git CLI writes. |
 | `poorgit-filetree` | The tree or flat list of changed files: building, sorting and compressing it, and its collapsed directories. Shared by the files panel and a commit's files. |
+| `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state and refreshes and fetches it on timers ([notes](internals/core.md)). |
 | `poorgit-ui` | The ratatui app: state, `update(Message) -> Vec<Effect>`, the view, and the tokio/crossterm run loop. |
 | `poorgit-renderer` | Running diff renderers in a pty, the protocol probe, and `entityPatchCommand`/`consumersCommand` ([notes](internals/diff-renderers.md)). |
 | `poorgit-diff` | What a row of a diff stands for (from records, or by parsing a unified diff) and building the patches that stage it. |
@@ -37,21 +38,24 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-claude` | Sending messages to running Claude Code sessions ([notes](internals/claude-sessions.md)). |
 | `poorgit-agents` | Finding the coding agents running on this machine, and giving them a comment on a diff ([notes](internals/agents.md)). |
 
-Dependencies point one way: `poorgit` → `poorgit-ui` → everything else. `poorgit-filetree` depends on `poorgit-git` and `poorgit-search`, and nothing depends on `poorgit-ui`.
+Dependencies point one way: `poorgit` → `poorgit-ui` → everything else. `poorgit-core` depends on `poorgit-git`, `poorgit-config` and `poorgit-graph`, and never on ratatui or crossterm, so that another frontend can use it. `poorgit-filetree` depends on `poorgit-git` and `poorgit-search`, and nothing depends on `poorgit-ui`.
 
 Library crates name their root after the crate (`[lib] path = "src/poorgit_term.rs"`).
 
 ## UI
 
-As in [brew-changes-rs](https://github.com/garthdw/brew-changes-rs), the app is a pure `update(Message) -> Vec<Effect>` over its state, tested without a terminal. The run loop executes effects on tokio and feeds their results back as messages.
+As in [brew-changes-rs](https://github.com/garthdw/brew-changes-rs), the app is a pure `update(Message) -> Vec<Effect>` over its state, tested without a terminal. The run loop executes effects on tokio and feeds their results back as messages. `Effect::Core` passes a command to the repository's [session](internals/core.md), whose events come back as messages too.
 
-Quitting waits for effects on tokio's blocking threads, so that a commit or push isn't cut off halfway. An effect that may be slow and only fetches something to show, such as the background fetch or a query to GitHub, runs through `spawn_detached` instead, and stops when poorgit quits.
+Quitting waits for effects on tokio's blocking threads, so that a commit or push isn't cut off halfway. An effect that may be slow and only fetches something to show, such as a query to GitHub, runs through `spawn_detached` instead, and stops when poorgit quits. The session's background fetch runs on a thread of its own for the same reason.
 
 ```mermaid
 flowchart LR
-  input[Keys, mouse, timers] -- Message --> update["App::update"]
+  input[Keys, mouse, focus] -- Message --> update["App::update"]
   update -- Effect --> runner[Run loop]
   runner -- reads and changes --> repo[poorgit-git]
+  runner -- Command --> session[poorgit-core session]
+  session -- Event --> runner
+  session -- refreshes and fetches --> repo
   runner -- starts --> renderer[Diff renderer in a pty]
   renderer -- rows with records --> runner
   repo -- results --> runner

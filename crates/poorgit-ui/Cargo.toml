@@ -20,6 +20,7 @@ md-5.workspace = true
 osc1717e.workspace = true
 poorgit-agents.workspace = true
 poorgit-config.workspace = true
+poorgit-core.workspace = true
 poorgit-diff.workspace = true
 poorgit-filetree.workspace = true
 poorgit-git.workspace = true

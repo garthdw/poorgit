@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, stdout};
 use std::path::{Path, PathBuf};
@@ -19,6 +18,7 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
+use poorgit_core::{Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session, Settings};
 use poorgit_diff::{CustomPatch, FileLines, Staging};
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
@@ -39,16 +39,15 @@ use ratatui::DefaultTerminal;
 use ratatui::layout::Size;
 use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
-use tokio::time::{Instant, Interval, MissedTickBehavior};
+use tokio::time::MissedTickBehavior;
 
 use crate::app::{
-    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, CommentOn,
-    DiffRequest, DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message,
-    Mouse, OfDiff, PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, Source,
-    StashOp, SyncFailure, SyncOp, TagOp, Version, commit_status,
+    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, Checkout, CommentOn, DiffRequest,
+    DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message, Mouse, OfDiff,
+    PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Source, StashOp, SyncFailure,
+    SyncOp, TagOp, Version, commit_status,
 };
 use crate::command_log;
-use crate::commits::GraphedCommits;
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
@@ -80,7 +79,7 @@ pub async fn run(repo: Repo, loaded: Loaded, state_path: Option<PathBuf>) -> Res
     app.notice = (!notices.is_empty()).then(|| notices.join("; "));
     let mouse = app.config.gui.mouse_events;
     let mut terminal = enter_terminal(mouse)?;
-    let result = event_loop(&mut terminal, app, Arc::new(Mutex::new(repo)), state_path).await;
+    let result = event_loop(&mut terminal, app, repo, state_path).await;
     let left = leave_terminal(mouse);
     result?;
     left
@@ -168,7 +167,7 @@ fn start(app: &mut App, size: Size) -> Vec<Effect> {
 async fn event_loop(
     terminal: &mut DefaultTerminal,
     mut app: App,
-    repo: Arc<Mutex<Repo>>,
+    repo: Repo,
     state_path: Option<PathBuf>,
 ) -> Result<()> {
     let (channel, mut receiver) = mpsc::unbounded_channel();
@@ -191,15 +190,6 @@ async fn event_loop(
         state_path,
     );
     let mut events = EventStream::new();
-    let refresher = &app.config.refresher;
-    let mut refresh = (app.config.git.auto_refresh && refresher.refresh_interval > 0).then(|| {
-        let period = Duration::from_secs(refresher.refresh_interval);
-        let mut interval = tokio::time::interval_at(Instant::now() + period, period);
-        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        interval
-    });
-    let mut fetch = (app.config.git.auto_fetch && refresher.fetch_interval > 0)
-        .then(|| FetchTimer::new(Duration::from_secs(refresher.fetch_interval)));
     let mut spinner = tokio::time::interval(view::SPINNER_RATE);
     spinner.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut effects = start(&mut app, terminal.size()?);
@@ -222,7 +212,7 @@ async fn event_loop(
                         app.notice = Some(error_text(error));
                     }
                     resumed = true;
-                    runner.run(Effect::Refresh);
+                    runner.run(Effect::Core(Command::Refresh));
                 }
                 Effect::OpenRepo {
                     path,
@@ -236,14 +226,8 @@ async fn event_loop(
                         }
                         runner.run(Effect::StopRender(PaneId::Main));
                         runner.run(Effect::StopRender(PaneId::Secondary));
-                        runner.limit_commits = true;
                         let name = repo_name(&opened);
-                        runner.commands = opened.commands();
-                        *lock(&runner.repo) = opened;
-                        if let Some(fetch) = &mut fetch {
-                            fetch.opened(runner.commands.workdir());
-                        }
-                        runner.sender = runner.sender.next();
+                        runner.open(opened);
                         app = App::new(name, app.config.clone(), app.background);
                         app.parent_repos = parents;
                         if let Some(tab) = open_on {
@@ -298,7 +282,7 @@ async fn event_loop(
                     ..
                 } => {
                     let in_terminal = {
-                        let repo = lock(&runner.repo);
+                        let repo = lock(runner.session.repo());
                         signs_in_terminal(&runner.git, || repo.signs_commits()).map(|signs| {
                             signs.then(|| repo.reword_head_command(&summary, &description))
                         })
@@ -337,7 +321,7 @@ async fn event_loop(
                 // passphrase, as a commit does.
                 Effect::Tag(TagOp::Create { name, at, message }) => {
                     let in_terminal = {
-                        let repo = lock(&runner.repo);
+                        let repo = lock(runner.session.repo());
                         signs_in_terminal(&runner.git, || repo.signs_tags()).map(|signs| {
                             signs.then(|| repo.create_tag_command(&name, at.as_deref(), &message))
                         })
@@ -410,14 +394,9 @@ async fn event_loop(
                 }
                 message
             }
-            Some(_) = async { Some(refresh.as_mut()?.tick().await) } => Message::Refresh,
             // Only to draw the spinner's next frame.
             _ = spinner.tick(), if app.statuses.waiting() => {
                 redraw = true;
-                continue;
-            }
-            Some(_) = async { Some(fetch.as_mut()?.tick(runner.commands.workdir()).await) } => {
-                runner.fetch_in_background();
                 continue;
             }
         };
@@ -434,42 +413,6 @@ async fn event_loop(
     }
 }
 
-/// When to fetch in the background: at startup, then at an interval, as lazygit's
-/// `startBackgroundFetch`.
-struct FetchTimer {
-    interval: Interval,
-    /// When each repository was last fetched, by its working tree.
-    fetched: HashMap<PathBuf, Instant>,
-}
-
-impl FetchTimer {
-    fn new(period: Duration) -> Self {
-        let mut interval = tokio::time::interval(period);
-        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        Self {
-            interval,
-            fetched: HashMap::new(),
-        }
-    }
-
-    /// Waits until the repository at `workdir`, the one open, is to be fetched, giving the time.
-    async fn tick(&mut self, workdir: &Path) -> Instant {
-        self.interval.tick().await;
-        let now = Instant::now();
-        self.fetched.insert(workdir.to_owned(), now);
-        now
-    }
-
-    /// Has the repository at `workdir`, just opened in place of another, fetched at once, unless
-    /// it was within the interval, as lazygit's `onSwitchToNewRepo`.
-    fn opened(&mut self, workdir: &Path) {
-        let fetched = self.fetched.get(workdir);
-        if fetched.is_none_or(|fetched| fetched.elapsed() > self.interval.period()) {
-            self.interval.reset_immediately();
-        }
-    }
-}
-
 /// How long a popup that wasn't expected is shown before it takes keys.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
 
@@ -478,7 +421,10 @@ const LOADING_DELAY: Duration = Duration::from_millis(200);
 
 /// What effects run against.
 struct Runner {
-    repo: Arc<Mutex<Repo>>,
+    session: Session,
+    /// What the sessions of the repositories opened in turn work by.
+    settings: Settings,
+    fetched: FetchTimes,
     /// The repository's commands, to make without waiting for it while it is busy, as it is
     /// through a refresh or a commit's hooks.
     commands: Commands,
@@ -494,8 +440,6 @@ struct Runner {
     /// `gui.wrapLinesInDiffView`.
     wrap_diffs: bool,
     renders: Arc<Mutex<Renders>>,
-    /// Whether a refresh reads only the first commits.
-    limit_commits: bool,
     /// Where the answer to what a fetch, pull or push asked for goes.
     credential_answer: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
@@ -532,17 +476,23 @@ struct RenderSlot {
 
 impl Runner {
     fn new(
-        repo: Arc<Mutex<Repo>>,
+        repo: Repo,
         sender: Sender,
         config: &Config,
         forges: Forges,
         background: Background,
         state_path: Option<PathBuf>,
     ) -> Self {
-        let commands = lock(&repo).commands();
+        let settings = Settings {
+            git: config.git.clone(),
+            refresher: config.refresher.clone(),
+        };
+        let fetched = FetchTimes::default();
         Self {
-            repo,
-            commands,
+            commands: repo.commands(),
+            session: open_session(repo, settings.clone(), fetched.clone(), &sender),
+            settings,
+            fetched,
             sender,
             git: Arc::new(config.git.clone()),
             os: Arc::new(config.os.clone()),
@@ -551,7 +501,6 @@ impl Runner {
             tab_width: config.gui.tab_width,
             wrap_diffs: config.gui.wrap_lines_in_diff_view,
             renders: Arc::default(),
-            limit_commits: true,
             credential_answer: Arc::default(),
             reviewing: Arc::default(),
             forges,
@@ -559,10 +508,22 @@ impl Runner {
         }
     }
 
+    /// Puts `repo` in place of the repository open, whose late messages are dropped.
+    fn open(&mut self, repo: Repo) {
+        self.commands = repo.commands();
+        self.sender = self.sender.next();
+        self.session = open_session(
+            repo,
+            self.settings.clone(),
+            self.fetched.clone(),
+            &self.sender,
+        );
+    }
+
     /// Runs `job` on a blocking thread with the repository locked, and sends the message it
     /// gives once the lock is released.
     fn with_repo(&self, job: impl FnOnce(&Repo, &config::Git) -> Message + Send + 'static) {
-        let repo = self.repo.clone();
+        let repo = self.session.repo().clone();
         let sender = self.sender.clone();
         let git = self.git.clone();
         tokio::task::spawn_blocking(move || {
@@ -597,18 +558,9 @@ impl Runner {
 
     fn run(&mut self, effect: Effect) {
         match effect {
-            Effect::Refresh => {
-                let repo = self.repo.clone();
-                let sender = self.sender.clone();
-                let git = self.git.clone();
-                let commit_limit = self.limit_commits.then_some(COMMIT_LIMIT);
-                tokio::task::spawn_blocking(move || {
-                    let snapshot = read_snapshot(&repo, &git, commit_limit).map_err(error_text);
-                    send(&sender, Message::Refreshed(snapshot));
-                });
-            }
+            Effect::Core(command) => self.session.send(command),
             Effect::Sync(op) => {
-                let repo = self.repo.clone();
+                let repo = self.session.repo().clone();
                 let sender = self.sender.clone();
                 let ask = self.ask_for_credentials();
                 let fetch_all = self.git.fetch_all;
@@ -857,10 +809,6 @@ impl Runner {
                     result,
                 }
             }),
-            Effect::LoadAllCommits => {
-                self.limit_commits = false;
-                self.run(Effect::Refresh);
-            }
             Effect::Render {
                 pane,
                 request,
@@ -1068,7 +1016,7 @@ impl Runner {
                 });
             }
             Effect::FetchPullRequests(fetch) => {
-                let repo = self.repo.clone();
+                let repo = self.session.repo().clone();
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 let forges = self.forges.clone();
@@ -1094,7 +1042,7 @@ impl Runner {
                 });
             }
             Effect::LoadReviews(remotes) => {
-                let repo = self.repo.clone();
+                let repo = self.session.repo().clone();
                 let sender = self.sender.clone();
                 let forges = self.forges.clone();
                 spawn_detached(move || {
@@ -1213,7 +1161,7 @@ impl Runner {
     /// editor, or as lazygit has it, for a passphrase when git signs the commit, unless
     /// `git.overrideGpg`.
     fn commit_command(&self, effect: &Effect) -> Result<(GitCommand, bool)> {
-        let repo = lock(&self.repo);
+        let repo = lock(self.session.repo());
         let signs = || signs_in_terminal(&self.git, || repo.signs_commits());
         Ok(match effect {
             Effect::Commit {
@@ -1247,7 +1195,7 @@ impl Runner {
         status: Option<&'static str>,
         hook: Option<&'static str>,
     ) {
-        let repo = self.repo.clone();
+        let repo = self.session.repo().clone();
         let sender = self.sender.clone();
         tokio::task::spawn_blocking(move || {
             let repo = lock(&repo);
@@ -1264,7 +1212,7 @@ impl Runner {
         command: GitCommand,
         prompt_to_return: bool,
     ) -> Result<(), String> {
-        let repo = self.repo.clone();
+        let repo = self.session.repo().clone();
         tokio::task::spawn_blocking(move || {
             let _repo = lock(&repo);
             println!("\n{}\n", format!("+ {}", command.display()).blue());
@@ -1286,26 +1234,6 @@ impl Runner {
         })
         .await
         .map_err(|error| error.to_string())?
-    }
-
-    /// Fetches without asking for credentials, then refreshes, as lazygit's background fetch
-    /// does: a fetch that would need them is stopped.
-    fn fetch_in_background(&self) {
-        let repo = self.repo.clone();
-        let sender = self.sender.clone();
-        let fetch_all = self.git.fetch_all;
-        spawn_detached(move || {
-            // As lazygit's `FetchBackgroundCmdObj`, which isn't logged.
-            let command = GitCommand {
-                logged: false,
-                ..lock(&repo).fetch_command(fetch_all)
-            };
-            if command.run_with_credentials(|_| None).is_err() {
-                // As lazygit, a background fetch that fails, offline say, says nothing: the
-                // next one may succeed, and the user can fetch to see why.
-            }
-            send(&sender, Message::Refresh);
-        });
     }
 }
 
@@ -1440,6 +1368,20 @@ impl From<anyhow::Error> for SyncFailure {
             Self::Failed(error_text(error))
         }
     }
+}
+
+/// Opens `repo`'s session, whose events go to the event loop through `sender`.
+fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Sender) -> Session {
+    let sender = sender.clone();
+    Session::open(repo, settings, fetched, move |event| {
+        let message = match event {
+            CoreEvent::Refreshed(snapshot) => {
+                Message::Refreshed(snapshot.map(|snapshot| *snapshot))
+            }
+            CoreEvent::Fetched => Message::FetchedInBackground,
+        };
+        send(&sender, message);
+    })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2438,63 +2380,6 @@ fn check_deletion(
     Ok(losses)
 }
 
-fn read_snapshot(
-    repo: &Mutex<Repo>,
-    git: &config::Git,
-    commit_limit: Option<usize>,
-) -> Result<Snapshot> {
-    let mut repo = lock(repo);
-    repo.reopen()?;
-    let workdir = repo.workdir().to_owned();
-    // Status, the slowest read, runs beside the others, on a repository of its own.
-    let (snapshot, commits) = std::thread::scope(|scope| -> Result<_> {
-        let status = scope.spawn(|| -> Result<Vec<poorgit_git::File>> {
-            let repo = Repo::open(&workdir)?;
-            let mut files = repo.status(git.rename_similarity_threshold)?;
-            if git.auto_stage_resolved_conflicts && repo.stage_resolved_conflicts(&files)? {
-                files = repo.status(git.rename_similarity_threshold)?;
-            }
-            Ok(files)
-        });
-        let refs = repo.refs()?;
-        let mut commits = repo.sequencer_commits()?;
-        commits.extend(repo.rebasing_commits()?);
-        commits.extend(repo.commits(
-            &refs,
-            commit_limit.unwrap_or(usize::MAX),
-            &git.main_branches,
-        )?);
-        let snapshot = Snapshot {
-            head: refs.head().clone(),
-            files: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit,
-            branches: repo.branches(&refs)?,
-            remotes: repo.remotes(&refs)?,
-            pushes_to_current: repo.pushes_to_current(),
-            updates_refs: repo.updates_refs(),
-            stash: repo.reflog("refs/stash")?,
-            reflog: repo.reflog("HEAD")?,
-            tags: repo.tags()?,
-            operation: repo.operation(),
-            rebased_branch: repo.rebased_branch(),
-            aborted_merge: repo.aborted_merge()?,
-            worktrees: repo.worktrees()?,
-            submodules: repo.submodules()?,
-        };
-        let files = status
-            .join()
-            .map_err(|_| anyhow::anyhow!("reading the status panicked"))??;
-        Ok((Snapshot { files, ..snapshot }, commits))
-    })?;
-    // Working out the graph of a long history takes a while, and needs no repository.
-    drop(repo);
-    Ok(Snapshot {
-        commits: commits.into(),
-        ..snapshot
-    })
-}
-
 fn start_render(
     pane: PaneId,
     commands: &Commands,
@@ -2621,6 +2506,8 @@ fn key(event: &KeyEvent) -> Option<Key> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use poorgit_diff::ChangeLine;
     use poorgit_git::test_support::git;
     use poorgit_git::{PatchText, RebaseStop};
@@ -2734,25 +2621,10 @@ mod tests {
     }
 
     #[test]
-    fn quits_while_fetching_in_the_background() -> Result<()> {
-        let (dir, repo) = repo_with("one\n", "one\n")?;
-        git(dir.path(), &["remote", "add", "origin", "."])?;
-        let slow = "touch fetching; sleep 3;";
-        git(dir.path(), &["config", "remote.origin.uploadpack", slow])?;
-        let runner = runner(repo);
-        assert_quits_during(|| runner.fetch_in_background())?;
-        assert!(dir.path().join("fetching").exists());
-        Ok(())
-    }
-
-    #[test]
     fn stops_waiting_for_a_credential_on_quitting() -> Result<()> {
         let (_dir, repo) = repo_with("one\n", "one\n")?;
         let (channel, mut requests) = mpsc::unbounded_channel();
-        let runner = Runner {
-            sender: Sender { channel, repo: 0 },
-            ..runner(repo)
-        };
+        let runner = runner_sending(repo, channel);
         let mut ask = runner.ask_for_credentials();
         let (answered, answers) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -2777,14 +2649,15 @@ mod tests {
     #[test]
     fn finds_the_editor_while_a_commits_hooks_run() -> Result<()> {
         let (_dir, repo) = repo_with("one\n", "two\n")?;
-        let repo = Arc::new(Mutex::new(repo));
         let (channel, mut receiver) = mpsc::unbounded_channel();
         let mut config = Config::default();
         config.os.edit = "edit {{filename}}".into();
         config.os.edit_in_terminal = Some(true);
+        config.git.auto_refresh = false;
+        config.git.auto_fetch = false;
         let sender = Sender { channel, repo: 0 };
         let mut runner = Runner::new(
-            repo.clone(),
+            repo,
             sender,
             &config,
             Forges::default(),
@@ -2793,6 +2666,7 @@ mod tests {
         );
         let runtime = tokio::runtime::Runtime::new()?;
         let _entered = runtime.enter();
+        let repo = runner.session.repo().clone();
         let _committing = lock(&repo);
         runner.run(Effect::Edit {
             paths: vec!["file1".into()],
@@ -3107,11 +2981,27 @@ mod tests {
 
     /// A runner of `repo` with the default config, whose messages go nowhere.
     fn runner(repo: Repo) -> Runner {
-        let (channel, _) = mpsc::unbounded_channel();
+        runner_sending(repo, mpsc::unbounded_channel().0)
+    }
+
+    /// A runner of `repo` with the default config, whose messages go to `channel`.
+    fn runner_sending(repo: Repo, channel: UnboundedSender<(u64, Message)>) -> Runner {
+        let sender = Sender { channel, repo: 0 };
+        // Without timers, which would need a runtime.
+        let settings = Settings {
+            git: config::Git {
+                auto_refresh: false,
+                auto_fetch: false,
+                ..config::Git::default()
+            },
+            refresher: config::Refresher::default(),
+        };
         Runner {
             commands: repo.commands(),
-            repo: Arc::new(Mutex::new(repo)),
-            sender: Sender { channel, repo: 0 },
+            session: open_session(repo, settings.clone(), FetchTimes::default(), &sender),
+            settings,
+            fetched: FetchTimes::default(),
+            sender,
             git: Arc::default(),
             os: Arc::default(),
             agents: Arc::default(),
@@ -3119,7 +3009,6 @@ mod tests {
             tab_width: 4,
             wrap_diffs: true,
             renders: Arc::default(),
-            limit_commits: true,
             credential_answer: Arc::default(),
             reviewing: Arc::default(),
             forges: Forges::default(),
@@ -3143,10 +3032,7 @@ mod tests {
         assert!(stopped.git(command).is_err());
 
         let (channel, mut messages) = mpsc::unbounded_channel();
-        let mut runner = Runner {
-            sender: Sender { channel, repo: 0 },
-            ..runner(Repo::open(stopped.dir.path())?)
-        };
+        let mut runner = runner_sending(Repo::open(stopped.dir.path())?, channel);
         let mut app = App::new("repo".into(), Config::default(), Background::Dark);
         let mut effects = app.update(Message::Rebased {
             op: RebaseOp::Step(operation, OperationStep::Continue),
@@ -3162,7 +3048,7 @@ mod tests {
             if !resolved && app.operation.is_some() {
                 std::fs::write(stopped.dir.path().join("untracked"), "precious")?;
                 std::fs::write(stopped.dir.path().join("file1"), "resolved")?;
-                runner.run(Effect::Refresh);
+                runner.run(Effect::Core(Command::Refresh));
                 resolved = true;
             }
             if let Some(Popup::Confirm { prompt, .. }) = &app.popup {
@@ -3226,10 +3112,7 @@ mod tests {
         std::fs::write(path.join("local.conf"), "mine\n")?;
         std::fs::write(path.join("file1"), "1\n2\n3\n4\nmine\n")?;
         let (channel, mut messages) = mpsc::unbounded_channel();
-        let mut runner = Runner {
-            sender: Sender { channel, repo: 0 },
-            ..runner(repo)
-        };
+        let mut runner = runner_sending(repo, channel);
         let checkout = BranchOp::Checkout("topic".into());
         let ignored = DiscardLoss::Ignored(vec!["local.conf".into()]);
         let answered = |stashes| {
@@ -3273,9 +3156,8 @@ mod tests {
         let (dir, repo) = repo_with("one\n", "one")?;
         let (channel, mut messages) = mpsc::unbounded_channel();
         let mut runner = Runner {
-            sender: Sender { channel, repo: 0 },
             state_path: Some(dir.path().join("file1").join("state.yml")),
-            ..runner(repo)
+            ..runner_sending(repo, channel)
         };
         runner.run(Effect::RememberCommandLog { hidden: true });
         let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
@@ -3294,9 +3176,8 @@ mod tests {
         git(dir.path(), &["commit", "-q", "--allow-empty", "-m", &long])?;
         let (channel, mut messages) = mpsc::unbounded_channel();
         let mut runner = Runner {
-            sender: Sender { channel, repo: 0 },
             wrap_diffs: false,
-            ..runner(repo)
+            ..runner_sending(repo, channel)
         };
         for (source, path, wraps) in [
             (
@@ -3699,41 +3580,6 @@ mod tests {
     }
 
     const TEN: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
-
-    #[tokio::test(start_paused = true)]
-    async fn fetches_at_startup_then_at_the_interval() {
-        let period = Duration::from_secs(60);
-        let repo = Path::new("repo");
-        let started = Instant::now();
-        let mut timer = FetchTimer::new(period);
-        timer.tick(repo).await;
-        assert_eq!(started.elapsed(), Duration::ZERO);
-        timer.tick(repo).await;
-        assert_eq!(started.elapsed(), period);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn fetches_a_repository_opened_unless_it_just_was() {
-        let period = Duration::from_secs(60);
-        let (repo, submodule) = (Path::new("repo"), Path::new("repo/submodule"));
-        let started = Instant::now();
-        let mut timer = FetchTimer::new(period);
-        timer.tick(repo).await;
-
-        tokio::time::advance(Duration::from_secs(20)).await;
-        timer.opened(submodule);
-        timer.tick(submodule).await;
-        assert_eq!(started.elapsed(), Duration::from_secs(20));
-
-        tokio::time::advance(Duration::from_secs(10)).await;
-        timer.opened(repo);
-        timer.tick(repo).await;
-        assert_eq!(
-            started.elapsed(),
-            Duration::from_secs(80),
-            "an interval after the last fetch"
-        );
-    }
 
     #[test]
     fn tells_messages_about_a_repository_left_from_the_one_open() -> Result<()> {
