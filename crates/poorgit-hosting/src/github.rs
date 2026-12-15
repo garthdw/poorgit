@@ -361,10 +361,15 @@ impl Forge for Gh {
 /// A `gh` that runs the shell `script`, kept in `dir`.
 #[cfg(all(test, unix))]
 pub(crate) fn fake_gh(dir: &std::path::Path, script: &str) -> Result<Gh> {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = dir.join("gh");
-    std::fs::write(&path, format!("#!/bin/sh\n{script}"))?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    // A child writes it: a test thread that forks while this process holds it open for writing
+    // passes that on, and Linux then refuses to run it ("Text file busy").
+    let written = Command::new("sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(&path)
+        .arg(format!("#!/bin/sh\n{script}"))
+        .status()?;
+    ensure!(written.success(), "couldn't write {}", path.display());
     Ok(Gh {
         program: path.into(),
         timeout: Duration::from_secs(5),
