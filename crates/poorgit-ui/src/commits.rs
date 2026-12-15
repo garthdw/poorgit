@@ -8,58 +8,11 @@ use std::collections::{HashMap, HashSet};
 use crate::theme::{Palette, Theme};
 use md5::{Digest as _, Md5};
 use poorgit_config::Background;
+use poorgit_core::todo_count;
 use poorgit_git::{Commit, CommitStatus, TodoCommand};
 use poorgit_graph::Graph;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-
-/// Commits read from the repository, with the graph worked out from them as they are read, off
-/// the UI thread, so that a frame only draws the rows it shows.
-#[derive(Debug, Default)]
-pub struct GraphedCommits {
-    pub commits: Vec<Commit>,
-    pub graph: Graph,
-    /// Where the local commits start, below the remote ones, if they are of two branches that
-    /// diverged.
-    pub local_from: Option<usize>,
-}
-
-impl GraphedCommits {
-    /// The commits that only the remote side of two branches has, and then those that only the
-    /// local side has, each with its own graph.
-    pub fn diverged(remote: Vec<Commit>, local: Vec<Commit>) -> Self {
-        let local_from = remote.len();
-        let Self {
-            mut commits,
-            mut graph,
-            ..
-        } = remote.into();
-        let local = Self::from(local);
-        commits.extend(local.commits);
-        graph.append(local.graph);
-        Self {
-            commits,
-            graph,
-            local_from: Some(local_from),
-        }
-    }
-}
-
-impl From<Vec<Commit>> for GraphedCommits {
-    fn from(commits: Vec<Commit>) -> Self {
-        // Todos get no graph, which they would only tangle, as in lazygit.
-        let graph = Graph::new(
-            commits[todo_count(&commits)..]
-                .iter()
-                .map(|commit| (commit.hash.as_str(), commit.parents.as_slice())),
-        );
-        Self {
-            commits,
-            graph,
-            local_from: None,
-        }
-    }
-}
 
 /// How the commits panel draws its lines, whichever commits it shows.
 #[derive(Clone, Copy)]
@@ -255,13 +208,6 @@ pub fn section_end(
         .map_or(commits.len().saturating_sub(1), |(index, _)| index)
 }
 
-fn todo_count(commits: &[Commit]) -> usize {
-    commits
-        .iter()
-        .position(|commit| !commit.is_todo())
-        .unwrap_or(commits.len())
-}
-
 /// The commits the hash and action columns are as wide as. Only todos have actions or lack a
 /// hash, so the first commit below them stands for the rest.
 fn widest(commits: &[Commit]) -> &[Commit] {
@@ -400,6 +346,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use poorgit_config::NerdFontsVersion;
+    use poorgit_core::GraphedCommits;
 
     fn options(theme: &Theme) -> LineOptions<'_> {
         LineOptions {

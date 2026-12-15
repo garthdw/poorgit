@@ -1,0 +1,162 @@
+//! What any of poorgit's frontends shows of a repository, read without a UI.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use anyhow::Result;
+use poorgit_config as config;
+use poorgit_git::{
+    Branch, Commit, File, Head, Operation, ReflogEntry, Remote, Repo, Submodule, Tag, Worktree,
+};
+use poorgit_graph::Graph;
+
+/// lazygit's `commitLimit`: how many commits are read until the user scrolls to them.
+pub const COMMIT_LIMIT: usize = 300;
+
+/// What a refresh reads from the repository.
+#[derive(Debug)]
+pub struct Snapshot {
+    pub head: Head,
+    pub files: Vec<File>,
+    pub commits: GraphedCommits,
+    /// The most commits a refresh reads, or `None` once it reads them all.
+    pub commit_limit: Option<usize>,
+    pub branches: Vec<Branch>,
+    pub remotes: Vec<Remote>,
+    /// Whether a branch with no upstream is pushed to one of the same name, as
+    /// `push.default: current` has it.
+    pub pushes_to_current: bool,
+    /// Whether a rebase moves the branches pointing at the commits it rebases, as
+    /// `rebase.updateRefs` has it.
+    pub updates_refs: bool,
+    /// The stash's entries, newest first.
+    pub stash: Vec<ReflogEntry>,
+    /// `HEAD`'s reflog, newest first.
+    pub reflog: Vec<ReflogEntry>,
+    pub tags: Vec<Tag>,
+    /// The rebase, merge or the like under way.
+    pub operation: Option<Operation>,
+    /// The branch the rebase under way rebases, which `HEAD` is detached from meanwhile.
+    pub rebased_branch: Option<String>,
+    /// The subject of a merge aborted in the rebase under way, which goes on without it.
+    pub aborted_merge: Option<String>,
+    pub worktrees: Vec<Worktree>,
+    pub submodules: Vec<Submodule>,
+}
+
+/// Commits read from the repository, with the graph worked out from them as they are read, off
+/// the UI thread, so that a frame only draws the rows it shows.
+#[derive(Debug, Default)]
+pub struct GraphedCommits {
+    pub commits: Vec<Commit>,
+    pub graph: Graph,
+    /// Where the local commits start, below the remote ones, if they are of two branches that
+    /// diverged.
+    pub local_from: Option<usize>,
+}
+
+impl GraphedCommits {
+    /// The commits that only the remote side of two branches has, and then those that only the
+    /// local side has, each with its own graph.
+    pub fn diverged(remote: Vec<Commit>, local: Vec<Commit>) -> Self {
+        let local_from = remote.len();
+        let Self {
+            mut commits,
+            mut graph,
+            ..
+        } = remote.into();
+        let local = Self::from(local);
+        commits.extend(local.commits);
+        graph.append(local.graph);
+        Self {
+            commits,
+            graph,
+            local_from: Some(local_from),
+        }
+    }
+}
+
+impl From<Vec<Commit>> for GraphedCommits {
+    fn from(commits: Vec<Commit>) -> Self {
+        // Todos get no graph, which they would only tangle, as in lazygit.
+        let graph = Graph::new(
+            commits[todo_count(&commits)..]
+                .iter()
+                .map(|commit| (commit.hash.as_str(), commit.parents.as_slice())),
+        );
+        Self {
+            commits,
+            graph,
+            local_from: None,
+        }
+    }
+}
+
+/// How many rebase todos `commits` starts with.
+pub fn todo_count(commits: &[Commit]) -> usize {
+    commits
+        .iter()
+        .position(|commit| !commit.is_todo())
+        .unwrap_or(commits.len())
+}
+
+/// Reads what a refresh shows, the first `commit_limit` commits, or all of them without one.
+pub fn read_snapshot(
+    repo: &Mutex<Repo>,
+    git: &config::Git,
+    commit_limit: Option<usize>,
+) -> Result<Snapshot> {
+    let mut repo = lock(repo);
+    repo.reopen()?;
+    let workdir = repo.workdir().to_owned();
+    // Status, the slowest read, runs beside the others, on a repository of its own.
+    let (snapshot, commits) = std::thread::scope(|scope| -> Result<_> {
+        let status = scope.spawn(|| -> Result<Vec<File>> {
+            let repo = Repo::open(&workdir)?;
+            let mut files = repo.status(git.rename_similarity_threshold)?;
+            if git.auto_stage_resolved_conflicts && repo.stage_resolved_conflicts(&files)? {
+                files = repo.status(git.rename_similarity_threshold)?;
+            }
+            Ok(files)
+        });
+        let refs = repo.refs()?;
+        let mut commits = repo.sequencer_commits()?;
+        commits.extend(repo.rebasing_commits()?);
+        commits.extend(repo.commits(
+            &refs,
+            commit_limit.unwrap_or(usize::MAX),
+            &git.main_branches,
+        )?);
+        let snapshot = Snapshot {
+            head: refs.head().clone(),
+            files: Vec::new(),
+            commits: GraphedCommits::default(),
+            commit_limit,
+            branches: repo.branches(&refs)?,
+            remotes: repo.remotes(&refs)?,
+            pushes_to_current: repo.pushes_to_current(),
+            updates_refs: repo.updates_refs(),
+            stash: repo.reflog("refs/stash")?,
+            reflog: repo.reflog("HEAD")?,
+            tags: repo.tags()?,
+            operation: repo.operation(),
+            rebased_branch: repo.rebased_branch(),
+            aborted_merge: repo.aborted_merge()?,
+            worktrees: repo.worktrees()?,
+            submodules: repo.submodules()?,
+        };
+        let files = status
+            .join()
+            .map_err(|_| anyhow::anyhow!("reading the status panicked"))??;
+        Ok((Snapshot { files, ..snapshot }, commits))
+    })?;
+    // Working out the graph of a long history takes a while, and needs no repository.
+    drop(repo);
+    Ok(Snapshot {
+        commits: commits.into(),
+        ..snapshot
+    })
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

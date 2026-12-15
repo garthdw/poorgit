@@ -19,6 +19,7 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
+use poorgit_core::{COMMIT_LIMIT, GraphedCommits, read_snapshot};
 use poorgit_diff::{CustomPatch, FileLines, Staging};
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
@@ -42,13 +43,12 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::app::{
-    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, CommentOn,
-    DiffRequest, DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message,
-    Mouse, OfDiff, PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, Source,
-    StashOp, SyncFailure, SyncOp, TagOp, Version, commit_status,
+    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, Checkout, CommentOn, DiffRequest,
+    DiscardOp, Effect, EntityStaging, IntoBranch, LeftWorktrees, MergePlan, Message, Mouse, OfDiff,
+    PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Source, StashOp, SyncFailure,
+    SyncOp, TagOp, Version, commit_status,
 };
 use crate::command_log;
-use crate::commits::GraphedCommits;
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
@@ -2436,63 +2436,6 @@ fn check_deletion(
         return Err(BranchFailure::Losing(losses));
     }
     Ok(losses)
-}
-
-fn read_snapshot(
-    repo: &Mutex<Repo>,
-    git: &config::Git,
-    commit_limit: Option<usize>,
-) -> Result<Snapshot> {
-    let mut repo = lock(repo);
-    repo.reopen()?;
-    let workdir = repo.workdir().to_owned();
-    // Status, the slowest read, runs beside the others, on a repository of its own.
-    let (snapshot, commits) = std::thread::scope(|scope| -> Result<_> {
-        let status = scope.spawn(|| -> Result<Vec<poorgit_git::File>> {
-            let repo = Repo::open(&workdir)?;
-            let mut files = repo.status(git.rename_similarity_threshold)?;
-            if git.auto_stage_resolved_conflicts && repo.stage_resolved_conflicts(&files)? {
-                files = repo.status(git.rename_similarity_threshold)?;
-            }
-            Ok(files)
-        });
-        let refs = repo.refs()?;
-        let mut commits = repo.sequencer_commits()?;
-        commits.extend(repo.rebasing_commits()?);
-        commits.extend(repo.commits(
-            &refs,
-            commit_limit.unwrap_or(usize::MAX),
-            &git.main_branches,
-        )?);
-        let snapshot = Snapshot {
-            head: refs.head().clone(),
-            files: Vec::new(),
-            commits: GraphedCommits::default(),
-            commit_limit,
-            branches: repo.branches(&refs)?,
-            remotes: repo.remotes(&refs)?,
-            pushes_to_current: repo.pushes_to_current(),
-            updates_refs: repo.updates_refs(),
-            stash: repo.reflog("refs/stash")?,
-            reflog: repo.reflog("HEAD")?,
-            tags: repo.tags()?,
-            operation: repo.operation(),
-            rebased_branch: repo.rebased_branch(),
-            aborted_merge: repo.aborted_merge()?,
-            worktrees: repo.worktrees()?,
-            submodules: repo.submodules()?,
-        };
-        let files = status
-            .join()
-            .map_err(|_| anyhow::anyhow!("reading the status panicked"))??;
-        Ok((Snapshot { files, ..snapshot }, commits))
-    })?;
-    // Working out the graph of a long history takes a while, and needs no repository.
-    drop(repo);
-    Ok(Snapshot {
-        commits: commits.into(),
-        ..snapshot
-    })
 }
 
 fn start_render(

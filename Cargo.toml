@@ -4,6 +4,7 @@ members = [
     "crates/poorgit-agents",
     "crates/poorgit-claude",
     "crates/poorgit-config",
+    "crates/poorgit-core",
     "crates/poorgit-diff",
     "crates/poorgit-filetree",
     "crates/poorgit-graph",
@@ -41,6 +42,7 @@ osc1717e = { git = "https://github.com/garthdw/osc1717e", tag = "v0.2.0" }
 poorgit-agents = { path = "crates/poorgit-agents" }
 poorgit-claude = { path = "crates/poorgit-claude" }
 poorgit-config = { path = "crates/poorgit-config" }
+poorgit-core = { path = "crates/poorgit-core" }
 poorgit-diff = { path = "crates/poorgit-diff" }
 poorgit-filetree = { path = "crates/poorgit-filetree" }
 poorgit-git = { path = "crates/poorgit-git" }

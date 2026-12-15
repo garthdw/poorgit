@@ -1,0 +1,16 @@
+[package]
+name = "poorgit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "poorgit's frontend-neutral core: the repository's state, read for any UI"
+
+[lib]
+path = "src/poorgit_core.rs"
+
+[dependencies]
+anyhow.workspace = true
+poorgit-config.workspace = true
+poorgit-git.workspace = true
+poorgit-graph.workspace = true

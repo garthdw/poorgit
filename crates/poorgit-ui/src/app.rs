@@ -9,6 +9,7 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     SplitDiff,
 };
+use poorgit_core::{COMMIT_LIMIT, GraphedCommits, Snapshot};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
@@ -36,7 +37,7 @@ use crate::Config;
 use crate::autoscroll::{Autoscroll, Tick};
 use crate::branches::{self, BranchColors, BranchLook};
 use crate::command_log::{self, CommandLog};
-use crate::commits::{self, GraphedCommits};
+use crate::commits;
 use crate::consumers::{ConsumersPopup, ConsumersRequest, Outcome};
 use crate::diffstat;
 use crate::icons::Icons;
@@ -874,43 +875,9 @@ const SQUASHING: &str = "Squashing";
 const FIXING_UP: &str = "Fixing up";
 const DROPPING: &str = "Dropping";
 
-/// lazygit's `commitLimit`: how many commits are read until the user scrolls to them.
-pub const COMMIT_LIMIT: usize = 300;
-
 /// lazygit's `loadAllCommitsMargin`: selecting a commit this near the last of those read
 /// reads the rest.
 const LOAD_ALL_COMMITS_MARGIN: usize = 100;
-
-/// What a refresh reads from the repository.
-#[derive(Debug)]
-pub struct Snapshot {
-    pub head: Head,
-    pub files: Vec<File>,
-    pub commits: GraphedCommits,
-    /// The most commits a refresh reads, or `None` once it reads them all.
-    pub commit_limit: Option<usize>,
-    pub branches: Vec<Branch>,
-    pub remotes: Vec<Remote>,
-    /// Whether a branch with no upstream is pushed to one of the same name, as
-    /// `push.default: current` has it.
-    pub pushes_to_current: bool,
-    /// Whether a rebase moves the branches pointing at the commits it rebases, as
-    /// `rebase.updateRefs` has it.
-    pub updates_refs: bool,
-    /// The stash's entries, newest first.
-    pub stash: Vec<ReflogEntry>,
-    /// `HEAD`'s reflog, newest first.
-    pub reflog: Vec<ReflogEntry>,
-    pub tags: Vec<Tag>,
-    /// The rebase, merge or the like under way.
-    pub operation: Option<Operation>,
-    /// The branch the rebase under way rebases, which `HEAD` is detached from meanwhile.
-    pub rebased_branch: Option<String>,
-    /// The subject of a merge aborted in the rebase under way, which goes on without it.
-    pub aborted_merge: Option<String>,
-    pub worktrees: Vec<Worktree>,
-    pub submodules: Vec<Submodule>,
-}
 
 /// The tab a repository switched to opens on, as lazygit's switch names the context to focus;
 /// without one, it opens as at startup.
