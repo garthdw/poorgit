@@ -2646,10 +2646,11 @@ fn cell_color(color: StyleColor) -> Color {
 mod tests {
     use super::*;
     use crate::app::tests::{empty_app, empty_snapshot};
-    use crate::app::{CommitsOf, Effect, Message, Mouse, RemoteBranches};
+    use crate::app::{Effect, Message, Mouse, RemoteBranches};
     use crate::keybindings::Key;
     use crate::list::RangeStart;
     use crate::reviews::Loaded;
+    use poorgit_core::CommitsOf;
     use poorgit_core::{GraphedCommits, Snapshot};
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{

@@ -11,12 +11,10 @@ use poorgit_git::{
     StashKind,
 };
 
-use poorgit_core::{BranchDeletion, BranchOp, Checkout, DiscardOp, LeftWorktrees};
+use poorgit_core::{BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees};
 use poorgit_hosting::pull_request::{Comment, Place, Reviewable, Thread, Verdict};
 
-use crate::app::{
-    Action, AmendTarget, CommentOn, CommitsOf, PatchToggle, RebaseOp, StashOp, SyncOp,
-};
+use crate::app::{Action, AmendTarget, CommentOn, PatchToggle, RebaseOp, StashOp, SyncOp};
 use crate::consumers::ConsumersPopup;
 use crate::list::Listed;
 use crate::pane;

@@ -10,7 +10,7 @@ use poorgit_config::{
     SplitDiff,
 };
 use poorgit_core::{
-    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command, DiscardOp,
+    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command, CommitsOf, DiscardOp,
     EntityStaging, GraphedCommits, LeftWorktrees, PaneFile, SelectedLines, Snapshot,
 };
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
@@ -7642,7 +7642,7 @@ impl App {
     /// the branches.
     fn open_branch_commits(&mut self) -> Vec<Effect> {
         self.selected_ref()
-            .map(|(reference, _)| CommitsOf::new(reference).open())
+            .map(|(reference, _)| open_commits(CommitsOf::new(reference)))
             .into_iter()
             .collect()
     }
@@ -9029,7 +9029,7 @@ impl App {
                 vec![]
             }
             Chosen::MergeTool => vec![Effect::MergeTool],
-            Chosen::ViewCommits(of) => vec![of.open()],
+            Chosen::ViewCommits(of) => vec![open_commits(of)],
             Chosen::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
             Chosen::Branch(op) => vec![Effect::Branch(op)],
             Chosen::Sync(op) => self.sync(op),
@@ -11637,41 +11637,12 @@ impl RemoteBranches {
     }
 }
 
-/// Which commits a `BranchCommits` shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitsOf {
-    /// The full ref name of the branch or tag they are of, such as `refs/heads/topic`.
-    pub reference: String,
-    /// The branch to show only what is on one of the two, by its full ref name.
-    pub diverged_from: Option<String>,
-}
-
-impl CommitsOf {
-    pub fn new(reference: impl Into<String>) -> Self {
-        Self {
-            reference: reference.into(),
-            diverged_from: None,
-        }
-    }
-
-    /// Shows the first of them.
-    fn open(self) -> Effect {
-        Effect::LoadBranchCommits {
-            of: self,
-            limit: Some(COMMIT_LIMIT),
-            reload: false,
-        }
-    }
-
-    fn name(&self) -> &str {
-        short_ref_name(&self.reference)
-    }
-
-    pub fn title(&self) -> String {
-        match &self.diverged_from {
-            None => self.name().to_owned(),
-            Some(other) => format!("{} <-> {}", self.name(), short_ref_name(other)),
-        }
+/// Shows the first commits `of` a branch or tag.
+fn open_commits(of: CommitsOf) -> Effect {
+    Effect::LoadBranchCommits {
+        of,
+        limit: Some(COMMIT_LIMIT),
+        reload: false,
     }
 }
 

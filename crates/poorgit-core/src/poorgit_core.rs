@@ -4,7 +4,7 @@ pub mod branches;
 mod session;
 pub mod staging;
 
-pub use branches::{BranchDeletion, BranchFailure, BranchOp, Checkout, LeftWorktrees};
+pub use branches::{BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees};
 pub use session::{Command, Event, FetchTimes, Session, Settings};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 

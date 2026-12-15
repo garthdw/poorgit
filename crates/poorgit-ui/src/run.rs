@@ -18,10 +18,8 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::branches::{check_deletion, delete_branches};
-use poorgit_core::{
-    BranchDeletion, Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session, Settings,
-};
+use poorgit_core::branches::{check_deletion, delete_branches, read_commits};
+use poorgit_core::{BranchDeletion, Command, Event as CoreEvent, FetchTimes, Session, Settings};
 use poorgit_diff::{CustomPatch, FileLines};
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, ByteSlice};
@@ -626,24 +624,7 @@ impl Runner {
                 Message::RemoteDone { op, result }
             }),
             Effect::LoadBranchCommits { of, limit, reload } => self.with_repo(move |repo, git| {
-                let result = repo
-                    .refs()
-                    .and_then(|refs| {
-                        let read = |reference, hidden| {
-                            let mains = &git.main_branches;
-                            let limit = limit.unwrap_or(usize::MAX);
-                            repo.ref_commits(&refs, reference, hidden, limit, mains)
-                        };
-                        Ok(match &of.diverged_from {
-                            None => read(&of.reference, None)?.into(),
-                            // Read apart, for neither side to crowd out the other.
-                            Some(other) => GraphedCommits::diverged(
-                                read(other, Some(&of.reference))?,
-                                read(&of.reference, Some(other))?,
-                            ),
-                        })
-                    })
-                    .map_err(error_text);
+                let result = read_commits(repo, git, &of, limit).map_err(error_text);
                 Message::BranchCommitsLoaded {
                     of,
                     limit,

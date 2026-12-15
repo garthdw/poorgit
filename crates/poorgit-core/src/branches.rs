@@ -1,10 +1,14 @@
-//! Checking out, creating, renaming and deleting branches, and adding worktrees.
+//! Checking out, creating, renaming and deleting branches, adding worktrees, and reading a
+//! branch's commits.
 
 use std::path::PathBuf;
 
-use poorgit_git::{ChangesInTheWay, DiscardLoss, NewUpstream, Repo, WouldLose, loses_more};
+use poorgit_config as config;
+use poorgit_git::{
+    ChangesInTheWay, DiscardLoss, NewUpstream, Repo, WouldLose, loses_more, short_ref_name,
+};
 
-use crate::error_text;
+use crate::{GraphedCommits, error_text};
 
 /// A change to the branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,4 +205,55 @@ pub fn check_deletion(
         return Err(BranchFailure::Losing(losses));
     }
     Ok(losses)
+}
+
+/// Which commits of a branch or tag a frontend shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitsOf {
+    /// The full ref name of the branch or tag they are of, such as `refs/heads/topic`.
+    pub reference: String,
+    /// The branch to show only what is on one of the two, by its full ref name.
+    pub diverged_from: Option<String>,
+}
+
+impl CommitsOf {
+    pub fn new(reference: impl Into<String>) -> Self {
+        Self {
+            reference: reference.into(),
+            diverged_from: None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        short_ref_name(&self.reference)
+    }
+
+    pub fn title(&self) -> String {
+        match &self.diverged_from {
+            None => self.name().to_owned(),
+            Some(other) => format!("{} <-> {}", self.name(), short_ref_name(other)),
+        }
+    }
+}
+
+/// The commits `of` a branch or tag, the first `limit` of them unless it is `None`.
+pub fn read_commits(
+    repo: &Repo,
+    git: &config::Git,
+    of: &CommitsOf,
+    limit: Option<usize>,
+) -> anyhow::Result<GraphedCommits> {
+    let refs = repo.refs()?;
+    let read = |reference, hidden| {
+        let limit = limit.unwrap_or(usize::MAX);
+        repo.ref_commits(&refs, reference, hidden, limit, &git.main_branches)
+    };
+    Ok(match &of.diverged_from {
+        None => read(&of.reference, None)?.into(),
+        // Read apart, for neither side to crowd out the other.
+        Some(other) => GraphedCommits::diverged(
+            read(other, Some(&of.reference))?,
+            read(&of.reference, Some(other))?,
+        ),
+    })
 }
