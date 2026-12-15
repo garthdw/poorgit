@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, stdout};
 use std::path::{Path, PathBuf};
@@ -19,7 +18,7 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::{Command, Event as CoreEvent, GraphedCommits, Session, Settings};
+use poorgit_core::{Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session, Settings};
 use poorgit_diff::{CustomPatch, FileLines, Staging};
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
@@ -40,7 +39,7 @@ use ratatui::DefaultTerminal;
 use ratatui::layout::Size;
 use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
-use tokio::time::{Instant, Interval, MissedTickBehavior};
+use tokio::time::MissedTickBehavior;
 
 use crate::app::{
     AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, Checkout, CommentOn, DiffRequest,
@@ -191,15 +190,6 @@ async fn event_loop(
         state_path,
     );
     let mut events = EventStream::new();
-    let refresher = &app.config.refresher;
-    let mut refresh = (app.config.git.auto_refresh && refresher.refresh_interval > 0).then(|| {
-        let period = Duration::from_secs(refresher.refresh_interval);
-        let mut interval = tokio::time::interval_at(Instant::now() + period, period);
-        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        interval
-    });
-    let mut fetch = (app.config.git.auto_fetch && refresher.fetch_interval > 0)
-        .then(|| FetchTimer::new(Duration::from_secs(refresher.fetch_interval)));
     let mut spinner = tokio::time::interval(view::SPINNER_RATE);
     spinner.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut effects = start(&mut app, terminal.size()?);
@@ -238,9 +228,6 @@ async fn event_loop(
                         runner.run(Effect::StopRender(PaneId::Secondary));
                         let name = repo_name(&opened);
                         runner.open(opened);
-                        if let Some(fetch) = &mut fetch {
-                            fetch.opened(runner.commands.workdir());
-                        }
                         app = App::new(name, app.config.clone(), app.background);
                         app.parent_repos = parents;
                         if let Some(tab) = open_on {
@@ -407,14 +394,9 @@ async fn event_loop(
                 }
                 message
             }
-            Some(_) = async { Some(refresh.as_mut()?.tick().await) } => Message::Refresh,
             // Only to draw the spinner's next frame.
             _ = spinner.tick(), if app.statuses.waiting() => {
                 redraw = true;
-                continue;
-            }
-            Some(_) = async { Some(fetch.as_mut()?.tick(runner.commands.workdir()).await) } => {
-                runner.fetch_in_background();
                 continue;
             }
         };
@@ -431,42 +413,6 @@ async fn event_loop(
     }
 }
 
-/// When to fetch in the background: at startup, then at an interval, as lazygit's
-/// `startBackgroundFetch`.
-struct FetchTimer {
-    interval: Interval,
-    /// When each repository was last fetched, by its working tree.
-    fetched: HashMap<PathBuf, Instant>,
-}
-
-impl FetchTimer {
-    fn new(period: Duration) -> Self {
-        let mut interval = tokio::time::interval(period);
-        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        Self {
-            interval,
-            fetched: HashMap::new(),
-        }
-    }
-
-    /// Waits until the repository at `workdir`, the one open, is to be fetched, giving the time.
-    async fn tick(&mut self, workdir: &Path) -> Instant {
-        self.interval.tick().await;
-        let now = Instant::now();
-        self.fetched.insert(workdir.to_owned(), now);
-        now
-    }
-
-    /// Has the repository at `workdir`, just opened in place of another, fetched at once, unless
-    /// it was within the interval, as lazygit's `onSwitchToNewRepo`.
-    fn opened(&mut self, workdir: &Path) {
-        let fetched = self.fetched.get(workdir);
-        if fetched.is_none_or(|fetched| fetched.elapsed() > self.interval.period()) {
-            self.interval.reset_immediately();
-        }
-    }
-}
-
 /// How long a popup that wasn't expected is shown before it takes keys.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
 
@@ -478,6 +424,7 @@ struct Runner {
     session: Session,
     /// What the sessions of the repositories opened in turn work by.
     settings: Settings,
+    fetched: FetchTimes,
     /// The repository's commands, to make without waiting for it while it is busy, as it is
     /// through a refresh or a commit's hooks.
     commands: Commands,
@@ -538,11 +485,14 @@ impl Runner {
     ) -> Self {
         let settings = Settings {
             git: config.git.clone(),
+            refresher: config.refresher.clone(),
         };
+        let fetched = FetchTimes::default();
         Self {
             commands: repo.commands(),
-            session: open_session(repo, settings.clone(), &sender),
+            session: open_session(repo, settings.clone(), fetched.clone(), &sender),
             settings,
+            fetched,
             sender,
             git: Arc::new(config.git.clone()),
             os: Arc::new(config.os.clone()),
@@ -562,7 +512,12 @@ impl Runner {
     fn open(&mut self, repo: Repo) {
         self.commands = repo.commands();
         self.sender = self.sender.next();
-        self.session = open_session(repo, self.settings.clone(), &self.sender);
+        self.session = open_session(
+            repo,
+            self.settings.clone(),
+            self.fetched.clone(),
+            &self.sender,
+        );
     }
 
     /// Runs `job` on a blocking thread with the repository locked, and sends the message it
@@ -1280,26 +1235,6 @@ impl Runner {
         .await
         .map_err(|error| error.to_string())?
     }
-
-    /// Fetches without asking for credentials, then refreshes, as lazygit's background fetch
-    /// does: a fetch that would need them is stopped.
-    fn fetch_in_background(&self) {
-        let repo = self.session.repo().clone();
-        let sender = self.sender.clone();
-        let fetch_all = self.git.fetch_all;
-        spawn_detached(move || {
-            // As lazygit's `FetchBackgroundCmdObj`, which isn't logged.
-            let command = GitCommand {
-                logged: false,
-                ..lock(&repo).fetch_command(fetch_all)
-            };
-            if command.run_with_credentials(|_| None).is_err() {
-                // As lazygit, a background fetch that fails, offline say, says nothing: the
-                // next one may succeed, and the user can fetch to see why.
-            }
-            send(&sender, Message::Refresh);
-        });
-    }
 }
 
 /// The command that opens `paths`, which are relative to the working tree unless absolute. It is
@@ -1436,9 +1371,9 @@ impl From<anyhow::Error> for SyncFailure {
 }
 
 /// Opens `repo`'s session, whose events go to the event loop through `sender`.
-fn open_session(repo: Repo, settings: Settings, sender: &Sender) -> Session {
+fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Sender) -> Session {
     let sender = sender.clone();
-    Session::open(repo, settings, move |event| {
+    Session::open(repo, settings, fetched, move |event| {
         let message = match event {
             CoreEvent::Refreshed(snapshot) => Message::Refreshed(snapshot),
         };
@@ -2568,6 +2503,8 @@ fn key(event: &KeyEvent) -> Option<Key> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use poorgit_diff::ChangeLine;
     use poorgit_git::test_support::git;
     use poorgit_git::{PatchText, RebaseStop};
@@ -2681,18 +2618,6 @@ mod tests {
     }
 
     #[test]
-    fn quits_while_fetching_in_the_background() -> Result<()> {
-        let (dir, repo) = repo_with("one\n", "one\n")?;
-        git(dir.path(), &["remote", "add", "origin", "."])?;
-        let slow = "touch fetching; sleep 3;";
-        git(dir.path(), &["config", "remote.origin.uploadpack", slow])?;
-        let runner = runner(repo);
-        assert_quits_during(|| runner.fetch_in_background())?;
-        assert!(dir.path().join("fetching").exists());
-        Ok(())
-    }
-
-    #[test]
     fn stops_waiting_for_a_credential_on_quitting() -> Result<()> {
         let (_dir, repo) = repo_with("one\n", "one\n")?;
         let (channel, mut requests) = mpsc::unbounded_channel();
@@ -2725,6 +2650,8 @@ mod tests {
         let mut config = Config::default();
         config.os.edit = "edit {{filename}}".into();
         config.os.edit_in_terminal = Some(true);
+        config.git.auto_refresh = false;
+        config.git.auto_fetch = false;
         let sender = Sender { channel, repo: 0 };
         let mut runner = Runner::new(
             repo,
@@ -3057,10 +2984,20 @@ mod tests {
     /// A runner of `repo` with the default config, whose messages go to `channel`.
     fn runner_sending(repo: Repo, channel: UnboundedSender<(u64, Message)>) -> Runner {
         let sender = Sender { channel, repo: 0 };
+        // Without timers, which would need a runtime.
+        let settings = Settings {
+            git: config::Git {
+                auto_refresh: false,
+                auto_fetch: false,
+                ..config::Git::default()
+            },
+            refresher: config::Refresher::default(),
+        };
         Runner {
             commands: repo.commands(),
-            session: open_session(repo, Settings::default(), &sender),
-            settings: Settings::default(),
+            session: open_session(repo, settings.clone(), FetchTimes::default(), &sender),
+            settings,
+            fetched: FetchTimes::default(),
             sender,
             git: Arc::default(),
             os: Arc::default(),
@@ -3640,41 +3577,6 @@ mod tests {
     }
 
     const TEN: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
-
-    #[tokio::test(start_paused = true)]
-    async fn fetches_at_startup_then_at_the_interval() {
-        let period = Duration::from_secs(60);
-        let repo = Path::new("repo");
-        let started = Instant::now();
-        let mut timer = FetchTimer::new(period);
-        timer.tick(repo).await;
-        assert_eq!(started.elapsed(), Duration::ZERO);
-        timer.tick(repo).await;
-        assert_eq!(started.elapsed(), period);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn fetches_a_repository_opened_unless_it_just_was() {
-        let period = Duration::from_secs(60);
-        let (repo, submodule) = (Path::new("repo"), Path::new("repo/submodule"));
-        let started = Instant::now();
-        let mut timer = FetchTimer::new(period);
-        timer.tick(repo).await;
-
-        tokio::time::advance(Duration::from_secs(20)).await;
-        timer.opened(submodule);
-        timer.tick(submodule).await;
-        assert_eq!(started.elapsed(), Duration::from_secs(20));
-
-        tokio::time::advance(Duration::from_secs(10)).await;
-        timer.opened(repo);
-        timer.tick(repo).await;
-        assert_eq!(
-            started.elapsed(),
-            Duration::from_secs(80),
-            "an interval after the last fetch"
-        );
-    }
 
     #[test]
     fn tells_messages_about_a_repository_left_from_the_one_open() -> Result<()> {

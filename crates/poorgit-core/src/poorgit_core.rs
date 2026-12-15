@@ -2,7 +2,7 @@
 
 mod session;
 
-pub use session::{Command, Event, Session, Settings};
+pub use session::{Command, Event, FetchTimes, Session, Settings};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
