@@ -656,11 +656,8 @@ pub enum Message {
     Autoscroll(u64),
     /// Text the terminal pasted.
     Paste(String),
-    /// Everything was staged, or why it couldn't be, on the way to committing `then`.
-    StagedAll {
-        then: Commit,
-        result: Result<(), String>,
-    },
+    /// Everything was staged, or why it couldn't be, on the way to committing.
+    StagedAll(Result<(), String>),
     /// The files with unstaged changes to stage before continuing `operation`, or why they
     /// couldn't be found.
     UnstagedFound {
@@ -1566,8 +1563,8 @@ pub enum Effect {
         renderer: usize,
         stagings: Vec<EntityStaging>,
     },
-    /// Stages every change, then commits `then`.
-    StageAll(Commit),
+    /// Stages every change, on the way to committing.
+    StageAll,
     /// Stages these files, or unstages them if there is nothing left to stage.
     ToggleStaged(Vec<File>),
     /// Finds the files with unstaged changes, to stage before continuing this.
@@ -1633,7 +1630,7 @@ impl Effect {
                 | Self::PlanRebase { .. }
                 | Self::PlanUpstreamOptions(_)
                 | Self::LoadCommitMessage { .. }
-                | Self::StageAll(_)
+                | Self::StageAll
                 | Self::FindConsumers(_)
         )
     }
@@ -1779,6 +1776,8 @@ pub struct App {
     search_history: HashMap<Searched, Vec<String>>,
     /// What opens once the popup in use is closed.
     waiting: VecDeque<Waiting>,
+    /// The commit to start once everything has been staged for it.
+    commit_once_staged: Option<Commit>,
     /// What worked out the menu in use.
     planned: Option<Effect>,
     /// The summary and description of a commit message popup closed without committing, to
@@ -1863,6 +1862,7 @@ impl App {
             awaited_match: None,
             search_history: HashMap::new(),
             waiting: VecDeque::new(),
+            commit_once_staged: None,
             planned: None,
             preserved_message: (String::new(), String::new()),
             quit: false,
@@ -2135,14 +2135,13 @@ impl App {
             }
             Message::Paste(_) if self.popup_read != self.popups_opened => {}
             Message::Paste(text) => return self.paste(&text),
-            Message::StagedAll { then, result } => {
+            Message::StagedAll(result) => {
                 let mut effects = match result {
-                    // Asked for twice.
-                    Ok(()) if matches!(&self.popup, Some(Popup::CommitMessage(popup)) if matches!(popup.purpose, Purpose::Commit { .. })) =>
-                    {
-                        vec![]
-                    }
-                    Ok(()) => self.start_commit(then),
+                    Ok(()) => match self.commit_once_staged.take() {
+                        Some(then) => self.start_commit(then),
+                        // Asked for twice, and the first has started the commit.
+                        None => vec![],
+                    },
                     Err(error) => {
                         self.notice = Some(error);
                         vec![]
@@ -8525,6 +8524,11 @@ impl App {
         self.statuses.on(&Item::Branch(name.to_owned()))
     }
 
+    fn stage_all_then(&mut self, commit: Commit) -> Vec<Effect> {
+        self.commit_once_staged = Some(commit);
+        vec![Effect::StageAll]
+    }
+
     /// Commits as `commit` says, as lazygit's `WithEnsureCommittableFiles` does: with nothing
     /// staged, it stages everything first, asking unless `gui.skipNoStagedFilesWarning`.
     fn commit(&mut self, commit: Commit) -> Vec<Effect> {
@@ -8536,7 +8540,7 @@ impl App {
             return self.start_commit(commit);
         }
         if self.config.gui.skip_no_staged_files_warning {
-            return vec![Effect::StageAll(commit)];
+            return self.stage_all_then(commit);
         }
         self.confirm(
             "No files staged",
@@ -9000,7 +9004,7 @@ impl App {
     fn confirmed(&mut self, then: Confirmed) -> Vec<Effect> {
         match then {
             Confirmed::Commit(commit) => self.commit(commit),
-            Confirmed::StageAllThen(commit) => vec![Effect::StageAll(commit)],
+            Confirmed::StageAllThen(commit) => self.stage_all_then(commit),
             Confirmed::DeleteBranches(deletion) => self.delete(deletion),
             Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
             Confirmed::Checkout(checkout) => {
@@ -16027,18 +16031,17 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "c");
         assert!(matches!(app.popup, Some(Popup::Confirm { .. })));
+        assert_eq!(key(&mut app, "<enter>"), [Effect::StageAll]);
         assert_eq!(
-            key(&mut app, "<enter>"),
-            [Effect::StageAll(Commit::Message { skip_hooks: false })]
-        );
-        assert_eq!(
-            app.update(Message::StagedAll {
-                then: Commit::Message { skip_hooks: false },
-                result: Ok(()),
-            }),
+            app.update(Message::StagedAll(Ok(()))),
             [Effect::Core(Command::Refresh)]
         );
         assert!(commit_popup(&app).is_some());
+        assert_eq!(
+            app.update(Message::StagedAll(Ok(()))),
+            [Effect::Core(Command::Refresh)],
+            "asked for twice, the commit is started once"
+        );
 
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "c");
@@ -16052,11 +16055,8 @@ diff --git a/file1 b/file1
         app.update(Message::Key(
             Key::parse("<esc>").unwrap_or_else(|| panic!()),
         ));
-        assert_eq!(
-            key(&mut app, "C"),
-            [Effect::StageAll(Commit::InEditor)],
-            "without asking"
-        );
+        assert_eq!(key(&mut app, "C"), [Effect::StageAll], "without asking");
+        assert_eq!(app.commit_once_staged, Some(Commit::InEditor));
     }
 
     #[test]

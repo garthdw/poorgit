@@ -17,10 +17,22 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | --- | --- |
 | `Refresh` | `Refreshed`, with the `Snapshot` read, or why it couldn't be read |
 | `LoadAllCommits` | `Refreshed`; every refresh after it reads every commit, rather than the first `COMMIT_LIMIT` |
+| `Stage`, `StageEntities` | `Staged`, with the warnings an `entityPatchCommand` gave, or why it failed |
+| `ToggleStaged` | `Started`, saying whether it stages or unstages, then `Staged` |
+| `StageAll` | `StagedAll` |
+| `Discard` | `Discarded`, after `Started` if it went ahead |
 
 A callback, rather than a channel, lets each frontend choose where events go. The TUI's sends them to its run loop as messages, tagged with the repository open, so that those of a repository switched away from are dropped. Tests send them to a channel.
 
 The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its panels.
+
+`Started` carries the action as lazygit's command log words it, such as `Apply patch`, for the TUI to show in its command log above the git commands that follow.
+
+## Losses to accept
+
+`Command::Discard` carries a `DiscardOp` and the `DiscardLoss`es already `accepted`. When the op would lose more than that, the session does nothing and answers `Discarded` with what it would lose. The frontend asks the user, then sends the same op again with those losses accepted. The session keeps no state between the two, so a frontend that drops the question loses nothing. Discarding lines asks first whenever `ask` says so, and refuses to go ahead if the lines are no longer those that were accepted.
+
+Staging and discarding live in `poorgit_core::staging`, which a frontend can also call directly with a `Repo`.
 
 ## Timers
 
@@ -35,4 +47,6 @@ Dropping a session stops its timers. Opening another repository drops the old se
 
 ## What the TUI still does
 
-Every effect other than a refresh still runs in `poorgit-ui`'s run loop, against `Session::repo`. Moving those into commands is the next steps of #52.
+Every effect other than refreshing, staging and discarding still runs in `poorgit-ui`'s run loop, against `Session::repo`. Moving those into commands is the next steps of #52.
+
+The TUI keeps what a command is on the way to: `App` holds the commit to start once `StageAll` is answered.

@@ -155,6 +155,25 @@ pub fn stage(repo: &Repo, git: &config::Git, files: &[SelectedLines]) -> Result<
     Ok(())
 }
 
+/// Stages the changes of the files `shown`, or unstages them if there is nothing left to stage,
+/// saying which with `started`.
+pub fn toggle_staged(
+    repo: &Repo,
+    git: &config::Git,
+    shown: &[File],
+    started: impl FnOnce(&'static str),
+) -> Result<()> {
+    let files = repo.changes_to(shown, git.rename_similarity_threshold)?;
+    let stageable = repo.stageable(&files)?;
+    if stageable.is_empty() {
+        started("Unstage file");
+        repo.unstage_files(&files)
+    } else {
+        started("Stage file");
+        repo.stage_files(&stageable)
+    }
+}
+
 /// What discarding the lines of `files` from the working tree takes.
 struct LinesDiscard {
     /// Makes the changes to discard.

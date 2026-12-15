@@ -7,19 +7,39 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use poorgit_config as config;
-use poorgit_git::{GitCommand, Repo};
+use poorgit_git::{DiscardLoss, File, GitCommand, Repo};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
+use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
 use crate::{COMMIT_LIMIT, Snapshot, lock, read_snapshot};
 
 /// What a frontend asks of its session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Reads the repository's state again, answered by `Event::Refreshed`.
     Refresh,
     /// Refreshes, reading every commit from now on rather than the first `COMMIT_LIMIT`.
     LoadAllCommits,
+    /// Stages these lines, or unstages those on the staged side, answered by `Event::Staged`.
+    Stage(Vec<SelectedLines>),
+    /// Stages `stagings` with the `entityPatchCommand` of the diff renderer at index `renderer`,
+    /// answered by `Event::Staged` with the warnings it gave.
+    StageEntities {
+        renderer: usize,
+        stagings: Vec<EntityStaging>,
+    },
+    /// Stages these files, or unstages them if there is nothing left to stage, answered by
+    /// `Event::Started` and then `Event::Staged`.
+    ToggleStaged(Vec<File>),
+    /// Stages every change, answered by `Event::StagedAll`.
+    StageAll,
+    /// Does `op` unless it would lose more than is `accepted`, answered by `Event::Discarded`,
+    /// after `Event::Started` if it went ahead.
+    Discard {
+        op: DiscardOp,
+        accepted: Vec<DiscardLoss>,
+    },
 }
 
 /// What a session tells its frontend.
@@ -29,6 +49,18 @@ pub enum Event {
     Refreshed(Result<Box<Snapshot>, String>),
     /// The background fetch finished, whether or not it succeeded, and its refresh follows.
     Fetched,
+    /// A command began changing the repository, as lazygit's command log words the action.
+    Started(&'static str),
+    /// Staging finished with the warnings it gave, or why it failed.
+    Staged(Result<Vec<String>, String>),
+    /// Everything was staged, or why it couldn't be.
+    StagedAll(Result<(), String>),
+    /// `op` was done, or it wasn't because it would lose what it gives, which the frontend may
+    /// send again as accepted; or why it failed.
+    Discarded {
+        op: DiscardOp,
+        result: Result<Vec<DiscardLoss>, String>,
+    },
 }
 
 /// The settings a session works by.
@@ -126,6 +158,33 @@ impl Session {
                 self.shared.limit_commits.store(false, Ordering::Relaxed);
                 self.shared.refresh();
             }
+            Command::Stage(files) => self.shared.run(move |shared, repo| {
+                let staged = staging::stage(repo, &shared.git, &files).map(|()| Vec::new());
+                Event::Staged(staged.map_err(error_text))
+            }),
+            Command::StageEntities { renderer, stagings } => {
+                self.shared.run(move |shared, repo| {
+                    let staged = staging::stage_entities(repo, &shared.git, renderer, &stagings);
+                    Event::Staged(staged.map_err(error_text))
+                })
+            }
+            Command::ToggleStaged(shown) => self.shared.run(move |shared, repo| {
+                let started = |action| (shared.on_event)(Event::Started(action));
+                let staged = staging::toggle_staged(repo, &shared.git, &shown, started);
+                Event::Staged(staged.map(|()| Vec::new()).map_err(error_text))
+            }),
+            Command::StageAll => {
+                self.shared
+                    .run(|_, repo| Event::StagedAll(repo.stage_all().map_err(error_text)));
+            }
+            Command::Discard { op, accepted } => self.shared.run(move |shared, repo| {
+                let started = || (shared.on_event)(Event::Started(op.action()));
+                let result = staging::discard(repo, &shared.git, &op, &accepted, started);
+                Event::Discarded {
+                    result: result.map_err(error_text),
+                    op,
+                }
+            }),
         }
     }
 
@@ -149,7 +208,21 @@ fn every(start: Instant, period: Duration) -> Interval {
     interval
 }
 
+fn error_text(error: anyhow::Error) -> String {
+    format!("{error:#}")
+}
+
 impl Shared {
+    /// Runs `job` on the repository, off the runtime's threads, and tells the frontend what it
+    /// gives.
+    fn run(self: &Arc<Self>, job: impl FnOnce(&Self, &Repo) -> Event + Send + 'static) {
+        let shared = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let event = job(&shared, &lock(&shared.repo));
+            (shared.on_event)(event);
+        });
+    }
+
     fn refresh(self: &Arc<Self>) {
         let shared = self.clone();
         tokio::task::spawn_blocking(move || shared.refresh_now());
@@ -162,7 +235,7 @@ impl Shared {
             .then_some(COMMIT_LIMIT);
         let snapshot = read_snapshot(&self.repo, &self.git, commit_limit)
             .map(Box::new)
-            .map_err(|error| format!("{error:#}"));
+            .map_err(error_text);
         (self.on_event)(Event::Refreshed(snapshot));
     }
 
@@ -194,9 +267,11 @@ mod tests {
     use std::process::Stdio;
     use std::time::Duration;
 
+    use crate::PaneFile;
     use anyhow::{Context as _, Result};
-    use poorgit_git::Head;
+    use poorgit_diff::ChangeLine;
     use poorgit_git::test_support::{git, git_command};
+    use poorgit_git::{DiffSide, Head};
     use pretty_assertions::assert_eq;
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -445,6 +520,132 @@ mod tests {
         drop(runtime);
         assert!(quitting.elapsed() < Duration::from_secs(2));
         assert!(dir.path().join("fetching").exists());
+        Ok(())
+    }
+
+    /// A repository with `file1` committed as `before`, then changed to `after`.
+    fn repo_with_file(before: &str, after: &str) -> Result<tempfile::TempDir> {
+        let dir = repo_with_commits(1)?;
+        std::fs::write(dir.path().join("file1"), before)?;
+        git(dir.path(), &["add", "file1"])?;
+        git(dir.path(), &["commit", "-q", "-m", "file1"])?;
+        std::fs::write(dir.path().join("file1"), after)?;
+        Ok(dir)
+    }
+
+    fn unstaged_lines(lines: &[u32]) -> Vec<SelectedLines> {
+        let lines = lines.iter().map(|&line| ChangeLine {
+            line,
+            deleted: false,
+        });
+        vec![SelectedLines {
+            file: PaneFile {
+                path: "file1".into(),
+                previous_path: None,
+                side: DiffSide::Unstaged,
+            },
+            lines: lines.collect(),
+        }]
+    }
+
+    fn index(dir: &tempfile::TempDir) -> Result<String> {
+        git(dir.path(), &["show", ":file1"])
+    }
+
+    #[tokio::test]
+    async fn stages_lines() -> Result<()> {
+        let dir = repo_with_file("one\n", "one\ntwo\nthree\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::Stage(unstaged_lines(&[2])));
+
+        let staged = next(&mut events).await?;
+        assert!(
+            matches!(&staged, Event::Staged(Ok(warnings)) if warnings.is_empty()),
+            "{staged:?}"
+        );
+        assert_eq!(index(&dir)?, "one\ntwo\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn toggles_whether_files_are_staged() -> Result<()> {
+        let dir = repo_with_file("one\n", "two\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Refresh);
+        let files = refreshed(&mut events).await?.files;
+
+        for (action, in_index) in [("Stage file", "two\n"), ("Unstage file", "one\n")] {
+            session.send(Command::ToggleStaged(files.clone()));
+            let started = next(&mut events).await?;
+            assert!(
+                matches!(started, Event::Started(started) if started == action),
+                "{started:?}"
+            );
+            let staged = next(&mut events).await?;
+            assert!(matches!(staged, Event::Staged(Ok(_))), "{staged:?}");
+            assert_eq!(index(&dir)?, in_index);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stages_everything() -> Result<()> {
+        let dir = repo_with_file("one\n", "two\n")?;
+        std::fs::write(dir.path().join("new"), "new\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::StageAll);
+
+        let staged = next(&mut events).await?;
+        assert!(matches!(staged, Event::StagedAll(Ok(()))), "{staged:?}");
+        assert_eq!(
+            git(dir.path(), &["status", "--short"])?,
+            "M  file1\nA  new\n"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn discards_once_what_it_loses_is_accepted() -> Result<()> {
+        let dir = repo_with_file("one\n", "one\ntwo\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let op = DiscardOp::Lines {
+            files: unstaged_lines(&[2]),
+            ask: true,
+        };
+
+        session.send(Command::Discard {
+            op: op.clone(),
+            accepted: Vec::new(),
+        });
+        let Event::Discarded {
+            result: Ok(losses), ..
+        } = next(&mut events).await?
+        else {
+            anyhow::bail!("not asked what it loses");
+        };
+        assert!(!losses.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("file1"))?,
+            "one\ntwo\n"
+        );
+
+        session.send(Command::Discard {
+            op: op.clone(),
+            accepted: losses,
+        });
+        let started = next(&mut events).await?;
+        assert!(
+            matches!(started, Event::Started("Apply patch")),
+            "{started:?}"
+        );
+        let discarded = next(&mut events).await?;
+        assert!(
+            matches!(&discarded, Event::Discarded { op: done, result: Ok(losses) } if *done == op && losses.is_empty()),
+            "{discarded:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.path().join("file1"))?, "one\n");
         Ok(())
     }
 }

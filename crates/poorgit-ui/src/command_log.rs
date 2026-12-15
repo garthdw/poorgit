@@ -224,7 +224,7 @@ pub fn action(effect: &Effect) -> Option<String> {
         Effect::SetGithubBaseRemote(_) => "Select base repository for pull requests",
         // Lines of a diff, staged or unstaged, as lazygit's staging logs them.
         Effect::Stage(_) | Effect::StageEntities { .. } => "Apply patch",
-        Effect::StageAll(_) => "Stage all files",
+        Effect::StageAll => "Stage all files",
         Effect::Commit { .. } | Effect::CommitInEditor => "Commit",
         Effect::Amend => "Amend commit",
         Effect::RewordHeadInEditor => "Reword commit",

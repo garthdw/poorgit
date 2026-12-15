@@ -18,7 +18,6 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::staging::{discard, stage, stage_entities};
 use poorgit_core::{Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session, Settings};
 use poorgit_diff::{CustomPatch, FileLines};
 use poorgit_git::DiffSide;
@@ -653,15 +652,7 @@ impl Runner {
                 }
             }),
             Effect::Discard { op, accepted } => {
-                let sender = self.sender.clone();
-                self.with_repo(move |repo, git| {
-                    let started = || {
-                        let action = op.action();
-                        send(&sender, Message::ActionStarted(action));
-                    };
-                    let result = discard(repo, git, &op, &accepted, started).map_err(error_text);
-                    Message::Discarded { op, result }
-                });
+                self.session.send(Command::Discard { op, accepted })
             }
             Effect::CheckMarkedBase(hash) => self.with_repo(move |repo, _| {
                 let in_branch = repo.is_in_head(&hash).map_err(error_text);
@@ -879,35 +870,13 @@ impl Runner {
                 slot.generation += 1;
                 slot.current = None;
             }
-            Effect::Stage(files) => self.with_repo(move |repo, git| {
-                let staged = stage(repo, git, &files).map(|()| Vec::new());
-                Message::Staged(staged.map_err(error_text))
-            }),
-            Effect::StageEntities { renderer, stagings } => self.with_repo(move |repo, git| {
-                let staged = stage_entities(repo, git, renderer, &stagings);
-                Message::Staged(staged.map_err(error_text))
-            }),
-            Effect::ToggleStaged(shown) => {
-                let sender = self.sender.clone();
-                self.with_repo(move |repo, git| {
-                    let toggle = || -> Result<()> {
-                        let files = repo.changes_to(&shown, git.rename_similarity_threshold)?;
-                        let stageable = repo.stageable(&files)?;
-                        if stageable.is_empty() {
-                            send(&sender, Message::ActionStarted("Unstage file"));
-                            repo.unstage_files(&files)
-                        } else {
-                            send(&sender, Message::ActionStarted("Stage file"));
-                            repo.stage_files(&stageable)
-                        }
-                    };
-                    Message::Staged(toggle().map(|()| Vec::new()).map_err(error_text))
-                })
+            Effect::Stage(files) => self.session.send(Command::Stage(files)),
+            Effect::StageEntities { renderer, stagings } => {
+                self.session
+                    .send(Command::StageEntities { renderer, stagings });
             }
-            Effect::StageAll(then) => self.with_repo(move |repo, _| {
-                let result = repo.stage_all().map_err(error_text);
-                Message::StagedAll { then, result }
-            }),
+            Effect::ToggleStaged(shown) => self.session.send(Command::ToggleStaged(shown)),
+            Effect::StageAll => self.session.send(Command::StageAll),
             Effect::FindUnstaged(operation) => self.with_repo(move |repo, _| {
                 let result = repo.unstaged_files().map_err(error_text);
                 Message::UnstagedFound { operation, result }
@@ -1378,6 +1347,10 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
                 Message::Refreshed(snapshot.map(|snapshot| *snapshot))
             }
             CoreEvent::Fetched => Message::FetchedInBackground,
+            CoreEvent::Started(action) => Message::ActionStarted(action),
+            CoreEvent::Staged(result) => Message::Staged(result),
+            CoreEvent::StagedAll(result) => Message::StagedAll(result),
+            CoreEvent::Discarded { op, result } => Message::Discarded { op, result },
         };
         send(&sender, message);
     })
