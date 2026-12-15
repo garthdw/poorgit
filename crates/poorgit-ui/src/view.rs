@@ -2908,6 +2908,7 @@ mod tests {
                 state: State::Open,
                 checks: Some(Checks::Success),
                 url: "https://github.com/me/repo/pull/7".into(),
+                provider: poorgit_hosting::Provider::GitHub,
             },
             author: "contributor".into(),
             body: "Adds <!-- a hint -->it.".into(),

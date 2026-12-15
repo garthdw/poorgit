@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poorgit_config::{ColorPatterns, Palette, Theme};
-use poorgit_hosting::github;
+use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request::{Checks, PullRequest, State};
 
 use crate::icons::Icons;
@@ -158,6 +158,7 @@ pub fn checks_presentation(
 /// request, the checks' to its checks.
 pub fn pull_request_header(
     pull_request: &PullRequest,
+    forges: &Forges,
     palette: &Palette,
     icons: Option<Icons>,
 ) -> String {
@@ -184,10 +185,10 @@ pub fn pull_request_header(
     if let Some(checks) = pull_request.checks {
         let (icon, words, color) = checks_presentation(checks, palette);
         let text = format!("{icon} {words}").with(color.into_crossterm());
-        parts.push(hyperlink(
-            &text.to_string(),
-            &github::checks_url(pull_request),
-        ));
+        parts.push(match forges.get(pull_request.provider) {
+            Some(forge) => hyperlink(&text.to_string(), &forge.checks_url(pull_request)),
+            None => text.to_string(),
+        });
     }
     let number = format!("#{}", pull_request.number).with(palette.cyan.into_crossterm());
     parts.push(hyperlink(
@@ -514,6 +515,7 @@ mod tests {
             state,
             checks,
             url: "https://github.com/owner/repo/pull/5871".into(),
+            provider: poorgit_hosting::Provider::GitHub,
         }
     }
 
@@ -594,6 +596,7 @@ mod tests {
         assert_eq!(
             pull_request_header(
                 &pull_request(State::Open, Some(Checks::Success)),
+                &Forges::default(),
                 &palette,
                 None
             ),
@@ -609,11 +612,16 @@ mod tests {
             ..pull_request(State::Open, Some(Checks::Success))
         };
         assert!(
-            pull_request_header(&trailing_slash, &palette, None)
+            pull_request_header(&trailing_slash, &Forges::default(), &palette, None)
                 .contains(&format!("{url}/checks\x1b"))
         );
         assert_eq!(
-            pull_request_header(&pull_request(State::Open, None), &palette, None),
+            pull_request_header(
+                &pull_request(State::Open, None),
+                &Forges::default(),
+                &palette,
+                None
+            ),
             [link(&open.to_string(), url), title].join("  ")
         );
     }
@@ -623,6 +631,7 @@ mod tests {
         let palette = Theme::new(&Default::default(), Background::Dark).palette;
         let header = pull_request_header(
             &pull_request(State::Merged, None),
+            &Forges::default(),
             &palette,
             Some(Icons(poorgit_config::NerdFontsVersion::V3)),
         );

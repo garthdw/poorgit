@@ -10,7 +10,7 @@ use poorgit_hosting::pull_request::{
 };
 
 use crate::list::Listed;
-use crate::pull_requests::github_line;
+use crate::pull_requests::pull_request_line;
 
 /// The open pull requests, and the remote they go into.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,7 +299,7 @@ fn shown_lines(lines: &[&Shown]) -> Option<(DiffLine, DiffLine)> {
             old_lines: Some(old),
             ..
         } => Some((DiffLine::Old(*old.start()), DiffLine::Old(*old.end()))),
-        kind => github_line(kind).map(|line| (line, line)),
+        kind => pull_request_line(kind).map(|line| (line, line)),
     };
     let first = lines.iter().find_map(ends)?.0;
     let last = lines.iter().rev().find_map(ends)?.1;

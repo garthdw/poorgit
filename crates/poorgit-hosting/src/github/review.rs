@@ -191,7 +191,7 @@ impl From<ThreadNode> for Thread {
 
 impl Gh {
     /// The open pull requests into `repo`, the last updated first, as many as 50.
-    pub fn reviewable(&self, repo: &HostedRepo) -> Result<Vec<Reviewable>> {
+    pub(super) fn reviewable(&self, repo: &HostedRepo) -> Result<Vec<Reviewable>> {
         let found: Found = self.graphql(
             &repo.web_domain,
             &format!(
@@ -229,7 +229,7 @@ impl Gh {
 
     /// The newest 100 threads of `pull_request`, each with its first 100 comments, and its newest
     /// 100 comments and reviews.
-    pub fn threads(&self, pull_request: &Reviewable) -> Result<Threads> {
+    pub(super) fn threads(&self, pull_request: &Reviewable) -> Result<Threads> {
         #[derive(Deserialize)]
         struct Data {
             node: Node,
@@ -277,7 +277,7 @@ impl Gh {
 
     /// Deletes comment `id` of the user's pending review of `pull_request`, which GitHub deletes
     /// with its last one.
-    pub fn delete_pending_comment(&self, pull_request: &Reviewable, id: &str) -> Result<()> {
+    pub(super) fn delete_pending_comment(&self, pull_request: &Reviewable, id: &str) -> Result<()> {
         #[derive(Deserialize)]
         struct Data {
             node: Option<Node>,
@@ -309,7 +309,7 @@ impl Gh {
     }
 
     /// Makes the change that `request` asks for.
-    pub fn review(&self, request: &ReviewRequest) -> Result<()> {
+    pub(super) fn review(&self, request: &ReviewRequest) -> Result<()> {
         let pull_request = &request.pull_request;
         match &request.change {
             ReviewChange::Comment { place, body } => self.comment(pull_request, place, body),
@@ -538,6 +538,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::Provider;
     use crate::github::fake_gh;
     use crate::pull_request::{Checks, PullRequest, State, ThreadState};
 
@@ -575,6 +576,7 @@ JSON"#,
                 state: State::Open,
                 checks: Some(Checks::Success),
                 url: "https://github.com/me/repo/pull/2".into(),
+                provider: Provider::GitHub,
             },
             author: "contributor".into(),
             body: "Adds it.".into(),
@@ -592,6 +594,7 @@ JSON"#,
                 state: State::Draft,
                 checks: None,
                 url: "https://github.com/me/repo/pull/1".into(),
+                provider: Provider::GitHub,
             },
             author: String::new(),
             body: String::new(),
@@ -615,6 +618,7 @@ JSON"#,
                 state: State::Open,
                 checks: None,
                 url: "https://github.com/me/repo/pull/2".into(),
+                provider: Provider::GitHub,
             },
             author: "contributor".into(),
             body: String::new(),

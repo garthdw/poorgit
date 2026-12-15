@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::{HostedRepo, OWNER_REPO_URLS};
+use crate::{HostedRepo, OWNER_REPO_URLS, Provider};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -53,6 +53,14 @@ pub struct PullRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<Checks>,
     pub url: String,
+    /// The service it is on. A cache without it holds GitHub's, the only service whose pull
+    /// requests poorgit read when it was written.
+    #[serde(default = "github")]
+    pub provider: Provider,
+}
+
+fn github() -> Provider {
+    Provider::GitHub
 }
 
 /// An open pull request.
@@ -332,6 +340,7 @@ mod tests {
             state: State::Open,
             checks: None,
             url: format!("https://github.com/jesseduffield/lazygit/pull/{number}"),
+            provider: Provider::GitHub,
         }
     }
 
@@ -404,6 +413,16 @@ mod tests {
         assert!(cache.load(one).is_err());
         cache.save(one, &[])?;
         assert_eq!(cache.load(one)?, []);
+        Ok(())
+    }
+
+    #[test]
+    fn reads_a_cached_pull_request_without_its_service_as_githubs() -> Result<()> {
+        let cached: PullRequest = serde_json::from_str(
+            r#"{"headRefName": "a", "headOwner": "me", "number": 1, "title": "PR 1",
+                "state": "OPEN", "url": "https://github.com/jesseduffield/lazygit/pull/1"}"#,
+        )?;
+        assert_eq!(cached, pull_request("a", "me", 1));
         Ok(())
     }
 

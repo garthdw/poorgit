@@ -26,7 +26,7 @@ use poorgit_git::{
     Operation, OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand,
     TodoEdit, WouldLose, loses_more,
 };
-use poorgit_hosting::github::{Fetched, Gh};
+use poorgit_hosting::forge::{Fetched, Forges};
 use poorgit_hosting::pull_request;
 use poorgit_renderer::{
     Consumers, ConsumersValues, EntityPatchValues, Render, Update, Values, consumers_command,
@@ -180,7 +180,14 @@ async fn event_loop(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.subsec_nanos().into());
     app.add_random_tip(seed);
-    let mut runner = Runner::new(repo, sender, &app.config, app.background, state_path);
+    let mut runner = Runner::new(
+        repo,
+        sender,
+        &app.config,
+        app.forges.clone(),
+        app.background,
+        state_path,
+    );
     let mut events = EventStream::new();
     let refresher = &app.config.refresher;
     let mut refresh = (app.config.git.auto_refresh && refresher.refresh_interval > 0).then(|| {
@@ -492,6 +499,7 @@ struct Runner {
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     reviewing: Arc<Mutex<()>>,
+    forges: Forges,
     /// `state.yml`, or `None` to remember nothing.
     state_path: Option<PathBuf>,
 }
@@ -525,6 +533,7 @@ impl Runner {
         repo: Arc<Mutex<Repo>>,
         sender: Sender,
         config: &config::Config,
+        forges: Forges,
         background: Background,
         state_path: Option<PathBuf>,
     ) -> Self {
@@ -543,6 +552,7 @@ impl Runner {
             limit_commits: true,
             credential_answer: Arc::default(),
             reviewing: Arc::default(),
+            forges,
             state_path,
         }
     }
@@ -1059,12 +1069,12 @@ impl Runner {
                 let repo = self.repo.clone();
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
+                let forges = self.forges.clone();
                 spawn_detached(move || {
-                    let gh = Gh::from_env();
-                    let fetched = gh.fetch_from_base(
+                    let fetched = forges.fetch_from_base(
                         fetch.remotes,
                         || lock(&repo).github_base_remote(),
-                        |base| gh.pull_requests(&base.repo, &fetch.branches),
+                        |forge, base| forge.pull_requests(&base.repo, &fetch.branches),
                     );
                     let cached = match &fetched {
                         Ok(Fetched::Found(pull_requests)) => pull_request::Cache::new()
@@ -1084,15 +1094,15 @@ impl Runner {
             Effect::LoadReviews(remotes) => {
                 let repo = self.repo.clone();
                 let sender = self.sender.clone();
+                let forges = self.forges.clone();
                 spawn_detached(move || {
-                    let gh = Gh::from_env();
-                    let loaded = gh.fetch_from_base(
+                    let loaded = forges.fetch_from_base(
                         remotes,
                         || lock(&repo).github_base_remote(),
-                        |base| {
+                        |forge, base| {
                             Ok(reviews::Loaded {
                                 remote: base.name.clone(),
-                                pull_requests: gh.reviewable(&base.repo)?,
+                                pull_requests: forge.reviewable(&base.repo)?,
                             })
                         },
                     );
@@ -1117,8 +1127,12 @@ impl Runner {
             }
             Effect::LoadReviewThreads(pull_request) => {
                 let sender = self.sender.clone();
+                let forges = self.forges.clone();
                 spawn_detached(move || {
-                    let threads = Gh::from_env().threads(&pull_request).map_err(error_text);
+                    let threads = forges
+                        .for_repo(&pull_request.repo)
+                        .and_then(|forge| forge.threads(&pull_request))
+                        .map_err(error_text);
                     let id = pull_request.id;
                     send(&sender, Message::ReviewThreadsLoaded { id, threads });
                 });
@@ -1126,11 +1140,13 @@ impl Runner {
             Effect::DeleteComment { pull_request, id } => {
                 let reviewing = self.reviewing.clone();
                 let sender = self.sender.clone();
+                let forges = self.forges.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = {
                         let _one_at_a_time = lock(&reviewing);
-                        Gh::from_env()
-                            .delete_pending_comment(&pull_request, &id)
+                        forges
+                            .for_repo(&pull_request.repo)
+                            .and_then(|forge| forge.delete_pending_comment(&pull_request, &id))
                             .map_err(error_text)
                     };
                     send(&sender, Message::CommentDeleted(result));
@@ -1139,10 +1155,14 @@ impl Runner {
             Effect::Review { request, written } => {
                 let reviewing = self.reviewing.clone();
                 let sender = self.sender.clone();
+                let forges = self.forges.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = {
                         let _one_at_a_time = lock(&reviewing);
-                        Gh::from_env().review(&request).map_err(error_text)
+                        forges
+                            .for_repo(&request.pull_request.repo)
+                            .and_then(|forge| forge.review(&request))
+                            .map_err(error_text)
                     };
                     let reviewed = Message::Reviewed {
                         request,
@@ -2758,7 +2778,14 @@ mod tests {
         config.os.edit = "edit {{filename}}".into();
         config.os.edit_in_terminal = Some(true);
         let sender = Sender { channel, repo: 0 };
-        let mut runner = Runner::new(repo.clone(), sender, &config, Background::Dark, None);
+        let mut runner = Runner::new(
+            repo.clone(),
+            sender,
+            &config,
+            Forges::default(),
+            Background::Dark,
+            None,
+        );
         let runtime = tokio::runtime::Runtime::new()?;
         let _entered = runtime.enter();
         let _committing = lock(&repo);
@@ -3090,6 +3117,7 @@ mod tests {
             limit_commits: true,
             credential_answer: Arc::default(),
             reviewing: Arc::default(),
+            forges: Forges::default(),
             state_path: None,
         }
     }
