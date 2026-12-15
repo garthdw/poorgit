@@ -71,6 +71,19 @@ pub mod test_support {
         );
         Ok(String::from_utf8(output.stdout)?)
     }
+
+    /// Writes `contents` to `path` as an executable, from a child process: a test thread that
+    /// forks while this process holds the file open for writing passes that on, and Linux then
+    /// refuses to run it ("Text file busy").
+    pub fn write_executable(path: &Path, contents: &str) -> Result<()> {
+        let written = Command::new("sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(path)
+            .arg(contents)
+            .status()?;
+        ensure!(written.success(), "couldn't write {}", path.display());
+        Ok(())
+    }
 }
 
 pub use conflicts::{
@@ -2993,13 +3006,9 @@ mod tests {
     #[test]
     fn gives_a_failing_hooks_output() -> Result<()> {
         let scratch = Scratch::new(&[])?;
-        scratch.write(
-            ".git/hooks/pre-commit",
+        test_support::write_executable(
+            &scratch.path().join(".git/hooks/pre-commit"),
             "#!/bin/sh\necho checking\necho 'lint failed' >&2\nexit 1\n",
-        )?;
-        std::fs::set_permissions(
-            scratch.path().join(".git/hooks/pre-commit"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )?;
         scratch.write("a", "a\n")?;
         scratch.git(&["add", "a"])?;

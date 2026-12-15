@@ -2791,6 +2791,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "jiff",
+ "poorgit-git",
  "pretty_assertions",
  "regex",
  "serde",

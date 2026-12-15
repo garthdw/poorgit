@@ -362,14 +362,7 @@ impl Forge for Gh {
 #[cfg(all(test, unix))]
 pub(crate) fn fake_gh(dir: &std::path::Path, script: &str) -> Result<Gh> {
     let path = dir.join("gh");
-    // A child writes it: a test thread that forks while this process holds it open for writing
-    // passes that on, and Linux then refuses to run it ("Text file busy").
-    let written = Command::new("sh")
-        .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(&path)
-        .arg(format!("#!/bin/sh\n{script}"))
-        .status()?;
-    ensure!(written.success(), "couldn't write {}", path.display());
+    poorgit_git::test_support::write_executable(&path, &format!("#!/bin/sh\n{script}"))?;
     Ok(Gh {
         program: path.into(),
         timeout: Duration::from_secs(5),
