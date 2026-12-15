@@ -1,8 +1,10 @@
 //! What any of poorgit's frontends shows of a repository, read without a UI.
 
 mod session;
+pub mod staging;
 
 pub use session::{Command, Event, FetchTimes, Session, Settings};
+pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

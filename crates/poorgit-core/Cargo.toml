@@ -12,8 +12,10 @@ path = "src/poorgit_core.rs"
 [dependencies]
 anyhow.workspace = true
 poorgit-config.workspace = true
+poorgit-diff.workspace = true
 poorgit-git.workspace = true
 poorgit-graph.workspace = true
+poorgit-renderer.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

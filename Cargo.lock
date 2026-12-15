@@ -2746,8 +2746,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "poorgit-config",
+ "poorgit-diff",
  "poorgit-git",
  "poorgit-graph",
+ "poorgit-renderer",
  "pretty_assertions",
  "tempfile",
  "tokio",

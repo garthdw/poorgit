@@ -9,7 +9,10 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     SplitDiff,
 };
-use poorgit_core::{COMMIT_LIMIT, Command, GraphedCommits, Snapshot};
+use poorgit_core::{
+    COMMIT_LIMIT, Command, DiscardOp, EntityStaging, GraphedCommits, PaneFile, SelectedLines,
+    Snapshot,
+};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
@@ -770,46 +773,11 @@ pub enum Message {
     },
 }
 
-/// A file of the files panel, on the side of its diff that a pane shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaneFile {
-    pub path: BString,
-    pub previous_path: Option<BString>,
-    pub side: DiffSide,
-}
-
 /// The lines of a diff that a comment is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentOn {
     Changes(Vec<(PaneFile, FileLines)>),
     Commit { hash: String, files: Vec<FileLines> },
-}
-
-impl PaneFile {
-    /// Its path, and the one it had before a rename, so that git diffs it as one.
-    pub fn paths(&self) -> Vec<&BStr> {
-        [Some(&self.path), self.previous_path.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(AsRef::as_ref)
-            .collect()
-    }
-}
-
-/// The change lines of one file that are selected, on the side that `file` says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SelectedLines {
-    pub file: PaneFile,
-    pub lines: Vec<ChangeLine>,
-}
-
-/// An entity of a file to stage, or to unstage when it is on the staged side: the change
-/// `units` of it, or none for all of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntityStaging {
-    pub file: PaneFile,
-    pub entity: String,
-    pub units: Vec<u32>,
 }
 
 /// Staging of entities to start, and the row it goes from, whose place among the changes the
@@ -11908,32 +11876,6 @@ pub enum AmendTarget {
     },
 }
 
-/// What may lose something in the working tree for good, as lazygit's discard menu does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DiscardOp {
-    /// The changes of `files`, and the directories among `directories` that leaves empty.
-    Files {
-        discards: Discards,
-        files: Vec<File>,
-        directories: Vec<BString>,
-    },
-    /// These lines of the working tree's diff, once confirmed if it is to `ask`.
-    Lines {
-        files: Vec<SelectedLines>,
-        ask: bool,
-    },
-    /// The uncommitted changes of the submodule at this path.
-    Submodule(String),
-    /// The linked worktree at this path, in full.
-    Worktree(PathBuf),
-    /// What is in the way of the file or directory `path` as commit `hash` has it.
-    Checkout {
-        hash: String,
-        path: BString,
-    },
-    Reset(Reset),
-}
-
 /// How a branch would merge into the checked-out one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MergePlan {
@@ -11981,10 +11923,7 @@ fn losing_popup(then: Confirmed) -> Popup {
         Confirmed::Discard {
             op: op @ DiscardOp::Reset(_),
             ..
-        } => (
-            command_log::discard_action(op),
-            "This discards the following for good.",
-        ),
+        } => (op.action(), "This discards the following for good."),
         Confirmed::LosingRebase {
             op:
                 op @ (RebaseOp::Merge { .. }

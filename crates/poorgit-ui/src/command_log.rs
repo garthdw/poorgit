@@ -5,12 +5,11 @@ use crate::Config;
 use crate::keybindings::Keybinding;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    AuthorChange, Discards, OperationStep, PatchOp, PatchStep, Reset, ResetMode, Resolution,
-    TodoChange, TodoCommand, TodoEdit,
+    AuthorChange, OperationStep, PatchOp, PatchStep, Resolution, TodoChange, TodoCommand, TodoEdit,
 };
 
 use crate::app::{
-    BranchOp, Checkout, DiscardOp, Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label,
+    BranchOp, Checkout, Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label,
 };
 
 /// What the command log shows, oldest first.
@@ -241,7 +240,7 @@ pub fn action(effect: &Effect) -> Option<String> {
     Some(label.to_owned())
 }
 
-/// The action `op` is for, as `discard_action`.
+/// The action `op` is for, as `DiscardOp::action`.
 pub fn stash_action(op: &StashOp) -> &'static str {
     match op {
         StashOp::Push { kind, .. } => stash_label(*kind),
@@ -249,37 +248,6 @@ pub fn stash_action(op: &StashOp) -> &'static str {
         StashOp::Pop(_) => "Pop stash",
         StashOp::Drop(_) => "Drop stash",
         StashOp::Rename { .. } => "Rename stash",
-    }
-}
-
-/// The action `op` is for, as lazygit words it, once it has been found to lose nothing that isn't
-/// accepted.
-pub fn discard_action(op: &DiscardOp) -> &'static str {
-    match op {
-        DiscardOp::Files {
-            discards: Discards::All,
-            ..
-        } => "Discard all changes in selected file(s)",
-        DiscardOp::Files {
-            discards: Discards::Unstaged,
-            ..
-        } => "Discard all unstaged changes selected file(s)",
-        // As lazygit logs it.
-        DiscardOp::Lines { .. } => "Apply patch",
-        DiscardOp::Submodule(_) => "Reset submodule",
-        DiscardOp::Worktree(_) => "Remove worktree",
-        DiscardOp::Checkout { .. } => "Checkout file",
-        DiscardOp::Reset(reset) => match reset {
-            Reset::To { mode, .. } => match mode {
-                ResetMode::Soft => "Soft reset",
-                ResetMode::Mixed => "Mixed reset",
-                ResetMode::Hard => "Hard reset",
-            },
-            Reset::Everything => "Nuke working tree",
-            Reset::Unstaged => "Discard unstaged file changes",
-            Reset::Untracked => "Remove untracked files",
-            Reset::Staged => "Remove staged files",
-        },
     }
 }
 
