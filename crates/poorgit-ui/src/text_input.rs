@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use poorgit_config::{Key, KeyCode};
+use crate::keybindings::{Key, KeyCode};
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthChar as _;
 

@@ -30,6 +30,7 @@ poorgit-search.workspace = true
 poorgit-term.workspace = true
 ratatui.workspace = true
 regex.workspace = true
+serde.workspace = true
 tempfile.workspace = true
 terminal-colorsaurus.workspace = true
 tokio.workspace = true

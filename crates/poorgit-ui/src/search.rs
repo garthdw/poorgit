@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use poorgit_config::{Key, KeyCode, UniversalKeys};
+use crate::keybindings::{Key, KeyCode, UniversalKeys};
 use poorgit_search::Needle;
 
 use crate::app::View;

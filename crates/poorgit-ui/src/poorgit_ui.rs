@@ -9,6 +9,7 @@ mod emoji;
 mod file_icons;
 mod icons;
 mod images;
+mod keybindings;
 mod list;
 mod merge_conflicts;
 mod pane;
@@ -24,7 +25,12 @@ mod text_input;
 mod theme;
 mod view;
 
+pub use keybindings::Keybindings;
 pub use run::run;
+
+/// poorgit's settings, with the TUI's keys.
+pub type Config = poorgit_config::Config<Keybindings>;
+pub type Loaded = poorgit_config::Loaded<Keybindings>;
 
 /// The release workflow sets `POORGIT_VERSION` from the tag, so releases needn't bump
 /// `Cargo.toml`.
