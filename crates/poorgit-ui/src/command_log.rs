@@ -3,14 +3,13 @@
 
 use crate::Config;
 use crate::keybindings::Keybinding;
+use poorgit_core::{BranchOp, Checkout};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, OperationStep, PatchOp, PatchStep, Resolution, TodoChange, TodoCommand, TodoEdit,
 };
 
-use crate::app::{
-    BranchOp, Checkout, Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label,
-};
+use crate::app::{Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label};
 
 /// What the command log shows, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]

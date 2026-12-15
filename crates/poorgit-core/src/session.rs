@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
-use crate::{COMMIT_LIMIT, Snapshot, lock, read_snapshot};
+use crate::{COMMIT_LIMIT, Snapshot, error_text, lock, read_snapshot};
 
 /// What a frontend asks of its session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,10 +206,6 @@ fn every(start: Instant, period: Duration) -> Interval {
     let mut interval = tokio::time::interval_at(start, period);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     interval
-}
-
-fn error_text(error: anyhow::Error) -> String {
-    format!("{error:#}")
 }
 
 impl Shared {
