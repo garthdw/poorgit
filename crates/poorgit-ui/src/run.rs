@@ -19,9 +19,7 @@ use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
 use poorgit_core::branches::{check_deletion, delete_branches};
-use poorgit_core::{
-    BranchDeletion, Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session, Settings,
-};
+use poorgit_core::{BranchDeletion, Command, Event as CoreEvent, FetchTimes, Session, Settings};
 use poorgit_diff::{CustomPatch, FileLines};
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, ByteSlice};
@@ -625,32 +623,10 @@ impl Runner {
                 .map_err(error_text);
                 Message::RemoteDone { op, result }
             }),
-            Effect::LoadBranchCommits { of, limit, reload } => self.with_repo(move |repo, git| {
-                let result = repo
-                    .refs()
-                    .and_then(|refs| {
-                        let read = |reference, hidden| {
-                            let mains = &git.main_branches;
-                            let limit = limit.unwrap_or(usize::MAX);
-                            repo.ref_commits(&refs, reference, hidden, limit, mains)
-                        };
-                        Ok(match &of.diverged_from {
-                            None => read(&of.reference, None)?.into(),
-                            // Read apart, for neither side to crowd out the other.
-                            Some(other) => GraphedCommits::diverged(
-                                read(other, Some(&of.reference))?,
-                                read(&of.reference, Some(other))?,
-                            ),
-                        })
-                    })
-                    .map_err(error_text);
-                Message::BranchCommitsLoaded {
-                    of,
-                    limit,
-                    reload,
-                    result,
-                }
-            }),
+            Effect::LoadBranchCommits { of, limit, reload } => {
+                self.session
+                    .send(Command::LoadBranchCommits { of, limit, reload });
+            }
             Effect::Discard { op, accepted } => {
                 self.session.send(Command::Discard { op, accepted })
             }
@@ -683,15 +659,9 @@ impl Runner {
                     base_branch,
                 }
             }),
-            Effect::PlanUpstreamOptions(branch) => self.with_repo(move |repo, git| {
-                let base_branch = repo
-                    .base_branch(&format!("refs/heads/{branch}"), &git.main_branches)
-                    .map_err(error_text);
-                Message::UpstreamOptionsPlanned {
-                    branch,
-                    base_branch,
-                }
-            }),
+            Effect::PlanUpstreamOptions(branch) => {
+                self.session.send(Command::FindBaseBranch(branch));
+            }
             Effect::Tag(op) => self.with_repo(move |repo, _| {
                 let result = match &op {
                     TagOp::Create { name, at, message } => {
@@ -1324,6 +1294,21 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
             CoreEvent::Discarded { op, result } => Message::Discarded { op, result },
             CoreEvent::BranchDone { op, result } => Message::BranchDone { op, result },
             CoreEvent::WorktreeAdded { path, result } => Message::WorktreeAdded { path, result },
+            CoreEvent::BranchCommitsLoaded {
+                of,
+                limit,
+                reload,
+                result,
+            } => Message::BranchCommitsLoaded {
+                of,
+                limit,
+                reload,
+                result,
+            },
+            CoreEvent::BaseBranchFound { branch, result } => Message::UpstreamOptionsPlanned {
+                branch,
+                base_branch: result,
+            },
         };
         send(&sender, message);
     })

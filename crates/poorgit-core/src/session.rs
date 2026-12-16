@@ -11,9 +11,9 @@ use poorgit_git::{DiscardLoss, File, GitCommand, Repo};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
-use crate::branches::{self, BranchFailure, BranchOp, Checkout};
+use crate::branches::{self, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
-use crate::{COMMIT_LIMIT, Snapshot, error_text, lock, read_snapshot};
+use crate::{COMMIT_LIMIT, GraphedCommits, Snapshot, error_text, lock, read_snapshot};
 
 /// What a frontend asks of its session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,17 @@ pub enum Command {
         base: String,
         branch: Option<String>,
     },
+    /// Reads the commits `of` a branch or tag, the first `limit` of them unless it is `None`,
+    /// answered by `Event::BranchCommitsLoaded`, which gives back `reload`: whether the frontend
+    /// is reading them again to refresh what it shows.
+    LoadBranchCommits {
+        of: CommitsOf,
+        limit: Option<usize>,
+        reload: bool,
+    },
+    /// Finds the main branch that the local branch named here is based on, answered by
+    /// `Event::BaseBranchFound`.
+    FindBaseBranch(String),
 }
 
 /// What a session tells its frontend.
@@ -83,6 +94,19 @@ pub enum Event {
     WorktreeAdded {
         path: String,
         result: Result<(), String>,
+    },
+    /// The commits a `Command::LoadBranchCommits` asked for, or why they couldn't be read.
+    BranchCommitsLoaded {
+        of: CommitsOf,
+        limit: Option<usize>,
+        reload: bool,
+        result: Result<GraphedCommits, String>,
+    },
+    /// The main branch that `branch` is based on, by its full ref name, if any, or why it
+    /// couldn't be found.
+    BaseBranchFound {
+        branch: String,
+        result: Result<Option<String>, String>,
     },
 }
 
@@ -225,6 +249,25 @@ impl Session {
                 Event::WorktreeAdded {
                     result: result.map_err(error_text),
                     path,
+                }
+            }),
+            Command::LoadBranchCommits { of, limit, reload } => {
+                self.shared.run(move |shared, repo| {
+                    let result = branches::read_commits(repo, &shared.git, &of, limit);
+                    Event::BranchCommitsLoaded {
+                        result: result.map_err(error_text),
+                        of,
+                        limit,
+                        reload,
+                    }
+                });
+            }
+            Command::FindBaseBranch(branch) => self.shared.run(move |shared, repo| {
+                let reference = format!("refs/heads/{branch}");
+                let result = repo.base_branch(&reference, &shared.git.main_branches);
+                Event::BaseBranchFound {
+                    result: result.map_err(error_text),
+                    branch,
                 }
             }),
         }
@@ -770,6 +813,54 @@ mod tests {
         }
         let branch = git(Path::new(&path), &["branch", "--show-current"])?;
         assert_eq!(branch.trim(), "added");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_a_branchs_commits() -> Result<()> {
+        let dir = repo_with_commits(3)?;
+        git(dir.path(), &["branch", "topic", "main~1"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let of = CommitsOf::new("refs/heads/topic");
+
+        session.send(Command::LoadBranchCommits {
+            of: of.clone(),
+            limit: Some(1),
+            reload: true,
+        });
+
+        match next(&mut events).await? {
+            Event::BranchCommitsLoaded {
+                of: read,
+                limit,
+                reload,
+                result,
+            } => {
+                assert_eq!((read, limit, reload), (of, Some(1), true));
+                let commits = result.map_err(anyhow::Error::msg)?.commits;
+                let names: Vec<_> = commits.iter().map(|c| c.subject.as_str()).collect();
+                assert_eq!(names, ["2"]);
+            }
+            event => anyhow::bail!("{event:?} rather than commits"),
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn finds_a_branchs_base_branch() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        git(dir.path(), &["checkout", "-q", "-b", "topic"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::FindBaseBranch("topic".into()));
+
+        match next(&mut events).await? {
+            Event::BaseBranchFound { branch, result } => {
+                assert_eq!(branch, "topic");
+                assert_eq!(result, Ok(Some("refs/heads/main".into())));
+            }
+            event => anyhow::bail!("{event:?} rather than a base branch"),
+        }
         Ok(())
     }
 }
