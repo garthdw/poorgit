@@ -791,11 +791,14 @@ pub fn step_into_view(
     let Some(margin) = scroll_off.filter(|_| was_visible) else {
         return centre_into_view(offset, page, len, after);
     };
-    // At most half the view, so that a large margin keeps the selection in the middle.
+    let spare = page.saturating_sub(after.len());
+    // At most half the view, so that a large margin keeps the selection in the middle, and no
+    // more than fits beside `after` so a tall block isn't pushed off screen.
     let rows = if after.start < before.start {
-        after.start.saturating_sub(margin.min(page / 2))..after.end
+        let margin = margin.min(page / 2).min(spare);
+        after.start.saturating_sub(margin)..after.end
     } else if after.start > before.start {
-        let margin = margin.min(page.saturating_sub(1) / 2);
+        let margin = margin.min(page.saturating_sub(1) / 2).min(spare);
         after.start..(after.end + margin).min(len.max(after.end))
     } else {
         after
@@ -1035,6 +1038,40 @@ mod tests {
             scroll_into_view(0, 3, 2..12),
             2,
             "a hunk taller than the view shows its start"
+        );
+    }
+
+    #[test]
+    fn steps_blocks_into_view_with_scroll_off() {
+        assert_eq!(
+            step_into_view(0, 10, 40, 6..8, 8..10, Some(3)),
+            3,
+            "stepping down near the bottom keeps margin below the block"
+        );
+        assert_eq!(
+            step_into_view(10, 10, 40, 12..14, 10..12, Some(3)),
+            7,
+            "stepping up near the top keeps margin above the block"
+        );
+        assert_eq!(
+            step_into_view(20, 10, 40, 22..24, 10..19, Some(3)),
+            9,
+            "stepping up to a tall block trims the margin so the whole block fits"
+        );
+        assert_eq!(
+            step_into_view(0, 10, 40, 2..4, 10..19, Some(3)),
+            10,
+            "stepping down to a tall block trims the margin so the whole block fits"
+        );
+        assert_eq!(
+            step_into_view(20, 10, 40, 22..24, 10..25, Some(3)),
+            10,
+            "a block taller than the view shows its start"
+        );
+        assert_eq!(
+            step_into_view(0, 10, 40, 2..4, 12..15, None),
+            12 - 5,
+            "jump mode centres a block that left the view"
         );
     }
 
