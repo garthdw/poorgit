@@ -60,7 +60,7 @@ The names and defaults are lazygit's, except for `git.path` and `agents`, which 
 |---------|---------|-------------|
 | `gui.mouseEvents` | `true` | Makes clicks and the wheel work in poorgit. Turn it off to select text with the terminal. |
 | `gui.scrollHeight` | `2` | Lines that the main pane scrolls at a time. |
-| `gui.scrollOffMargin` | `2` | Rows to keep in view beyond the selected one. |
+| `gui.scrollOffMargin` | `2` | Rows to keep in view beyond the selection. |
 | `gui.scrollOffBehavior` | `margin` | `jump` scrolls by half a screen once the selection leaves the view. |
 
 ## The diff

@@ -542,26 +542,31 @@ impl DiffPane {
     }
 
     /// Selects `selection`, a step from the one before, in a view `page` rows tall, keeping
-    /// `scroll_off` rows beyond it in view if it is of rows rather than blocks.
+    /// `scroll_off` rows beyond it in view.
     pub fn step(
         &mut self,
         selection: Selection,
         page: usize,
         scroll_off: Option<usize>,
     ) -> Vec<Effect> {
-        let (Some(shown), Some(before), false) =
-            (&self.shown, self.selection, selection.selects_blocks())
-        else {
+        let (Some(shown), Some(before)) = (&self.shown, self.selection) else {
             return self.select(selection, page);
         };
-        self.offset = selection::step_into_view(
-            self.offset,
-            page,
-            shown.height(),
-            shown.screen_rows(before.cursor..before.cursor + 1),
-            shown.screen_rows(selection.cursor..selection.cursor + 1),
-            scroll_off,
-        );
+        if let Some(after) = selection.rows_moved(Some(before)) {
+            let before = if selection.selects_blocks() {
+                before.rows()
+            } else {
+                before.cursor..before.cursor + 1
+            };
+            self.offset = selection::step_into_view(
+                self.offset,
+                page,
+                shown.height(),
+                shown.screen_rows(before),
+                shown.screen_rows(after),
+                scroll_off,
+            );
+        }
         self.selection = Some(selection);
         self.read_more(page)
     }

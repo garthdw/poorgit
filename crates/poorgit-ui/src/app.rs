@@ -9919,9 +9919,13 @@ impl App {
                 let by = if to == Move::ExtendDown { 1 } else { -1 };
                 self.step_selection(|selection, rows| selection::extend(selection, rows, by))
             }
+            Move::PrevHunk | Move::NextHunk => {
+                let forward = to == Move::NextHunk;
+                self.step_selection(|selection, rows| {
+                    selection::next_hunk(selection, rows, forward)
+                })
+            }
             _ => self.move_selection(|selection, rows| match to {
-                Move::PrevHunk => selection::next_hunk(selection, rows, false),
-                Move::NextHunk => selection::next_hunk(selection, rows, true),
                 Move::ToggleHunk => selection::toggle_hunk(selection, rows),
                 Move::ToggleRange => selection::toggle_range(selection),
                 Move::Top => selection::jump(selection, rows, false),
@@ -14028,6 +14032,88 @@ diff --git a/file2 b/file2
         app.config.gui.scroll_off_behavior = poorgit_config::ScrollOffBehavior::Jump;
         let down = offsets(&mut app, "j", page);
         assert_eq!(down.last(), Some(&5), "as far as the diff's end");
+    }
+
+    #[test]
+    fn steps_blocks_with_scroll_off() {
+        let unit_rows = |count: usize| -> Vec<Row> {
+            let mut rows = Vec::new();
+            for unit in 1..=count {
+                let line = u32::try_from(unit * 2).expect("line fits u32");
+                let records = [
+                    format!("1;s;{unit};file1::fn::f;file1"),
+                    format!("1;a;{line};;file1"),
+                ]
+                .into_iter()
+                .filter_map(|payload| osc1717e::parse(&payload))
+                .collect();
+                rows.push(text_row(&format!("u{unit}"), records));
+                rows.push(text_row(
+                    "context",
+                    osc1717e::parse(&format!("1;c;{};{};file1", line + 1, line + 1))
+                        .into_iter()
+                        .collect(),
+                ));
+            }
+            rows
+        };
+
+        let mut app = focused_on(unit_rows(30), true);
+        let page = app.page(PaneId::Main);
+        app.config.gui.scroll_off_margin = 3;
+        // Step down until the selected unit is within 3 rows of the bottom.
+        while app.main.selection.expect("a selection").rows().end + 3 <= page {
+            key(&mut app, "j");
+        }
+        assert!(
+            app.main.offset > 0,
+            "stepping down in unit mode scrolls early to keep scrollOffMargin below"
+        );
+        let selected = app.main.selection.expect("a selection").rows();
+        assert_eq!(
+            app.main.offset + page - selected.end,
+            3,
+            "leaves scrollOffMargin rows below the selected unit"
+        );
+
+        // PrevHunk / NextHunk (`<left>` / `<right>`) honour scrollOffMargin too.
+        let before_offset = app.main.offset;
+        key(&mut app, "<right>");
+        assert!(app.main.offset > before_offset);
+        assert_eq!(
+            app.main.offset + page - app.main.selection.expect("a selection").rows().end,
+            3
+        );
+
+        // Step further down so there is room above to test upward scrollOffMargin.
+        for _ in 0..5 {
+            key(&mut app, "j");
+        }
+        while app.main.selection.expect("a selection").rows().start > app.main.offset + 3 {
+            key(&mut app, "k");
+        }
+        key(&mut app, "k");
+        assert_eq!(
+            app.main.selection.expect("a selection").rows().start - app.main.offset,
+            3,
+            "leaves scrollOffMargin rows above the selected unit"
+        );
+        let before_offset = app.main.offset;
+        key(&mut app, "<left>");
+        assert!(app.main.offset < before_offset);
+        assert_eq!(
+            app.main.selection.expect("a selection").rows().start - app.main.offset,
+            3
+        );
+
+        // Extending by block (`<s-up>`) keeps scrollOffMargin above the moving end.
+        let before_offset = app.main.offset;
+        key(&mut app, "<s-up>");
+        assert!(app.main.offset < before_offset);
+        assert_eq!(
+            app.main.selection.expect("a selection").rows().start - app.main.offset,
+            3
+        );
     }
 
     #[test]
