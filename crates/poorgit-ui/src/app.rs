@@ -10,8 +10,8 @@ use poorgit_config::{
     SplitDiff,
 };
 use poorgit_core::{
-    COMMIT_LIMIT, Command, DiscardOp, EntityStaging, GraphedCommits, PaneFile, SelectedLines,
-    Snapshot,
+    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command, DiscardOp,
+    EntityStaging, GraphedCommits, LeftWorktrees, PaneFile, SelectedLines, Snapshot,
 };
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
@@ -963,91 +963,8 @@ pub enum BranchesTab {
     PullRequests,
 }
 
-/// A change to the branches.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BranchOp {
-    Checkout(String),
-    /// Checks out what was checked out before.
-    CheckoutPrevious,
-    /// Checks out a remote-tracking branch, such as `origin/main`, as a new local branch
-    /// tracking it.
-    CheckoutRemote(String),
-    Create {
-        name: String,
-        base: Option<String>,
-    },
-    Rename {
-        from: String,
-        to: String,
-    },
-    SetUpstream {
-        branch: String,
-        upstream: NewUpstream,
-    },
-    UnsetUpstream(String),
-    Delete(BranchDeletion),
-}
-
-/// Deleting local branches, as lazygit's `BranchesHelper` does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BranchDeletion {
-    pub names: Vec<String>,
-    /// Whether to delete them though some have commits no other branch has.
-    pub force: bool,
-    /// What becomes of the other worktrees that have them checked out, before they go.
-    pub worktrees: LeftWorktrees,
-    /// Their remote branches, deleted once they are checked and before they go, so that they
-    /// are kept if that fails.
-    pub upstreams: Vec<NewUpstream>,
-}
-
-impl BranchDeletion {
-    fn items(&self) -> Vec<Item> {
-        self.names.iter().cloned().map(Item::Branch).collect()
-    }
-}
-
-/// The other worktrees that have branches checked out, and what to do to them so that the
-/// branches can be deleted.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum LeftWorktrees {
-    #[default]
-    None,
-    /// Detaches them at the commit they are on.
-    Detach(Vec<PathBuf>),
-    /// Removes them, losing no more than is `accepted`.
-    Remove {
-        paths: Vec<PathBuf>,
-        accepted: Vec<DiscardLoss>,
-    },
-}
-
-/// A checkout as the questions about it were answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checkout {
-    pub op: BranchOp,
-    /// Whether the changes to tracked files are stashed around it, as lazygit's `CheckoutRef` once
-    /// asked.
-    pub stashes: bool,
-    /// What it may lose.
-    pub accepted: Vec<DiscardLoss>,
-}
-
-/// Why a change to the branches didn't happen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BranchFailure {
-    /// The branch to check out doesn't exist.
-    NotFound,
-    /// Checking out, with no more lost than was `accepted`, would overwrite changes to tracked
-    /// files.
-    ChangesInTheWay {
-        accepted: Vec<DiscardLoss>,
-    },
-    /// The branch to delete has commits that would be lost.
-    NotMerged,
-    /// Removing the worktrees, or checking out, would lose these, which weren't accepted.
-    Losing(Vec<DiscardLoss>),
-    Failed(String),
+fn deletion_items(deletion: &BranchDeletion) -> Vec<Item> {
+    deletion.names.iter().cloned().map(Item::Branch).collect()
 }
 
 /// A change to the commits through an interactive rebase.
@@ -2646,7 +2563,7 @@ impl App {
             self.statuses.stop(CHECKING_OUT);
         }
         if let BranchOp::Delete(deletion) = &op {
-            self.statuses.stop_on(DELETING, &deletion.items());
+            self.statuses.stop_on(DELETING, &deletion_items(deletion));
         }
         match (result, op) {
             (
@@ -8208,7 +8125,7 @@ impl App {
     /// Deletes branches, with their remote ones as a sync, since that can ask for credentials.
     fn delete(&mut self, deletion: BranchDeletion) -> Vec<Effect> {
         if deletion.upstreams.is_empty() {
-            self.start_on(DELETING, deletion.items());
+            self.start_on(DELETING, deletion_items(&deletion));
             vec![Effect::Branch(BranchOp::Delete(deletion))]
         } else {
             self.sync(SyncOp::DeleteBranches(deletion))
@@ -8466,7 +8383,7 @@ impl App {
             SyncOp::FastForward(branches) => branches.iter().cloned().map(Item::Branch).collect(),
             SyncOp::FetchRemote(remote) => vec![Item::Remote(remote.clone())],
             SyncOp::PushTag { tag, .. } => vec![Item::Tag(tag.clone())],
-            SyncOp::DeleteBranches(deletion) => deletion.items(),
+            SyncOp::DeleteBranches(deletion) => deletion_items(deletion),
             SyncOp::DeleteRemoteBranches(branches) => branches
                 .iter()
                 .map(|branch| Item::remote_branch(&branch.remote, &branch.branch))

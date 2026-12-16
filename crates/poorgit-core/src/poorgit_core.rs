@@ -1,8 +1,10 @@
 //! What any of poorgit's frontends shows of a repository, read without a UI.
 
+pub mod branches;
 mod session;
 pub mod staging;
 
+pub use branches::{BranchDeletion, BranchFailure, BranchOp, Checkout, LeftWorktrees};
 pub use session::{Command, Event, FetchTimes, Session, Settings};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 
@@ -14,6 +16,10 @@ use poorgit_git::{
     Branch, Commit, File, Head, Operation, ReflogEntry, Remote, Repo, Submodule, Tag, Worktree,
 };
 use poorgit_graph::Graph;
+
+fn error_text(error: anyhow::Error) -> String {
+    format!("{error:#}")
+}
 
 /// lazygit's `commitLimit`: how many commits are read until the user scrolls to them.
 pub const COMMIT_LIMIT: usize = 300;

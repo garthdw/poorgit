@@ -18,15 +18,17 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::{Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session, Settings};
+use poorgit_core::branches::{check_deletion, delete_branches};
+use poorgit_core::{
+    BranchDeletion, Command, Event as CoreEvent, FetchTimes, GraphedCommits, Session, Settings,
+};
 use poorgit_diff::{CustomPatch, FileLines};
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    ChangesInTheWay, Commands, DiscardLoss, Discards, Diverged, GitCommand, MergeVariant,
-    Operation, OperationStep, PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand,
-    TodoEdit, WouldLose, loses_more,
+    Commands, DiscardLoss, Discards, Diverged, GitCommand, MergeVariant, Operation, OperationStep,
+    PatchOp, PatchStep, Ran, Repo, StashKind, TodoChange, TodoCommand, TodoEdit, loses_more,
 };
 use poorgit_hosting::forge::{Fetched, Forges};
 use poorgit_hosting::pull_request;
@@ -41,9 +43,9 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
 use crate::app::{
-    AmendTarget, App, BranchDeletion, BranchFailure, BranchOp, Checkout, CommentOn, DiffRequest,
-    Effect, IntoBranch, LeftWorktrees, MergePlan, Message, Mouse, OfDiff, RebaseFailure, RebaseOp,
-    RemoteOp, Source, StashOp, SyncFailure, SyncOp, TagOp, Version, commit_status,
+    AmendTarget, App, CommentOn, DiffRequest, Effect, IntoBranch, MergePlan, Message, Mouse,
+    OfDiff, RebaseFailure, RebaseOp, RemoteOp, Source, StashOp, SyncFailure, SyncOp, TagOp,
+    Version, commit_status,
 };
 use crate::command_log;
 use crate::consumers::ConsumersRequest;
@@ -602,12 +604,10 @@ impl Runner {
                     // says why.
                 }
             }
-            Effect::AddWorktree { path, base, branch } => self.with_repo(move |repo, _| {
-                let result = repo
-                    .add_worktree(&path, &base, branch.as_deref())
-                    .map_err(error_text);
-                Message::WorktreeAdded { path, result }
-            }),
+            Effect::AddWorktree { path, base, branch } => {
+                self.session
+                    .send(Command::AddWorktree { path, base, branch });
+            }
             Effect::Undo { step, redo } => self.with_repo(move |repo, _| {
                 let result = repo.take_undo_step(&step, redo).map_err(error_text);
                 Message::Undone { redo, result }
@@ -724,31 +724,8 @@ impl Runner {
                     Message::Rebased { op, result }
                 });
             }
-            Effect::Branch(op) => self.with_repo(move |repo, _| {
-                let result = change_branches(repo, &op);
-                Message::BranchDone { op, result }
-            }),
-            Effect::Checkout(Checkout {
-                op,
-                stashes,
-                accepted,
-            }) => self.with_repo(move |repo, _| {
-                let target = match &op {
-                    BranchOp::Checkout(name)
-                    | BranchOp::CheckoutRemote(name)
-                    | BranchOp::Create { name, .. } => name,
-                    _ => "the previous branch",
-                };
-                let result = if stashes {
-                    // lazygit's `AutoStashForCheckout`.
-                    let message = format!("Auto-stashing changes for checking out {target}");
-                    repo.with_auto_stash(&message, || checkout(repo, &op, &accepted))
-                } else {
-                    checkout(repo, &op, &accepted)
-                };
-                let result = result.map_err(|error| branch_failure(error, accepted));
-                Message::BranchDone { op, result }
-            }),
+            Effect::Branch(op) => self.session.send(Command::Branch(op)),
+            Effect::Checkout(checkout) => self.session.send(Command::Checkout(checkout)),
             Effect::LoadConflicts(path) => {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
@@ -1322,12 +1299,6 @@ impl From<anyhow::Error> for RebaseFailure {
     }
 }
 
-impl From<anyhow::Error> for BranchFailure {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Failed(error_text(error))
-    }
-}
-
 impl From<anyhow::Error> for SyncFailure {
     fn from(error: anyhow::Error) -> Self {
         if error.is::<Diverged>() {
@@ -1351,6 +1322,8 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
             CoreEvent::Staged(result) => Message::Staged(result),
             CoreEvent::StagedAll(result) => Message::StagedAll(result),
             CoreEvent::Discarded { op, result } => Message::Discarded { op, result },
+            CoreEvent::BranchDone { op, result } => Message::BranchDone { op, result },
+            CoreEvent::WorktreeAdded { path, result } => Message::WorktreeAdded { path, result },
         };
         send(&sender, message);
     })
@@ -2021,91 +1994,6 @@ fn stopped_for_conflicts(repo: &Repo, left: Vec<PatchStep>) -> RebaseFailure {
     }
 }
 
-fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> {
-    match op {
-        BranchOp::Checkout(name) if !repo.resolves(name) => Err(BranchFailure::NotFound),
-        BranchOp::Checkout(_)
-        | BranchOp::CheckoutPrevious
-        | BranchOp::CheckoutRemote(_)
-        | BranchOp::Create { .. } => {
-            checkout(repo, op, &[]).map_err(|error| branch_failure(error, Vec::new()))
-        }
-        BranchOp::Rename { from, to } => Ok(repo.rename_branch(from, to)?),
-        BranchOp::SetUpstream { branch, upstream } => {
-            Ok(repo.set_upstream(Some(branch), upstream)?)
-        }
-        BranchOp::UnsetUpstream(branch) => Ok(repo.unset_upstream(branch)?),
-        BranchOp::Delete(deletion) => delete_branches(repo, deletion),
-    }
-}
-
-/// Checks out as `op` says, if it is a checkout, unless that would lose more than is `accepted`.
-fn checkout(repo: &Repo, op: &BranchOp, accepted: &[DiscardLoss]) -> anyhow::Result<()> {
-    match op {
-        BranchOp::Checkout(name) => repo.checkout(name, accepted),
-        BranchOp::CheckoutPrevious => repo.checkout_previous(accepted),
-        BranchOp::CheckoutRemote(name) => repo.checkout_remote_branch(name, accepted),
-        BranchOp::Create { name, base } => repo.create_branch(name, base.as_deref(), accepted),
-        _ => anyhow::bail!("{op:?} isn't a checkout"),
-    }
-}
-
-/// Why a checkout that could lose what is `accepted` failed, telling what is in its way apart.
-fn branch_failure(error: anyhow::Error, accepted: Vec<DiscardLoss>) -> BranchFailure {
-    if error.is::<ChangesInTheWay>() {
-        return BranchFailure::ChangesInTheWay { accepted };
-    }
-    match error.downcast() {
-        Ok(WouldLose(losses)) => BranchFailure::Losing(losses),
-        Err(error) => error.into(),
-    }
-}
-
-/// Deletes branches, once `check_deletion` finds nothing to ask about.
-fn delete_branches(repo: &Repo, deletion: &BranchDeletion) -> Result<(), BranchFailure> {
-    let losses = check_deletion(repo, deletion)?;
-    match &deletion.worktrees {
-        LeftWorktrees::None => {}
-        LeftWorktrees::Detach(paths) => {
-            for path in paths {
-                repo.detach_worktree(path)?;
-            }
-        }
-        LeftWorktrees::Remove { paths, .. } => {
-            for path in paths {
-                repo.remove_worktree(path, &losses)?;
-            }
-        }
-    }
-    Ok(repo.delete_branches(&deletion.names)?)
-}
-
-/// What removing the worktrees the branches are checked out in would lose, unless deleting them
-/// would lose commits, or that loses more than was accepted: lazygit asks first about each.
-fn check_deletion(
-    repo: &Repo,
-    deletion: &BranchDeletion,
-) -> Result<Vec<DiscardLoss>, BranchFailure> {
-    if !deletion.force {
-        for name in &deletion.names {
-            if !repo.is_merged(name)? {
-                return Err(BranchFailure::NotMerged);
-            }
-        }
-    }
-    let LeftWorktrees::Remove { paths, accepted } = &deletion.worktrees else {
-        return Ok(Vec::new());
-    };
-    let mut losses = Vec::new();
-    for path in paths {
-        losses.extend(repo.worktree_losses(path)?);
-    }
-    if loses_more(&losses, accepted) {
-        return Err(BranchFailure::Losing(losses));
-    }
-    Ok(losses)
-}
-
 fn start_render(
     pane: PaneId,
     commands: &Commands,
@@ -2234,7 +2122,7 @@ fn key(event: &KeyEvent) -> Option<Key> {
 mod tests {
     use std::time::Instant;
 
-    use poorgit_core::PaneFile;
+    use poorgit_core::{BranchFailure, BranchOp, Checkout, LeftWorktrees, PaneFile};
     use poorgit_git::test_support::git;
     use poorgit_git::{PatchText, RebaseStop};
     use pretty_assertions::assert_eq;

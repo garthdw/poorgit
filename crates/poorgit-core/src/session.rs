@@ -11,8 +11,9 @@ use poorgit_git::{DiscardLoss, File, GitCommand, Repo};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
+use crate::branches::{self, BranchFailure, BranchOp, Checkout};
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
-use crate::{COMMIT_LIMIT, Snapshot, lock, read_snapshot};
+use crate::{COMMIT_LIMIT, Snapshot, error_text, lock, read_snapshot};
 
 /// What a frontend asks of its session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,18 @@ pub enum Command {
         op: DiscardOp,
         accepted: Vec<DiscardLoss>,
     },
+    /// Changes the branches as `op` says, checking out only with nothing to lose, answered by
+    /// `Event::BranchDone`.
+    Branch(BranchOp),
+    /// Checks out as the questions about it were answered, answered by `Event::BranchDone`.
+    Checkout(Checkout),
+    /// Adds a worktree at `path`, on a new `branch` from `base` or detached at `base`, answered
+    /// by `Event::WorktreeAdded`.
+    AddWorktree {
+        path: String,
+        base: String,
+        branch: Option<String>,
+    },
 }
 
 /// What a session tells its frontend.
@@ -60,6 +73,16 @@ pub enum Event {
     Discarded {
         op: DiscardOp,
         result: Result<Vec<DiscardLoss>, String>,
+    },
+    /// The branches were changed as `op` says, or why they weren't.
+    BranchDone {
+        op: BranchOp,
+        result: Result<(), BranchFailure>,
+    },
+    /// The worktree at `path` was added, or why it couldn't be.
+    WorktreeAdded {
+        path: String,
+        result: Result<(), String>,
     },
 }
 
@@ -185,6 +208,25 @@ impl Session {
                     op,
                 }
             }),
+            Command::Branch(op) => self.shared.run(move |_, repo| Event::BranchDone {
+                result: branches::change_branches(repo, &op),
+                op,
+            }),
+            Command::Checkout(Checkout {
+                op,
+                stashes,
+                accepted,
+            }) => self.shared.run(move |_, repo| Event::BranchDone {
+                result: branches::check_out(repo, &op, stashes, accepted),
+                op,
+            }),
+            Command::AddWorktree { path, base, branch } => self.shared.run(move |_, repo| {
+                let result = repo.add_worktree(&path, &base, branch.as_deref());
+                Event::WorktreeAdded {
+                    result: result.map_err(error_text),
+                    path,
+                }
+            }),
         }
     }
 
@@ -206,10 +248,6 @@ fn every(start: Instant, period: Duration) -> Interval {
     let mut interval = tokio::time::interval_at(start, period);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     interval
-}
-
-fn error_text(error: anyhow::Error) -> String {
-    format!("{error:#}")
 }
 
 impl Shared {
@@ -646,6 +684,92 @@ mod tests {
             "{discarded:?}"
         );
         assert_eq!(std::fs::read_to_string(dir.path().join("file1"))?, "one\n");
+        Ok(())
+    }
+
+    async fn branch_done(
+        events: &mut UnboundedReceiver<Event>,
+    ) -> Result<Result<(), BranchFailure>> {
+        match next(events).await? {
+            Event::BranchDone { result, .. } => Ok(result),
+            event => anyhow::bail!("{event:?} rather than a branch change"),
+        }
+    }
+
+    fn head(dir: &tempfile::TempDir) -> Result<String> {
+        Ok(git(dir.path(), &["branch", "--show-current"])?
+            .trim()
+            .to_owned())
+    }
+
+    #[tokio::test]
+    async fn creates_and_checks_out_branches() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::Branch(BranchOp::Create {
+            name: "topic".into(),
+            base: None,
+        }));
+        assert_eq!(branch_done(&mut events).await?, Ok(()));
+        assert_eq!(head(&dir)?, "topic");
+
+        session.send(Command::Branch(BranchOp::Checkout("main".into())));
+        assert_eq!(branch_done(&mut events).await?, Ok(()));
+        assert_eq!(head(&dir)?, "main");
+
+        session.send(Command::Branch(BranchOp::Checkout("gone".into())));
+        assert_eq!(
+            branch_done(&mut events).await?,
+            Err(BranchFailure::NotFound)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_out_stashing_changes_around_it() -> Result<()> {
+        let dir = repo_with_file("one\n", "one\n")?;
+        git(dir.path(), &["branch", "topic"])?;
+        std::fs::write(dir.path().join("file1"), "two\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::Checkout(Checkout {
+            op: BranchOp::Checkout("topic".into()),
+            stashes: true,
+            accepted: Vec::new(),
+        }));
+
+        assert_eq!(branch_done(&mut events).await?, Ok(()));
+        assert_eq!(head(&dir)?, "topic");
+        assert_eq!(std::fs::read_to_string(dir.path().join("file1"))?, "two\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adds_a_worktree() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let worktree = tempfile::tempdir()?;
+        let path = worktree.path().join("added").to_string_lossy().into_owned();
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::AddWorktree {
+            path: path.clone(),
+            base: "main".into(),
+            branch: Some("added".into()),
+        });
+
+        match next(&mut events).await? {
+            Event::WorktreeAdded {
+                path: added,
+                result,
+            } => {
+                assert_eq!(added, path);
+                assert_eq!(result, Ok(()));
+            }
+            event => anyhow::bail!("{event:?} rather than a worktree added"),
+        }
+        let branch = git(Path::new(&path), &["branch", "--show-current"])?;
+        assert_eq!(branch.trim(), "added");
         Ok(())
     }
 }
