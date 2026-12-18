@@ -86,6 +86,18 @@ pub mod test_support {
         Ok(String::from_utf8(output.stdout)?)
     }
 
+    /// A repository with `file1` committed as `before`, then changed to `after`.
+    pub fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, crate::Repo)> {
+        let dir = tempfile::tempdir()?;
+        git(dir.path(), &["init", "-q", "-b", "main"])?;
+        std::fs::write(dir.path().join("file1"), before)?;
+        git(dir.path(), &["add", "file1"])?;
+        git(dir.path(), &["commit", "-q", "-m", "one"])?;
+        std::fs::write(dir.path().join("file1"), after)?;
+        let repo = crate::Repo::open(dir.path())?;
+        Ok((dir, repo))
+    }
+
     /// Writes `contents` to `path` as an executable, from a child process: a test thread that
     /// forks while this process holds the file open for writing passes that on, and Linux then
     /// refuses to run it ("Text file busy").

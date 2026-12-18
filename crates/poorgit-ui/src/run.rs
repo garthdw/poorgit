@@ -1071,11 +1071,10 @@ fn key(event: &KeyEvent) -> Option<Key> {
 mod tests {
     use std::time::Instant;
 
-    use poorgit_core::rebase::rebase;
     use poorgit_core::{
         BranchFailure, BranchOp, Checkout, DiffRequest, RebaseFailure, RebaseOp, Source,
     };
-    use poorgit_git::test_support::git;
+    use poorgit_git::test_support::{git, repo_with};
     use poorgit_git::{DiffSide, DiscardLoss, Operation, OperationStep};
     use pretty_assertions::assert_eq;
 
@@ -1088,51 +1087,6 @@ mod tests {
             terminal: mpsc::unbounded_channel().0,
             repo: 0,
         }
-    }
-
-    /// A repo with `file1` committed as `before`, then changed to `after`.
-    fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, Repo)> {
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
-        std::fs::write(dir.path().join("file1"), before)?;
-        git(dir.path(), &["add", "file1"])?;
-        git(dir.path(), &["commit", "-q", "-m", "one"])?;
-        std::fs::write(dir.path().join("file1"), after)?;
-        let repo = Repo::open(dir.path())?;
-        Ok((dir, repo))
-    }
-
-    #[test]
-    fn refuses_to_abort_over_what_replaced_a_file() -> Result<()> {
-        let (dir, _) = repo_with("base\n", "base\n")?;
-        let path = dir.path();
-        let commit = |name: &str, contents: &str| -> Result<()> {
-            std::fs::write(path.join(name), contents)?;
-            git(path, &["add", "."])?;
-            git(path, &["commit", "-q", "-m", name])?;
-            Ok(())
-        };
-        commit("merged", "base\n")?;
-        git(path, &["switch", "-q", "-c", "topic"])?;
-        commit("merged", "topic\n")?;
-        commit("file1", "topic\n")?;
-        git(path, &["switch", "-q", "main"])?;
-        commit("file1", "main\n")?;
-        assert!(git(path, &["merge", "topic"]).is_err());
-        std::fs::remove_file(path.join("merged"))?;
-        std::fs::create_dir(path.join("merged"))?;
-        std::fs::write(path.join("merged/mine"), "mine\n")?;
-
-        let repo = Repo::open(path)?;
-        let mut files = repo.status(50)?;
-        files.retain(|file| &file.short_status == b"MD");
-        let abort = RebaseOp::DiscardAndAbort {
-            operation: Operation::Merge,
-            files,
-        };
-        assert!(rebase(&repo, &config::Git::default(), &abort, &[], || ()).is_err());
-        assert!(path.join("merged/mine").exists());
-        Ok(())
     }
 
     /// Checks that poorgit quits without waiting for what `start` starts, which takes 3 seconds.
