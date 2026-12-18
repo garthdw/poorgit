@@ -27,7 +27,7 @@ refresher:
   fetchInterval: 300
 ```
 
-The names and defaults are lazygit's, except for `git.path`, `agents` and a diff renderer's `selectedLineBgBlend`, which are poorgit's own. poorgit skips lazygit's other settings. If a setting exists in neither, such as a misspelled one, poorgit names it in a notice when it starts.
+If poorgit doesn't know a setting, such as a misspelled one, it names it in a notice when it starts. [Coming from lazygit](coming-from-lazygit.md#settings) says which settings carry over from a lazygit configuration.
 
 ## Panels and layout
 

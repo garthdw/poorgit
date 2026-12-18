@@ -14,10 +14,20 @@ poorgit is a separate project. Report its bugs to [poorgit](https://github.com/g
 ## What carries over
 
 - **Keys.** The defaults are the same, and `?` lists them.
-- **Settings.** poorgit reads its own `config.yml`, with lazygit's names and defaults, so you can copy sections from your lazygit file. It skips settings for features that it doesn't have.
+- **Settings.** poorgit reads its own `config.yml`, with lazygit's names and defaults, so you can copy sections from your lazygit file. [Settings](#settings) has the exceptions.
 - **Links.** Renderers set up to print `lazygit-edit://` links work as they are.
 
+## Settings
+
 To start from your lazygit configuration, copy it to the [folder poorgit reads](configuration.md#where-the-file-is). Then rewrite the templates in `git.diffRenderers`. lazygit uses Go templates, and poorgit uses [minijinja](https://docs.rs/minijinja): `{{.width}}` becomes `{{ width }}`.
+
+poorgit skips lazygit's settings for features that it doesn't have, without a notice. These settings are poorgit's own, and lazygit doesn't have them:
+
+| Setting | What it does |
+|---------|--------------|
+| [`git.path`](configuration.md#editor-and-programs) | The git to run. |
+| [`agents`](using/agents.md#add-an-agent) | Commands to offer a comment on a diff to. |
+| [`selectedLineBgBlend`](diff-renderers.md#the-selection), in a diff renderer | How a selected row's colour mixes with the renderer's. |
 
 ## What is missing
 
