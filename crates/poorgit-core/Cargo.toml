@@ -11,6 +11,7 @@ path = "src/poorgit_core.rs"
 
 [dependencies]
 anyhow.workspace = true
+poorgit-agents.workspace = true
 poorgit-config.workspace = true
 poorgit-diff.workspace = true
 poorgit-git.workspace = true

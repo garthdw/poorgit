@@ -12,10 +12,11 @@ use poorgit_config::{
 use poorgit_core::pull_requests::{self, Fetch, PullRequestDiff, PullRequests};
 use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command,
-    CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
-    PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp, SyncFailure,
-    SyncOp, TagOp, stash_label,
+    CommitOp, CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch, LeftWorktrees,
+    MergePlan, PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp,
+    SyncFailure, SyncOp, TagOp, stash_label,
 };
+pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
@@ -771,13 +772,6 @@ pub enum Message {
     },
 }
 
-/// The lines of a diff that a comment is on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommentOn {
-    Changes(Vec<(PaneFile, FileLines)>),
-    Commit { hash: String, files: Vec<FileLines> },
-}
-
 /// Staging of entities to start, and the row it goes from, whose place among the changes the
 /// selection carries on from.
 struct EntityStage {
@@ -978,35 +972,6 @@ fn without_merge_prompt(merge: &str) -> String {
     )
 }
 
-/// What a diff is of.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Source {
-    /// A side of the working tree's changes.
-    Side(DiffSide),
-    /// A commit, by its hash.
-    Commit(String),
-    /// The log of a branch, as lazygit shows it, under the header of its pull request, if it
-    /// has one, as terminal output.
-    Log {
-        branch: String,
-        header: Option<String>,
-    },
-    /// A stash entry, by index.
-    Stash(usize),
-    /// A path of a commit, against its first parent or nothing for a root commit.
-    CommitFile {
-        hash: String,
-        parent: Option<String>,
-    },
-    /// The commits from `first` to `last`, as one diff from `first`'s first parent, or nothing
-    /// for a root commit.
-    CommitRange {
-        first: String,
-        parent: Option<String>,
-        last: String,
-    },
-}
-
 /// The files a commit changes, shown in place of the commits.
 #[derive(Debug)]
 pub struct CommitFiles {
@@ -1025,39 +990,6 @@ pub struct CommitFiles {
     /// As `CommitChanges` has them.
     pub versions: BTreeMap<BString, String>,
     pub list: ListState,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffRequest {
-    /// The file or directory selected, if it is the diff of one.
-    pub path: BString,
-    /// What to limit the diff to, if anything. Each update of a render has the request.
-    pub paths: Arc<[BString]>,
-    pub source: Source,
-    /// The renderer in `git.diffRenderers`, or none for git's own diff.
-    pub renderer: Option<usize>,
-    /// The main pane's size, which the renderer lays its output out to.
-    pub columns: u16,
-    pub rows: u16,
-    /// The lines of context, and whether whitespace is ignored, so that changing either renders
-    /// the diff again.
-    pub context: u32,
-    pub ignore_whitespace: bool,
-}
-
-impl DiffRequest {
-    /// Whether the two show the same diff, so that a re-render of one keeps the other's place:
-    /// the line it showed, wherever another layout puts it, or failing that its offset, which
-    /// still lands nearer that line than the top does.
-    pub fn same_content(&self, other: &DiffRequest) -> bool {
-        self.path == other.path && self.source == other.source
-    }
-
-    /// Whether its long lines wrap, with `wrap_diffs` as `gui.wrapLinesInDiffView`. As in lazygit,
-    /// the setting is for diffs, and a log always wraps.
-    pub fn wraps(&self, wrap_diffs: bool) -> bool {
-        wrap_diffs || matches!(self.source, Source::Log { .. })
-    }
 }
 
 /// The diff that files to open are of, which the working tree may not have.
@@ -11322,10 +11254,10 @@ fn stash_status(op: &StashOp) -> &'static str {
 }
 
 /// The waiting status a commit or amend run by `effect` shows until its `Committed`.
-pub fn commit_status(effect: &Effect) -> Option<&'static str> {
-    match effect {
-        Effect::Commit { .. } => Some(COMMITTING),
-        Effect::Amend => Some(AMENDING),
+pub fn commit_status(op: &CommitOp) -> Option<&'static str> {
+    match op {
+        CommitOp::Commit { .. } => Some(COMMITTING),
+        CommitOp::Amend => Some(AMENDING),
         _ => None,
     }
 }
@@ -15792,7 +15724,7 @@ diff --git a/file1 b/file1
         type_text(&mut app, "fix");
         assert_eq!(key(&mut app, "<enter>"), [commit_effect("fix", "", false)]);
         app.update(Message::Committed {
-            status: commit_status(&commit_effect("fix", "", false)),
+            status: Some(COMMITTING),
             result: Ok(()),
         });
         assert_eq!(shown_status(&app).as_deref(), Some(AMENDING));

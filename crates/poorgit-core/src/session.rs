@@ -6,20 +6,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use poorgit_agents::{Agent, Comment, Delivery, Found};
 use poorgit_config as config;
+use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Commands, Credential, DiscardLoss, File, GitCommand, MergeStrategy, Operation, Repo, Resolution,
+    Commands, CommitChanges, Credential, DiscardLoss, File, GitCommand, MergeStrategy, Operation,
+    Repo, Resolution, undo,
 };
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{Cache, PullRequest, ReviewRequest, Reviewable, Threads};
+use poorgit_renderer::{Consumers, Update, Values, speaks_osc1717};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
+use crate::agents::{self, CommentOn};
 use crate::branches::{self, BranchFailure, BranchOp, Checkout, CommitsOf};
+use crate::commits::{self, CommitOp};
 use crate::pull_requests;
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
+use crate::render::{self, ConsumersRequest, DiffRequest, Renders};
 use crate::reviews;
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
 use crate::stash::{self, StashOp};
@@ -152,6 +159,53 @@ pub enum Command {
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`,
     /// answered by `Event::GithubBaseRemoteSet`.
     SetGithubBaseRemote(String),
+    /// Updates the diff context size and whitespace setting used for diffs and patches.
+    SetDiffOptions {
+        context: u32,
+        ignore_whitespace: bool,
+    },
+    /// Commits, amends, rewords in an editor or runs `git mergetool`, asking for the terminal
+    /// with `Event::TerminalRequested` when needed and reporting `pre-commit` hooks with
+    /// `Event::HookStarted` and `Event::HookFinished`, answered by `Event::Committed`.
+    Commit(CommitOp),
+    /// Delivers the outcome of the latest `Event::TerminalRequested`.
+    TerminalFinished(Result<(), String>),
+    /// Takes an undo or redo `step`, answered by `Event::Undone`.
+    Undo { step: undo::Step, redo: bool },
+    /// Reads commit `hash`'s message, answered by `Event::CommitMessageLoaded`.
+    LoadCommitMessage(String),
+    /// Reads the files commit `hash` changes, answered by `Event::CommitFilesLoaded`.
+    LoadCommitFiles(String),
+    /// Builds the unified patch text of a custom patch, answered by `Event::PatchBuilt`.
+    BuildPatch(CustomPatch),
+    /// Starts rendering `request` in `slot`, reading at least `rows_wanted` rows, answered by
+    /// `Event::Rendered` updates and `Event::RenderNotice` if a renderer falls back to git's diff.
+    Render {
+        slot: usize,
+        request: DiffRequest,
+        rows_wanted: usize,
+    },
+    /// Asks the active render in `slot` to read through `rows`.
+    ReadRender { slot: usize, rows: usize },
+    /// Stops any active render in `slot`.
+    StopRender(usize),
+    /// Checks whether the diff renderer at this index speaks OSC 1717, answered by
+    /// `Event::RendererProbed`.
+    ProbeRenderer(usize),
+    /// Finds what depends on an entity via its renderer's `consumersCommand`, answered by
+    /// `Event::ConsumersFound`.
+    FindConsumers(ConsumersRequest),
+    /// Builds a comment with the excerpted diff lines it is on, answered by
+    /// `Event::CommentWritten`.
+    WriteComment { on: CommentOn, text: String },
+    /// Finds coding agents for `comment`'s workdir and `worktrees`, answered by
+    /// `Event::AgentsFound`.
+    FindAgents {
+        comment: Comment,
+        worktrees: Vec<PathBuf>,
+    },
+    /// Sends `comment` to `agent`, answered by `Event::CommentSent`.
+    SendComment { agent: Agent, comment: Comment },
 }
 
 /// What a session tells its frontend.
@@ -285,16 +339,85 @@ pub enum Event {
     },
     /// The remote pull requests go into was chosen, or why it couldn't be.
     GithubBaseRemoteSet(Result<(), String>),
+    /// A command needs the frontend's terminal to run `GitCommand`, answered by
+    /// `Command::TerminalFinished`.
+    TerminalRequested(GitCommand),
+    /// A `Command::Commit` finished, or why it failed.
+    Committed {
+        op: CommitOp,
+        result: Result<(), String>,
+    },
+    /// A `Command::Undo` finished, or why it failed.
+    Undone {
+        redo: bool,
+        result: Result<(), String>,
+    },
+    /// The message of commit `hash`, or why it couldn't be read.
+    CommitMessageLoaded {
+        hash: String,
+        result: Result<String, String>,
+    },
+    /// The files changed by commit `hash`, or why they couldn't be read.
+    CommitFilesLoaded {
+        hash: String,
+        result: Result<CommitChanges, String>,
+    },
+    /// The unified patch text of a custom patch, or why it couldn't be built.
+    PatchBuilt(Result<String, String>),
+    /// Rendered rows for `slot` and `request`, or why rendering failed.
+    Rendered {
+        slot: usize,
+        request: DiffRequest,
+        update: Result<Update, String>,
+    },
+    /// A configured diff renderer couldn't be used and fell back to git's own diff.
+    RenderNotice(String),
+    /// Whether diff renderer `renderer` speaks OSC 1717.
+    RendererProbed { renderer: usize, speaks: bool },
+    /// What depends on the entity `request` named, or why it couldn't be found.
+    ConsumersFound {
+        request: ConsumersRequest,
+        report: Result<Consumers, String>,
+    },
+    /// A diff comment was built, or why it couldn't be.
+    CommentWritten(Result<Comment, String>),
+    /// Coding agents found for `comment`.
+    AgentsFound { comment: Comment, found: Found },
+    /// `comment` was sent to agent `to`, or why it couldn't be.
+    CommentSent {
+        comment: Comment,
+        to: String,
+        result: Result<Delivery, String>,
+    },
 }
 
 /// The settings a session works by.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Settings {
     pub git: config::Git,
     pub refresher: config::Refresher,
     pub forges: Forges,
     /// Where pull requests are cached between runs, or `None` to cache nothing.
     pub pull_request_cache: Option<Cache>,
+    pub agents: Vec<config::AgentCommand>,
+    pub background: config::Background,
+    pub tab_width: u16,
+    pub wrap_diffs: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            git: config::Git::default(),
+            refresher: config::Refresher::default(),
+            forges: Forges::default(),
+            pull_request_cache: None,
+            agents: Vec::new(),
+            background: config::Background::Dark,
+            tab_width: 4,
+            wrap_diffs: true,
+        }
+    }
 }
 
 /// When each working tree was last fetched in the background, shared by the sessions of one
@@ -317,22 +440,31 @@ impl FetchTimes {
     }
 }
 
+type Answer<T> = Arc<Mutex<Option<std::sync::mpsc::Sender<T>>>>;
+
 /// One repository open in a frontend. It refreshes and fetches in the background as its
 /// settings say, on the tokio runtime it was opened on, until it is dropped.
 pub struct Session {
     shared: Arc<Shared>,
     timers: Vec<JoinHandle<()>>,
     /// Where the answer to what a fetch, pull or push asked for goes.
-    credential_answer: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
+    credential_answer: Answer<String>,
+    /// Where the outcome of a command run in the frontend's terminal goes.
+    terminal_answer: Answer<Result<(), String>>,
 }
 
 struct Shared {
     repo: Arc<Mutex<Repo>>,
     commands: Commands,
     workdir: PathBuf,
-    git: config::Git,
+    git: Mutex<config::Git>,
     forges: Forges,
     pull_request_cache: Option<Cache>,
+    agents: Arc<[config::AgentCommand]>,
+    background: config::Background,
+    tab_width: u16,
+    wrap_diffs: bool,
+    renders: Arc<Mutex<Renders>>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     reviewing: Mutex<()>,
@@ -354,6 +486,10 @@ impl Session {
             refresher,
             forges,
             pull_request_cache,
+            agents,
+            background,
+            tab_width,
+            wrap_diffs,
         } = settings;
         let refresh_every = (git.auto_refresh && refresher.refresh_interval > 0)
             .then(|| Duration::from_secs(refresher.refresh_interval));
@@ -365,9 +501,14 @@ impl Session {
             repo: Arc::new(Mutex::new(repo)),
             commands,
             workdir: workdir.clone(),
-            git,
+            git: Mutex::new(git),
             forges,
             pull_request_cache,
+            agents: agents.into(),
+            background,
+            tab_width,
+            wrap_diffs,
+            renders: Arc::default(),
             reviewing: Mutex::new(()),
             on_event: Box::new(on_event),
             limit_commits: AtomicBool::new(true),
@@ -399,6 +540,7 @@ impl Session {
             shared,
             timers,
             credential_answer: Arc::default(),
+            terminal_answer: Arc::default(),
         }
     }
 
@@ -410,18 +552,18 @@ impl Session {
                 self.shared.refresh();
             }
             Command::Stage(files) => self.shared.run(move |shared, repo| {
-                let staged = staging::stage(repo, &shared.git, &files).map(|()| Vec::new());
+                let staged = staging::stage(repo, &shared.git(), &files).map(|()| Vec::new());
                 Event::Staged(staged.map_err(error_text))
             }),
             Command::StageEntities { renderer, stagings } => {
                 self.shared.run(move |shared, repo| {
-                    let staged = staging::stage_entities(repo, &shared.git, renderer, &stagings);
+                    let staged = staging::stage_entities(repo, &shared.git(), renderer, &stagings);
                     Event::Staged(staged.map_err(error_text))
                 })
             }
             Command::ToggleStaged(shown) => self.shared.run(move |shared, repo| {
                 let started = |action| (shared.on_event)(Event::Started(action));
-                let staged = staging::toggle_staged(repo, &shared.git, &shown, started);
+                let staged = staging::toggle_staged(repo, &shared.git(), &shown, started);
                 Event::Staged(staged.map(|()| Vec::new()).map_err(error_text))
             }),
             Command::StageAll => {
@@ -430,7 +572,7 @@ impl Session {
             }
             Command::Discard { op, accepted } => self.shared.run(move |shared, repo| {
                 let started = || (shared.on_event)(Event::Started(op.action()));
-                let result = staging::discard(repo, &shared.git, &op, &accepted, started);
+                let result = staging::discard(repo, &shared.git(), &op, &accepted, started);
                 Event::Discarded {
                     result: result.map_err(error_text),
                     op,
@@ -457,7 +599,7 @@ impl Session {
             }),
             Command::LoadBranchCommits { of, limit, reload } => {
                 self.shared.run(move |shared, repo| {
-                    let result = branches::read_commits(repo, &shared.git, &of, limit);
+                    let result = branches::read_commits(repo, &shared.git(), &of, limit);
                     Event::BranchCommitsLoaded {
                         result: result.map_err(error_text),
                         of,
@@ -468,17 +610,43 @@ impl Session {
             }
             Command::FindBaseBranch(branch) => self.shared.run(move |shared, repo| {
                 let reference = format!("refs/heads/{branch}");
-                let result = repo.base_branch(&reference, &shared.git.main_branches);
+                let result = repo.base_branch(&reference, &shared.git().main_branches);
                 Event::BaseBranchFound {
                     result: result.map_err(error_text),
                     branch,
                 }
             }),
-            Command::Rebase { op, accepted } => self.shared.run(move |shared, repo| {
-                let started = || (shared.on_event)(Event::Started(op.action()));
-                let result = rebase::rebase(repo, &shared.git, &op, &accepted, started);
-                Event::Rebased { op, result }
-            }),
+            Command::Rebase { op, accepted } => {
+                let shared = self.shared.clone();
+                let terminal = self.ask_for_terminal();
+                tokio::task::spawn_blocking(move || {
+                    let repo = lock(&shared.repo);
+                    let git = shared.git();
+                    let result = if let RebaseOp::RewordHead {
+                        summary,
+                        description,
+                        ..
+                    } = &op
+                    {
+                        match rebase::signs_in_terminal(&git, || repo.signs_commits()) {
+                            Ok(true) => {
+                                (shared.on_event)(Event::Started(op.action()));
+                                let command = repo.reword_head_command(summary, description);
+                                terminal(command).map_err(RebaseFailure::Failed)
+                            }
+                            Ok(false) => {
+                                let started = || (shared.on_event)(Event::Started(op.action()));
+                                rebase::rebase(&repo, &git, &op, &accepted, started)
+                            }
+                            Err(error) => Err(error.into()),
+                        }
+                    } else {
+                        let started = || (shared.on_event)(Event::Started(op.action()));
+                        rebase::rebase(&repo, &git, &op, &accepted, started)
+                    };
+                    (shared.on_event)(Event::Rebased { op, result });
+                });
+            }
             Command::CheckMarkedBase(hash) => self.shared.run(move |_, repo| {
                 let in_branch = repo.is_in_head(&hash).map_err(error_text);
                 Event::MarkedBaseChecked {
@@ -487,12 +655,12 @@ impl Session {
                 }
             }),
             Command::PlanMerge(branch) => self.shared.run(move |shared, repo| {
-                let plan = rebase::plan_merge(repo, &shared.git, &branch).map_err(error_text);
+                let plan = rebase::plan_merge(repo, &shared.git(), &branch).map_err(error_text);
                 Event::MergePlanned { branch, plan }
             }),
             Command::PlanRebase { branch, name } => self.shared.run(move |shared, repo| {
                 let base_branch =
-                    rebase::plan_rebase(repo, &shared.git, &branch).map_err(error_text);
+                    rebase::plan_rebase(repo, &shared.git(), &branch).map_err(error_text);
                 Event::RebasePlanned {
                     branch,
                     name,
@@ -541,7 +709,7 @@ impl Session {
                     if hooked {
                         (shared.on_event)(Event::HookStarted);
                     }
-                    let result = sync::sync(&shared.repo, &op, shared.git.fetch_all, ask);
+                    let result = sync::sync(&shared.repo, &op, shared.git().fetch_all, ask);
                     if hooked {
                         let failed = result.is_err();
                         (shared.on_event)(Event::HookFinished { failed });
@@ -562,10 +730,27 @@ impl Session {
                 let result = stash::change_stash(repo, &op, &accepted, started).map_err(error_text);
                 Event::StashDone { op, result }
             }),
-            Command::Tag(op) => self.shared.run(move |_, repo| {
-                let result = sync::change_tag(repo, &op).map_err(error_text);
-                Event::TagDone { op, result }
-            }),
+            Command::Tag(op) => {
+                let shared = self.shared.clone();
+                let terminal = self.ask_for_terminal();
+                tokio::task::spawn_blocking(move || {
+                    let repo = lock(&shared.repo);
+                    let git = shared.git();
+                    let result = if let TagOp::Create { name, at, message } = &op {
+                        match rebase::signs_in_terminal(&git, || repo.signs_tags()) {
+                            Ok(true) => {
+                                let command = repo.create_tag_command(name, at.as_deref(), message);
+                                terminal(command)
+                            }
+                            Ok(false) => sync::change_tag(&repo, &op).map_err(error_text),
+                            Err(error) => Err(error_text(error)),
+                        }
+                    } else {
+                        sync::change_tag(&repo, &op).map_err(error_text)
+                    };
+                    (shared.on_event)(Event::TagDone { op, result });
+                });
+            }
             Command::Remote(op) => self.shared.run(move |_, repo| {
                 let result = sync::change_remote(repo, &op).map_err(error_text);
                 Event::RemoteDone { op, result }
@@ -652,6 +837,159 @@ impl Session {
                 let result = repo.set_github_base_remote(&remote).map_err(error_text);
                 Event::GithubBaseRemoteSet(result)
             }),
+            Command::SetDiffOptions {
+                context,
+                ignore_whitespace,
+            } => {
+                let mut git = lock(&self.shared.git);
+                git.diff_context_size = context;
+                git.ignore_whitespace_in_diff_view = ignore_whitespace;
+            }
+            Command::Commit(op) => {
+                let shared = self.shared.clone();
+                let terminal = self.ask_for_terminal();
+                tokio::task::spawn_blocking(move || {
+                    let repo = lock(&shared.repo);
+                    let git = shared.git();
+                    let result = match commits::commit_command(&repo, &git, &op) {
+                        Ok((command, true)) => terminal(command),
+                        Ok((command, false)) => {
+                            let hooked = op.runs_pre_commit_hook() && has_hook(&repo, "pre-commit");
+                            if hooked {
+                                (shared.on_event)(Event::HookStarted);
+                            }
+                            let result = command.run().map_err(error_text);
+                            if hooked {
+                                let failed = result.is_err();
+                                (shared.on_event)(Event::HookFinished { failed });
+                            }
+                            result
+                        }
+                        Err(error) => Err(error_text(error)),
+                    };
+                    (shared.on_event)(Event::Committed { op, result });
+                });
+            }
+            Command::TerminalFinished(result) => {
+                if let Some(answers) = lock(&self.terminal_answer).take()
+                    && answers.send(result).is_err()
+                {
+                    // The command that asked has stopped already.
+                }
+            }
+            Command::Undo { step, redo } => self.shared.run(move |_, repo| {
+                let result = repo.take_undo_step(&step, redo).map_err(error_text);
+                Event::Undone { redo, result }
+            }),
+            Command::LoadCommitMessage(hash) => self.shared.run(move |_, repo| {
+                let result = repo.commit_message(&hash).map_err(error_text);
+                Event::CommitMessageLoaded { hash, result }
+            }),
+            Command::LoadCommitFiles(hash) => self.shared.run(move |shared, repo| {
+                let result = repo
+                    .commit_files(&hash, shared.git().rename_similarity_threshold)
+                    .map_err(error_text);
+                Event::CommitFilesLoaded { hash, result }
+            }),
+            Command::BuildPatch(patch) => self.shared.run(move |shared, repo| {
+                let result =
+                    rebase::patch_text(repo, &shared.git(), &patch, false).map_err(error_text);
+                Event::PatchBuilt(result)
+            }),
+            Command::Render {
+                slot,
+                request,
+                rows_wanted,
+            } => {
+                let generation = lock(&self.shared.renders).begin(slot);
+                let shared = self.shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    let git = shared.git();
+                    let values = Values {
+                        width: request.columns,
+                        height: request.rows,
+                        tab_width: shared.tab_width,
+                        wrap: request.wraps(shared.wrap_diffs),
+                        background: shared.background,
+                        diff_context: git.diff_context_size,
+                    };
+                    let on_update = {
+                        let shared = shared.clone();
+                        let request = request.clone();
+                        move |update| {
+                            (shared.on_event)(Event::Rendered {
+                                slot,
+                                request: request.clone(),
+                                update,
+                            });
+                        }
+                    };
+                    let on_notice = |notice| (shared.on_event)(Event::RenderNotice(notice));
+                    match render::start_render(
+                        &shared.commands,
+                        &git,
+                        &values,
+                        &request,
+                        rows_wanted,
+                        on_update,
+                        on_notice,
+                    ) {
+                        Ok(render) => lock(&shared.renders).install(slot, generation, render),
+                        Err(error) => (shared.on_event)(Event::Rendered {
+                            slot,
+                            request,
+                            update: Err(error_text(error)),
+                        }),
+                    }
+                });
+            }
+            Command::ReadRender { slot, rows } => {
+                lock(&self.shared.renders).read_until(slot, rows);
+            }
+            Command::StopRender(slot) => {
+                lock(&self.shared.renders).stop(slot);
+            }
+            Command::ProbeRenderer(renderer) => {
+                let shared = self.shared.clone();
+                std::thread::spawn(move || {
+                    let git = shared.git();
+                    let speaks = git.diff_renderers.get(renderer).is_some_and(speaks_osc1717);
+                    (shared.on_event)(Event::RendererProbed { renderer, speaks });
+                });
+            }
+            Command::FindConsumers(request) => {
+                let shared = self.shared.clone();
+                std::thread::spawn(move || {
+                    let git = shared.git();
+                    let report =
+                        render::find_consumers(&git, &shared.workdir, &request).map_err(error_text);
+                    (shared.on_event)(Event::ConsumersFound { request, report });
+                });
+            }
+            Command::WriteComment { on, text } => self.shared.run(move |shared, repo| {
+                let result =
+                    agents::write_comment(repo, &shared.git(), &on, text).map_err(error_text);
+                Event::CommentWritten(result)
+            }),
+            Command::FindAgents { comment, worktrees } => {
+                let shared = self.shared.clone();
+                std::thread::spawn(move || {
+                    let found = agents::find_agents(&comment.workdir, &worktrees, &shared.agents);
+                    (shared.on_event)(Event::AgentsFound { comment, found });
+                });
+            }
+            Command::SendComment { agent, comment } => {
+                let shared = self.shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
+                    let to = agent.name;
+                    (shared.on_event)(Event::CommentSent {
+                        comment,
+                        to,
+                        result,
+                    });
+                });
+            }
         }
     }
 
@@ -670,9 +1008,25 @@ impl Session {
         }
     }
 
-    /// The repository, for the work a frontend still does itself.
-    pub fn repo(&self) -> &Arc<Mutex<Repo>> {
-        &self.shared.repo
+    /// Asks the frontend to run `command` in its terminal through `Event::TerminalRequested`, and
+    /// waits for `Command::TerminalFinished`, or fails if the session is dropped meanwhile.
+    fn ask_for_terminal(&self) -> impl FnOnce(GitCommand) -> Result<(), String> + Send + 'static {
+        // Weak, for dropping the session to drop the sender of an answer that will never come.
+        let answers = Arc::downgrade(&self.terminal_answer);
+        let shared = self.shared.clone();
+        move |command| {
+            let (answer, answered) = std::sync::mpsc::channel();
+            {
+                let Some(answers) = answers.upgrade() else {
+                    return Err("the session closed".into());
+                };
+                *lock(&answers) = Some(answer);
+            }
+            (shared.on_event)(Event::TerminalRequested(command));
+            answered
+                .recv()
+                .unwrap_or_else(|_| Err("the session closed".into()))
+        }
     }
 }
 
@@ -700,6 +1054,10 @@ fn every(start: Instant, period: Duration) -> Interval {
 }
 
 impl Shared {
+    fn git(&self) -> config::Git {
+        lock(&self.git).clone()
+    }
+
     /// Runs `job` on the repository, off the runtime's threads, and tells the frontend what it
     /// gives.
     fn run(self: &Arc<Self>, job: impl FnOnce(&Self, &Repo) -> Event + Send + 'static) {
@@ -720,7 +1078,7 @@ impl Shared {
             .limit_commits
             .load(Ordering::Relaxed)
             .then_some(COMMIT_LIMIT);
-        let snapshot = read_snapshot(&self.repo, &self.git, commit_limit)
+        let snapshot = read_snapshot(&self.repo, &self.git(), commit_limit)
             .map(Box::new)
             .map_err(error_text);
         (self.on_event)(Event::Refreshed(snapshot));
@@ -735,7 +1093,7 @@ impl Shared {
             // As lazygit's `FetchBackgroundCmdObj`, which isn't logged.
             let command = GitCommand {
                 logged: false,
-                ..lock(&shared.repo).fetch_command(shared.git.fetch_all)
+                ..lock(&shared.repo).fetch_command(shared.git().fetch_all)
             };
             if command.run_with_credentials(|_| None).is_err() {
                 // As lazygit, a background fetch that fails, offline say, says nothing: the
@@ -797,9 +1155,8 @@ mod tests {
                 auto_fetch: false,
                 ..config::Git::default()
             },
-            refresher: config::Refresher::default(),
             forges: Forges::none(),
-            pull_request_cache: None,
+            ..Settings::default()
         }
     }
 
@@ -1591,6 +1948,7 @@ mod tests {
     #[tokio::test]
     async fn creates_and_deletes_tags() -> Result<()> {
         let dir = repo_with_commits(1)?;
+        git(dir.path(), &["config", "tag.gpgSign", "false"])?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
         let create = TagOp::Create {
@@ -1918,6 +2276,222 @@ mod tests {
                 commits: fetched,
                 merge_base: Ok(found),
             } if fetched == commits && found == base
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commits_and_requests_terminal_when_needed() -> Result<()> {
+        let dir = repo_with_file("one\n", "two\n")?;
+        git(dir.path(), &["config", "user.name", "poorgit"])?;
+        git(dir.path(), &["config", "user.email", "poorgit@example.com"])?;
+        git(dir.path(), &["config", "commit.gpgSign", "false"])?;
+        git(dir.path(), &["add", "file1"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        let commit = CommitOp::Commit {
+            summary: "update file1".into(),
+            description: String::new(),
+            skip_hooks: false,
+        };
+        session.send(Command::Commit(commit.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Committed { op, result: Ok(()) } if op == commit
+        ));
+        assert_eq!(
+            git(dir.path(), &["log", "-1", "--format=%s"])?.trim(),
+            "update file1"
+        );
+
+        session.send(Command::Commit(CommitOp::InEditor));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::TerminalRequested(_)
+        ));
+        session.send(Command::TerminalFinished(Ok(())));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Committed {
+                op: CommitOp::InEditor,
+                result: Ok(()),
+            }
+        ));
+
+        git(dir.path(), &["config", "tag.gpgSign", "true"])?;
+        let tag = TagOp::Create {
+            name: "v1".into(),
+            at: None,
+            message: String::new(),
+        };
+        session.send(Command::Tag(tag.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::TerminalRequested(_)
+        ));
+        session.send(Command::TerminalFinished(Ok(())));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::TagDone { op, result: Ok(()) } if op == tag
+        ));
+
+        git(dir.path(), &["config", "commit.gpgSign", "true"])?;
+        let head = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let reword = RebaseOp::RewordHead {
+            hash: head,
+            summary: "reworded".into(),
+            description: String::new(),
+        };
+        session.send(Command::Rebase {
+            op: reword.clone(),
+            accepted: Vec::new(),
+        });
+        assert!(matches!(next(&mut events).await?, Event::Started(_)));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::TerminalRequested(_)
+        ));
+        session.send(Command::TerminalFinished(Ok(())));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Rebased { op, result: Ok(()) } if op == reword
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loads_commit_details_builds_patches_and_undoes() -> Result<()> {
+        let dir = repo_with_file("one\n", "one\n")?;
+        let head = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let parent = git(dir.path(), &["rev-parse", "HEAD~1"])?.trim().to_owned();
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::LoadCommitMessage(head.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CommitMessageLoaded { hash, result: Ok(message) }
+                if hash == head && message.trim() == "file1"
+        ));
+
+        session.send(Command::LoadCommitFiles(head.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CommitFilesLoaded { hash, result: Ok(changes) }
+                if hash == head && changes.files.iter().any(|file| file.path == "file1")
+        ));
+
+        let mut patch = CustomPatch::new(head.clone(), true);
+        patch.set_file("file1", true);
+        session.send(Command::BuildPatch(patch));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::PatchBuilt(Ok(text)) if text.contains("file1")
+        ));
+
+        session.send(Command::Undo {
+            step: undo::Step::SoftReset(parent.clone()),
+            redo: false,
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Undone {
+                redo: false,
+                result: Ok(()),
+            }
+        ));
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?.trim(), parent);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn renders_diffs_probes_renderers_and_finds_agents() -> Result<()> {
+        let dir = repo_with_file("1\n2\n3\n4\n5\n", "1\n2\nthree\n4\n5\n")?;
+        let settings = Settings {
+            agents: vec![config::AgentCommand {
+                name: "custom".into(),
+                command: "cat".into(),
+            }],
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+
+        session.send(Command::SetDiffOptions {
+            context: 1,
+            ignore_whitespace: false,
+        });
+        let request = DiffRequest {
+            path: "file1".into(),
+            paths: ["file1".into()].into(),
+            source: render::Source::Side(DiffSide::Unstaged),
+            renderer: None,
+            columns: 80,
+            rows: 20,
+            context: 1,
+            ignore_whitespace: false,
+        };
+        session.send(Command::Render {
+            slot: 0,
+            request: request.clone(),
+            rows_wanted: usize::MAX,
+        });
+        loop {
+            if let Event::Rendered {
+                slot: 0,
+                request: of,
+                update,
+            } = next(&mut events).await?
+                && of == request
+            {
+                let update = update.map_err(anyhow::Error::msg)?;
+                if update.done {
+                    break;
+                }
+            }
+        }
+        session.send(Command::StopRender(0));
+
+        session.send(Command::ProbeRenderer(0));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::RendererProbed {
+                renderer: 0,
+                speaks: false,
+            }
+        ));
+
+        let on = CommentOn::Changes(vec![(
+            PaneFile {
+                path: "file1".into(),
+                previous_path: None,
+                side: DiffSide::Unstaged,
+            },
+            poorgit_diff::FileLines {
+                path: "file1".into(),
+                changes: vec![ChangeLine {
+                    line: 3,
+                    deleted: false,
+                }],
+                context: Vec::new(),
+            },
+        )]);
+        session.send(Command::WriteComment {
+            on,
+            text: "note".into(),
+        });
+        let comment = match next(&mut events).await? {
+            Event::CommentWritten(Ok(comment)) => comment,
+            event => anyhow::bail!("expected CommentWritten, got {event:?}"),
+        };
+        assert_eq!(comment.text, "note");
+
+        session.send(Command::FindAgents {
+            comment: comment.clone(),
+            worktrees: Vec::new(),
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::AgentsFound { found, .. }
+                if found.agents.iter().any(|agent| agent.name == "custom")
         ));
         Ok(())
     }
