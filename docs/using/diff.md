@@ -48,7 +48,7 @@ Press `e` to open the file at the selected line. In the diff of an old commit, p
 |-----|--------|
 | `\|` | Use the next [diff renderer](../diff-renderers.md). |
 | `{`, `}` | Show less or more context. |
-| `<ctrl+w>` | Ignore whitespace, or stop ignoring it. |
+| `<ctrl+w>` | Ignore whitespace, or stop ignoring it. Staging or discarding lines still keeps the whitespace around them. |
 | `H`, `L` | Scroll sideways, when `gui.wrapLinesInDiffView` is off. |
 
 If the renderer can't tell poorgit what its rows stand for, poorgit shows git's own diff while the pane has focus. To pick another renderer for that, set `git.focusedDiffRenderer`.
