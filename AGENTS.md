@@ -14,6 +14,7 @@
 - Never create files with `mod.rs` paths - prefer `src/some_module.rs` instead of `src/some_module/mod.rs`.
 - When creating new crates, prefer specifying the library root path in `Cargo.toml` using `[lib] path = "...rs"` instead of the default `lib.rs`, to maintain consistent and descriptive naming (e.g., `main.rs`).
 - Avoid creative additions unless explicitly requested
+- Use full words for variable names (no abbreviations like "q" for "queue")
 - Use variable shadowing to scope clones in async contexts for clarity, minimizing the lifetime of borrowed references.
   Example:
   ```rust
@@ -30,6 +31,9 @@
 - Decisions and follow-ups are recorded on GitHub issues, not in agent memory. Before starting work on an issue, read its comments: decisions recorded there are settled.
 - How-tos and conventions belong in this file, `docs/` or a skill, never only in an agent's memory.
 - Never rewrite pushed history: no force push, no amending a pushed commit. Restack by merging the base in.
+- Every issue gets one type label (`feature`, `bug`, `perf`, `chore`, `docs`, `exploration`, `tracker`); `needs-decision` and `parked` mark status.
+- A milestone is a deliverable: something that ships, with a description that says when it's done. It closes when it ships, and its "decisions and order" tracker issue drives it (the `milestone` skill). Ongoing concerns, such as performance, are labels, not milestones.
+- How-tos live as skills in `.claude/skills`: `pr`, `milestone`, `bump-deps`, `release`, `verify-tui`, `lazygit-reference`. Read the one that fits before starting.
 - Update the docs in the same change: the page a user reads (`docs/`), and the area's notes (`docs/contributing/internals/`). `docs/contributing/writing-docs.md` has the rules, and `scripts/docs` checks them.
 
 # Project
