@@ -19,9 +19,7 @@ use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
 use poorgit_core::branches::{check_deletion, delete_branches};
-use poorgit_core::rebase::{
-    patch_text, plan_merge, plan_rebase, rebase, sequence_editor, signs_in_terminal,
-};
+use poorgit_core::rebase::{patch_text, sequence_editor, signs_in_terminal};
 use poorgit_core::{
     BranchDeletion, Command, Event as CoreEvent, FetchTimes, RebaseFailure, RebaseOp, Session,
     Settings,
@@ -635,25 +633,11 @@ impl Runner {
             Effect::Discard { op, accepted } => {
                 self.session.send(Command::Discard { op, accepted })
             }
-            Effect::CheckMarkedBase(hash) => self.with_repo(move |repo, _| {
-                let in_branch = repo.is_in_head(&hash).map_err(error_text);
-                Message::MarkedBaseChecked {
-                    in_branch: in_branch.map(|in_branch| in_branch == Some(true)),
-                    hash,
-                }
-            }),
-            Effect::PlanMerge(branch) => self.with_repo(move |repo, git| {
-                let plan = plan_merge(repo, git, &branch).map_err(error_text);
-                Message::MergePlanned { branch, plan }
-            }),
-            Effect::PlanRebase { branch, name } => self.with_repo(move |repo, git| {
-                let base_branch = plan_rebase(repo, git, &branch).map_err(error_text);
-                Message::RebasePlanned {
-                    branch,
-                    name,
-                    base_branch,
-                }
-            }),
+            Effect::CheckMarkedBase(hash) => self.session.send(Command::CheckMarkedBase(hash)),
+            Effect::PlanMerge(branch) => self.session.send(Command::PlanMerge(branch)),
+            Effect::PlanRebase { branch, name } => {
+                self.session.send(Command::PlanRebase { branch, name });
+            }
             Effect::PlanUpstreamOptions(branch) => {
                 self.session.send(Command::FindBaseBranch(branch));
             }
@@ -679,48 +663,21 @@ impl Runner {
                 });
             }
             Effect::Rebase { op, accepted } => {
-                let sender = self.sender.clone();
-                self.with_repo(move |repo, git| {
-                    let started = || {
-                        send(&sender, Message::ActionStarted(op.action()));
-                    };
-                    let result = rebase(repo, git, &op, &accepted, started);
-                    Message::Rebased { op, result }
-                });
+                self.session.send(Command::Rebase { op, accepted });
             }
             Effect::Branch(op) => self.session.send(Command::Branch(op)),
             Effect::Checkout(checkout) => self.session.send(Command::Checkout(checkout)),
-            Effect::LoadConflicts(path) => {
-                let workdir = self.commands.workdir().to_owned();
-                let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = std::fs::read(workdir.join(&path))
-                        .map(|content| String::from_utf8_lossy(&content).into_owned())
-                        .map_err(|error| format!("couldn't read {path}: {error}"));
-                    send(&sender, Message::ConflictsLoaded { path, result });
-                });
-            }
+            Effect::LoadConflicts(path) => self.session.send(Command::LoadConflicts(path)),
             Effect::WriteFile { path, content } => {
-                let workdir = self.commands.workdir().to_owned();
-                let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) = std::fs::write(workdir.join(&path), content) {
-                        send(
-                            &sender,
-                            Message::Notice(format!("couldn't write {path}: {error}")),
-                        );
-                    }
-                    send(&sender, Message::Refresh);
-                });
+                self.session.send(Command::WriteFile { path, content });
             }
-            Effect::MergeFile { path, strategy } => self.with_repo(move |repo, _| {
-                let merged = repo.merge_file(path.as_bytes().as_bstr(), strategy);
-                Message::Staged(merged.map(|()| Vec::new()).map_err(error_text))
-            }),
-            Effect::ResolveConflict { path, resolution } => self.with_repo(move |repo, _| {
-                let resolved = repo.resolve_whole(path.as_bstr(), resolution);
-                Message::Staged(resolved.map(|()| Vec::new()).map_err(error_text))
-            }),
+            Effect::MergeFile { path, strategy } => {
+                self.session.send(Command::MergeFile { path, strategy });
+            }
+            Effect::ResolveConflict { path, resolution } => {
+                self.session
+                    .send(Command::ResolveConflict { path, resolution });
+            }
             Effect::LoadCommitMessage { hash, then } => self.with_repo(move |repo, _| {
                 let result = repo.commit_message(&hash).map_err(error_text);
                 Message::CommitMessageLoaded { hash, then, result }
@@ -818,10 +775,7 @@ impl Runner {
             }
             Effect::ToggleStaged(shown) => self.session.send(Command::ToggleStaged(shown)),
             Effect::StageAll => self.session.send(Command::StageAll),
-            Effect::FindUnstaged(operation) => self.with_repo(move |repo, _| {
-                let result = repo.unstaged_files().map_err(error_text);
-                Message::UnstagedFound { operation, result }
-            }),
+            Effect::FindUnstaged(operation) => self.session.send(Command::FindUnstaged(operation)),
             Effect::Edit { paths, line, diff } => {
                 let commands = self.commands.clone();
                 let os = self.os.clone();
@@ -1296,6 +1250,33 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
                 branch,
                 base_branch: result,
             },
+            CoreEvent::Rebased { op, result } => Message::Rebased { op, result },
+            CoreEvent::MarkedBaseChecked { hash, in_branch } => {
+                Message::MarkedBaseChecked { hash, in_branch }
+            }
+            CoreEvent::MergePlanned { branch, plan } => Message::MergePlanned { branch, plan },
+            CoreEvent::RebasePlanned {
+                branch,
+                name,
+                base_branch,
+            } => Message::RebasePlanned {
+                branch,
+                name,
+                base_branch,
+            },
+            CoreEvent::UnstagedFound { operation, result } => {
+                Message::UnstagedFound { operation, result }
+            }
+            CoreEvent::ConflictsLoaded { path, result } => {
+                Message::ConflictsLoaded { path, result }
+            }
+            CoreEvent::FileWritten(result) => {
+                if let Err(error) = result {
+                    send(&sender, Message::Notice(error));
+                }
+                Message::Refresh
+            }
+            CoreEvent::ConflictResolved(result) => Message::Staged(result.map(|()| Vec::new())),
         };
         send(&sender, message);
     })
@@ -1720,6 +1701,7 @@ fn key(event: &KeyEvent) -> Option<Key> {
 mod tests {
     use std::time::Instant;
 
+    use poorgit_core::rebase::rebase;
     use poorgit_core::{BranchFailure, BranchOp, Checkout, LeftWorktrees, PaneFile};
     use poorgit_git::test_support::git;
     use poorgit_git::{Operation, OperationStep};

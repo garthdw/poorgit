@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use poorgit_config as config;
-use poorgit_git::{DiscardLoss, File, GitCommand, Repo};
+use poorgit_git::bstr::{BString, ByteSlice};
+use poorgit_git::{DiscardLoss, File, GitCommand, MergeStrategy, Operation, Repo, Resolution};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::branches::{self, BranchFailure, BranchOp, Checkout, CommitsOf};
+use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
 use crate::{COMMIT_LIMIT, GraphedCommits, Snapshot, error_text, lock, read_snapshot};
 
@@ -64,6 +66,43 @@ pub enum Command {
     /// Finds the main branch that the local branch named here is based on, answered by
     /// `Event::BaseBranchFound`.
     FindBaseBranch(String),
+    /// Rebases, merges, cherry-picks, reverts or applies a custom patch, unless that would lose
+    /// more than is `accepted`, answered by `Event::Rebased`, after `Event::Started` if it went
+    /// ahead.
+    Rebase {
+        op: RebaseOp,
+        accepted: Vec<DiscardLoss>,
+    },
+    /// Finds whether the commit marked as the base of a rebase is still in the checked-out
+    /// branch, answered by `Event::MarkedBaseChecked`.
+    CheckMarkedBase(String),
+    /// Works out how `branch` merges into the checked-out branch, answered by
+    /// `Event::MergePlanned`.
+    PlanMerge(String),
+    /// Finds the base branch of the checked-out one, after checking `branch` exists, answered by
+    /// `Event::RebasePlanned`, which gives back `name`.
+    PlanRebase { branch: String, name: String },
+    /// Finds the files with unstaged changes to stage before continuing this operation, answered
+    /// by `Event::UnstagedFound`.
+    FindUnstaged(Operation),
+    /// Reads the conflicted file at this path relative to the working tree, answered by
+    /// `Event::ConflictsLoaded`.
+    LoadConflicts(String),
+    /// Writes `content` to the file at `path` relative to the working tree, answered by
+    /// `Event::FileWritten`.
+    WriteFile { path: String, content: String },
+    /// Resolves the conflicted file at `path` as a whole with `strategy`, and stages it,
+    /// answered by `Event::ConflictResolved`.
+    MergeFile {
+        path: String,
+        strategy: MergeStrategy,
+    },
+    /// Resolves the conflict in the file at `path`, which has no markers, answered by
+    /// `Event::ConflictResolved`.
+    ResolveConflict {
+        path: BString,
+        resolution: Resolution,
+    },
 }
 
 /// What a session tells its frontend.
@@ -108,6 +147,43 @@ pub enum Event {
         branch: String,
         result: Result<Option<String>, String>,
     },
+    /// A `Command::Rebase` finished, stopped for conflicts or what it would lose, or failed.
+    Rebased {
+        op: RebaseOp,
+        result: Result<(), RebaseFailure>,
+    },
+    /// Whether commit `hash` is still in the checked-out branch, or why it couldn't be checked.
+    MarkedBaseChecked {
+        hash: String,
+        in_branch: Result<bool, String>,
+    },
+    /// How `branch` would merge into the checked-out branch, or why it couldn't be planned.
+    MergePlanned {
+        branch: String,
+        plan: Result<MergePlan, String>,
+    },
+    /// The base branch of the checked-out one, by its full ref name, if any, for a rebase onto
+    /// `branch`, named `name`.
+    RebasePlanned {
+        branch: String,
+        name: String,
+        base_branch: Result<Option<String>, String>,
+    },
+    /// The files with unstaged changes to stage before continuing `operation`, or why they
+    /// couldn't be found.
+    UnstagedFound {
+        operation: Operation,
+        result: Result<Vec<BString>, String>,
+    },
+    /// The content of the conflicted file at `path`, or why it couldn't be read.
+    ConflictsLoaded {
+        path: String,
+        result: Result<String, String>,
+    },
+    /// A `Command::WriteFile` finished, or why it couldn't be written.
+    FileWritten(Result<(), String>),
+    /// A `Command::MergeFile` or `Command::ResolveConflict` finished, or why it failed.
+    ConflictResolved(Result<(), String>),
 }
 
 /// The settings a session works by.
@@ -146,6 +222,7 @@ pub struct Session {
 
 struct Shared {
     repo: Arc<Mutex<Repo>>,
+    workdir: PathBuf,
     git: config::Git,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     /// Whether a refresh reads only the first commits.
@@ -168,6 +245,7 @@ impl Session {
         let workdir = repo.workdir().to_owned();
         let shared = Arc::new(Shared {
             repo: Arc::new(Mutex::new(repo)),
+            workdir: workdir.clone(),
             git,
             on_event: Box::new(on_event),
             limit_commits: AtomicBool::new(true),
@@ -269,6 +347,64 @@ impl Session {
                     result: result.map_err(error_text),
                     branch,
                 }
+            }),
+            Command::Rebase { op, accepted } => self.shared.run(move |shared, repo| {
+                let started = || (shared.on_event)(Event::Started(op.action()));
+                let result = rebase::rebase(repo, &shared.git, &op, &accepted, started);
+                Event::Rebased { op, result }
+            }),
+            Command::CheckMarkedBase(hash) => self.shared.run(move |_, repo| {
+                let in_branch = repo.is_in_head(&hash).map_err(error_text);
+                Event::MarkedBaseChecked {
+                    in_branch: in_branch.map(|in_branch| in_branch == Some(true)),
+                    hash,
+                }
+            }),
+            Command::PlanMerge(branch) => self.shared.run(move |shared, repo| {
+                let plan = rebase::plan_merge(repo, &shared.git, &branch).map_err(error_text);
+                Event::MergePlanned { branch, plan }
+            }),
+            Command::PlanRebase { branch, name } => self.shared.run(move |shared, repo| {
+                let base_branch =
+                    rebase::plan_rebase(repo, &shared.git, &branch).map_err(error_text);
+                Event::RebasePlanned {
+                    branch,
+                    name,
+                    base_branch,
+                }
+            }),
+            Command::FindUnstaged(operation) => self.shared.run(move |_, repo| {
+                let result = repo.unstaged_files().map_err(error_text);
+                Event::UnstagedFound { operation, result }
+            }),
+            Command::LoadConflicts(path) => {
+                let shared = self.shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = std::fs::read(shared.workdir.join(&path))
+                        .map(|content| String::from_utf8_lossy(&content).into_owned())
+                        .map_err(|error| format!("couldn't read {path}: {error}"));
+                    (shared.on_event)(Event::ConflictsLoaded { path, result });
+                });
+            }
+            Command::WriteFile { path, content } => {
+                let shared = self.shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = std::fs::write(shared.workdir.join(&path), content)
+                        .map_err(|error| format!("couldn't write {path}: {error}"));
+                    (shared.on_event)(Event::FileWritten(result));
+                });
+            }
+            Command::MergeFile { path, strategy } => self.shared.run(move |_, repo| {
+                let result = repo
+                    .merge_file(path.as_bytes().as_bstr(), strategy)
+                    .map_err(error_text);
+                Event::ConflictResolved(result)
+            }),
+            Command::ResolveConflict { path, resolution } => self.shared.run(move |_, repo| {
+                let result = repo
+                    .resolve_whole(path.as_bstr(), resolution)
+                    .map_err(error_text);
+                Event::ConflictResolved(result)
             }),
         }
     }
@@ -860,6 +996,164 @@ mod tests {
                 assert_eq!(result, Ok(Some("refs/heads/main".into())));
             }
             event => anyhow::bail!("{event:?} rather than a base branch"),
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plans_a_merge_and_merges_once_what_it_loses_is_accepted() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        git(dir.path(), &["switch", "-q", "-c", "topic"])?;
+        std::fs::write(dir.path().join("ignored"), "theirs\n")?;
+        git(dir.path(), &["add", "ignored"])?;
+        git(dir.path(), &["commit", "-q", "-m", "topic"])?;
+        git(dir.path(), &["switch", "-q", "main"])?;
+        std::fs::write(dir.path().join(".git/info/exclude"), "ignored\n")?;
+        std::fs::write(dir.path().join("ignored"), "mine\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::PlanMerge("topic".into()));
+        match next(&mut events).await? {
+            Event::MergePlanned { branch, plan } => {
+                assert_eq!(branch, "topic");
+                let plan = plan.map_err(anyhow::Error::msg)?;
+                assert!(plan.can_fast_forward);
+            }
+            event => anyhow::bail!("{event:?} rather than a merge plan"),
+        }
+
+        let op = RebaseOp::Merge {
+            branch: "topic".into(),
+            variant: poorgit_git::MergeVariant::FastForward,
+        };
+        session.send(Command::Rebase {
+            op: op.clone(),
+            accepted: Vec::new(),
+        });
+        let losses = match next(&mut events).await? {
+            Event::Rebased {
+                op: done,
+                result: Err(RebaseFailure::WouldLose(losses)),
+            } => {
+                assert_eq!(done, op);
+                losses
+            }
+            event => anyhow::bail!("{event:?} rather than what it would lose"),
+        };
+        assert_eq!(losses, [DiscardLoss::Ignored(vec!["ignored".into()])]);
+
+        session.send(Command::Rebase {
+            op: op.clone(),
+            accepted: losses,
+        });
+        assert!(matches!(next(&mut events).await?, Event::Started("Merge")));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Rebased {
+                op: done,
+                result: Ok(()),
+            } if done == op
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ignored"))?,
+            "theirs\n"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plans_a_rebase_and_checks_a_marked_base() -> Result<()> {
+        let dir = repo_with_commits(2)?;
+        let on_main = git(dir.path(), &["rev-parse", "main~1"])?.trim().to_owned();
+        git(dir.path(), &["switch", "-q", "-c", "topic"])?;
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "topic"],
+        )?;
+        let on_topic = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::PlanRebase {
+            branch: "refs/heads/main".into(),
+            name: "main".into(),
+        });
+        match next(&mut events).await? {
+            Event::RebasePlanned {
+                branch,
+                name,
+                base_branch,
+            } => {
+                assert_eq!(branch, "refs/heads/main");
+                assert_eq!(name, "main");
+                assert_eq!(base_branch, Ok(Some("refs/heads/main".into())));
+            }
+            event => anyhow::bail!("{event:?} rather than a rebase plan"),
+        }
+
+        session.send(Command::CheckMarkedBase(on_main.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::MarkedBaseChecked { hash, in_branch: Ok(true) } if hash == on_main
+        ));
+
+        git(dir.path(), &["switch", "-q", "main"])?;
+        session.send(Command::CheckMarkedBase(on_topic.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::MarkedBaseChecked { hash, in_branch: Ok(false) } if hash == on_topic
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_writes_and_resolves_a_conflicted_file() -> Result<()> {
+        let dir = repo_with_file("base\n", "base\n")?;
+        git(dir.path(), &["switch", "-q", "-c", "topic"])?;
+        std::fs::write(dir.path().join("file1"), "theirs\n")?;
+        git(dir.path(), &["commit", "-q", "-am", "theirs"])?;
+        git(dir.path(), &["switch", "-q", "main"])?;
+        std::fs::write(dir.path().join("file1"), "ours\n")?;
+        git(dir.path(), &["commit", "-q", "-am", "ours"])?;
+        assert!(git(dir.path(), &["merge", "topic"]).is_err());
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::LoadConflicts("file1".into()));
+        match next(&mut events).await? {
+            Event::ConflictsLoaded { path, result } => {
+                assert_eq!(path, "file1");
+                let text = result.map_err(anyhow::Error::msg)?;
+                assert!(text.contains("<<<<<<<"), "{text}");
+            }
+            event => anyhow::bail!("{event:?} rather than conflicts"),
+        }
+
+        session.send(Command::WriteFile {
+            path: "file1".into(),
+            content: "resolved\n".into(),
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::FileWritten(Ok(()))
+        ));
+
+        session.send(Command::MergeFile {
+            path: "file1".into(),
+            strategy: MergeStrategy::Ours,
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ConflictResolved(Ok(()))
+        ));
+        assert_eq!(index(&dir)?, "ours\n");
+
+        std::fs::write(dir.path().join("file1"), "edited\n")?;
+        session.send(Command::FindUnstaged(Operation::Merge));
+        match next(&mut events).await? {
+            Event::UnstagedFound { operation, result } => {
+                assert_eq!(operation, Operation::Merge);
+                assert_eq!(result, Ok(vec!["file1".into()]));
+            }
+            event => anyhow::bail!("{event:?} rather than unstaged files"),
         }
         Ok(())
     }
