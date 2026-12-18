@@ -11,7 +11,7 @@ weight: 5
 
 ## Sessions
 
-A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git` and `refresher` sections of `config.yml`, the enabled `Forges` and the pull request cache), the process's `FetchTimes` and a callback for its events. The frontend sends it a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
+A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git`, `refresher`, `features` and `agents` sections of `config.yml`, the enabled `Forges`, the pull request cache and render defaults), the process's `FetchTimes` and a callback for its events. The frontend sends it a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
 
 | Command | Event |
 | --- | --- |
@@ -45,6 +45,16 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `DeleteComment` | `CommentDeleted`, deleting a pending review comment one at a time |
 | `Review` | `Reviewed`, sending a comment, reply or review one at a time |
 | `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
+| `SetDiffOptions` | Updates the diff context size and whitespace setting for subsequent diffs and patches |
+| `Commit` | `Committed`, asking for the terminal with `TerminalRequested` when needed and reporting `pre-commit` hooks with `HookStarted` / `HookFinished` |
+| `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
+| `Undo` | `Undone`, taking an undo or redo step |
+| `LoadCommitMessage`, `LoadCommitFiles` | `CommitMessageLoaded` and `CommitFilesLoaded`, reading a commit's message or changed files |
+| `BuildPatch` | `PatchBuilt`, building the unified patch text of a custom patch |
+| `Render`, `ReadRender`, `StopRender` | `Rendered` updates for a render slot, and `RenderNotice` if a configured renderer falls back to git's diff |
+| `ProbeRenderer` | `RendererProbed`, checking whether a diff renderer speaks OSC 1717 |
+| `FindConsumers` | `ConsumersFound`, listing what depends on an entity via `consumersCommand` |
+| `WriteComment`, `FindAgents`, `SendComment` | `CommentWritten`, `AgentsFound` and `CommentSent`, building and sending diff comments to coding agents |
 
 A callback, rather than a channel, lets each frontend choose where events go. The TUI's sends them to its run loop as messages, tagged with the repository open, so that those of a repository switched away from are dropped. Tests send them to a channel.
 
@@ -71,8 +81,12 @@ The first fetch is at once, unless `FetchTimes` says that the working tree was f
 
 Dropping a session stops its timers. Opening another repository drops the old session and opens a new one.
 
+## Capabilities and optional features
+
+Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`pull-requests`, `reviews`, `agents` and `consumers`, all on by default) and a runtime switch in `config.yml`'s `features` section. `Session::capabilities()` reports which are active, also turning `pull_requests` and `reviews` off when no forge is registered. Commands sent to a disabled subsystem answer with an error event rather than running.
+
 ## What the TUI still does
 
-Every effect other than refreshing, staging, discarding, changing branches, adding worktrees, reading a branch's commits, rebasing, merging, patches, conflict resolution, syncing, stashing, tags, remotes, pull requests and reviews still runs in `poorgit-ui`'s run loop, against `Session::repo`. Rewording `HEAD` and creating a tag in the terminal when git signs them still run in the event loop until terminal handover moves into the session. Moving the rest into commands is the next steps of #52.
+All repository operations now run through `Session`. `poorgit-ui`'s run loop only handles OS and terminal work: suspending the terminal for `TerminalRequested` and external editors, opening files and links, copying text to the clipboard, persisting `state.yml` and replacing the `Session` when switching repositories.
 
-The TUI keeps what a command is on the way to: `App` holds the commit to start once `StageAll` is answered, and the review boxes in flight until `Reviewed` answers.
+The TUI still holds the `App` state and maps its domain `Effect` variants into `Session` commands; trimming `App` to TUI-only state is the next step of #52.

@@ -315,6 +315,33 @@
         }
       ]
     },
+    "Features": {
+      "additionalProperties": false,
+      "description": "Optional subsystems that can be turned on or off at runtime.",
+      "properties": {
+        "agents": {
+          "default": true,
+          "description": "Writing comments on a diff and sending them to coding agents.",
+          "type": "boolean"
+        },
+        "consumers": {
+          "default": true,
+          "description": "Looking up entity consumers via a diff renderer's `consumersCommand`.",
+          "type": "boolean"
+        },
+        "pullRequests": {
+          "default": true,
+          "description": "Pull request badges and fetching for branches.",
+          "type": "boolean"
+        },
+        "reviews": {
+          "default": true,
+          "description": "Reviewing open pull requests, reading threads and submitting reviews.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "FileTreeSortOrder": {
       "enum": [
         "mixed",
@@ -1674,6 +1701,10 @@
       "deprecated": true,
       "deprecationMessage": "A lazygit setting that poorgit skips.",
       "description": "A lazygit setting that poorgit skips."
+    },
+    "features": {
+      "$ref": "#/$defs/Features",
+      "description": "Optional subsystems that can be turned on or off at runtime."
     },
     "git": {
       "$ref": "#/$defs/Git"

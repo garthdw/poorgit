@@ -131,6 +131,17 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | `agents` | none | Commands to offer a comment on a diff to. See [Comments to agents](using/agents.md#add-an-agent). |
 | `services` | none | Hosting services on other domains. See [Pull requests](using/pull-requests.md#create-a-pull-request). |
 
+## Optional features
+
+Turn optional subsystems off at runtime under `features`:
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `features.pullRequests` | `true` | Pull request badges and fetching for branches. |
+| `features.reviews` | `true` | The Pull requests tab for reviewing open pull requests, threads and comments. |
+| `features.agents` | `true` | Writing comments on a diff and sending them to coding agents. |
+| `features.consumers` | `true` | Finding what depends on an entity through a renderer's `consumersCommand`. |
+
 On macOS, when the git on your `PATH` is Apple's `/usr/bin/git`, poorgit runs Homebrew's instead if you have it. Apple's is a wrapper that looks for the real git each time, so without Homebrew's, poorgit finds the real one once and runs that.
 
 Without `os.editPreset`, poorgit looks at git's `core.editor`, then `$GIT_EDITOR`, `$VISUAL` and `$EDITOR`, and falls back to vim.

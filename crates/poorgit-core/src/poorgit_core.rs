@@ -1,24 +1,31 @@
 //! What any of poorgit's frontends shows of a repository, read without a UI.
 
+#[cfg(feature = "agents")]
 pub mod agents;
 pub mod branches;
 pub mod commits;
+#[cfg(feature = "pull-requests")]
 pub mod pull_requests;
 pub mod rebase;
 pub mod render;
+#[cfg(feature = "reviews")]
 pub mod reviews;
 mod session;
 pub mod staging;
 pub mod stash;
 pub mod sync;
 
+#[cfg(feature = "agents")]
 pub use agents::CommentOn;
 pub use branches::{BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees};
 pub use commits::CommitOp;
+#[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use rebase::{AmendTarget, IntoBranch, MergePlan, RebaseFailure, RebaseOp};
-pub use render::{ConsumersRequest, DiffRequest, Source};
-pub use session::{Command, Event, FetchTimes, Session, Settings};
+#[cfg(feature = "consumers")]
+pub use render::ConsumersRequest;
+pub use render::{DiffRequest, Source};
+pub use session::{Capabilities, Command, Event, FetchTimes, Session, Settings};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 pub use stash::{StashOp, stash_label};
 pub use sync::{RemoteOp, SyncFailure, SyncOp, TagOp};

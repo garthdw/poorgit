@@ -37,6 +37,33 @@ pub struct Config<K = IgnoredAny> {
     pub services: BTreeMap<String, String>,
     /// What to list beside the coding agents found running, to give a comment on a diff to.
     pub agents: Vec<AgentCommand>,
+    /// Optional subsystems that can be turned on or off at runtime.
+    pub features: Features,
+}
+
+/// Optional subsystems that can be turned on or off at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Features {
+    /// Pull request badges and fetching for branches.
+    pub pull_requests: bool,
+    /// Reviewing open pull requests, reading threads and submitting reviews.
+    pub reviews: bool,
+    /// Writing comments on a diff and sending them to coding agents.
+    pub agents: bool,
+    /// Looking up entity consumers via a diff renderer's `consumersCommand`.
+    pub consumers: bool,
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Self {
+            pull_requests: true,
+            reviews: true,
+            agents: true,
+            consumers: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -57,6 +84,7 @@ impl<K: Default> Default for Config<K> {
             prompt_to_return_from_subprocess: true,
             services: BTreeMap::new(),
             agents: Vec::new(),
+            features: Features::default(),
         }
     }
 }
