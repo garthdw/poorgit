@@ -1,0 +1,272 @@
+//! Fetching, pulling, pushing, and managing remotes and tags.
+
+use std::sync::Mutex;
+
+use anyhow::Result;
+use poorgit_git::{Diverged, Lease, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo};
+
+use crate::branches::{BranchDeletion, BranchFailure, check_deletion, delete_branches};
+use crate::{error_text, lock};
+
+/// A change to the remotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteOp {
+    Add {
+        name: String,
+        url: String,
+    },
+    /// Renames remote `name` to `new_name` if they differ, and points it at `url`.
+    Edit {
+        name: String,
+        new_name: String,
+        url: String,
+    },
+    Remove(String),
+}
+
+/// A change to the tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagOp {
+    /// Tags `at`, or `HEAD`, annotated if there is a message.
+    Create {
+        name: String,
+        at: Option<String>,
+        message: String,
+    },
+    Delete(String),
+}
+
+/// Why fetching, pulling or pushing failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncFailure {
+    Failed(String),
+    /// Deleting the local branches would lose what wasn't accepted.
+    Deleting(BranchFailure),
+    /// A push would replace this.
+    Rejected(RemoteTip),
+    /// A pull has to be told how to bring the branch and its upstream together.
+    Diverged,
+}
+
+impl From<anyhow::Error> for SyncFailure {
+    fn from(error: anyhow::Error) -> Self {
+        if error.is::<Diverged>() {
+            Self::Diverged
+        } else {
+            Self::Failed(error_text(error))
+        }
+    }
+}
+
+/// Fetching, pulling or pushing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncOp {
+    Fetch,
+    /// Pulls into the checked-out branch, first making `upstream` its upstream if given.
+    Pull {
+        upstream: Option<NewUpstream>,
+        /// As git's config says if not given.
+        reconcile: Option<Reconcile>,
+    },
+    Push {
+        branch: String,
+        /// What to replace, if it is forced.
+        lease: Option<Lease>,
+        target: PushTarget,
+    },
+    PushTag {
+        remote: String,
+        tag: String,
+    },
+    FetchRemote(String),
+    DeleteRemoteBranches(Vec<NewUpstream>),
+    /// Deletes local branches with their remote ones.
+    DeleteBranches(BranchDeletion),
+    /// Brings local branches to their upstreams, fetching those first.
+    FastForward(Vec<String>),
+}
+
+impl SyncOp {
+    /// Whether git runs a `pre-push` hook for this operation.
+    pub fn runs_pre_push_hook(&self) -> bool {
+        matches!(
+            self,
+            Self::Push { .. }
+                | Self::PushTag { .. }
+                | Self::DeleteRemoteBranches(_)
+                | Self::DeleteBranches(_)
+        )
+    }
+}
+
+/// Runs `op`, asking `ask` for whatever credentials git asks for.
+pub fn sync(
+    repo: &Mutex<Repo>,
+    op: &SyncOp,
+    fetch_all: bool,
+    mut ask: impl FnMut(poorgit_git::Credential) -> Option<String>,
+) -> Result<(), SyncFailure> {
+    // The repository is held only to make the command: a question for credentials can take as
+    // long as the user does to answer, and refreshes would wait on it.
+    let command = {
+        let locked = lock(repo);
+        match op {
+            SyncOp::Fetch => locked.fetch_command(fetch_all),
+            SyncOp::Pull {
+                upstream,
+                reconcile,
+            } => match upstream {
+                Some(upstream) if locked.has_commits()? => {
+                    locked.set_upstream(None, upstream)?;
+                    locked.pull_command(None, *reconcile)
+                }
+                // git gives no upstream to a branch without commits but by pulling.
+                upstream => locked.pull_command(upstream.as_ref(), *reconcile),
+            },
+            SyncOp::Push {
+                branch,
+                lease,
+                target,
+            } => {
+                let push = locked.push(branch, lease.as_ref(), target);
+                drop(locked);
+                return match push.run(ask)? {
+                    Some(tip) => Err(SyncFailure::Rejected(tip)),
+                    None => Ok(()),
+                };
+            }
+            SyncOp::PushTag { remote, tag } => locked.push_tag_command(remote, tag),
+            SyncOp::FetchRemote(remote) => locked.fetch_remote_command(remote),
+            SyncOp::DeleteRemoteBranches(branches) => {
+                let deletes = locked.delete_remote_branches_commands(branches);
+                drop(locked);
+                for delete in deletes {
+                    delete.run_with_credentials(&mut ask)?;
+                }
+                return Ok(());
+            }
+            SyncOp::DeleteBranches(deletion) => {
+                check_deletion(&locked, deletion).map_err(SyncFailure::Deleting)?;
+                let deletes = locked.delete_remote_branches_commands(&deletion.upstreams);
+                drop(locked);
+                for delete in deletes {
+                    delete.run_with_credentials(&mut ask)?;
+                }
+                // Checked already, and with their upstreams gone, git can no longer tell that
+                // they were merged into them.
+                let checked = BranchDeletion {
+                    force: true,
+                    ..deletion.clone()
+                };
+                return delete_branches(&lock(repo), &checked).map_err(SyncFailure::Deleting);
+            }
+            SyncOp::FastForward(branches) => {
+                drop(locked);
+                return fast_forward(repo, branches, ask);
+            }
+        }
+    };
+    let printed = command.run_with_credentials(ask);
+    if let SyncOp::Pull { .. } = op {
+        return Ok(lock(repo).pulled(printed)?);
+    }
+    printed?;
+    Ok(())
+}
+
+/// Fetches the upstreams of `branches` and brings them there, holding the repository only
+/// while not fetching, as `sync` does.
+fn fast_forward(
+    repo: &Mutex<Repo>,
+    branches: &[String],
+    mut ask: impl FnMut(poorgit_git::Credential) -> Option<String>,
+) -> Result<(), SyncFailure> {
+    let (plans, fetches) = {
+        let repo = lock(repo);
+        let plans = branches
+            .iter()
+            .map(|branch| repo.plan_fast_forward(branch))
+            .collect::<Result<Vec<_>>>()?;
+        let fetches = repo.fetch_upstreams_commands(&plans);
+        (plans, fetches)
+    };
+    for fetch in fetches {
+        fetch.run_with_credentials(&mut ask)?;
+    }
+    Ok(lock(repo).fast_forward(&plans)?)
+}
+
+/// Applies `op` to `repo`'s remotes.
+pub fn change_remote(repo: &Repo, op: &RemoteOp) -> Result<()> {
+    match op {
+        RemoteOp::Add { name, url } => repo.add_remote(name, url),
+        RemoteOp::Edit {
+            name,
+            new_name,
+            url,
+        } => repo.edit_remote(name, new_name, url),
+        RemoteOp::Remove(name) => repo.remove_remote(name),
+    }
+}
+
+/// Applies `op` to `repo`'s tags.
+pub fn change_tag(repo: &Repo, op: &TagOp) -> Result<()> {
+    match op {
+        TagOp::Create { name, at, message } => {
+            repo.create_tag_command(name, at.as_deref(), message).run()
+        }
+        TagOp::Delete(name) => repo.delete_tag(name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poorgit_git::test_support::git;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::branches::LeftWorktrees;
+
+    #[test]
+    fn deletes_no_remote_branch_while_its_local_one_would_lose_commits() -> Result<()> {
+        let upstream = tempfile::tempdir()?;
+        git(upstream.path(), &["init", "-q", "--bare", "-b", "main"])?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        git(path, &["init", "-q", "-b", "main"])?;
+        std::fs::write(path.join("file1"), "one\n")?;
+        git(path, &["add", "file1"])?;
+        git(path, &["commit", "-q", "-m", "initial"])?;
+        let url = upstream.path().to_string_lossy();
+        git(path, &["remote", "add", "origin", &url])?;
+        git(path, &["push", "-q", "-u", "origin", "main"])?;
+        git(path, &["switch", "-q", "-c", "feature"])?;
+        git(path, &["commit", "-q", "--allow-empty", "-m", "pushed"])?;
+        git(path, &["push", "-q", "-u", "origin", "feature"])?;
+        git(path, &["commit", "-q", "--allow-empty", "-m", "not pushed"])?;
+        git(path, &["switch", "-q", "main"])?;
+        let repo = Mutex::new(Repo::open(path)?);
+        let deletion = |force| {
+            SyncOp::DeleteBranches(BranchDeletion {
+                names: vec!["feature".into()],
+                force,
+                worktrees: LeftWorktrees::None,
+                upstreams: vec![NewUpstream {
+                    remote: "origin".into(),
+                    branch: "feature".into(),
+                }],
+            })
+        };
+        let remote_branches = || git(upstream.path(), &["branch", "--format=%(refname:short)"]);
+
+        assert_eq!(
+            sync(&repo, &deletion(false), false, |_| None),
+            Err(SyncFailure::Deleting(BranchFailure::NotMerged))
+        );
+        assert_eq!(remote_branches()?, "feature\nmain\n");
+        assert_eq!(sync(&repo, &deletion(true), false, |_| None), Ok(()));
+        assert_eq!(remote_branches()?, "main\n");
+        assert_eq!(git(path, &["branch", "--list", "feature"])?, "");
+        Ok(())
+    }
+}

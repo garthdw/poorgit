@@ -12,7 +12,8 @@ use poorgit_config::{
 use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command,
     CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
-    PaneFile, RebaseFailure, RebaseOp, SelectedLines, Snapshot,
+    PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp, SyncFailure,
+    SyncOp, TagOp, stash_label,
 };
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
@@ -22,9 +23,9 @@ use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, Credential, DiffSide,
     DiscardLoss, Discards, FastForwardPreference, File, Head, Lease, MergeStrategy, MergeVariant,
     NewUpstream, Operation, OperationStep, PatchOp, PatchStep, PushTarget, RebaseOnto, RebaseStop,
-    Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution,
-    StashKind, Submodule, Tag, TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus,
-    Worktree, short_hash, short_ref_name,
+    Reconcile, ReflogEntry, Remote, RemoteBranch, Reset, ResetMode, Resolution, StashKind,
+    Submodule, Tag, TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree,
+    short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -868,91 +869,6 @@ pub enum FilesTab {
 pub enum CommitsTab {
     Commits,
     Reflog,
-}
-
-/// A change to the remotes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteOp {
-    Add {
-        name: String,
-        url: String,
-    },
-    /// Renames remote `name` to `new_name` if they differ, and points it at `url`.
-    Edit {
-        name: String,
-        new_name: String,
-        url: String,
-    },
-    Remove(String),
-}
-
-/// A change to the tags.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TagOp {
-    /// Tags `at`, or `HEAD`, annotated if there is a message.
-    Create {
-        name: String,
-        at: Option<String>,
-        message: String,
-    },
-    Delete(String),
-}
-
-/// A change to the stash, its entries by the hash of their commits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StashOp {
-    /// Stashes the changes `kind` takes.
-    Push {
-        kind: StashKind,
-        message: String,
-    },
-    Apply(String),
-    Pop(String),
-    Drop(String),
-    Rename {
-        hash: String,
-        message: String,
-    },
-}
-
-/// Why fetching, pulling or pushing failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyncFailure {
-    Failed(String),
-    /// Deleting the local branches would lose what wasn't accepted.
-    Deleting(BranchFailure),
-    /// A push would replace this.
-    Rejected(RemoteTip),
-    /// A pull has to be told how to bring the branch and its upstream together.
-    Diverged,
-}
-
-/// Fetching, pulling or pushing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyncOp {
-    Fetch,
-    /// Pulls into the checked-out branch, first making `upstream` its upstream if given.
-    Pull {
-        upstream: Option<NewUpstream>,
-        /// As git's config says if not given.
-        reconcile: Option<Reconcile>,
-    },
-    Push {
-        branch: String,
-        /// What to replace, if it is forced.
-        lease: Option<Lease>,
-        target: PushTarget,
-    },
-    PushTag {
-        remote: String,
-        tag: String,
-    },
-    FetchRemote(String),
-    DeleteRemoteBranches(Vec<NewUpstream>),
-    /// Deletes local branches with their remote ones.
-    DeleteBranches(BranchDeletion),
-    /// Brings local branches to their upstreams, fetching those first.
-    FastForward(Vec<String>),
 }
 
 /// The branches panel's tabs, as lazygit's branches window has them.
@@ -11399,16 +11315,6 @@ impl App {
     }
 }
 
-/// What the stash options menu and the command log call stashing the changes `kind` takes.
-pub fn stash_label(kind: StashKind) -> &'static str {
-    match kind {
-        StashKind::Tracked => "Stash all changes",
-        StashKind::KeepIndex => "Stash all changes and keep index",
-        StashKind::IncludeUntracked => "Stash all changes including untracked files",
-        StashKind::Snapshot => "Stash a snapshot of all changes, leaving them in place",
-    }
-}
-
 fn stash_status(op: &StashOp) -> &'static str {
     match op {
         StashOp::Apply(_) => APPLYING_STASH,
@@ -11660,10 +11566,7 @@ fn losing_popup(then: Confirmed) -> Popup {
         Confirmed::LosingRebase { op, .. } if !matches!(op, RebaseOp::DiscardFromCommit { .. }) => {
             (op.action(), "Rebasing discards the following for good.")
         }
-        Confirmed::Stash { op, .. } => (
-            command_log::stash_action(op),
-            "This discards the following for good.",
-        ),
+        Confirmed::Stash { op, .. } => (op.action(), "This discards the following for good."),
         Confirmed::Checkout(_) => (
             "Checkout branch",
             "Checking this out discards the following for good.",
@@ -12123,6 +12026,7 @@ pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
+    use poorgit_git::RemoteTip;
     use poorgit_hosting::pull_request::{Remark, RemarkKind, ThreadState};
     use poorgit_term::Row;
     use pretty_assertions::assert_eq;

@@ -1,0 +1,69 @@
+//! Stashing changes and applying, popping, dropping or renaming stash entries.
+
+use anyhow::Result;
+use poorgit_git::{DiscardLoss, Repo, StashKind, loses_more};
+
+/// A change to the stash, its entries by the hash of their commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StashOp {
+    /// Stashes the changes `kind` takes.
+    Push {
+        kind: StashKind,
+        message: String,
+    },
+    Apply(String),
+    Pop(String),
+    Drop(String),
+    Rename {
+        hash: String,
+        message: String,
+    },
+}
+
+impl StashOp {
+    /// The action `self` is for, as lazygit's command log words it.
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Push { kind, .. } => stash_label(*kind),
+            Self::Apply(_) => "Apply stash",
+            Self::Pop(_) => "Pop stash",
+            Self::Drop(_) => "Drop stash",
+            Self::Rename { .. } => "Rename stash",
+        }
+    }
+}
+
+/// What the stash options menu and the command log call stashing the changes `kind` takes.
+pub fn stash_label(kind: StashKind) -> &'static str {
+    match kind {
+        StashKind::Tracked => "Stash all changes",
+        StashKind::KeepIndex => "Stash all changes and keep index",
+        StashKind::IncludeUntracked => "Stash all changes including untracked files",
+        StashKind::Snapshot => "Stash a snapshot of all changes, leaving them in place",
+    }
+}
+
+/// Does `op`, unless it would lose more than is `accepted`, in which case it returns what it
+/// would lose without running `started`.
+pub fn change_stash(
+    repo: &Repo,
+    op: &StashOp,
+    accepted: &[DiscardLoss],
+    started: impl FnOnce(),
+) -> Result<Vec<DiscardLoss>> {
+    if let StashOp::Apply(hash) | StashOp::Pop(hash) = op {
+        let losses = repo.stash_losses(repo.stash_index(hash)?)?;
+        if loses_more(&losses, accepted) {
+            return Ok(losses);
+        }
+    }
+    started();
+    match op {
+        StashOp::Push { kind, message } => repo.stash_push(*kind, message),
+        StashOp::Apply(hash) => repo.stash_apply(repo.stash_index(hash)?),
+        StashOp::Pop(hash) => repo.stash_pop(repo.stash_index(hash)?),
+        StashOp::Drop(hash) => repo.stash_drop(repo.stash_index(hash)?),
+        StashOp::Rename { hash, message } => repo.stash_rename(repo.stash_index(hash)?, message),
+    }?;
+    Ok(Vec::new())
+}
