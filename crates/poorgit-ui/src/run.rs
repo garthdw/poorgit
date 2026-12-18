@@ -335,6 +335,16 @@ struct Pending {
     commit_files: HashMap<String, VecDeque<(Panel, bool)>>,
 }
 
+/// The context of the oldest read of `hash` still waiting, forgetting `hash` once none is.
+fn take_pending<T>(waiting: &mut HashMap<String, VecDeque<T>>, hash: &str) -> Option<T> {
+    let queue = waiting.get_mut(hash)?;
+    let context = queue.pop_front();
+    if queue.is_empty() {
+        waiting.remove(hash);
+    }
+    context
+}
+
 fn pane_slot(pane: PaneId) -> usize {
     match pane {
         PaneId::Main => 0,
@@ -875,20 +885,13 @@ fn open_session(
             },
             CoreEvent::Undone { redo, result } => Message::Undone { redo, result },
             CoreEvent::CommitMessageLoaded { hash, result } => {
-                let Some(then) = lock(&pending)
-                    .commit_messages
-                    .get_mut(&hash)
-                    .and_then(VecDeque::pop_front)
-                else {
+                let Some(then) = take_pending(&mut lock(&pending).commit_messages, &hash) else {
                     return;
                 };
                 Message::CommitMessageLoaded { hash, then, result }
             }
             CoreEvent::CommitFilesLoaded { hash, result } => {
-                let Some((panel, reload)) = lock(&pending)
-                    .commit_files
-                    .get_mut(&hash)
-                    .and_then(VecDeque::pop_front)
+                let Some((panel, reload)) = take_pending(&mut lock(&pending).commit_files, &hash)
                 else {
                     return;
                 };
