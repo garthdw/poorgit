@@ -32,6 +32,11 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `FindUnstaged` | `UnstagedFound`, with the unstaged files to stage before continuing |
 | `LoadConflicts`, `WriteFile` | `ConflictsLoaded` and `FileWritten`, reading and writing conflicted files in the working tree |
 | `MergeFile`, `ResolveConflict` | `ConflictResolved`, resolving a conflicted file as a whole |
+| `Sync` | `Synced`, with `CredentialRequested` when git asks for credentials and `HookStarted` / `HookFinished` around a `pre-push` hook |
+| `AnswerCredential` | Delivers the answer to the latest `CredentialRequested` |
+| `Stash` | `StashDone`, after `Started` if it went ahead, or with what applying or popping would lose |
+| `Tag` | `TagDone` |
+| `Remote` | `RemoteDone` |
 
 A callback, rather than a channel, lets each frontend choose where events go. The TUI's sends them to its run loop as messages, tagged with the repository open, so that those of a repository switched away from are dropped. Tests send them to a channel.
 
@@ -43,9 +48,9 @@ The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its 
 
 `Command::Discard` carries a `DiscardOp` and the `DiscardLoss`es already `accepted`. When the op would lose more than that, the session does nothing and answers `Discarded` with what it would lose. The frontend asks the user, then sends the same op again with those losses accepted. The session keeps no state between the two, so a frontend that drops the question loses nothing. Discarding lines asks first whenever `ask` says so, and refuses to go ahead if the lines are no longer those that were accepted.
 
-A checkout, a branch deletion or a rebase works the same way. `BranchDone` fails with `BranchFailure::Losing` or `ChangesInTheWay`, and `Rebased` with `RebaseFailure::WouldLose`; the frontend sends the `Checkout`, `BranchDeletion` or `Rebase` again with what the user accepted.
+A checkout, a branch deletion, a rebase or a stash works the same way. `BranchDone` fails with `BranchFailure::Losing` or `ChangesInTheWay`, `Rebased` with `RebaseFailure::WouldLose`, and `StashDone` answers with what applying or popping would lose; the frontend sends the `Checkout`, `BranchDeletion`, `Rebase` or `Stash` again with what the user accepted.
 
-Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, and rebasing, merging and custom patches in `poorgit_core::rebase`. A frontend can also call them directly with a `Repo`. The TUI does that to delete branches along with their remote ones, which is still a sync, and to copy a custom patch to the clipboard.
+Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, rebasing, merging and custom patches in `poorgit_core::rebase`, syncing, remotes and tags in `poorgit_core::sync`, and stashing in `poorgit_core::stash`. A frontend can also call them directly with a `Repo`. The TUI does that to copy a custom patch to the clipboard.
 
 ## Timers
 
@@ -60,6 +65,6 @@ Dropping a session stops its timers. Opening another repository drops the old se
 
 ## What the TUI still does
 
-Every effect other than refreshing, staging, discarding, changing branches, adding worktrees, reading a branch's commits, rebasing, merging, patches and conflict resolution still runs in `poorgit-ui`'s run loop, against `Session::repo`. Rewording `HEAD` in the terminal when git signs it still runs in the event loop until terminal handover moves into the session. Moving the rest into commands is the next steps of #52.
+Every effect other than refreshing, staging, discarding, changing branches, adding worktrees, reading a branch's commits, rebasing, merging, patches, conflict resolution, syncing, stashing, tags and remotes still runs in `poorgit-ui`'s run loop, against `Session::repo` (and `Session::ask_for_credentials` when fetching review commits). Rewording `HEAD` and creating a tag in the terminal when git signs them still run in the event loop until terminal handover moves into the session. Moving the rest into commands is the next steps of #52.
 
 The TUI keeps what a command is on the way to: `App` holds the commit to start once `StageAll` is answered.

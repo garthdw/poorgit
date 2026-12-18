@@ -18,20 +18,15 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::branches::{check_deletion, delete_branches};
 use poorgit_core::rebase::{patch_text, sequence_editor, signs_in_terminal};
 use poorgit_core::{
-    BranchDeletion, Command, Event as CoreEvent, FetchTimes, RebaseFailure, RebaseOp, Session,
-    Settings,
+    Command, Event as CoreEvent, FetchTimes, RebaseFailure, RebaseOp, Session, Settings, TagOp,
 };
 use poorgit_diff::FileLines;
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, ByteSlice};
 use poorgit_git::command_log::Logged;
-use poorgit_git::{
-    Commands, DiscardLoss, Diverged, GitCommand, Repo, TodoChange, TodoCommand, TodoEdit,
-    loses_more,
-};
+use poorgit_git::{Commands, GitCommand, Repo, TodoChange, TodoCommand, TodoEdit};
 use poorgit_hosting::forge::{Fetched, Forges};
 use poorgit_hosting::pull_request;
 use poorgit_renderer::{
@@ -45,10 +40,8 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
 use crate::app::{
-    App, CommentOn, DiffRequest, Effect, Message, Mouse, OfDiff, RemoteOp, Source, StashOp,
-    SyncFailure, SyncOp, TagOp, Version, commit_status,
+    App, CommentOn, DiffRequest, Effect, Message, Mouse, OfDiff, Source, Version, commit_status,
 };
-use crate::command_log;
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
@@ -441,8 +434,6 @@ struct Runner {
     /// `gui.wrapLinesInDiffView`.
     wrap_diffs: bool,
     renders: Arc<Mutex<Renders>>,
-    /// Where the answer to what a fetch, pull or push asked for goes.
-    credential_answer: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     reviewing: Arc<Mutex<()>>,
@@ -502,7 +493,6 @@ impl Runner {
             tab_width: config.gui.tab_width,
             wrap_diffs: config.gui.wrap_lines_in_diff_view,
             renders: Arc::default(),
-            credential_answer: Arc::default(),
             reviewing: Arc::default(),
             forges,
             state_path,
@@ -533,22 +523,6 @@ impl Runner {
         });
     }
 
-    /// Asks the user for a credential in a popup, and waits for the answer, or for nothing if
-    /// another command asks meanwhile or poorgit quits.
-    fn ask_for_credentials(
-        &self,
-    ) -> impl FnMut(poorgit_git::Credential) -> Option<String> + Send + 'static {
-        // Weak, for quitting to drop the sender of an answer that will never come.
-        let answers = Arc::downgrade(&self.credential_answer);
-        let sender = self.sender.clone();
-        move |credential| {
-            let (answer, answered) = std::sync::mpsc::channel();
-            *lock(&*answers.upgrade()?) = Some(answer);
-            send(&sender, Message::CredentialRequested(credential));
-            answered.recv().ok()
-        }
-    }
-
     fn send_after(&self, delay: Duration, message: Message) {
         let sender = self.sender.clone();
         tokio::spawn(async move {
@@ -560,26 +534,7 @@ impl Runner {
     fn run(&mut self, effect: Effect) {
         match effect {
             Effect::Core(command) => self.session.send(command),
-            Effect::Sync(op) => {
-                let repo = self.session.repo().clone();
-                let sender = self.sender.clone();
-                let ask = self.ask_for_credentials();
-                let fetch_all = self.git.fetch_all;
-                tokio::task::spawn_blocking(move || {
-                    let hooked = match op {
-                        SyncOp::Push { .. }
-                        | SyncOp::PushTag { .. }
-                        | SyncOp::DeleteRemoteBranches(_)
-                        | SyncOp::DeleteBranches(_) => has_hook(&sender, &lock(&repo), "pre-push"),
-                        SyncOp::Fetch
-                        | SyncOp::FetchRemote(_)
-                        | SyncOp::Pull { .. }
-                        | SyncOp::FastForward(_) => false,
-                    };
-                    let result = showing_hook(&sender, hooked, || sync(&repo, &op, fetch_all, ask));
-                    send(&sender, Message::Synced { op, result });
-                });
-            }
+            Effect::Sync(op) => self.session.send(Command::Sync(op)),
             Effect::DiffOptions {
                 context,
                 ignore_whitespace,
@@ -598,12 +553,7 @@ impl Runner {
                 self.send_after(TIME_TO_READ, Message::PopupRead(popup))
             }
             Effect::AnswerCredential(answer) => {
-                if let Some(answers) = lock(&self.credential_answer).take()
-                    && answers.send(answer).is_err()
-                {
-                    // The fetch, pull or push that asked has stopped already, and its result
-                    // says why.
-                }
+                self.session.send(Command::AnswerCredential(answer));
             }
             Effect::AddWorktree { path, base, branch } => {
                 self.session
@@ -613,19 +563,7 @@ impl Runner {
                 let result = repo.take_undo_step(&step, redo).map_err(error_text);
                 Message::Undone { redo, result }
             }),
-            Effect::Remote(op) => self.with_repo(move |repo, _| {
-                let result = match &op {
-                    RemoteOp::Add { name, url } => repo.add_remote(name, url),
-                    RemoteOp::Edit {
-                        name,
-                        new_name,
-                        url,
-                    } => repo.edit_remote(name, new_name, url),
-                    RemoteOp::Remove(name) => repo.remove_remote(name),
-                }
-                .map_err(error_text);
-                Message::RemoteDone { op, result }
-            }),
+            Effect::Remote(op) => self.session.send(Command::Remote(op)),
             Effect::LoadBranchCommits { of, limit, reload } => {
                 self.session
                     .send(Command::LoadBranchCommits { of, limit, reload });
@@ -641,26 +579,9 @@ impl Runner {
             Effect::PlanUpstreamOptions(branch) => {
                 self.session.send(Command::FindBaseBranch(branch));
             }
-            Effect::Tag(op) => self.with_repo(move |repo, _| {
-                let result = match &op {
-                    TagOp::Create { name, at, message } => {
-                        repo.create_tag_command(name, at.as_deref(), message).run()
-                    }
-                    TagOp::Delete(name) => repo.delete_tag(name),
-                };
-                let result = result.map_err(error_text);
-                Message::TagDone { op, result }
-            }),
+            Effect::Tag(op) => self.session.send(Command::Tag(op)),
             Effect::Stash { op, accepted } => {
-                let sender = self.sender.clone();
-                self.with_repo(move |repo, _| {
-                    let started = || {
-                        let action = command_log::stash_action(&op);
-                        send(&sender, Message::ActionStarted(action));
-                    };
-                    let result = change_stash(repo, &op, &accepted, started).map_err(error_text);
-                    Message::StashDone { op, result }
-                });
+                self.session.send(Command::Stash { op, accepted });
             }
             Effect::Rebase { op, accepted } => {
                 self.session.send(Command::Rebase { op, accepted });
@@ -923,7 +844,7 @@ impl Runner {
             }
             Effect::FetchReviewCommits(commits) => {
                 let commands = self.commands.clone();
-                let ask = self.ask_for_credentials();
+                let ask = self.session.ask_for_credentials();
                 let sender = self.sender.clone();
                 spawn_detached(move || {
                     let reviews::Commits { remote, base, head } = &commits;
@@ -1210,16 +1131,6 @@ fn error_text(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
-impl From<anyhow::Error> for SyncFailure {
-    fn from(error: anyhow::Error) -> Self {
-        if error.is::<Diverged>() {
-            Self::Diverged
-        } else {
-            Self::Failed(error_text(error))
-        }
-    }
-}
-
 /// Opens `repo`'s session, whose events go to the event loop through `sender`.
 fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Sender) -> Session {
     let sender = sender.clone();
@@ -1277,6 +1188,13 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
                 Message::Refresh
             }
             CoreEvent::ConflictResolved(result) => Message::Staged(result.map(|()| Vec::new())),
+            CoreEvent::HookStarted => Message::HookStarted,
+            CoreEvent::HookFinished { failed } => Message::HookFinished { failed },
+            CoreEvent::CredentialRequested(credential) => Message::CredentialRequested(credential),
+            CoreEvent::Synced { op, result } => Message::Synced { op, result },
+            CoreEvent::StashDone { op, result } => Message::StashDone { op, result },
+            CoreEvent::TagDone { op, result } => Message::TagDone { op, result },
+            CoreEvent::RemoteDone { op, result } => Message::RemoteDone { op, result },
         };
         send(&sender, message);
     })
@@ -1360,103 +1278,6 @@ fn showing_hook<T, E>(
     result
 }
 
-/// Runs `op`, asking `ask` for whatever credentials git asks for.
-fn sync(
-    repo: &Mutex<Repo>,
-    op: &SyncOp,
-    fetch_all: bool,
-    mut ask: impl FnMut(poorgit_git::Credential) -> Option<String>,
-) -> Result<(), SyncFailure> {
-    // The repository is held only to make the command: a question for credentials can take as
-    // long as the user does to answer, and refreshes would wait on it.
-    let command = {
-        let locked = lock(repo);
-        match op {
-            SyncOp::Fetch => locked.fetch_command(fetch_all),
-            SyncOp::Pull {
-                upstream,
-                reconcile,
-            } => match upstream {
-                Some(upstream) if locked.has_commits()? => {
-                    locked.set_upstream(None, upstream)?;
-                    locked.pull_command(None, *reconcile)
-                }
-                // git gives no upstream to a branch without commits but by pulling.
-                upstream => locked.pull_command(upstream.as_ref(), *reconcile),
-            },
-            SyncOp::Push {
-                branch,
-                lease,
-                target,
-            } => {
-                let push = locked.push(branch, lease.as_ref(), target);
-                drop(locked);
-                return match push.run(ask)? {
-                    Some(tip) => Err(SyncFailure::Rejected(tip)),
-                    None => Ok(()),
-                };
-            }
-            SyncOp::PushTag { remote, tag } => locked.push_tag_command(remote, tag),
-            SyncOp::FetchRemote(remote) => locked.fetch_remote_command(remote),
-            SyncOp::DeleteRemoteBranches(branches) => {
-                let deletes = locked.delete_remote_branches_commands(branches);
-                drop(locked);
-                for delete in deletes {
-                    delete.run_with_credentials(&mut ask)?;
-                }
-                return Ok(());
-            }
-            SyncOp::DeleteBranches(deletion) => {
-                check_deletion(&locked, deletion).map_err(SyncFailure::Deleting)?;
-                let deletes = locked.delete_remote_branches_commands(&deletion.upstreams);
-                drop(locked);
-                for delete in deletes {
-                    delete.run_with_credentials(&mut ask)?;
-                }
-                // Checked already, and with their upstreams gone, git can no longer tell that
-                // they were merged into them.
-                let checked = BranchDeletion {
-                    force: true,
-                    ..deletion.clone()
-                };
-                return delete_branches(&lock(repo), &checked).map_err(SyncFailure::Deleting);
-            }
-            SyncOp::FastForward(branches) => {
-                drop(locked);
-                return fast_forward(repo, branches, ask);
-            }
-        }
-    };
-    let printed = command.run_with_credentials(ask);
-    if let SyncOp::Pull { .. } = op {
-        return Ok(lock(repo).pulled(printed)?);
-    }
-    printed?;
-    Ok(())
-}
-
-/// Fetches the upstreams of `branches` and brings them there, holding the repository only
-/// while not fetching, as `sync` does.
-fn fast_forward(
-    repo: &Mutex<Repo>,
-    branches: &[String],
-    mut ask: impl FnMut(poorgit_git::Credential) -> Option<String>,
-) -> Result<(), SyncFailure> {
-    let (plans, fetches) = {
-        let repo = lock(repo);
-        let plans = branches
-            .iter()
-            .map(|branch| repo.plan_fast_forward(branch))
-            .collect::<Result<Vec<_>>>()?;
-        let fetches = repo.fetch_upstreams_commands(&plans);
-        (plans, fetches)
-    };
-    for fetch in fetches {
-        fetch.run_with_credentials(&mut ask)?;
-    }
-    Ok(lock(repo).fast_forward(&plans)?)
-}
-
 /// `paths` in full, and if they are of a `diff`, only those that exist, as lazygit's
 /// `existingPathsInWorktreeOfDiff`: an editor would make the others as new files.
 fn paths_to_open(workdir: &Path, paths: &[String], diff: Option<&OfDiff>) -> Result<Vec<PathBuf>> {
@@ -1503,30 +1324,6 @@ fn line_now(commands: &Commands, path: &Path, line: u32, diff: &OfDiff) -> u32 {
         // Where git can't say, such as in a submodule, the file opens all the same.
         .map_or(line, |changes| poorgit_diff::line_after(&changes, line))
         .max(1)
-}
-
-/// Does `op`, as `discard`.
-fn change_stash(
-    repo: &Repo,
-    op: &StashOp,
-    accepted: &[DiscardLoss],
-    started: impl FnOnce(),
-) -> Result<Vec<DiscardLoss>> {
-    if let StashOp::Apply(hash) | StashOp::Pop(hash) = op {
-        let losses = repo.stash_losses(repo.stash_index(hash)?)?;
-        if loses_more(&losses, accepted) {
-            return Ok(losses);
-        }
-    }
-    started();
-    match op {
-        StashOp::Push { kind, message } => repo.stash_push(*kind, message),
-        StashOp::Apply(hash) => repo.stash_apply(repo.stash_index(hash)?),
-        StashOp::Pop(hash) => repo.stash_pop(repo.stash_index(hash)?),
-        StashOp::Drop(hash) => repo.stash_drop(repo.stash_index(hash)?),
-        StashOp::Rename { hash, message } => repo.stash_rename(repo.stash_index(hash)?, message),
-    }?;
-    Ok(Vec::new())
 }
 
 /// The comment `text` with the lines it is on, from each file's plain diff.
@@ -1702,14 +1499,13 @@ mod tests {
     use std::time::Instant;
 
     use poorgit_core::rebase::rebase;
-    use poorgit_core::{BranchFailure, BranchOp, Checkout, LeftWorktrees, PaneFile};
+    use poorgit_core::{BranchFailure, BranchOp, Checkout, PaneFile};
     use poorgit_git::test_support::git;
-    use poorgit_git::{Operation, OperationStep};
+    use poorgit_git::{DiscardLoss, Operation, OperationStep};
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::popup::Popup;
-    use poorgit_git::NewUpstream;
 
     /// A repo with `file1` committed as `before`, then changed to `after`.
     fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, Repo)> {
@@ -1721,45 +1517,6 @@ mod tests {
         std::fs::write(dir.path().join("file1"), after)?;
         let repo = Repo::open(dir.path())?;
         Ok((dir, repo))
-    }
-
-    #[test]
-    fn deletes_no_remote_branch_while_its_local_one_would_lose_commits() -> Result<()> {
-        let upstream = tempfile::tempdir()?;
-        git(upstream.path(), &["init", "-q", "--bare", "-b", "main"])?;
-        let (dir, _) = repo_with("one\n", "one\n")?;
-        let path = dir.path();
-        let url = upstream.path().to_string_lossy();
-        git(path, &["remote", "add", "origin", &url])?;
-        git(path, &["push", "-q", "-u", "origin", "main"])?;
-        git(path, &["switch", "-q", "-c", "feature"])?;
-        git(path, &["commit", "-q", "--allow-empty", "-m", "pushed"])?;
-        git(path, &["push", "-q", "-u", "origin", "feature"])?;
-        git(path, &["commit", "-q", "--allow-empty", "-m", "not pushed"])?;
-        git(path, &["switch", "-q", "main"])?;
-        let repo = Mutex::new(Repo::open(path)?);
-        let deletion = |force| {
-            SyncOp::DeleteBranches(BranchDeletion {
-                names: vec!["feature".into()],
-                force,
-                worktrees: LeftWorktrees::None,
-                upstreams: vec![NewUpstream {
-                    remote: "origin".into(),
-                    branch: "feature".into(),
-                }],
-            })
-        };
-        let remote_branches = || git(upstream.path(), &["branch", "--format=%(refname:short)"]);
-
-        assert_eq!(
-            sync(&repo, &deletion(false), false, |_| None),
-            Err(SyncFailure::Deleting(BranchFailure::NotMerged))
-        );
-        assert_eq!(remote_branches()?, "feature\nmain\n");
-        assert_eq!(sync(&repo, &deletion(true), false, |_| None), Ok(()));
-        assert_eq!(remote_branches()?, "main\n");
-        assert_eq!(git(path, &["branch", "--list", "feature"])?, "");
-        Ok(())
     }
 
     #[test]
@@ -1812,32 +1569,6 @@ mod tests {
     fn quits_while_an_editor_is_open() -> Result<()> {
         let (channel, _receiver) = mpsc::unbounded_channel();
         assert_quits_during(|| run_in_background(&Sender { channel, repo: 0 }, "sleep 3".into()))
-    }
-
-    #[test]
-    fn stops_waiting_for_a_credential_on_quitting() -> Result<()> {
-        let (_dir, repo) = repo_with("one\n", "one\n")?;
-        let (channel, mut requests) = mpsc::unbounded_channel();
-        let runner = runner_sending(repo, channel);
-        let mut ask = runner.ask_for_credentials();
-        let (answered, answers) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // The second is asked for once poorgit has quit.
-            for _ in 0..2 {
-                if answered
-                    .send(ask(poorgit_git::Credential::Password))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        });
-        assert!(requests.blocking_recv().is_some());
-        drop(runner);
-        for _ in 0..2 {
-            assert_eq!(answers.recv_timeout(Duration::from_secs(5))?, None);
-        }
-        Ok(())
     }
 
     #[test]
@@ -2068,7 +1799,6 @@ mod tests {
             tab_width: 4,
             wrap_diffs: true,
             renders: Arc::default(),
-            credential_answer: Arc::default(),
             reviewing: Arc::default(),
             forges: Forges::default(),
             state_path: None,

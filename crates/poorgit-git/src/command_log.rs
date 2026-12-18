@@ -32,6 +32,11 @@ pub fn set(sink: impl Fn(Logged) + Send + Sync + 'static) {
     *current = Some(Box::new(sink));
 }
 
+/// Sends `logged` to the sink set with [`set`], if any.
+pub fn log(logged: Logged) {
+    send(logged);
+}
+
 fn send(logged: Logged) {
     let sink = SINK
         .read()

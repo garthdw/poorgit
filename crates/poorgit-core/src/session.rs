@@ -8,13 +8,18 @@ use std::time::Duration;
 
 use poorgit_config as config;
 use poorgit_git::bstr::{BString, ByteSlice};
-use poorgit_git::{DiscardLoss, File, GitCommand, MergeStrategy, Operation, Repo, Resolution};
+use poorgit_git::command_log::Logged;
+use poorgit_git::{
+    Credential, DiscardLoss, File, GitCommand, MergeStrategy, Operation, Repo, Resolution,
+};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::branches::{self, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
+use crate::stash::{self, StashOp};
+use crate::sync::{self, RemoteOp, SyncFailure, SyncOp, TagOp};
 use crate::{COMMIT_LIMIT, GraphedCommits, Snapshot, error_text, lock, read_snapshot};
 
 /// What a frontend asks of its session.
@@ -103,6 +108,22 @@ pub enum Command {
         path: BString,
         resolution: Resolution,
     },
+    /// Fetches, pulls or pushes, asking for credentials with `Event::CredentialRequested` and
+    /// reporting `pre-push` hooks with `Event::HookStarted` and `Event::HookFinished`, answered by
+    /// `Event::Synced`.
+    Sync(SyncOp),
+    /// Delivers the answer to the latest `Event::CredentialRequested`.
+    AnswerCredential(String),
+    /// Changes the stash as `op` says unless it would lose more than is `accepted`, answered by
+    /// `Event::StashDone`, after `Event::Started` if it went ahead.
+    Stash {
+        op: StashOp,
+        accepted: Vec<DiscardLoss>,
+    },
+    /// Creates or deletes a tag, answered by `Event::TagDone`.
+    Tag(TagOp),
+    /// Adds, edits or removes a remote, answered by `Event::RemoteDone`.
+    Remote(RemoteOp),
 }
 
 /// What a session tells its frontend.
@@ -184,6 +205,33 @@ pub enum Event {
     FileWritten(Result<(), String>),
     /// A `Command::MergeFile` or `Command::ResolveConflict` finished, or why it failed.
     ConflictResolved(Result<(), String>),
+    /// A git hook started running for a command.
+    HookStarted,
+    /// A git hook finished running, saying whether the command failed.
+    HookFinished { failed: bool },
+    /// A sync needs this credential from the user, answered by `Command::AnswerCredential`.
+    CredentialRequested(Credential),
+    /// A `Command::Sync` finished, or why it failed.
+    Synced {
+        op: SyncOp,
+        result: Result<(), SyncFailure>,
+    },
+    /// A `Command::Stash` finished, or it wasn't done because it would lose what it gives, which
+    /// the frontend may send again as accepted; or why it failed.
+    StashDone {
+        op: StashOp,
+        result: Result<Vec<DiscardLoss>, String>,
+    },
+    /// A `Command::Tag` finished, or why it failed.
+    TagDone {
+        op: TagOp,
+        result: Result<(), String>,
+    },
+    /// A `Command::Remote` finished, or why it failed.
+    RemoteDone {
+        op: RemoteOp,
+        result: Result<(), String>,
+    },
 }
 
 /// The settings a session works by.
@@ -218,6 +266,8 @@ impl FetchTimes {
 pub struct Session {
     shared: Arc<Shared>,
     timers: Vec<JoinHandle<()>>,
+    /// Where the answer to what a fetch, pull or push asked for goes.
+    credential_answer: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
 }
 
 struct Shared {
@@ -273,7 +323,11 @@ impl Session {
                 }
             }));
         }
-        Self { shared, timers }
+        Self {
+            shared,
+            timers,
+            credential_answer: Arc::default(),
+        }
     }
 
     pub fn send(&self, command: Command) {
@@ -406,6 +460,59 @@ impl Session {
                     .map_err(error_text);
                 Event::ConflictResolved(result)
             }),
+            Command::Sync(op) => {
+                let shared = self.shared.clone();
+                let ask = self.ask_for_credentials();
+                tokio::task::spawn_blocking(move || {
+                    let hooked =
+                        op.runs_pre_push_hook() && has_hook(&lock(&shared.repo), "pre-push");
+                    if hooked {
+                        (shared.on_event)(Event::HookStarted);
+                    }
+                    let result = sync::sync(&shared.repo, &op, shared.git.fetch_all, ask);
+                    if hooked {
+                        let failed = result.is_err();
+                        (shared.on_event)(Event::HookFinished { failed });
+                    }
+                    (shared.on_event)(Event::Synced { op, result });
+                });
+            }
+            Command::AnswerCredential(answer) => {
+                if let Some(answers) = lock(&self.credential_answer).take()
+                    && answers.send(answer).is_err()
+                {
+                    // The fetch, pull or push that asked has stopped already, and its result
+                    // says why.
+                }
+            }
+            Command::Stash { op, accepted } => self.shared.run(move |shared, repo| {
+                let started = || (shared.on_event)(Event::Started(op.action()));
+                let result = stash::change_stash(repo, &op, &accepted, started).map_err(error_text);
+                Event::StashDone { op, result }
+            }),
+            Command::Tag(op) => self.shared.run(move |_, repo| {
+                let result = sync::change_tag(repo, &op).map_err(error_text);
+                Event::TagDone { op, result }
+            }),
+            Command::Remote(op) => self.shared.run(move |_, repo| {
+                let result = sync::change_remote(repo, &op).map_err(error_text);
+                Event::RemoteDone { op, result }
+            }),
+        }
+    }
+
+    /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
+    /// `Command::AnswerCredential`, or for nothing if another command asks meanwhile or the
+    /// session is dropped.
+    pub fn ask_for_credentials(&self) -> impl FnMut(Credential) -> Option<String> + Send + 'static {
+        // Weak, for dropping the session to drop the sender of an answer that will never come.
+        let answers = Arc::downgrade(&self.credential_answer);
+        let shared = self.shared.clone();
+        move |credential| {
+            let (answer, answered) = std::sync::mpsc::channel();
+            *lock(&*answers.upgrade()?) = Some(answer);
+            (shared.on_event)(Event::CredentialRequested(credential));
+            answered.recv().ok()
         }
     }
 
@@ -413,6 +520,15 @@ impl Session {
     pub fn repo(&self) -> &Arc<Mutex<Repo>> {
         &self.shared.repo
     }
+}
+
+/// Whether git runs a hook for `event` in `repo`, logging why if it can't tell.
+fn has_hook(repo: &Repo, event: &str) -> bool {
+    repo.has_hook(event).unwrap_or_else(|error| {
+        let error = format!("Error finding {event} hooks: {error:#}");
+        poorgit_git::command_log::log(Logged::Command(error));
+        false
+    })
 }
 
 impl Drop for Session {
@@ -1155,6 +1271,234 @@ mod tests {
             }
             event => anyhow::bail!("{event:?} rather than unstaged files"),
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn answers_and_cancels_credential_requests() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let mut ask = session.ask_for_credentials();
+        let (answered, answers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if answered.send(ask(Credential::Password)).is_err() {
+                    return;
+                }
+            }
+        });
+
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CredentialRequested(Credential::Password)
+        ));
+        session.send(Command::AnswerCredential("secret".into()));
+        assert_eq!(
+            answers.recv_timeout(Duration::from_secs(5))?,
+            Some("secret".into())
+        );
+
+        // The second request is cancelled when the session is dropped, and the third arrives
+        // after it is gone.
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CredentialRequested(Credential::Password)
+        ));
+        drop(session);
+        for _ in 0..2 {
+            assert_eq!(answers.recv_timeout(Duration::from_secs(5))?, None);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn syncs_with_a_remote_and_reports_pre_push_hooks() -> Result<()> {
+        let upstream = tempfile::tempdir()?;
+        git(upstream.path(), &["init", "-q", "--bare", "-b", "main"])?;
+        let dir = repo_with_commits(1)?;
+        let url = upstream.path().to_string_lossy().into_owned();
+        git(dir.path(), &["remote", "add", "origin", &url])?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let hook = dir.path().join(".git/hooks/pre-push");
+            std::fs::write(&hook, "#!/bin/sh\nexit 0\n")?;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        }
+
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let push = SyncOp::Push {
+            branch: "main".into(),
+            lease: None,
+            target: poorgit_git::PushTarget::New(poorgit_git::NewUpstream {
+                remote: "origin".into(),
+                branch: "main".into(),
+            }),
+        };
+        session.send(Command::Sync(push.clone()));
+
+        #[cfg(unix)]
+        {
+            assert!(matches!(next(&mut events).await?, Event::HookStarted));
+            assert!(matches!(
+                next(&mut events).await?,
+                Event::HookFinished { failed: false }
+            ));
+        }
+        match next(&mut events).await? {
+            Event::Synced { op, result } => {
+                assert_eq!(op, push);
+                assert_eq!(result, Ok(()));
+            }
+            event => anyhow::bail!("{event:?} rather than a sync result"),
+        }
+
+        session.send(Command::Sync(SyncOp::Fetch));
+        match next(&mut events).await? {
+            Event::Synced { op, result } => {
+                assert_eq!(op, SyncOp::Fetch);
+                assert_eq!(result, Ok(()));
+            }
+            event => anyhow::bail!("{event:?} rather than a fetch result"),
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stashes_and_applies_once_what_it_loses_is_accepted() -> Result<()> {
+        let dir = repo_with_file("one\n", "one\n")?;
+        std::fs::write(dir.path().join("ignored"), "stashed\n")?;
+        git(dir.path(), &["add", "ignored"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        let push = StashOp::Push {
+            kind: poorgit_git::StashKind::Tracked,
+            message: "wip".into(),
+        };
+        session.send(Command::Stash {
+            op: push.clone(),
+            accepted: Vec::new(),
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Started("Stash all changes")
+        ));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::StashDone { op, result: Ok(losses) } if op == push && losses.is_empty()
+        ));
+
+        // Recreate the file as ignored so applying the stash would overwrite it.
+        std::fs::write(dir.path().join(".git/info/exclude"), "ignored\n")?;
+        std::fs::write(dir.path().join("ignored"), "mine\n")?;
+        let hash = git(dir.path(), &["rev-parse", "stash@{0}"])?
+            .trim()
+            .to_owned();
+        let apply = StashOp::Apply(hash);
+        session.send(Command::Stash {
+            op: apply.clone(),
+            accepted: Vec::new(),
+        });
+        let losses = match next(&mut events).await? {
+            Event::StashDone {
+                op,
+                result: Ok(losses),
+            } => {
+                assert_eq!(op, apply);
+                losses
+            }
+            event => anyhow::bail!("{event:?} rather than what applying loses"),
+        };
+        assert_eq!(losses, [DiscardLoss::Ignored(vec!["ignored".into()])]);
+
+        session.send(Command::Stash {
+            op: apply.clone(),
+            accepted: losses,
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Started("Apply stash")
+        ));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::StashDone { op, result: Ok(losses) } if op == apply && losses.is_empty()
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ignored"))?,
+            "stashed\n"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn creates_and_deletes_tags() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        let create = TagOp::Create {
+            name: "v1.0".into(),
+            at: None,
+            message: String::new(),
+        };
+        session.send(Command::Tag(create.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::TagDone { op, result: Ok(()) } if op == create
+        ));
+        assert_eq!(git(dir.path(), &["tag", "--list"])?, "v1.0\n");
+
+        let delete = TagOp::Delete("v1.0".into());
+        session.send(Command::Tag(delete.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::TagDone { op, result: Ok(()) } if op == delete
+        ));
+        assert_eq!(git(dir.path(), &["tag", "--list"])?, "");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adds_edits_and_removes_remotes() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        let add = RemoteOp::Add {
+            name: "origin".into(),
+            url: "https://example.com/one.git".into(),
+        };
+        session.send(Command::Remote(add.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::RemoteDone { op, result: Ok(()) } if op == add
+        ));
+        assert_eq!(
+            git(dir.path(), &["remote", "get-url", "origin"])?.trim(),
+            "https://example.com/one.git"
+        );
+
+        let edit = RemoteOp::Edit {
+            name: "origin".into(),
+            new_name: "upstream".into(),
+            url: "https://example.com/two.git".into(),
+        };
+        session.send(Command::Remote(edit.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::RemoteDone { op, result: Ok(()) } if op == edit
+        ));
+        assert_eq!(
+            git(dir.path(), &["remote", "get-url", "upstream"])?.trim(),
+            "https://example.com/two.git"
+        );
+
+        let remove = RemoteOp::Remove("upstream".into());
+        session.send(Command::Remote(remove.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::RemoteDone { op, result: Ok(()) } if op == remove
+        ));
+        assert_eq!(git(dir.path(), &["remote"])?, "");
         Ok(())
     }
 }

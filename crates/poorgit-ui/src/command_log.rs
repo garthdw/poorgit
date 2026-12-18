@@ -3,11 +3,11 @@
 
 use crate::Config;
 use crate::keybindings::Keybinding;
-use poorgit_core::{BranchOp, Checkout};
+use poorgit_core::{BranchOp, Checkout, RemoteOp, SyncOp, TagOp};
 use poorgit_git::Resolution;
 use poorgit_git::command_log::Logged;
 
-use crate::app::{Effect, RemoteOp, StashOp, SyncOp, TagOp, stash_label};
+use crate::app::Effect;
 
 /// What the command log shows, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,17 +235,6 @@ pub fn action(effect: &Effect) -> Option<String> {
         _ => return None,
     };
     Some(label.to_owned())
-}
-
-/// The action `op` is for, as `DiscardOp::action`.
-pub fn stash_action(op: &StashOp) -> &'static str {
-    match op {
-        StashOp::Push { kind, .. } => stash_label(*kind),
-        StashOp::Apply(_) => "Apply stash",
-        StashOp::Pop(_) => "Pop stash",
-        StashOp::Drop(_) => "Drop stash",
-        StashOp::Rename { .. } => "Rename stash",
-    }
 }
 
 /// All of a binding's keys, as lazygit's `Keybinding.String` joins them.
