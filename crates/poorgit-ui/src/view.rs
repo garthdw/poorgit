@@ -1050,24 +1050,29 @@ fn panel_title(app: &App, panel: Panel) -> Line<'static> {
             ("Worktrees".into(), app.files_tab == FilesTab::Worktrees),
             ("Submodules".into(), app.files_tab == FilesTab::Submodules),
         ],
-        (None, Panel::Branches) => vec![
-            (
-                "Local branches".into(),
-                app.branches_tab == BranchesTab::Local,
-            ),
-            (
-                app.remote_branches.as_ref().map_or_else(
-                    || "Remotes".into(),
-                    |open| format!("Remote branches ({})", open.remote),
+        (None, Panel::Branches) => {
+            let mut tabs = vec![
+                (
+                    "Local branches".into(),
+                    app.branches_tab == BranchesTab::Local,
                 ),
-                app.branches_tab == BranchesTab::Remotes,
-            ),
-            ("Tags".into(), app.branches_tab == BranchesTab::Tags),
-            (
-                "Pull requests".into(),
-                app.branches_tab == BranchesTab::PullRequests,
-            ),
-        ],
+                (
+                    app.remote_branches.as_ref().map_or_else(
+                        || "Remotes".into(),
+                        |open| format!("Remote branches ({})", open.remote),
+                    ),
+                    app.branches_tab == BranchesTab::Remotes,
+                ),
+                ("Tags".into(), app.branches_tab == BranchesTab::Tags),
+            ];
+            if app.capabilities.reviews {
+                tabs.push((
+                    "Pull requests".into(),
+                    app.branches_tab == BranchesTab::PullRequests,
+                ));
+            }
+            tabs
+        }
         (None, Panel::Commits) => vec![
             ("Commits".into(), app.commits_tab == CommitsTab::Commits),
             ("Reflog".into(), app.commits_tab == CommitsTab::Reflog),

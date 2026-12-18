@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "agents")]
 use poorgit_agents::{Agent, Comment, Delivery, Found};
 use poorgit_config as config;
 use poorgit_diff::CustomPatch;
@@ -15,18 +16,31 @@ use poorgit_git::{
     Commands, CommitChanges, Credential, DiscardLoss, File, GitCommand, MergeStrategy, Operation,
     Repo, Resolution, undo,
 };
-use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
-use poorgit_hosting::pull_request::{Cache, PullRequest, ReviewRequest, Reviewable, Threads};
-use poorgit_renderer::{Consumers, Update, Values, speaks_osc1717};
+#[cfg(feature = "reviews")]
+use poorgit_hosting::forge::HostedRemote;
+#[cfg(any(feature = "pull-requests", feature = "reviews"))]
+use poorgit_hosting::forge::{Fetched, Forges};
+#[cfg(feature = "pull-requests")]
+use poorgit_hosting::pull_request::{Cache, PullRequest};
+#[cfg(feature = "reviews")]
+use poorgit_hosting::pull_request::{ReviewRequest, Reviewable, Threads};
+#[cfg(feature = "consumers")]
+use poorgit_renderer::Consumers;
+use poorgit_renderer::{Update, Values, speaks_osc1717};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
+#[cfg(feature = "agents")]
 use crate::agents::{self, CommentOn};
 use crate::branches::{self, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::{self, CommitOp};
+#[cfg(feature = "pull-requests")]
 use crate::pull_requests;
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
-use crate::render::{self, ConsumersRequest, DiffRequest, Renders};
+#[cfg(feature = "consumers")]
+use crate::render::ConsumersRequest;
+use crate::render::{self, DiffRequest, Renders};
+#[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
 use crate::stash::{self, StashOp};
@@ -136,28 +150,36 @@ pub enum Command {
     /// Adds, edits or removes a remote, answered by `Event::RemoteDone`.
     Remote(RemoteOp),
     /// Reads the pull requests an earlier run cached, answered by `Event::PullRequestsCached`.
+    #[cfg(feature = "pull-requests")]
     LoadCachedPullRequests,
     /// Fetches the branches' pull requests from their forge and caches them, answered by
     /// `Event::PullRequestsFetched`.
+    #[cfg(feature = "pull-requests")]
     FetchPullRequests(pull_requests::Fetch),
     /// Lists the open pull requests into the base remote's repository, answered by
     /// `Event::ReviewsLoaded`.
+    #[cfg(feature = "reviews")]
     LoadReviews(Vec<HostedRemote>),
     /// Fetches the commits of a pull request to find their merge base, asking for credentials
     /// with `Event::CredentialRequested` if needed, answered by `Event::ReviewCommitsFetched`.
+    #[cfg(feature = "reviews")]
     FetchReviewCommits(reviews::Commits),
     /// Reads the threads and remarks on a pull request, answered by `Event::ReviewThreadsLoaded`.
+    #[cfg(feature = "reviews")]
     LoadReviewThreads(Box<Reviewable>),
     /// Deletes comment `id` of the pending review of `pull_request`, answered by
     /// `Event::CommentDeleted`.
+    #[cfg(feature = "reviews")]
     DeleteComment {
         pull_request: Box<Reviewable>,
         id: String,
     },
     /// Sends a comment, reply or review to its forge, answered by `Event::Reviewed`.
+    #[cfg(feature = "reviews")]
     Review(Box<ReviewRequest>),
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`,
     /// answered by `Event::GithubBaseRemoteSet`.
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     SetGithubBaseRemote(String),
     /// Updates the diff context size and whitespace setting used for diffs and patches.
     SetDiffOptions {
@@ -194,17 +216,21 @@ pub enum Command {
     ProbeRenderer(usize),
     /// Finds what depends on an entity via its renderer's `consumersCommand`, answered by
     /// `Event::ConsumersFound`.
+    #[cfg(feature = "consumers")]
     FindConsumers(ConsumersRequest),
     /// Builds a comment with the excerpted diff lines it is on, answered by
     /// `Event::CommentWritten`.
+    #[cfg(feature = "agents")]
     WriteComment { on: CommentOn, text: String },
     /// Finds coding agents for `comment`'s workdir and `worktrees`, answered by
     /// `Event::AgentsFound`.
+    #[cfg(feature = "agents")]
     FindAgents {
         comment: Comment,
         worktrees: Vec<PathBuf>,
     },
     /// Sends `comment` to `agent`, answered by `Event::CommentSent`.
+    #[cfg(feature = "agents")]
     SendComment { agent: Agent, comment: Comment },
 }
 
@@ -315,29 +341,37 @@ pub enum Event {
         result: Result<(), String>,
     },
     /// The pull requests an earlier run cached, or why they couldn't be read.
+    #[cfg(feature = "pull-requests")]
     PullRequestsCached(Result<Vec<PullRequest>, String>),
     /// What fetching the branches' pull requests found, or why it failed.
+    #[cfg(feature = "pull-requests")]
     PullRequestsFetched(Result<Fetched<Vec<PullRequest>>, String>),
     /// The open pull requests to review, or why they couldn't be loaded.
+    #[cfg(feature = "reviews")]
     ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
     /// Where the diff between a pull request's commits starts, or why that couldn't be found.
+    #[cfg(feature = "reviews")]
     ReviewCommitsFetched {
         commits: reviews::Commits,
         merge_base: Result<String, String>,
     },
     /// The threads and remarks on pull request `id`, or why they couldn't be loaded.
+    #[cfg(feature = "reviews")]
     ReviewThreadsLoaded {
         id: String,
         threads: Result<Threads, String>,
     },
     /// A comment of the pending review was deleted, or why it couldn't be.
+    #[cfg(feature = "reviews")]
     CommentDeleted(Result<(), String>),
     /// `request` was sent to its forge, or why it couldn't be.
+    #[cfg(feature = "reviews")]
     Reviewed {
         request: Box<ReviewRequest>,
         result: Result<(), String>,
     },
     /// The remote pull requests go into was chosen, or why it couldn't be.
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     GithubBaseRemoteSet(Result<(), String>),
     /// A command needs the frontend's terminal to run `GitCommand`, answered by
     /// `Command::TerminalFinished`.
@@ -375,15 +409,19 @@ pub enum Event {
     /// Whether diff renderer `renderer` speaks OSC 1717.
     RendererProbed { renderer: usize, speaks: bool },
     /// What depends on the entity `request` named, or why it couldn't be found.
+    #[cfg(feature = "consumers")]
     ConsumersFound {
         request: ConsumersRequest,
         report: Result<Consumers, String>,
     },
     /// A diff comment was built, or why it couldn't be.
+    #[cfg(feature = "agents")]
     CommentWritten(Result<Comment, String>),
     /// Coding agents found for `comment`.
+    #[cfg(feature = "agents")]
     AgentsFound { comment: Comment, found: Found },
     /// `comment` was sent to agent `to`, or why it couldn't be.
+    #[cfg(feature = "agents")]
     CommentSent {
         comment: Comment,
         to: String,
@@ -391,14 +429,39 @@ pub enum Event {
     },
 }
 
+/// Which optional subsystems a session has enabled: both compiled in and turned on in settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Capabilities {
+    pub pull_requests: bool,
+    pub reviews: bool,
+    pub agents: bool,
+    pub consumers: bool,
+}
+
+impl Capabilities {
+    /// Combines compile-time cargo features, runtime switches and whether any forge is registered.
+    pub fn resolve(features: config::Features, has_forges: bool) -> Self {
+        Self {
+            pull_requests: cfg!(feature = "pull-requests") && features.pull_requests && has_forges,
+            reviews: cfg!(feature = "reviews") && features.reviews && has_forges,
+            agents: cfg!(feature = "agents") && features.agents,
+            consumers: cfg!(feature = "consumers") && features.consumers,
+        }
+    }
+}
+
 /// The settings a session works by.
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub git: config::Git,
     pub refresher: config::Refresher,
+    pub features: config::Features,
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     pub forges: Forges,
     /// Where pull requests are cached between runs, or `None` to cache nothing.
+    #[cfg(feature = "pull-requests")]
     pub pull_request_cache: Option<Cache>,
+    #[cfg(feature = "agents")]
     pub agents: Vec<config::AgentCommand>,
     pub background: config::Background,
     pub tab_width: u16,
@@ -410,8 +473,12 @@ impl Default for Settings {
         Self {
             git: config::Git::default(),
             refresher: config::Refresher::default(),
+            features: config::Features::default(),
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges: Forges::default(),
+            #[cfg(feature = "pull-requests")]
             pull_request_cache: None,
+            #[cfg(feature = "agents")]
             agents: Vec::new(),
             background: config::Background::Dark,
             tab_width: 4,
@@ -458,8 +525,12 @@ struct Shared {
     commands: Commands,
     workdir: PathBuf,
     git: Mutex<config::Git>,
+    capabilities: Capabilities,
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     forges: Forges,
+    #[cfg(feature = "pull-requests")]
     pull_request_cache: Option<Cache>,
+    #[cfg(feature = "agents")]
     agents: Arc<[config::AgentCommand]>,
     background: config::Background,
     tab_width: u16,
@@ -467,6 +538,7 @@ struct Shared {
     renders: Arc<Mutex<Renders>>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
+    #[cfg(feature = "reviews")]
     reviewing: Mutex<()>,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     /// Whether a refresh reads only the first commits.
@@ -484,13 +556,22 @@ impl Session {
         let Settings {
             git,
             refresher,
+            features,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges,
+            #[cfg(feature = "pull-requests")]
             pull_request_cache,
+            #[cfg(feature = "agents")]
             agents,
             background,
             tab_width,
             wrap_diffs,
         } = settings;
+        #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+        let has_forges = !forges.is_empty();
+        #[cfg(not(any(feature = "pull-requests", feature = "reviews")))]
+        let has_forges = false;
+        let capabilities = Capabilities::resolve(features, has_forges);
         let refresh_every = (git.auto_refresh && refresher.refresh_interval > 0)
             .then(|| Duration::from_secs(refresher.refresh_interval));
         let fetch_every = (git.auto_fetch && refresher.fetch_interval > 0)
@@ -502,13 +583,18 @@ impl Session {
             commands,
             workdir: workdir.clone(),
             git: Mutex::new(git),
+            capabilities,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges,
+            #[cfg(feature = "pull-requests")]
             pull_request_cache,
+            #[cfg(feature = "agents")]
             agents: agents.into(),
             background,
             tab_width,
             wrap_diffs,
             renders: Arc::default(),
+            #[cfg(feature = "reviews")]
             reviewing: Mutex::new(()),
             on_event: Box::new(on_event),
             limit_commits: AtomicBool::new(true),
@@ -542,6 +628,11 @@ impl Session {
             credential_answer: Arc::default(),
             terminal_answer: Arc::default(),
         }
+    }
+
+    /// Which optional subsystems this session has enabled.
+    pub fn capabilities(&self) -> Capabilities {
+        self.shared.capabilities
     }
 
     pub fn send(&self, command: Command) {
@@ -755,7 +846,14 @@ impl Session {
                 let result = sync::change_remote(repo, &op).map_err(error_text);
                 Event::RemoteDone { op, result }
             }),
+            #[cfg(feature = "pull-requests")]
             Command::LoadCachedPullRequests => {
+                if !self.shared.capabilities.pull_requests {
+                    (self.shared.on_event)(Event::PullRequestsCached(Err(
+                        "Pull requests are disabled".into(),
+                    )));
+                    return;
+                }
                 let shared = self.shared.clone();
                 tokio::task::spawn_blocking(move || {
                     let cached = pull_requests::load_cached(
@@ -766,7 +864,14 @@ impl Session {
                     (shared.on_event)(Event::PullRequestsCached(cached));
                 });
             }
+            #[cfg(feature = "pull-requests")]
             Command::FetchPullRequests(fetch) => {
+                if !self.shared.capabilities.pull_requests {
+                    (self.shared.on_event)(Event::PullRequestsFetched(Err(
+                        "Pull requests are disabled".into(),
+                    )));
+                    return;
+                }
                 let shared = self.shared.clone();
                 std::thread::spawn(move || {
                     let fetched = pull_requests::fetch(
@@ -780,7 +885,14 @@ impl Session {
                     (shared.on_event)(Event::PullRequestsFetched(fetched));
                 });
             }
+            #[cfg(feature = "reviews")]
             Command::LoadReviews(remotes) => {
+                if !self.shared.capabilities.reviews {
+                    (self.shared.on_event)(Event::ReviewsLoaded(
+                        Err("Reviews are disabled".into()),
+                    ));
+                    return;
+                }
                 let shared = self.shared.clone();
                 std::thread::spawn(move || {
                     let loaded =
@@ -788,7 +900,15 @@ impl Session {
                     (shared.on_event)(Event::ReviewsLoaded(loaded));
                 });
             }
+            #[cfg(feature = "reviews")]
             Command::FetchReviewCommits(commits) => {
+                if !self.shared.capabilities.reviews {
+                    (self.shared.on_event)(Event::ReviewCommitsFetched {
+                        commits,
+                        merge_base: Err("Reviews are disabled".into()),
+                    });
+                    return;
+                }
                 let shared = self.shared.clone();
                 let ask = self.ask_for_credentials();
                 std::thread::spawn(move || {
@@ -803,7 +923,15 @@ impl Session {
                     });
                 });
             }
+            #[cfg(feature = "reviews")]
             Command::LoadReviewThreads(pull_request) => {
+                if !self.shared.capabilities.reviews {
+                    (self.shared.on_event)(Event::ReviewThreadsLoaded {
+                        id: pull_request.id,
+                        threads: Err("Reviews are disabled".into()),
+                    });
+                    return;
+                }
                 let shared = self.shared.clone();
                 std::thread::spawn(move || {
                     let threads =
@@ -812,7 +940,14 @@ impl Session {
                     (shared.on_event)(Event::ReviewThreadsLoaded { id, threads });
                 });
             }
+            #[cfg(feature = "reviews")]
             Command::DeleteComment { pull_request, id } => {
+                if !self.shared.capabilities.reviews {
+                    (self.shared.on_event)(Event::CommentDeleted(Err(
+                        "Reviews are disabled".into()
+                    )));
+                    return;
+                }
                 let shared = self.shared.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = reviews::delete_comment(
@@ -825,7 +960,15 @@ impl Session {
                     (shared.on_event)(Event::CommentDeleted(result));
                 });
             }
+            #[cfg(feature = "reviews")]
             Command::Review(request) => {
+                if !self.shared.capabilities.reviews {
+                    (self.shared.on_event)(Event::Reviewed {
+                        request,
+                        result: Err("Reviews are disabled".into()),
+                    });
+                    return;
+                }
                 let shared = self.shared.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = reviews::review(&shared.reviewing, &shared.forges, &request)
@@ -833,10 +976,19 @@ impl Session {
                     (shared.on_event)(Event::Reviewed { request, result });
                 });
             }
-            Command::SetGithubBaseRemote(remote) => self.shared.run(move |_, repo| {
-                let result = repo.set_github_base_remote(&remote).map_err(error_text);
-                Event::GithubBaseRemoteSet(result)
-            }),
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Command::SetGithubBaseRemote(remote) => {
+                if !self.shared.capabilities.pull_requests && !self.shared.capabilities.reviews {
+                    (self.shared.on_event)(Event::GithubBaseRemoteSet(Err(
+                        "Pull requests are disabled".into(),
+                    )));
+                    return;
+                }
+                self.shared.run(move |_, repo| {
+                    let result = repo.set_github_base_remote(&remote).map_err(error_text);
+                    Event::GithubBaseRemoteSet(result)
+                });
+            }
             Command::SetDiffOptions {
                 context,
                 ignore_whitespace,
@@ -957,7 +1109,15 @@ impl Session {
                     (shared.on_event)(Event::RendererProbed { renderer, speaks });
                 });
             }
+            #[cfg(feature = "consumers")]
             Command::FindConsumers(request) => {
+                if !self.shared.capabilities.consumers {
+                    (self.shared.on_event)(Event::ConsumersFound {
+                        request,
+                        report: Err("Consumers are disabled".into()),
+                    });
+                    return;
+                }
                 let shared = self.shared.clone();
                 std::thread::spawn(move || {
                     let git = shared.git();
@@ -966,19 +1126,45 @@ impl Session {
                     (shared.on_event)(Event::ConsumersFound { request, report });
                 });
             }
-            Command::WriteComment { on, text } => self.shared.run(move |shared, repo| {
-                let result =
-                    agents::write_comment(repo, &shared.git(), &on, text).map_err(error_text);
-                Event::CommentWritten(result)
-            }),
+            #[cfg(feature = "agents")]
+            Command::WriteComment { on, text } => {
+                if !self.shared.capabilities.agents {
+                    (self.shared.on_event)(Event::CommentWritten(
+                        Err("Agents are disabled".into()),
+                    ));
+                    return;
+                }
+                self.shared.run(move |shared, repo| {
+                    let result =
+                        agents::write_comment(repo, &shared.git(), &on, text).map_err(error_text);
+                    Event::CommentWritten(result)
+                });
+            }
+            #[cfg(feature = "agents")]
             Command::FindAgents { comment, worktrees } => {
+                if !self.shared.capabilities.agents {
+                    (self.shared.on_event)(Event::AgentsFound {
+                        comment,
+                        found: Found::default(),
+                    });
+                    return;
+                }
                 let shared = self.shared.clone();
                 std::thread::spawn(move || {
                     let found = agents::find_agents(&comment.workdir, &worktrees, &shared.agents);
                     (shared.on_event)(Event::AgentsFound { comment, found });
                 });
             }
+            #[cfg(feature = "agents")]
             Command::SendComment { agent, comment } => {
+                if !self.shared.capabilities.agents {
+                    (self.shared.on_event)(Event::CommentSent {
+                        comment,
+                        to: agent.name,
+                        result: Err("Agents are disabled".into()),
+                    });
+                    return;
+                }
                 let shared = self.shared.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
@@ -1155,6 +1341,7 @@ mod tests {
                 auto_fetch: false,
                 ..config::Git::default()
             },
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges: Forges::none(),
             ..Settings::default()
         }
@@ -2017,14 +2204,16 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     struct FakeForge {
-        pull_requests: Vec<PullRequest>,
-        reviewable: Vec<Reviewable>,
-        threads: Threads,
-        reviewed: Mutex<Vec<ReviewRequest>>,
+        pull_requests: Vec<poorgit_hosting::pull_request::PullRequest>,
+        reviewable: Vec<poorgit_hosting::pull_request::Reviewable>,
+        threads: poorgit_hosting::pull_request::Threads,
+        reviewed: Mutex<Vec<poorgit_hosting::pull_request::ReviewRequest>>,
         deleted: Mutex<Vec<String>>,
     }
 
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     impl poorgit_hosting::forge::Forge for FakeForge {
         fn provider(&self) -> poorgit_hosting::Provider {
             poorgit_hosting::Provider::GitHub
@@ -2042,31 +2231,41 @@ mod tests {
             &self,
             _repo: &poorgit_hosting::HostedRepo,
             _branches: &[String],
-        ) -> Result<Vec<PullRequest>> {
+        ) -> Result<Vec<poorgit_hosting::pull_request::PullRequest>> {
             Ok(self.pull_requests.clone())
         }
 
-        fn reviewable(&self, _repo: &poorgit_hosting::HostedRepo) -> Result<Vec<Reviewable>> {
+        fn reviewable(
+            &self,
+            _repo: &poorgit_hosting::HostedRepo,
+        ) -> Result<Vec<poorgit_hosting::pull_request::Reviewable>> {
             Ok(self.reviewable.clone())
         }
 
-        fn threads(&self, _pull_request: &Reviewable) -> Result<Threads> {
+        fn threads(
+            &self,
+            _pull_request: &poorgit_hosting::pull_request::Reviewable,
+        ) -> Result<poorgit_hosting::pull_request::Threads> {
             Ok(self.threads.clone())
         }
 
-        fn delete_pending_comment(&self, _pull_request: &Reviewable, id: &str) -> Result<()> {
+        fn delete_pending_comment(
+            &self,
+            _pull_request: &poorgit_hosting::pull_request::Reviewable,
+            id: &str,
+        ) -> Result<()> {
             lock(&self.deleted).push(id.to_owned());
             Ok(())
         }
 
-        fn review(&self, request: &ReviewRequest) -> Result<()> {
+        fn review(&self, request: &poorgit_hosting::pull_request::ReviewRequest) -> Result<()> {
             lock(&self.reviewed).push(request.clone());
             Ok(())
         }
 
         fn line_url(
             &self,
-            _pull_request: &PullRequest,
+            _pull_request: &poorgit_hosting::pull_request::PullRequest,
             _commits: &str,
             _path: &str,
             _line: Option<poorgit_hosting::pull_request::DiffLine>,
@@ -2074,18 +2273,20 @@ mod tests {
             String::new()
         }
 
-        fn checks_url(&self, _pull_request: &PullRequest) -> String {
+        fn checks_url(&self, _pull_request: &poorgit_hosting::pull_request::PullRequest) -> String {
             String::new()
         }
     }
 
-    fn hosted_remote(name: &str, url: &str) -> Result<HostedRemote> {
-        Ok(HostedRemote {
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    fn hosted_remote(name: &str, url: &str) -> Result<poorgit_hosting::forge::HostedRemote> {
+        Ok(poorgit_hosting::forge::HostedRemote {
             name: name.into(),
             repo: poorgit_hosting::HostedRepo::of_remote(url, &std::collections::BTreeMap::new())?,
         })
     }
 
+    #[cfg(feature = "pull-requests")]
     #[tokio::test]
     async fn fetches_and_caches_pull_requests_and_sets_the_base_remote() -> Result<()> {
         let dir = repo_with_commits(1)?;
@@ -2155,6 +2356,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "reviews")]
     #[tokio::test]
     async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
         let dir = repo_with_commits(1)?;
@@ -2236,6 +2438,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "reviews")]
     #[tokio::test]
     async fn fetches_a_pull_requests_commits_to_find_their_merge_base() -> Result<()> {
         let remote = repo_with_commits(1)?;
@@ -2263,7 +2466,22 @@ mod tests {
             .trim()
             .to_owned();
 
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let forge = Arc::new(FakeForge {
+            pull_requests: Vec::new(),
+            reviewable: Vec::new(),
+            threads: Threads {
+                head: String::new(),
+                threads: Vec::new(),
+                remarks: Vec::new(),
+            },
+            reviewed: Mutex::default(),
+            deleted: Mutex::default(),
+        });
+        let settings = Settings {
+            forges: Forges::new(vec![forge]),
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
         let commits = reviews::Commits {
             remote: "origin".into(),
             base: new_base,
@@ -2407,6 +2625,7 @@ mod tests {
     async fn renders_diffs_probes_renderers_and_finds_agents() -> Result<()> {
         let dir = repo_with_file("1\n2\n3\n4\n5\n", "1\n2\nthree\n4\n5\n")?;
         let settings = Settings {
+            #[cfg(feature = "agents")]
             agents: vec![config::AgentCommand {
                 name: "custom".into(),
                 command: "cat".into(),
@@ -2459,40 +2678,107 @@ mod tests {
             }
         ));
 
-        let on = CommentOn::Changes(vec![(
-            PaneFile {
-                path: "file1".into(),
-                previous_path: None,
-                side: DiffSide::Unstaged,
-            },
-            poorgit_diff::FileLines {
-                path: "file1".into(),
-                changes: vec![ChangeLine {
-                    line: 3,
-                    deleted: false,
-                }],
-                context: Vec::new(),
-            },
-        )]);
-        session.send(Command::WriteComment {
-            on,
-            text: "note".into(),
-        });
-        let comment = match next(&mut events).await? {
-            Event::CommentWritten(Ok(comment)) => comment,
-            event => anyhow::bail!("expected CommentWritten, got {event:?}"),
-        };
-        assert_eq!(comment.text, "note");
+        #[cfg(feature = "agents")]
+        {
+            let on = CommentOn::Changes(vec![(
+                PaneFile {
+                    path: "file1".into(),
+                    previous_path: None,
+                    side: DiffSide::Unstaged,
+                },
+                poorgit_diff::FileLines {
+                    path: "file1".into(),
+                    changes: vec![ChangeLine {
+                        line: 3,
+                        deleted: false,
+                    }],
+                    context: Vec::new(),
+                },
+            )]);
+            session.send(Command::WriteComment {
+                on,
+                text: "note".into(),
+            });
+            let comment = match next(&mut events).await? {
+                Event::CommentWritten(Ok(comment)) => comment,
+                event => anyhow::bail!("expected CommentWritten, got {event:?}"),
+            };
+            assert_eq!(comment.text, "note");
 
-        session.send(Command::FindAgents {
-            comment: comment.clone(),
-            worktrees: Vec::new(),
-        });
-        assert!(matches!(
-            next(&mut events).await?,
-            Event::AgentsFound { found, .. }
-                if found.agents.iter().any(|agent| agent.name == "custom")
-        ));
+            session.send(Command::FindAgents {
+                comment: comment.clone(),
+                worktrees: Vec::new(),
+            });
+            assert!(matches!(
+                next(&mut events).await?,
+                Event::AgentsFound { found, .. }
+                    if found.agents.iter().any(|agent| agent.name == "custom")
+            ));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reports_capabilities_and_enforces_runtime_switches() -> Result<()> {
+        let dir = repo_with_file("1\n", "2\n")?;
+        let disabled = config::Features {
+            pull_requests: false,
+            reviews: false,
+            agents: false,
+            consumers: false,
+        };
+        let settings = Settings {
+            features: disabled,
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        assert_eq!(session.capabilities(), Capabilities::default());
+
+        #[cfg(feature = "pull-requests")]
+        {
+            session.send(Command::LoadCachedPullRequests);
+            assert!(matches!(
+                next(&mut events).await?,
+                Event::PullRequestsCached(Err(error)) if error.contains("disabled")
+            ));
+        }
+        #[cfg(feature = "reviews")]
+        {
+            session.send(Command::LoadReviews(Vec::new()));
+            assert!(matches!(
+                next(&mut events).await?,
+                Event::ReviewsLoaded(Err(error)) if error.contains("disabled")
+            ));
+        }
+        #[cfg(feature = "consumers")]
+        {
+            let request = ConsumersRequest {
+                renderer: 0,
+                entity: "e".into(),
+                path: "file1".into(),
+                depth: 1,
+            };
+            session.send(Command::FindConsumers(request.clone()));
+            assert!(matches!(
+                next(&mut events).await?,
+                Event::ConsumersFound {
+                    request: got,
+                    report: Err(error),
+                } if got == request && error.contains("disabled")
+            ));
+        }
+        #[cfg(feature = "agents")]
+        {
+            session.send(Command::WriteComment {
+                on: CommentOn::Changes(Vec::new()),
+                text: "hi".into(),
+            });
+            assert!(matches!(
+                next(&mut events).await?,
+                Event::CommentWritten(Err(error)) if error.contains("disabled")
+            ));
+        }
+        let _ = &mut events;
         Ok(())
     }
 }

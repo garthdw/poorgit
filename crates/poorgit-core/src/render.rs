@@ -1,18 +1,22 @@
 //! Diff and log rendering, renderer probing and entity consumer lookup.
 
 use std::collections::HashMap;
+#[cfg(feature = "consumers")]
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+#[cfg(feature = "consumers")]
+use anyhow::Context as _;
+use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::Commands;
 use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, BString};
+#[cfg(feature = "consumers")]
 use poorgit_renderer::{
-    Consumers, ConsumersValues, Render, Update, Values, consumers_command, diff_options,
-    next_depth, run_consumers_command,
+    Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
 };
+use poorgit_renderer::{Render, Update, Values, diff_options};
 
 use crate::error_text;
 
@@ -80,6 +84,7 @@ impl DiffRequest {
 }
 
 /// What the consumers were asked of.
+#[cfg(feature = "consumers")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumersRequest {
     /// The renderer in `git.diffRenderers` whose `consumersCommand` is asked.
@@ -91,6 +96,7 @@ pub struct ConsumersRequest {
     pub depth: u32,
 }
 
+#[cfg(feature = "consumers")]
 impl ConsumersRequest {
     /// The same, at the next depth.
     pub fn deeper(&self) -> Self {
@@ -222,6 +228,7 @@ pub(crate) fn start_render(
 }
 
 /// What depends on the entity `request` names, as its renderer's `consumersCommand` reports.
+#[cfg(feature = "consumers")]
 pub fn find_consumers(
     git: &config::Git,
     workdir: &Path,

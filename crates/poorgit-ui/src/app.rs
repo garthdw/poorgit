@@ -11,10 +11,10 @@ use poorgit_config::{
 };
 use poorgit_core::pull_requests::{self, Fetch, PullRequestDiff, PullRequests};
 use poorgit_core::{
-    AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command,
-    CommitOp, CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch, LeftWorktrees,
-    MergePlan, PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp,
-    SyncFailure, SyncOp, TagOp, stash_label,
+    AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Checkout,
+    Command, CommitOp, CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch,
+    LeftWorktrees, MergePlan, PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot,
+    StashOp, SyncFailure, SyncOp, TagOp, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
@@ -1272,6 +1272,7 @@ pub struct App {
     pub branch_colors: BranchColors,
     /// The hosting services whose pull requests and reviews are read.
     pub forges: Forges,
+    pub capabilities: Capabilities,
     pub repo_name: String,
     pub head: Option<Head>,
     pub files: FileTree,
@@ -1402,11 +1403,14 @@ pub struct App {
 impl App {
     pub fn new(repo_name: String, config: Config, background: Background) -> Self {
         let files = FileTree::new(tree_options(&config));
+        let forges = Forges::default();
+        let capabilities = Capabilities::resolve(config.features, !forges.is_empty());
         Self {
             command_log: CommandLog::new(&config),
             theme: Theme::new(&config.gui.theme, background),
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),
-            forges: Forges::default(),
+            forges,
+            capabilities,
             config,
             repo_name,
             head: None,
@@ -1499,14 +1503,13 @@ impl App {
 
     /// What to do as the app starts: read the repository, and probe the renderers.
     pub fn start(&self) -> Vec<Effect> {
-        let probes = (0..self.config.git.diff_renderers.len()).map(Effect::Probe);
-        [
-            Effect::LoadCachedPullRequests,
-            Effect::Core(Command::Refresh),
-        ]
-        .into_iter()
-        .chain(probes)
-        .collect()
+        let mut effects = Vec::new();
+        if self.capabilities.pull_requests {
+            effects.push(Effect::LoadCachedPullRequests);
+        }
+        effects.push(Effect::Core(Command::Refresh));
+        effects.extend((0..self.config.git.diff_renderers.len()).map(Effect::Probe));
+        effects
     }
 
     /// Handles `message`, giving the effects to run, each labelled in the command log with the
@@ -2035,15 +2038,17 @@ impl App {
         effects.extend(self.go_to_awaited_match(View::Commits));
         // As lazygit refreshes its sub-commits.
         effects.extend(self.branch_commits.as_ref().map(BranchCommits::reload));
-        let fetch = self.pull_requests.refreshed(
-            &self.branches.items,
-            &self.remotes.items,
-            &self.forges,
-            &self.config.services,
-        );
-        match fetch {
-            Ok(fetch) => effects.extend(fetch.map(Effect::FetchPullRequests)),
-            Err(error) => self.pull_requests_failed(&error),
+        if self.capabilities.pull_requests {
+            let fetch = self.pull_requests.refreshed(
+                &self.branches.items,
+                &self.remotes.items,
+                &self.forges,
+                &self.config.services,
+            );
+            match fetch {
+                Ok(fetch) => effects.extend(fetch.map(Effect::FetchPullRequests)),
+                Err(error) => self.pull_requests_failed(&error),
+            }
         }
         effects
     }
@@ -4418,12 +4423,10 @@ impl App {
                 self.commits_tab = cycle(&tabs, self.commits_tab, forward);
             }
             Panel::Branches => {
-                let tabs = [
-                    BranchesTab::Local,
-                    BranchesTab::Remotes,
-                    BranchesTab::Tags,
-                    BranchesTab::PullRequests,
-                ];
+                let mut tabs = vec![BranchesTab::Local, BranchesTab::Remotes, BranchesTab::Tags];
+                if self.capabilities.reviews {
+                    tabs.push(BranchesTab::PullRequests);
+                }
                 self.branches_tab = cycle(&tabs, self.branches_tab, forward);
             }
             _ => return vec![],
@@ -4447,6 +4450,9 @@ impl App {
 
     /// Loads the open pull requests again, and the comments on the selected one.
     fn load_reviews(&mut self) -> Vec<Effect> {
+        if !self.capabilities.reviews {
+            return vec![];
+        }
         let mut effects = Vec::new();
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
@@ -8383,6 +8389,9 @@ impl App {
     /// `showConsumers`: asks the renderer that drew the focused pane what depends on the entity
     /// of the selected row.
     fn show_consumers(&mut self) -> Vec<Effect> {
+        if !self.capabilities.consumers {
+            return self.refuse("Consumers are disabled");
+        }
         match self.consumers_request() {
             Ok(request) => {
                 self.statuses.start(FINDING_CONSUMERS);
@@ -8394,6 +8403,9 @@ impl App {
 
     /// Asks for a comment on the selected lines of the focused pane.
     fn comment_to_agent(&mut self) -> Vec<Effect> {
+        if !self.capabilities.agents {
+            return self.refuse("Agents are disabled");
+        }
         match self.comment_on() {
             Ok(on) => {
                 let files = match &on {
@@ -25656,5 +25668,31 @@ index 1111111..2222222 100644
         assert!(menu.items.filter().is_none());
         key(&mut app, "<esc>");
         assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn hides_and_refuses_subsystems_disabled_in_features() {
+        let mut config = Config::default();
+        config.features.pull_requests = false;
+        config.features.reviews = false;
+        config.features.agents = false;
+        config.features.consumers = false;
+        let mut app = App::new("repo".into(), config, Background::Dark);
+        assert_eq!(app.capabilities, Capabilities::default());
+
+        assert_eq!(app.start(), [Effect::Core(Command::Refresh)]);
+
+        app.focused = Panel::Branches;
+        for expected in [BranchesTab::Remotes, BranchesTab::Tags, BranchesTab::Local] {
+            key(&mut app, "]");
+            assert_eq!(app.branches_tab, expected);
+        }
+
+        app.focused = Panel::Files;
+        app.main_focused = true;
+        key(&mut app, "t");
+        assert_eq!(app.notice.as_deref(), Some("Agents are disabled"));
+        key(&mut app, "i");
+        assert_eq!(app.notice.as_deref(), Some("Consumers are disabled"));
     }
 }

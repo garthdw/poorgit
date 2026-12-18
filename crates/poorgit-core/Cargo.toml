@@ -9,14 +9,21 @@ description = "poorgit's frontend-neutral core: the repository's state, read for
 [lib]
 path = "src/poorgit_core.rs"
 
+[features]
+default = ["pull-requests", "reviews", "agents", "consumers"]
+pull-requests = ["dep:poorgit-hosting"]
+reviews = ["pull-requests"]
+agents = ["dep:poorgit-agents"]
+consumers = []
+
 [dependencies]
 anyhow.workspace = true
-poorgit-agents.workspace = true
+poorgit-agents = { workspace = true, optional = true }
 poorgit-config.workspace = true
 poorgit-diff.workspace = true
 poorgit-git.workspace = true
 poorgit-graph.workspace = true
-poorgit-hosting.workspace = true
+poorgit-hosting = { workspace = true, optional = true }
 poorgit-renderer.workspace = true
 tokio.workspace = true
 

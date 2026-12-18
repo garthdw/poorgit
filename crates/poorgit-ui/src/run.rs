@@ -175,6 +175,7 @@ async fn event_loop(
         app.background,
         state_path,
     );
+    app.capabilities = runner.session.capabilities();
     let mut events = EventStream::new();
     let mut spinner = tokio::time::interval(view::SPINNER_RATE);
     spinner.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -215,6 +216,7 @@ async fn event_loop(
                         let name = repo_name(&opened);
                         runner.open(opened);
                         app = App::new(name, app.config.clone(), app.background);
+                        app.capabilities = runner.session.capabilities();
                         app.parent_repos = parents;
                         if let Some(tab) = open_on {
                             app.open_on(tab);
@@ -361,6 +363,7 @@ impl Runner {
         let settings = Settings {
             git: config.git.clone(),
             refresher: config.refresher.clone(),
+            features: config.features,
             forges,
             pull_request_cache: pull_request::Cache::new(),
             agents: config.agents.clone(),
