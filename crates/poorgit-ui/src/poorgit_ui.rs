@@ -14,7 +14,6 @@ mod list;
 mod merge_conflicts;
 mod pane;
 mod popup;
-mod pull_requests;
 mod restore;
 mod reviews;
 mod run;

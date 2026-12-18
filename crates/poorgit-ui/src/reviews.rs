@@ -4,28 +4,14 @@
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 
+use poorgit_core::pull_requests::pull_request_line;
+pub use poorgit_core::reviews::{Commits, Loaded};
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_hosting::pull_request::{
     DiffLine, Place, Remark, Reviewable, Thread, ThreadState, Threads,
 };
 
 use crate::list::Listed;
-use crate::pull_requests::pull_request_line;
-
-/// The open pull requests, and the remote they go into.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Loaded {
-    pub remote: String,
-    pub pull_requests: Vec<Reviewable>,
-}
-
-/// The tips of a pull request's branches, and the remote to fetch them from.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Commits {
-    pub remote: String,
-    pub base: String,
-    pub head: String,
-}
 
 /// What the main pane shows of the pull request selected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

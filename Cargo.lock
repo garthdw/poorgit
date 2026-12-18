@@ -2749,6 +2749,7 @@ dependencies = [
  "poorgit-diff",
  "poorgit-git",
  "poorgit-graph",
+ "poorgit-hosting",
  "poorgit-renderer",
  "pretty_assertions",
  "tempfile",

@@ -27,7 +27,7 @@ use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{Commands, GitCommand, Repo, TodoChange, TodoCommand, TodoEdit};
-use poorgit_hosting::forge::{Fetched, Forges};
+use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
 use poorgit_renderer::{
     Consumers, ConsumersValues, Render, Update, Values, consumers_command, diff_options,
@@ -792,8 +792,8 @@ impl Runner {
                 let workdir = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let cached = pull_request::Cache::new()
-                        .map_or(Ok(Vec::new()), |cache| cache.load(&workdir))
+                    let cache = pull_request::Cache::new();
+                    let cached = poorgit_core::pull_requests::load_cached(&workdir, cache.as_ref())
                         .map_err(error_text);
                     send(&sender, Message::PullRequestsCached(cached));
                 });
@@ -804,24 +804,18 @@ impl Runner {
                 let sender = self.sender.clone();
                 let forges = self.forges.clone();
                 spawn_detached(move || {
-                    let fetched = forges.fetch_from_base(
-                        fetch.remotes,
-                        || lock(&repo).github_base_remote(),
-                        |forge, base| forge.pull_requests(&base.repo, &fetch.branches),
+                    let cache = pull_request::Cache::new();
+                    let fetched = poorgit_core::pull_requests::fetch(
+                        &repo,
+                        &workdir,
+                        &forges,
+                        cache.as_ref(),
+                        fetch,
                     );
-                    let cached = match &fetched {
-                        Ok(Fetched::Found(pull_requests)) => pull_request::Cache::new()
-                            .map_or(Ok(()), |cache| cache.save(&workdir, pull_requests)),
-                        _ => Ok(()),
-                    };
                     send(
                         &sender,
                         Message::PullRequestsFetched(fetched.map_err(error_text)),
                     );
-                    if let Err(error) = cached {
-                        let error = format!("Error caching pull requests: {error:#}");
-                        send(&sender, Message::CommandLogged(Logged::Command(error)));
-                    }
                 });
             }
             Effect::LoadReviews(remotes) => {
@@ -829,16 +823,7 @@ impl Runner {
                 let sender = self.sender.clone();
                 let forges = self.forges.clone();
                 spawn_detached(move || {
-                    let loaded = forges.fetch_from_base(
-                        remotes,
-                        || lock(&repo).github_base_remote(),
-                        |forge, base| {
-                            Ok(reviews::Loaded {
-                                remote: base.name.clone(),
-                                pull_requests: forge.reviewable(&base.repo)?,
-                            })
-                        },
-                    );
+                    let loaded = poorgit_core::reviews::load(&repo, &forges, remotes);
                     send(&sender, Message::ReviewsLoaded(loaded.map_err(error_text)));
                 });
             }
@@ -862,10 +847,8 @@ impl Runner {
                 let sender = self.sender.clone();
                 let forges = self.forges.clone();
                 spawn_detached(move || {
-                    let threads = forges
-                        .for_repo(&pull_request.repo)
-                        .and_then(|forge| forge.threads(&pull_request))
-                        .map_err(error_text);
+                    let threads =
+                        poorgit_core::reviews::threads(&forges, &pull_request).map_err(error_text);
                     let id = pull_request.id;
                     send(&sender, Message::ReviewThreadsLoaded { id, threads });
                 });
@@ -875,13 +858,13 @@ impl Runner {
                 let sender = self.sender.clone();
                 let forges = self.forges.clone();
                 tokio::task::spawn_blocking(move || {
-                    let result = {
-                        let _one_at_a_time = lock(&reviewing);
-                        forges
-                            .for_repo(&pull_request.repo)
-                            .and_then(|forge| forge.delete_pending_comment(&pull_request, &id))
-                            .map_err(error_text)
-                    };
+                    let result = poorgit_core::reviews::delete_comment(
+                        &reviewing,
+                        &forges,
+                        &pull_request,
+                        &id,
+                    )
+                    .map_err(error_text);
                     send(&sender, Message::CommentDeleted(result));
                 });
             }
@@ -890,13 +873,8 @@ impl Runner {
                 let sender = self.sender.clone();
                 let forges = self.forges.clone();
                 tokio::task::spawn_blocking(move || {
-                    let result = {
-                        let _one_at_a_time = lock(&reviewing);
-                        forges
-                            .for_repo(&request.pull_request.repo)
-                            .and_then(|forge| forge.review(&request))
-                            .map_err(error_text)
-                    };
+                    let result = poorgit_core::reviews::review(&reviewing, &forges, &request)
+                        .map_err(error_text);
                     let reviewed = Message::Reviewed {
                         request,
                         written: *written,

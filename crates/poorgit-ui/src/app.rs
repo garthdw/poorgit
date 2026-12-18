@@ -9,6 +9,7 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     SplitDiff,
 };
+use poorgit_core::pull_requests::{self, Fetch, PullRequestDiff, PullRequests};
 use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command,
     CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
@@ -54,7 +55,6 @@ use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
     Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
-use crate::pull_requests::{self, Fetch, PullRequestDiff, PullRequests};
 use crate::reviews::{self, Reviews};
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::selection::{self, Blocks, Row as SelectRow, Selection};
