@@ -178,12 +178,14 @@ pub struct DiffOptions {
 }
 
 impl DiffOptions {
-    /// These options without colour, external diff or extra arguments, for a diff that patches
-    /// are built from.
+    /// These options without colour, external diff, extra arguments or ignoring whitespace, for a
+    /// diff that patches are built from: as lazygit's plain diffs, whose context lines must match
+    /// the file for the patch to apply.
     fn plain(&self) -> Self {
         Self {
             color: false,
             ext_diff: false,
+            ignore_whitespace: false,
             extra_args: Vec::new(),
             ..self.clone()
         }
@@ -2838,17 +2840,21 @@ mod tests {
     #[test]
     fn reads_a_plain_diff_whatever_it_is_shown_with() -> Result<()> {
         let scratch = Scratch::new(&[])?;
-        scratch.write("f", "one\n")?;
+        scratch.write("f", "one\nsame words\n")?;
         scratch.commit_all("one")?;
-        scratch.write("f", "two\n")?;
+        scratch.write("f", "two\nsame  words\n")?;
         scratch.write("new", "new\n")?;
         let repo = Repo::open(scratch.path())?;
         let shown = DiffOptions {
+            ignore_whitespace: true,
             extra_args: vec!["--color-words".into()],
             ..diff_options()
         };
         let diff = repo.plain_diff(&["f".as_bytes().as_bstr()], DiffSide::Unstaged, &shown)?;
-        assert!(diff.contains("\n-one\n+two\n"), "{diff}");
+        assert!(
+            diff.contains("\n-one\n-same words\n+two\n+same  words\n"),
+            "a patch's context must match the file, whitespace and all: {diff}"
+        );
         assert!(!diff.contains('\x1b'), "{diff}");
         let untracked =
             repo.plain_diff(&["new".as_bytes().as_bstr()], DiffSide::Untracked, &shown)?;
