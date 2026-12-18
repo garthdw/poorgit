@@ -3,14 +3,13 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::sync::Once;
 
 use anyhow::{Context as _, Result};
 use poorgit_git::{
     AuthorChange, CommitStatus, DiscardLoss, GitCommand, Operation, OperationStep, PatchOp,
     PatchStep, PatchText, Ran, RebaseOnto, RebaseStop, Repo, TodoChange, TodoCommand, TodoEdit,
     amended_versions, stopped_for_conflicts,
-    test_support::{ISOLATED, git, write_executable},
+    test_support::{ISOLATED, git, isolate, write_executable},
     undo,
 };
 use pretty_assertions::assert_eq;
@@ -486,19 +485,6 @@ fn aborts_the_rebase_a_failing_step_started() -> Result<()> {
     assert_eq!(repo.operation(), None);
     assert_eq!(subjects(dir.path())?, "d\nc\nb\na\n");
     Ok(())
-}
-
-/// Isolates the git commands `Repo` runs itself, which can't be given `ISOLATED` one by one,
-/// from the user's config.
-fn isolate() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        for (name, value) in ISOLATED {
-            // SAFETY: these tests only read the environment, and run git, through std, which
-            // locks it.
-            unsafe { std::env::set_var(name, value) };
-        }
-    });
 }
 
 fn stop_at(hash: &str) -> RebaseStop {

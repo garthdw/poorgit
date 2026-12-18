@@ -37,6 +37,7 @@ pub mod test_support {
 
     use std::path::Path;
     use std::process::Command;
+    use std::sync::Once;
 
     use anyhow::{Result, ensure};
 
@@ -50,6 +51,19 @@ pub mod test_support {
         ("GIT_COMMITTER_NAME", "poorgit"),
         ("GIT_COMMITTER_EMAIL", "poorgit@example.com"),
     ];
+
+    /// Isolates the git commands `Repo` runs itself, which can't be given `ISOLATED` one by one,
+    /// from the user's config.
+    pub fn isolate() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            for (name, value) in ISOLATED {
+                // SAFETY: tests only read the environment, and run git, through std, which locks
+                // it.
+                unsafe { std::env::set_var(name, value) };
+            }
+        });
+    }
 
     /// git in `dir`, isolated, with local submodules allowed.
     pub fn git_command(dir: &Path) -> Command {
