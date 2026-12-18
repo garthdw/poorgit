@@ -423,10 +423,15 @@ impl Runner {
             Effect::DiffOptions {
                 context,
                 ignore_whitespace,
-            } => self.session.send(Command::SetDiffOptions {
-                context,
-                ignore_whitespace,
-            }),
+            } => {
+                let git = &mut self.settings.git;
+                git.diff_context_size = context;
+                git.ignore_whitespace_in_diff_view = ignore_whitespace;
+                self.session.send(Command::SetDiffOptions {
+                    context,
+                    ignore_whitespace,
+                });
+            }
             Effect::Autoscroll(tick) => {
                 self.send_after(tick.after, Message::Autoscroll(tick.generation))
             }
@@ -1549,6 +1554,60 @@ mod tests {
             }
             assert_eq!(wrapped, wraps, "{:?}", request.source);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn keeps_changed_diff_options_in_a_repository_opened_next() -> Result<()> {
+        let before: String = (1..=9).map(|line| format!("{line}\n")).collect();
+        let after = before.replace("5\n", "five\n");
+        let (_first, repo) = repo_with(&before, &after)?;
+        let (channel, mut messages) = mpsc::unbounded_channel();
+        let mut runner = runner_sending(repo, channel);
+        runner.run(Effect::DiffOptions {
+            context: 1,
+            ignore_whitespace: false,
+        });
+        let (_next, repo) = repo_with(&before, &after)?;
+        runner.open(repo);
+
+        let request = DiffRequest {
+            path: "file1".into(),
+            paths: ["file1".into()].into(),
+            source: Source::Side(DiffSide::Unstaged),
+            renderer: None,
+            columns: 40,
+            rows: 20,
+            context: 1,
+            ignore_whitespace: false,
+        };
+        runner.run(Effect::Render {
+            pane: PaneId::Main,
+            request: request.clone(),
+            rows_wanted: usize::MAX,
+        });
+        let mut rows = Vec::new();
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
+            let (_, message) = message.await?.context("the runner went away")?;
+            if let Message::Rendered {
+                request: of,
+                update,
+                ..
+            } = message
+                && of == request
+            {
+                let update = update.map_err(anyhow::Error::msg)?;
+                rows.extend(update.rows.into_iter().map(|row| row.text));
+                if update.done {
+                    break;
+                }
+            }
+        }
+        assert!(
+            rows.iter().any(|row| row.starts_with("@@ -4,3 +4,3 @@")),
+            "{rows:#?}"
+        );
         Ok(())
     }
 

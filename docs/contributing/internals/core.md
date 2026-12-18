@@ -79,7 +79,7 @@ A session works on the tokio runtime it was opened on, as its settings say:
 
 The first fetch is at once, unless `FetchTimes` says that the working tree was fetched within the interval, in which case it comes an interval after that fetch. The TUI shares one `FetchTimes` between the sessions it opens, so that going into a submodule and back doesn't fetch the repository again. The fetch runs on a thread of its own, which quitting doesn't wait for.
 
-Dropping a session stops its timers. Opening another repository drops the old session and opens a new one.
+Dropping a session stops its timers. Opening another repository drops the old session and opens a new one, with the diff options changed by `SetDiffOptions` since startup.
 
 ## Capabilities and optional features
 
