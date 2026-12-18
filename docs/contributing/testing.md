@@ -23,7 +23,7 @@ CI runs the tests only on Linux, so run them on macOS yourself before you merge.
 
 For a bug, write the failing test first. For a lazygit feature, port the scenario of its [integration test](porting.md#where-to-look).
 
-A script that a test runs as a program, such as a hook or a stand-in for `gh`, must be written with `poorgit_git::test_support::write_executable`. Writing it with `std::fs::write` lets another test's process inherit the open file, so that Linux sometimes refuses to run the script with "Text file busy". A script run as `sh <script>` is only read, so `std::fs::write` is fine there.
+Write a script that a test runs as a program, such as a hook or a stand-in for `gh`, with `poorgit_git::test_support::write_executable`. Writing it with `std::fs::write` lets another test's process inherit the open file, so that Linux sometimes refuses to run the script with "Text file busy". A script run as `sh <script>` is only read, so `std::fs::write` is fine there.
 
 ## Record renderers again
 
