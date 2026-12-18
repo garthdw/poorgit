@@ -544,6 +544,9 @@ struct Shared {
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     /// Whether a refresh reads only the first commits.
     limit_commits: AtomicBool,
+    /// Whether a refresh is waiting to start, which any refresh asked for meanwhile can join:
+    /// timer ticks pile up while a command in the terminal holds the repository.
+    refresh_queued: AtomicBool,
 }
 
 impl Session {
@@ -598,6 +601,7 @@ impl Session {
             reviewing: Mutex::new(()),
             on_event: Box::new(on_event),
             limit_commits: AtomicBool::new(true),
+            refresh_queued: AtomicBool::new(false),
         });
         let mut timers = Vec::new();
         if let Some(period) = refresh_every {
@@ -1211,11 +1215,15 @@ impl Shared {
     }
 
     fn refresh(self: &Arc<Self>) {
+        if self.refresh_queued.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let shared = self.clone();
         tokio::task::spawn_blocking(move || shared.refresh_now());
     }
 
     fn refresh_now(&self) {
+        self.refresh_queued.store(false, Ordering::Relaxed);
         let commit_limit = self
             .limit_commits
             .load(Ordering::Relaxed)
