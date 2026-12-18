@@ -28,7 +28,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-config` | `config.yml` and `state.yml`, as data, with no UI types. A frontend reads the `keybinding` section into its own type; `poorgit-ui` has lazygit's keys, turns the theme's settings into cyberdream's styles and asks the terminal for its background. |
 | `poorgit-git` | Repository access: gix reads, git CLI writes. |
 | `poorgit-filetree` | The tree or flat list of changed files: building, sorting and compressing it, and its collapsed directories. Shared by the files panel and a commit's files. |
-| `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state, refreshes and fetches it on timers, stages and discards changes, changes branches, and runs rebases, merges and patches ([notes](internals/core.md)). |
+| `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state, refreshes and fetches it on timers, stages and discards changes, changes branches, runs rebases, merges and patches, and syncs, stashes and manages tags and remotes ([notes](internals/core.md)). |
 | `poorgit-ui` | The ratatui app: state, `update(Message) -> Vec<Effect>`, the view, and the tokio/crossterm run loop. |
 | `poorgit-renderer` | Running diff renderers in a pty, the protocol probe, and `entityPatchCommand`/`consumersCommand` ([notes](internals/diff-renderers.md)). |
 | `poorgit-diff` | What a row of a diff stands for (from records, or by parsing a unified diff) and building the patches that stage it. |
@@ -55,7 +55,7 @@ flowchart LR
   runner -- reads and changes --> repo[poorgit-git]
   runner -- Command --> session[poorgit-core session]
   session -- Event --> runner
-  session -- refreshes, fetches, stages, discards, branches, rebases, merges --> repo
+  session -- refreshes, fetches, stages, discards, branches, rebases, merges, syncs, stashes, tags, remotes --> repo
   runner -- starts --> renderer[Diff renderer in a pty]
   renderer -- rows with records --> runner
   repo -- results --> runner

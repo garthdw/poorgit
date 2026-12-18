@@ -19,8 +19,6 @@ use futures::StreamExt;
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
 use poorgit_core::rebase::{patch_text, sequence_editor, signs_in_terminal};
-use poorgit_core::stash::change_stash;
-use poorgit_core::sync::{change_remote, change_tag, sync};
 use poorgit_core::{
     Command, Event as CoreEvent, FetchTimes, RebaseFailure, RebaseOp, Session, Settings, TagOp,
 };
@@ -436,8 +434,6 @@ struct Runner {
     /// `gui.wrapLinesInDiffView`.
     wrap_diffs: bool,
     renders: Arc<Mutex<Renders>>,
-    /// Where the answer to what a fetch, pull or push asked for goes.
-    credential_answer: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     reviewing: Arc<Mutex<()>>,
@@ -497,7 +493,6 @@ impl Runner {
             tab_width: config.gui.tab_width,
             wrap_diffs: config.gui.wrap_lines_in_diff_view,
             renders: Arc::default(),
-            credential_answer: Arc::default(),
             reviewing: Arc::default(),
             forges,
             state_path,
@@ -528,22 +523,6 @@ impl Runner {
         });
     }
 
-    /// Asks the user for a credential in a popup, and waits for the answer, or for nothing if
-    /// another command asks meanwhile or poorgit quits.
-    fn ask_for_credentials(
-        &self,
-    ) -> impl FnMut(poorgit_git::Credential) -> Option<String> + Send + 'static {
-        // Weak, for quitting to drop the sender of an answer that will never come.
-        let answers = Arc::downgrade(&self.credential_answer);
-        let sender = self.sender.clone();
-        move |credential| {
-            let (answer, answered) = std::sync::mpsc::channel();
-            *lock(&*answers.upgrade()?) = Some(answer);
-            send(&sender, Message::CredentialRequested(credential));
-            answered.recv().ok()
-        }
-    }
-
     fn send_after(&self, delay: Duration, message: Message) {
         let sender = self.sender.clone();
         tokio::spawn(async move {
@@ -555,18 +534,7 @@ impl Runner {
     fn run(&mut self, effect: Effect) {
         match effect {
             Effect::Core(command) => self.session.send(command),
-            Effect::Sync(op) => {
-                let repo = self.session.repo().clone();
-                let sender = self.sender.clone();
-                let ask = self.ask_for_credentials();
-                let fetch_all = self.git.fetch_all;
-                tokio::task::spawn_blocking(move || {
-                    let hooked =
-                        op.runs_pre_push_hook() && has_hook(&sender, &lock(&repo), "pre-push");
-                    let result = showing_hook(&sender, hooked, || sync(&repo, &op, fetch_all, ask));
-                    send(&sender, Message::Synced { op, result });
-                });
-            }
+            Effect::Sync(op) => self.session.send(Command::Sync(op)),
             Effect::DiffOptions {
                 context,
                 ignore_whitespace,
@@ -585,12 +553,7 @@ impl Runner {
                 self.send_after(TIME_TO_READ, Message::PopupRead(popup))
             }
             Effect::AnswerCredential(answer) => {
-                if let Some(answers) = lock(&self.credential_answer).take()
-                    && answers.send(answer).is_err()
-                {
-                    // The fetch, pull or push that asked has stopped already, and its result
-                    // says why.
-                }
+                self.session.send(Command::AnswerCredential(answer));
             }
             Effect::AddWorktree { path, base, branch } => {
                 self.session
@@ -600,10 +563,7 @@ impl Runner {
                 let result = repo.take_undo_step(&step, redo).map_err(error_text);
                 Message::Undone { redo, result }
             }),
-            Effect::Remote(op) => self.with_repo(move |repo, _| {
-                let result = change_remote(repo, &op).map_err(error_text);
-                Message::RemoteDone { op, result }
-            }),
+            Effect::Remote(op) => self.session.send(Command::Remote(op)),
             Effect::LoadBranchCommits { of, limit, reload } => {
                 self.session
                     .send(Command::LoadBranchCommits { of, limit, reload });
@@ -619,17 +579,9 @@ impl Runner {
             Effect::PlanUpstreamOptions(branch) => {
                 self.session.send(Command::FindBaseBranch(branch));
             }
-            Effect::Tag(op) => self.with_repo(move |repo, _| {
-                let result = change_tag(repo, &op).map_err(error_text);
-                Message::TagDone { op, result }
-            }),
+            Effect::Tag(op) => self.session.send(Command::Tag(op)),
             Effect::Stash { op, accepted } => {
-                let sender = self.sender.clone();
-                self.with_repo(move |repo, _| {
-                    let started = || send(&sender, Message::ActionStarted(op.action()));
-                    let result = change_stash(repo, &op, &accepted, started).map_err(error_text);
-                    Message::StashDone { op, result }
-                });
+                self.session.send(Command::Stash { op, accepted });
             }
             Effect::Rebase { op, accepted } => {
                 self.session.send(Command::Rebase { op, accepted });
@@ -892,7 +844,7 @@ impl Runner {
             }
             Effect::FetchReviewCommits(commits) => {
                 let commands = self.commands.clone();
-                let ask = self.ask_for_credentials();
+                let ask = self.session.ask_for_credentials();
                 let sender = self.sender.clone();
                 spawn_detached(move || {
                     let reviews::Commits { remote, base, head } = &commits;
@@ -1236,6 +1188,13 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
                 Message::Refresh
             }
             CoreEvent::ConflictResolved(result) => Message::Staged(result.map(|()| Vec::new())),
+            CoreEvent::HookStarted => Message::HookStarted,
+            CoreEvent::HookFinished { failed } => Message::HookFinished { failed },
+            CoreEvent::CredentialRequested(credential) => Message::CredentialRequested(credential),
+            CoreEvent::Synced { op, result } => Message::Synced { op, result },
+            CoreEvent::StashDone { op, result } => Message::StashDone { op, result },
+            CoreEvent::TagDone { op, result } => Message::TagDone { op, result },
+            CoreEvent::RemoteDone { op, result } => Message::RemoteDone { op, result },
         };
         send(&sender, message);
     })
@@ -1613,32 +1572,6 @@ mod tests {
     }
 
     #[test]
-    fn stops_waiting_for_a_credential_on_quitting() -> Result<()> {
-        let (_dir, repo) = repo_with("one\n", "one\n")?;
-        let (channel, mut requests) = mpsc::unbounded_channel();
-        let runner = runner_sending(repo, channel);
-        let mut ask = runner.ask_for_credentials();
-        let (answered, answers) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // The second is asked for once poorgit has quit.
-            for _ in 0..2 {
-                if answered
-                    .send(ask(poorgit_git::Credential::Password))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        });
-        assert!(requests.blocking_recv().is_some());
-        drop(runner);
-        for _ in 0..2 {
-            assert_eq!(answers.recv_timeout(Duration::from_secs(5))?, None);
-        }
-        Ok(())
-    }
-
-    #[test]
     fn finds_the_editor_while_a_commits_hooks_run() -> Result<()> {
         let (_dir, repo) = repo_with("one\n", "two\n")?;
         let (channel, mut receiver) = mpsc::unbounded_channel();
@@ -1866,7 +1799,6 @@ mod tests {
             tab_width: 4,
             wrap_diffs: true,
             renders: Arc::default(),
-            credential_answer: Arc::default(),
             reviewing: Arc::default(),
             forges: Forges::default(),
             state_path: None,
