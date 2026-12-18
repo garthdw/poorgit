@@ -365,6 +365,36 @@ pub struct DiffRenderer {
     pub entity_patch_command: String,
     /// A minijinja template printing, as JSON, what depends on an entity.
     pub consumers_command: String,
+    pub selected_line_bg_blend: SelectionBlend,
+}
+
+/// How far a selected row's background goes from a renderer's colour towards the selection's,
+/// in percent: at 0 the renderer's stays, and the selection shows only where it gave none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "u8")]
+pub struct SelectionBlend(u8);
+
+impl SelectionBlend {
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for SelectionBlend {
+    fn default() -> Self {
+        Self(50)
+    }
+}
+
+impl TryFrom<u8> for SelectionBlend {
+    type Error = String;
+
+    fn try_from(percent: u8) -> Result<Self, Self::Error> {
+        if percent > 100 {
+            return Err(format!("{percent} is not a percentage from 0 to 100"));
+        }
+        Ok(Self(percent))
+    }
 }
 
 impl DiffRenderer {
@@ -592,6 +622,28 @@ mod tests {
         assert_eq!(renderers[0].entity_patch_command, "semdiff patch");
         assert_eq!(renderers[0].consumers_command, "semdiff impact");
         assert_eq!(loaded.unknown_keys, ["git.diffRenderers.2.typo"]);
+        Ok(())
+    }
+
+    #[test]
+    fn reads_each_renderers_selection_blend() -> Result<()> {
+        let loaded = parse(
+            "git:\n  diffRenderers:\n    - command: delta\n    - command: semdiff\n      \
+             selectedLineBgBlend: 0\n",
+        )?;
+        let blends: Vec<u8> = loaded
+            .config
+            .git
+            .diff_renderers
+            .iter()
+            .map(|renderer| renderer.selected_line_bg_blend.percent())
+            .collect();
+        assert_eq!(blends, [50, 0]);
+        assert_eq!(loaded.unknown_keys, Vec::<String>::new());
+        assert!(
+            parse("git:\n  diffRenderers:\n    - selectedLineBgBlend: 101\n").is_err(),
+            "a percentage"
+        );
         Ok(())
     }
 

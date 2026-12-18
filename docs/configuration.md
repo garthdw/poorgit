@@ -27,7 +27,7 @@ refresher:
   fetchInterval: 300
 ```
 
-The names and defaults are lazygit's, except for `git.path` and `agents`, which are poorgit's own. poorgit skips lazygit's other settings. If a setting exists in neither, such as a misspelled one, poorgit names it in a notice when it starts.
+If poorgit doesn't know a setting, such as a misspelled one, it names it in a notice when it starts. [Coming from lazygit](coming-from-lazygit.md#settings) says which settings carry over from a lazygit configuration.
 
 ## Panels and layout
 
@@ -142,7 +142,7 @@ Without `os.editPreset`, poorgit looks at git's `core.editor`, then `$GIT_EDITOR
 | `gui.theme.inactiveBorderColor` | cyberdream's | Border of the others. |
 | `gui.theme.searchingActiveBorderColor` | cyberdream's | Border of the focused panel during a search. |
 | `gui.theme.optionsTextColor` | cyberdream's | The keys in the bottom bar. |
-| `gui.theme.selectedLineBgColor` | cyberdream's | Background of the selected row. |
+| `gui.theme.selectedLineBgColor` | cyberdream's | Background of the selected row. In a diff, it mixes with the renderer's colours: see [The selection](diff-renderers.md#the-selection). |
 | `gui.theme.inactiveViewSelectedLineBgColor` | cyberdream's | The same, in a panel without focus. |
 | `gui.theme.cherryPickedCommitFgColor` | `blue` | Text of copied commits. |
 | `gui.theme.cherryPickedCommitBgColor` | `cyan` | Background of copied commits. |

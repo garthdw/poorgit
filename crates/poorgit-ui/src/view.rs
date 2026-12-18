@@ -2,14 +2,16 @@ use std::cell::LazyCell;
 use std::ops::Range;
 
 use crate::keybindings::Keybinding;
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
+use poorgit_config::SelectionBlend;
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
+use ratatui::buffer::Cell;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
@@ -800,6 +802,71 @@ fn draw_popup_frame(frame: &mut Frame, area: Rect, title: impl Into<Line<'static
 fn highlight_row(frame: &mut Frame, area: Rect, row: usize, style: Style) {
     if let Some(line) = area.rows().nth(row) {
         frame.buffer_mut().set_style(line, style);
+    }
+}
+
+/// As `highlight_row`, keeping some of the background the renderer gave the text in `text`, so
+/// that its colours still say what changed.
+fn highlight_diff_row(
+    frame: &mut Frame,
+    area: Rect,
+    text: Rect,
+    row: usize,
+    style: Style,
+    blend: SelectionBlend,
+) {
+    let (Some(line), Some(selection)) = (area.rows().nth(row), style.bg) else {
+        highlight_row(frame, area, row, style);
+        return;
+    };
+    let buffer = frame.buffer_mut();
+    let text_line = line.intersection(text);
+    buffer.set_style(
+        Rect {
+            width: text_line.x - line.x,
+            ..line
+        },
+        style,
+    );
+    if text_line.is_empty() {
+        return;
+    }
+    let start = buffer.index_of(text_line.x, text_line.y);
+    let Some(cells) = buffer
+        .content
+        .get_mut(start..start + usize::from(text_line.width))
+    else {
+        return;
+    };
+    select_text_cells(cells, style, selection, blend);
+}
+
+/// How many blank cells at each end of a selected diff row take the selection's colour alone.
+const SOLID_EDGE: usize = 2;
+
+/// Selects a diff row's cells: they keep `blend` of the renderer's background, except up to
+/// `SOLID_EDGE` blanks at each end, which take the selection's alone, as lazygit's do, so that
+/// the row's ends show plainly that it is selected. Only a few, so that rows indented
+/// differently still line up.
+fn select_text_cells(cells: &mut [Cell], style: Style, selection: Color, blend: SelectionBlend) {
+    let blank = |cell: &Cell| cell.symbol().trim().is_empty();
+    let start = cells
+        .iter()
+        .position(|cell| !blank(cell))
+        .unwrap_or(cells.len())
+        .min(SOLID_EDGE);
+    let end = cells
+        .iter()
+        .rposition(|cell| !blank(cell))
+        .map_or(0, |last| last + 1)
+        .max(cells.len().saturating_sub(SOLID_EDGE));
+    for (index, cell) in cells.iter_mut().enumerate() {
+        let background = if (start..end).contains(&index) {
+            theme::selected_background(cell.bg, selection, blend)
+        } else {
+            selection
+        };
+        cell.set_style(style.bg(background));
     }
 }
 
@@ -1610,8 +1677,23 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         };
         frame.render_widget(Paragraph::new(marks), gutter.intersection(inner(area)));
     }
+    let blend = pane
+        .shown
+        .as_ref()
+        .and_then(|shown| shown.request.renderer)
+        .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
+        .map(|renderer| renderer.selected_line_bg_blend)
+        .unwrap_or_default();
     for row in selected_in_view(app, id, height).unwrap_or_default() {
-        highlight_row(frame, inner(area), row, app.theme.selected_line);
+        let text = app.diff_area(id).unwrap_or(inner(area));
+        highlight_diff_row(
+            frame,
+            inner(area),
+            text,
+            row,
+            app.theme.selected_line,
+            blend,
+        );
     }
     if let Some((search, cursor)) = app.search(Searched::Pane(id))
         && let Some(area) = app.diff_area(id)
@@ -3209,11 +3291,17 @@ mod tests {
         width: u16,
         height: u16,
     ) -> (App, Vec<Effect>) {
-        let mut app = App::new(
-            "repo".into(),
-            crate::Config::default(),
-            poorgit_config::Background::Dark,
-        );
+        app_with_config(crate::Config::default(), count, short_status, width, height)
+    }
+
+    fn app_with_config(
+        config: crate::Config,
+        count: usize,
+        short_status: [u8; 2],
+        width: u16,
+        height: u16,
+    ) -> (App, Vec<Effect>) {
+        let mut app = App::new("repo".into(), config, poorgit_config::Background::Dark);
         app.update(Message::Resize { width, height });
         let effects = app.update(Message::Refreshed(Ok(empty_snapshot(
             (0..count)
@@ -3616,6 +3704,109 @@ mod tests {
             Color::Indexed(2),
             "in its colour"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn blends_the_selection_into_a_renderers_background() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut terminal = poorgit_term::DiffTerminal::new(40, 4, true)?;
+        terminal.write(
+            b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n\
+              +\x1b[48;2;0;40;0mnew line\x1b[K\x1b[m\n",
+        )?;
+        let (_, rows) = terminal.read(true)?;
+        let keeping = poorgit_config::DiffRenderer {
+            kind: poorgit_config::DiffRendererKind::RawGit,
+            selected_line_bg_blend: 0.try_into()?,
+            ..Default::default()
+        };
+        for (renderers, changed) in [
+            (Vec::new(), Color::Rgb(30, 52, 36)),
+            (vec![keeping], Color::Rgb(0, 40, 0)),
+        ] {
+            let mut config = crate::Config::default();
+            config.git.diff_renderers = renderers;
+            let (mut app, effects) = app_with_config(config, 1, *b" M", 120, 40);
+            let show = |app: &mut App, effects: Vec<Effect>| {
+                for effect in effects {
+                    if let Effect::Render { pane, request, .. } = effect {
+                        app.update(Message::Rendered {
+                            pane,
+                            request,
+                            update: Ok(Update {
+                                from: 0,
+                                rows: rows.clone(),
+                                images: Vec::new(),
+                                done: true,
+                            }),
+                        });
+                    }
+                }
+            };
+            show(&mut app, effects);
+            let effects = app.update(Message::Key(Key::parse("0").ok_or("a key")?));
+            show(&mut app, effects);
+            let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+            terminal.draw(|frame| draw(frame, &app))?;
+            let buffer = terminal.backend().buffer();
+            let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
+            let row = (main.y..main.bottom())
+                .find(|&y| {
+                    let text: String = (main.x..main.right())
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect();
+                    text.contains("+new line")
+                })
+                .ok_or("the added line")?;
+            let plus = (main.x..main.right())
+                .find(|&x| buffer[(x, row)].symbol() == "+")
+                .ok_or("the plus")?;
+            let selected = app.theme.selected_line.bg;
+            assert_eq!(Some(buffer[(plus, row)].bg), selected, "{changed:?}");
+            assert_eq!(buffer[(plus + 1, row)].bg, changed);
+            assert_eq!(
+                buffer[(plus + 4, row)].bg,
+                changed,
+                "a space within the text"
+            );
+            assert_eq!(
+                Some(buffer[(main.right() - 1, row)].bg),
+                selected,
+                "the blanks the renderer filled after the text"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn selects_the_blanks_at_a_rows_edges_solidly() -> Result<(), String> {
+        let green = Color::Rgb(0, 40, 0);
+        let selection = Color::Rgb(60, 64, 72);
+        let selected = |text: &str| -> Result<Vec<Color>, String> {
+            let mut cells: Vec<Cell> = text
+                .chars()
+                .map(|symbol| {
+                    let mut cell = Cell::default();
+                    cell.set_symbol(&symbol.to_string()).set_bg(green);
+                    cell
+                })
+                .collect();
+            select_text_cells(
+                &mut cells,
+                Style::new().bg(selection),
+                selection,
+                SelectionBlend::try_from(0)?,
+            );
+            Ok(cells.iter().map(|cell| cell.bg).collect())
+        };
+        let [s, g] = [selection, green];
+        assert_eq!(
+            selected("   a b   ")?,
+            [s, s, g, g, g, g, g, s, s],
+            "indented and padded further than the edges"
+        );
+        assert_eq!(selected("ab    ")?, [g, g, g, g, s, s], "text at an edge");
         Ok(())
     }
 

@@ -38,6 +38,7 @@ git:
 | `args` | none | For `rawGit`, more arguments for `git diff`. |
 | `entityPatchCommand` | none | Prints the patch that stages an [entity](#entity-staging). |
 | `consumersCommand` | none | Lists what uses an entity. See [Consumers](#consumers). |
+| `selectedLineBgBlend` | `50` | How far, in percent, a background the renderer sets moves towards the selection's colour on a selected row. See [The selection](#the-selection). |
 
 | Type | What the command does |
 |------|-----------------------|
@@ -57,6 +58,21 @@ Commands are [minijinja](https://docs.rs/minijinja) templates, and run in your s
 | `diffContext` | Lines of context, which `{` and `}` change. For `extDiff` only. |
 
 The renderer runs in a pseudo-terminal with `TERM=dumb`, `COLUMNS` set to the pane's width and `OSC1717=V1`.
+
+## The selection
+
+On a selected row, up to two blank cells at each end, and the cells the renderer left without a background, take the selection's colour. Where the renderer set a background elsewhere, `selectedLineBgBlend` mixes the two: at `50` the colour moves halfway towards the selection's, and at `0` it stays the renderer's.
+
+A renderer that colours whole lines, such as delta, shows the selection mostly at the ends of a line at `0`, so it reads better with some mix. One that colours only the changed words can keep its colours:
+
+```yaml
+git:
+  diffRenderers:
+    - command: semdiff --pager --color=always --no-emphasis --syntax=all
+      selectedLineBgBlend: 0
+```
+
+True colours and the 256-colour palette mix. The terminal's sixteen colours depend on its theme, so the selection covers them, whatever the setting.
 
 ## Images
 
