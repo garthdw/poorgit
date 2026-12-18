@@ -23,6 +23,12 @@ A renderer sends an image with the kitty graphics protocol, and prints placehold
 - `poorgit-renderer` sets `SEMDIFF_GRAPHICS=kitty` going by `TERM`, since only some terminals with the protocol draw placeholders. `TERM_PROGRAM` doesn't do, as an editor's terminal inherits it.
 - `poorgit-ui` sends an image before the first frame that shows its diff, and frees it after the first frame that doesn't. It sends them again after a command has had the terminal.
 
+## The selection over a renderer's colours
+
+A focused diff's selected rows take `gui.theme.selectedLineBgColor` only where the renderer left the background unset. Where it set one, such as delta's red and green, the colour moves towards the selection's by the renderer's `selectedLineBgBlend`, so that what changed still shows. lazygit has no such setting; it is poorgit's own, per renderer because one that colours whole lines, as delta does, needs the mix to show the selection at all, while one that colours only the changed words, as semdiff with `--no-emphasis` does, can keep its colours.
+
+Only colours whose values poorgit knows mix: true colour, and the 256-colour cube and greys. The terminal's sixteen colours are its palette's, so the selection covers them, as it covers everything in the panels.
+
 ## The probe
 
 To stage from a rendering, poorgit must know what each row shows, so it asks each renderer whether it speaks [OSC 1717](https://github.com/stefanhaller/diff-line-metadata-spec). It runs the renderer on empty input with `OSC1717=V1` set and looks for the handshake in its output.

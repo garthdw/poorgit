@@ -1,4 +1,4 @@
-use poorgit_config::{Background, ThemeConfig};
+use poorgit_config::{Background, SelectionBlend, ThemeConfig};
 use ratatui::style::{Color, Modifier, Style};
 
 /// Asks the terminal for its background colour. It must run before the UI reads stdin, or the
@@ -141,6 +141,46 @@ fn text_style(values: &[String], background: bool) -> Style {
     style
 }
 
+/// A selected cell's background: the selection's where the renderer gave it none, and otherwise
+/// `blend` of the way from the renderer's to the selection's. The terminal's sixteen colours
+/// depend on its palette, so they can't be mixed, and the selection's covers them.
+pub fn selected_background(renderer: Color, selection: Color, blend: SelectionBlend) -> Color {
+    if renderer == Color::Reset {
+        return selection;
+    }
+    let percent = u16::from(blend.percent());
+    if percent == 0 {
+        return renderer;
+    }
+    let (Some(from), Some(to)) = (rgb(renderer), rgb(selection)) else {
+        return selection;
+    };
+    let mix = |from: u8, to: u8| {
+        let mixed = (u16::from(from) * (100 - percent) + u16::from(to) * percent + 50) / 100;
+        u8::try_from(mixed).unwrap_or(u8::MAX)
+    };
+    Color::Rgb(
+        mix(from[0], to[0]),
+        mix(from[1], to[1]),
+        mix(from[2], to[2]),
+    )
+}
+
+/// The colour's red, green and blue, for those whose values don't depend on the terminal: true
+/// colour, and the 256-colour cube and greys, at xterm's levels.
+fn rgb(color: Color) -> Option<[u8; 3]> {
+    match color {
+        Color::Rgb(red, green, blue) => Some([red, green, blue]),
+        Color::Indexed(index @ 16..=231) => {
+            let level = |step: u8| if step == 0 { 0 } else { 55 + step * 40 };
+            let cube = index - 16;
+            Some([level(cube / 36), level(cube / 6 % 6), level(cube % 6)])
+        }
+        Color::Indexed(index @ 232..) => Some([8 + (index - 232) * 10; 3]),
+        _ => None,
+    }
+}
+
 pub fn color(value: &str) -> Option<Color> {
     let named = match value {
         "default" => Color::Reset,
@@ -223,6 +263,50 @@ mod tests {
                 "{background:?}"
             );
         }
+    }
+
+    #[test]
+    fn blends_a_selected_cells_background() -> Result<(), String> {
+        let selection = Color::Rgb(60, 64, 72);
+        let half = SelectionBlend::default();
+        let none = SelectionBlend::try_from(0)?;
+        let cases = [
+            (Color::Reset, half, selection, "no background of its own"),
+            (
+                Color::Rgb(0, 40, 0),
+                half,
+                Color::Rgb(30, 52, 36),
+                "true colour",
+            ),
+            (Color::Rgb(0, 40, 0), none, Color::Rgb(0, 40, 0), "kept"),
+            (
+                Color::Indexed(22),
+                half,
+                Color::Rgb(30, 80, 36),
+                "the cube's 0,95,0",
+            ),
+            (
+                Color::Indexed(232),
+                half,
+                Color::Rgb(34, 36, 40),
+                "the greys' 8",
+            ),
+            (Color::Indexed(2), half, selection, "the terminal's palette"),
+            (Color::Green, none, Color::Green, "kept, though unmixable"),
+        ];
+        for (renderer, blend, expected, case) in cases {
+            assert_eq!(
+                selected_background(renderer, selection, blend),
+                expected,
+                "{case}"
+            );
+        }
+        assert_eq!(
+            selected_background(Color::Rgb(0, 40, 0), Color::Blue, half),
+            Color::Blue,
+            "a selection in the terminal's palette"
+        );
+        Ok(())
     }
 
     #[test]

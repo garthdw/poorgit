@@ -2,8 +2,9 @@ use std::cell::LazyCell;
 use std::ops::Range;
 
 use crate::keybindings::Keybinding;
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
+use poorgit_config::SelectionBlend;
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
@@ -800,6 +801,27 @@ fn draw_popup_frame(frame: &mut Frame, area: Rect, title: impl Into<Line<'static
 fn highlight_row(frame: &mut Frame, area: Rect, row: usize, style: Style) {
     if let Some(line) = area.rows().nth(row) {
         frame.buffer_mut().set_style(line, style);
+    }
+}
+
+/// As `highlight_row`, keeping some of the background the renderer gave each cell, so that its
+/// colours still say what changed.
+fn highlight_diff_row(
+    frame: &mut Frame,
+    area: Rect,
+    row: usize,
+    style: Style,
+    blend: SelectionBlend,
+) {
+    let (Some(line), Some(selection)) = (area.rows().nth(row), style.bg) else {
+        highlight_row(frame, area, row, style);
+        return;
+    };
+    let buffer = frame.buffer_mut();
+    for position in line.positions() {
+        let cell = &mut buffer[position];
+        let background = theme::selected_background(cell.bg, selection, blend);
+        cell.set_style(style.bg(background));
     }
 }
 
@@ -1610,8 +1632,15 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         };
         frame.render_widget(Paragraph::new(marks), gutter.intersection(inner(area)));
     }
+    let blend = pane
+        .shown
+        .as_ref()
+        .and_then(|shown| shown.request.renderer)
+        .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
+        .map(|renderer| renderer.selected_line_bg_blend)
+        .unwrap_or_default();
     for row in selected_in_view(app, id, height).unwrap_or_default() {
-        highlight_row(frame, inner(area), row, app.theme.selected_line);
+        highlight_diff_row(frame, inner(area), row, app.theme.selected_line, blend);
     }
     if let Some((search, cursor)) = app.search(Searched::Pane(id))
         && let Some(area) = app.diff_area(id)
@@ -3209,11 +3238,17 @@ mod tests {
         width: u16,
         height: u16,
     ) -> (App, Vec<Effect>) {
-        let mut app = App::new(
-            "repo".into(),
-            crate::Config::default(),
-            poorgit_config::Background::Dark,
-        );
+        app_with_config(crate::Config::default(), count, short_status, width, height)
+    }
+
+    fn app_with_config(
+        config: crate::Config,
+        count: usize,
+        short_status: [u8; 2],
+        width: u16,
+        height: u16,
+    ) -> (App, Vec<Effect>) {
+        let mut app = App::new("repo".into(), config, poorgit_config::Background::Dark);
         app.update(Message::Resize { width, height });
         let effects = app.update(Message::Refreshed(Ok(empty_snapshot(
             (0..count)
@@ -3616,6 +3651,69 @@ mod tests {
             Color::Indexed(2),
             "in its colour"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn blends_the_selection_into_a_renderers_background() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut terminal = poorgit_term::DiffTerminal::new(40, 4, true)?;
+        terminal.write(
+            b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n\
+              +\x1b[48;2;0;40;0mnew\x1b[m line\n",
+        )?;
+        let (_, rows) = terminal.read(true)?;
+        let keeping = poorgit_config::DiffRenderer {
+            kind: poorgit_config::DiffRendererKind::RawGit,
+            selected_line_bg_blend: 0.try_into()?,
+            ..Default::default()
+        };
+        for (renderers, changed) in [
+            (Vec::new(), Color::Rgb(30, 52, 36)),
+            (vec![keeping], Color::Rgb(0, 40, 0)),
+        ] {
+            let mut config = crate::Config::default();
+            config.git.diff_renderers = renderers;
+            let (mut app, effects) = app_with_config(config, 1, *b" M", 120, 40);
+            let show = |app: &mut App, effects: Vec<Effect>| {
+                for effect in effects {
+                    if let Effect::Render { pane, request, .. } = effect {
+                        app.update(Message::Rendered {
+                            pane,
+                            request,
+                            update: Ok(Update {
+                                from: 0,
+                                rows: rows.clone(),
+                                images: Vec::new(),
+                                done: true,
+                            }),
+                        });
+                    }
+                }
+            };
+            show(&mut app, effects);
+            let effects = app.update(Message::Key(Key::parse("0").ok_or("a key")?));
+            show(&mut app, effects);
+            let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+            terminal.draw(|frame| draw(frame, &app))?;
+            let buffer = terminal.backend().buffer();
+            let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
+            let row = (main.y..main.bottom())
+                .find(|&y| {
+                    let text: String = (main.x..main.right())
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect();
+                    text.contains("+new line")
+                })
+                .ok_or("the added line")?;
+            let plus = (main.x..main.right())
+                .find(|&x| buffer[(x, row)].symbol() == "+")
+                .ok_or("the plus")?;
+            let selected = app.theme.selected_line.bg;
+            assert_eq!(Some(buffer[(plus, row)].bg), selected, "{changed:?}");
+            assert_eq!(buffer[(plus + 1, row)].bg, changed);
+            assert_eq!(Some(buffer[(main.right() - 1, row)].bg), selected);
+        }
         Ok(())
     }
 
