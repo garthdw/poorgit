@@ -372,22 +372,10 @@ pub fn discard(
 
 #[cfg(test)]
 mod tests {
-    use poorgit_git::test_support::git;
+    use poorgit_git::test_support::{git, repo_with};
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    /// A repo with `file1` committed as `before`, then changed to `after`.
-    fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, Repo)> {
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
-        std::fs::write(dir.path().join("file1"), before)?;
-        git(dir.path(), &["add", "file1"])?;
-        git(dir.path(), &["commit", "-q", "-m", "one"])?;
-        std::fs::write(dir.path().join("file1"), after)?;
-        let repo = Repo::open(dir.path())?;
-        Ok((dir, repo))
-    }
 
     fn added(line: u32) -> ChangeLine {
         ChangeLine {

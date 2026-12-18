@@ -15,7 +15,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 
 | Command | Event |
 | --- | --- |
-| `Refresh` | `Refreshed`, with the `Snapshot` read, or why it couldn't be read |
+| `Refresh` | `Refreshed`, with the `Snapshot` read, or why it couldn't be read; a refresh asked for while another waits to start joins it |
 | `LoadAllCommits` | `Refreshed`; every refresh after it reads every commit, rather than the first `COMMIT_LIMIT` |
 | `Stage`, `StageEntities` | `Staged`, with the warnings an `entityPatchCommand` gave, or why it failed |
 | `ToggleStaged` | `Started`, saying whether it stages or unstages, then `Staged` |

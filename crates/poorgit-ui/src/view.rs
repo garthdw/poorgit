@@ -1689,8 +1689,8 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
         .map(|renderer| renderer.selected_line_bg_blend)
         .unwrap_or_default();
+    let text = app.diff_area(id).unwrap_or(inner(area));
     for row in selected_in_view(app, id, height).unwrap_or_default() {
-        let text = app.diff_area(id).unwrap_or(inner(area));
         highlight_diff_row(
             frame,
             inner(area),

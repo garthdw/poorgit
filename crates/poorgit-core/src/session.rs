@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 #[cfg(feature = "agents")]
@@ -507,7 +508,7 @@ impl FetchTimes {
     }
 }
 
-type Answer<T> = Arc<Mutex<Option<std::sync::mpsc::Sender<T>>>>;
+type Answer<T> = Arc<Mutex<Option<Sender<T>>>>;
 
 /// One repository open in a frontend. It refreshes and fetches in the background as its
 /// settings say, on the tokio runtime it was opened on, until it is dropped.
@@ -521,21 +522,21 @@ pub struct Session {
 }
 
 struct Shared {
-    repo: Arc<Mutex<Repo>>,
+    repo: Mutex<Repo>,
     commands: Commands,
-    workdir: PathBuf,
-    git: Mutex<config::Git>,
+    /// Behind an `Arc` for the many reads, which `SetDiffOptions`'s rare writes copy on.
+    git: Mutex<Arc<config::Git>>,
     capabilities: Capabilities,
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     forges: Forges,
     #[cfg(feature = "pull-requests")]
     pull_request_cache: Option<Cache>,
     #[cfg(feature = "agents")]
-    agents: Arc<[config::AgentCommand]>,
+    agents: Vec<config::AgentCommand>,
     background: config::Background,
     tab_width: u16,
     wrap_diffs: bool,
-    renders: Arc<Mutex<Renders>>,
+    renders: Mutex<Renders>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     #[cfg(feature = "reviews")]
@@ -543,6 +544,9 @@ struct Shared {
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     /// Whether a refresh reads only the first commits.
     limit_commits: AtomicBool,
+    /// Whether a refresh is waiting to start, which any refresh asked for meanwhile can join:
+    /// timer ticks pile up while a command in the terminal holds the repository.
+    refresh_queued: AtomicBool,
 }
 
 impl Session {
@@ -579,25 +583,25 @@ impl Session {
         let commands = repo.commands();
         let workdir = repo.workdir().to_owned();
         let shared = Arc::new(Shared {
-            repo: Arc::new(Mutex::new(repo)),
+            repo: Mutex::new(repo),
             commands,
-            workdir: workdir.clone(),
-            git: Mutex::new(git),
+            git: Mutex::new(Arc::new(git)),
             capabilities,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges,
             #[cfg(feature = "pull-requests")]
             pull_request_cache,
             #[cfg(feature = "agents")]
-            agents: agents.into(),
+            agents,
             background,
             tab_width,
             wrap_diffs,
-            renders: Arc::default(),
+            renders: Mutex::default(),
             #[cfg(feature = "reviews")]
             reviewing: Mutex::new(()),
             on_event: Box::new(on_event),
             limit_commits: AtomicBool::new(true),
+            refresh_queued: AtomicBool::new(false),
         });
         let mut timers = Vec::new();
         if let Some(period) = refresh_every {
@@ -636,6 +640,9 @@ impl Session {
     }
 
     pub fn send(&self, command: Command) {
+        let Some(command) = self.unless_disabled(command) else {
+            return;
+        };
         match command {
             Command::Refresh => self.shared.refresh(),
             Command::LoadAllCommits => {
@@ -708,34 +715,33 @@ impl Session {
                 }
             }),
             Command::Rebase { op, accepted } => {
-                let shared = self.shared.clone();
                 let terminal = self.ask_for_terminal();
-                tokio::task::spawn_blocking(move || {
-                    let repo = lock(&shared.repo);
+                self.shared.run(move |shared, repo| {
                     let git = shared.git();
-                    let result = if let RebaseOp::RewordHead {
-                        summary,
-                        description,
-                        ..
-                    } = &op
-                    {
-                        match rebase::signs_in_terminal(&git, || repo.signs_commits()) {
-                            Ok(true) => {
-                                (shared.on_event)(Event::Started(op.action()));
-                                let command = repo.reword_head_command(summary, description);
-                                terminal(command).map_err(RebaseFailure::Failed)
-                            }
-                            Ok(false) => {
-                                let started = || (shared.on_event)(Event::Started(op.action()));
-                                rebase::rebase(&repo, &git, &op, &accepted, started)
-                            }
-                            Err(error) => Err(error.into()),
+                    let started = || (shared.on_event)(Event::Started(op.action()));
+                    let in_terminal = match &op {
+                        RebaseOp::RewordHead { .. } => {
+                            rebase::signs_in_terminal(&git, || repo.signs_commits())
                         }
-                    } else {
-                        let started = || (shared.on_event)(Event::Started(op.action()));
-                        rebase::rebase(&repo, &git, &op, &accepted, started)
+                        _ => Ok(false),
                     };
-                    (shared.on_event)(Event::Rebased { op, result });
+                    let result = match (&op, in_terminal) {
+                        (_, Err(error)) => Err(error.into()),
+                        (
+                            RebaseOp::RewordHead {
+                                summary,
+                                description,
+                                ..
+                            },
+                            Ok(true),
+                        ) => {
+                            started();
+                            let command = repo.reword_head_command(summary, description);
+                            terminal(command).map_err(RebaseFailure::Failed)
+                        }
+                        _ => rebase::rebase(repo, &git, &op, &accepted, started),
+                    };
+                    Event::Rebased { op, result }
                 });
             }
             Command::CheckMarkedBase(hash) => self.shared.run(move |_, repo| {
@@ -762,23 +768,17 @@ impl Session {
                 let result = repo.unstaged_files().map_err(error_text);
                 Event::UnstagedFound { operation, result }
             }),
-            Command::LoadConflicts(path) => {
-                let shared = self.shared.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = std::fs::read(shared.workdir.join(&path))
-                        .map(|content| String::from_utf8_lossy(&content).into_owned())
-                        .map_err(|error| format!("couldn't read {path}: {error}"));
-                    (shared.on_event)(Event::ConflictsLoaded { path, result });
-                });
-            }
-            Command::WriteFile { path, content } => {
-                let shared = self.shared.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = std::fs::write(shared.workdir.join(&path), content)
-                        .map_err(|error| format!("couldn't write {path}: {error}"));
-                    (shared.on_event)(Event::FileWritten(result));
-                });
-            }
+            Command::LoadConflicts(path) => self.shared.spawn(move |shared| {
+                let result = std::fs::read(shared.workdir().join(&path))
+                    .map(|content| String::from_utf8_lossy(&content).into_owned())
+                    .map_err(|error| format!("couldn't read {path}: {error}"));
+                Event::ConflictsLoaded { path, result }
+            }),
+            Command::WriteFile { path, content } => self.shared.spawn(move |shared| {
+                let result = std::fs::write(shared.workdir().join(&path), content)
+                    .map_err(|error| format!("couldn't write {path}: {error}"));
+                Event::FileWritten(result)
+            }),
             Command::MergeFile { path, strategy } => self.shared.run(move |_, repo| {
                 let result = repo
                     .merge_file(path.as_bytes().as_bstr(), strategy)
@@ -792,54 +792,39 @@ impl Session {
                 Event::ConflictResolved(result)
             }),
             Command::Sync(op) => {
-                let shared = self.shared.clone();
                 let ask = self.ask_for_credentials();
-                tokio::task::spawn_blocking(move || {
+                self.shared.spawn(move |shared| {
                     let hooked =
                         op.runs_pre_push_hook() && has_hook(&lock(&shared.repo), "pre-push");
-                    if hooked {
-                        (shared.on_event)(Event::HookStarted);
-                    }
-                    let result = sync::sync(&shared.repo, &op, shared.git().fetch_all, ask);
-                    if hooked {
-                        let failed = result.is_err();
-                        (shared.on_event)(Event::HookFinished { failed });
-                    }
-                    (shared.on_event)(Event::Synced { op, result });
+                    let fetch_all = lock(&shared.git).fetch_all;
+                    let result =
+                        shared.with_hook(hooked, || sync::sync(&shared.repo, &op, fetch_all, ask));
+                    Event::Synced { op, result }
                 });
             }
-            Command::AnswerCredential(answer) => {
-                if let Some(answers) = lock(&self.credential_answer).take()
-                    && answers.send(answer).is_err()
-                {
-                    // The fetch, pull or push that asked has stopped already, and its result
-                    // says why.
-                }
-            }
+            Command::AnswerCredential(credential) => answer(&self.credential_answer, credential),
             Command::Stash { op, accepted } => self.shared.run(move |shared, repo| {
                 let started = || (shared.on_event)(Event::Started(op.action()));
                 let result = stash::change_stash(repo, &op, &accepted, started).map_err(error_text);
                 Event::StashDone { op, result }
             }),
             Command::Tag(op) => {
-                let shared = self.shared.clone();
                 let terminal = self.ask_for_terminal();
-                tokio::task::spawn_blocking(move || {
-                    let repo = lock(&shared.repo);
-                    let git = shared.git();
-                    let result = if let TagOp::Create { name, at, message } = &op {
-                        match rebase::signs_in_terminal(&git, || repo.signs_tags()) {
-                            Ok(true) => {
-                                let command = repo.create_tag_command(name, at.as_deref(), message);
-                                terminal(command)
-                            }
-                            Ok(false) => sync::change_tag(&repo, &op).map_err(error_text),
-                            Err(error) => Err(error_text(error)),
+                self.shared.run(move |shared, repo| {
+                    let in_terminal = match &op {
+                        TagOp::Create { .. } => {
+                            rebase::signs_in_terminal(&shared.git(), || repo.signs_tags())
                         }
-                    } else {
-                        sync::change_tag(&repo, &op).map_err(error_text)
+                        _ => Ok(false),
                     };
-                    (shared.on_event)(Event::TagDone { op, result });
+                    let result = match (&op, in_terminal) {
+                        (_, Err(error)) => Err(error_text(error)),
+                        (TagOp::Create { name, at, message }, Ok(true)) => {
+                            terminal(repo.create_tag_command(name, at.as_deref(), message))
+                        }
+                        _ => sync::change_tag(repo, &op).map_err(error_text),
+                    };
+                    Event::TagDone { op, result }
                 });
             }
             Command::Remote(op) => self.shared.run(move |_, repo| {
@@ -847,188 +832,98 @@ impl Session {
                 Event::RemoteDone { op, result }
             }),
             #[cfg(feature = "pull-requests")]
-            Command::LoadCachedPullRequests => {
-                if !self.shared.capabilities.pull_requests {
-                    (self.shared.on_event)(Event::PullRequestsCached(Err(
-                        "Pull requests are disabled".into(),
-                    )));
-                    return;
-                }
-                let shared = self.shared.clone();
-                tokio::task::spawn_blocking(move || {
-                    let cached = pull_requests::load_cached(
-                        &shared.workdir,
-                        shared.pull_request_cache.as_ref(),
-                    )
-                    .map_err(error_text);
-                    (shared.on_event)(Event::PullRequestsCached(cached));
-                });
-            }
+            Command::LoadCachedPullRequests => self.shared.spawn(|shared| {
+                let cached = pull_requests::load_cached(
+                    shared.workdir(),
+                    shared.pull_request_cache.as_ref(),
+                )
+                .map_err(error_text);
+                Event::PullRequestsCached(cached)
+            }),
             #[cfg(feature = "pull-requests")]
-            Command::FetchPullRequests(fetch) => {
-                if !self.shared.capabilities.pull_requests {
-                    (self.shared.on_event)(Event::PullRequestsFetched(Err(
-                        "Pull requests are disabled".into(),
-                    )));
-                    return;
-                }
-                let shared = self.shared.clone();
-                std::thread::spawn(move || {
-                    let fetched = pull_requests::fetch(
-                        &shared.repo,
-                        &shared.workdir,
-                        &shared.forges,
-                        shared.pull_request_cache.as_ref(),
-                        fetch,
-                    )
-                    .map_err(error_text);
-                    (shared.on_event)(Event::PullRequestsFetched(fetched));
-                });
-            }
+            Command::FetchPullRequests(fetch) => self.shared.spawn_detached(move |shared| {
+                let fetched = pull_requests::fetch(
+                    &shared.repo,
+                    shared.workdir(),
+                    &shared.forges,
+                    shared.pull_request_cache.as_ref(),
+                    fetch,
+                )
+                .map_err(error_text);
+                Event::PullRequestsFetched(fetched)
+            }),
             #[cfg(feature = "reviews")]
-            Command::LoadReviews(remotes) => {
-                if !self.shared.capabilities.reviews {
-                    (self.shared.on_event)(Event::ReviewsLoaded(
-                        Err("Reviews are disabled".into()),
-                    ));
-                    return;
-                }
-                let shared = self.shared.clone();
-                std::thread::spawn(move || {
-                    let loaded =
-                        reviews::load(&shared.repo, &shared.forges, remotes).map_err(error_text);
-                    (shared.on_event)(Event::ReviewsLoaded(loaded));
-                });
-            }
+            Command::LoadReviews(remotes) => self.shared.spawn_detached(move |shared| {
+                let loaded =
+                    reviews::load(&shared.repo, &shared.forges, remotes).map_err(error_text);
+                Event::ReviewsLoaded(loaded)
+            }),
             #[cfg(feature = "reviews")]
             Command::FetchReviewCommits(commits) => {
-                if !self.shared.capabilities.reviews {
-                    (self.shared.on_event)(Event::ReviewCommitsFetched {
-                        commits,
-                        merge_base: Err("Reviews are disabled".into()),
-                    });
-                    return;
-                }
-                let shared = self.shared.clone();
                 let ask = self.ask_for_credentials();
-                std::thread::spawn(move || {
+                self.shared.spawn_detached(move |shared| {
                     let reviews::Commits { remote, base, head } = &commits;
                     let merge_base = shared
                         .commands
                         .fetch_merge_base(remote, base, head, ask)
                         .map_err(error_text);
-                    (shared.on_event)(Event::ReviewCommitsFetched {
+                    Event::ReviewCommitsFetched {
                         commits,
                         merge_base,
-                    });
+                    }
                 });
             }
             #[cfg(feature = "reviews")]
             Command::LoadReviewThreads(pull_request) => {
-                if !self.shared.capabilities.reviews {
-                    (self.shared.on_event)(Event::ReviewThreadsLoaded {
-                        id: pull_request.id,
-                        threads: Err("Reviews are disabled".into()),
-                    });
-                    return;
-                }
-                let shared = self.shared.clone();
-                std::thread::spawn(move || {
+                self.shared.spawn_detached(move |shared| {
                     let threads =
                         reviews::threads(&shared.forges, &pull_request).map_err(error_text);
                     let id = pull_request.id;
-                    (shared.on_event)(Event::ReviewThreadsLoaded { id, threads });
+                    Event::ReviewThreadsLoaded { id, threads }
                 });
             }
             #[cfg(feature = "reviews")]
-            Command::DeleteComment { pull_request, id } => {
-                if !self.shared.capabilities.reviews {
-                    (self.shared.on_event)(Event::CommentDeleted(Err(
-                        "Reviews are disabled".into()
-                    )));
-                    return;
-                }
-                let shared = self.shared.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = reviews::delete_comment(
-                        &shared.reviewing,
-                        &shared.forges,
-                        &pull_request,
-                        &id,
-                    )
-                    .map_err(error_text);
-                    (shared.on_event)(Event::CommentDeleted(result));
-                });
-            }
-            #[cfg(feature = "reviews")]
-            Command::Review(request) => {
-                if !self.shared.capabilities.reviews {
-                    (self.shared.on_event)(Event::Reviewed {
-                        request,
-                        result: Err("Reviews are disabled".into()),
-                    });
-                    return;
-                }
-                let shared = self.shared.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = reviews::review(&shared.reviewing, &shared.forges, &request)
+            Command::DeleteComment { pull_request, id } => self.shared.spawn(move |shared| {
+                let result =
+                    reviews::delete_comment(&shared.reviewing, &shared.forges, &pull_request, &id)
                         .map_err(error_text);
-                    (shared.on_event)(Event::Reviewed { request, result });
-                });
-            }
+                Event::CommentDeleted(result)
+            }),
+            #[cfg(feature = "reviews")]
+            Command::Review(request) => self.shared.spawn(move |shared| {
+                let result = reviews::review(&shared.reviewing, &shared.forges, &request)
+                    .map_err(error_text);
+                Event::Reviewed { request, result }
+            }),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Command::SetGithubBaseRemote(remote) => {
-                if !self.shared.capabilities.pull_requests && !self.shared.capabilities.reviews {
-                    (self.shared.on_event)(Event::GithubBaseRemoteSet(Err(
-                        "Pull requests are disabled".into(),
-                    )));
-                    return;
-                }
-                self.shared.run(move |_, repo| {
-                    let result = repo.set_github_base_remote(&remote).map_err(error_text);
-                    Event::GithubBaseRemoteSet(result)
-                });
-            }
+            Command::SetGithubBaseRemote(remote) => self.shared.run(move |_, repo| {
+                let result = repo.set_github_base_remote(&remote).map_err(error_text);
+                Event::GithubBaseRemoteSet(result)
+            }),
             Command::SetDiffOptions {
                 context,
                 ignore_whitespace,
             } => {
                 let mut git = lock(&self.shared.git);
+                let git = Arc::make_mut(&mut git);
                 git.diff_context_size = context;
                 git.ignore_whitespace_in_diff_view = ignore_whitespace;
             }
             Command::Commit(op) => {
-                let shared = self.shared.clone();
                 let terminal = self.ask_for_terminal();
-                tokio::task::spawn_blocking(move || {
-                    let repo = lock(&shared.repo);
-                    let git = shared.git();
-                    let result = match commits::commit_command(&repo, &git, &op) {
+                self.shared.run(move |shared, repo| {
+                    let result = match commits::commit_command(repo, &shared.git(), &op) {
                         Ok((command, true)) => terminal(command),
                         Ok((command, false)) => {
-                            let hooked = op.runs_pre_commit_hook() && has_hook(&repo, "pre-commit");
-                            if hooked {
-                                (shared.on_event)(Event::HookStarted);
-                            }
-                            let result = command.run().map_err(error_text);
-                            if hooked {
-                                let failed = result.is_err();
-                                (shared.on_event)(Event::HookFinished { failed });
-                            }
-                            result
+                            let hooked = op.runs_pre_commit_hook() && has_hook(repo, "pre-commit");
+                            shared.with_hook(hooked, || command.run().map_err(error_text))
                         }
                         Err(error) => Err(error_text(error)),
                     };
-                    (shared.on_event)(Event::Committed { op, result });
+                    Event::Committed { op, result }
                 });
             }
-            Command::TerminalFinished(result) => {
-                if let Some(answers) = lock(&self.terminal_answer).take()
-                    && answers.send(result).is_err()
-                {
-                    // The command that asked has stopped already.
-                }
-            }
+            Command::TerminalFinished(result) => answer(&self.terminal_answer, result),
             Command::Undo { step, redo } => self.shared.run(move |_, repo| {
                 let result = repo.take_undo_step(&step, redo).map_err(error_text);
                 Event::Undone { redo, result }
@@ -1106,81 +1001,42 @@ impl Session {
             Command::StopRender(slot) => {
                 lock(&self.shared.renders).stop(slot);
             }
-            Command::ProbeRenderer(renderer) => {
-                let shared = self.shared.clone();
-                std::thread::spawn(move || {
-                    let git = shared.git();
-                    let speaks = git.diff_renderers.get(renderer).is_some_and(speaks_osc1717);
-                    (shared.on_event)(Event::RendererProbed { renderer, speaks });
-                });
-            }
+            Command::ProbeRenderer(renderer) => self.shared.spawn_detached(move |shared| {
+                let speaks = shared
+                    .git()
+                    .diff_renderers
+                    .get(renderer)
+                    .is_some_and(speaks_osc1717);
+                Event::RendererProbed { renderer, speaks }
+            }),
             #[cfg(feature = "consumers")]
-            Command::FindConsumers(request) => {
-                if !self.shared.capabilities.consumers {
-                    (self.shared.on_event)(Event::ConsumersFound {
-                        request,
-                        report: Err("Consumers are disabled".into()),
-                    });
-                    return;
-                }
-                let shared = self.shared.clone();
-                std::thread::spawn(move || {
-                    let git = shared.git();
-                    let report =
-                        render::find_consumers(&git, &shared.workdir, &request).map_err(error_text);
-                    (shared.on_event)(Event::ConsumersFound { request, report });
-                });
-            }
+            Command::FindConsumers(request) => self.shared.spawn_detached(move |shared| {
+                let report = render::find_consumers(&shared.git(), shared.workdir(), &request)
+                    .map_err(error_text);
+                Event::ConsumersFound { request, report }
+            }),
             #[cfg(feature = "agents")]
-            Command::WriteComment { on, text } => {
-                if !self.shared.capabilities.agents {
-                    (self.shared.on_event)(Event::CommentWritten(
-                        Err("Agents are disabled".into()),
-                    ));
-                    return;
-                }
-                self.shared.run(move |shared, repo| {
-                    let result =
-                        agents::write_comment(repo, &shared.git(), &on, text).map_err(error_text);
-                    Event::CommentWritten(result)
-                });
-            }
+            Command::WriteComment { on, text } => self.shared.run(move |shared, repo| {
+                let result =
+                    agents::write_comment(repo, &shared.git(), &on, text).map_err(error_text);
+                Event::CommentWritten(result)
+            }),
             #[cfg(feature = "agents")]
             Command::FindAgents { comment, worktrees } => {
-                if !self.shared.capabilities.agents {
-                    (self.shared.on_event)(Event::AgentsFound {
-                        comment,
-                        found: Found::default(),
-                    });
-                    return;
-                }
-                let shared = self.shared.clone();
-                std::thread::spawn(move || {
+                self.shared.spawn_detached(move |shared| {
                     let found = agents::find_agents(&comment.workdir, &worktrees, &shared.agents);
-                    (shared.on_event)(Event::AgentsFound { comment, found });
+                    Event::AgentsFound { comment, found }
                 });
             }
             #[cfg(feature = "agents")]
-            Command::SendComment { agent, comment } => {
-                if !self.shared.capabilities.agents {
-                    (self.shared.on_event)(Event::CommentSent {
-                        comment,
-                        to: agent.name,
-                        result: Err("Agents are disabled".into()),
-                    });
-                    return;
+            Command::SendComment { agent, comment } => self.shared.spawn(move |_| {
+                let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
+                Event::CommentSent {
+                    comment,
+                    to: agent.name,
+                    result,
                 }
-                let shared = self.shared.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
-                    let to = agent.name;
-                    (shared.on_event)(Event::CommentSent {
-                        comment,
-                        to,
-                        result,
-                    });
-                });
-            }
+            }),
         }
     }
 
@@ -1188,36 +1044,109 @@ impl Session {
     /// `Command::AnswerCredential`, or for nothing if another command asks meanwhile or the
     /// session is dropped.
     fn ask_for_credentials(&self) -> impl FnMut(Credential) -> Option<String> + Send + 'static {
-        // Weak, for dropping the session to drop the sender of an answer that will never come.
         let answers = Arc::downgrade(&self.credential_answer);
         let shared = self.shared.clone();
-        move |credential| {
-            let (answer, answered) = std::sync::mpsc::channel();
-            *lock(&*answers.upgrade()?) = Some(answer);
-            (shared.on_event)(Event::CredentialRequested(credential));
-            answered.recv().ok()
-        }
+        move |credential| ask(&answers, &shared, Event::CredentialRequested(credential))
     }
 
     /// Asks the frontend to run `command` in its terminal through `Event::TerminalRequested`, and
     /// waits for `Command::TerminalFinished`, or fails if the session is dropped meanwhile.
     fn ask_for_terminal(&self) -> impl FnOnce(GitCommand) -> Result<(), String> + Send + 'static {
-        // Weak, for dropping the session to drop the sender of an answer that will never come.
         let answers = Arc::downgrade(&self.terminal_answer);
         let shared = self.shared.clone();
         move |command| {
-            let (answer, answered) = std::sync::mpsc::channel();
-            {
-                let Some(answers) = answers.upgrade() else {
-                    return Err("the session closed".into());
-                };
-                *lock(&answers) = Some(answer);
-            }
-            (shared.on_event)(Event::TerminalRequested(command));
-            answered
-                .recv()
-                .unwrap_or_else(|_| Err("the session closed".into()))
+            ask(&answers, &shared, Event::TerminalRequested(command))
+                .unwrap_or_else(|| Err("the session closed".into()))
         }
+    }
+
+    /// `command`, unless it needs a subsystem that is off: then the frontend is told so instead.
+    fn unless_disabled(&self, command: Command) -> Option<Command> {
+        let capabilities = self.shared.capabilities;
+        let refusal = match command {
+            #[cfg(feature = "pull-requests")]
+            Command::LoadCachedPullRequests if !capabilities.pull_requests => {
+                Event::PullRequestsCached(Err("Pull requests are disabled".into()))
+            }
+            #[cfg(feature = "pull-requests")]
+            Command::FetchPullRequests(_) if !capabilities.pull_requests => {
+                Event::PullRequestsFetched(Err("Pull requests are disabled".into()))
+            }
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Command::SetGithubBaseRemote(_)
+                if !capabilities.pull_requests && !capabilities.reviews =>
+            {
+                Event::GithubBaseRemoteSet(Err("Pull requests are disabled".into()))
+            }
+            #[cfg(feature = "reviews")]
+            Command::LoadReviews(_) if !capabilities.reviews => {
+                Event::ReviewsLoaded(Err("Reviews are disabled".into()))
+            }
+            #[cfg(feature = "reviews")]
+            Command::FetchReviewCommits(commits) if !capabilities.reviews => {
+                Event::ReviewCommitsFetched {
+                    commits,
+                    merge_base: Err("Reviews are disabled".into()),
+                }
+            }
+            #[cfg(feature = "reviews")]
+            Command::LoadReviewThreads(pull_request) if !capabilities.reviews => {
+                Event::ReviewThreadsLoaded {
+                    id: pull_request.id,
+                    threads: Err("Reviews are disabled".into()),
+                }
+            }
+            #[cfg(feature = "reviews")]
+            Command::DeleteComment { .. } if !capabilities.reviews => {
+                Event::CommentDeleted(Err("Reviews are disabled".into()))
+            }
+            #[cfg(feature = "reviews")]
+            Command::Review(request) if !capabilities.reviews => Event::Reviewed {
+                request,
+                result: Err("Reviews are disabled".into()),
+            },
+            #[cfg(feature = "consumers")]
+            Command::FindConsumers(request) if !capabilities.consumers => Event::ConsumersFound {
+                request,
+                report: Err("Consumers are disabled".into()),
+            },
+            #[cfg(feature = "agents")]
+            Command::WriteComment { .. } if !capabilities.agents => {
+                Event::CommentWritten(Err("Agents are disabled".into()))
+            }
+            #[cfg(feature = "agents")]
+            Command::FindAgents { comment, .. } if !capabilities.agents => Event::AgentsFound {
+                comment,
+                found: Found::default(),
+            },
+            #[cfg(feature = "agents")]
+            Command::SendComment { agent, comment } if !capabilities.agents => Event::CommentSent {
+                comment,
+                to: agent.name,
+                result: Err("Agents are disabled".into()),
+            },
+            command => return Some(command),
+        };
+        (self.shared.on_event)(refusal);
+        None
+    }
+}
+
+/// Tells the frontend `question`, and waits for its answer through `answers`, or for nothing if
+/// the session is dropped or another question replaces this one meanwhile. `answers` is weak, for
+/// dropping the session to drop the sender of an answer that will never come.
+fn ask<T>(answers: &Weak<Mutex<Option<Sender<T>>>>, shared: &Shared, question: Event) -> Option<T> {
+    let (answer, answered) = std::sync::mpsc::channel();
+    *lock(&*answers.upgrade()?) = Some(answer);
+    (shared.on_event)(question);
+    answered.recv().ok()
+}
+
+fn answer<T>(answers: &Answer<T>, value: T) {
+    if let Some(answers) = lock(answers).take()
+        && answers.send(value).is_err()
+    {
+        // What asked has stopped already, and its result says why.
     }
 }
 
@@ -1245,26 +1174,56 @@ fn every(start: Instant, period: Duration) -> Interval {
 }
 
 impl Shared {
-    fn git(&self) -> config::Git {
+    fn git(&self) -> Arc<config::Git> {
         lock(&self.git).clone()
+    }
+
+    fn workdir(&self) -> &Path {
+        self.commands.workdir()
     }
 
     /// Runs `job` on the repository, off the runtime's threads, and tells the frontend what it
     /// gives.
     fn run(self: &Arc<Self>, job: impl FnOnce(&Self, &Repo) -> Event + Send + 'static) {
+        self.spawn(move |shared| job(shared, &lock(&shared.repo)));
+    }
+
+    /// Runs `job` off the runtime's threads, and tells the frontend what it gives.
+    fn spawn(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let event = job(&shared, &lock(&shared.repo));
-            (shared.on_event)(event);
-        });
+        tokio::task::spawn_blocking(move || (shared.on_event)(job(&shared)));
+    }
+
+    /// As `spawn`, on a thread of its own, unlike tokio's blocking pool, which quitting would
+    /// wait for: for what can take as long as the network.
+    fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
+        let shared = self.clone();
+        std::thread::spawn(move || (shared.on_event)(job(&shared)));
+    }
+
+    /// Runs `job`, telling the frontend that a hook runs and how it went, if `hooked`.
+    fn with_hook<T, E>(&self, hooked: bool, job: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        if hooked {
+            (self.on_event)(Event::HookStarted);
+        }
+        let result = job();
+        if hooked {
+            let failed = result.is_err();
+            (self.on_event)(Event::HookFinished { failed });
+        }
+        result
     }
 
     fn refresh(self: &Arc<Self>) {
+        if self.refresh_queued.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let shared = self.clone();
         tokio::task::spawn_blocking(move || shared.refresh_now());
     }
 
     fn refresh_now(&self) {
+        self.refresh_queued.store(false, Ordering::Relaxed);
         let commit_limit = self
             .limit_commits
             .load(Ordering::Relaxed)
@@ -1284,7 +1243,7 @@ impl Shared {
             // As lazygit's `FetchBackgroundCmdObj`, which isn't logged.
             let command = GitCommand {
                 logged: false,
-                ..lock(&shared.repo).fetch_command(shared.git().fetch_all)
+                ..lock(&shared.repo).fetch_command(lock(&shared.git).fetch_all)
             };
             if command.run_with_credentials(|_| None).is_err() {
                 // As lazygit, a background fetch that fails, offline say, says nothing: the
