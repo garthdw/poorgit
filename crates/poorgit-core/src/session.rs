@@ -10,13 +10,17 @@ use poorgit_config as config;
 use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Credential, DiscardLoss, File, GitCommand, MergeStrategy, Operation, Repo, Resolution,
+    Commands, Credential, DiscardLoss, File, GitCommand, MergeStrategy, Operation, Repo, Resolution,
 };
+use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
+use poorgit_hosting::pull_request::{Cache, PullRequest, ReviewRequest, Reviewable, Threads};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::branches::{self, BranchFailure, BranchOp, Checkout, CommitsOf};
+use crate::pull_requests;
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
+use crate::reviews;
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
 use crate::stash::{self, StashOp};
 use crate::sync::{self, RemoteOp, SyncFailure, SyncOp, TagOp};
@@ -124,6 +128,30 @@ pub enum Command {
     Tag(TagOp),
     /// Adds, edits or removes a remote, answered by `Event::RemoteDone`.
     Remote(RemoteOp),
+    /// Reads the pull requests an earlier run cached, answered by `Event::PullRequestsCached`.
+    LoadCachedPullRequests,
+    /// Fetches the branches' pull requests from their forge and caches them, answered by
+    /// `Event::PullRequestsFetched`.
+    FetchPullRequests(pull_requests::Fetch),
+    /// Lists the open pull requests into the base remote's repository, answered by
+    /// `Event::ReviewsLoaded`.
+    LoadReviews(Vec<HostedRemote>),
+    /// Fetches the commits of a pull request to find their merge base, asking for credentials
+    /// with `Event::CredentialRequested` if needed, answered by `Event::ReviewCommitsFetched`.
+    FetchReviewCommits(reviews::Commits),
+    /// Reads the threads and remarks on a pull request, answered by `Event::ReviewThreadsLoaded`.
+    LoadReviewThreads(Box<Reviewable>),
+    /// Deletes comment `id` of the pending review of `pull_request`, answered by
+    /// `Event::CommentDeleted`.
+    DeleteComment {
+        pull_request: Box<Reviewable>,
+        id: String,
+    },
+    /// Sends a comment, reply or review to its forge, answered by `Event::Reviewed`.
+    Review(Box<ReviewRequest>),
+    /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`,
+    /// answered by `Event::GithubBaseRemoteSet`.
+    SetGithubBaseRemote(String),
 }
 
 /// What a session tells its frontend.
@@ -232,6 +260,31 @@ pub enum Event {
         op: RemoteOp,
         result: Result<(), String>,
     },
+    /// The pull requests an earlier run cached, or why they couldn't be read.
+    PullRequestsCached(Result<Vec<PullRequest>, String>),
+    /// What fetching the branches' pull requests found, or why it failed.
+    PullRequestsFetched(Result<Fetched<Vec<PullRequest>>, String>),
+    /// The open pull requests to review, or why they couldn't be loaded.
+    ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
+    /// Where the diff between a pull request's commits starts, or why that couldn't be found.
+    ReviewCommitsFetched {
+        commits: reviews::Commits,
+        merge_base: Result<String, String>,
+    },
+    /// The threads and remarks on pull request `id`, or why they couldn't be loaded.
+    ReviewThreadsLoaded {
+        id: String,
+        threads: Result<Threads, String>,
+    },
+    /// A comment of the pending review was deleted, or why it couldn't be.
+    CommentDeleted(Result<(), String>),
+    /// `request` was sent to its forge, or why it couldn't be.
+    Reviewed {
+        request: Box<ReviewRequest>,
+        result: Result<(), String>,
+    },
+    /// The remote pull requests go into was chosen, or why it couldn't be.
+    GithubBaseRemoteSet(Result<(), String>),
 }
 
 /// The settings a session works by.
@@ -239,6 +292,9 @@ pub enum Event {
 pub struct Settings {
     pub git: config::Git,
     pub refresher: config::Refresher,
+    pub forges: Forges,
+    /// Where pull requests are cached between runs, or `None` to cache nothing.
+    pub pull_request_cache: Option<Cache>,
 }
 
 /// When each working tree was last fetched in the background, shared by the sessions of one
@@ -272,8 +328,14 @@ pub struct Session {
 
 struct Shared {
     repo: Arc<Mutex<Repo>>,
+    commands: Commands,
     workdir: PathBuf,
     git: config::Git,
+    forges: Forges,
+    pull_request_cache: Option<Cache>,
+    /// Held while a comment or review is sent: GitHub allows one pending review, which two
+    /// comments sent at once would both try to start.
+    reviewing: Mutex<()>,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     /// Whether a refresh reads only the first commits.
     limit_commits: AtomicBool,
@@ -287,16 +349,26 @@ impl Session {
         fetched: FetchTimes,
         on_event: impl Fn(Event) + Send + Sync + 'static,
     ) -> Self {
-        let Settings { git, refresher } = settings;
+        let Settings {
+            git,
+            refresher,
+            forges,
+            pull_request_cache,
+        } = settings;
         let refresh_every = (git.auto_refresh && refresher.refresh_interval > 0)
             .then(|| Duration::from_secs(refresher.refresh_interval));
         let fetch_every = (git.auto_fetch && refresher.fetch_interval > 0)
             .then(|| Duration::from_secs(refresher.fetch_interval));
+        let commands = repo.commands();
         let workdir = repo.workdir().to_owned();
         let shared = Arc::new(Shared {
             repo: Arc::new(Mutex::new(repo)),
+            commands,
             workdir: workdir.clone(),
             git,
+            forges,
+            pull_request_cache,
+            reviewing: Mutex::new(()),
             on_event: Box::new(on_event),
             limit_commits: AtomicBool::new(true),
         });
@@ -498,13 +570,95 @@ impl Session {
                 let result = sync::change_remote(repo, &op).map_err(error_text);
                 Event::RemoteDone { op, result }
             }),
+            Command::LoadCachedPullRequests => {
+                let shared = self.shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    let cached = pull_requests::load_cached(
+                        &shared.workdir,
+                        shared.pull_request_cache.as_ref(),
+                    )
+                    .map_err(error_text);
+                    (shared.on_event)(Event::PullRequestsCached(cached));
+                });
+            }
+            Command::FetchPullRequests(fetch) => {
+                let shared = self.shared.clone();
+                std::thread::spawn(move || {
+                    let fetched = pull_requests::fetch(
+                        &shared.repo,
+                        &shared.workdir,
+                        &shared.forges,
+                        shared.pull_request_cache.as_ref(),
+                        fetch,
+                    )
+                    .map_err(error_text);
+                    (shared.on_event)(Event::PullRequestsFetched(fetched));
+                });
+            }
+            Command::LoadReviews(remotes) => {
+                let shared = self.shared.clone();
+                std::thread::spawn(move || {
+                    let loaded =
+                        reviews::load(&shared.repo, &shared.forges, remotes).map_err(error_text);
+                    (shared.on_event)(Event::ReviewsLoaded(loaded));
+                });
+            }
+            Command::FetchReviewCommits(commits) => {
+                let shared = self.shared.clone();
+                let ask = self.ask_for_credentials();
+                std::thread::spawn(move || {
+                    let reviews::Commits { remote, base, head } = &commits;
+                    let merge_base = shared
+                        .commands
+                        .fetch_merge_base(remote, base, head, ask)
+                        .map_err(error_text);
+                    (shared.on_event)(Event::ReviewCommitsFetched {
+                        commits,
+                        merge_base,
+                    });
+                });
+            }
+            Command::LoadReviewThreads(pull_request) => {
+                let shared = self.shared.clone();
+                std::thread::spawn(move || {
+                    let threads =
+                        reviews::threads(&shared.forges, &pull_request).map_err(error_text);
+                    let id = pull_request.id;
+                    (shared.on_event)(Event::ReviewThreadsLoaded { id, threads });
+                });
+            }
+            Command::DeleteComment { pull_request, id } => {
+                let shared = self.shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = reviews::delete_comment(
+                        &shared.reviewing,
+                        &shared.forges,
+                        &pull_request,
+                        &id,
+                    )
+                    .map_err(error_text);
+                    (shared.on_event)(Event::CommentDeleted(result));
+                });
+            }
+            Command::Review(request) => {
+                let shared = self.shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = reviews::review(&shared.reviewing, &shared.forges, &request)
+                        .map_err(error_text);
+                    (shared.on_event)(Event::Reviewed { request, result });
+                });
+            }
+            Command::SetGithubBaseRemote(remote) => self.shared.run(move |_, repo| {
+                let result = repo.set_github_base_remote(&remote).map_err(error_text);
+                Event::GithubBaseRemoteSet(result)
+            }),
         }
     }
 
     /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
     /// `Command::AnswerCredential`, or for nothing if another command asks meanwhile or the
     /// session is dropped.
-    pub fn ask_for_credentials(&self) -> impl FnMut(Credential) -> Option<String> + Send + 'static {
+    fn ask_for_credentials(&self) -> impl FnMut(Credential) -> Option<String> + Send + 'static {
         // Weak, for dropping the session to drop the sender of an answer that will never come.
         let answers = Arc::downgrade(&self.credential_answer);
         let shared = self.shared.clone();
@@ -644,6 +798,8 @@ mod tests {
                 ..config::Git::default()
             },
             refresher: config::Refresher::default(),
+            forges: Forges::none(),
+            pull_request_cache: None,
         }
     }
 
@@ -1499,6 +1655,269 @@ mod tests {
             Event::RemoteDone { op, result: Ok(()) } if op == remove
         ));
         assert_eq!(git(dir.path(), &["remote"])?, "");
+        Ok(())
+    }
+
+    struct FakeForge {
+        pull_requests: Vec<PullRequest>,
+        reviewable: Vec<Reviewable>,
+        threads: Threads,
+        reviewed: Mutex<Vec<ReviewRequest>>,
+        deleted: Mutex<Vec<String>>,
+    }
+
+    impl poorgit_hosting::forge::Forge for FakeForge {
+        fn provider(&self) -> poorgit_hosting::Provider {
+            poorgit_hosting::Provider::GitHub
+        }
+
+        fn no_remotes(&self) -> &'static str {
+            "no remotes"
+        }
+
+        fn is_signed_in(&self, _host: &str) -> bool {
+            true
+        }
+
+        fn pull_requests(
+            &self,
+            _repo: &poorgit_hosting::HostedRepo,
+            _branches: &[String],
+        ) -> Result<Vec<PullRequest>> {
+            Ok(self.pull_requests.clone())
+        }
+
+        fn reviewable(&self, _repo: &poorgit_hosting::HostedRepo) -> Result<Vec<Reviewable>> {
+            Ok(self.reviewable.clone())
+        }
+
+        fn threads(&self, _pull_request: &Reviewable) -> Result<Threads> {
+            Ok(self.threads.clone())
+        }
+
+        fn delete_pending_comment(&self, _pull_request: &Reviewable, id: &str) -> Result<()> {
+            lock(&self.deleted).push(id.to_owned());
+            Ok(())
+        }
+
+        fn review(&self, request: &ReviewRequest) -> Result<()> {
+            lock(&self.reviewed).push(request.clone());
+            Ok(())
+        }
+
+        fn line_url(
+            &self,
+            _pull_request: &PullRequest,
+            _commits: &str,
+            _path: &str,
+            _line: Option<poorgit_hosting::pull_request::DiffLine>,
+        ) -> String {
+            String::new()
+        }
+
+        fn checks_url(&self, _pull_request: &PullRequest) -> String {
+            String::new()
+        }
+    }
+
+    fn hosted_remote(name: &str, url: &str) -> Result<HostedRemote> {
+        Ok(HostedRemote {
+            name: name.into(),
+            repo: poorgit_hosting::HostedRepo::of_remote(url, &std::collections::BTreeMap::new())?,
+        })
+    }
+
+    #[tokio::test]
+    async fn fetches_and_caches_pull_requests_and_sets_the_base_remote() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        git(
+            dir.path(),
+            &["remote", "add", "origin", "git@github.com:me/repo.git"],
+        )?;
+        git(
+            dir.path(),
+            &["remote", "add", "other", "git@github.com:them/repo.git"],
+        )?;
+        let pr = PullRequest {
+            head_ref_name: "topic".into(),
+            head_owner: "me".into(),
+            number: 7,
+            title: "Topic".into(),
+            state: poorgit_hosting::pull_request::State::Open,
+            checks: None,
+            url: "https://github.com/me/repo/pull/7".into(),
+            provider: poorgit_hosting::Provider::GitHub,
+        };
+        let forge = Arc::new(FakeForge {
+            pull_requests: vec![pr.clone()],
+            reviewable: Vec::new(),
+            threads: Threads::default(),
+            reviewed: Mutex::default(),
+            deleted: Mutex::default(),
+        });
+        let cache = tempfile::tempdir()?;
+        let settings = Settings {
+            forges: Forges::new(vec![forge]),
+            pull_request_cache: Some(Cache::at(cache.path().join("prs.json"))),
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        let fetch = pull_requests::Fetch {
+            remotes: vec![
+                hosted_remote("origin", "git@github.com:me/repo.git")?,
+                hosted_remote("other", "git@github.com:them/repo.git")?,
+            ],
+            branches: vec!["topic".into()],
+        };
+
+        session.send(Command::FetchPullRequests(fetch.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::PullRequestsFetched(Ok(Fetched::AskBase(remotes))) if remotes.len() == 2
+        ));
+
+        session.send(Command::SetGithubBaseRemote("origin".into()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::GithubBaseRemoteSet(Ok(()))
+        ));
+
+        session.send(Command::FetchPullRequests(fetch));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::PullRequestsFetched(Ok(Fetched::Found(found))) if found == [pr.clone()]
+        ));
+
+        session.send(Command::LoadCachedPullRequests);
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::PullRequestsCached(Ok(cached)) if cached == [pr]
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let origin = hosted_remote("origin", "git@github.com:me/repo.git")?;
+        let pr = Reviewable {
+            repo: origin.repo.clone(),
+            id: "PR_1".into(),
+            summary: PullRequest {
+                head_ref_name: "topic".into(),
+                head_owner: "me".into(),
+                number: 7,
+                title: "Topic".into(),
+                state: poorgit_hosting::pull_request::State::Open,
+                checks: None,
+                url: "https://github.com/me/repo/pull/7".into(),
+                provider: poorgit_hosting::Provider::GitHub,
+            },
+            author: "me".into(),
+            body: String::new(),
+            base: "base".into(),
+            head: "head".into(),
+            pending: 1,
+        };
+        let threads = Threads {
+            head: "head".into(),
+            threads: Vec::new(),
+            remarks: Vec::new(),
+        };
+        let forge = Arc::new(FakeForge {
+            pull_requests: Vec::new(),
+            reviewable: vec![pr.clone()],
+            threads: threads.clone(),
+            reviewed: Mutex::default(),
+            deleted: Mutex::default(),
+        });
+        let settings = Settings {
+            forges: Forges::new(vec![forge.clone()]),
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+
+        session.send(Command::LoadReviews(vec![origin]));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ReviewsLoaded(Ok(Fetched::Found(loaded)))
+                if loaded.remote == "origin" && loaded.pull_requests == [pr.clone()]
+        ));
+
+        session.send(Command::LoadReviewThreads(Box::new(pr.clone())));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ReviewThreadsLoaded { id, threads: Ok(loaded) }
+                if id == "PR_1" && loaded == threads
+        ));
+
+        let request = ReviewRequest {
+            pull_request: pr.clone(),
+            change: poorgit_hosting::pull_request::ReviewChange::Submit {
+                verdict: poorgit_hosting::pull_request::Verdict::Approve,
+                summary: "LGTM".into(),
+            },
+        };
+        session.send(Command::Review(Box::new(request.clone())));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Reviewed { request: sent, result: Ok(()) } if *sent == request
+        ));
+        assert_eq!(*lock(&forge.reviewed), [request]);
+
+        session.send(Command::DeleteComment {
+            pull_request: Box::new(pr),
+            id: "C_1".into(),
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CommentDeleted(Ok(()))
+        ));
+        assert_eq!(*lock(&forge.deleted), ["C_1"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fetches_a_pull_requests_commits_to_find_their_merge_base() -> Result<()> {
+        let remote = repo_with_commits(1)?;
+        let base = git(remote.path(), &["rev-parse", "main"])?
+            .trim()
+            .to_owned();
+        let dir = tempfile::tempdir()?;
+        let url = remote.path().to_string_lossy();
+        git(dir.path(), &["clone", "-q", &url, "."])?;
+
+        git(remote.path(), &["switch", "-q", "-c", "topic"])?;
+        git(
+            remote.path(),
+            &["commit", "-q", "--allow-empty", "-m", "pr commit"],
+        )?;
+        let head = git(remote.path(), &["rev-parse", "topic"])?
+            .trim()
+            .to_owned();
+        git(remote.path(), &["switch", "-q", "main"])?;
+        git(
+            remote.path(),
+            &["commit", "-q", "--allow-empty", "-m", "main moved"],
+        )?;
+        let new_base = git(remote.path(), &["rev-parse", "main"])?
+            .trim()
+            .to_owned();
+
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let commits = reviews::Commits {
+            remote: "origin".into(),
+            base: new_base,
+            head,
+        };
+        session.send(Command::FetchReviewCommits(commits.clone()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ReviewCommitsFetched {
+                commits: fetched,
+                merge_base: Ok(found),
+            } if fetched == commits && found == base
+        ));
         Ok(())
     }
 }

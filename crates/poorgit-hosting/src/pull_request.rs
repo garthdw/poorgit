@@ -266,6 +266,7 @@ fn owner_of_url(url: &str) -> Result<Option<String>> {
 
 /// The pull requests last fetched for each repository, by its path, so that they show at
 /// startup before a fetch is back.
+#[derive(Debug, Clone)]
 pub struct Cache {
     path: PathBuf,
 }

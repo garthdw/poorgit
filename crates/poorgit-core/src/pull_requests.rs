@@ -3,11 +3,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
+use std::path::Path;
+use std::sync::Mutex;
 
+use anyhow::Result;
 use poorgit_diff::Kind;
-use poorgit_git::{Branch, Commit, CommitStatus, Remote};
+use poorgit_git::command_log::Logged;
+use poorgit_git::{Branch, Commit, CommitStatus, Remote, Repo};
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
-use poorgit_hosting::pull_request::{self, DiffLine, PullRequest, State, Tracking};
+use poorgit_hosting::pull_request::{self, Cache, DiffLine, PullRequest, State, Tracking};
+
+use crate::lock;
 
 /// What a fetch asks for: the newest pull requests from each of `branches`, by their names on
 /// their remotes, into one of `remotes`.
@@ -15,6 +21,35 @@ use poorgit_hosting::pull_request::{self, DiffLine, PullRequest, State, Tracking
 pub struct Fetch {
     pub remotes: Vec<HostedRemote>,
     pub branches: Vec<String>,
+}
+
+/// Reads the pull requests an earlier run cached for `workdir`, if `cache` is given.
+pub fn load_cached(workdir: &Path, cache: Option<&Cache>) -> Result<Vec<PullRequest>> {
+    cache.map_or(Ok(Vec::new()), |cache| cache.load(workdir))
+}
+
+/// Fetches the pull requests `fetch` asks for from the base remote's forge, saving them to
+/// `cache` for `workdir` and logging any cache error.
+pub fn fetch(
+    repo: &Mutex<Repo>,
+    workdir: &Path,
+    forges: &Forges,
+    cache: Option<&Cache>,
+    fetch: Fetch,
+) -> Result<Fetched<Vec<PullRequest>>> {
+    let fetched = forges.fetch_from_base(
+        fetch.remotes,
+        || lock(repo).github_base_remote(),
+        |forge, base| forge.pull_requests(&base.repo, &fetch.branches),
+    )?;
+    if let Fetched::Found(pull_requests) = &fetched
+        && let Some(cache) = cache
+        && let Err(error) = cache.save(workdir, pull_requests)
+    {
+        let error = format!("Error caching pull requests: {error:#}");
+        poorgit_git::command_log::log(Logged::Command(error));
+    }
+    Ok(fetched)
 }
 
 /// What the branches' pull requests follow from: each local branch's upstream, as its name,

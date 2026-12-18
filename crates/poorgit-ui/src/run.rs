@@ -27,7 +27,7 @@ use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{Commands, GitCommand, Repo, TodoChange, TodoCommand, TodoEdit};
-use poorgit_hosting::forge::{Fetched, Forges};
+use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
 use poorgit_renderer::{
     Consumers, ConsumersValues, Render, Update, Values, consumers_command, diff_options,
@@ -45,7 +45,6 @@ use crate::app::{
 use crate::consumers::ConsumersRequest;
 use crate::images::Images;
 use crate::pane::PaneId;
-use crate::reviews;
 use crate::view;
 
 /// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.
@@ -434,10 +433,6 @@ struct Runner {
     /// `gui.wrapLinesInDiffView`.
     wrap_diffs: bool,
     renders: Arc<Mutex<Renders>>,
-    /// Held while a comment or review is sent: GitHub allows one pending review, which two
-    /// comments sent at once would both try to start.
-    reviewing: Arc<Mutex<()>>,
-    forges: Forges,
     /// `state.yml`, or `None` to remember nothing.
     state_path: Option<PathBuf>,
 }
@@ -478,6 +473,8 @@ impl Runner {
         let settings = Settings {
             git: config.git.clone(),
             refresher: config.refresher.clone(),
+            forges,
+            pull_request_cache: pull_request::Cache::new(),
         };
         let fetched = FetchTimes::default();
         Self {
@@ -493,8 +490,6 @@ impl Runner {
             tab_width: config.gui.tab_width,
             wrap_diffs: config.gui.wrap_lines_in_diff_view,
             renders: Arc::default(),
-            reviewing: Arc::default(),
-            forges,
             state_path,
         }
     }
@@ -788,127 +783,25 @@ impl Runner {
                     }
                 });
             }
-            Effect::LoadCachedPullRequests => {
-                let workdir = self.commands.workdir().to_owned();
-                let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
-                    let cached = pull_request::Cache::new()
-                        .map_or(Ok(Vec::new()), |cache| cache.load(&workdir))
-                        .map_err(error_text);
-                    send(&sender, Message::PullRequestsCached(cached));
-                });
-            }
+            Effect::LoadCachedPullRequests => self.session.send(Command::LoadCachedPullRequests),
             Effect::FetchPullRequests(fetch) => {
-                let repo = self.session.repo().clone();
-                let workdir = self.commands.workdir().to_owned();
-                let sender = self.sender.clone();
-                let forges = self.forges.clone();
-                spawn_detached(move || {
-                    let fetched = forges.fetch_from_base(
-                        fetch.remotes,
-                        || lock(&repo).github_base_remote(),
-                        |forge, base| forge.pull_requests(&base.repo, &fetch.branches),
-                    );
-                    let cached = match &fetched {
-                        Ok(Fetched::Found(pull_requests)) => pull_request::Cache::new()
-                            .map_or(Ok(()), |cache| cache.save(&workdir, pull_requests)),
-                        _ => Ok(()),
-                    };
-                    send(
-                        &sender,
-                        Message::PullRequestsFetched(fetched.map_err(error_text)),
-                    );
-                    if let Err(error) = cached {
-                        let error = format!("Error caching pull requests: {error:#}");
-                        send(&sender, Message::CommandLogged(Logged::Command(error)));
-                    }
-                });
+                self.session.send(Command::FetchPullRequests(fetch));
             }
-            Effect::LoadReviews(remotes) => {
-                let repo = self.session.repo().clone();
-                let sender = self.sender.clone();
-                let forges = self.forges.clone();
-                spawn_detached(move || {
-                    let loaded = forges.fetch_from_base(
-                        remotes,
-                        || lock(&repo).github_base_remote(),
-                        |forge, base| {
-                            Ok(reviews::Loaded {
-                                remote: base.name.clone(),
-                                pull_requests: forge.reviewable(&base.repo)?,
-                            })
-                        },
-                    );
-                    send(&sender, Message::ReviewsLoaded(loaded.map_err(error_text)));
-                });
-            }
+            Effect::LoadReviews(remotes) => self.session.send(Command::LoadReviews(remotes)),
             Effect::FetchReviewCommits(commits) => {
-                let commands = self.commands.clone();
-                let ask = self.session.ask_for_credentials();
-                let sender = self.sender.clone();
-                spawn_detached(move || {
-                    let reviews::Commits { remote, base, head } = &commits;
-                    let merge_base = commands
-                        .fetch_merge_base(remote, base, head, ask)
-                        .map_err(error_text);
-                    let fetched = Message::ReviewCommitsFetched {
-                        commits,
-                        merge_base,
-                    };
-                    send(&sender, fetched);
-                });
+                self.session.send(Command::FetchReviewCommits(commits));
             }
             Effect::LoadReviewThreads(pull_request) => {
-                let sender = self.sender.clone();
-                let forges = self.forges.clone();
-                spawn_detached(move || {
-                    let threads = forges
-                        .for_repo(&pull_request.repo)
-                        .and_then(|forge| forge.threads(&pull_request))
-                        .map_err(error_text);
-                    let id = pull_request.id;
-                    send(&sender, Message::ReviewThreadsLoaded { id, threads });
-                });
+                self.session.send(Command::LoadReviewThreads(pull_request));
             }
             Effect::DeleteComment { pull_request, id } => {
-                let reviewing = self.reviewing.clone();
-                let sender = self.sender.clone();
-                let forges = self.forges.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = {
-                        let _one_at_a_time = lock(&reviewing);
-                        forges
-                            .for_repo(&pull_request.repo)
-                            .and_then(|forge| forge.delete_pending_comment(&pull_request, &id))
-                            .map_err(error_text)
-                    };
-                    send(&sender, Message::CommentDeleted(result));
-                });
+                self.session
+                    .send(Command::DeleteComment { pull_request, id });
             }
-            Effect::Review { request, written } => {
-                let reviewing = self.reviewing.clone();
-                let sender = self.sender.clone();
-                let forges = self.forges.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = {
-                        let _one_at_a_time = lock(&reviewing);
-                        forges
-                            .for_repo(&request.pull_request.repo)
-                            .and_then(|forge| forge.review(&request))
-                            .map_err(error_text)
-                    };
-                    let reviewed = Message::Reviewed {
-                        request,
-                        written: *written,
-                        result,
-                    };
-                    send(&sender, reviewed);
-                });
+            Effect::Review(request) => self.session.send(Command::Review(request)),
+            Effect::SetGithubBaseRemote(remote) => {
+                self.session.send(Command::SetGithubBaseRemote(remote));
             }
-            Effect::SetGithubBaseRemote(remote) => self.with_repo(move |repo, _| {
-                let result = repo.set_github_base_remote(&remote).map_err(error_text);
-                Message::GithubBaseRemoteSet(result)
-            }),
             // Run by the event loop, which can hand them the terminal or replace the repository.
             Effect::RunEditor(_)
             | Effect::Commit { .. }
@@ -1195,6 +1088,22 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
             CoreEvent::StashDone { op, result } => Message::StashDone { op, result },
             CoreEvent::TagDone { op, result } => Message::TagDone { op, result },
             CoreEvent::RemoteDone { op, result } => Message::RemoteDone { op, result },
+            CoreEvent::PullRequestsCached(cached) => Message::PullRequestsCached(cached),
+            CoreEvent::PullRequestsFetched(fetched) => Message::PullRequestsFetched(fetched),
+            CoreEvent::ReviewsLoaded(loaded) => Message::ReviewsLoaded(loaded),
+            CoreEvent::ReviewCommitsFetched {
+                commits,
+                merge_base,
+            } => Message::ReviewCommitsFetched {
+                commits,
+                merge_base,
+            },
+            CoreEvent::ReviewThreadsLoaded { id, threads } => {
+                Message::ReviewThreadsLoaded { id, threads }
+            }
+            CoreEvent::CommentDeleted(result) => Message::CommentDeleted(result),
+            CoreEvent::Reviewed { request, result } => Message::Reviewed { request, result },
+            CoreEvent::GithubBaseRemoteSet(result) => Message::GithubBaseRemoteSet(result),
         };
         send(&sender, message);
     })
@@ -1785,6 +1694,8 @@ mod tests {
                 ..config::Git::default()
             },
             refresher: config::Refresher::default(),
+            forges: Forges::default(),
+            pull_request_cache: None,
         };
         Runner {
             commands: repo.commands(),
@@ -1799,8 +1710,6 @@ mod tests {
             tab_width: 4,
             wrap_diffs: true,
             renders: Arc::default(),
-            reviewing: Arc::default(),
-            forges: Forges::default(),
             state_path: None,
         }
     }

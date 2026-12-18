@@ -9,6 +9,7 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     SplitDiff,
 };
+use poorgit_core::pull_requests::{self, Fetch, PullRequestDiff, PullRequests};
 use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command,
     CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
@@ -54,7 +55,6 @@ use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
     Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
-use crate::pull_requests::{self, Fetch, PullRequestDiff, PullRequests};
 use crate::reviews::{self, Reviews};
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -647,7 +647,6 @@ pub enum Message {
     /// What was typed for GitHub has been sent, or why it couldn't be.
     Reviewed {
         request: Box<ReviewRequest>,
-        written: TextBox,
         result: Result<(), String>,
     },
     /// The remote pull requests go into has been chosen, or why it couldn't be.
@@ -1199,11 +1198,8 @@ pub enum Effect {
         pull_request: Box<Reviewable>,
         id: String,
     },
-    /// Sends GitHub `request`, which was typed in `written`.
-    Review {
-        request: Box<ReviewRequest>,
-        written: Box<TextBox>,
-    },
+    /// Sends GitHub `request`.
+    Review(Box<ReviewRequest>),
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`.
     SetGithubBaseRemote(String),
     /// Opens a link with the platform's opener.
@@ -1390,6 +1386,8 @@ pub struct App {
     /// What was typed in a box closed without sending it, to go on with. A comment to an agent is
     /// kept until one has it, or it is copied.
     unsent: Option<TextBox>,
+    /// The boxes of reviews being sent, to open again with the error if sending fails.
+    sending_reviews: Vec<(ReviewRequest, TextBox)>,
     /// The rebase, merge or the like under way.
     pub operation: Option<Operation>,
     pub rebased_branch: Option<String>,
@@ -1508,6 +1506,7 @@ impl App {
             tags: Listed::default(),
             reviews: Reviews::default(),
             unsent: None,
+            sending_reviews: Vec::new(),
             operation: None,
             rebased_branch: None,
             aborted_merge: None,
@@ -1779,11 +1778,7 @@ impl App {
                 // It may be gone already, or submitted.
                 return self.load_reviews();
             }
-            Message::Reviewed {
-                request,
-                written,
-                result,
-            } => return self.reviewed(&request, written, result),
+            Message::Reviewed { request, result } => return self.reviewed(&request, result),
             Message::ReviewCommitsFetched {
                 commits,
                 merge_base,
@@ -4882,18 +4877,22 @@ impl App {
         );
     }
 
-    fn reviewed(
-        &mut self,
-        request: &ReviewRequest,
-        written: TextBox,
-        result: Result<(), String>,
-    ) -> Vec<Effect> {
+    fn reviewed(&mut self, request: &ReviewRequest, result: Result<(), String>) -> Vec<Effect> {
         self.statuses.stop(SENDING);
+        let written = self
+            .sending_reviews
+            .iter()
+            .position(|(sent, _)| sent == request)
+            .map(|index| self.sending_reviews.remove(index).1);
         if let Err(error) = result {
-            self.open(Popup::TextBox(TextBox {
-                failed: Some(error),
-                ..written
-            }));
+            if let Some(written) = written {
+                self.open(Popup::TextBox(TextBox {
+                    failed: Some(error),
+                    ..written
+                }));
+            } else {
+                self.alert(error);
+            }
             return vec![];
         }
         let number = request.pull_request.summary.number;
@@ -9133,11 +9132,9 @@ impl App {
             pull_request: pull_request.clone(),
             change,
         };
+        self.sending_reviews.push((request.clone(), text_box));
         self.statuses.start(SENDING);
-        vec![Effect::Review {
-            request: Box::new(request),
-            written: Box::new(text_box),
-        }]
+        vec![Effect::Review(Box::new(request))]
     }
 
     /// A key while the commit message popup is open: typing, switching between the summary
@@ -17697,10 +17694,10 @@ diff --git a/file1 b/file1
         }
     }
 
-    /// What the key that sends the box sends, and the box.
-    fn sent(app: &mut App) -> (Box<ReviewRequest>, TextBox) {
+    /// What the key that sends the box sends.
+    fn sent(app: &mut App) -> Box<ReviewRequest> {
         match &key(app, "<ctrl+s>")[..] {
-            [Effect::Review { request, written }] => (request.clone(), (**written).clone()),
+            [Effect::Review(request)] => request.clone(),
             effects => panic!("{effects:?}"),
         }
     }
@@ -17723,21 +17720,20 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "Why\nnot?\nReally");
 
-        let (request, written) = sent(&mut app);
+        let written = text_box(&app).input.clone();
+        let request = sent(&mut app);
         assert_eq!(app.popup, None);
         assert_eq!(shown_status(&app).as_deref(), Some("Sending to GitHub"));
         app.update(Message::Reviewed {
             request,
-            written: written.clone(),
             result: Err("no network".into()),
         });
         assert_eq!(text_box(&app).failed.as_deref(), Some("no network"));
-        assert_eq!(text_box(&app).input, written.input);
+        assert_eq!(text_box(&app).input, written);
 
-        let (request, written) = sent(&mut app);
+        let request = sent(&mut app);
         let effects = app.update(Message::Reviewed {
             request,
-            written,
             result: Ok(()),
         });
         assert!(matches!(effects[0], Effect::LoadReviews(_)));
@@ -18062,7 +18058,7 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "Because");
         assert_ne!(selected(&app, PaneId::Main), before);
-        let (request, written) = sent(&mut app);
+        let request = sent(&mut app);
         assert_eq!(selected(&app, PaneId::Main), before);
         assert!(matches!(
             &request.change,
@@ -18070,7 +18066,6 @@ diff --git a/file1 b/file1
         ));
         app.update(Message::Reviewed {
             request,
-            written,
             result: Ok(()),
         });
         assert_eq!(
@@ -18225,13 +18220,12 @@ diff --git a/file1 b/file1
                 assert_eq!(app.notice.as_deref(), Some("Say which changes you request"));
             }
             type_text(&mut app, text);
-            let (request, written) = sent(&mut app);
-            assert_eq!(written.input.text(), text);
+            assert_eq!(text_box(&app).input.text(), text);
+            let request = sent(&mut app);
             let summary = text.to_owned();
             assert_eq!(request.change, ReviewChange::Submit { verdict, summary });
             app.update(Message::Reviewed {
                 request,
-                written,
                 result: Ok(()),
             });
             assert_eq!(shown_status(&app).as_deref(), Some(toast));
