@@ -73,7 +73,7 @@ A mark beside the diff shows each comment: `●` on the line that it ends on, wh
 | Blue | Submitted, and not resolved. |
 | Grey | Resolved. |
 
-To read the comments, press `<enter>` in the diff. It starts with the one at the selection, or the next one below it, and `<left>` and `<right>` go through all of those in the diff. Each shows who wrote it and how long ago, with the replies below it. poorgit shows the Markdown source, and highlights the lines that the comment is on. The border is grey if it is resolved.
+To read the comments, press `<enter>` in the diff. It starts with the one at the selection, or the next one below it, and `<left>` and `<right>` go through all of those in the diff. Each shows who wrote it and how long ago, with the replies below it. poorgit shows the Markdown source, and highlights the lines that the comment is on. A resolved comment has a grey border.
 
 | Key | Action |
 |-----|--------|
