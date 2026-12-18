@@ -1,10 +1,12 @@
 //! What any of poorgit's frontends shows of a repository, read without a UI.
 
 pub mod branches;
+pub mod rebase;
 mod session;
 pub mod staging;
 
 pub use branches::{BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees};
+pub use rebase::{AmendTarget, IntoBranch, MergePlan, RebaseFailure, RebaseOp};
 pub use session::{Command, Event, FetchTimes, Session, Settings};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 
