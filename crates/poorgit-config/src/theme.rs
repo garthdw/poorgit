@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 /// lazygit's `gui.theme`, for the parts poorgit draws. Each setting is a list of colours and
 /// attributes, such as `[green, bold]` or `["#5ef1ff"]`; one that is left out takes cyberdream's.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ThemeConfig {
     pub active_border_color: Option<Vec<String>>,
@@ -15,6 +18,9 @@ pub struct ThemeConfig {
     pub default_fg_color: Option<Vec<String>>,
     pub cherry_picked_commit_bg_color: Option<Vec<String>>,
     pub cherry_picked_commit_fg_color: Option<Vec<String>>,
+    /// Colours, a name or `#rrggbb`, for branches by a regex on their names. The first match
+    /// in the order written counts.
+    #[schemars(with = "BTreeMap<String, String>")]
     pub branch_color_patterns: ColorPatterns,
 }
 

@@ -1,11 +1,13 @@
 //! lazygit's `keybinding` settings, as the TUI reads them from `config.yml`.
 
+use std::borrow::Cow;
 use std::fmt;
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Keybindings {
     #[serde(deserialize_with = "UniversalKeys::merged")]
@@ -20,7 +22,7 @@ pub struct Keybindings {
 }
 
 /// lazygit's `keybinding.amendAttribute`, the amend attribute menu's keys.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AmendAttributeKeys {
     pub reset_author: Keybinding,
@@ -40,7 +42,7 @@ impl Default for AmendAttributeKeys {
 
 /// lazygit's `keybinding.universal`. The deprecated `-alt` keys are folded into their main key
 /// on loading, as lazygit does, so read only the main ones.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default = "UniversalKeys::unmerged", rename_all = "camelCase")]
 pub struct UniversalKeys {
     pub quit: Keybinding,
@@ -244,7 +246,7 @@ fn merge(main: &mut Keybinding, alt: &Keybinding) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FilesKeys {
     pub toggle_tree_view: Keybinding,
@@ -290,7 +292,7 @@ impl Default for FilesKeys {
 }
 
 /// lazygit's `keybinding.branches`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BranchesKeys {
     pub checkout_branch_by_name: Keybinding,
@@ -335,7 +337,7 @@ impl Default for BranchesKeys {
 }
 
 /// lazygit's `keybinding.commits`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommitsKeys {
     pub tag_commit: Keybinding,
@@ -400,7 +402,7 @@ impl Default for CommitsKeys {
 }
 
 /// lazygit's `keybinding.commitFiles`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommitFilesKeys {
     pub checkout_commit_file: Keybinding,
@@ -415,7 +417,7 @@ impl Default for CommitFilesKeys {
 }
 
 /// lazygit's `keybinding.stash`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct StashKeys {
     pub pop_stash: Keybinding,
@@ -432,7 +434,7 @@ impl Default for StashKeys {
 }
 
 /// lazygit's `keybinding.main`: keys of the diff panes.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MainKeys {
     pub prev_hunk: Keybinding,
@@ -496,6 +498,20 @@ fn keys(labels: &[&str]) -> Keybinding {
 impl<'de> Deserialize<'de> for Keybinding {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(LabelsVisitor)
+    }
+}
+
+impl JsonSchema for Keybinding {
+    fn schema_name() -> Cow<'static, str> {
+        "Keybinding".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let label = json_schema!({ "type": ["string", "integer"] });
+        json_schema!({
+            "description": "A key such as `q` or `<ctrl+s>`, a list of keys, or `<disabled>`.",
+            "anyOf": [label, { "type": "array", "items": label }]
+        })
     }
 }
 
@@ -706,6 +722,25 @@ mod tests {
 
     fn char_key(character: char) -> Key {
         Key::new(KeyCode::Char(character))
+    }
+
+    /// The schema is generated here, where the keybindings are known. Run with `UPDATE_DOCS=1`
+    /// to write it after changing a setting.
+    #[test]
+    fn documents_the_config_schema() -> Result<()> {
+        let schema = poorgit_config::json_schema::<Keybindings>();
+        let generated = serde_json::to_string_pretty(&schema)? + "\n";
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs-site/static/schema/config.json"
+        );
+        if std::env::var_os("UPDATE_DOCS").is_some() {
+            std::fs::write(path, generated)?;
+        } else {
+            let published = std::fs::read_to_string(path).unwrap_or_default();
+            assert!(published == generated, "run with UPDATE_DOCS=1");
+        }
+        Ok(())
     }
 
     #[test]

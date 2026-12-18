@@ -57,10 +57,16 @@ python3 -I scripts/ansi2svg.py after.txt after.svg
 rsvg-convert -z 1.5 after.svg -o after.png    # brew install librsvg
 ```
 
-## Update the keybindings page
+## Update the keybindings page and the config schema
 
 A test fails when [Keybindings](../keybindings.md) doesn't match the default keys. Write the page again with:
 
 ```sh
 UPDATE_DOCS=1 cargo test -p poorgit-ui documents_the_default_keybindings
+```
+
+Another fails when `docs-site/static/schema/config.json`, the schema that the docs site publishes for `config.yml`, doesn't match the config types. The schema comes from those types, their doc comments and `crates/poorgit-config/src/lazygit_settings.txt`, so write it again after changing a setting or running `scripts/lazygit-settings.sh`:
+
+```sh
+UPDATE_DOCS=1 cargo test -p poorgit-ui documents_the_config_schema
 ```

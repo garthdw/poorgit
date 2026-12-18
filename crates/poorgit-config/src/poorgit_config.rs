@@ -2,8 +2,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use schemars::generate::SchemaSettings;
+use schemars::transform::RecursiveTransform;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
+use serde_json::{Value, json};
 
 mod app_state;
 mod os;
@@ -17,8 +21,9 @@ pub use theme::{Background, ColorPatterns, ThemeConfig};
 ///
 /// `keybinding` is the frontend's: the TUI reads lazygit's keys into its own type, and a frontend
 /// without keys skips the section.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
+#[schemars(bound = "K: JsonSchema + Default")]
 pub struct Config<K = IgnoredAny> {
     pub gui: Gui,
     pub git: Git,
@@ -34,7 +39,7 @@ pub struct Config<K = IgnoredAny> {
     pub agents: Vec<AgentCommand>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct AgentCommand {
     pub name: String,
     /// Run in the user's shell, with the comment on its stdin.
@@ -56,7 +61,7 @@ impl<K: Default> Default for Config<K> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Gui {
     pub show_file_tree: bool,
@@ -121,8 +126,9 @@ pub struct Gui {
     pub commit_length: CommitLength,
     /// How much of each commit's hash the commits panel shows; at 0 or below, `*` in its place.
     pub commit_hash_length: i32,
-    /// The Nerd Fonts version whose icons to show, `None` for none.
+    /// The Nerd Fonts version whose icons to show, or empty for none.
     #[serde(deserialize_with = "nerd_fonts_version")]
+    #[schemars(schema_with = "nerd_fonts_version_schema")]
     pub nerd_fonts_version: Option<NerdFontsVersion>,
     /// lazygit's deprecated way of showing Nerd Fonts 2's icons.
     pub show_icons: bool,
@@ -149,6 +155,10 @@ fn nerd_fonts_version<'de, D: serde::Deserializer<'de>>(
             "Unsupported nerdFontVersion {version}"
         ))),
     }
+}
+
+fn nerd_fonts_version_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "string", "enum": ["", "2", "3"] })
 }
 
 impl Gui {
@@ -207,7 +217,7 @@ impl Default for Gui {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommitLength {
     /// Whether the commit summary's title counts its characters.
@@ -221,7 +231,7 @@ impl Default for CommitLength {
 }
 
 /// How a view scrolls as the selection steps towards its edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ScrollOffBehavior {
     /// A row at a time, keeping `gui.scrollOffMargin` rows beyond the selection.
@@ -232,7 +242,7 @@ pub enum ScrollOffBehavior {
 }
 
 /// What a filtered list shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum FilterMode {
     /// The items with each word of the filter.
@@ -243,7 +253,7 @@ pub enum FilterMode {
 }
 
 /// How the staged and unstaged panes share the main window when both show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum MainPanelSplitMode {
     /// Side by side where the window is wide or short enough, else stacked.
@@ -255,7 +265,7 @@ pub enum MainPanelSplitMode {
     Vertical,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SplitDiff {
     /// Only the sides that have changes.
@@ -264,7 +274,7 @@ pub enum SplitDiff {
     Always,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum FileTreeSortOrder {
     #[default]
@@ -273,7 +283,7 @@ pub enum FileTreeSortOrder {
     FoldersFirst,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Git {
     /// The git to run, by its path or its name on `PATH`, or empty for the one poorgit finds.
@@ -309,7 +319,7 @@ pub struct Git {
 }
 
 /// lazygit's `git.merging`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Merging {
     /// Extra arguments for `git merge`, such as `--no-ff`.
@@ -350,7 +360,7 @@ impl Default for Git {
 }
 
 /// An entry of lazygit's `git.diffRenderers`, as `docs/diff-renderers.md` describes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DiffRenderer {
     #[serde(rename = "type")]
@@ -370,8 +380,9 @@ pub struct DiffRenderer {
 
 /// How far a selected row's background goes from a renderer's colour towards the selection's,
 /// in percent: at 0 the renderer's stays, and the selection shows only where it gave none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(try_from = "u8")]
+#[schemars(extend("maximum" = 100))]
 pub struct SelectionBlend(u8);
 
 impl SelectionBlend {
@@ -412,7 +423,7 @@ impl DiffRenderer {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum DiffRendererKind {
     /// Run as `GIT_PAGER`, reading git's diff on stdin.
@@ -425,7 +436,7 @@ pub enum DiffRendererKind {
 }
 
 /// What a `stdinFilter` wants git's `--color` to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ColorArg {
     #[default]
@@ -433,7 +444,7 @@ pub enum ColorArg {
     Never,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Refresher {
     /// Seconds between refreshes.
@@ -530,6 +541,76 @@ pub fn parse<K: DeserializeOwned + Default>(yaml: &str) -> Result<Loaded<K>> {
         config,
         unknown_keys,
     })
+}
+
+/// The JSON schema of `config.yml`, with `K` the frontend's keybindings, as the docs site publishes
+/// it. It forbids settings neither poorgit nor lazygit has, as lazygit's own schema does, and lists
+/// lazygit's others as deprecated, so that a config copied from lazygit checks without errors.
+pub fn json_schema<K: JsonSchema + Default>() -> Value {
+    let mut schema = SchemaSettings::draft2020_12()
+        .with_transform(RecursiveTransform(|schema: &mut Schema| {
+            if schema.get("properties").is_some() {
+                schema.insert("additionalProperties".into(), false.into());
+            }
+        }))
+        .into_generator()
+        .into_root_schema_for::<Config<K>>();
+    schema.insert(
+        "$id".into(),
+        "https://docs.dewet.dev/poorgit/schema/config.json".into(),
+    );
+    schema.insert("title".into(), "poorgit's config.yml".into());
+    schema.insert(
+        "description".into(),
+        "poorgit's settings, under lazygit's names and with its defaults.".into(),
+    );
+    let mut schema = schema.to_value();
+    // Sorted, a setting comes before those under it, which its empty schema then admits.
+    for setting in LAZYGIT_SETTINGS.lines() {
+        let (parent, key) = setting.rsplit_once('.').unwrap_or(("", setting));
+        let properties = properties_pointer(&schema, parent)
+            .and_then(|pointer| schema.pointer_mut(&pointer))
+            .and_then(Value::as_object_mut);
+        if let Some(properties) = properties {
+            properties.entry(key).or_insert_with(|| {
+                let message = "A lazygit setting that poorgit skips.";
+                // yaml-language-server ignores the standard `deprecated`: it warns with
+                // `deprecationMessage`, and leaves the setting out of completions.
+                json!({
+                    "description": message,
+                    "deprecated": true,
+                    "deprecationMessage": message,
+                })
+            });
+        }
+    }
+    schema
+}
+
+/// The JSON pointer to the `properties` of the object at the dotted `path`, where `*` is a list's
+/// item, if the schema lists them.
+fn properties_pointer(schema: &Value, path: &str) -> Option<String> {
+    let mut pointer = String::new();
+    for segment in path.split('.').filter(|segment| !segment.is_empty()) {
+        pointer = resolve_reference(schema, pointer)?;
+        if segment == "*" {
+            pointer.push_str("/items");
+        } else {
+            pointer.push_str("/properties/");
+            pointer.push_str(segment);
+        }
+    }
+    let pointer = resolve_reference(schema, pointer)? + "/properties";
+    schema.pointer(&pointer).is_some().then_some(pointer)
+}
+
+/// Where the `$ref` of the schema at `pointer` points, or `pointer` without one.
+fn resolve_reference(schema: &Value, pointer: String) -> Option<String> {
+    let node = schema.pointer(&pointer)?;
+    match node.get("$ref").and_then(Value::as_str) {
+        Some(reference) => Some(reference.strip_prefix('#')?.to_owned()),
+        None => Some(pointer),
+    }
 }
 
 #[cfg(test)]
@@ -695,6 +776,25 @@ mod tests {
         assert!(!loaded.config.gui.show_file_tree);
         assert_eq!(loaded.unknown_keys, ["gui.notASetting", "nonsense"]);
         Ok(())
+    }
+
+    #[test]
+    fn schema_deprecates_lazygits_other_settings_and_forbids_the_rest() {
+        let schema = json_schema::<()>();
+        let at = |pointer: &str| schema.pointer(pointer).cloned().unwrap_or_default();
+        assert_eq!(at("/$defs/Gui/properties/language/deprecated"), true);
+        assert_eq!(
+            at("/$defs/Gui/properties/showFileTree/deprecated"),
+            Value::Null
+        );
+        assert_eq!(at("/properties/customCommands/deprecated"), true);
+        assert_eq!(
+            at("/properties/customCommands/properties"),
+            Value::Null,
+            "a deprecated setting takes anything under it"
+        );
+        assert_eq!(at("/$defs/Gui/additionalProperties"), false);
+        assert_eq!(at("/additionalProperties"), false);
     }
 
     #[test]

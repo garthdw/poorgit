@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Lists every setting lazygit has, from the fork's config schema, so that poorgit-config warns
-# only about settings lazygit lacks too. Rerun after updating the fork.
+# only about settings lazygit lacks too, and poorgit's schema lists the rest as deprecated. Rerun
+# after updating the fork, then `just docs-schema`.
 set -euo pipefail
 
 lazygit="${LAZYGIT:?set it to a checkout of github.com/garthdw/lazygit}"
