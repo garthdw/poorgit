@@ -1,3 +1,4 @@
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, stdout};
 use std::path::{Path, PathBuf};
@@ -16,35 +17,22 @@ use crossterm::execute;
 use crossterm::style::Stylize as _;
 use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
-use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::rebase::{patch_text, sequence_editor, signs_in_terminal};
-use poorgit_core::{
-    Command, Event as CoreEvent, FetchTimes, RebaseFailure, RebaseOp, Session, Settings, TagOp,
-};
-use poorgit_diff::FileLines;
-use poorgit_git::DiffSide;
-use poorgit_git::bstr::{BStr, ByteSlice};
-use poorgit_git::command_log::Logged;
-use poorgit_git::{Commands, GitCommand, Repo, TodoChange, TodoCommand, TodoEdit};
+use poorgit_core::{Command, CommitOp, Event as CoreEvent, FetchTimes, Session, Settings};
+use poorgit_git::bstr::ByteSlice;
+use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
-use poorgit_renderer::{
-    Consumers, ConsumersValues, Render, Update, Values, consumers_command, diff_options,
-    run_consumers_command, speaks_osc1717,
-};
 use ratatui::DefaultTerminal;
 use ratatui::layout::Size;
 use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-use crate::app::{
-    App, CommentOn, DiffRequest, Effect, Message, Mouse, OfDiff, Source, Version, commit_status,
-};
-use crate::consumers::ConsumersRequest;
+use crate::app::{App, Effect, Message, Mouse, OfDiff, Panel, Version, commit_status};
 use crate::images::Images;
 use crate::pane::PaneId;
+use crate::popup::MessageFor;
 use crate::view;
 
 /// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.
@@ -164,7 +152,12 @@ async fn event_loop(
     state_path: Option<PathBuf>,
 ) -> Result<()> {
     let (channel, mut receiver) = mpsc::unbounded_channel();
-    let sender = Sender { channel, repo: 0 };
+    let (terminal_channel, mut terminal_requests) = mpsc::unbounded_channel();
+    let sender = Sender {
+        channel,
+        terminal: terminal_channel,
+        repo: 0,
+    };
     poorgit_git::command_log::set({
         let sender = sender.clone();
         move |logged| send(&sender, Message::CommandLogged(logged))
@@ -190,9 +183,9 @@ async fn event_loop(
     let prompt_to_return = app.config.prompt_to_return_from_subprocess;
     // Events that change nothing, such as the pointer moving, draw no frame.
     let mut redraw = true;
+    let mut resumed = false;
     let mut images = Images::default();
     loop {
-        let mut resumed = false;
         // A repository opened in place of this one starts as poorgit does.
         let mut opened_effects = Vec::new();
         for effect in effects.drain(..) {
@@ -230,115 +223,6 @@ async fn event_loop(
                     }
                     Err(error) => app.notice = Some(error_text(error)),
                 },
-                Effect::Commit { .. }
-                | Effect::Amend
-                | Effect::CommitInEditor
-                | Effect::RewordHeadInEditor
-                | Effect::RewordInEditor { .. }
-                | Effect::MergeTool => match runner.commit_command(&effect) {
-                    Ok((command, true)) => {
-                        let status = commit_status(&effect);
-                        let result;
-                        (events, result) = suspended(
-                            events,
-                            mouse_events,
-                            runner.commit_in_terminal(command, prompt_to_return),
-                        )
-                        .await?;
-                        resumed = true;
-                        send(&runner.sender, Message::Committed { status, result });
-                    }
-                    Ok((command, false)) => {
-                        let hook = match &effect {
-                            Effect::Commit {
-                                skip_hooks: true, ..
-                            } => None,
-                            _ => Some("pre-commit"),
-                        };
-                        runner.commit_in_background(command, commit_status(&effect), hook);
-                    }
-                    Err(error) => {
-                        let status = commit_status(&effect);
-                        let result = Err(error_text(error));
-                        send(&runner.sender, Message::Committed { status, result });
-                    }
-                },
-                // As lazygit's `WithGpgHandling`: a reword git signs needs the terminal for the
-                // passphrase, as a commit does.
-                Effect::Rebase {
-                    op:
-                        RebaseOp::RewordHead {
-                            hash,
-                            summary,
-                            description,
-                        },
-                    ..
-                } => {
-                    let in_terminal = {
-                        let repo = lock(runner.session.repo());
-                        signs_in_terminal(&runner.git, || repo.signs_commits()).map(|signs| {
-                            signs.then(|| repo.reword_head_command(&summary, &description))
-                        })
-                    };
-                    let op = RebaseOp::RewordHead {
-                        hash,
-                        summary,
-                        description,
-                    };
-                    match in_terminal {
-                        Ok(Some(command)) => {
-                            let action = op.action();
-                            send(&runner.sender, Message::ActionStarted(action));
-                            let result;
-                            (events, result) = suspended(
-                                events,
-                                mouse_events,
-                                runner.commit_in_terminal(command, prompt_to_return),
-                            )
-                            .await?;
-                            resumed = true;
-                            let result = result.map_err(RebaseFailure::Failed);
-                            send(&runner.sender, Message::Rebased { op, result });
-                        }
-                        Ok(None) => runner.run(Effect::Rebase {
-                            op,
-                            accepted: Vec::new(),
-                        }),
-                        Err(error) => {
-                            let result = Err(error.into());
-                            send(&runner.sender, Message::Rebased { op, result });
-                        }
-                    }
-                }
-                // As lazygit's `WithGpgHandling`: a tag git signs needs the terminal for the
-                // passphrase, as a commit does.
-                Effect::Tag(TagOp::Create { name, at, message }) => {
-                    let in_terminal = {
-                        let repo = lock(runner.session.repo());
-                        signs_in_terminal(&runner.git, || repo.signs_tags()).map(|signs| {
-                            signs.then(|| repo.create_tag_command(&name, at.as_deref(), &message))
-                        })
-                    };
-                    let op = TagOp::Create { name, at, message };
-                    match in_terminal {
-                        Ok(Some(command)) => {
-                            let result;
-                            (events, result) = suspended(
-                                events,
-                                mouse_events,
-                                runner.commit_in_terminal(command, prompt_to_return),
-                            )
-                            .await?;
-                            resumed = true;
-                            send(&runner.sender, Message::TagDone { op, result });
-                        }
-                        Ok(None) => runner.run(Effect::Tag(op)),
-                        Err(error) => {
-                            let result = Err(error_text(error));
-                            send(&runner.sender, Message::TagDone { op, result });
-                        }
-                    }
-                }
                 effect => runner.run(effect),
             }
         }
@@ -363,6 +247,7 @@ async fn event_loop(
             // Only once nothing on screen shows them, so that none is seen to go.
             images.free_others(&mut stdout(), app.shown_images())?;
             redraw = false;
+            resumed = false;
         }
         let message = tokio::select! {
             event = events.next() => match event {
@@ -381,6 +266,21 @@ async fn event_loop(
                 Some(Err(error)) => return Err(error).context("reading terminal events"),
                 None => return Ok(()),
             },
+            Some((repo, command)) = terminal_requests.recv() => {
+                if repo != runner.sender.repo {
+                    continue;
+                }
+                let result;
+                (events, result) = suspended(
+                    events,
+                    mouse_events,
+                    run_git_in_terminal(command, prompt_to_return),
+                )
+                .await?;
+                resumed = true;
+                runner.session.send(Command::TerminalFinished(result));
+                continue;
+            }
             Some((repo, message)) = receiver.recv() => {
                 if repo != runner.sender.repo && !matches!(message, Message::CommandLogged(_)) {
                     continue;
@@ -422,43 +322,31 @@ struct Runner {
     /// through a refresh or a commit's hooks.
     commands: Commands,
     sender: Sender,
-    /// The git settings, which the diff's context and whitespace toggles change as it runs.
-    git: Arc<config::Git>,
     os: Arc<config::Os>,
-    /// `agents`.
-    agents: Arc<[config::AgentCommand]>,
-    background: Background,
-    /// `gui.tabWidth`, for the renders.
-    tab_width: u16,
-    /// `gui.wrapLinesInDiffView`.
-    wrap_diffs: bool,
-    renders: Arc<Mutex<Renders>>,
+    /// UI-only context for in-flight core reads that carry none in `poorgit-core`.
+    pending: Arc<Mutex<Pending>>,
     /// `state.yml`, or `None` to remember nothing.
     state_path: Option<PathBuf>,
 }
 
-/// The render each pane is reading.
 #[derive(Default)]
-struct Renders {
-    main: RenderSlot,
-    secondary: RenderSlot,
+struct Pending {
+    commit_messages: HashMap<String, VecDeque<MessageFor>>,
+    commit_files: HashMap<String, VecDeque<(Panel, bool)>>,
 }
 
-impl Renders {
-    fn slot(&mut self, pane: PaneId) -> &mut RenderSlot {
-        match pane {
-            PaneId::Main => &mut self.main,
-            PaneId::Secondary => &mut self.secondary,
-        }
+fn pane_slot(pane: PaneId) -> usize {
+    match pane {
+        PaneId::Main => 0,
+        PaneId::Secondary => 1,
     }
 }
 
-/// A pane's render. One that finishes starting after a newer one was asked for is stopped rather
-/// than kept.
-#[derive(Default)]
-struct RenderSlot {
-    generation: u64,
-    current: Option<Render>,
+fn slot_pane(slot: usize) -> PaneId {
+    match slot {
+        0 => PaneId::Main,
+        _ => PaneId::Secondary,
+    }
 }
 
 impl Runner {
@@ -475,21 +363,29 @@ impl Runner {
             refresher: config.refresher.clone(),
             forges,
             pull_request_cache: pull_request::Cache::new(),
-        };
-        let fetched = FetchTimes::default();
-        Self {
-            commands: repo.commands(),
-            session: open_session(repo, settings.clone(), fetched.clone(), &sender),
-            settings,
-            fetched,
-            sender,
-            git: Arc::new(config.git.clone()),
-            os: Arc::new(config.os.clone()),
-            agents: config.agents.clone().into(),
+            agents: config.agents.clone(),
             background,
             tab_width: config.gui.tab_width,
             wrap_diffs: config.gui.wrap_lines_in_diff_view,
-            renders: Arc::default(),
+        };
+        let fetched = FetchTimes::default();
+        let os = Arc::new(config.os.clone());
+        let pending = Arc::default();
+        Self {
+            commands: repo.commands(),
+            session: open_session(
+                repo,
+                settings.clone(),
+                fetched.clone(),
+                &sender,
+                os.clone(),
+                Arc::clone(&pending),
+            ),
+            settings,
+            fetched,
+            sender,
+            os,
+            pending,
             state_path,
         }
     }
@@ -498,24 +394,15 @@ impl Runner {
     fn open(&mut self, repo: Repo) {
         self.commands = repo.commands();
         self.sender = self.sender.next();
+        self.pending = Arc::default();
         self.session = open_session(
             repo,
             self.settings.clone(),
             self.fetched.clone(),
             &self.sender,
+            self.os.clone(),
+            Arc::clone(&self.pending),
         );
-    }
-
-    /// Runs `job` on a blocking thread with the repository locked, and sends the message it
-    /// gives once the lock is released.
-    fn with_repo(&self, job: impl FnOnce(&Repo, &config::Git) -> Message + Send + 'static) {
-        let repo = self.session.repo().clone();
-        let sender = self.sender.clone();
-        let git = self.git.clone();
-        tokio::task::spawn_blocking(move || {
-            let message = job(&lock(&repo), &git);
-            send(&sender, message);
-        });
     }
 
     fn send_after(&self, delay: Duration, message: Message) {
@@ -533,11 +420,10 @@ impl Runner {
             Effect::DiffOptions {
                 context,
                 ignore_whitespace,
-            } => {
-                let git = Arc::make_mut(&mut self.git);
-                git.diff_context_size = context;
-                git.ignore_whitespace_in_diff_view = ignore_whitespace;
-            }
+            } => self.session.send(Command::SetDiffOptions {
+                context,
+                ignore_whitespace,
+            }),
             Effect::Autoscroll(tick) => {
                 self.send_after(tick.after, Message::Autoscroll(tick.generation))
             }
@@ -554,10 +440,7 @@ impl Runner {
                 self.session
                     .send(Command::AddWorktree { path, base, branch });
             }
-            Effect::Undo { step, redo } => self.with_repo(move |repo, _| {
-                let result = repo.take_undo_step(&step, redo).map_err(error_text);
-                Message::Undone { redo, result }
-            }),
+            Effect::Undo { step, redo } => self.session.send(Command::Undo { step, redo }),
             Effect::Remote(op) => self.session.send(Command::Remote(op)),
             Effect::LoadBranchCommits { of, limit, reload } => {
                 self.session
@@ -594,95 +477,50 @@ impl Runner {
                 self.session
                     .send(Command::ResolveConflict { path, resolution });
             }
-            Effect::LoadCommitMessage { hash, then } => self.with_repo(move |repo, _| {
-                let result = repo.commit_message(&hash).map_err(error_text);
-                Message::CommitMessageLoaded { hash, then, result }
-            }),
+            Effect::LoadCommitMessage { hash, then } => {
+                lock(&self.pending)
+                    .commit_messages
+                    .entry(hash.clone())
+                    .or_default()
+                    .push_back(then);
+                self.session.send(Command::LoadCommitMessage(hash));
+            }
             Effect::LoadCommitFiles {
                 panel,
                 hash,
                 reload,
-            } => self.with_repo(move |repo, git| {
-                let result = repo
-                    .commit_files(&hash, git.rename_similarity_threshold)
-                    .map_err(error_text);
-                Message::CommitFilesLoaded {
-                    panel,
-                    hash,
-                    reload,
-                    result,
-                }
-            }),
+            } => {
+                lock(&self.pending)
+                    .commit_files
+                    .entry(hash.clone())
+                    .or_default()
+                    .push_back((panel, reload));
+                self.session.send(Command::LoadCommitFiles(hash));
+            }
             Effect::Render {
                 pane,
                 request,
                 rows_wanted,
             } => {
-                let generation = {
-                    let mut renders = lock(&self.renders);
-                    let slot = renders.slot(pane);
-                    slot.generation += 1;
-                    slot.current = None;
-                    slot.generation
-                };
                 let slow = Message::RenderSlow {
                     pane,
                     request: request.clone(),
                 };
                 self.send_after(LOADING_DELAY, slow);
-                let commands = self.commands.clone();
-                let sender = self.sender.clone();
-                let git = self.git.clone();
-                let values = Values {
-                    width: request.columns,
-                    height: request.rows,
-                    tab_width: self.tab_width,
-                    wrap: request.wraps(self.wrap_diffs),
-                    background: self.background,
-                    diff_context: git.diff_context_size,
-                };
-                let renders = self.renders.clone();
-                tokio::task::spawn_blocking(move || {
-                    match start_render(
-                        pane,
-                        &commands,
-                        &git,
-                        &values,
-                        &request,
-                        rows_wanted,
-                        &sender,
-                    ) {
-                        Ok(render) => {
-                            let mut renders = lock(&renders);
-                            let slot = renders.slot(pane);
-                            if slot.generation == generation {
-                                slot.current = Some(render);
-                            }
-                        }
-                        Err(error) => {
-                            let update = Err(error_text(error));
-                            send(
-                                &sender,
-                                Message::Rendered {
-                                    pane,
-                                    request,
-                                    update,
-                                },
-                            );
-                        }
-                    }
+                self.session.send(Command::Render {
+                    slot: pane_slot(pane),
+                    request,
+                    rows_wanted,
                 });
             }
             Effect::ReadRender { pane, rows } => {
-                if let Some(render) = &lock(&self.renders).slot(pane).current {
-                    render.read_until(rows);
-                }
+                self.session.send(Command::ReadRender {
+                    slot: pane_slot(pane),
+                    rows,
+                });
             }
             Effect::StopRender(pane) => {
-                let mut renders = lock(&self.renders);
-                let slot = renders.slot(pane);
-                slot.generation += 1;
-                slot.current = None;
+                self.session.send(Command::StopRender(pane_slot(pane)));
             }
             Effect::Stage(files) => self.session.send(Command::Stage(files)),
             Effect::StageEntities { renderer, stagings } => {
@@ -717,51 +555,16 @@ impl Runner {
                 }
             }
             Effect::OpenLink(link) => run_in_background(&self.sender, self.os.open_link(&link)),
-            Effect::CopyPatch(patch) => {
-                let os = self.os.clone();
-                self.with_repo(move |repo, git| {
-                    let result = patch_text(repo, git, &patch, false)
-                        .and_then(|text| copy_to_clipboard(&os, &text))
-                        .map_err(error_text);
-                    Message::Copied {
-                        what: "Patch",
-                        result,
-                    }
-                });
+            Effect::CopyPatch(patch) => self.session.send(Command::BuildPatch(patch)),
+            Effect::WriteComment { on, text } => {
+                self.session.send(Command::WriteComment { on, text });
             }
-            Effect::WriteComment { on, text } => self.with_repo(move |repo, git| {
-                Message::CommentWritten(write_comment(repo, git, &on, text).map_err(error_text))
-            }),
             Effect::FindAgents { comment, worktrees } => {
-                let commands = self.agents.clone();
-                let sender = self.sender.clone();
-                spawn_detached(move || {
-                    let mut found = poorgit_agents::find(&comment.workdir, &worktrees);
-                    found.agents.extend(commands.iter().map(|agent| Agent {
-                        name: agent.name.clone(),
-                        cwd: comment.workdir.clone(),
-                        place: Place::Worktree,
-                        status: None,
-                        via: Via::Command(agent.command.clone()),
-                    }));
-                    found.agents.sort_by_key(|agent| agent.place);
-                    send(&sender, Message::AgentsFound { comment, found });
-                });
+                self.session
+                    .send(Command::FindAgents { comment, worktrees });
             }
             Effect::SendComment { agent, comment } => {
-                let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
-                    let to = agent.name;
-                    send(
-                        &sender,
-                        Message::CommentSent {
-                            comment,
-                            to,
-                            result,
-                        },
-                    );
-                });
+                self.session.send(Command::SendComment { agent, comment });
             }
             Effect::Copy { text, what } => {
                 let os = self.os.clone();
@@ -802,115 +605,58 @@ impl Runner {
             Effect::SetGithubBaseRemote(remote) => {
                 self.session.send(Command::SetGithubBaseRemote(remote));
             }
-            // Run by the event loop, which can hand them the terminal or replace the repository.
-            Effect::RunEditor(_)
-            | Effect::Commit { .. }
-            | Effect::Amend
-            | Effect::CommitInEditor
-            | Effect::RewordHeadInEditor
-            | Effect::RewordInEditor { .. }
-            | Effect::MergeTool
-            | Effect::OpenRepo { .. } => {}
-            Effect::Probe(renderer) => {
-                let sender = self.sender.clone();
-                let git = self.git.clone();
-                spawn_detached(move || {
-                    let speaks = git.diff_renderers.get(renderer).is_some_and(speaks_osc1717);
-                    send(&sender, Message::Probed { renderer, speaks });
-                });
-            }
-            Effect::FindConsumers(request) => {
-                let workdir = self.commands.workdir().to_owned();
-                let sender = self.sender.clone();
-                let git = self.git.clone();
-                spawn_detached(move || {
-                    let report = find_consumers(&git, &workdir, &request).map_err(error_text);
-                    send(&sender, Message::FoundConsumers { request, report });
-                });
-            }
-        }
-    }
-}
-
-impl Runner {
-    /// The git command a commit effect runs, and whether it needs the terminal: for git's
-    /// editor, or as lazygit has it, for a passphrase when git signs the commit, unless
-    /// `git.overrideGpg`.
-    fn commit_command(&self, effect: &Effect) -> Result<(GitCommand, bool)> {
-        let repo = lock(self.session.repo());
-        let signs = || signs_in_terminal(&self.git, || repo.signs_commits());
-        Ok(match effect {
             Effect::Commit {
                 summary,
                 description,
                 skip_hooks,
-            } => (
-                repo.commit_command(summary, description, *skip_hooks),
-                signs()?,
-            ),
-            Effect::Amend => (repo.amend_command(), signs()?),
-            Effect::RewordHeadInEditor => (repo.reword_head_in_editor_command(), true),
-            Effect::MergeTool => (repo.mergetool_command(), true),
+            } => self.session.send(Command::Commit(CommitOp::Commit {
+                summary,
+                description,
+                skip_hooks,
+            })),
+            Effect::Amend => self.session.send(Command::Commit(CommitOp::Amend)),
+            Effect::CommitInEditor => self.session.send(Command::Commit(CommitOp::InEditor)),
+            Effect::RewordHeadInEditor => {
+                self.session
+                    .send(Command::Commit(CommitOp::RewordHeadInEditor));
+            }
             Effect::RewordInEditor { base, hash } => {
-                let reword =
-                    TodoEdit::Change(vec![TodoChange::new(hash.clone(), TodoCommand::Reword)]);
-                (
-                    repo.rebase_in_editor_command(&sequence_editor()?, base.as_deref(), &reword)?,
-                    true,
-                )
+                self.session
+                    .send(Command::Commit(CommitOp::RewordInEditor { base, hash }));
             }
-            _ => (repo.commit_in_editor_command(), true),
-        })
+            Effect::MergeTool => self.session.send(Command::Commit(CommitOp::MergeTool)),
+            // Run by the event loop, which can hand them the terminal or replace the repository.
+            Effect::RunEditor(_) | Effect::OpenRepo { .. } => {}
+            Effect::Probe(renderer) => self.session.send(Command::ProbeRenderer(renderer)),
+            Effect::FindConsumers(request) => self.session.send(Command::FindConsumers(request)),
+        }
     }
+}
 
-    /// Runs `command`, which runs `hook` if given, without the terminal, holding the repository
-    /// so that a refresh doesn't take the index's lock from under it.
-    fn commit_in_background(
-        &self,
-        command: GitCommand,
-        status: Option<&'static str>,
-        hook: Option<&'static str>,
-    ) {
-        let repo = self.session.repo().clone();
-        let sender = self.sender.clone();
-        tokio::task::spawn_blocking(move || {
-            let repo = lock(&repo);
-            let hooked = hook.is_some_and(|hook| has_hook(&sender, &repo, hook));
-            let result = showing_hook(&sender, hooked, || command.run()).map_err(error_text);
-            send(&sender, Message::Committed { status, result });
-        });
-    }
-
-    /// Runs `command` in the terminal, as lazygit's `runSubprocess` does: shown first, and
-    /// followed by a wait for enter so that its output can be read, always if it fails.
-    async fn commit_in_terminal(
-        &self,
-        command: GitCommand,
-        prompt_to_return: bool,
-    ) -> Result<(), String> {
-        let repo = self.session.repo().clone();
-        tokio::task::spawn_blocking(move || {
-            let _repo = lock(&repo);
-            println!("\n{}\n", format!("+ {}", command.display()).blue());
-            command.log();
-            let status = command.std_command().status();
-            let succeeded = status.as_ref().is_ok_and(std::process::ExitStatus::success);
-            if prompt_to_return || !succeeded {
-                print!("\n{}", "Press enter to return to poorgit".green());
-                std::io::Write::flush(&mut stdout()).map_err(|error| error.to_string())?;
-                std::io::stdin()
-                    .read_line(&mut String::new())
-                    .map_err(|error| error.to_string())?;
-            }
-            match status {
-                Ok(status) if status.success() => Ok(()),
-                Ok(status) => Err(format!("{} failed: {status}", command.display())),
-                Err(error) => Err(format!("couldn't run {}: {error}", command.display())),
-            }
-        })
-        .await
-        .map_err(|error| error.to_string())?
-    }
+/// Runs `command` in the terminal, as lazygit's `runSubprocess` does: shown first, and followed by
+/// a wait for enter so that its output can be read, always if it fails. The session holds the
+/// repository lock meanwhile.
+async fn run_git_in_terminal(command: GitCommand, prompt_to_return: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        println!("\n{}\n", format!("+ {}", command.display()).blue());
+        command.log();
+        let status = command.std_command().status();
+        let succeeded = status.as_ref().is_ok_and(std::process::ExitStatus::success);
+        if prompt_to_return || !succeeded {
+            print!("\n{}", "Press enter to return to poorgit".green());
+            std::io::Write::flush(&mut stdout()).map_err(|error| error.to_string())?;
+            std::io::stdin()
+                .read_line(&mut String::new())
+                .map_err(|error| error.to_string())?;
+        }
+        match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("{} failed: {status}", command.display())),
+            Err(error) => Err(format!("couldn't run {}: {error}", command.display())),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// The command that opens `paths`, which are relative to the working tree unless absolute. It is
@@ -1025,7 +771,14 @@ fn error_text(error: anyhow::Error) -> String {
 }
 
 /// Opens `repo`'s session, whose events go to the event loop through `sender`.
-fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Sender) -> Session {
+fn open_session(
+    repo: Repo,
+    settings: Settings,
+    fetched: FetchTimes,
+    sender: &Sender,
+    os: Arc<config::Os>,
+    pending: Arc<Mutex<Pending>>,
+) -> Session {
     let sender = sender.clone();
     Session::open(repo, settings, fetched, move |event| {
         let message = match event {
@@ -1104,6 +857,75 @@ fn open_session(repo: Repo, settings: Settings, fetched: FetchTimes, sender: &Se
             CoreEvent::CommentDeleted(result) => Message::CommentDeleted(result),
             CoreEvent::Reviewed { request, result } => Message::Reviewed { request, result },
             CoreEvent::GithubBaseRemoteSet(result) => Message::GithubBaseRemoteSet(result),
+            CoreEvent::TerminalRequested(command) => {
+                if sender.terminal.send((sender.repo, command)).is_err() {
+                    // UI already exited.
+                }
+                return;
+            }
+            CoreEvent::Committed { op, result } => Message::Committed {
+                status: commit_status(&op),
+                result,
+            },
+            CoreEvent::Undone { redo, result } => Message::Undone { redo, result },
+            CoreEvent::CommitMessageLoaded { hash, result } => {
+                let Some(then) = lock(&pending)
+                    .commit_messages
+                    .get_mut(&hash)
+                    .and_then(VecDeque::pop_front)
+                else {
+                    return;
+                };
+                Message::CommitMessageLoaded { hash, then, result }
+            }
+            CoreEvent::CommitFilesLoaded { hash, result } => {
+                let Some((panel, reload)) = lock(&pending)
+                    .commit_files
+                    .get_mut(&hash)
+                    .and_then(VecDeque::pop_front)
+                else {
+                    return;
+                };
+                Message::CommitFilesLoaded {
+                    panel,
+                    hash,
+                    reload,
+                    result,
+                }
+            }
+            CoreEvent::PatchBuilt(result) => {
+                let result =
+                    result.and_then(|text| copy_to_clipboard(&os, &text).map_err(error_text));
+                Message::Copied {
+                    what: "Patch",
+                    result,
+                }
+            }
+            CoreEvent::Rendered {
+                slot,
+                request,
+                update,
+            } => Message::Rendered {
+                pane: slot_pane(slot),
+                request,
+                update,
+            },
+            CoreEvent::RenderNotice(notice) => Message::Notice(notice),
+            CoreEvent::RendererProbed { renderer, speaks } => Message::Probed { renderer, speaks },
+            CoreEvent::ConsumersFound { request, report } => {
+                Message::FoundConsumers { request, report }
+            }
+            CoreEvent::CommentWritten(result) => Message::CommentWritten(result),
+            CoreEvent::AgentsFound { comment, found } => Message::AgentsFound { comment, found },
+            CoreEvent::CommentSent {
+                comment,
+                to,
+                result,
+            } => Message::CommentSent {
+                comment,
+                to,
+                result,
+            },
         };
         send(&sender, message);
     })
@@ -1118,6 +940,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Clone)]
 struct Sender {
     channel: UnboundedSender<(u64, Message)>,
+    terminal: UnboundedSender<(u64, GitCommand)>,
     /// Counts the repositories opened.
     repo: u64,
 }
@@ -1127,6 +950,7 @@ impl Sender {
     fn next(&self) -> Self {
         Self {
             channel: self.channel.clone(),
+            terminal: self.terminal.clone(),
             repo: self.repo + 1,
         }
     }
@@ -1137,54 +961,6 @@ fn send(sender: &Sender, message: Message) {
     if sender.channel.send((sender.repo, message)).is_err() {
         // UI already exited.
     }
-}
-
-/// What depends on the entity `request` names, as its renderer's `consumersCommand` reports.
-fn find_consumers(
-    git: &config::Git,
-    workdir: &Path,
-    request: &ConsumersRequest,
-) -> Result<Consumers> {
-    let renderer = git
-        .diff_renderers
-        .get(request.renderer)
-        .context("The diff renderer has no consumersCommand")?;
-    let command = consumers_command(
-        renderer,
-        &ConsumersValues {
-            entity: &request.entity,
-            path: &request.path,
-            depth: request.depth,
-        },
-    )?;
-    run_consumers_command(&command, workdir)
-}
-
-/// Whether git runs a hook for `event` in `repo`, saying in the command log why if it can't tell.
-fn has_hook(sender: &Sender, repo: &Repo, event: &str) -> bool {
-    repo.has_hook(event).unwrap_or_else(|error| {
-        let error = format!("Error finding {event} hooks: {error:#}");
-        send(sender, Message::CommandLogged(Logged::Command(error)));
-        false
-    })
-}
-
-/// Runs `run`, with the command log shown while it does if it runs a hook (`hooked`), for what
-/// the hook prints to be seen as it does.
-fn showing_hook<T, E>(
-    sender: &Sender,
-    hooked: bool,
-    run: impl FnOnce() -> Result<T, E>,
-) -> Result<T, E> {
-    if hooked {
-        send(sender, Message::HookStarted);
-    }
-    let result = run();
-    if hooked {
-        let failed = result.is_err();
-        send(sender, Message::HookFinished { failed });
-    }
-    result
 }
 
 /// `paths` in full, and if they are of a `diff`, only those that exist, as lazygit's
@@ -1233,127 +1009,6 @@ fn line_now(commands: &Commands, path: &Path, line: u32, diff: &OfDiff) -> u32 {
         // Where git can't say, such as in a submodule, the file opens all the same.
         .map_or(line, |changes| poorgit_diff::line_after(&changes, line))
         .max(1)
-}
-
-/// The comment `text` with the lines it is on, from each file's plain diff.
-fn write_comment(repo: &Repo, git: &config::Git, on: &CommentOn, text: String) -> Result<Comment> {
-    let options = diff_options(None, git);
-    let (of, diffs): (String, Vec<(&FileLines, String)>) = match on {
-        CommentOn::Changes(files) => {
-            let staged = files.iter().any(|(file, _)| file.side == DiffSide::Staged);
-            let of = if staged { "staged" } else { "unstaged" };
-            let diffs = files
-                .iter()
-                .map(|(file, lines)| {
-                    Ok((lines, repo.plain_diff(&file.paths(), file.side, &options)?))
-                })
-                .collect::<Result<_>>()?;
-            (format!("{of} changes"), diffs)
-        }
-        CommentOn::Commit { hash, files } => {
-            let paths: Vec<&BStr> = files
-                .iter()
-                .map(|lines| lines.path.as_bytes().as_bstr())
-                .collect();
-            let diffs = repo.commit_plain_diffs(hash, &paths, &options)?;
-            (format!("commit {hash}"), files.iter().zip(diffs).collect())
-        }
-    };
-    let files = diffs
-        .into_iter()
-        .map(|(lines, diff)| {
-            Ok(CommentedFile {
-                path: lines.path.clone(),
-                lines: lines.describe(),
-                diff: lines.excerpt(&diff).with_context(|| {
-                    format!("{} has changed since its diff was shown", lines.path)
-                })?,
-            })
-        })
-        .collect::<Result<_>>()?;
-    Ok(Comment {
-        text,
-        workdir: repo.workdir().to_owned(),
-        of,
-        files,
-    })
-}
-
-fn start_render(
-    pane: PaneId,
-    commands: &Commands,
-    git: &config::Git,
-    values: &Values,
-    request: &DiffRequest,
-    rows_wanted: usize,
-    sender: &Sender,
-) -> Result<Render> {
-    let renderer = request
-        .renderer
-        .and_then(|index| git.diff_renderers.get(index));
-    let paths: Vec<&BStr> = request.paths.iter().map(AsRef::as_ref).collect();
-    let command = |renderer| {
-        let options = diff_options(renderer, git);
-        match &request.source {
-            Source::Side(side) => {
-                let directory = match side {
-                    DiffSide::Untracked => {
-                        commands.untracked_directory_command(request.path.as_ref())?
-                    }
-                    DiffSide::Unstaged | DiffSide::Staged => None,
-                };
-                match directory {
-                    Some(command) => Ok(command),
-                    None => commands.diff_command(&paths, *side, &options),
-                }
-            }
-            Source::Commit(hash) => commands.show_command(hash, &paths, &options),
-            Source::Log { branch, .. } => Ok(commands.branch_log_command(branch)),
-            Source::Stash(index) => Ok(commands.stash_show_command(*index, &options)),
-            Source::CommitFile { hash, parent } => {
-                commands.commit_diff_command(hash, parent.as_deref(), &paths, &options)
-            }
-            Source::CommitRange { parent, last, .. } => {
-                Ok(commands.range_diff_command(parent.as_deref(), last, &options))
-            }
-        }
-    };
-    // As lazygit's `PrefixForWidth`, a rule under a log's header spans the pane.
-    let prefix = match &request.source {
-        Source::Log {
-            header: Some(header),
-            ..
-        } => format!("{header}\r\n{}\r\n", "─".repeat(values.width.into())).into_bytes(),
-        _ => Vec::new(),
-    };
-    let start = |command, renderer| {
-        let sender = sender.clone();
-        let request = request.clone();
-        let on_update = move |update: Result<Update>| {
-            let rendered = Message::Rendered {
-                pane,
-                request: request.clone(),
-                update: update.map_err(error_text),
-            };
-            send(&sender, rendered);
-        };
-        Render::start(
-            command,
-            prefix.clone(),
-            renderer,
-            values,
-            rows_wanted,
-            on_update,
-        )
-    };
-    match start(command(renderer)?, renderer) {
-        // As lazygit does, git's own diff stands in for a renderer whose command can't be used.
-        Err(error) if renderer.is_some() => {
-            send(sender, Message::Notice(error_text(error)));
-            start(command(None)?, None)
-        }
-        result => result,
-    }
 }
 
 fn mouse(event: &MouseEvent) -> Option<Mouse> {
@@ -1408,13 +1063,23 @@ mod tests {
     use std::time::Instant;
 
     use poorgit_core::rebase::rebase;
-    use poorgit_core::{BranchFailure, BranchOp, Checkout, PaneFile};
+    use poorgit_core::{
+        BranchFailure, BranchOp, Checkout, DiffRequest, RebaseFailure, RebaseOp, Source,
+    };
     use poorgit_git::test_support::git;
-    use poorgit_git::{DiscardLoss, Operation, OperationStep};
+    use poorgit_git::{DiffSide, DiscardLoss, Operation, OperationStep};
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::popup::Popup;
+
+    fn test_sender(channel: UnboundedSender<(u64, Message)>) -> Sender {
+        Sender {
+            channel,
+            terminal: mpsc::unbounded_channel().0,
+            repo: 0,
+        }
+    }
 
     /// A repo with `file1` committed as `before`, then changed to `after`.
     fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, Repo)> {
@@ -1477,19 +1142,26 @@ mod tests {
     #[test]
     fn quits_while_an_editor_is_open() -> Result<()> {
         let (channel, _receiver) = mpsc::unbounded_channel();
-        assert_quits_during(|| run_in_background(&Sender { channel, repo: 0 }, "sleep 3".into()))
+        assert_quits_during(|| run_in_background(&test_sender(channel), "sleep 3".into()))
     }
 
     #[test]
     fn finds_the_editor_while_a_commits_hooks_run() -> Result<()> {
         let (_dir, repo) = repo_with("one\n", "two\n")?;
         let (channel, mut receiver) = mpsc::unbounded_channel();
+        let (terminal, mut terminal_requests) = mpsc::unbounded_channel();
         let mut config = Config::default();
         config.os.edit = "edit {{filename}}".into();
         config.os.edit_in_terminal = Some(true);
         config.git.auto_refresh = false;
         config.git.auto_fetch = false;
-        let sender = Sender { channel, repo: 0 };
+        let runtime = tokio::runtime::Runtime::new()?;
+        let _entered = runtime.enter();
+        let sender = Sender {
+            channel,
+            terminal,
+            repo: 0,
+        };
         let mut runner = Runner::new(
             repo,
             sender,
@@ -1498,10 +1170,12 @@ mod tests {
             Background::Dark,
             None,
         );
-        let runtime = tokio::runtime::Runtime::new()?;
-        let _entered = runtime.enter();
-        let repo = runner.session.repo().clone();
-        let _committing = lock(&repo);
+        // Holds the session's repository lock until TerminalFinished arrives.
+        runner.run(Effect::CommitInEditor);
+        let asked = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), terminal_requests.recv()).await
+        });
+        assert!(matches!(asked, Ok(Some(_))), "{asked:?}");
         runner.run(Effect::Edit {
             paths: vec!["file1".into()],
             line: None,
@@ -1524,7 +1198,7 @@ mod tests {
             ("exit 3", "exit 3 failed: exit status: 3"),
         ] {
             let (channel, mut receiver) = mpsc::unbounded_channel();
-            run_in_background(&Sender { channel, repo: 0 }, command.into());
+            run_in_background(&test_sender(channel), command.into());
             let message = receiver.blocking_recv();
             assert!(
                 matches!(&message, Some((0, Message::Notice(text))) if text == notice),
@@ -1624,92 +1298,37 @@ mod tests {
         })
     }
 
-    #[test]
-    fn writes_a_comment_with_the_lines_as_git_has_them() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(["-c", "user.name=a", "-c", "user.email=a@b"])
-                .args(args)
-                .current_dir(dir.path())
-                .output()?;
-            anyhow::ensure!(output.status.success(), "git {args:?}");
-            anyhow::Ok(())
-        };
-        git(&["init", "-q"])?;
-        std::fs::write(dir.path().join("a"), "1\n2\n3\n4\n5\n")?;
-        git(&["add", "."])?;
-        git(&["commit", "-q", "-m", "a"])?;
-        std::fs::write(dir.path().join("a"), "1\n2\nthree\n4\nfive\n")?;
-        let repo = Repo::open(dir.path())?;
-        let write = |lines: FileLines| {
-            let file = PaneFile {
-                path: "a".into(),
-                previous_path: None,
-                side: DiffSide::Unstaged,
-            };
-            let on = CommentOn::Changes(vec![(file, lines)]);
-            write_comment(&repo, &config::Git::default(), &on, "why".into())
-        };
-        let added = |line| poorgit_diff::ChangeLine {
-            line,
-            deleted: false,
-        };
-        let comment = write(FileLines {
-            path: "a".into(),
-            changes: vec![added(3)],
-            context: vec![4],
-        })?;
-        assert_eq!(comment.of, "unstaged changes");
-        assert_eq!(
-            comment.files,
-            [CommentedFile {
-                path: "a".into(),
-                lines: "lines 3-4".into(),
-                diff: "@@ -4,1 +3,2 @@\n+three\n 4\n".into(),
-            }]
-        );
-        let stale = write(FileLines {
-            path: "a".into(),
-            changes: vec![added(1)],
-            context: Vec::new(),
-        });
-        assert!(stale.is_err_and(|error| error.to_string().contains("has changed since")));
-        Ok(())
-    }
-
-    /// A runner of `repo` with the default config, whose messages go nowhere.
-    fn runner(repo: Repo) -> Runner {
-        runner_sending(repo, mpsc::unbounded_channel().0)
-    }
-
     /// A runner of `repo` with the default config, whose messages go to `channel`.
     fn runner_sending(repo: Repo, channel: UnboundedSender<(u64, Message)>) -> Runner {
-        let sender = Sender { channel, repo: 0 };
+        runner_with_settings(repo, channel, Settings::default())
+    }
+
+    fn runner_with_settings(
+        repo: Repo,
+        channel: UnboundedSender<(u64, Message)>,
+        mut settings: Settings,
+    ) -> Runner {
+        let sender = test_sender(channel);
         // Without timers, which would need a runtime.
-        let settings = Settings {
-            git: config::Git {
-                auto_refresh: false,
-                auto_fetch: false,
-                ..config::Git::default()
-            },
-            refresher: config::Refresher::default(),
-            forges: Forges::default(),
-            pull_request_cache: None,
-        };
+        settings.git.auto_refresh = false;
+        settings.git.auto_fetch = false;
+        let os = Arc::default();
+        let pending = Arc::default();
         Runner {
             commands: repo.commands(),
-            session: open_session(repo, settings.clone(), FetchTimes::default(), &sender),
+            session: open_session(
+                repo,
+                settings.clone(),
+                FetchTimes::default(),
+                &sender,
+                Arc::clone(&os),
+                Arc::clone(&pending),
+            ),
             settings,
             fetched: FetchTimes::default(),
             sender,
-            git: Arc::default(),
-            os: Arc::default(),
-            agents: Arc::default(),
-            background: Background::Dark,
-            tab_width: 4,
-            wrap_diffs: true,
-            renders: Arc::default(),
+            os,
+            pending,
             state_path: None,
         }
     }
@@ -1873,10 +1492,14 @@ mod tests {
         let (dir, repo) = repo_with("one\n", &long)?;
         git(dir.path(), &["commit", "-q", "--allow-empty", "-m", &long])?;
         let (channel, mut messages) = mpsc::unbounded_channel();
-        let mut runner = Runner {
-            wrap_diffs: false,
-            ..runner_sending(repo, channel)
-        };
+        let mut runner = runner_with_settings(
+            repo,
+            channel,
+            Settings {
+                wrap_diffs: false,
+                ..Settings::default()
+            },
+        );
         for (source, path, wraps) in [
             (
                 Source::Log {
@@ -1940,33 +1563,9 @@ mod tests {
     }
 
     #[test]
-    fn says_which_commits_need_the_terminal_to_sign() -> Result<()> {
-        let (dir, repo) = repo_with("one\n", "two\n")?;
-        let runner = Arc::new(runner(repo));
-        let terminal = |signs: &str| -> Result<bool> {
-            git(dir.path(), &["config", "commit.gpgSign", signs])?;
-            let (done, answer) = std::sync::mpsc::channel();
-            let runner = runner.clone();
-            std::thread::spawn(move || {
-                let needs = runner
-                    .commit_command(&Effect::Amend)
-                    .map(|(_, needs)| needs);
-                // The test may have given up waiting.
-                done.send(needs).ok();
-            });
-            answer
-                .recv_timeout(Duration::from_secs(10))
-                .context("asking whether the commit signs hung")?
-        };
-        assert!(!terminal("false")?);
-        assert!(terminal("true")?);
-        Ok(())
-    }
-
-    #[test]
     fn tells_messages_about_a_repository_left_from_the_one_open() -> Result<()> {
         let (channel, mut receiver) = mpsc::unbounded_channel();
-        let left = Sender { channel, repo: 0 };
+        let left = test_sender(channel);
         let open = left.next();
         send(&left, Message::Refresh);
         send(&open, Message::Refresh);

@@ -2753,6 +2753,7 @@ name = "poorgit-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "poorgit-agents",
  "poorgit-config",
  "poorgit-diff",
  "poorgit-git",

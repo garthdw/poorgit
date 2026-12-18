@@ -1,28 +1,7 @@
 //! The popup listing what depends on an entity, as the renderer that drew it reports.
 
+pub use poorgit_core::ConsumersRequest;
 use poorgit_renderer::{Consumer, Consumers, next_depth};
-
-/// What the consumers were asked of.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConsumersRequest {
-    /// The renderer in `git.diffRenderers` whose `consumersCommand` is asked.
-    pub renderer: usize,
-    pub entity: String,
-    /// Relative to the repo root.
-    pub path: String,
-    /// How many steps of dependents; 0 for all of them.
-    pub depth: u32,
-}
-
-impl ConsumersRequest {
-    /// The same, at the next depth.
-    pub fn deeper(&self) -> Self {
-        Self {
-            depth: next_depth(self.depth),
-            ..self.clone()
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
