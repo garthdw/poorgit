@@ -211,8 +211,6 @@ async fn event_loop(
                         if return_here {
                             parents.push(runner.commands.workdir().to_owned());
                         }
-                        runner.run(Effect::StopRender(PaneId::Main));
-                        runner.run(Effect::StopRender(PaneId::Secondary));
                         let name = repo_name(&opened);
                         runner.open(opened);
                         app = App::new(name, app.config.clone(), app.background);
