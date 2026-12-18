@@ -1066,9 +1066,14 @@ impl Session {
                         diff_context: git.diff_context_size,
                     };
                     let on_update = {
-                        let shared = shared.clone();
+                        // Weak, since `shared.renders` owns the render that keeps this: dropping
+                        // the session drops the render, which stops it.
+                        let shared = Arc::downgrade(&shared);
                         let request = request.clone();
                         move |update| {
+                            let Some(shared) = shared.upgrade() else {
+                                return;
+                            };
                             (shared.on_event)(Event::Rendered {
                                 slot,
                                 request: request.clone(),
@@ -2714,6 +2719,47 @@ mod tests {
                 Event::AgentsFound { found, .. }
                     if found.agents.iter().any(|agent| agent.name == "custom")
             ));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropping_the_session_stops_a_paused_render() -> Result<()> {
+        let old: String = (1..=500).map(|line| format!("{line}\n")).collect();
+        let new: String = (1..=500).map(|line| format!("line {line}\n")).collect();
+        let dir = repo_with_file(&old, &new)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Render {
+            slot: 0,
+            request: DiffRequest {
+                path: "file1".into(),
+                paths: ["file1".into()].into(),
+                source: render::Source::Side(DiffSide::Unstaged),
+                renderer: None,
+                columns: 80,
+                rows: 20,
+                context: 3,
+                ignore_whitespace: false,
+            },
+            rows_wanted: 1,
+        });
+        match next(&mut events).await? {
+            Event::Rendered {
+                update: Ok(update), ..
+            } => assert!(!update.done, "the render should wait for more rows"),
+            event => anyhow::bail!("{event:?} rather than a render"),
+        }
+
+        let shared = Arc::downgrade(&session.shared);
+        drop(session);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while shared.strong_count() > 0 {
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "the paused render kept the session"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok(())
     }
