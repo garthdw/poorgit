@@ -757,7 +757,7 @@ mod tests {
     use crate::PaneFile;
     use anyhow::{Context as _, Result};
     use poorgit_diff::ChangeLine;
-    use poorgit_git::test_support::{git, git_command};
+    use poorgit_git::test_support::{git, git_command, isolate};
     use poorgit_git::{DiffSide, Head};
     use pretty_assertions::assert_eq;
     use tokio::sync::mpsc::{self, UnboundedReceiver};
@@ -829,6 +829,7 @@ mod tests {
         settings: Settings,
         fetched: FetchTimes,
     ) -> Result<(Session, UnboundedReceiver<Event>)> {
+        isolate();
         let (events, received) = mpsc::unbounded_channel();
         let session = Session::open(Repo::open(path)?, settings, fetched, move |event| {
             if events.send(event).is_err() {
