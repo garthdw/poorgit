@@ -18,7 +18,7 @@ use crossterm::style::Stylize as _;
 use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::{Command, CommitOp, Event as CoreEvent, FetchTimes, Session, Settings};
+use poorgit_core::{Command, Event as CoreEvent, FetchTimes, Session, Settings};
 use poorgit_git::bstr::ByteSlice;
 use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
@@ -29,7 +29,7 @@ use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-use crate::app::{App, Effect, Message, Mouse, OfDiff, Panel, Version, commit_status};
+use crate::app::{App, Effect, Message, Mouse, OfDiff, Panel, Version};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::popup::MessageFor;
@@ -427,7 +427,6 @@ impl Runner {
     fn run(&mut self, effect: Effect) {
         match effect {
             Effect::Core(command) => self.session.send(command),
-            Effect::Sync(op) => self.session.send(Command::Sync(op)),
             Effect::DiffOptions {
                 context,
                 ignore_whitespace,
@@ -448,50 +447,6 @@ impl Runner {
             }
             Effect::GiveTimeToRead(popup) => {
                 self.send_after(TIME_TO_READ, Message::PopupRead(popup))
-            }
-            Effect::AnswerCredential(answer) => {
-                self.session.send(Command::AnswerCredential(answer));
-            }
-            Effect::AddWorktree { path, base, branch } => {
-                self.session
-                    .send(Command::AddWorktree { path, base, branch });
-            }
-            Effect::Undo { step, redo } => self.session.send(Command::Undo { step, redo }),
-            Effect::Remote(op) => self.session.send(Command::Remote(op)),
-            Effect::LoadBranchCommits { of, limit, reload } => {
-                self.session
-                    .send(Command::LoadBranchCommits { of, limit, reload });
-            }
-            Effect::Discard { op, accepted } => {
-                self.session.send(Command::Discard { op, accepted })
-            }
-            Effect::CheckMarkedBase(hash) => self.session.send(Command::CheckMarkedBase(hash)),
-            Effect::PlanMerge(branch) => self.session.send(Command::PlanMerge(branch)),
-            Effect::PlanRebase { branch, name } => {
-                self.session.send(Command::PlanRebase { branch, name });
-            }
-            Effect::PlanUpstreamOptions(branch) => {
-                self.session.send(Command::FindBaseBranch(branch));
-            }
-            Effect::Tag(op) => self.session.send(Command::Tag(op)),
-            Effect::Stash { op, accepted } => {
-                self.session.send(Command::Stash { op, accepted });
-            }
-            Effect::Rebase { op, accepted } => {
-                self.session.send(Command::Rebase { op, accepted });
-            }
-            Effect::Branch(op) => self.session.send(Command::Branch(op)),
-            Effect::Checkout(checkout) => self.session.send(Command::Checkout(checkout)),
-            Effect::LoadConflicts(path) => self.session.send(Command::LoadConflicts(path)),
-            Effect::WriteFile { path, content } => {
-                self.session.send(Command::WriteFile { path, content });
-            }
-            Effect::MergeFile { path, strategy } => {
-                self.session.send(Command::MergeFile { path, strategy });
-            }
-            Effect::ResolveConflict { path, resolution } => {
-                self.session
-                    .send(Command::ResolveConflict { path, resolution });
             }
             Effect::LoadCommitMessage { hash, then } => {
                 lock(&self.pending)
@@ -538,14 +493,6 @@ impl Runner {
             Effect::StopRender(pane) => {
                 self.session.send(Command::StopRender(pane_slot(pane)));
             }
-            Effect::Stage(files) => self.session.send(Command::Stage(files)),
-            Effect::StageEntities { renderer, stagings } => {
-                self.session
-                    .send(Command::StageEntities { renderer, stagings });
-            }
-            Effect::ToggleStaged(shown) => self.session.send(Command::ToggleStaged(shown)),
-            Effect::StageAll => self.session.send(Command::StageAll),
-            Effect::FindUnstaged(operation) => self.session.send(Command::FindUnstaged(operation)),
             Effect::Edit { paths, line, diff } => {
                 let commands = self.commands.clone();
                 let os = self.os.clone();
@@ -571,17 +518,6 @@ impl Runner {
                 }
             }
             Effect::OpenLink(link) => run_in_background(&self.sender, self.os.open_link(&link)),
-            Effect::CopyPatch(patch) => self.session.send(Command::BuildPatch(patch)),
-            Effect::WriteComment { on, text } => {
-                self.session.send(Command::WriteComment { on, text });
-            }
-            Effect::FindAgents { comment, worktrees } => {
-                self.session
-                    .send(Command::FindAgents { comment, worktrees });
-            }
-            Effect::SendComment { agent, comment } => {
-                self.session.send(Command::SendComment { agent, comment });
-            }
             Effect::Copy { text, what } => {
                 let os = self.os.clone();
                 let sender = self.sender.clone();
@@ -602,49 +538,8 @@ impl Runner {
                     }
                 });
             }
-            Effect::LoadCachedPullRequests => self.session.send(Command::LoadCachedPullRequests),
-            Effect::FetchPullRequests(fetch) => {
-                self.session.send(Command::FetchPullRequests(fetch));
-            }
-            Effect::LoadReviews(remotes) => self.session.send(Command::LoadReviews(remotes)),
-            Effect::FetchReviewCommits(commits) => {
-                self.session.send(Command::FetchReviewCommits(commits));
-            }
-            Effect::LoadReviewThreads(pull_request) => {
-                self.session.send(Command::LoadReviewThreads(pull_request));
-            }
-            Effect::DeleteComment { pull_request, id } => {
-                self.session
-                    .send(Command::DeleteComment { pull_request, id });
-            }
-            Effect::Review(request) => self.session.send(Command::Review(request)),
-            Effect::SetGithubBaseRemote(remote) => {
-                self.session.send(Command::SetGithubBaseRemote(remote));
-            }
-            Effect::Commit {
-                summary,
-                description,
-                skip_hooks,
-            } => self.session.send(Command::Commit(CommitOp::Commit {
-                summary,
-                description,
-                skip_hooks,
-            })),
-            Effect::Amend => self.session.send(Command::Commit(CommitOp::Amend)),
-            Effect::CommitInEditor => self.session.send(Command::Commit(CommitOp::InEditor)),
-            Effect::RewordHeadInEditor => {
-                self.session
-                    .send(Command::Commit(CommitOp::RewordHeadInEditor));
-            }
-            Effect::RewordInEditor { base, hash } => {
-                self.session
-                    .send(Command::Commit(CommitOp::RewordInEditor { base, hash }));
-            }
-            Effect::MergeTool => self.session.send(Command::Commit(CommitOp::MergeTool)),
             // Run by the event loop, which can hand them the terminal or replace the repository.
             Effect::RunEditor(_) | Effect::OpenRepo { .. } => {}
-            Effect::Probe(renderer) => self.session.send(Command::ProbeRenderer(renderer)),
-            Effect::FindConsumers(request) => self.session.send(Command::FindConsumers(request)),
         }
     }
 }
@@ -798,92 +693,21 @@ fn open_session(
     let sender = sender.clone();
     Session::open(repo, settings, fetched, move |event| {
         let message = match event {
-            CoreEvent::Refreshed(snapshot) => {
-                Message::Refreshed(snapshot.map(|snapshot| *snapshot))
-            }
-            CoreEvent::Fetched => Message::FetchedInBackground,
-            CoreEvent::Started(action) => Message::ActionStarted(action),
-            CoreEvent::Staged(result) => Message::Staged(result),
-            CoreEvent::StagedAll(result) => Message::StagedAll(result),
-            CoreEvent::Discarded { op, result } => Message::Discarded { op, result },
-            CoreEvent::BranchDone { op, result } => Message::BranchDone { op, result },
-            CoreEvent::WorktreeAdded { path, result } => Message::WorktreeAdded { path, result },
-            CoreEvent::BranchCommitsLoaded {
-                of,
-                limit,
-                reload,
-                result,
-            } => Message::BranchCommitsLoaded {
-                of,
-                limit,
-                reload,
-                result,
-            },
-            CoreEvent::BaseBranchFound { branch, result } => Message::UpstreamOptionsPlanned {
-                branch,
-                base_branch: result,
-            },
-            CoreEvent::Rebased { op, result } => Message::Rebased { op, result },
-            CoreEvent::MarkedBaseChecked { hash, in_branch } => {
-                Message::MarkedBaseChecked { hash, in_branch }
-            }
-            CoreEvent::MergePlanned { branch, plan } => Message::MergePlanned { branch, plan },
-            CoreEvent::RebasePlanned {
-                branch,
-                name,
-                base_branch,
-            } => Message::RebasePlanned {
-                branch,
-                name,
-                base_branch,
-            },
-            CoreEvent::UnstagedFound { operation, result } => {
-                Message::UnstagedFound { operation, result }
-            }
-            CoreEvent::ConflictsLoaded { path, result } => {
-                Message::ConflictsLoaded { path, result }
-            }
             CoreEvent::FileWritten(result) => {
                 if let Err(error) = result {
                     send(&sender, Message::Notice(error));
                 }
                 Message::Refresh
             }
-            CoreEvent::ConflictResolved(result) => Message::Staged(result.map(|()| Vec::new())),
-            CoreEvent::HookStarted => Message::HookStarted,
-            CoreEvent::HookFinished { failed } => Message::HookFinished { failed },
-            CoreEvent::CredentialRequested(credential) => Message::CredentialRequested(credential),
-            CoreEvent::Synced { op, result } => Message::Synced { op, result },
-            CoreEvent::StashDone { op, result } => Message::StashDone { op, result },
-            CoreEvent::TagDone { op, result } => Message::TagDone { op, result },
-            CoreEvent::RemoteDone { op, result } => Message::RemoteDone { op, result },
-            CoreEvent::PullRequestsCached(cached) => Message::PullRequestsCached(cached),
-            CoreEvent::PullRequestsFetched(fetched) => Message::PullRequestsFetched(fetched),
-            CoreEvent::ReviewsLoaded(loaded) => Message::ReviewsLoaded(loaded),
-            CoreEvent::ReviewCommitsFetched {
-                commits,
-                merge_base,
-            } => Message::ReviewCommitsFetched {
-                commits,
-                merge_base,
-            },
-            CoreEvent::ReviewThreadsLoaded { id, threads } => {
-                Message::ReviewThreadsLoaded { id, threads }
+            CoreEvent::ConflictResolved(result) => {
+                Message::Core(CoreEvent::Staged(result.map(|()| Vec::new())))
             }
-            CoreEvent::CommentDeleted(result) => Message::CommentDeleted(result),
-            CoreEvent::Reviewed { request, result } => Message::Reviewed { request, result },
-            CoreEvent::GithubBaseRemoteSet(result) => Message::GithubBaseRemoteSet(result),
             CoreEvent::TerminalRequested(command) => {
                 if sender.terminal.send((sender.repo, command)).is_err() {
                     // UI already exited.
                 }
                 return;
             }
-            CoreEvent::Committed { op, result } => Message::Committed {
-                status: commit_status(&op),
-                result,
-            },
-            CoreEvent::Undone { redo, result } => Message::Undone { redo, result },
             CoreEvent::CommitMessageLoaded { hash, result } => {
                 let Some(then) = take_pending(&mut lock(&pending).commit_messages, &hash) else {
                     return;
@@ -920,21 +744,7 @@ fn open_session(
                 update,
             },
             CoreEvent::RenderNotice(notice) => Message::Notice(notice),
-            CoreEvent::RendererProbed { renderer, speaks } => Message::Probed { renderer, speaks },
-            CoreEvent::ConsumersFound { request, report } => {
-                Message::FoundConsumers { request, report }
-            }
-            CoreEvent::CommentWritten(result) => Message::CommentWritten(result),
-            CoreEvent::AgentsFound { comment, found } => Message::AgentsFound { comment, found },
-            CoreEvent::CommentSent {
-                comment,
-                to,
-                result,
-            } => Message::CommentSent {
-                comment,
-                to,
-                result,
-            },
+            event => Message::Core(event),
         };
         send(&sender, message);
     })
@@ -1072,7 +882,7 @@ mod tests {
     use std::time::Instant;
 
     use poorgit_core::{
-        BranchFailure, BranchOp, Checkout, DiffRequest, RebaseFailure, RebaseOp, Source,
+        BranchFailure, BranchOp, Checkout, CommitOp, DiffRequest, RebaseFailure, RebaseOp, Source,
     };
     use poorgit_git::test_support::{git, repo_with};
     use poorgit_git::{DiffSide, DiscardLoss, Operation, OperationStep};
@@ -1134,7 +944,7 @@ mod tests {
             None,
         );
         // Holds the session's repository lock until TerminalFinished arrives.
-        runner.run(Effect::CommitInEditor);
+        runner.run(Effect::Core(Command::Commit(CommitOp::InEditor)));
         let asked = runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(5), terminal_requests.recv()).await
         });
@@ -1314,10 +1124,10 @@ mod tests {
         let (channel, mut messages) = mpsc::unbounded_channel();
         let mut runner = runner_sending(Repo::open(stopped.dir.path())?, channel);
         let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        let mut effects = app.update(Message::Rebased {
+        let mut effects = app.update(Message::Core(CoreEvent::Rebased {
             op: RebaseOp::Step(operation, OperationStep::Continue),
             result: conflicts(operation),
-        });
+        }));
         app.popup = None;
         let mut asked = Vec::new();
         let mut resolved = false;
@@ -1396,15 +1206,15 @@ mod tests {
         let checkout = BranchOp::Checkout("topic".into());
         let ignored = DiscardLoss::Ignored(vec!["local.conf".into()]);
         let answered = |stashes| {
-            Effect::Checkout(Checkout {
+            Effect::Core(Command::Checkout(Checkout {
                 op: checkout.clone(),
                 stashes,
                 accepted: vec![ignored.clone()],
-            })
+            }))
         };
         for (effect, expected) in [
             (
-                Effect::Branch(checkout.clone()),
+                Effect::Core(Command::Branch(checkout.clone())),
                 Err(BranchFailure::Losing(vec![ignored.clone()])),
             ),
             (
@@ -1419,7 +1229,7 @@ mod tests {
             let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
             let (_, message) = message.await?.context("the runner went away")?;
             assert!(
-                matches!(&message, Message::BranchDone { op, result } if *op == checkout && *result == expected),
+                matches!(&message, Message::Core(CoreEvent::BranchDone { op, result }) if *op == checkout && *result == expected),
                 "{message:?}"
             );
         }
