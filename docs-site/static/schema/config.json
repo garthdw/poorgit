@@ -1,0 +1,1729 @@
+{
+  "$defs": {
+    "AgentCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Run in the user's shell, with the comment on its stdin.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
+    "AmendAttributeKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.amendAttribute`, the amend attribute menu's keys.",
+      "properties": {
+        "addCoAuthor": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "resetAuthor": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "setAuthor": {
+          "$ref": "#/$defs/Keybinding"
+        }
+      },
+      "type": "object"
+    },
+    "BranchesKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.branches`.",
+      "properties": {
+        "addForkRemote": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "checkoutBranchByName": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "checkoutPreviousBranch": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "copyPullRequestURL": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "createPullRequest": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "createTag": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "fastForward": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "fetchRemote": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "forceCheckoutBranch": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "mergeIntoCurrentBranch": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "moveCommitsToNewBranch": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "openPullRequestInBrowser": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the selected branch's pull request, fetched from GitHub."
+        },
+        "pushTag": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "rebaseBranch": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "renameBranch": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "setUpstream": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Offers the selected branch's upstream options, or makes a remote branch the upstream of the\nchecked-out one."
+        },
+        "sortOrder": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "submitReview": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "viewGitFlowOptions": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "viewPullRequestOptions": {
+          "$ref": "#/$defs/Keybinding"
+        }
+      },
+      "type": "object"
+    },
+    "ColorArg": {
+      "description": "What a `stdinFilter` wants git's `--color` to be.",
+      "enum": [
+        "always",
+        "never"
+      ],
+      "type": "string"
+    },
+    "CommitFilesKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.commitFiles`.",
+      "properties": {
+        "checkoutCommitFile": {
+          "$ref": "#/$defs/Keybinding"
+        }
+      },
+      "type": "object"
+    },
+    "CommitLength": {
+      "additionalProperties": false,
+      "properties": {
+        "show": {
+          "default": true,
+          "description": "Whether the commit summary's title counts its characters.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "CommitsKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.commits`.",
+      "properties": {
+        "amendToCommit": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Amends the staged changes into the selected commit."
+        },
+        "checkoutCommit": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "cherryPickCopy": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Copies the selected commits, or uncopies them, to paste with `paste_commits`."
+        },
+        "copyCommitAttributeToClipboard": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "createFixupCommit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "markCommitAsBaseForRebase": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Marks the commit that the next rebase onto a branch leaves behind, with those below it."
+        },
+        "markCommitAsFixup": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "moveDownCommit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "moveUpCommit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "openInBrowser": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "openLogMenu": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "openPullRequestInBrowser": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the checked-out branch's pull request, fetched from GitHub."
+        },
+        "pasteCommits": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Cherry-picks the copied commits onto the checked-out branch."
+        },
+        "pickCommit": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Marks a todo of the rebase under way to be picked."
+        },
+        "renameCommit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "renameCommitWithEditor": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "resetCherryPick": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "resetCommitAuthor": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the amend attribute menu."
+        },
+        "revertCommit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "selectCommitsOfCurrentBranch": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "setFixupMessage": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Chooses whose message a fixup todo of the rebase under way keeps."
+        },
+        "squashAboveCommits": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Melds the `fixup!` commits above into theirs."
+        },
+        "squashDown": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "startInteractiveRebase": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "tagCommit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "viewBisectOptions": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "viewResetOptions": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Resets to what is selected, or in the files panel, to the upstream."
+        }
+      },
+      "type": "object"
+    },
+    "DiffRenderer": {
+      "additionalProperties": false,
+      "description": "An entry of lazygit's `git.diffRenderers`, as `docs/diff-renderers.md` describes it.",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "A `rawGit` renderer's arguments to `git diff`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "colorArg": {
+          "$ref": "#/$defs/ColorArg"
+        },
+        "command": {
+          "default": "",
+          "description": "A minijinja template: a `stdinFilter`'s command, or an `extDiff`'s `diff.external`.",
+          "type": "string"
+        },
+        "consumersCommand": {
+          "default": "",
+          "description": "A minijinja template printing, as JSON, what depends on an entity.",
+          "type": "string"
+        },
+        "entityPatchCommand": {
+          "default": "",
+          "description": "A minijinja template printing the patch that stages an entity, or some of its units.",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "selectedLineBgBlend": {
+          "$ref": "#/$defs/SelectionBlend"
+        },
+        "type": {
+          "$ref": "#/$defs/DiffRendererKind"
+        }
+      },
+      "type": "object"
+    },
+    "DiffRendererKind": {
+      "oneOf": [
+        {
+          "const": "stdinFilter",
+          "description": "Run as `GIT_PAGER`, reading git's diff on stdin.",
+          "type": "string"
+        },
+        {
+          "const": "extDiff",
+          "description": "Run as git's `diff.external`, in place of its own diff.",
+          "type": "string"
+        },
+        {
+          "const": "rawGit",
+          "description": "git's own diff with more arguments.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileTreeSortOrder": {
+      "enum": [
+        "mixed",
+        "filesFirst",
+        "foldersFirst"
+      ],
+      "type": "string"
+    },
+    "FilesKeys": {
+      "additionalProperties": false,
+      "properties": {
+        "amendLastCommit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "collapseAll": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "commitChanges": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "commitChangesWithEditor": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "commitChangesWithoutHook": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "confirmDiscard": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Discards every change of the selected file or directory, from the discard menu."
+        },
+        "copyFileInfoToClipboard": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "expandAll": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "fetch": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "findBaseCommitForFixup": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "ignoreFile": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "openMergeOptions": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Resolves a conflicted file as a whole."
+        },
+        "openStatusFilter": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "refreshFiles": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "stashAllChanges": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "toggleStagedAll": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Puts every file of a commit in the custom patch, or takes them out."
+        },
+        "toggleTreeView": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "viewResetOptions": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of resets and of what to discard in the whole working tree."
+        },
+        "viewStashOptions": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of which changes to stash."
+        }
+      },
+      "type": "object"
+    },
+    "FilterMode": {
+      "description": "What a filtered list shows.",
+      "oneOf": [
+        {
+          "const": "substring",
+          "description": "The items with each word of the filter.",
+          "type": "string"
+        },
+        {
+          "const": "fuzzy",
+          "description": "The items with its letters in order, the best match first.",
+          "type": "string"
+        }
+      ]
+    },
+    "Git": {
+      "additionalProperties": false,
+      "properties": {
+        "allBranchesLogCmds": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "autoDetectExternalChanges": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "autoFetch": {
+          "default": true,
+          "description": "Whether to fetch as a repository opens, then every `refresher.fetchInterval` seconds.",
+          "type": "boolean"
+        },
+        "autoForwardBranches": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "autoRefresh": {
+          "default": true,
+          "description": "Whether to refresh every `refresher.refreshInterval` seconds.",
+          "type": "boolean"
+        },
+        "autoStageResolvedConflicts": {
+          "default": true,
+          "description": "Whether a refresh stages the files whose conflicts have been resolved.",
+          "type": "boolean"
+        },
+        "branchLogCmd": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "branchPrefix": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "commit": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "commitPrefix": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "commitPrefixes": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "diffContextSize": {
+          "default": 3,
+          "description": "Lines of context around each hunk.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "diffRenderers": {
+          "description": "What draws the main pane's diff, in the order `|` cycles them; git's own diff if none.",
+          "items": {
+            "$ref": "#/$defs/DiffRenderer"
+          },
+          "type": "array"
+        },
+        "disableForcePushing": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "fetchAll": {
+          "default": true,
+          "description": "Whether a fetch fetches every remote rather than the default one.",
+          "type": "boolean"
+        },
+        "focusedDiffRenderer": {
+          "default": "",
+          "description": "The renderer, by its display name, that the focused main pane switches to when the one\nbeing browsed with can't be acted on.",
+          "type": "string"
+        },
+        "ignoreWhitespaceInDiffView": {
+          "default": false,
+          "type": "boolean"
+        },
+        "localBranchSortOrder": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "log": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "mainBranches": {
+          "default": [
+            "master",
+            "main"
+          ],
+          "description": "The branches a commit on which counts as merged, by local name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "merging": {
+          "$ref": "#/$defs/Merging"
+        },
+        "overrideGpg": {
+          "default": false,
+          "description": "Whether to commit in the background even when git signs commits, which needs the\nterminal for a passphrase otherwise.",
+          "type": "boolean"
+        },
+        "parseEmoji": {
+          "default": false,
+          "description": "Whether emoji codes such as `:rocket:` in commit subjects show as their emoji.",
+          "type": "boolean"
+        },
+        "path": {
+          "default": "",
+          "description": "The git to run, by its path or its name on `PATH`, or empty for the one poorgit finds.",
+          "type": "string"
+        },
+        "remoteBranchSortOrder": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "renameSimilarityThreshold": {
+          "default": 50,
+          "description": "How alike two files must be, in percent, for git to call one a rename of the other.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipHookPrefix": {
+          "default": "WIP",
+          "description": "A commit whose summary starts with this skips the hooks.",
+          "type": "string"
+        },
+        "truncateCopiedCommitHashesTo": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        }
+      },
+      "type": "object"
+    },
+    "Gui": {
+      "additionalProperties": false,
+      "properties": {
+        "animateExplosion": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "border": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "colorScheme": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "commandLogSize": {
+          "default": 8,
+          "description": "The command log's rows, in a terminal at least 40 rows tall.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "commitAuthorLongLength": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "commitAuthorShortLength": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "commitGraphStyle": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "commitHashLength": {
+          "default": 8,
+          "description": "How much of each commit's hash the commits panel shows; at 0 or below, `*` in its place.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "commitLength": {
+          "$ref": "#/$defs/CommitLength"
+        },
+        "customIcons": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "darkTheme": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "enlargedSideViewLocation": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "expandFocusedSidePanel": {
+          "default": false,
+          "description": "Whether the focused side panel is taller than the others, by\n`expanded_side_panel_weight`.",
+          "type": "boolean"
+        },
+        "expandedSidePanelWeight": {
+          "default": 2,
+          "description": "The focused side panel's share of the height against the others' 1.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fileTreeSortCaseSensitive": {
+          "default": true,
+          "type": "boolean"
+        },
+        "fileTreeSortOrder": {
+          "$ref": "#/$defs/FileTreeSortOrder"
+        },
+        "filterMode": {
+          "$ref": "#/$defs/FilterMode"
+        },
+        "language": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "lightTheme": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "mainPanelSplitMode": {
+          "$ref": "#/$defs/MainPanelSplitMode"
+        },
+        "mouseEvents": {
+          "default": true,
+          "description": "Whether clicks and the wheel act on what is under the pointer, at the cost of the\nterminal's own selection.",
+          "type": "boolean"
+        },
+        "nerdFontsVersion": {
+          "description": "The Nerd Fonts version whose icons to show, or empty for none.",
+          "enum": [
+            "",
+            "2",
+            "3"
+          ],
+          "type": "string"
+        },
+        "portraitMode": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "portraitModeAutoMaxWidth": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "portraitModeAutoMinHeight": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "screenMode": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "scrollHeight": {
+          "default": 2,
+          "description": "How many lines the main pane scrolls at a time.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scrollOffBehavior": {
+          "$ref": "#/$defs/ScrollOffBehavior"
+        },
+        "scrollOffMargin": {
+          "default": 2,
+          "description": "How many rows stay visible beyond the selection as it steps through a list or diff, under\n`margin`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scrollPastBottom": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "shortTimeFormat": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "showBottomLine": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "showBranchCommitHash": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "showCommandLog": {
+          "default": true,
+          "description": "Whether the command log shows under the diff panes.",
+          "type": "boolean"
+        },
+        "showDivergenceFromBaseBranch": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "showFileIcons": {
+          "default": true,
+          "description": "Whether files show icons too, where icons are shown.",
+          "type": "boolean"
+        },
+        "showFileTree": {
+          "default": true,
+          "type": "boolean"
+        },
+        "showIcons": {
+          "default": false,
+          "description": "lazygit's deprecated way of showing Nerd Fonts 2's icons.",
+          "type": "boolean"
+        },
+        "showListFooter": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "showNumstatInFilesView": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "showPanelJumps": {
+          "default": true,
+          "description": "Whether titles start with the key that focuses them, such as `[1]`.",
+          "type": "boolean"
+        },
+        "showRandomTip": {
+          "default": true,
+          "description": "Whether the command log starts with a tip.",
+          "type": "boolean"
+        },
+        "showRootItemInFileTree": {
+          "default": true,
+          "type": "boolean"
+        },
+        "shrinkSidePanelsToContent": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "sidePanelWidth": {
+          "default": 0.3333,
+          "description": "The side panels' share of the screen's width.",
+          "format": "double",
+          "type": "number"
+        },
+        "sidePanels": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "skipAmendWarning": {
+          "default": false,
+          "description": "Whether amending the last commit goes ahead without asking first.",
+          "type": "boolean"
+        },
+        "skipDiscardChangeWarning": {
+          "default": false,
+          "description": "Whether discarding lines of a diff goes ahead without asking first.",
+          "type": "boolean"
+        },
+        "skipNoStagedFilesWarning": {
+          "default": false,
+          "description": "Whether committing with nothing staged stages everything without asking first.",
+          "type": "boolean"
+        },
+        "skipRewordInEditorWarning": {
+          "default": false,
+          "description": "Whether rewording a commit in the editor goes ahead without asking first.",
+          "type": "boolean"
+        },
+        "skipStashWarning": {
+          "default": false,
+          "description": "Whether applying a stash entry goes ahead without asking first.",
+          "type": "boolean"
+        },
+        "skipSwitchWorktreeOnCheckoutWarning": {
+          "default": false,
+          "description": "Whether checking out a branch another worktree has checked out switches to that worktree\nwithout asking first.",
+          "type": "boolean"
+        },
+        "spinner": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "splitDiff": {
+          "$ref": "#/$defs/SplitDiff",
+          "description": "Whether a file's diff shows its staged and unstaged sides in two panes even when one is\nempty."
+        },
+        "statusPanelView": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "switchTabsWithPanelJumpKeys": {
+          "default": false,
+          "description": "Whether a panel's jump key, pressed in the panel, goes to its next tab.",
+          "type": "boolean"
+        },
+        "switchToFilesAfterStashApply": {
+          "default": true,
+          "description": "Whether applying or popping a stash entry focuses the files panel.",
+          "type": "boolean"
+        },
+        "switchToFilesAfterStashPop": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "tabWidth": {
+          "default": 4,
+          "description": "The columns between tab stops in the main pane, for git's own diff and a renderer that\nleaves its tabs to the terminal.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeConfig"
+        },
+        "timeFormat": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "useHunkModeInDiffView": {
+          "default": true,
+          "description": "Whether focusing a diff selects a hunk, a run of changed lines, rather than a line.",
+          "type": "boolean"
+        },
+        "wrapLinesInDiffView": {
+          "default": true,
+          "description": "Whether a diff's lines that are wider than its pane are wrapped, rather than scrolled\nsideways.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Keybinding": {
+      "anyOf": [
+        {
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        {
+          "items": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A key such as `q` or `<ctrl+s>`, a list of keys, or `<disabled>`."
+    },
+    "Keybindings": {
+      "additionalProperties": false,
+      "properties": {
+        "amendAttribute": {
+          "$ref": "#/$defs/AmendAttributeKeys"
+        },
+        "branches": {
+          "$ref": "#/$defs/BranchesKeys"
+        },
+        "commitFiles": {
+          "$ref": "#/$defs/CommitFilesKeys"
+        },
+        "commitMessage": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "commits": {
+          "$ref": "#/$defs/CommitsKeys"
+        },
+        "files": {
+          "$ref": "#/$defs/FilesKeys"
+        },
+        "main": {
+          "$ref": "#/$defs/MainKeys"
+        },
+        "stash": {
+          "$ref": "#/$defs/StashKeys"
+        },
+        "status": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "submodules": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "universal": {
+          "$ref": "#/$defs/UniversalKeys"
+        }
+      },
+      "type": "object"
+    },
+    "MainKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.main`: keys of the diff panes.",
+      "properties": {
+        "comment": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Comments on the selected lines: to a coding agent, or in the review of a pull request."
+        },
+        "editSelectHunk": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "nextFile": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "nextHunk": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "pickBothHunks": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Keeps both sides of the selected conflict."
+        },
+        "prevFile": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "To the previous or next file of a diff of several."
+        },
+        "prevHunk": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "showConsumers": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "stageChangeUnit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "stageEntity": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "toggleSelectHunk": {
+          "$ref": "#/$defs/Keybinding"
+        }
+      },
+      "type": "object"
+    },
+    "MainPanelSplitMode": {
+      "description": "How the staged and unstaged panes share the main window when both show.",
+      "oneOf": [
+        {
+          "const": "flexible",
+          "description": "Side by side where the window is wide or short enough, else stacked.",
+          "type": "string"
+        },
+        {
+          "const": "horizontal",
+          "description": "Side by side.",
+          "type": "string"
+        },
+        {
+          "const": "vertical",
+          "description": "Stacked.",
+          "type": "string"
+        }
+      ]
+    },
+    "Merging": {
+      "additionalProperties": false,
+      "description": "lazygit's `git.merging`.",
+      "properties": {
+        "args": {
+          "default": "",
+          "description": "Extra arguments for `git merge`, such as `--no-ff`.",
+          "type": "string"
+        },
+        "manualCommit": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "squashMergeMessage": {
+          "default": "Squash merge {{selectedRef}} into {{currentBranch}}",
+          "description": "A squash merge's commit message, with `{{selectedRef}}` and `{{currentBranch}}`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Os": {
+      "additionalProperties": false,
+      "description": "lazygit's `os`, for the commands poorgit runs: the editor, the file and link openers and the\nclipboard.",
+      "properties": {
+        "copyToClipboardCmd": {
+          "default": "",
+          "description": "Copies `{{text}}` to the clipboard; the platform's clipboard tool if empty.",
+          "type": "string"
+        },
+        "edit": {
+          "default": "",
+          "description": "Opens files, with `{{filename}}` for them; the preset's if empty.",
+          "type": "string"
+        },
+        "editAtLine": {
+          "default": "",
+          "description": "Opens a file at a line, with `{{filename}}` and `{{line}}`; the preset's if empty.",
+          "type": "string"
+        },
+        "editAtLineAndWait": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "editInTerminal": {
+          "default": null,
+          "description": "Whether poorgit gives the terminal to the editor while it runs; the preset's if unset.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "editPreset": {
+          "default": "",
+          "description": "One of lazygit's editor presets, such as `vim`, `nvim-remote`, `vscode` or `helix`;\nguessed from the editor git or the environment names if empty.",
+          "type": "string"
+        },
+        "open": {
+          "default": "",
+          "description": "Opens a file in its default program, with `{{filename}}`; the platform's opener if empty.",
+          "type": "string"
+        },
+        "openDirInEditor": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "openLink": {
+          "default": "",
+          "description": "Opens a link, with `{{link}}`; the platform's opener if empty.",
+          "type": "string"
+        },
+        "readFromClipboardCmd": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "shellFunctionsFile": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        }
+      },
+      "type": "object"
+    },
+    "Refresher": {
+      "additionalProperties": false,
+      "properties": {
+        "externalChangeCheckInterval": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "fetchInterval": {
+          "default": 60,
+          "description": "Seconds between fetches, with `git.autoFetch`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refreshInterval": {
+          "default": 10,
+          "description": "Seconds between refreshes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ScrollOffBehavior": {
+      "description": "How a view scrolls as the selection steps towards its edge.",
+      "oneOf": [
+        {
+          "const": "margin",
+          "description": "A row at a time, keeping `gui.scrollOffMargin` rows beyond the selection.",
+          "type": "string"
+        },
+        {
+          "const": "jump",
+          "description": "By half the view, once the selection leaves it.",
+          "type": "string"
+        }
+      ]
+    },
+    "SelectionBlend": {
+      "description": "How far a selected row's background goes from a renderer's colour towards the selection's,\nin percent: at 0 the renderer's stays, and the selection shows only where it gave none.",
+      "format": "uint8",
+      "maximum": 100,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "SplitDiff": {
+      "oneOf": [
+        {
+          "enum": [
+            "always"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Only the sides that have changes.",
+          "type": "string"
+        }
+      ]
+    },
+    "StashKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.stash`.",
+      "properties": {
+        "popStash": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "renameStash": {
+          "$ref": "#/$defs/Keybinding"
+        }
+      },
+      "type": "object"
+    },
+    "ThemeConfig": {
+      "additionalProperties": false,
+      "description": "lazygit's `gui.theme`, for the parts poorgit draws. Each setting is a list of colours and\nattributes, such as `[green, bold]` or `[\"#5ef1ff\"]`; one that is left out takes cyberdream's.",
+      "properties": {
+        "activeBorderColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "authorColors": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "branchColorPatterns": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Colours, a name or `#rrggbb`, for branches by a regex on their names. The first match\nin the order written counts.",
+          "type": "object"
+        },
+        "cherryPickedCommitBgColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "cherryPickedCommitFgColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "defaultFgColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "inactiveBorderColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "inactiveViewSelectedLineBgColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "markedBaseCommitBgColor": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "markedBaseCommitFgColor": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "optionsTextColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "searchingActiveBorderColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "selectedLineBgColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "selectedLineFgColor": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "unstagedChangesColor": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "UniversalKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.universal`. The deprecated `-alt` keys are folded into their main key\non loading, as lazygit does, so read only the main ones.",
+      "properties": {
+        "backspaceWord": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "confirm": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "confirmInEditor": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Confirms a text input that takes several lines, where enter starts a new line."
+        },
+        "confirmInEditor-alt": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "confirmMenu": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "confirmSuggestion": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "copyToClipboard": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "createPatchOptionsMenu": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "What to do with the custom patch."
+        },
+        "createRebaseOptionsMenu": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Continues, skips or aborts the rebase, merge or the like under way."
+        },
+        "cycleDiffRenderers": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "cycleDiffRenderersReverse": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "decreaseContextInDiffView": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "decreaseRenameSimilarityThreshold": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "diffingMenu": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "diffingMenu-alt": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "edit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "editConfig": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "executeShellCommand": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "extrasMenu": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the command log's menu."
+        },
+        "filteringMenu": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "focusMainView": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "forwardDeleteWord": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "goInto": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "gotoBottom": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "gotoBottom-alt": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "gotoTop": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "gotoTop-alt": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "increaseContextInDiffView": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "increaseRenameSimilarityThreshold": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "jumpToBlock": {
+          "description": "The side panels' keys, top to bottom.",
+          "items": {
+            "$ref": "#/$defs/Keybinding"
+          },
+          "type": "array"
+        },
+        "jumpToFile": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "moveWordLeft": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "moveWordRight": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "new": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "newWorktree": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "nextBlock": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "nextBlock-alt": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "nextBlock-alt2": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "nextItem": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "nextItem-alt": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "nextMatch": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "nextPage": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "nextScreenMode": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "nextTab": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "openDiffTool": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "openFile": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "openRecentRepos": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "optionMenu": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of the keys that work where focus is."
+        },
+        "prevBlock": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "prevBlock-alt": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "prevBlock-alt2": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "prevItem": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "prevItem-alt": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "prevMatch": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "prevPage": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "prevScreenMode": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "prevTab": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "pull": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "pullFiles": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "push": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "pushFiles": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "quit": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "quit-alt1": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "quitWithoutChangingDirectory": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "rangeSelectDown": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "rangeSelectUp": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "redo": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "refresh": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "remove": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "return": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "scrollDownMain": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "scrollDownMain-alt1": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "scrollDownMain-alt2": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "scrollLeft": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "scrollRight": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "scrollUpMain": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "scrollUpMain-alt1": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "scrollUpMain-alt2": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "select": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Stages or unstages what a diff pane has selected."
+        },
+        "startSearch": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Filters or searches the focused list or diff."
+        },
+        "submitEditorText": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "suspendApp": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "togglePanel": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "toggleRangeSelect": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "toggleWhitespaceInDiffView": {
+          "$ref": "#/$defs/Keybinding"
+        },
+        "undo": {
+          "$ref": "#/$defs/Keybinding"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://docs.dewet.dev/poorgit/schema/config.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "poorgit's settings, under lazygit's names and with its defaults.",
+  "properties": {
+    "agents": {
+      "description": "What to list beside the coding agents found running, to give a comment on a diff to.",
+      "items": {
+        "$ref": "#/$defs/AgentCommand"
+      },
+      "type": "array"
+    },
+    "confirmOnQuit": {
+      "deprecated": true,
+      "deprecationMessage": "A lazygit setting that poorgit skips.",
+      "description": "A lazygit setting that poorgit skips."
+    },
+    "customCommands": {
+      "deprecated": true,
+      "deprecationMessage": "A lazygit setting that poorgit skips.",
+      "description": "A lazygit setting that poorgit skips."
+    },
+    "disableStartupPopups": {
+      "deprecated": true,
+      "deprecationMessage": "A lazygit setting that poorgit skips.",
+      "description": "A lazygit setting that poorgit skips."
+    },
+    "git": {
+      "$ref": "#/$defs/Git"
+    },
+    "gui": {
+      "$ref": "#/$defs/Gui"
+    },
+    "keybinding": {
+      "$ref": "#/$defs/Keybindings"
+    },
+    "notARepository": {
+      "deprecated": true,
+      "deprecationMessage": "A lazygit setting that poorgit skips.",
+      "description": "A lazygit setting that poorgit skips."
+    },
+    "os": {
+      "$ref": "#/$defs/Os"
+    },
+    "promptToReturnFromSubprocess": {
+      "default": true,
+      "description": "Whether to wait for enter after a command that took the terminal, such as a commit that\nsigns, so that its output can be read. It waits anyway when the command fails.",
+      "type": "boolean"
+    },
+    "quitOnTopLevelReturn": {
+      "deprecated": true,
+      "deprecationMessage": "A lazygit setting that poorgit skips.",
+      "description": "A lazygit setting that poorgit skips."
+    },
+    "refresher": {
+      "$ref": "#/$defs/Refresher"
+    },
+    "services": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "description": "Hosting services by a domain in remote URLs, as `provider:webDomain`.",
+      "type": "object"
+    },
+    "update": {
+      "deprecated": true,
+      "deprecationMessage": "A lazygit setting that poorgit skips.",
+      "description": "A lazygit setting that poorgit skips."
+    },
+    "worktree": {
+      "deprecated": true,
+      "deprecationMessage": "A lazygit setting that poorgit skips.",
+      "description": "A lazygit setting that poorgit skips."
+    }
+  },
+  "title": "poorgit's config.yml",
+  "type": "object"
+}

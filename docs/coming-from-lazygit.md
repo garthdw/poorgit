@@ -21,7 +21,7 @@ poorgit is a separate project. Report its bugs to [poorgit](https://github.com/g
 
 To start from your lazygit configuration, copy it to the [folder poorgit reads](configuration.md#where-the-file-is). Then rewrite the templates in `git.diffRenderers`. lazygit uses Go templates, and poorgit uses [minijinja](https://docs.rs/minijinja): `{{.width}}` becomes `{{ width }}`.
 
-poorgit skips lazygit's settings for features that it doesn't have, without a notice. These settings are poorgit's own, and lazygit doesn't have them:
+poorgit skips lazygit's settings for features that it doesn't have, without a notice. With [poorgit's schema](configuration.md#where-the-file-is), your editor gives a warning for them. These settings are poorgit's own, and lazygit doesn't have them:
 
 | Setting | What it does |
 |---------|--------------|

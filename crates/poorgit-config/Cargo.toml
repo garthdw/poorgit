@@ -12,9 +12,11 @@ path = "src/poorgit_config.rs"
 [dependencies]
 anyhow.workspace = true
 dirs.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_ignored.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true

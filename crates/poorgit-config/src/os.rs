@@ -1,10 +1,11 @@
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 /// lazygit's `os`, for the commands poorgit runs: the editor, the file and link openers and the
 /// clipboard.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Os {
     /// Opens files, with `{{filename}}` for them; the preset's if empty.

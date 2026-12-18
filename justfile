@@ -34,6 +34,10 @@ docs-serve:
 docs-keybindings:
     UPDATE_DOCS=1 cargo test -p poorgit-ui documents_the_default_keybindings
 
+# Write config.yml's schema, which the docs site publishes, from the config types
+docs-schema:
+    UPDATE_DOCS=1 cargo test -p poorgit-ui documents_the_config_schema
+
 # Redraw the screenshots in docs/media
 docs-images:
     scripts/screenshots
@@ -46,6 +50,7 @@ renderer-fixtures:
 lazygit-sync:
     scripts/lazygit-settings.sh
     scripts/lazygit-icons.sh
+    just docs-schema
 
 # Run the benchmarks against their budgets; needs $LAZYGIT, and a large repository the first time
 bench *args:
