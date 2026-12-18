@@ -25,7 +25,7 @@ A renderer sends an image with the kitty graphics protocol, and prints placehold
 
 ## The selection over a renderer's colours
 
-A focused diff's selected rows take `gui.theme.selectedLineBgColor` only where the renderer left the background unset. Where it set one, such as delta's red and green, the colour moves towards the selection's by the renderer's `selectedLineBgBlend`, so that what changed still shows. lazygit has no such setting; it is poorgit's own, per renderer because one that colours whole lines, as delta does, needs the mix to show the selection at all, while one that colours only the changed words, as semdiff with `--no-emphasis` does, can keep its colours.
+A focused diff's selected rows take `gui.theme.selectedLineBgColor` where the renderer left the background unset, and on up to `SOLID_EDGE` blank cells at each end, so that the ends of the row show the selection plainly, as lazygit's do. Only a few, so that rows indented differently still make an even band. Elsewhere, where the renderer set a background, such as delta's red and green, the colour moves towards the selection's by the renderer's `selectedLineBgBlend`, so that what changed still shows. lazygit has no such setting; it is poorgit's own, per renderer because one that colours whole lines, as delta does, needs the mix to show the selection across the text, while one that colours only the changed words, as semdiff with `--no-emphasis` does, can keep its colours.
 
 Only colours whose values poorgit knows mix: true colour, and the 256-colour cube and greys. The terminal's sixteen colours are its palette's, so the selection covers them, as it covers everything in the panels.
 
