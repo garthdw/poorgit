@@ -10,8 +10,9 @@ use poorgit_config::{
     SplitDiff,
 };
 use poorgit_core::{
-    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command, CommitsOf, DiscardOp,
-    EntityStaging, GraphedCommits, LeftWorktrees, PaneFile, SelectedLines, Snapshot,
+    AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Checkout, Command,
+    CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
+    PaneFile, RebaseFailure, RebaseOp, SelectedLines, Snapshot,
 };
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Node, Options, SortOrder};
@@ -965,159 +966,6 @@ pub enum BranchesTab {
 
 fn deletion_items(deletion: &BranchDeletion) -> Vec<Item> {
     deletion.names.iter().cloned().map(Item::Branch).collect()
-}
-
-/// A change to the commits through an interactive rebase.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RebaseOp {
-    /// Starts an interactive rebase onto `base`, or from the root, changing its todos as `edit`
-    /// says.
-    Start {
-        base: Option<String>,
-        edit: TodoEdit,
-    },
-    /// Moves commits `down` or up by a rebase as `Start` is, after which they are `by` places down
-    /// the commits panel, or up it if negative: none where they only go past a branch.
-    Move {
-        base: Option<String>,
-        edit: TodoEdit,
-        down: bool,
-        by: isize,
-    },
-    /// Rebases the checked-out branch onto another.
-    Onto(RebaseOnto),
-    /// Changes the todos of the rebase under way.
-    ChangeTodos(Vec<TodoChange>),
-    /// Takes the changes to the files at `paths` out of commit `hash`, which a rebase stops at by
-    /// `stop`.
-    DiscardFromCommit {
-        hash: String,
-        stop: RebaseStop,
-        paths: Vec<BString>,
-    },
-    /// Continues, skips or aborts what is under way.
-    Step(Operation, OperationStep),
-    /// Discards the unstaged changes of `files`, which git won't abort over, then aborts
-    /// `operation`.
-    DiscardAndAbort {
-        operation: Operation,
-        files: Vec<File>,
-    },
-    /// Merges `branch` into the checked-out branch as `variant` has it.
-    Merge {
-        branch: String,
-        variant: MergeVariant,
-    },
-    /// Cherry-picks the commits of `hashes`, oldest first, onto the checked-out branch, stashing
-    /// the changes in the working tree with message `stash` first if given, and popping them after.
-    CherryPick {
-        hashes: Vec<String>,
-        stash: Option<String>,
-    },
-    /// Reverts the commits of `hashes`, newest first, stashing as `CherryPick` does.
-    Revert {
-        hashes: Vec<String>,
-        stash: Option<String>,
-    },
-    /// Squash merges `branch` into the checked-out branch with `message`, and if `commit`,
-    /// commits it.
-    SquashMerge {
-        branch: String,
-        message: String,
-        commit: bool,
-    },
-    /// Amends `attribute` in `target`'s commits.
-    AmendAttribute {
-        target: AmendTarget,
-        attribute: AuthorChange,
-    },
-    /// Gives `HEAD`, commit `hash`, a new message.
-    RewordHead {
-        hash: String,
-        summary: String,
-        description: String,
-    },
-    /// Gives commit `hash`, which a rebase stops at by `stop`, a new message.
-    Reword {
-        hash: String,
-        stop: RebaseStop,
-        summary: String,
-        description: String,
-    },
-    /// Rewords commit `hash` in git's editor, in a rebase onto `base` or from the root, which starts
-    /// once the terminal is handed to it.
-    RewordInEditor { base: Option<String>, hash: String },
-    /// Commits the index as a fixup of `hash` and melds it in with a rebase onto `base`.
-    AmendTo { base: Option<String>, hash: String },
-    /// Melds the `fixup!` commits above commit `hash`, or above the root, into theirs.
-    Autosquash(Option<String>),
-    /// Moves todos of the rebase under way `by` places down the panel, or up it if negative.
-    MoveTodos { targets: Vec<TodoTarget>, by: isize },
-    /// Deletes the update-refs of `references` from the rebase under way, giving the commits
-    /// of `changes` their command.
-    DeleteUpdateRefs {
-        references: Vec<String>,
-        changes: Vec<TodoChange>,
-    },
-    /// Commits the index as a `fixup!` of commit `hash`, moving it `into_branch`.
-    CreateFixup {
-        hash: String,
-        into_branch: Option<IntoBranch>,
-    },
-    /// Stages the files at `stage`, then continues what is under way.
-    StageAndContinue {
-        operation: Operation,
-        stage: Vec<BString>,
-    },
-    /// Does `op` with `patch`.
-    Patch { patch: CustomPatch, op: PatchOp },
-    /// Takes the steps left once the conflicts a custom patch's move stopped for are resolved,
-    /// staging `stage` first.
-    Resume {
-        stage: Vec<BString>,
-        steps: Vec<PatchStep>,
-    },
-    /// Commits an `amend!` of commit `hash`, whose subject is `original_subject`, moving it
-    /// `into_branch`.
-    CreateAmend {
-        hash: String,
-        original_subject: String,
-        summary: String,
-        description: String,
-        with_changes: bool,
-        into_branch: Option<IntoBranch>,
-    },
-}
-
-/// Where a new `fixup!` or `amend!` commit goes, as the fork of lazygit's
-/// `moveFixupCommitToOwnerStackedBranch` has it: to the end of the stacked branch whose commit
-/// it fixes, after its `head`, by a rebase onto `base`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IntoBranch {
-    pub base: Option<String>,
-    pub head: String,
-}
-
-/// Why a rebase, or a step of what is under way, stopped short.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RebaseFailure {
-    /// It stopped for conflicts to be resolved, with these steps `left` to take once they are, as
-    /// a custom patch's move has. `operation` is what is then under way: a merge, for one a
-    /// rebase is making again, or nothing, for a patch applied once its rebase was done.
-    Conflicts {
-        operation: Option<Operation>,
-        left: Vec<PatchStep>,
-    },
-    /// A step of a custom patch's move failed, with it and those after it `left` to take.
-    StepFailed {
-        error: String,
-        left: Vec<PatchStep>,
-    },
-    /// It wasn't started, as it would lose these.
-    WouldLose(Vec<DiscardLoss>),
-    /// It was done, but as this says, the changes stashed around it weren't all put back.
-    NotPutBack(String),
-    Failed(String),
 }
 
 /// A change to the custom patch: files of `commit` to put in whole, or take out if all of them
@@ -11761,25 +11609,6 @@ fn menu_key(binding: &Keybinding) -> Option<char> {
     })
 }
 
-/// The commits an attribute is amended in: `HEAD` alone, or `hashes`, oldest first, which a
-/// rebase onto `base` stops at in turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AmendTarget {
-    Head(String),
-    Range {
-        base: Option<String>,
-        hashes: Vec<String>,
-    },
-}
-
-/// How a branch would merge into the checked-out one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MergePlan {
-    /// Whether the checked-out branch is an ancestor of the branch, so that it can fast-forward.
-    pub can_fast_forward: bool,
-    pub preference: FastForwardPreference,
-}
-
 fn is_conflicts_menu(popup: &Popup) -> bool {
     matches!(popup, Popup::Menu(menu) if menu.title == CONFLICTS)
 }
@@ -11827,15 +11656,9 @@ fn losing_popup(then: Confirmed) -> Popup {
                 | RebaseOp::CherryPick { .. }
                 | RebaseOp::Revert { .. }),
             ..
-        } => (
-            command_log::rebase_action(op),
-            "This discards the following for good.",
-        ),
+        } => (op.action(), "This discards the following for good."),
         Confirmed::LosingRebase { op, .. } if !matches!(op, RebaseOp::DiscardFromCommit { .. }) => {
-            (
-                command_log::rebase_action(op),
-                "Rebasing discards the following for good.",
-            )
+            (op.action(), "Rebasing discards the following for good.")
         }
         Confirmed::Stash { op, .. } => (
             command_log::stash_action(op),

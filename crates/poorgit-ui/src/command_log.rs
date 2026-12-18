@@ -4,12 +4,10 @@
 use crate::Config;
 use crate::keybindings::Keybinding;
 use poorgit_core::{BranchOp, Checkout};
+use poorgit_git::Resolution;
 use poorgit_git::command_log::Logged;
-use poorgit_git::{
-    AuthorChange, OperationStep, PatchOp, PatchStep, Resolution, TodoChange, TodoCommand, TodoEdit,
-};
 
-use crate::app::{Effect, RebaseOp, RemoteOp, StashOp, SyncOp, TagOp, stash_label};
+use crate::app::{Effect, RemoteOp, StashOp, SyncOp, TagOp, stash_label};
 
 /// What the command log shows, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,81 +248,6 @@ pub fn stash_action(op: &StashOp) -> &'static str {
     }
 }
 
-const REBASE_BRANCH: &str = "Rebase branch";
-
-/// The action `op` is for, as lazygit words it, once it has been found to lose nothing that isn't
-/// accepted.
-pub fn rebase_action(op: &RebaseOp) -> &'static str {
-    let changed = |changes: &[TodoChange]| -> &'static str {
-        match changes
-            .first()
-            .map(|change| (change.command, change.flag.as_str()))
-        {
-            Some((TodoCommand::Drop, _)) => "Drop commit",
-            Some((TodoCommand::Squash, _)) => "Squash commit down",
-            Some((TodoCommand::Fixup, "-C")) => "Fixup commit (keep message)",
-            Some((TodoCommand::Fixup, _)) => "Fixup commit",
-            Some((TodoCommand::Edit, _)) => "Edit commit",
-            Some((TodoCommand::Reword, _)) => "Reword commit",
-            _ => REBASE_BRANCH,
-        }
-    };
-    let step = |step: &OperationStep| match step {
-        OperationStep::Continue => "Merge/Rebase: continue",
-        OperationStep::Skip => "Merge/Rebase: skip",
-        OperationStep::Abort => "Merge/Rebase: abort",
-    };
-    match op {
-        RebaseOp::Start { edit, .. } => match edit {
-            TodoEdit::Change(changes) | TodoEdit::Break(changes) if !changes.is_empty() => {
-                changed(changes)
-            }
-            TodoEdit::Break(_) => "Edit commit",
-            TodoEdit::DropMerge(_) => "Drop commit",
-            TodoEdit::MoveFixupDown { .. } => "Create fixup commit",
-            _ => REBASE_BRANCH,
-        },
-        RebaseOp::ChangeTodos(changes) => changed(changes),
-        RebaseOp::Step(_, operation_step) => step(operation_step),
-        RebaseOp::DiscardAndAbort { .. } => step(&OperationStep::Abort),
-        RebaseOp::StageAndContinue { .. } => step(&OperationStep::Continue),
-        RebaseOp::Resume { steps, .. } if steps.first() == Some(&PatchStep::Skip) => {
-            step(&OperationStep::Skip)
-        }
-        RebaseOp::Resume { .. } => step(&OperationStep::Continue),
-        RebaseOp::Merge { .. } => "Merge",
-        RebaseOp::SquashMerge { .. } => "Squash merge",
-        RebaseOp::CherryPick { .. } => "(Cherry-pick) paste commits",
-        RebaseOp::Revert { .. } => "Revert commit",
-        RebaseOp::AmendAttribute { attribute, .. } => match attribute {
-            AuthorChange::Reset => "Reset commit author",
-            AuthorChange::Set(_) => "Set commit author",
-            AuthorChange::AddCoAuthor(_) => "Add commit co-author",
-        },
-        RebaseOp::RewordHead { .. } | RebaseOp::Reword { .. } | RebaseOp::RewordInEditor { .. } => {
-            "Reword commit"
-        }
-        RebaseOp::AmendTo { .. } => "Amend commit",
-        RebaseOp::DiscardFromCommit { .. } => "Discard file changes",
-        RebaseOp::Onto(_) => REBASE_BRANCH,
-        RebaseOp::Autosquash(_) => "Squash all above fixup commits",
-        RebaseOp::Move { down: true, .. } => "Move commit down",
-        RebaseOp::MoveTodos { by, .. } if *by > 0 => "Move commit down",
-        RebaseOp::Move { .. } | RebaseOp::MoveTodos { .. } => "Move commit up",
-        RebaseOp::DeleteUpdateRefs { .. } => "Drop commit",
-        RebaseOp::CreateFixup { .. } | RebaseOp::CreateAmend { .. } => "Create fixup commit",
-        RebaseOp::Patch { op, .. } => match op {
-            PatchOp::Apply { .. } => "Apply patch",
-            PatchOp::Remove(_) => "Remove patch from commit",
-            PatchOp::IntoIndex { .. } => "Move patch into index",
-            PatchOp::NewCommit { .. } | PatchOp::NewCommitBefore { .. } => {
-                "Move patch into new commit"
-            }
-            PatchOp::MoveDown(_) | PatchOp::MoveUp { .. } => "Move patch to selected commit",
-        },
-    }
-}
-
 /// All of a binding's keys, as lazygit's `Keybinding.String` joins them.
 fn all_keys(binding: &Keybinding) -> String {
     let labels: Vec<String> = binding.0.iter().map(ToString::to_string).collect();
@@ -414,7 +337,8 @@ fn tips(config: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poorgit_core::Command;
+    use poorgit_core::{Command, RebaseOp};
+    use poorgit_git::{OperationStep, TodoEdit};
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -514,22 +438,20 @@ mod tests {
             Some("Commit")
         );
         assert_eq!(
-            rebase_action(&RebaseOp::Step(
-                poorgit_git::Operation::Rebase,
-                OperationStep::Abort
-            )),
+            RebaseOp::Step(poorgit_git::Operation::Rebase, OperationStep::Abort).action(),
             "Merge/Rebase: abort"
         );
         assert_eq!(
-            rebase_action(&RebaseOp::StageAndContinue {
+            RebaseOp::StageAndContinue {
                 operation: poorgit_git::Operation::Merge,
                 stage: vec!["a".into()],
-            }),
+            }
+            .action(),
             "Merge/Rebase: continue"
         );
         for (by, action) in [(2, "Move commit down"), (-1, "Move commit up")] {
             let targets = Vec::new();
-            assert_eq!(rebase_action(&RebaseOp::MoveTodos { targets, by }), action);
+            assert_eq!(RebaseOp::MoveTodos { targets, by }.action(), action);
             // Past a branch, staying where it is.
             let past_branch = RebaseOp::Move {
                 base: None,
@@ -537,7 +459,7 @@ mod tests {
                 down: by > 0,
                 by: 0,
             };
-            assert_eq!(rebase_action(&past_branch), action);
+            assert_eq!(past_branch.action(), action);
         }
         assert_eq!(
             action(Effect::Tag(TagOp::Create {
