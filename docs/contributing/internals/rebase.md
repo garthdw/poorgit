@@ -28,7 +28,7 @@ While a rebase is stopped, its todos are changed in `rebase-merge/git-rebase-tod
 
 git also starts every such rebase by checking its base out, which overwrites an ignored file, such as `.env`, that a commit above the base stopped tracking. That is asked about too, as for [discarding from a commit](commit-files.md#discarding), unless the rebase drops every commit that ever had the file. Amending staged changes into an older commit asks about those it deletes from the index but keeps on disk.
 
-What a rebase would lose is checked in one place, `rebase_losses` in `run.rs`, before anything is changed, and accepted through `Effect::Rebase`. Nothing is done once confirmed if `HEAD` has moved since. A message typed for what isn't done, whether refused, declined or failed, comes back in its popup (`App::reopen_message`).
+What a rebase would lose is checked in one place, `rebase_losses` in `poorgit-core`'s `rebase.rs`, before anything is changed, and accepted through `Command::Rebase`. Nothing is done once confirmed if `HEAD` has moved since. A message typed for what isn't done, whether refused, declined or failed, comes back in its popup (`App::reopen_message`).
 
 git's `merge.autoStash` and `rebase.autoStash` have merges, pulls and fast-forwards lose staged changes likewise. Where they would, poorgit runs merges and fast-forwards with `--no-autostash`: git then goes on without touching the changes, or refuses. A pull can be given more to stash while it fetches or asks for credentials, so that is seen to once it ends (`Repo::pulled`): what git stashed is kept in the stash if some of it was only staged, and an alert says so.
 

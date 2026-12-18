@@ -3,11 +3,9 @@
 
 use crate::Config;
 use crate::keybindings::Keybinding;
-use poorgit_core::{BranchOp, Checkout, RemoteOp, SyncOp, TagOp};
+use poorgit_core::{BranchOp, Checkout, Command, CommitOp, RemoteOp, SyncOp, TagOp};
 use poorgit_git::Resolution;
 use poorgit_git::command_log::Logged;
-
-use crate::app::Effect;
 
 /// What the command log shows, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,11 +179,11 @@ impl CommandLog {
     }
 }
 
-/// The action `effect` is for, worded as lazygit's `Actions` word it, or `None` for one that runs
+/// The action `command` is for, worded as lazygit's `Actions` word it, or `None` for one that runs
 /// no git command that changes anything.
-pub fn action(effect: &Effect) -> Option<String> {
-    let label = match effect {
-        Effect::Branch(op) | Effect::Checkout(Checkout { op, .. }) => match op {
+pub fn action(command: &Command) -> Option<String> {
+    let label = match command {
+        Command::Branch(op) | Command::Checkout(Checkout { op, .. }) => match op {
             BranchOp::Checkout(_) | BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) => {
                 "Checkout branch"
             }
@@ -195,20 +193,20 @@ pub fn action(effect: &Effect) -> Option<String> {
             BranchOp::UnsetUpstream(_) => "Unset branch upstream",
             BranchOp::Delete { .. } => "Delete local branch",
         },
-        Effect::Tag(TagOp::Create { message, .. }) if message.is_empty() => {
+        Command::Tag(TagOp::Create { message, .. }) if message.is_empty() => {
             "Create lightweight tag"
         }
-        Effect::Tag(TagOp::Create { .. }) => "Create annotated tag",
-        Effect::Tag(TagOp::Delete(_)) => "Delete local tag",
-        Effect::Remote(op) => match op {
+        Command::Tag(TagOp::Create { .. }) => "Create annotated tag",
+        Command::Tag(TagOp::Delete(_)) => "Delete local tag",
+        Command::Remote(op) => match op {
             RemoteOp::Add { .. } => "Add remote",
             RemoteOp::Edit { .. } => "Update remote",
             RemoteOp::Remove(_) => "Remove remote",
         },
-        Effect::Undo { redo: false, .. } => "Undo",
-        Effect::Undo { redo: true, .. } => "Redo",
-        Effect::AddWorktree { .. } => "Add worktree",
-        Effect::Sync(op) => match op {
+        Command::Undo { redo: false, .. } => "Undo",
+        Command::Undo { redo: true, .. } => "Redo",
+        Command::AddWorktree { .. } => "Add worktree",
+        Command::Sync(op) => match op {
             SyncOp::Fetch | SyncOp::FetchRemote(_) => "Fetch",
             SyncOp::Pull { .. } => "Pull",
             SyncOp::Push { .. } => "Push",
@@ -217,21 +215,21 @@ pub fn action(effect: &Effect) -> Option<String> {
             SyncOp::DeleteRemoteBranches(_) => "Delete remote branch",
             SyncOp::DeleteBranches(_) => "Delete local and remote branch",
         },
-        Effect::CopyPatch(_) => "Copy patch to clipboard",
-        Effect::SetGithubBaseRemote(_) => "Select base repository for pull requests",
+        Command::BuildPatch(_) => "Copy patch to clipboard",
+        Command::SetGithubBaseRemote(_) => "Select base repository for pull requests",
         // Lines of a diff, staged or unstaged, as lazygit's staging logs them.
-        Effect::Stage(_) | Effect::StageEntities { .. } => "Apply patch",
-        Effect::StageAll => "Stage all files",
-        Effect::Commit { .. } | Effect::CommitInEditor => "Commit",
-        Effect::Amend => "Amend commit",
-        Effect::RewordHeadInEditor => "Reword commit",
-        Effect::ResolveConflict { resolution, .. } => match resolution {
+        Command::Stage(_) | Command::StageEntities { .. } => "Apply patch",
+        Command::StageAll => "Stage all files",
+        Command::Commit(CommitOp::Commit { .. }) | Command::Commit(CommitOp::InEditor) => "Commit",
+        Command::Commit(CommitOp::Amend) => "Amend commit",
+        Command::Commit(CommitOp::RewordHeadInEditor) => "Reword commit",
+        Command::ResolveConflict { resolution, .. } => match resolution {
             Resolution::Ours | Resolution::Theirs => "Resolve merge conflict",
             Resolution::Keep => "Resolve by keeping file",
             Resolution::Delete => "Resolve by deleting file",
         },
-        Effect::WriteFile { .. } | Effect::MergeFile { .. } => "Resolve merge conflict",
-        Effect::MergeTool => "Open merge tool",
+        Command::WriteFile { .. } | Command::MergeFile { .. } => "Resolve merge conflict",
+        Command::Commit(CommitOp::MergeTool) => "Open merge tool",
         _ => return None,
     };
     Some(label.to_owned())
@@ -416,13 +414,13 @@ mod tests {
 
     #[test]
     fn words_actions_as_lazygit_does() {
-        let action = |effect: Effect| action(&effect);
+        let action = |command: Command| action(&command);
         assert_eq!(
-            action(Effect::Commit {
+            action(Command::Commit(CommitOp::Commit {
                 summary: "fix".into(),
                 description: String::new(),
                 skip_hooks: false,
-            })
+            }))
             .as_deref(),
             Some("Commit")
         );
@@ -451,7 +449,7 @@ mod tests {
             assert_eq!(past_branch.action(), action);
         }
         assert_eq!(
-            action(Effect::Tag(TagOp::Create {
+            action(Command::Tag(TagOp::Create {
                 name: "v1".into(),
                 at: None,
                 message: String::new(),
@@ -459,11 +457,7 @@ mod tests {
             .as_deref(),
             Some("Create lightweight tag")
         );
-        assert_eq!(
-            action(Effect::Core(Command::Refresh)),
-            None,
-            "it changes nothing"
-        );
+        assert_eq!(action(Command::Refresh), None, "it changes nothing");
     }
 
     #[test]

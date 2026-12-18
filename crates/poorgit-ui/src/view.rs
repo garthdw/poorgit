@@ -2738,7 +2738,7 @@ mod tests {
     use crate::list::RangeStart;
     use crate::reviews::Loaded;
     use poorgit_core::CommitsOf;
-    use poorgit_core::{GraphedCommits, Snapshot};
+    use poorgit_core::{Event, GraphedCommits, Snapshot};
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{
         Checks, Comment, Place, PullRequest, Remark, State, Threads,
@@ -2795,12 +2795,14 @@ mod tests {
     #[test]
     fn draws_the_selection_in_the_focused_pane_alone() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = empty_app();
-        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(vec![File {
-            path: "a".into(),
-            previous_path: None,
-            short_status: *b"MM",
-            conflict_marker_size: poorgit_git::MARKER_SIZE,
-        }]))));
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![File {
+                path: "a".into(),
+                previous_path: None,
+                short_status: *b"MM",
+                conflict_marker_size: poorgit_git::MARKER_SIZE,
+            }]),
+        )))));
         let diff = [
             "diff --git a/a b/a",
             "--- a/a",
@@ -2847,12 +2849,14 @@ mod tests {
     fn draws_the_commit_message_with_its_length_and_hooks() -> Result<(), Box<dyn std::error::Error>>
     {
         let mut app = empty_app();
-        app.update(Message::Refreshed(Ok(empty_snapshot(vec![File {
-            path: "a".into(),
-            previous_path: None,
-            short_status: *b"M ",
-            conflict_marker_size: poorgit_git::MARKER_SIZE,
-        }]))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![File {
+                path: "a".into(),
+                previous_path: None,
+                short_status: *b"M ",
+                conflict_marker_size: poorgit_git::MARKER_SIZE,
+            }]),
+        )))));
         app.update(Message::Key(Key::parse("w").ok_or("a key")?));
         app.update(Message::Key(Key::parse("!").ok_or("a key")?));
         let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
@@ -3308,16 +3312,18 @@ mod tests {
     ) -> (App, Vec<Effect>) {
         let mut app = App::new("repo".into(), config, poorgit_config::Background::Dark);
         app.update(Message::Resize { width, height });
-        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(
-            (0..count)
-                .map(|index| File {
-                    path: format!("f{index:02}").into(),
-                    previous_path: None,
-                    short_status,
-                    conflict_marker_size: poorgit_git::MARKER_SIZE,
-                })
-                .collect(),
-        ))));
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(
+                (0..count)
+                    .map(|index| File {
+                        path: format!("f{index:02}").into(),
+                        previous_path: None,
+                        short_status,
+                        conflict_marker_size: poorgit_git::MARKER_SIZE,
+                    })
+                    .collect(),
+            ),
+        )))));
         (app, effects)
     }
 
@@ -3925,7 +3931,7 @@ mod tests {
     #[test]
     fn shows_nerd_font_icons_once_a_version_is_set() {
         let (mut app, _) = app_with_files(1, *b" M", 120, 40);
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             remotes: vec![poorgit_git::Remote {
                 name: "origin".into(),
                 url: "git@github.com:a/b.git".into(),
@@ -3962,7 +3968,7 @@ mod tests {
                 short_status: *b" M",
                 conflict_marker_size: poorgit_git::MARKER_SIZE,
             }])
-        })));
+        })))));
         let text = |lines: Vec<Line<'static>>| -> Vec<String> {
             lines.iter().map(ToString::to_string).collect()
         };
@@ -4029,11 +4035,11 @@ mod tests {
     fn draws_the_graph_of_the_commits_last_read() {
         let (mut app, _) = app_with_files(0, *b" M", 120, 40);
         let refresh = |app: &mut App, commits, commit_limit| {
-            app.update(Message::Refreshed(Ok(Snapshot {
+            app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
                 commits,
                 commit_limit,
                 ..empty_snapshot(Vec::new())
-            })));
+            })))));
         };
         let drawn = |app: &mut App, offset| -> Vec<String> {
             app.commits.list.offset = offset;
@@ -4101,12 +4107,12 @@ mod tests {
                 .collect())
         };
         let load = |app: &mut App, reload, commits| {
-            app.update(Message::BranchCommitsLoaded {
+            app.update(Message::Core(Event::BranchCommitsLoaded {
                 limit: None,
                 of: CommitsOf::new("refs/heads/topic"),
                 reload,
                 result: Ok(commits),
-            });
+            }));
         };
         load(&mut app, false, history(&MERGE[1..]));
         assert_eq!(rows(&app)?[..3], ["b ○", "a │ ○", "r ○─╯"]);
@@ -4120,7 +4126,7 @@ mod tests {
         let (mut app, _) = app_with_files(0, *b" M", 120, 40);
         let rows =
             |app: &mut App, remote, local| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-                app.update(Message::BranchCommitsLoaded {
+                app.update(Message::Core(Event::BranchCommitsLoaded {
                     limit: None,
                     of: CommitsOf {
                         reference: "refs/heads/topic".into(),
@@ -4131,7 +4137,7 @@ mod tests {
                         history(remote).commits,
                         history(local).commits,
                     )),
-                });
+                }));
                 let area = app.areas().panel(Panel::Branches);
                 Ok(screen(app, 120, 40)?[usize::from(area.y)..][..6]
                     .iter()
@@ -4173,12 +4179,12 @@ mod tests {
                 upstream: None,
             })
             .into();
-        app.update(Message::BranchCommitsLoaded {
+        app.update(Message::Core(Event::BranchCommitsLoaded {
             limit: None,
             of: CommitsOf::new("refs/heads/topic"),
             reload: false,
             result: Ok(history(&[("c", &["b"]), ("b", &["a"]), ("a", &[])])),
-        });
+        }));
         let area = inner(app.areas().panel(Panel::Branches));
         let rows: Vec<String> = screen(&app, 120, 40)?[usize::from(area.y)..][..3]
             .iter()
@@ -4210,13 +4216,13 @@ mod tests {
             upstream: None,
         };
         let (mut app, _) = app_with_files(0, *b" M", 120, 40);
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             head: Head::Branch("topic".into()),
             commits: (0..4).map(commit).collect::<Vec<_>>().into(),
             branches: vec![branch("topic", "c0", true), branch("lower", "c2", false)],
             updates_refs: true,
             ..empty_snapshot(Vec::new())
-        })));
+        })))));
         app.update(Message::Key(Key::parse("4").expect("a key")));
         let inner = inner(app.areas().panel(Panel::Commits));
         for (kind, row) in [(Mouse::Click, 0), (Mouse::Drag, 2)] {
@@ -4549,7 +4555,7 @@ mod tests {
                 "possibleCallers": [{"name": "register", "file": "src/events.ts", "line": 30,
                                      "sites": [{"kind": "value_ref", "line": 33}]}]}"#,
         )?;
-        app.update(Message::FoundConsumers {
+        app.update(Message::Core(Event::ConsumersFound {
             request: crate::consumers::ConsumersRequest {
                 renderer: 0,
                 entity: "e".into(),
@@ -4557,7 +4563,7 @@ mod tests {
                 depth: 1,
             },
             report: Ok(report),
-        });
+        }));
         let rows = screen(&app, 120, 40)?;
         let row = |text: &str| -> Result<&String, String> {
             rows.iter()

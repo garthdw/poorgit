@@ -4,15 +4,15 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Found, Place, Via};
+use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Place, Via};
 use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     SplitDiff,
 };
-use poorgit_core::pull_requests::{self, Fetch, PullRequestDiff, PullRequests};
+use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Checkout,
-    Command, CommitOp, CommitsOf, DiscardOp, EntityStaging, GraphedCommits, IntoBranch,
+    Command, CommitOp, CommitsOf, DiscardOp, EntityStaging, Event, GraphedCommits, IntoBranch,
     LeftWorktrees, MergePlan, PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot,
     StashOp, SyncFailure, SyncOp, TagOp, stash_label,
 };
@@ -22,19 +22,19 @@ use poorgit_filetree::{FileTree, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, Credential, DiffSide,
-    DiscardLoss, Discards, FastForwardPreference, File, Head, Lease, MergeStrategy, MergeVariant,
-    NewUpstream, Operation, OperationStep, PatchOp, PatchStep, PushTarget, RebaseOnto, RebaseStop,
-    Reconcile, ReflogEntry, Remote, RemoteBranch, Reset, ResetMode, Resolution, StashKind,
-    Submodule, Tag, TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree,
-    short_hash, short_ref_name,
+    AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
+    Discards, FastForwardPreference, File, Head, Lease, MergeStrategy, MergeVariant, NewUpstream,
+    Operation, OperationStep, PatchOp, PatchStep, PushTarget, RebaseOnto, RebaseStop, Reconcile,
+    ReflogEntry, Remote, RemoteBranch, Reset, ResetMode, Resolution, StashKind, Submodule, Tag,
+    TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree, short_hash,
+    short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    Comment, PullRequest, ReviewChange, ReviewRequest, Reviewable, Thread, Threads, Verdict,
+    Comment, PullRequest, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
 };
-use poorgit_renderer::{Consumers, Update};
+use poorgit_renderer::Update;
 use poorgit_search::Filter;
 use poorgit_term::Image;
 use ratatui::layout::{Direction, Position, Rect};
@@ -557,6 +557,8 @@ pub enum Mouse {
 
 #[derive(Debug)]
 pub enum Message {
+    /// What the repository's session says.
+    Core(Event),
     Key(Key),
     Mouse {
         kind: Mouse,
@@ -569,9 +571,6 @@ pub enum Message {
     },
     /// Time to look at the repository again: the terminal regained focus, or a file was written.
     Refresh,
-    Refreshed(Result<Snapshot, String>),
-    /// The background fetch finished, and the refresh after it follows.
-    FetchedInBackground,
     /// More of a rendering, or why it failed.
     Rendered {
         pane: PaneId,
@@ -583,169 +582,24 @@ pub enum Message {
         pane: PaneId,
         request: DiffRequest,
     },
-    /// Whether the renderer at this index in `git.diffRenderers` speaks OSC 1717.
-    Probed {
-        renderer: usize,
-        speaks: bool,
-    },
-    /// Staging finished, or why it failed.
-    Staged(Result<Vec<String>, String>),
-    /// What a `consumersCommand` reported, or why it failed.
-    FoundConsumers {
-        request: ConsumersRequest,
-        report: Result<Consumers, String>,
-    },
     Notice(String),
     /// The command of an editor that needs the terminal.
     EditorFound(String),
     /// A git command that changed something, or what it printed, for the command log.
     CommandLogged(Logged),
-    /// What runs a hook started.
-    HookStarted,
-    /// What ran a hook finished, or failed.
-    HookFinished {
-        failed: bool,
-    },
     /// The popup of this number has been shown long enough to read.
     PopupRead(u64),
-    /// What the commands logged next are for.
-    ActionStarted(&'static str),
-    /// The comment with the lines it is on, or why they can't be read.
-    CommentWritten(Result<AgentComment, String>),
-    /// The agents to give the comment to.
-    AgentsFound {
-        comment: AgentComment,
-        found: Found,
-    },
-    /// The agent called `to` has the comment, or why not.
-    CommentSent {
-        comment: AgentComment,
-        to: String,
-        result: Result<Delivery, String>,
-    },
     /// `what`, such as `Patch`, is copied to the clipboard, or why not.
     Copied {
         what: &'static str,
         result: Result<(), String>,
     },
-    /// The pull requests an earlier run fetched, from the cache.
-    PullRequestsCached(Result<Vec<PullRequest>, String>),
-    /// What fetching the pull requests found, or why it failed.
-    PullRequestsFetched(Result<Fetched<Vec<PullRequest>>, String>),
-    ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
-    /// Where the diff between a pull request's commits starts, or why that can't be found.
-    ReviewCommitsFetched {
-        commits: reviews::Commits,
-        merge_base: Result<String, String>,
-    },
-    /// The threads on pull request `id`'s diff, or why they couldn't be loaded.
-    ReviewThreadsLoaded {
-        id: String,
-        threads: Result<Threads, String>,
-    },
-    /// A comment of the pending review has been deleted, or why it couldn't be.
-    CommentDeleted(Result<(), String>),
-    /// What was typed for GitHub has been sent, or why it couldn't be.
-    Reviewed {
-        request: Box<ReviewRequest>,
-        result: Result<(), String>,
-    },
-    /// The remote pull requests go into has been chosen, or why it couldn't be.
-    GithubBaseRemoteSet(Result<(), String>),
     /// A toast has been shown long enough.
     StatusExpired(u64),
     /// Time for an autoscroll's tick of `generation`, if it is still the current one.
     Autoscroll(u64),
     /// Text the terminal pasted.
     Paste(String),
-    /// Everything was staged, or why it couldn't be, on the way to committing.
-    StagedAll(Result<(), String>),
-    /// The files with unstaged changes to stage before continuing `operation`, or why they
-    /// couldn't be found.
-    UnstagedFound {
-        operation: Operation,
-        result: Result<Vec<BString>, String>,
-    },
-    /// A commit or amend finished, or what it printed as it failed.
-    Committed {
-        /// The waiting status its effect started, as `commit_status` gives it.
-        status: Option<&'static str>,
-        result: Result<(), String>,
-    },
-    /// What git asks for as it fetches, pulls or pushes.
-    CredentialRequested(Credential),
-    /// Fetching, pulling or pushing finished, or what git printed as it failed.
-    Synced {
-        op: SyncOp,
-        result: Result<(), SyncFailure>,
-    },
-    /// `op` changed the tags, or why it didn't.
-    TagDone {
-        op: TagOp,
-        result: Result<(), String>,
-    },
-    /// `op` was done, or wasn't as it would lose what it gives, or why it couldn't be.
-    Discarded {
-        op: DiscardOp,
-        result: Result<Vec<DiscardLoss>, String>,
-    },
-    /// The commits `of` a branch or tag, read again for a refresh if `reload`, or why they
-    /// couldn't be read.
-    BranchCommitsLoaded {
-        of: CommitsOf,
-        limit: Option<usize>,
-        reload: bool,
-        result: Result<GraphedCommits, String>,
-    },
-    MarkedBaseChecked {
-        hash: String,
-        in_branch: Result<bool, String>,
-    },
-    /// Whether the checked-out branch can fast-forward to `branch`, and which way merges
-    /// should go, for the merge menu.
-    MergePlanned {
-        branch: String,
-        plan: Result<MergePlan, String>,
-    },
-    /// The full name of the base branch of the checked-out one, if it has one, for the menu of
-    /// rebases onto `branch`, named `name`.
-    RebasePlanned {
-        branch: String,
-        name: String,
-        base_branch: Result<Option<String>, String>,
-    },
-    /// The full name of the base branch of local branch `branch`, if it has one, for its upstream
-    /// options.
-    UpstreamOptionsPlanned {
-        branch: String,
-        base_branch: Result<Option<String>, String>,
-    },
-    /// A worktree was added at `path`, or why it couldn't be.
-    WorktreeAdded {
-        path: String,
-        result: Result<(), String>,
-    },
-    /// An undo, or a redo, finished, or why it didn't happen.
-    Undone {
-        redo: bool,
-        result: Result<(), String>,
-    },
-    /// A change to the remotes finished, or why it didn't happen.
-    RemoteDone {
-        op: RemoteOp,
-        result: Result<(), String>,
-    },
-    /// A change to the stash finished, or why it didn't happen: what it would lose, if that wasn't
-    /// accepted.
-    StashDone {
-        op: StashOp,
-        result: Result<Vec<DiscardLoss>, String>,
-    },
-    /// A change to the branches finished, or why it didn't happen.
-    BranchDone {
-        op: BranchOp,
-        result: Result<(), BranchFailure>,
-    },
     /// The files commit `hash`, opened from `panel`, changes, or why they couldn't be read. If
     /// `reload`, it is what the commit whose files are shown has become.
     CommitFilesLoaded {
@@ -754,21 +608,11 @@ pub enum Message {
         reload: bool,
         result: Result<CommitChanges, String>,
     },
-    /// The content of conflicted file `path`, or why it couldn't be read.
-    ConflictsLoaded {
-        path: String,
-        result: Result<String, String>,
-    },
     /// Commit `hash`'s message, opened for `then`, or why it couldn't be read.
     CommitMessageLoaded {
         hash: String,
         then: MessageFor,
         result: Result<String, String>,
-    },
-    /// A rebase, or a step of what is under way, finished, or why it stopped.
-    Rebased {
-        op: RebaseOp,
-        result: Result<(), RebaseFailure>,
     },
 }
 
@@ -1012,53 +856,6 @@ pub enum Version {
 pub enum Effect {
     /// Asks the repository's session.
     Core(Command),
-    /// Changes the branches.
-    Branch(BranchOp),
-    /// Changes the stash, unless that would lose more than is `accepted`.
-    Stash {
-        op: StashOp,
-        accepted: Vec<DiscardLoss>,
-    },
-    /// Changes the tags.
-    Tag(TagOp),
-    /// Reads the commits `of` a branch or tag, or only the first `limit`, again for a refresh if
-    /// `reload`.
-    LoadBranchCommits {
-        of: CommitsOf,
-        limit: Option<usize>,
-        reload: bool,
-    },
-    /// Finds whether the commit marked as the base of a rebase, which isn't loaded, is still in the
-    /// checked-out branch.
-    CheckMarkedBase(String),
-    /// Works out how `branch` merges into the checked-out branch.
-    PlanMerge(String),
-    /// Finds the base branch of the checked-out one, to offer it beside a rebase onto `branch`,
-    /// named `name`.
-    PlanRebase {
-        branch: String,
-        name: String,
-    },
-    /// Finds the base branch of a local branch, to offer it among its upstream options.
-    PlanUpstreamOptions(String),
-    /// Changes the remotes.
-    Remote(RemoteOp),
-    /// Rebases, or steps through what is under way, unless that would lose more than is `accepted`.
-    Rebase {
-        op: RebaseOp,
-        accepted: Vec<DiscardLoss>,
-    },
-    /// Undoes, or redoes, as `step` says.
-    Undo {
-        step: undo::Step,
-        redo: bool,
-    },
-    /// Adds a worktree at `path` checking out `base`, or a new branch `branch` made from it.
-    AddWorktree {
-        path: String,
-        base: String,
-        branch: Option<String>,
-    },
     /// Opens the repository at `path` in place of this one, which, entering a submodule, is
     /// kept to return to.
     OpenRepo {
@@ -1066,10 +863,6 @@ pub enum Effect {
         return_here: bool,
         open_on: Option<OpenOn>,
     },
-    /// Fetches, pulls or pushes.
-    Sync(SyncOp),
-    /// Answers what git asked for.
-    AnswerCredential(String),
     /// Takes toast `id` away after a while.
     ExpireStatus {
         id: u64,
@@ -1096,8 +889,6 @@ pub enum Effect {
         rows: usize,
     },
     StopRender(PaneId),
-    /// Asks the renderer at this index whether it speaks OSC 1717.
-    Probe(usize),
     /// Opens files of the repository in the editor, at a line if given.
     Edit {
         paths: Vec<String>,
@@ -1116,29 +907,8 @@ pub enum Effect {
         path: String,
         diff: Option<OfDiff>,
     },
-    /// Reads the pull requests an earlier run fetched.
-    LoadCachedPullRequests,
-    /// Fetches the branches' pull requests from their forge, and caches them.
-    FetchPullRequests(Fetch),
-    /// Lists the open pull requests into the one of these remotes that they go into.
-    LoadReviews(Vec<HostedRemote>),
-    /// Fetches the commits of a pull request that are missing, to show its diff.
-    FetchReviewCommits(reviews::Commits),
-    LoadReviewThreads(Box<Reviewable>),
-    /// Deletes comment `id` of the pending review of `pull_request`.
-    DeleteComment {
-        pull_request: Box<Reviewable>,
-        id: String,
-    },
-    /// Sends GitHub `request`.
-    Review(Box<ReviewRequest>),
-    /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`.
-    SetGithubBaseRemote(String),
     /// Opens a link with the platform's opener.
     OpenLink(String),
-    Checkout(Checkout),
-    /// Copies the custom patch to the clipboard.
-    CopyPatch(CustomPatch),
     /// Copies `text`, which is `what`, such as `Pull request URL`, to the clipboard.
     Copy {
         text: String,
@@ -1148,84 +918,13 @@ pub enum Effect {
     RememberCommandLog {
         hidden: bool,
     },
-    /// Asks the renderer's `consumersCommand`.
-    FindConsumers(ConsumersRequest),
-    /// Reads the lines a comment is on, as git's diff has them.
-    WriteComment {
-        on: CommentOn,
-        text: String,
-    },
-    /// Looks for coding agents to give the comment to.
-    FindAgents {
-        comment: AgentComment,
-        worktrees: Vec<PathBuf>,
-    },
-    SendComment {
-        agent: Agent,
-        comment: AgentComment,
-    },
-    /// Stages or unstages these lines, all of them or none.
-    Stage(Vec<SelectedLines>),
-    /// Stages or unstages these entities and units, one after the other, with the
-    /// `entityPatchCommand` of the renderer at this index.
-    StageEntities {
-        renderer: usize,
-        stagings: Vec<EntityStaging>,
-    },
-    /// Stages every change, on the way to committing.
-    StageAll,
-    /// Stages these files, or unstages them if there is nothing left to stage.
-    ToggleStaged(Vec<File>),
-    /// Finds the files with unstaged changes, to stage before continuing this.
-    FindUnstaged(Operation),
-    /// Commits the index.
-    Commit {
-        summary: String,
-        description: String,
-        skip_hooks: bool,
-    },
-    /// Adds the index to the last commit.
-    Amend,
-    /// Commits the index with a message written in git's editor.
-    CommitInEditor,
-    /// Rewords `HEAD` in git's editor.
-    RewordHeadInEditor,
-    /// Rewords commit `hash` in git's editor, in a rebase onto `base` or from the root.
-    RewordInEditor {
-        base: Option<String>,
-        hash: String,
-    },
     /// Reads commit `hash`'s message for `then`.
     LoadCommitMessage {
         hash: String,
         then: MessageFor,
     },
-    /// Reads the conflicted file at the path.
-    LoadConflicts(String),
-    /// Writes a conflicted file's content as resolving it left it.
-    WriteFile {
-        path: String,
-        content: String,
-    },
-    /// Resolves the conflict in the file at `path`, which has no markers.
-    ResolveConflict {
-        path: BString,
-        resolution: Resolution,
-    },
-    /// Resolves the conflicted file at `path` as a whole, and stages it.
-    MergeFile {
-        path: String,
-        strategy: MergeStrategy,
-    },
-    /// Runs `git mergetool` in the terminal.
-    MergeTool,
     /// Sends `PopupRead` in a moment.
     GiveTimeToRead(u64),
-    /// Does `op`, unless it would lose more than is `accepted`.
-    Discard {
-        op: DiscardOp,
-        accepted: Vec<DiscardLoss>,
-    },
 }
 
 impl Effect {
@@ -1233,14 +932,15 @@ impl Effect {
     fn answers_with_popup(&self) -> bool {
         matches!(
             self,
-            Self::Sync(_)
-                | Self::AnswerCredential(_)
-                | Self::PlanMerge(_)
-                | Self::PlanRebase { .. }
-                | Self::PlanUpstreamOptions(_)
-                | Self::LoadCommitMessage { .. }
-                | Self::StageAll
-                | Self::FindConsumers(_)
+            Self::Core(
+                Command::Sync(_)
+                    | Command::AnswerCredential(_)
+                    | Command::PlanMerge(_)
+                    | Command::PlanRebase { .. }
+                    | Command::FindBaseBranch(_)
+                    | Command::StageAll
+                    | Command::FindConsumers(_)
+            ) | Self::LoadCommitMessage { .. }
         )
     }
 }
@@ -1505,10 +1205,13 @@ impl App {
     pub fn start(&self) -> Vec<Effect> {
         let mut effects = Vec::new();
         if self.capabilities.pull_requests {
-            effects.push(Effect::LoadCachedPullRequests);
+            effects.push(Effect::Core(Command::LoadCachedPullRequests));
         }
         effects.push(Effect::Core(Command::Refresh));
-        effects.extend((0..self.config.git.diff_renderers.len()).map(Effect::Probe));
+        effects.extend(
+            (0..self.config.git.diff_renderers.len())
+                .map(|value| Effect::Core(Command::ProbeRenderer(value))),
+        );
         effects
     }
 
@@ -1555,7 +1258,9 @@ impl App {
             }
         }
         for effect in &effects {
-            if let Some(action) = command_log::action(effect) {
+            if let Effect::Core(command) = effect
+                && let Some(action) = command_log::action(command)
+            {
                 self.command_log.action(action);
             }
         }
@@ -1575,17 +1280,17 @@ impl App {
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
             // As lazygit's `PostFetchRefresh`.
-            Message::FetchedInBackground => self.pull_requests.want(),
+            Message::Core(Event::Fetched) => self.pull_requests.want(),
             Message::Mouse { kind, column, row } => {
                 self.notice = None;
                 return self.mouse(kind, Position::new(column, row));
             }
-            Message::Refreshed(Ok(snapshot)) => return self.refreshed(snapshot),
-            Message::Refreshed(Err(error)) => {
+            Message::Core(Event::Refreshed(Ok(snapshot))) => return self.refreshed(*snapshot),
+            Message::Core(Event::Refreshed(Err(error))) => {
                 self.notice = Some(error);
                 self.carry_on = None;
             }
-            Message::Staged(result) => {
+            Message::Core(Event::Staged(result)) => {
                 match result {
                     Ok(warnings) if !warnings.is_empty() => {
                         let toast = self.toast(warnings.join("; "), status::Kind::Toast);
@@ -1606,14 +1311,14 @@ impl App {
                 update,
             } => return self.rendered(pane, &request, update),
             Message::RenderSlow { pane, request } => self.pane_mut(pane).render_slow(&request),
-            Message::Probed { renderer, speaks } => {
+            Message::Core(Event::RendererProbed { renderer, speaks }) => {
                 self.speaks_osc1717.insert(renderer, speaks);
                 if self.main_focused {
                     self.switch_to_focused_renderer();
                     return self.show_selected_diff();
                 }
             }
-            Message::FoundConsumers { request, report } => {
+            Message::Core(Event::ConsumersFound { request, report }) => {
                 self.statuses.stop(FINDING_CONSUMERS);
                 match report {
                     Ok(report) => {
@@ -1626,8 +1331,10 @@ impl App {
                     Err(error) => self.notice = Some(error),
                 }
             }
-            Message::CommentWritten(Ok(comment)) => return vec![self.find_agents(comment)],
-            Message::CommentWritten(Err(error)) => {
+            Message::Core(Event::CommentWritten(Ok(comment))) => {
+                return vec![self.find_agents(comment)];
+            }
+            Message::Core(Event::CommentWritten(Err(error))) => {
                 match self.unsent.take_if(|unsent| unsent.then.is_for_agent()) {
                     Some(text_box) => self.open(Popup::TextBox(TextBox {
                         failed: Some(error),
@@ -1636,18 +1343,18 @@ impl App {
                     None => self.alert(error),
                 }
             }
-            Message::AgentsFound { comment, found } => {
+            Message::Core(Event::AgentsFound { comment, found }) => {
                 self.statuses.stop(FINDING_AGENTS);
                 self.open_agents_menu(comment, found.agents);
                 if !found.problems.is_empty() {
                     self.notice = Some(found.problems.join("; "));
                 }
             }
-            Message::CommentSent {
+            Message::Core(Event::CommentSent {
                 comment,
                 to,
                 result,
-            } => {
+            }) => {
                 self.statuses.stop(SENDING_COMMENT);
                 if result.is_ok() {
                     self.forget_draft(&comment);
@@ -1668,11 +1375,11 @@ impl App {
             Message::Notice(notice) => self.notice = Some(notice),
             Message::EditorFound(command) => return vec![Effect::RunEditor(command)],
             Message::CommandLogged(logged) => self.command_log.log(logged),
-            Message::HookStarted => self.command_log.hook_started(),
-            Message::HookFinished { failed } => self.command_log.hook_finished(failed),
+            Message::Core(Event::HookStarted) => self.command_log.hook_started(),
+            Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
-            Message::ActionStarted(action) => self.command_log.action(action.into()),
-            Message::PullRequestsCached(cached) => {
+            Message::Core(Event::Started(action)) => self.command_log.action(action.into()),
+            Message::Core(Event::PullRequestsCached(cached)) => {
                 let matched = cached.and_then(|cached| {
                     let (branches, remotes) = (&self.branches.items, &self.remotes.items);
                     self.pull_requests.cached(cached, branches, remotes)
@@ -1682,7 +1389,7 @@ impl App {
                 }
                 return self.show_pull_request_header();
             }
-            Message::PullRequestsFetched(Ok(fetched)) => {
+            Message::Core(Event::PullRequestsFetched(Ok(fetched))) => {
                 let (branches, remotes) = (&self.branches.items, &self.remotes.items);
                 match self.pull_requests.fetched(fetched, branches, remotes) {
                     Ok(Some(remotes)) => self.ask_for_github_base_remote(remotes),
@@ -1691,12 +1398,12 @@ impl App {
                 }
                 return self.show_pull_request_header();
             }
-            Message::PullRequestsFetched(Err(error)) => {
+            Message::Core(Event::PullRequestsFetched(Err(error))) => {
                 self.pull_requests.failed();
                 self.pull_requests_failed(&error);
             }
-            Message::ReviewsLoaded(result) => return self.reviews_loaded(result),
-            Message::ReviewThreadsLoaded { id, threads } => {
+            Message::Core(Event::ReviewsLoaded(result)) => return self.reviews_loaded(result),
+            Message::Core(Event::ReviewThreadsLoaded { id, threads }) => {
                 if let Err(error) = &threads {
                     self.notice = Some(error.clone());
                 }
@@ -1705,7 +1412,7 @@ impl App {
                     return self.load_review_threads();
                 }
             }
-            Message::CommentDeleted(result) => {
+            Message::Core(Event::CommentDeleted(result)) => {
                 self.statuses.stop(DELETING);
                 if let Err(error) = result {
                     self.alert(error);
@@ -1713,17 +1420,19 @@ impl App {
                 // It may be gone already, or submitted.
                 return self.load_reviews();
             }
-            Message::Reviewed { request, result } => return self.reviewed(&request, result),
-            Message::ReviewCommitsFetched {
+            Message::Core(Event::Reviewed { request, result }) => {
+                return self.reviewed(&request, result);
+            }
+            Message::Core(Event::ReviewCommitsFetched {
                 commits,
                 merge_base,
-            } => {
+            }) => {
                 self.reviews.fetched(commits, merge_base);
                 if self.view(self.focused) == View::PullRequests {
                     return self.show_selected_diff();
                 }
             }
-            Message::GithubBaseRemoteSet(result) => {
+            Message::Core(Event::GithubBaseRemoteSet(result)) => {
                 if let Err(error) = result {
                     self.alert(error);
                 }
@@ -1746,7 +1455,7 @@ impl App {
             }
             Message::Paste(_) if self.popup_read != self.popups_opened => {}
             Message::Paste(text) => return self.paste(&text),
-            Message::StagedAll(result) => {
+            Message::Core(Event::StagedAll(result)) => {
                 let mut effects = match result {
                     Ok(()) => match self.commit_once_staged.take() {
                         Some(then) => self.start_commit(then),
@@ -1761,9 +1470,9 @@ impl App {
                 effects.push(Effect::Core(Command::Refresh));
                 return effects;
             }
-            Message::UnstagedFound { operation, .. }
+            Message::Core(Event::UnstagedFound { operation, .. })
                 if self.operation != Some(operation) || self.had_conflicts => {}
-            Message::UnstagedFound { operation, result } => match result {
+            Message::Core(Event::UnstagedFound { operation, result }) => match result {
                 Ok(stage) if stage.is_empty() => {
                     return self.continue_operation(operation, stage);
                 }
@@ -1780,7 +1489,7 @@ impl App {
                 }
                 Err(error) => self.notice = Some(error),
             },
-            Message::CredentialRequested(credential) => {
+            Message::Core(Event::CredentialRequested(credential)) => {
                 let popup = Popup::Credential {
                     credential,
                     input: TextInput::new("", false),
@@ -1794,8 +1503,8 @@ impl App {
                     return vec![self.toast(toast, status::Kind::Toast)];
                 }
             }
-            Message::Synced { op, result } => return self.synced(op, result),
-            Message::RemoteDone { op, result } => {
+            Message::Core(Event::Synced { op, result }) => return self.synced(op, result),
+            Message::Core(Event::RemoteDone { op, result }) => {
                 if let Err(error) = result {
                     self.alert(error);
                     return vec![Effect::Core(Command::Refresh)];
@@ -1808,7 +1517,7 @@ impl App {
                 effects.push(Effect::Core(Command::Refresh));
                 return effects;
             }
-            Message::WorktreeAdded { path, result } => {
+            Message::Core(Event::WorktreeAdded { path, result }) => {
                 return match result {
                     // Switching would close the popup in use.
                     Ok(()) if self.in_use() => {
@@ -1830,15 +1539,15 @@ impl App {
                     }
                 };
             }
-            Message::Undone { redo, result } => {
+            Message::Core(Event::Undone { redo, result }) => {
                 self.statuses.stop(if redo { REDOING } else { UNDOING });
                 if let Err(error) = result {
                     self.alert(error);
                 }
                 return vec![Effect::Core(Command::Refresh)];
             }
-            Message::Discarded { op, result } => return self.discarded(op, result),
-            Message::TagDone { op, result } => {
+            Message::Core(Event::Discarded { op, result }) => return self.discarded(op, result),
+            Message::Core(Event::TagDone { op, result }) => {
                 if let TagOp::Delete(name) = &op {
                     self.statuses.stop_on(DELETING, &[Item::Tag(name.clone())]);
                 }
@@ -1847,57 +1556,55 @@ impl App {
                 }
                 return vec![Effect::Core(Command::Refresh)];
             }
-            Message::BranchCommitsLoaded {
+            Message::Core(Event::BranchCommitsLoaded {
                 of,
                 limit,
                 reload,
                 result,
-            } => return self.branch_commits_loaded(of, limit, reload, result),
-            Message::MergePlanned { branch, .. }
-                if !self.may_open_planned(Effect::PlanMerge(branch.clone())) => {}
-            Message::RebasePlanned { branch, name, .. }
-                if !self.may_open_planned(Effect::PlanRebase {
+            }) => return self.branch_commits_loaded(of, limit, reload, result),
+            Message::Core(Event::MergePlanned { branch, .. })
+                if !self.may_open_planned(Effect::Core(Command::PlanMerge(branch.clone()))) => {}
+            Message::Core(Event::RebasePlanned { branch, name, .. })
+                if !self.may_open_planned(Effect::Core(Command::PlanRebase {
                     branch: branch.clone(),
                     name: name.clone(),
-                }) => {}
-            Message::UpstreamOptionsPlanned { branch, .. }
-                if !self.may_open_planned(Effect::PlanUpstreamOptions(branch.clone())) => {}
-            Message::MergePlanned { branch, plan } => match plan {
+                })) => {}
+            Message::Core(Event::BaseBranchFound { branch, .. })
+                if !self
+                    .may_open_planned(Effect::Core(Command::FindBaseBranch(branch.clone()))) => {}
+            Message::Core(Event::MergePlanned { branch, plan }) => match plan {
                 Ok(plan) => self.open_merge_menu(&branch, plan),
                 Err(error) => self.alert(error),
             },
-            Message::RebasePlanned {
+            Message::Core(Event::RebasePlanned {
                 branch,
                 name,
                 base_branch,
-            } => match base_branch {
+            }) => match base_branch {
                 Ok(base_branch) => self.open_rebase_menu(&branch, &name, base_branch),
                 Err(error) => self.alert(error),
             },
-            Message::UpstreamOptionsPlanned {
-                branch,
-                base_branch,
-            } => match base_branch {
+            Message::Core(Event::BaseBranchFound { branch, result }) => match result {
                 Ok(base_branch) => self.open_upstream_options(&branch, base_branch),
                 Err(error) => self.alert(error),
             },
-            Message::StashDone { op, result } => return self.stash_done(op, result),
-            Message::BranchDone { op, result } => return self.branch_done(op, result),
+            Message::Core(Event::StashDone { op, result }) => return self.stash_done(op, result),
+            Message::Core(Event::BranchDone { op, result }) => return self.branch_done(op, result),
             Message::CommitFilesLoaded {
                 panel,
                 hash,
                 reload,
                 result,
             } => return self.commit_files_loaded(panel, hash, reload, result),
-            Message::Rebased { op, result } => return self.rebased(op, result),
-            Message::MarkedBaseChecked { hash, in_branch } => match in_branch {
+            Message::Core(Event::Rebased { op, result }) => return self.rebased(op, result),
+            Message::Core(Event::MarkedBaseChecked { hash, in_branch }) => match in_branch {
                 Ok(true) => {}
                 Ok(false) => {
                     self.marked_base.take_if(|marked| *marked == hash);
                 }
                 Err(error) => self.notice = Some(error),
             },
-            Message::ConflictsLoaded { path, result } => {
+            Message::Core(Event::ConflictsLoaded { path, result }) => {
                 return self.conflicts_loaded(path, result);
             }
             Message::CommitMessageLoaded { hash, then, result } => match result {
@@ -1923,8 +1630,19 @@ impl App {
                 }
                 Err(error) => self.notice = Some(error),
             },
-            Message::Committed { status, result } => {
-                if let Some(status) = status {
+            // The event loop answers these itself, as messages of its own.
+            Message::Core(
+                Event::FileWritten(_)
+                | Event::ConflictResolved(_)
+                | Event::TerminalRequested(_)
+                | Event::CommitMessageLoaded { .. }
+                | Event::CommitFilesLoaded { .. }
+                | Event::PatchBuilt(_)
+                | Event::Rendered { .. }
+                | Event::RenderNotice(_),
+            ) => {}
+            Message::Core(Event::Committed { op, result }) => {
+                if let Some(status) = commit_status(&op) {
                     self.statuses.stop(status);
                 }
                 match result {
@@ -2046,7 +1764,8 @@ impl App {
                 &self.config.services,
             );
             match fetch {
-                Ok(fetch) => effects.extend(fetch.map(Effect::FetchPullRequests)),
+                Ok(fetch) => effects
+                    .extend(fetch.map(|value| Effect::Core(Command::FetchPullRequests(value)))),
                 Err(error) => self.pull_requests_failed(&error),
             }
         }
@@ -2408,7 +2127,10 @@ impl App {
         match result {
             Ok(()) => {
                 if let RebaseOp::RewordInEditor { base, hash } = op {
-                    return vec![Effect::RewordInEditor { base, hash }];
+                    return vec![Effect::Core(Command::Commit(CommitOp::RewordInEditor {
+                        base,
+                        hash,
+                    }))];
                 }
                 // Its todos are there to be changed.
                 if let RebaseOp::Onto(rebase) = &op
@@ -3863,13 +3585,13 @@ impl App {
                 if let Some(commit_files) = &self.commit_files
                     && let Some(row) = commit_files.files.rows().get(commit_files.list.selected)
                 {
-                    return vec![Effect::Discard {
+                    return vec![Effect::Core(Command::Discard {
                         op: DiscardOp::Checkout {
                             hash: commit_files.hash.clone(),
                             path: row.node.path().to_owned(),
                         },
                         accepted: Vec::new(),
-                    }];
+                    })];
                 }
             }
             Action::DiscardCommitFiles => self.confirm_discarding_commit_files(),
@@ -4216,7 +3938,7 @@ impl App {
                 return self
                     .selected_ref()
                     .or_else(detached)
-                    .map(|(branch, name)| Effect::PlanRebase { branch, name })
+                    .map(|(branch, name)| Effect::Core(Command::PlanRebase { branch, name }))
                     .into_iter()
                     .collect();
             }
@@ -4224,7 +3946,7 @@ impl App {
             Action::UpstreamOptions => {
                 let branch = self.branches.selected();
                 return branch
-                    .map(|branch| Effect::PlanUpstreamOptions(branch.name.clone()))
+                    .map(|branch| Effect::Core(Command::FindBaseBranch(branch.name.clone())))
                     .into_iter()
                     .collect();
             }
@@ -4457,10 +4179,10 @@ impl App {
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
             let remotes = self.remotes.items.iter();
-            effects.push(Effect::LoadReviews(self.forges.remotes(
+            effects.push(Effect::Core(Command::LoadReviews(self.forges.remotes(
                 remotes.map(|remote| (remote.name.as_str(), remote.url.as_str())),
                 &self.config.services,
-            )));
+            ))));
         }
         effects.extend(self.load_review_threads());
         effects
@@ -4469,7 +4191,7 @@ impl App {
     fn load_review_threads(&mut self) -> Vec<Effect> {
         let pull_request = self.reviews.start_loading_threads().map(Box::new);
         pull_request
-            .map(Effect::LoadReviewThreads)
+            .map(|value| Effect::Core(Command::LoadReviewThreads(value)))
             .into_iter()
             .collect()
     }
@@ -5021,7 +4743,10 @@ impl App {
         // As lazygit's `SanitizedBranchName`.
         let name = text.trim().replace(' ', "-");
         match then {
-            Prompted::NewBranch { base } => vec![Effect::Branch(BranchOp::Create { name, base })],
+            Prompted::NewBranch { base } => vec![Effect::Core(Command::Branch(BranchOp::Create {
+                name,
+                base,
+            }))],
             Prompted::CheckoutByName => {
                 let name = text.trim();
                 let op = match name.split_once('/') {
@@ -5044,7 +4769,10 @@ impl App {
                 self.start_rebase(RebaseOp::AmendAttribute { target, attribute })
             }
             Prompted::RenameBranch { from } => {
-                vec![Effect::Branch(BranchOp::Rename { from, to: name })]
+                vec![Effect::Core(Command::Branch(BranchOp::Rename {
+                    from,
+                    to: name,
+                }))]
             }
             Prompted::PushUpstream { branch } => match parse_upstream(text) {
                 Some(upstream) => self.sync(SyncOp::Push {
@@ -5055,7 +4783,10 @@ impl App {
                 None => self.invalid_upstream(),
             },
             Prompted::SetUpstream { branch } => match parse_upstream(text) {
-                Some(upstream) => vec![Effect::Branch(BranchOp::SetUpstream { branch, upstream })],
+                Some(upstream) => vec![Effect::Core(Command::Branch(BranchOp::SetUpstream {
+                    branch,
+                    upstream,
+                }))],
                 None => self.invalid_upstream(),
             },
             Prompted::PushTag { tag } => match text.trim() {
@@ -5121,11 +4852,11 @@ impl App {
                 vec![]
             }
             Prompted::NewWorktreePath { base, branch } => {
-                vec![Effect::AddWorktree {
+                vec![Effect::Core(Command::AddWorktree {
                     path: text.trim().to_owned(),
                     base,
                     branch,
-                }]
+                })]
             }
             Prompted::Stash(kind) => self.change_stash(StashOp::Push {
                 kind,
@@ -5141,10 +4872,10 @@ impl App {
                 );
                 vec![]
             }
-            Prompted::NewRemoteUrl { name } => vec![Effect::Remote(RemoteOp::Add {
+            Prompted::NewRemoteUrl { name } => vec![Effect::Core(Command::Remote(RemoteOp::Add {
                 name,
                 url: text.trim().to_owned(),
-            })],
+            }))],
             Prompted::EditRemoteName { name } => {
                 let url = self
                     .remote(&name)
@@ -5161,11 +4892,11 @@ impl App {
                 vec![]
             }
             Prompted::EditRemoteUrl { name, new_name } => {
-                vec![Effect::Remote(RemoteOp::Edit {
+                vec![Effect::Core(Command::Remote(RemoteOp::Edit {
                     name,
                     new_name,
                     url: text.trim().to_owned(),
-                })]
+                }))]
             }
             Prompted::RenameStash { hash } => self.change_stash(StashOp::Rename {
                 hash,
@@ -6029,7 +5760,7 @@ impl App {
         };
         merge.scroll_to_selection(page);
         let resolved = !merge.has_conflicts();
-        let mut effects = vec![Effect::WriteFile { path, content }];
+        let mut effects = vec![Effect::Core(Command::WriteFile { path, content })];
         // As lazygit, the last conflict resolved goes back to the files.
         if resolved {
             effects.extend(self.leave_main());
@@ -6199,7 +5930,7 @@ impl App {
                 self.marked_base = Some(hash);
                 None
             }
-            None => Some(Effect::CheckMarkedBase(marked.clone())),
+            None => Some(Effect::Core(Command::CheckMarkedBase(marked.clone()))),
         }
     }
 
@@ -6682,7 +6413,7 @@ impl App {
                 self.patch = None;
                 return self.show_selected_diff();
             }
-            PatchAction::Copy => return vec![Effect::CopyPatch(patch.clone())],
+            PatchAction::Copy => return vec![Effect::Core(Command::BuildPatch(patch.clone()))],
             PatchAction::Apply { reverse } => {
                 let stage: Vec<String> = self
                     .files
@@ -6857,7 +6588,7 @@ impl App {
             return self.refuse(COMMIT_GONE);
         };
         if self.is_head(index) {
-            return vec![Effect::RewordHeadInEditor];
+            return vec![Effect::Core(Command::Commit(CommitOp::RewordHeadInEditor))];
         }
         match self.rebase_base(index + 1) {
             Ok(base) => self.start_rebase(RebaseOp::RewordInEditor { base, hash }),
@@ -7183,7 +6914,7 @@ impl App {
         if let Some(status) = rebase_status(&op) {
             self.statuses.start(status);
         }
-        vec![Effect::Rebase { op, accepted }]
+        vec![Effect::Core(Command::Rebase { op, accepted })]
     }
 
     /// lazygit's tag prompt: the commit message panel naming a tag of `at`, or of `HEAD`.
@@ -7202,7 +6933,7 @@ impl App {
     /// Does `op`, which asks first if it would lose more than is `accepted`.
     fn change_stash_losing(&mut self, op: StashOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
         self.statuses.start(stash_status(&op));
-        vec![Effect::Stash { op, accepted }]
+        vec![Effect::Core(Command::Stash { op, accepted })]
     }
 
     /// The mode under way, or the one to reset first, as lazygit's `GetActiveMode`.
@@ -7485,7 +7216,7 @@ impl App {
             }
             _ => {}
         }
-        vec![Effect::Discard { op, accepted }]
+        vec![Effect::Core(Command::Discard { op, accepted })]
     }
 
     /// Asks before `then` loses what it does.
@@ -7605,7 +7336,10 @@ impl App {
             View::RemoteBranches => self.selected_remote_branch(),
             _ => self.branches.selected().map(|branch| branch.name.clone()),
         };
-        branch.map(Effect::PlanMerge).into_iter().collect()
+        branch
+            .map(|value| Effect::Core(Command::PlanMerge(value)))
+            .into_iter()
+            .collect()
     }
 
     /// lazygit's `RebaseOntoRef` menu, for rebases onto `branch`, shown as `name`, or onto
@@ -7827,7 +7561,7 @@ impl App {
     fn delete(&mut self, deletion: BranchDeletion) -> Vec<Effect> {
         if deletion.upstreams.is_empty() {
             self.start_on(DELETING, deletion_items(&deletion));
-            vec![Effect::Branch(BranchOp::Delete(deletion))]
+            vec![Effect::Core(Command::Branch(BranchOp::Delete(deletion)))]
         } else {
             self.sync(SyncOp::DeleteBranches(deletion))
         }
@@ -8092,7 +7826,7 @@ impl App {
             _ => Vec::new(),
         };
         self.syncing = Some(self.start_on(sync_status(&op), items));
-        vec![Effect::Sync(op)]
+        vec![Effect::Core(Command::Sync(op))]
     }
 
     /// Shows `status` on `items` while it is under way, as lazygit's `WithInlineStatus`: if the
@@ -8144,7 +7878,7 @@ impl App {
 
     fn stage_all_then(&mut self, commit: Commit) -> Vec<Effect> {
         self.commit_once_staged = Some(commit);
-        vec![Effect::StageAll]
+        vec![Effect::Core(Command::StageAll)]
     }
 
     /// Commits as `commit` says, as lazygit's `WithEnsureCommittableFiles` does: with nothing
@@ -8188,12 +7922,12 @@ impl App {
             }
             Commit::Amend => {
                 self.statuses.start(AMENDING);
-                vec![Effect::Amend]
+                vec![Effect::Core(Command::Commit(CommitOp::Amend))]
             }
             Commit::InEditor => {
                 // What is written in the editor can't be told apart from what was preserved.
                 self.preserved_message = (String::new(), String::new());
-                vec![Effect::CommitInEditor]
+                vec![Effect::Core(Command::Commit(CommitOp::InEditor))]
             }
             Commit::AmendTo(hash) => {
                 let Some(index) = self.position_of(&hash) else {
@@ -8303,7 +8037,7 @@ impl App {
         if files.is_empty() {
             return vec![];
         }
-        vec![Effect::ToggleStaged(files)]
+        vec![Effect::Core(Command::ToggleStaged(files))]
     }
 
     /// Stages what the focused pane has selected, or unstages it in the staged pane. Whole units
@@ -8333,7 +8067,7 @@ impl App {
             Ok(files) if files.is_empty() => vec![],
             Ok(files) => {
                 self.carry_on_from(None);
-                vec![Effect::Stage(files)]
+                vec![Effect::Core(Command::Stage(files))]
             }
             Err(error) => {
                 self.notice = Some(error);
@@ -8395,7 +8129,7 @@ impl App {
         match self.consumers_request() {
             Ok(request) => {
                 self.statuses.start(FINDING_CONSUMERS);
-                vec![Effect::FindConsumers(request)]
+                vec![Effect::Core(Command::FindConsumers(request))]
             }
             Err(error) => self.refuse(error),
         }
@@ -8462,10 +8196,10 @@ impl App {
     fn find_agents(&mut self, comment: AgentComment) -> Effect {
         self.statuses.start(FINDING_AGENTS);
         let worktrees = self.worktrees.items.iter();
-        Effect::FindAgents {
+        Effect::Core(Command::FindAgents {
             comment,
             worktrees: worktrees.map(|worktree| worktree.path.clone()).collect(),
-        }
+        })
     }
 
     /// Offers the `agents`, with none selected that may have nothing to do with the repository:
@@ -8602,7 +8336,7 @@ impl App {
                 match answer {
                     Some(answer) => {
                         self.popup = None;
-                        vec![Effect::AnswerCredential(answer)]
+                        vec![Effect::Core(Command::AnswerCredential(answer))]
                     }
                     None => vec![],
                 }
@@ -8633,29 +8367,29 @@ impl App {
             Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
             Confirmed::Checkout(checkout) => {
                 let mut effects = self.show_checking_out(&checkout.op);
-                effects.push(Effect::Checkout(checkout));
+                effects.push(Effect::Core(Command::Checkout(checkout)));
                 effects
             }
             Confirmed::DeleteComment { pull_request, id } => {
                 self.statuses.start(DELETING);
-                vec![Effect::DeleteComment {
+                vec![Effect::Core(Command::DeleteComment {
                     pull_request: Box::new(pull_request),
                     id,
-                }]
+                })]
             }
             Confirmed::DeleteTag(name) => {
                 self.start_on(DELETING, vec![Item::Tag(name.clone())]);
-                vec![Effect::Tag(TagOp::Delete(name))]
+                vec![Effect::Core(Command::Tag(TagOp::Delete(name)))]
             }
             Confirmed::Undo { step, redo } => {
                 self.statuses.start(if redo { REDOING } else { UNDOING });
-                vec![Effect::Undo { step, redo }]
+                vec![Effect::Core(Command::Undo { step, redo })]
             }
             Confirmed::RemoveRemote(name) => {
-                vec![Effect::Remote(RemoteOp::Remove(name))]
+                vec![Effect::Core(Command::Remote(RemoteOp::Remove(name)))]
             }
             Confirmed::Sync(op) => self.sync(op),
-            Confirmed::Branch(op) => vec![Effect::Branch(op)],
+            Confirmed::Branch(op) => vec![Effect::Core(Command::Branch(op))],
             Confirmed::SwitchWorktree(path) => vec![Effect::OpenRepo {
                 path,
                 return_here: false,
@@ -8665,7 +8399,7 @@ impl App {
             Confirmed::Rebase(op) => self.start_rebase(op),
             Confirmed::RewordInEditor(hash) => self.reword_in_editor(hash),
             Confirmed::ContinueAfterConflicts(operation) => {
-                vec![Effect::FindUnstaged(operation)]
+                vec![Effect::Core(Command::FindUnstaged(operation))]
             }
             Confirmed::StageAndContinue { operation, stage } => {
                 self.continue_operation(operation, stage)
@@ -8710,15 +8444,15 @@ impl App {
             Chosen::Refused(why) => self.refuse(why),
             Chosen::MergeFile(path, strategy) => {
                 let mut effects = self.leave_main();
-                effects.push(Effect::MergeFile { path, strategy });
+                effects.push(Effect::Core(Command::MergeFile { path, strategy }));
                 effects
             }
             Chosen::ResolveConflict { path, resolution } => {
-                vec![Effect::ResolveConflict { path, resolution }]
+                vec![Effect::Core(Command::ResolveConflict { path, resolution })]
             }
             Chosen::SendComment { agent, comment } => {
                 self.statuses.start(SENDING_COMMENT);
-                vec![Effect::SendComment { agent, comment }]
+                vec![Effect::Core(Command::SendComment { agent, comment })]
             }
             Chosen::CopyComment(comment) => {
                 self.forget_draft(&comment);
@@ -8735,10 +8469,10 @@ impl App {
                 self.open_comment_menu(items);
                 vec![]
             }
-            Chosen::MergeTool => vec![Effect::MergeTool],
+            Chosen::MergeTool => vec![Effect::Core(Command::Commit(CommitOp::MergeTool))],
             Chosen::ViewCommits(of) => vec![open_commits(of)],
             Chosen::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
-            Chosen::Branch(op) => vec![Effect::Branch(op)],
+            Chosen::Branch(op) => vec![Effect::Core(Command::Branch(op))],
             Chosen::Sync(op) => self.sync(op),
             Chosen::DeleteBranches(upstreams) => self.delete_branches(upstreams),
             Chosen::DeleteRemoteBranches(branches) => {
@@ -8750,7 +8484,9 @@ impl App {
                 vec![]
             }
             Chosen::CreatePullRequest { from, into } => self.create_pull_request(&from, &into),
-            Chosen::SetGithubBaseRemote(remote) => vec![Effect::SetGithubBaseRemote(remote)],
+            Chosen::SetGithubBaseRemote(remote) => {
+                vec![Effect::Core(Command::SetGithubBaseRemote(remote))]
+            }
             Chosen::DeleteComment {
                 pull_request,
                 comment,
@@ -8782,10 +8518,10 @@ impl App {
                 self.open_reset_menu(&name, &reference);
                 vec![]
             }
-            Chosen::RebaseOnto { name, reference } => vec![Effect::PlanRebase {
+            Chosen::RebaseOnto { name, reference } => vec![Effect::Core(Command::PlanRebase {
                 branch: reference,
                 name,
-            }],
+            })],
             Chosen::Discard(op) => self.discard(op, Vec::new()),
             Chosen::Prompt { title, then } => {
                 self.ask(title, "", then);
@@ -9041,7 +8777,7 @@ impl App {
             Written::AgentComment(on) => {
                 let on = on.clone();
                 self.unsent = Some(text_box);
-                return vec![Effect::WriteComment { on, text }];
+                return vec![Effect::Core(Command::WriteComment { on, text })];
             }
             Written::ReviewComment {
                 pull_request,
@@ -9078,7 +8814,7 @@ impl App {
         };
         self.sending_reviews.push((request.clone(), text_box));
         self.statuses.start(SENDING);
-        vec![Effect::Review(Box::new(request))]
+        vec![Effect::Core(Command::Review(Box::new(request)))]
     }
 
     /// A key while the commit message popup is open: typing, switching between the summary
@@ -9109,7 +8845,7 @@ impl App {
                 message,
             };
             self.popup = None;
-            return vec![Effect::Tag(op)];
+            return vec![Effect::Core(Command::Tag(op))];
         } else if confirm {
             if popup.summary.text().trim().is_empty() {
                 return self.refuse("You cannot commit without a commit message");
@@ -9143,11 +8879,11 @@ impl App {
                     // Kept until the commit succeeds, so that a failing hook doesn't lose it.
                     self.preserved_message = (summary.clone(), description.clone());
                     self.statuses.start(COMMITTING);
-                    return vec![Effect::Commit {
+                    return vec![Effect::Core(Command::Commit(CommitOp::Commit {
                         summary,
                         description,
                         skip_hooks,
-                    }];
+                    }))];
                 }
             };
             return match op {
@@ -9213,7 +8949,7 @@ impl App {
             }
             Outcome::Find(request) => {
                 self.statuses.start(FINDING_CONSUMERS);
-                vec![Effect::FindConsumers(request)]
+                vec![Effect::Core(Command::FindConsumers(request))]
             }
         }
     }
@@ -9269,7 +9005,7 @@ impl App {
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(EntityStage {
-            effect: Effect::StageEntities { renderer, stagings },
+            effect: Effect::Core(Command::StageEntities { renderer, stagings }),
             // The rows of the unit or entity above the selection go with it.
             from: selection::entity_target_start(
                 &pane.select_rows(),
@@ -9939,7 +9675,7 @@ impl App {
     /// status to show there.
     fn checkout(&mut self, op: BranchOp) -> Vec<Effect> {
         let mut effects = self.show_checking_out(&op);
-        effects.push(Effect::Branch(op));
+        effects.push(Effect::Core(Command::Branch(op)));
         effects
     }
 
@@ -10887,7 +10623,7 @@ impl App {
             };
             let mut effects = self.main.clear();
             effects.extend(self.secondary.clear());
-            effects.push(Effect::LoadConflicts(path));
+            effects.push(Effect::Core(Command::LoadConflicts(path)));
             return effects;
         }
         self.merge = None;
@@ -11147,7 +10883,7 @@ impl App {
         effects.extend(
             self.reviews
                 .start_fetching()
-                .map(Effect::FetchReviewCommits),
+                .map(|value| Effect::Core(Command::FetchReviewCommits(value))),
         );
         effects.extend(self.load_review_threads());
         effects
@@ -11266,7 +11002,7 @@ fn stash_status(op: &StashOp) -> &'static str {
 }
 
 /// The waiting status a commit or amend run by `effect` shows until its `Committed`.
-pub fn commit_status(op: &CommitOp) -> Option<&'static str> {
+fn commit_status(op: &CommitOp) -> Option<&'static str> {
     match op {
         CommitOp::Commit { .. } => Some(COMMITTING),
         CommitOp::Amend => Some(AMENDING),
@@ -11338,11 +11074,11 @@ impl RemoteBranches {
 
 /// Shows the first commits `of` a branch or tag.
 fn open_commits(of: CommitsOf) -> Effect {
-    Effect::LoadBranchCommits {
+    Effect::Core(Command::LoadBranchCommits {
         of,
         limit: Some(COMMIT_LIMIT),
         reload: false,
-    }
+    })
 }
 
 /// A branch's or tag's commits, as lazygit's sub-commits view has them.
@@ -11366,11 +11102,11 @@ const DIVERGENCE_HEADINGS: usize = 2;
 impl BranchCommits {
     /// Reads them again.
     fn reload(&self) -> Effect {
-        Effect::LoadBranchCommits {
+        Effect::Core(Command::LoadBranchCommits {
             of: self.of.clone(),
             limit: self.limit,
             reload: true,
-        }
+        })
     }
 
     /// Whether commits of both sides of a divergence are selected, which have no diff in common.
@@ -11964,6 +11700,12 @@ fn agent_item(agent: Agent, comment: AgentComment) -> MenuItem {
 
 #[cfg(test)]
 pub mod tests {
+    use poorgit_agents::Found;
+    use poorgit_core::pull_requests::Fetch;
+    use poorgit_git::Credential;
+    use poorgit_hosting::pull_request::Threads;
+    use poorgit_renderer::Consumers;
+
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
@@ -12020,7 +11762,9 @@ pub mod tests {
 
     fn app_with(files: Vec<File>) -> (App, Vec<Effect>) {
         let mut app = empty_app();
-        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(files))));
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(files),
+        )))));
         (app, effects)
     }
 
@@ -12329,7 +12073,9 @@ pub mod tests {
             (20, 0),
             "the selection stays put"
         );
-        app.update(Message::Refreshed(Ok(empty_snapshot(files))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(files),
+        )))));
         assert_eq!(
             app.files_list.offset, 20,
             "a refresh leaves the view where the wheel put it"
@@ -12341,11 +12087,9 @@ pub mod tests {
         let (mut app, _) = app_with(vec![file(b" M", "b"), file(b" M", "c")]);
         key(&mut app, "j");
         key(&mut app, "j");
-        app.update(Message::Refreshed(Ok(empty_snapshot(vec![
-            file(b" M", "a"),
-            file(b" M", "b"),
-            file(b" M", "c"),
-        ]))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b" M", "a"), file(b" M", "b"), file(b" M", "c")]),
+        )))));
         assert_eq!(
             app.selected_node().map(|node| node.path().to_string()),
             Some("c".into())
@@ -12392,10 +12136,9 @@ pub mod tests {
         key(&mut app, "J");
         let offset = app.main.offset;
         assert!(offset > 0);
-        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(vec![
-            file(b" M", "a"),
-            file(b" M", "b"),
-        ]))));
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b" M", "a"), file(b" M", "b")]),
+        )))));
         let again = render_request(&effects);
         app.update(Message::RenderSlow {
             pane: pane_of(&again),
@@ -12500,9 +12243,9 @@ pub mod tests {
     }
 
     fn refresh(app: &mut App) -> DiffRequest {
-        render_request(&app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
-            b" M", "file1",
-        )])))))
+        render_request(&app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b" M", "file1")]),
+        ))))))
     }
 
     fn pending_request(app: &App) -> DiffRequest {
@@ -12723,7 +12466,9 @@ pub mod tests {
     }
 
     fn snapshot(app: &mut App, files: Vec<File>) -> Vec<Effect> {
-        app.update(Message::Refreshed(Ok(empty_snapshot(files))))
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(files),
+        )))))
     }
 
     #[test]
@@ -13531,7 +13276,7 @@ index 1111111..2222222 100644
     fn stage_and_render(app: &mut App, files: Vec<File>, diffs: &[(PaneId, &str)]) -> Vec<Effect> {
         let effects = key(app, "<space>");
         assert_eq!(
-            app.update(Message::Staged(Ok(Vec::new()))),
+            app.update(Message::Core(Event::Staged(Ok(Vec::new())))),
             [Effect::Core(Command::Refresh)]
         );
         let renders = snapshot(app, files);
@@ -13630,7 +13375,7 @@ diff --git a/file2 b/file2
         key(&mut app, "j");
         assert_eq!(selected(&app, PaneId::Main), Some((7..8, LINE)), "+002");
         let effects = key(&mut app, "<space>");
-        let [Effect::Stage(files)] = &effects[..] else {
+        let [Effect::Core(Command::Stage(files))] = &effects[..] else {
             panic!("expected to stage, got {effects:?}");
         };
         assert_eq!(
@@ -14173,7 +13918,7 @@ index 3333333..2222222 100644
         );
         assert_eq!(
             effects,
-            [Effect::Stage(vec![SelectedLines {
+            [Effect::Core(Command::Stage(vec![SelectedLines {
                 file: PaneFile {
                     path: "file1".into(),
                     previous_path: None,
@@ -14183,7 +13928,7 @@ index 3333333..2222222 100644
                     line: 2,
                     deleted: false
                 }],
-            }])]
+            }]))]
         );
         assert_eq!(selected(&app, PaneId::Main), Some((7..8, LINE)), "+ADD2");
     }
@@ -14334,17 +14079,17 @@ diff --git a/file1 b/file1
 
     /// The popup's title and prompt, once the lines `effects` discard are found.
     fn asked_to_discard(app: &mut App, effects: &[Effect]) -> (String, String) {
-        let [Effect::Discard { op, accepted }] = effects else {
+        let [Effect::Core(Command::Discard { op, accepted })] = effects else {
             panic!("{effects:?}");
         };
         assert_eq!(accepted, &[]);
-        app.update(Message::Discarded {
+        app.update(Message::Core(Event::Discarded {
             op: op.clone(),
             result: Ok(vec![DiscardLoss::Lines {
                 paths: vec!["file1".into()],
                 patch: "the patch".into(),
             }]),
-        });
+        }));
         match &app.popup {
             Some(Popup::Confirm { title, prompt, .. }) => (title.clone(), prompt.clone()),
             popup => panic!("{popup:?}"),
@@ -14358,7 +14103,7 @@ diff --git a/file1 b/file1
         assert!(
             matches!(
                 &effects[..],
-                [Effect::Discard { op: DiscardOp::Lines { files, ask: true }, .. }]
+                [Effect::Core(Command::Discard { op: DiscardOp::Lines { files, ask: true }, .. })]
                     if files[0].lines == [ChangeLine { line: 2, deleted: false }]
                         && files[0].file.side == DiffSide::Unstaged
             ),
@@ -14380,15 +14125,15 @@ diff --git a/file1 b/file1
         let effects = key(&mut app, "d");
         asked_to_discard(&mut app, &effects);
         let effects = key(&mut app, "<enter>");
-        let [Effect::Discard { op, accepted }] = &effects[..] else {
+        let [Effect::Core(Command::Discard { op, accepted })] = &effects[..] else {
             panic!("{effects:?}");
         };
         assert_eq!(accepted.len(), 1);
         assert_eq!(key(&mut app, "d"), [], "the diff on screen is out of date");
-        let discarded = Message::Discarded {
+        let discarded = Message::Core(Event::Discarded {
             op: op.clone(),
             result: Ok(Vec::new()),
-        };
+        });
         assert_eq!(app.update(discarded), [Effect::Core(Command::Refresh)]);
         let renders = snapshot(&mut app, vec![file(b" M", "file1")]);
         let left = TWO_ADDITIONS_AND_A_CHANGE
@@ -14406,21 +14151,24 @@ diff --git a/file1 b/file1
         app.config.gui.skip_discard_change_warning = true;
         let effects = key(&mut app, "d");
         let [
-            Effect::Discard {
+            Effect::Core(Command::Discard {
                 op: op @ DiscardOp::Lines { ask: false, .. },
                 ..
-            },
+            }),
         ] = &effects[..]
         else {
             panic!("{effects:?}");
         };
-        app.update(Message::Discarded {
+        app.update(Message::Core(Event::Discarded {
             op: op.clone(),
             result: Err("it failed".into()),
-        });
+        }));
         assert!(matches!(&app.popup, Some(Popup::Alert { .. })));
         key(&mut app, "<esc>");
-        assert!(matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]));
+        assert!(matches!(
+            key(&mut app, "<space>")[..],
+            [Effect::Core(Command::Stage(_))]
+        ));
     }
 
     #[test]
@@ -14428,13 +14176,13 @@ diff --git a/file1 b/file1
         let mut app = focused_on(text_rows(TWO_ADDITIONS_AND_A_CHANGE), true);
         app.config.gui.skip_discard_change_warning = true;
         let effects = key(&mut app, "d");
-        let [Effect::Discard { op, .. }] = &effects[..] else {
+        let [Effect::Core(Command::Discard { op, .. })] = &effects[..] else {
             panic!("{effects:?}");
         };
-        app.update(Message::Discarded {
+        app.update(Message::Core(Event::Discarded {
             op: op.clone(),
             result: Ok(Vec::new()),
-        });
+        }));
         snapshot(&mut app, Vec::new());
         let renders = snapshot(&mut app, vec![file(b" M", "file1")]);
         let diff = || text_rows(TWO_ADDITIONS_AND_A_CHANGE);
@@ -14455,7 +14203,10 @@ diff --git a/file1 b/file1
                 true,
             );
         }
-        assert!(matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]));
+        assert!(matches!(
+            key(&mut app, "<space>")[..],
+            [Effect::Core(Command::Stage(_))]
+        ));
     }
 
     #[test]
@@ -14480,7 +14231,7 @@ diff --git a/file1 b/file1
         assert_eq!(app.describe(Action::DiscardLines), Some("Unstage"));
         let effects = key(&mut app, "d");
         assert!(
-            matches!(&effects[..], [Effect::Stage(files)] if files[0].file.side == DiffSide::Staged),
+            matches!(&effects[..], [Effect::Core(Command::Stage(files))] if files[0].file.side == DiffSide::Staged),
             "{effects:?}"
         );
     }
@@ -14508,15 +14259,21 @@ diff --git a/file1 b/file1
             plain_rows(&forty_hunks(&[]), 0),
             true,
         );
-        assert!(matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]));
+        assert!(matches!(
+            key(&mut app, "<space>")[..],
+            [Effect::Core(Command::Stage(_))]
+        ));
         assert_eq!(
             key(&mut app, "<space>"),
             [],
             "the diff on screen is out of date"
         );
-        app.update(Message::Staged(Err("it failed".into())));
+        app.update(Message::Core(Event::Staged(Err("it failed".into()))));
         assert_eq!(app.notice.as_deref(), Some("it failed"));
-        assert!(matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]));
+        assert!(matches!(
+            key(&mut app, "<space>")[..],
+            [Effect::Core(Command::Stage(_))]
+        ));
     }
 
     #[test]
@@ -14568,10 +14325,9 @@ diff --git a/file1 b/file1
         let mut config = Config::default();
         config.keybinding.universal.next_item = Keybinding(Key::parse("n").into_iter().collect());
         let mut app = configured_app(config);
-        app.update(Message::Refreshed(Ok(empty_snapshot(vec![
-            file(b" M", "a"),
-            file(b" M", "b"),
-        ]))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b" M", "a"), file(b" M", "b")]),
+        )))));
         assert_eq!(key(&mut app, "j"), [], "j is no longer bound");
         assert_eq!(
             renders(&key(&mut app, "n")),
@@ -14606,11 +14362,11 @@ diff --git a/file1 b/file1
         config.git.focused_diff_renderer = focused.into();
         let mut app = configured_app(config);
         for (renderer, &speaks) in speaks.iter().enumerate() {
-            app.update(Message::Probed { renderer, speaks });
+            app.update(Message::Core(Event::RendererProbed { renderer, speaks }));
         }
-        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
-            b" M", "file1",
-        )]))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b" M", "file1")]),
+        )))));
         app
     }
 
@@ -14834,10 +14590,10 @@ diff --git a/file1 b/file1
         }];
         configure(&mut config);
         let mut app = configured_app(config);
-        app.update(Message::Probed {
+        app.update(Message::Core(Event::RendererProbed {
             renderer: 0,
             speaks: true,
-        });
+        }));
         let effects = snapshot(&mut app, files);
         for effect in effects {
             if let Effect::Render { pane, request, .. } = effect {
@@ -15075,10 +14831,10 @@ diff --git a/file1 b/file1
     }
 
     fn stages(stagings: Vec<EntityStaging>) -> Vec<Effect> {
-        vec![Effect::StageEntities {
+        vec![Effect::Core(Command::StageEntities {
             renderer: 0,
             stagings,
-        }]
+        })]
     }
 
     const EARLY: &str = "file1::fn::early;1";
@@ -15175,7 +14931,10 @@ diff --git a/file1 b/file1
             Some("The diff renderer has no entityPatchCommand")
         );
         assert!(
-            matches!(key(&mut app, "<space>")[..], [Effect::Stage(_)]),
+            matches!(
+                key(&mut app, "<space>")[..],
+                [Effect::Core(Command::Stage(_))]
+            ),
             "a unit is staged by its lines"
         );
 
@@ -15194,9 +14953,9 @@ diff --git a/file1 b/file1
     #[test]
     fn shows_the_warnings_the_command_gave() {
         let mut app = entity_app(vec![file(b" M", "file1")], false, |_| {});
-        let effects = app.update(Message::Staged(Ok(vec![
+        let effects = app.update(Message::Core(Event::Staged(Ok(vec![
             "usesIntroduced: NINE is used by nothing staged".into(),
-        ])));
+        ]))));
         assert!(effects.contains(&Effect::Core(Command::Refresh)));
         assert_eq!(
             shown_status(&app).as_deref(),
@@ -15252,7 +15011,7 @@ diff --git a/file1 b/file1
             key(&mut app, "u"),
             stages(vec![file1_entity(DiffSide::Unstaged, EARLY, &[1])])
         );
-        app.update(Message::Staged(Ok(Vec::new())));
+        app.update(Message::Core(Event::Staged(Ok(Vec::new()))));
         let request = refresh(&mut app);
         let after = [
             before[0].clone(),
@@ -15287,7 +15046,7 @@ diff --git a/file1 b/file1
         assert_eq!(selected(&app, PaneId::Main), Some((4..5, UNIT)));
         assert_eq!(
             key(&mut app, "<space>"),
-            vec![Effect::StageEntities {
+            vec![Effect::Core(Command::StageEntities {
                 renderer: 0,
                 stagings: vec![EntityStaging {
                     file: PaneFile {
@@ -15298,7 +15057,7 @@ diff --git a/file1 b/file1
                     entity: "a.ts::function::t".into(),
                     units: vec![1],
                 }],
-            }]
+            })]
         );
     }
 
@@ -15316,7 +15075,7 @@ diff --git a/file1 b/file1
         key(&mut app, "0");
         assert_eq!(selected(&app, PaneId::Main), Some((2..3, HUNK)));
         let effects = key(&mut app, "<space>");
-        let [Effect::Stage(files)] = &effects[..] else {
+        let [Effect::Core(Command::Stage(files))] = &effects[..] else {
             panic!("expected its lines staged, got {effects:?}");
         };
         let change = |line, deleted| ChangeLine { line, deleted };
@@ -15351,10 +15110,10 @@ diff --git a/file1 b/file1
         type_text(&mut app, "really?");
         let effects = key(&mut app, "<ctrl+s>");
         let [
-            Effect::WriteComment {
+            Effect::Core(Command::WriteComment {
                 on: CommentOn::Changes(files),
                 text,
-            },
+            }),
         ] = effects.as_slice()
         else {
             panic!("{effects:?}");
@@ -15372,11 +15131,11 @@ diff --git a/file1 b/file1
             files: Vec::new(),
         };
         assert_eq!(
-            app.update(Message::CommentWritten(Ok(comment.clone()))),
-            [Effect::FindAgents {
+            app.update(Message::Core(Event::CommentWritten(Ok(comment.clone())))),
+            [Effect::Core(Command::FindAgents {
                 comment: comment.clone(),
                 worktrees: Vec::new()
-            }]
+            })]
         );
         let agent = Agent {
             name: "fix the bug".into(),
@@ -15385,31 +15144,31 @@ diff --git a/file1 b/file1
             status: Some("busy".into()),
             via: Via::ClaudeInbox(7),
         };
-        app.update(Message::AgentsFound {
+        app.update(Message::Core(Event::AgentsFound {
             comment: comment.clone(),
             found: Found {
                 agents: vec![agent.clone()],
                 problems: Vec::new(),
             },
-        });
+        }));
         let send = key(&mut app, "<enter>");
         assert_eq!(
             send,
-            [Effect::SendComment {
+            [Effect::Core(Command::SendComment {
                 agent,
                 comment: comment.clone()
-            }]
+            })]
         );
-        let failed = app.update(Message::CommentSent {
+        let failed = app.update(Message::Core(Event::CommentSent {
             comment: comment.clone(),
             to: "fix the bug".into(),
             result: Err("gone".into()),
-        });
+        }));
         assert!(
-            failed.contains(&Effect::FindAgents {
+            failed.contains(&Effect::Core(Command::FindAgents {
                 comment,
                 worktrees: Vec::new()
-            }),
+            })),
             "offered again, not lost"
         );
         assert!(matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "gone"));
@@ -15445,10 +15204,10 @@ diff --git a/file1 b/file1
             ],
             problems: vec!["Couldn't look in tmux".into()],
         };
-        app.update(Message::AgentsFound {
+        app.update(Message::Core(Event::AgentsFound {
             comment: comment_why(),
             found: found.clone(),
-        });
+        }));
         assert_eq!(
             menu_labels(&app),
             [
@@ -15463,18 +15222,18 @@ diff --git a/file1 b/file1
             [Effect::Copy { .. }]
         ));
 
-        app.update(Message::AgentsFound {
+        app.update(Message::Core(Event::AgentsFound {
             comment: comment_why(),
             found,
-        });
+        }));
         assert_eq!(key(&mut app, "o"), []);
         assert_eq!(menu_labels(&app), [(None, "other in other".into())]);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::SendComment {
+            [Effect::Core(Command::SendComment {
                 agent: other,
                 comment: comment_why()
-            }]
+            })]
         );
     }
 
@@ -15510,7 +15269,9 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(typed(&app), "why?", "kept when the box is closed");
         key(&mut app, "<ctrl+s>");
-        app.update(Message::CommentWritten(Err("changed since".into())));
+        app.update(Message::Core(Event::CommentWritten(Err(
+            "changed since".into()
+        ))));
         assert_eq!(text_box(&app).failed.as_deref(), Some("changed since"));
         assert_eq!(typed(&app), "why?", "kept when it can't be written");
         key(&mut app, "<esc>");
@@ -15518,11 +15279,11 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(typed(&app), "why?", "kept for other lines");
         key(&mut app, "<ctrl+s>");
-        app.update(Message::CommentSent {
+        app.update(Message::Core(Event::CommentSent {
             comment: comment_why(),
             to: "other".into(),
             result: Ok(Delivery::Sent),
-        });
+        }));
         key(&mut app, "t");
         assert_eq!(typed(&app), "", "not once it is sent");
     }
@@ -15535,11 +15296,11 @@ diff --git a/file1 b/file1
     }
 
     fn commit_effect(summary: &str, description: &str, skip_hooks: bool) -> Effect {
-        Effect::Commit {
+        Effect::Core(Command::Commit(CommitOp::Commit {
             summary: summary.into(),
             description: description.into(),
             skip_hooks,
-        }
+        }))
     }
 
     #[test]
@@ -15554,10 +15315,14 @@ diff --git a/file1 b/file1
         );
         assert_eq!(app.popup, None);
         assert_eq!(
-            app.update(Message::Committed {
-                status: Some(COMMITTING),
+            app.update(Message::Core(Event::Committed {
+                op: CommitOp::Commit {
+                    summary: String::new(),
+                    description: String::new(),
+                    skip_hooks: false,
+                },
                 result: Ok(()),
-            }),
+            })),
             [Effect::Core(Command::Refresh)]
         );
         key(&mut app, "c");
@@ -15610,10 +15375,14 @@ diff --git a/file1 b/file1
             key(&mut app, "<enter>"),
             [commit_effect("WIP try", "", true)]
         );
-        app.update(Message::Committed {
-            status: Some(COMMITTING),
+        app.update(Message::Core(Event::Committed {
+            op: CommitOp::Commit {
+                summary: String::new(),
+                description: String::new(),
+                skip_hooks: false,
+            },
             result: Ok(()),
-        });
+        }));
         key(&mut app, "c");
         type_text(&mut app, "WIP again");
         assert_eq!(
@@ -15636,10 +15405,14 @@ diff --git a/file1 b/file1
             "the preserved message rather than the prefix"
         );
         key(&mut app, "<enter>");
-        app.update(Message::Committed {
-            status: Some(COMMITTING),
+        app.update(Message::Core(Event::Committed {
+            op: CommitOp::Commit {
+                summary: String::new(),
+                description: String::new(),
+                skip_hooks: false,
+            },
             result: Err("hook failed".into()),
-        });
+        }));
         assert_eq!(
             app.popup,
             Some(Popup::Alert {
@@ -15673,14 +15446,14 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "c");
         assert!(matches!(app.popup, Some(Popup::Confirm { .. })));
-        assert_eq!(key(&mut app, "<enter>"), [Effect::StageAll]);
+        assert_eq!(key(&mut app, "<enter>"), [Effect::Core(Command::StageAll)]);
         assert_eq!(
-            app.update(Message::StagedAll(Ok(()))),
+            app.update(Message::Core(Event::StagedAll(Ok(())))),
             [Effect::Core(Command::Refresh)]
         );
         assert!(commit_popup(&app).is_some());
         assert_eq!(
-            app.update(Message::StagedAll(Ok(()))),
+            app.update(Message::Core(Event::StagedAll(Ok(())))),
             [Effect::Core(Command::Refresh)],
             "asked for twice, the commit is started once"
         );
@@ -15691,13 +15464,17 @@ diff --git a/file1 b/file1
         assert_eq!(app.popup, None, "cancelled");
 
         let mut app = diff_app(|config| config.gui.skip_no_staged_files_warning = true);
-        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
-            b" M", "a",
-        )]))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b" M", "a")]),
+        )))));
         app.update(Message::Key(
             Key::parse("<esc>").unwrap_or_else(|| panic!()),
         ));
-        assert_eq!(key(&mut app, "C"), [Effect::StageAll], "without asking");
+        assert_eq!(
+            key(&mut app, "C"),
+            [Effect::Core(Command::StageAll)],
+            "without asking"
+        );
         assert_eq!(app.commit_once_staged, Some(Commit::InEditor));
     }
 
@@ -15716,29 +15493,42 @@ diff --git a/file1 b/file1
             &app.popup,
             Some(Popup::Confirm { title, .. }) if title == "Amend last commit"
         ));
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Amend]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Commit(CommitOp::Amend))]
+        );
 
         let mut config = Config::default();
         config.gui.skip_amend_warning = true;
         let mut app = configured_app(config);
-        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
-            b"M ", "a",
-        )]))));
-        assert_eq!(key(&mut app, "A"), [Effect::Amend]);
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b"M ", "a")]),
+        )))));
+        assert_eq!(
+            key(&mut app, "A"),
+            [Effect::Core(Command::Commit(CommitOp::Amend))]
+        );
     }
 
     #[test]
     fn a_commit_finishing_leaves_an_amend_under_way() {
         let (mut app, _) = app_with(vec![file(b"M ", "a")]);
         key(&mut app, "A");
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Amend]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Commit(CommitOp::Amend))]
+        );
         key(&mut app, "c");
         type_text(&mut app, "fix");
         assert_eq!(key(&mut app, "<enter>"), [commit_effect("fix", "", false)]);
-        app.update(Message::Committed {
-            status: Some(COMMITTING),
+        app.update(Message::Core(Event::Committed {
+            op: CommitOp::Commit {
+                summary: String::new(),
+                description: String::new(),
+                skip_hooks: false,
+            },
             result: Ok(()),
-        });
+        }));
         assert_eq!(shown_status(&app).as_deref(), Some(AMENDING));
     }
 
@@ -15747,17 +15537,24 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b"M ", "a")]);
         key(&mut app, "0");
         assert!(app.main_focused);
-        assert_eq!(key(&mut app, "C"), [Effect::CommitInEditor]);
+        assert_eq!(
+            key(&mut app, "C"),
+            [Effect::Core(Command::Commit(CommitOp::InEditor))]
+        );
     }
 
     #[test]
     fn scrolls_a_long_error_to_its_end_and_no_further() {
         let (mut app, _) = app_with(vec![file(b"M ", "a")]);
         let message: Vec<String> = (0..100).map(|line| format!("line {line}")).collect();
-        app.update(Message::Committed {
-            status: Some(COMMITTING),
+        app.update(Message::Core(Event::Committed {
+            op: CommitOp::Commit {
+                summary: String::new(),
+                description: String::new(),
+                skip_hooks: false,
+            },
             result: Err(message.join("\n")),
-        });
+        }));
         for _ in 0..200 {
             key(&mut app, "j");
         }
@@ -15792,11 +15589,11 @@ diff --git a/file1 b/file1
             .map(|index| git_commit(&format!("c{index}"), &[&format!("c{}", index + 1)]))
             .collect();
         let mut app = empty_app();
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             commits: commits.into(),
             commit_limit,
             ..empty_snapshot(vec![file(b"MM", "a")])
-        })));
+        })))));
         app
     }
 
@@ -15885,10 +15682,10 @@ diff --git a/file1 b/file1
             })
             .expect("the commit's patch renders");
         rendered(&mut app, &request, 0, rows(3, "patch"), true);
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             commits: app.commits.items.clone().into(),
             ..empty_snapshot(vec![file(b"MM", "a")])
-        })));
+        })))));
         assert_eq!(
             commit_render(&effects),
             None,
@@ -15978,10 +15775,10 @@ diff --git a/file1 b/file1
         let stale: Vec<GitCommit> = (0..300)
             .map(|index| git_commit(&format!("s{index}"), &[]))
             .collect();
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             commits: stale.into(),
             ..empty_snapshot(vec![])
-        })));
+        })))));
         assert_eq!(
             app.commits.items.first().map(|commit| commit.hash.as_str()),
             Some("c0"),
@@ -16170,7 +15967,7 @@ diff --git a/file1 b/file1
 
     fn app_with_local_branches(branches: Vec<Branch>) -> App {
         let mut app = empty_app();
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             branches,
             remotes: vec![Remote {
                 name: "origin".into(),
@@ -16182,7 +15979,7 @@ diff --git a/file1 b/file1
                 }],
             }],
             ..empty_snapshot(vec![])
-        })));
+        })))));
         key(&mut app, "3");
         app
     }
@@ -16206,11 +16003,11 @@ diff --git a/file1 b/file1
     #[test]
     fn shows_the_selected_branchs_log() {
         let mut app = empty_app();
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             branches: vec![branch("main", true), branch("feature", false)],
             remotes: vec![],
             ..empty_snapshot(vec![])
-        })));
+        })))));
         assert_eq!(
             log_render(&key(&mut app, "3")).as_deref(),
             Some("refs/heads/main")
@@ -16229,12 +16026,14 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<space>"),
-            [Effect::Branch(BranchOp::Checkout("feature".into()))]
+            [Effect::Core(Command::Branch(BranchOp::Checkout(
+                "feature".into()
+            )))]
         );
-        let effects = app.update(Message::BranchDone {
+        let effects = app.update(Message::Core(Event::BranchDone {
             op: BranchOp::Checkout("feature".into()),
             result: Ok(()),
-        });
+        }));
         assert_eq!(effects, [Effect::Core(Command::Refresh)]);
         assert_eq!(
             app.branches.list.selected, 0,
@@ -16255,19 +16054,19 @@ diff --git a/file1 b/file1
         type_text(&mut app, "my topic");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Branch(BranchOp::Create {
+            [Effect::Core(Command::Branch(BranchOp::Create {
                 name: "my-topic".into(),
                 base: Some("refs/heads/feature".into())
-            })]
+            }))]
         );
         key(&mut app, "R");
         type_text(&mut app, "s");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Branch(BranchOp::Rename {
+            [Effect::Core(Command::Branch(BranchOp::Rename {
                 from: "feature".into(),
                 to: "features".into()
-            })]
+            }))]
         );
     }
 
@@ -16344,12 +16143,14 @@ diff --git a/file1 b/file1
         key(&mut app, "r");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Sync(SyncOp::DeleteRemoteBranches(feature()))]
+            [Effect::Core(Command::Sync(SyncOp::DeleteRemoteBranches(
+                feature()
+            )))]
         );
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::DeleteRemoteBranches(feature()),
             result: Ok(()),
-        });
+        }));
         key(&mut app, "d");
         key(&mut app, "b");
         assert!(matches!(
@@ -16366,17 +16167,23 @@ diff --git a/file1 b/file1
                 upstreams: feature(),
             })
         };
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Sync(both(false))]);
-        app.update(Message::Synced {
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Sync(both(false)))]
+        );
+        app.update(Message::Core(Event::Synced {
             op: both(false),
             result: Err(SyncFailure::Deleting(BranchFailure::NotMerged)),
-        });
+        }));
         assert_eq!(
             confirm_title(&app),
             Some("Force delete branch"),
             "asked before the remote branch is deleted"
         );
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Sync(both(true))]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Sync(both(true)))]
+        );
 
         for _ in ["local", "gone", "stacked"] {
             key(&mut app, "<esc>");
@@ -16454,15 +16261,17 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "d"),
-            [Effect::Sync(SyncOp::DeleteBranches(BranchDeletion {
-                names: vec!["feature".into()],
-                force: false,
-                worktrees: LeftWorktrees::Detach(vec!["/code/linked".into()]),
-                upstreams: vec![NewUpstream {
-                    remote: "origin".into(),
-                    branch: "feature-there".into(),
-                }],
-            }))]
+            [Effect::Core(Command::Sync(SyncOp::DeleteBranches(
+                BranchDeletion {
+                    names: vec!["feature".into()],
+                    force: false,
+                    worktrees: LeftWorktrees::Detach(vec!["/code/linked".into()]),
+                    upstreams: vec![NewUpstream {
+                        remote: "origin".into(),
+                        branch: "feature-there".into(),
+                    }],
+                }
+            )))]
         );
     }
 
@@ -16507,11 +16316,11 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "d"),
-            [Effect::Branch(deleting(
+            [Effect::Core(Command::Branch(deleting(
                 &["a"],
                 false,
                 LeftWorktrees::Detach(paths(&["a"]))
-            ))]
+            )))]
         );
 
         key(&mut app, "<shift+down>");
@@ -16535,29 +16344,29 @@ diff --git a/file1 b/file1
         };
         assert_eq!(
             key(&mut app, "r"),
-            [Effect::Branch(remove(false, Vec::new()))]
+            [Effect::Core(Command::Branch(remove(false, Vec::new())))]
         );
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: remove(false, Vec::new()),
             result: Err(BranchFailure::NotMerged),
-        });
+        }));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Branch(remove(true, Vec::new()))],
+            [Effect::Core(Command::Branch(remove(true, Vec::new())))],
             "forcing it keeps the worktrees to remove"
         );
         let changes = vec![DiscardLoss::Changes("/code/wt-b".into())];
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: remove(true, Vec::new()),
             result: Err(BranchFailure::Losing(changes.clone())),
-        });
+        }));
         assert!(matches!(
             &app.popup,
             Some(Popup::Confirm { prompt, .. }) if prompt.contains("'/code/wt-b': uncommitted changes")
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Branch(remove(true, changes))]
+            [Effect::Core(Command::Branch(remove(true, changes)))]
         );
     }
 
@@ -16620,14 +16429,14 @@ diff --git a/file1 b/file1
         key(&mut app, "c");
         assert_eq!(
             key(&mut app, "r"),
-            [Effect::Branch(deleting(
+            [Effect::Core(Command::Branch(deleting(
                 &["feature"],
                 false,
                 LeftWorktrees::Remove {
                     paths: vec!["/code/linked".into()],
                     accepted: Vec::new(),
                 }
-            ))],
+            )))],
             "removing it is still offered"
         );
     }
@@ -16656,21 +16465,27 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "d");
         let delete = |force| deleting(&["a", "b"], force, LeftWorktrees::None);
-        assert_eq!(key(&mut app, "c"), [Effect::Branch(delete(false))]);
-        app.update(Message::BranchDone {
+        assert_eq!(
+            key(&mut app, "c"),
+            [Effect::Core(Command::Branch(delete(false)))]
+        );
+        app.update(Message::Core(Event::BranchDone {
             op: delete(false),
             result: Err(BranchFailure::NotMerged),
-        });
+        }));
         assert!(matches!(
             &app.popup,
             Some(Popup::Confirm { prompt, .. }) if prompt == "Some of the selected branches are \
                 not fully merged. Are you sure you want to delete them?"
         ));
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Branch(delete(true))]);
-        app.update(Message::BranchDone {
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Branch(delete(true)))]
+        );
+        app.update(Message::Core(Event::BranchDone {
             op: delete(true),
             result: Ok(()),
-        });
+        }));
         assert_eq!(
             app.branches.list.selected_range(),
             1..=1,
@@ -16684,16 +16499,22 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "d");
         let delete = |force| deleting(&["feature"], force, LeftWorktrees::None);
-        assert_eq!(key(&mut app, "c"), [Effect::Branch(delete(false))]);
-        app.update(Message::BranchDone {
+        assert_eq!(
+            key(&mut app, "c"),
+            [Effect::Core(Command::Branch(delete(false)))]
+        );
+        app.update(Message::Core(Event::BranchDone {
             op: delete(false),
             result: Err(BranchFailure::NotMerged),
-        });
+        }));
         assert!(matches!(
             &app.popup,
             Some(Popup::Confirm { title, .. }) if title == "Force delete branch"
         ));
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Branch(delete(true))]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Branch(delete(true)))]
+        );
     }
 
     #[test]
@@ -16708,15 +16529,15 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "<space>").last(),
-            Some(&Effect::Branch(BranchOp::CheckoutRemote(
+            Some(&Effect::Core(Command::Branch(BranchOp::CheckoutRemote(
                 "origin/topic".into()
-            )))
+            ))))
         );
         assert!(app.remote_branches.is_none(), "as lazygit leaves them");
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: BranchOp::CheckoutRemote("origin/topic".into()),
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.branches_tab, BranchesTab::Local);
         assert!(app.remote_branches.is_none());
         key(&mut app, "]");
@@ -16740,13 +16561,17 @@ diff --git a/file1 b/file1
             type_text(app, name);
             key(app, "<enter>")
         };
-        let checkout = |name: &str| [Effect::Branch(BranchOp::Checkout(name.into()))];
+        let checkout = |name: &str| {
+            [Effect::Core(Command::Branch(BranchOp::Checkout(
+                name.into(),
+            )))]
+        };
         assert_eq!(by_name(&mut app, "feature"), checkout("feature"));
         assert_eq!(
             by_name(&mut app, "origin/topic"),
-            [Effect::Branch(BranchOp::CheckoutRemote(
+            [Effect::Core(Command::Branch(BranchOp::CheckoutRemote(
                 "origin/topic".into()
-            ))]
+            )))]
         );
         assert_eq!(
             by_name(&mut app, "origin/feature"),
@@ -16759,10 +16584,10 @@ diff --git a/file1 b/file1
             "not a remote's"
         );
 
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: BranchOp::Checkout("fix/typo".into()),
             result: Err(BranchFailure::NotFound),
-        });
+        }));
         assert!(matches!(
             &app.popup,
             Some(Popup::Confirm { title, prompt, .. }) if title == "Branch not found"
@@ -16770,16 +16595,16 @@ diff --git a/file1 b/file1
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Branch(BranchOp::Create {
+            [Effect::Core(Command::Branch(BranchOp::Create {
                 name: "fix/typo".into(),
                 base: Some("refs/heads/main".into())
-            })],
+            }))],
             "off the selected branch"
         );
 
         assert_eq!(
             key(&mut app, "-"),
-            [Effect::Branch(BranchOp::CheckoutPrevious)]
+            [Effect::Core(Command::Branch(BranchOp::CheckoutPrevious))]
         );
     }
 
@@ -16800,14 +16625,16 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert_eq!(
             key(&mut app, "<space>").last(),
-            Some(&Effect::Branch(BranchOp::Checkout("feature".into()))),
+            Some(&Effect::Core(Command::Branch(BranchOp::Checkout(
+                "feature".into()
+            )))),
             "git would refuse to make another branch of that name"
         );
     }
 
     fn app_on_branch(upstream: Option<poorgit_git::Upstream>, pushes_to_current: bool) -> App {
         let mut app = empty_app();
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             head: Head::Branch("topic".into()),
             branches: vec![Branch {
                 upstream,
@@ -16820,7 +16647,7 @@ diff --git a/file1 b/file1
             }],
             pushes_to_current,
             ..empty_snapshot(vec![file(b" M", "a")])
-        })));
+        })))));
         app
     }
 
@@ -16846,11 +16673,11 @@ diff --git a/file1 b/file1
     }
 
     fn push_effect(lease: Option<Lease>, target: PushTarget) -> Vec<Effect> {
-        vec![Effect::Sync(SyncOp::Push {
+        vec![Effect::Core(Command::Sync(SyncOp::Push {
             branch: "topic".into(),
             lease,
             target,
-        })]
+        }))]
     }
 
     #[test]
@@ -16860,7 +16687,9 @@ diff --git a/file1 b/file1
             key(&mut app, "3");
             assert_eq!(
                 key(&mut app, "f"),
-                [Effect::Sync(SyncOp::FastForward(vec!["topic".into()]))]
+                [Effect::Core(Command::Sync(SyncOp::FastForward(vec![
+                    "topic".into()
+                ])))]
             );
             assert_eq!(app.branch_operation("topic"), Some("Fast-forwarding"));
             assert_eq!(app.popup, None);
@@ -16883,10 +16712,10 @@ diff --git a/file1 b/file1
         key(&mut app, "<shift+down>");
         assert_eq!(
             key(&mut app, "f"),
-            [Effect::Sync(SyncOp::FastForward(vec![
+            [Effect::Core(Command::Sync(SyncOp::FastForward(vec![
                 "a".into(),
                 "b".into()
-            ]))]
+            ])))]
         );
         app.syncing = None;
         key(&mut app, "<shift+down>");
@@ -17078,7 +16907,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_pull_requests();
         refresh_pull_requests(&mut app);
         let fetched = Fetched::Found(vec![fetched_pull_request("topic", "fork", 7)]);
-        app.update(Message::PullRequestsFetched(Ok(fetched)));
+        app.update(Message::Core(Event::PullRequestsFetched(Ok(fetched))));
         app
     }
 
@@ -17152,7 +16981,7 @@ diff --git a/file1 b/file1
             branches: Vec::new(),
         }];
         let cached = vec![fetched_pull_request("topic", "fork", 7)];
-        app.update(Message::PullRequestsCached(Ok(cached)));
+        app.update(Message::Core(Event::PullRequestsCached(Ok(cached))));
         let request = pending_request(&app);
         let diff = "diff --git a/file1 b/file1\n--- a/file1\n+++ b/file1\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO";
         rendered(&mut app, &request, 0, text_rows(diff), true);
@@ -17239,13 +17068,13 @@ diff --git a/file1 b/file1
     /// Refreshes, reading the branches and remotes the app has, giving the fetch of their pull
     /// requests that follows, if any.
     fn refresh_pull_requests(app: &mut App) -> Option<Fetch> {
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             branches: app.branches.items.clone(),
             remotes: app.remotes.items.clone(),
             ..empty_snapshot(vec![])
-        })));
+        })))));
         effects.into_iter().find_map(|effect| match effect {
-            Effect::FetchPullRequests(fetch) => Some(fetch),
+            Effect::Core(Command::FetchPullRequests(fetch)) => Some(fetch),
             _ => None,
         })
     }
@@ -17277,7 +17106,10 @@ diff --git a/file1 b/file1
     #[test]
     fn fetches_pull_requests_once_the_branches_are_read_and_again_once_their_upstreams_change() {
         let mut app = app_with_pull_requests();
-        assert_eq!(app.start()[0], Effect::LoadCachedPullRequests);
+        assert_eq!(
+            app.start()[0],
+            Effect::Core(Command::LoadCachedPullRequests)
+        );
         let fetch = refresh_pull_requests(&mut app).expect("fetched at the first refresh");
         let remotes: Vec<_> = fetch.remotes.iter().map(|remote| &remote.name).collect();
         assert_eq!(remotes, ["origin", "upstream"]);
@@ -17285,7 +17117,7 @@ diff --git a/file1 b/file1
         // Not while one is under way, nor for what was fetched.
         assert_eq!(refresh_pull_requests(&mut app), None);
         let fetched = Fetched::Found(vec![fetched_pull_request("topic", "fork", 7)]);
-        app.update(Message::PullRequestsFetched(Ok(fetched)));
+        app.update(Message::Core(Event::PullRequestsFetched(Ok(fetched))));
         assert_eq!(app.pull_requests.of("feature").map(|pr| pr.number), Some(7));
         assert_eq!(app.pull_requests.of("main"), None);
         assert_eq!(refresh_pull_requests(&mut app), None);
@@ -17298,19 +17130,25 @@ diff --git a/file1 b/file1
     fn fetches_pull_requests_again_after_any_fetch_or_a_refresh_asked_for() {
         let mut app = app_with_pull_requests();
         refresh_pull_requests(&mut app);
-        app.update(Message::PullRequestsFetched(Ok(Fetched::NoRemotes)));
+        app.update(Message::Core(Event::PullRequestsFetched(Ok(
+            Fetched::NoRemotes,
+        ))));
         // In the branches panel, `R` renames.
         key(&mut app, "2");
         assert_eq!(key(&mut app, "R"), [Effect::Core(Command::Refresh)]);
         assert!(refresh_pull_requests(&mut app).is_some());
-        app.update(Message::PullRequestsFetched(Ok(Fetched::NoRemotes)));
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::PullRequestsFetched(Ok(
+            Fetched::NoRemotes,
+        ))));
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::Fetch,
             result: Ok(()),
-        });
+        }));
         assert!(refresh_pull_requests(&mut app).is_some());
-        app.update(Message::PullRequestsFetched(Ok(Fetched::NoRemotes)));
-        app.update(Message::FetchedInBackground);
+        app.update(Message::Core(Event::PullRequestsFetched(Ok(
+            Fetched::NoRemotes,
+        ))));
+        app.update(Message::Core(Event::Fetched));
         assert!(
             refresh_pull_requests(&mut app).is_some(),
             "after a background fetch"
@@ -17321,9 +17159,9 @@ diff --git a/file1 b/file1
     fn logs_a_failed_fetch_and_tries_again_only_once_asked_to() {
         let mut app = app_with_pull_requests();
         refresh_pull_requests(&mut app);
-        app.update(Message::PullRequestsFetched(Err(
-            "API rate limit exceeded".into()
-        )));
+        app.update(Message::Core(Event::PullRequestsFetched(Err(
+            "API rate limit exceeded".into(),
+        ))));
         assert_eq!(app.popup, None);
         assert_eq!(app.notice, None);
         assert_eq!(
@@ -17332,10 +17170,10 @@ diff --git a/file1 b/file1
         );
         // Not at every timed refresh, as a network that is down would fill the log.
         assert_eq!(refresh_pull_requests(&mut app), None);
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::Fetch,
             result: Ok(()),
-        });
+        }));
         assert!(refresh_pull_requests(&mut app).is_some());
     }
 
@@ -17367,14 +17205,16 @@ diff --git a/file1 b/file1
         let fetched = Fetched::Found(vec![open.clone(), merged]);
         let expected = branches::pull_request_header(&open, &app.forges, &app.theme.palette, None);
         assert_eq!(
-            header(app.update(Message::PullRequestsFetched(Ok(fetched.clone())))),
+            header(app.update(Message::Core(Event::PullRequestsFetched(Ok(
+                fetched.clone()
+            ))))),
             Some(Some(expected))
         );
         refresh_pull_requests(&mut app);
         let request = pending_request(&app);
         rendered(&mut app, &request, 0, Vec::new(), true);
         assert_eq!(
-            header(app.update(Message::PullRequestsFetched(Ok(fetched)))),
+            header(app.update(Message::Core(Event::PullRequestsFetched(Ok(fetched))))),
             None,
             "the same header isn't rendered again"
         );
@@ -17385,7 +17225,11 @@ diff --git a/file1 b/file1
     fn asks_once_which_remote_pull_requests_go_into() {
         let mut app = app_with_pull_requests();
         let fetch = refresh_pull_requests(&mut app).expect("fetched at the first refresh");
-        let ask = || Message::PullRequestsFetched(Ok(Fetched::AskBase(fetch.remotes.clone())));
+        let ask = || {
+            Message::Core(Event::PullRequestsFetched(Ok(Fetched::AskBase(
+                fetch.remotes.clone(),
+            ))))
+        };
         app.update(ask());
         assert!(matches!(
             &app.popup,
@@ -17401,10 +17245,12 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::SetGithubBaseRemote("upstream".into())]
+            [Effect::Core(Command::SetGithubBaseRemote(
+                "upstream".into()
+            ))]
         );
         assert_eq!(
-            app.update(Message::GithubBaseRemoteSet(Ok(()))),
+            app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(())))),
             [Effect::Core(Command::Refresh)]
         );
         assert!(refresh_pull_requests(&mut app).is_some());
@@ -17431,12 +17277,12 @@ diff --git a/file1 b/file1
 
     fn load_reviews(app: &mut App, numbers: &[u64]) -> Vec<Effect> {
         let pull_requests = numbers.iter().map(|&it| reviewable(app, it)).collect();
-        app.update(Message::ReviewsLoaded(Ok(Fetched::Found(
+        app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::Found(
             reviews::Loaded {
                 remote: "upstream".into(),
                 pull_requests,
             },
-        ))))
+        )))))
     }
 
     fn review_commits(number: u64) -> reviews::Commits {
@@ -17452,10 +17298,10 @@ diff --git a/file1 b/file1
         number: u64,
         merge_base: Result<&str, &str>,
     ) -> Vec<Effect> {
-        app.update(Message::ReviewCommitsFetched {
+        app.update(Message::Core(Event::ReviewCommitsFetched {
             commits: review_commits(number),
             merge_base: merge_base.map(Into::into).map_err(Into::into),
-        })
+        }))
     }
 
     fn review_source(number: u64) -> Source {
@@ -17471,7 +17317,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_pull_requests();
         let effects = key(&mut app, "[");
         assert_eq!(app.view(Panel::Branches), View::PullRequests);
-        let Some(Effect::LoadReviews(remotes)) = effects.last() else {
+        let Some(Effect::Core(Command::LoadReviews(remotes))) = effects.last() else {
             panic!("{effects:?}");
         };
         let remotes: Vec<_> = remotes.iter().map(|remote| &remote.name).collect();
@@ -17504,8 +17350,8 @@ diff --git a/file1 b/file1
         assert_eq!(
             load_reviews(&mut app, &[7, 6, 5]),
             [
-                Effect::FetchReviewCommits(review_commits(7)),
-                Effect::LoadReviewThreads(Box::new(reviewable(&app, 7)))
+                Effect::Core(Command::FetchReviewCommits(review_commits(7))),
+                Effect::Core(Command::LoadReviewThreads(Box::new(reviewable(&app, 7))))
             ]
         );
         assert_eq!(shown_status(&app), None);
@@ -17517,13 +17363,15 @@ diff --git a/file1 b/file1
         // Only the commits of the one stopped at are fetched, once those under way are.
         assert_eq!(
             key(&mut app, "j").last(),
-            Some(&Effect::FetchReviewCommits(review_commits(6)))
+            Some(&Effect::Core(Command::FetchReviewCommits(review_commits(
+                6
+            ))))
         );
         assert!(app.main.loading);
         assert_eq!(key(&mut app, "j"), []);
         assert_eq!(
             review_commits_fetched(&mut app, 6, Ok("start")),
-            [Effect::FetchReviewCommits(review_commits(5))]
+            [Effect::Core(Command::FetchReviewCommits(review_commits(5)))]
         );
         let effects = key(&mut app, "k");
         assert_eq!(
@@ -17549,7 +17397,10 @@ diff --git a/file1 b/file1
         let effects = key(&mut app, "R");
         assert!(matches!(
             &effects[..],
-            [Effect::Core(Command::Refresh), Effect::LoadReviews(_)]
+            [
+                Effect::Core(Command::Refresh),
+                Effect::Core(Command::LoadReviews(_))
+            ]
         ));
         assert_eq!(
             key(&mut app, "R"),
@@ -17559,7 +17410,7 @@ diff --git a/file1 b/file1
         assert!(
             matches!(
                 &load_reviews(&mut app, &[7, 6])[..],
-                [Effect::LoadReviews(_), Effect::FetchReviewCommits(commits)]
+                [Effect::Core(Command::LoadReviews(_)), Effect::Core(Command::FetchReviewCommits(commits))]
                     if *commits == review_commits(7)
             ),
             "they are loaded again, for the second time asked"
@@ -17576,7 +17427,9 @@ diff --git a/file1 b/file1
             selected.map(|it| it.summary.number)
         };
         assert_eq!(selected(&app), Some(6));
-        app.update(Message::ReviewsLoaded(Err("no network".into())));
+        app.update(Message::Core(Event::ReviewsLoaded(
+            Err("no network".into()),
+        )));
         assert_eq!(app.notice.as_deref(), Some("no network"));
         assert_eq!(selected(&app), Some(6), "the last ones loaded stay");
     }
@@ -17584,23 +17437,28 @@ diff --git a/file1 b/file1
     #[test]
     fn asks_which_remote_to_list_the_pull_requests_of() {
         let mut app = app_loading_reviews();
-        app.update(Message::ReviewsLoaded(Ok(Fetched::NoRemotes)));
+        app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::NoRemotes))));
         assert_eq!(
             app.notice.as_deref(),
             Some("No remote is on GitHub with gh logged in to its host")
         );
-        let Some(Effect::LoadReviews(remotes)) = key(&mut app, "R").pop() else {
+        let Some(Effect::Core(Command::LoadReviews(remotes))) = key(&mut app, "R").pop() else {
             panic!("not loaded again");
         };
-        app.update(Message::ReviewsLoaded(Ok(Fetched::AskBase(remotes))));
+        app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::AskBase(
+            remotes,
+        )))));
         assert!(matches!(
             &app.popup,
             Some(Popup::Menu(menu)) if menu.title == "Select base repository for pull requests"
         ));
         key(&mut app, "<enter>");
         assert!(matches!(
-            &app.update(Message::GithubBaseRemoteSet(Ok(())))[..],
-            [Effect::Core(Command::Refresh), Effect::LoadReviews(_)]
+            &app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(()))))[..],
+            [
+                Effect::Core(Command::Refresh),
+                Effect::Core(Command::LoadReviews(_))
+            ]
         ));
     }
 
@@ -17641,7 +17499,7 @@ diff --git a/file1 b/file1
     /// What the key that sends the box sends.
     fn sent(app: &mut App) -> Box<ReviewRequest> {
         match &key(app, "<ctrl+s>")[..] {
-            [Effect::Review(request)] => request.clone(),
+            [Effect::Core(Command::Review(request))] => request.clone(),
             effects => panic!("{effects:?}"),
         }
     }
@@ -17668,19 +17526,19 @@ diff --git a/file1 b/file1
         let request = sent(&mut app);
         assert_eq!(app.popup, None);
         assert_eq!(shown_status(&app).as_deref(), Some("Sending to GitHub"));
-        app.update(Message::Reviewed {
+        app.update(Message::Core(Event::Reviewed {
             request,
             result: Err("no network".into()),
-        });
+        }));
         assert_eq!(text_box(&app).failed.as_deref(), Some("no network"));
         assert_eq!(text_box(&app).input, written);
 
         let request = sent(&mut app);
-        let effects = app.update(Message::Reviewed {
+        let effects = app.update(Message::Core(Event::Reviewed {
             request,
             result: Ok(()),
-        });
-        assert!(matches!(effects[0], Effect::LoadReviews(_)));
+        }));
+        assert!(matches!(effects[0], Effect::Core(Command::LoadReviews(_))));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("Added to your pending review of #7")
@@ -17715,14 +17573,14 @@ diff --git a/file1 b/file1
     }
 
     fn threads_loaded(app: &mut App, number: u64, head: &str, threads: Vec<Thread>) -> Vec<Effect> {
-        app.update(Message::ReviewThreadsLoaded {
+        app.update(Message::Core(Event::ReviewThreadsLoaded {
             id: format!("PR_{number}"),
             threads: Ok(Threads {
                 head: head.into(),
                 threads,
                 remarks: Vec::new(),
             }),
-        })
+        }))
     }
 
     /// The rows of the main pane with a mark, and the marks.
@@ -17801,10 +17659,10 @@ diff --git a/file1 b/file1
                 kind: RemarkKind::Comment,
             }],
         };
-        app.update(Message::ReviewThreadsLoaded {
+        app.update(Message::Core(Event::ReviewThreadsLoaded {
             id: "PR_7".into(),
             threads: Ok(threads),
-        });
+        }));
         assert_eq!(marked_rows(&app), [(row, ThreadState::Pending)]);
         key(&mut app, "0");
         key(&mut app, "[");
@@ -17860,12 +17718,12 @@ diff --git a/file1 b/file1
         let mut app = app_loading_reviews();
         let mut long = reviewable(&app, 7);
         long.body = (1..=200).map(|row| format!("row {row}\n")).collect();
-        app.update(Message::ReviewsLoaded(Ok(Fetched::Found(
+        app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::Found(
             reviews::Loaded {
                 remote: "upstream".into(),
                 pull_requests: vec![long],
             },
-        ))));
+        )))));
         // The title, who it is by and a blank row come first.
         let last = 203 - app.page(PaneId::Main);
         key(&mut app, "J");
@@ -17905,7 +17763,7 @@ diff --git a/file1 b/file1
 
         // They stay until they are loaded again, unless they are then on another commit.
         let effects = key(&mut app, "R");
-        let load = Effect::LoadReviewThreads(Box::new(reviewable(&app, 7)));
+        let load = Effect::Core(Command::LoadReviewThreads(Box::new(reviewable(&app, 7))));
         assert_eq!(effects.last(), Some(&load));
         assert_eq!(marked_rows(&app), [(row, Pending)]);
         threads_loaded(&mut app, 7, "newer", threads(&[Open]));
@@ -18008,10 +17866,10 @@ diff --git a/file1 b/file1
             &request.change,
             ReviewChange::Reply { thread, .. } if thread == "thread of two"
         ));
-        app.update(Message::Reviewed {
+        app.update(Message::Core(Event::Reviewed {
             request,
             result: Ok(()),
-        });
+        }));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("Added to your pending review of #7")
@@ -18108,9 +17966,11 @@ diff --git a/file1 b/file1
         key(&mut app, "d");
         assert_eq!(app.notice.as_deref(), none);
 
-        let delete = |app: &App, body: &str| Effect::DeleteComment {
-            pull_request: Box::new(reviewable(app, 7)),
-            id: format!("id of {body}"),
+        let delete = |app: &App, body: &str| {
+            Effect::Core(Command::DeleteComment {
+                pull_request: Box::new(reviewable(app, 7)),
+                id: format!("id of {body}"),
+            })
         };
         key(&mut app, "R");
         threads_loaded(&mut app, 7, "head7", vec![submitted, pending("one")]);
@@ -18122,7 +17982,7 @@ diff --git a/file1 b/file1
         let expected = delete(&app, "one");
         assert_eq!(key(&mut app, "<enter>"), [expected]);
         assert_eq!(shown_status(&app).as_deref(), Some("Deleting"));
-        app.update(Message::CommentDeleted(Ok(())));
+        app.update(Message::Core(Event::CommentDeleted(Ok(()))));
         let mut replied = thread(line, ThreadState::Open, "submitted");
         replied.comments.push(comment("two\nlines", true));
         threads_loaded(&mut app, 7, "head7", vec![pending("one"), replied]);
@@ -18168,10 +18028,10 @@ diff --git a/file1 b/file1
             let request = sent(&mut app);
             let summary = text.to_owned();
             assert_eq!(request.change, ReviewChange::Submit { verdict, summary });
-            app.update(Message::Reviewed {
+            app.update(Message::Core(Event::Reviewed {
                 request,
                 result: Ok(()),
-            });
+            }));
             assert_eq!(shown_status(&app).as_deref(), Some(toast));
             load_reviews(&mut app, &[7]);
         }
@@ -18197,23 +18057,25 @@ diff --git a/file1 b/file1
     fn shows_cached_pull_requests_until_a_fetch_answers() {
         let mut app = app_with_pull_requests();
         let cached = vec![fetched_pull_request("topic", "fork", 3)];
-        app.update(Message::PullRequestsCached(Ok(cached.clone())));
+        app.update(Message::Core(Event::PullRequestsCached(Ok(cached.clone()))));
         assert_eq!(app.pull_requests.of("feature").map(|pr| pr.number), Some(3));
         refresh_pull_requests(&mut app);
-        app.update(Message::PullRequestsFetched(Ok(Fetched::NoRemotes)));
+        app.update(Message::Core(Event::PullRequestsFetched(Ok(
+            Fetched::NoRemotes,
+        ))));
         assert_eq!(app.pull_requests.of("feature"), None);
-        app.update(Message::PullRequestsCached(Ok(cached)));
+        app.update(Message::Core(Event::PullRequestsCached(Ok(cached))));
         assert_eq!(app.pull_requests.of("feature"), None);
     }
 
     fn merge_planned(app: &mut App, can_fast_forward: bool, preference: FastForwardPreference) {
-        app.update(Message::MergePlanned {
+        app.update(Message::Core(Event::MergePlanned {
             branch: "feature".into(),
             plan: Ok(MergePlan {
                 can_fast_forward,
                 preference,
             }),
-        });
+        }));
     }
 
     #[test]
@@ -18225,10 +18087,10 @@ diff --git a/file1 b/file1
                 message: "autostash".into(),
                 amends: None,
             });
-            app.update(Message::Refreshed(Ok(Snapshot {
+            app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
                 stash: stash.collect(),
                 ..empty_snapshot(vec![file(status, "a")])
-            })));
+            })))));
         };
         let alert = |app: &mut App| match app.popup.take() {
             Some(Popup::Alert { message, .. }) => Some(message),
@@ -18257,20 +18119,20 @@ diff --git a/file1 b/file1
         type_text(&mut app, "topic");
         let opened = app.popup.clone();
         let credential = Credential::Password;
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: deleting(&["feature"], false, LeftWorktrees::None),
             result: Err(BranchFailure::NotMerged),
-        });
-        app.update(Message::Rebased {
+        }));
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Step(Operation::Merge, OperationStep::Continue),
             result: conflicts(Operation::Merge),
-        });
+        }));
         app.update(Message::CommitMessageLoaded {
             hash: "gone".into(),
             then: MessageFor::Reword,
             result: Ok("message".into()),
         });
-        app.update(Message::CredentialRequested(credential));
+        app.update(Message::Core(Event::CredentialRequested(credential)));
         assert_eq!(app.popup, opened);
 
         key(&mut app, "<esc>");
@@ -18289,10 +18151,10 @@ diff --git a/file1 b/file1
         let mut app = merging_app();
         refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Merge));
         key(&mut app, "c");
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Step(Operation::Merge, OperationStep::Continue),
             result: conflicts(Operation::Merge),
-        });
+        }));
         refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Merge));
         key(&mut app, "<esc>");
         assert_eq!(confirm_title(&app), Some("Continue"));
@@ -18302,9 +18164,11 @@ diff --git a/file1 b/file1
 
     #[test]
     fn stays_in_the_repository_while_something_is_typed() {
-        let added = || Message::WorktreeAdded {
-            path: "/wt".into(),
-            result: Ok(()),
+        let added = || {
+            Message::Core(Event::WorktreeAdded {
+                path: "/wt".into(),
+                result: Ok(()),
+            })
         };
         let mut app = app_with_branches();
         assert!(matches!(app.update(added())[..], [Effect::OpenRepo { .. }]));
@@ -18322,10 +18186,10 @@ diff --git a/file1 b/file1
     #[test]
     fn takes_no_key_meant_for_what_was_there_before_a_popup_opened() {
         let mut app = app_with_branches();
-        app.update(Message::TagDone {
+        app.update(Message::Core(Event::TagDone {
             op: TagOp::Delete("v1".into()),
             result: Err("failed".into()),
-        });
+        }));
         let alert = app.popup.clone();
         assert!(matches!(alert, Some(Popup::Alert { .. })));
         for label in ["<esc>", "<enter>"] {
@@ -18337,10 +18201,10 @@ diff --git a/file1 b/file1
         assert_eq!(app.popup, None);
 
         key_at_once(&mut app, "n");
-        app.update(Message::TagDone {
+        app.update(Message::Core(Event::TagDone {
             op: TagOp::Delete("v1".into()),
             result: Err("failed".into()),
-        });
+        }));
         for opened in [false, true] {
             assert_eq!(app.popup == alert, opened);
             key_at_once(&mut app, "<esc>");
@@ -18376,10 +18240,10 @@ diff --git a/file1 b/file1
         type_text(&mut app, "topic");
         let opened = app.popup.clone();
         for error in ["first", "second"] {
-            app.update(Message::TagDone {
+            app.update(Message::Core(Event::TagDone {
                 op: TagOp::Delete("v1".into()),
                 result: Err(error.into()),
-            });
+            }));
         }
         assert_eq!(app.popup, opened);
         for error in ["first", "second"] {
@@ -18420,10 +18284,10 @@ diff --git a/file1 b/file1
         };
         assert_eq!(key(&mut app, "<enter>"), rebase_effect(paste.clone()));
         assert_eq!(shown_status(&app).as_deref(), Some("Cherry-picking"));
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: paste.clone(),
             result: Ok(()),
-        });
+        }));
         assert_eq!(
             app.copied.shown(),
             [] as [String; 0],
@@ -18441,10 +18305,10 @@ diff --git a/file1 b/file1
             ["c1"],
             "a copy after a paste starts afresh"
         );
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: paste,
             result: Err(RebaseFailure::NotPutBack("in the stash".into())),
-        });
+        }));
         assert_eq!(app.copied.shown(), [] as [String; 0], "pasted all the same");
         assert!(
             matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "in the stash")
@@ -18508,10 +18372,10 @@ diff --git a/file1 b/file1
             key(&mut app, "t");
             let effects = key(&mut app, "<enter>");
             let [
-                Effect::Rebase {
+                Effect::Core(Command::Rebase {
                     op: RebaseOp::Revert { stash, .. },
                     ..
-                },
+                }),
             ] = &effects[..]
             else {
                 panic!("no revert");
@@ -18595,7 +18459,7 @@ diff --git a/file1 b/file1
         let mut app = commits_panel(3);
         key(&mut app, "j");
         key(&mut app, "B");
-        let check = |hash: &str| Effect::CheckMarkedBase(hash.into());
+        let check = |hash: &str| Effect::Core(Command::CheckMarkedBase(hash.into()));
         let effects = refresh_commits(&mut app, &["c0", "new1", "c2"], &[("c1", "new1")]);
         assert_eq!(app.marked_base.as_deref(), Some("new1"), "amended");
         assert!(!effects.contains(&check("new1")));
@@ -18603,9 +18467,11 @@ diff --git a/file1 b/file1
         let effects = refresh_commits(&mut app, &["c0"], &[]);
         assert!(effects.contains(&check("new1")), "it may not be loaded");
         assert_eq!(app.marked_base.as_deref(), Some("new1"));
-        let checked = |hash: &str, in_branch| Message::MarkedBaseChecked {
-            hash: hash.into(),
-            in_branch: Ok(in_branch),
+        let checked = |hash: &str, in_branch| {
+            Message::Core(Event::MarkedBaseChecked {
+                hash: hash.into(),
+                in_branch: Ok(in_branch),
+            })
         };
         app.update(checked("new1", true));
         app.update(checked("marked before", false));
@@ -18614,10 +18480,10 @@ diff --git a/file1 b/file1
         assert_eq!(app.marked_base, None);
 
         app.marked_base = Some("c1".into());
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             operation: Some(Operation::Rebase),
             ..empty_snapshot(Vec::new())
-        })));
+        })))));
         assert!(!effects.contains(&check("c1")), "aborting gives it back");
     }
 
@@ -18658,29 +18524,38 @@ diff --git a/file1 b/file1
             can_fast_forward: true,
             preference: FastForwardPreference::Either,
         };
-        let merge = || Message::MergePlanned {
-            branch: "feature".into(),
-            plan: Ok(plan),
+        let merge = || {
+            Message::Core(Event::MergePlanned {
+                branch: "feature".into(),
+                plan: Ok(plan),
+            })
         };
-        let rebase = || Message::RebasePlanned {
-            branch: "refs/heads/feature".into(),
-            name: "feature".into(),
-            base_branch: Ok(None),
+        let rebase = || {
+            Message::Core(Event::RebasePlanned {
+                branch: "refs/heads/feature".into(),
+                name: "feature".into(),
+                base_branch: Ok(None),
+            })
         };
-        let upstream = || Message::UpstreamOptionsPlanned {
-            branch: "feature".into(),
-            base_branch: Ok(None),
+        let upstream = || {
+            Message::Core(Event::BaseBranchFound {
+                branch: "feature".into(),
+                result: Ok(None),
+            })
         };
         let planned: [(&dyn Fn() -> Message, Effect); 3] = [
-            (&merge, Effect::PlanMerge("feature".into())),
+            (&merge, Effect::Core(Command::PlanMerge("feature".into()))),
             (
                 &rebase,
-                Effect::PlanRebase {
+                Effect::Core(Command::PlanRebase {
                     branch: "refs/heads/feature".into(),
                     name: "feature".into(),
-                },
+                }),
             ),
-            (&upstream, Effect::PlanUpstreamOptions("feature".into())),
+            (
+                &upstream,
+                Effect::Core(Command::FindBaseBranch("feature".into())),
+            ),
         ];
         for (message, plan) in planned {
             let mut app = app_with_branches();
@@ -18703,11 +18578,11 @@ diff --git a/file1 b/file1
         name: &str,
         base_branch: Option<&str>,
     ) -> Vec<Effect> {
-        app.update(Message::RebasePlanned {
+        app.update(Message::Core(Event::RebasePlanned {
             branch: branch.into(),
             name: name.into(),
             base_branch: Ok(base_branch.map(str::to_owned)),
-        })
+        }))
     }
 
     fn rebase_onto(branch: &str, marked_base: Option<&str>, interactive: bool) -> RebaseOp {
@@ -18727,10 +18602,10 @@ diff --git a/file1 b/file1
 
     /// Opens `feature`'s upstream options and picks `item`.
     fn pick_upstream_option(app: &mut App, item: &str) -> Vec<Effect> {
-        app.update(Message::UpstreamOptionsPlanned {
+        app.update(Message::Core(Event::BaseBranchFound {
             branch: "feature".into(),
-            base_branch: Ok(Some("refs/remotes/origin/main".into())),
-        });
+            result: Ok(Some("refs/remotes/origin/main".into())),
+        }));
         key(app, item)
     }
 
@@ -18741,29 +18616,31 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "u"),
-            [Effect::PlanUpstreamOptions("feature".into())]
+            [Effect::Core(Command::FindBaseBranch("feature".into()))]
         );
-        let diverged_from = |from: &str| Effect::LoadBranchCommits {
-            of: CommitsOf {
-                reference: "refs/heads/feature".into(),
-                diverged_from: Some(from.into()),
-            },
-            limit: Some(300),
-            reload: false,
+        let diverged_from = |from: &str| {
+            Effect::Core(Command::LoadBranchCommits {
+                of: CommitsOf {
+                    reference: "refs/heads/feature".into(),
+                    diverged_from: Some(from.into()),
+                },
+                limit: Some(300),
+                reload: false,
+            })
         };
         for (item, effect) in [
             ("<enter>", diverged_from("refs/remotes/fork/topic")),
             ("b", diverged_from("refs/remotes/origin/main")),
             (
                 "u",
-                Effect::Branch(BranchOp::UnsetUpstream("feature".into())),
+                Effect::Core(Command::Branch(BranchOp::UnsetUpstream("feature".into()))),
             ),
             (
                 "r",
-                Effect::PlanRebase {
+                Effect::Core(Command::PlanRebase {
                     branch: "refs/remotes/fork/topic".into(),
                     name: "fork/topic".into(),
-                },
+                }),
             ),
         ] {
             assert_eq!(pick_upstream_option(&mut app, item), [effect], "{item}");
@@ -18775,13 +18652,13 @@ diff --git a/file1 b/file1
         assert_eq!(pick_upstream_option(&mut app, "s"), []);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Branch(BranchOp::SetUpstream {
+            [Effect::Core(Command::Branch(BranchOp::SetUpstream {
                 branch: "feature".into(),
                 upstream: NewUpstream {
                     remote: "origin".into(),
                     branch: "feature".into(),
                 },
-            })]
+            }))]
         );
     }
 
@@ -18830,13 +18707,13 @@ diff --git a/file1 b/file1
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Branch(BranchOp::SetUpstream {
+            [Effect::Core(Command::Branch(BranchOp::SetUpstream {
                 branch: "main".into(),
                 upstream: NewUpstream {
                     remote: "origin".into(),
                     branch: "topic".into(),
                 },
-            })]
+            }))]
         );
         app.branches.items[0].head = false;
         assert_eq!(key(&mut app, "u"), []);
@@ -18850,10 +18727,10 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "r"),
-            [Effect::PlanRebase {
+            [Effect::Core(Command::PlanRebase {
                 branch: "refs/heads/feature".into(),
                 name: "feature".into()
-            }]
+            })]
         );
         let base = "refs/remotes/origin/main";
         for (picked, op) in [
@@ -18883,10 +18760,10 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert_eq!(
             key(&mut app, "r"),
-            [Effect::PlanRebase {
+            [Effect::Core(Command::PlanRebase {
                 branch: "refs/remotes/origin/topic".into(),
                 name: "origin/topic".into()
-            }]
+            })]
         );
     }
 
@@ -18916,10 +18793,10 @@ diff --git a/file1 b/file1
         app.branches.items[0].detached = true;
         assert_eq!(
             key(&mut app, "r"),
-            [Effect::PlanRebase {
+            [Effect::Core(Command::PlanRebase {
                 branch: "HEAD".into(),
                 name: "main".into()
-            }]
+            })]
         );
         rebase_planned(&mut app, "HEAD", "main", Some("refs/heads/dev"));
         assert_eq!(menu_title(&app), Some("Rebase 'HEAD'"));
@@ -18961,7 +18838,7 @@ diff --git a/file1 b/file1
             assert_eq!(menu_title(&app), Some("Rebase 'main' from marked base"));
             let op = rebase_onto("refs/heads/feature", Some("c1"), false);
             assert_eq!(key(&mut app, "s"), rebase_effect(op.clone()));
-            app.update(Message::Rebased { op, result });
+            app.update(Message::Core(Event::Rebased { op, result }));
             assert_eq!(app.marked_base.as_deref(), marked);
         }
     }
@@ -18970,10 +18847,10 @@ diff --git a/file1 b/file1
     fn shows_the_todos_of_an_interactive_rebase_onto_a_branch() {
         let mut app = app_with_branches();
         app.commits_tab = CommitsTab::Reflog;
-        let effects = app.update(Message::Rebased {
+        let effects = app.update(Message::Core(Event::Rebased {
             op: rebase_onto("refs/heads/feature", None, true),
             result: Ok(()),
-        });
+        }));
         assert!(effects.contains(&Effect::Core(Command::Refresh)));
         assert_eq!(app.focused, Panel::Commits);
         assert_eq!(app.view(Panel::Commits), View::Commits);
@@ -18996,17 +18873,20 @@ diff --git a/file1 b/file1
             ),
             (2, merge, "Merge", "This discards the following for good."),
         ] {
-            app.update(Message::Rebased {
+            app.update(Message::Core(Event::Rebased {
                 op: op.clone(),
                 result: Err(RebaseFailure::WouldLose(accepted.clone())),
-            });
+            }));
             assert_eq!(confirm_title(&app), Some(title));
             assert!(
                 matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if prompt.starts_with(loses))
             );
             app.update(Message::PopupRead(read));
             let accepted = accepted.clone();
-            assert_eq!(key(&mut app, "<enter>"), [Effect::Rebase { op, accepted }]);
+            assert_eq!(
+                key(&mut app, "<enter>"),
+                [Effect::Core(Command::Rebase { op, accepted })]
+            );
         }
     }
 
@@ -19034,7 +18914,10 @@ diff --git a/file1 b/file1
             Some("You cannot merge a branch into itself")
         );
         key(&mut app, "j");
-        assert_eq!(key(&mut app, "M"), [Effect::PlanMerge("feature".into())]);
+        assert_eq!(
+            key(&mut app, "M"),
+            [Effect::Core(Command::PlanMerge("feature".into()))]
+        );
         merge_planned(&mut app, true, FastForwardPreference::Either);
         assert_eq!(
             menu_labels(&app),
@@ -19106,10 +18989,10 @@ diff --git a/file1 b/file1
             commit,
         };
         for (commit, continued) in [(false, false), (true, true)] {
-            app.update(Message::Rebased {
+            app.update(Message::Core(Event::Rebased {
                 op: squash(commit),
                 result: conflicts(Operation::SquashMerge),
-            });
+            }));
             assert_eq!(app.stopped_here, continued);
             assert_eq!(menu_labels(&app)[1], (Some('a'), "Abort the merge".into()));
         }
@@ -19121,13 +19004,13 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::LoadBranchCommits {
+            [Effect::Core(Command::LoadBranchCommits {
                 of: CommitsOf::new("refs/heads/feature"),
                 limit: Some(300),
                 reload: false,
-            }]
+            })]
         );
-        let effects = app.update(Message::BranchCommitsLoaded {
+        let effects = app.update(Message::Core(Event::BranchCommitsLoaded {
             of: CommitsOf::new("refs/heads/feature"),
             limit: Some(300),
             reload: false,
@@ -19137,7 +19020,7 @@ diff --git a/file1 b/file1
                 git_commit("base", &[]),
             ]
             .into()),
-        });
+        }));
         assert_eq!(app.view(Panel::Branches), View::BranchCommits);
         assert_eq!(commit_render(&effects).as_deref(), Some("f1"));
         key(&mut app, "v");
@@ -19183,11 +19066,11 @@ diff --git a/file1 b/file1
         assert_eq!(app.view(Panel::Branches), View::RemoteBranches);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::LoadBranchCommits {
+            [Effect::Core(Command::LoadBranchCommits {
                 of: CommitsOf::new("refs/remotes/origin/topic"),
                 limit: Some(300),
                 reload: false,
-            }]
+            })]
         );
     }
 
@@ -19199,7 +19082,7 @@ diff --git a/file1 b/file1
                 let commits = hashes.iter().map(|hash| git_commit(hash, &["base"]));
                 commits.collect()
             };
-            app.update(Message::BranchCommitsLoaded {
+            app.update(Message::Core(Event::BranchCommitsLoaded {
                 of: CommitsOf {
                     reference: "refs/heads/feature".into(),
                     diverged_from: Some("refs/remotes/origin/feature".into()),
@@ -19207,7 +19090,7 @@ diff --git a/file1 b/file1
                 limit: Some(300),
                 reload,
                 result: Ok(GraphedCommits::diverged(commits(remote), commits(local))),
-            })
+            }))
         };
         let selected = |app: &App| {
             let commits = &app.branch_commits.as_ref()?.commits;
@@ -19281,19 +19164,19 @@ diff --git a/file1 b/file1
         let of = CommitsOf::new("refs/heads/feature");
         let load = |app: &mut App, count: usize, limit, reload| {
             let commits = (0..count).map(|index| git_commit(&format!("c{index}"), &[]));
-            app.update(Message::BranchCommitsLoaded {
+            app.update(Message::Core(Event::BranchCommitsLoaded {
                 of: of.clone(),
                 limit,
                 reload,
                 result: Ok(commits.collect::<Vec<_>>().into()),
-            });
+            }));
             app.list_len(Panel::Branches)
         };
-        let all = Effect::LoadBranchCommits {
+        let all = Effect::Core(Command::LoadBranchCommits {
             of: of.clone(),
             limit: None,
             reload: true,
-        };
+        });
         load(&mut app, 299, Some(300), false);
         assert!(!key(&mut app, ">").contains(&all), "there are no more");
 
@@ -19302,7 +19185,9 @@ diff --git a/file1 b/file1
         assert!(key(&mut app, ">").contains(&all));
         assert_eq!(load(&mut app, 400, None, true), 400);
         assert_eq!(load(&mut app, 300, Some(300), true), 400, "read before");
-        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(Vec::new()))));
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(Vec::new()),
+        )))));
         assert!(effects.contains(&all), "a refresh reads them all too");
 
         load(&mut app, 300, Some(300), false);
@@ -19319,12 +19204,12 @@ diff --git a/file1 b/file1
     fn reads_a_branchs_commits_again_on_a_refresh() {
         let mut app = app_with_branches();
         let loaded = |app: &mut App, reload, result| {
-            app.update(Message::BranchCommitsLoaded {
+            app.update(Message::Core(Event::BranchCommitsLoaded {
                 of: CommitsOf::new("refs/heads/feature"),
                 limit: Some(300),
                 reload,
                 result,
-            })
+            }))
         };
         let commits = |hashes: &[&str]| -> GraphedCommits {
             let commits: Vec<GitCommit> = hashes.iter().map(|hash| git_commit(hash, &[])).collect();
@@ -19332,12 +19217,14 @@ diff --git a/file1 b/file1
         };
         loaded(&mut app, false, Ok(commits(&["f1", "f0"])));
         key(&mut app, "j");
-        let effects = app.update(Message::Refreshed(Ok(empty_snapshot(Vec::new()))));
-        assert!(effects.contains(&Effect::LoadBranchCommits {
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(Vec::new()),
+        )))));
+        assert!(effects.contains(&Effect::Core(Command::LoadBranchCommits {
             of: CommitsOf::new("refs/heads/feature"),
             limit: Some(300),
             reload: true,
-        }));
+        })));
         loaded(&mut app, true, Ok(commits(&["f2", "f1", "f0"])));
         let shown = app
             .branch_commits
@@ -19407,7 +19294,7 @@ diff --git a/file1 b/file1
             upstream: None,
             reconcile: None,
         };
-        assert_eq!(key(&mut app, "p"), [Effect::Sync(pull)]);
+        assert_eq!(key(&mut app, "p"), [Effect::Core(Command::Sync(pull))]);
         let mut app = app_on_branch(Some(upstream.clone()), false);
         assert_eq!(key(&mut app, "P"), push_effect(None, PushTarget::Upstream));
         // As `gh pr checkout` leaves one that the author alone can push to.
@@ -19433,19 +19320,19 @@ diff --git a/file1 b/file1
             target: PushTarget::Upstream,
         };
         assert_eq!(
-            app.update(Message::Synced {
+            app.update(Message::Core(Event::Synced {
                 op: push,
                 result: Ok(())
-            }),
+            })),
             [Effect::Core(Command::Refresh)]
         );
         assert_eq!(app.branch_operation("topic"), None);
         assert_eq!(
             key(&mut app, "p"),
-            [Effect::Sync(SyncOp::Pull {
+            [Effect::Core(Command::Sync(SyncOp::Pull {
                 upstream: None,
                 reconcile: None
-            })]
+            }))]
         );
         assert_eq!(app.branch_operation("topic"), Some("Pulling"));
     }
@@ -19458,17 +19345,23 @@ diff --git a/file1 b/file1
         };
         for (chosen, reconcile) in [("m", Reconcile::Merge), ("r", Reconcile::Rebase)] {
             let mut app = app_on_branch(tracking(1, 1), false);
-            assert_eq!(key(&mut app, "p"), [Effect::Sync(pull(None))]);
-            app.update(Message::Synced {
+            assert_eq!(
+                key(&mut app, "p"),
+                [Effect::Core(Command::Sync(pull(None)))]
+            );
+            app.update(Message::Core(Event::Synced {
                 op: pull(None),
                 result: Err(SyncFailure::Diverged),
-            });
+            }));
             assert_eq!(app.branch_operation("topic"), None);
             assert!(matches!(
                 &app.popup,
                 Some(Popup::Menu(menu)) if menu.title == "'topic' and its upstream have diverged"
             ));
-            assert_eq!(key(&mut app, chosen), [Effect::Sync(pull(Some(reconcile)))]);
+            assert_eq!(
+                key(&mut app, chosen),
+                [Effect::Core(Command::Sync(pull(Some(reconcile))))]
+            );
             assert_eq!(app.popup, None);
         }
     }
@@ -19486,7 +19379,9 @@ diff --git a/file1 b/file1
         assert_eq!(log_render(&effects).as_deref(), Some("refs/heads/main"));
         assert_eq!(
             effects.last(),
-            Some(&Effect::Branch(BranchOp::Checkout("refs/tags/v1".into())))
+            Some(&Effect::Core(Command::Branch(BranchOp::Checkout(
+                "refs/tags/v1".into()
+            ))))
         );
 
         key(&mut app, "4");
@@ -19497,7 +19392,9 @@ diff --git a/file1 b/file1
         assert_eq!(app.focused, Panel::Branches);
         assert_eq!(
             effects.last(),
-            Some(&Effect::Branch(BranchOp::Checkout("r0".into())))
+            Some(&Effect::Core(Command::Branch(BranchOp::Checkout(
+                "r0".into()
+            ))))
         );
         let renders = effects
             .iter()
@@ -19514,10 +19411,10 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         let checkout = BranchOp::Checkout("topic".into());
         key(&mut app, "<space>");
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: checkout.clone(),
             result: Err(BranchFailure::Losing(accepted.clone())),
-        });
+        }));
         assert_eq!(app.branch_operation("topic"), None);
         assert!(matches!(
             &app.popup,
@@ -19525,19 +19422,19 @@ diff --git a/file1 b/file1
                 if title == "Checkout branch" && prompt.ends_with("- ignored: local.conf")
         ));
         let answered = |stashes| {
-            Effect::Checkout(Checkout {
+            Effect::Core(Command::Checkout(Checkout {
                 op: checkout.clone(),
                 stashes,
                 accepted: accepted.clone(),
-            })
+            }))
         };
         assert_eq!(key(&mut app, "<enter>").last(), Some(&answered(false)));
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: checkout.clone(),
             result: Err(BranchFailure::ChangesInTheWay {
                 accepted: accepted.clone(),
             }),
-        });
+        }));
         assert_eq!(app.branch_operation("topic"), None);
         assert!(matches!(
             &app.popup,
@@ -19548,10 +19445,10 @@ diff --git a/file1 b/file1
         ));
         assert_eq!(key(&mut app, "<enter>").last(), Some(&answered(true)));
         assert_eq!(app.branch_operation("topic"), Some("Checking out"));
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: checkout,
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.branch_operation("topic"), None);
     }
 
@@ -19563,10 +19460,10 @@ diff --git a/file1 b/file1
         key(&mut app, "<space>");
         assert_eq!(app.branch_operation("topic"), Some("Checking out"));
         assert_eq!(shown_status(&app), None);
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: BranchOp::Checkout("topic".into()),
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.branch_operation("topic"), None);
         key(&mut app, "-");
         assert_eq!(
@@ -19587,13 +19484,16 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "d");
         let local = deleting(&["topic"], false, LeftWorktrees::None);
-        assert_eq!(key(&mut app, "c"), [Effect::Branch(local.clone())]);
+        assert_eq!(
+            key(&mut app, "c"),
+            [Effect::Core(Command::Branch(local.clone()))]
+        );
         assert_eq!(app.branch_operation("topic"), Some("Deleting"));
         assert_eq!(shown_status(&app), None, "shown on the branch instead");
-        app.update(Message::BranchDone {
+        app.update(Message::Core(Event::BranchDone {
             op: local,
             result: Err(BranchFailure::NotMerged),
-        });
+        }));
         assert_eq!(app.branch_operation("topic"), None);
         app.popup = None;
 
@@ -19608,12 +19508,15 @@ diff --git a/file1 b/file1
                 branch: "topic".into(),
             }],
         });
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Sync(both.clone())]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Sync(both.clone()))]
+        );
         assert_eq!(app.branch_operation("topic"), Some("Deleting"));
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: both,
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.branch_operation("topic"), None);
     }
 
@@ -19635,16 +19538,16 @@ diff --git a/file1 b/file1
             app.notice.as_deref(),
             Some("You cannot checkout another branch while pulling the current branch")
         );
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::Pull {
                 upstream: None,
                 reconcile: None,
             },
             result: Ok(()),
-        });
+        }));
         assert!(matches!(
             key(&mut app, "<space>")[..],
-            [Effect::Branch(BranchOp::Checkout(_))]
+            [Effect::Core(Command::Branch(BranchOp::Checkout(_)))]
         ));
     }
 
@@ -19664,14 +19567,14 @@ diff --git a/file1 b/file1
             Some("Pushing"),
             "as lazygit, which picks where to show it as it starts"
         );
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::Push {
                 branch: "topic".into(),
                 lease: None,
                 target: PushTarget::Upstream,
             },
             result: Ok(()),
-        });
+        }));
         assert_eq!(shown_status(&app), None);
     }
 
@@ -19700,13 +19603,15 @@ diff --git a/file1 b/file1
             },
             hash: "abc".into(),
         };
-        let rejected = || Message::Synced {
-            op: SyncOp::Push {
-                branch: "topic".into(),
-                lease: None,
-                target: target.clone(),
-            },
-            result: Err(SyncFailure::Rejected(tip.clone())),
+        let rejected = || {
+            Message::Core(Event::Synced {
+                op: SyncOp::Push {
+                    branch: "topic".into(),
+                    lease: None,
+                    target: target.clone(),
+                },
+                result: Err(SyncFailure::Rejected(tip.clone())),
+            })
         };
         app.update(rejected());
         assert!(matches!(
@@ -19719,10 +19624,10 @@ diff --git a/file1 b/file1
             push_effect(Some(Lease::Tip(tip.clone())), target.clone())
         );
 
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::Fetch,
             result: Ok(()),
-        });
+        }));
         app.branches.items[0].head = false;
         app.update(rejected());
         assert_eq!(app.popup, None, "another branch is checked out by now");
@@ -19759,17 +19664,17 @@ diff --git a/file1 b/file1
                 })
             )
         );
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::Fetch,
             result: Ok(()),
-        });
+        }));
         key(&mut app, "p");
         key(&mut app, "<space>");
         assert_eq!(key(&mut app, "<enter>").len(), 1, "a space after it");
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::Fetch,
             result: Ok(()),
-        });
+        }));
         key(&mut app, "p");
         for _ in 0.."topic".len() + 1 {
             key(&mut app, "<backspace>");
@@ -19790,31 +19695,40 @@ diff --git a/file1 b/file1
     #[test]
     fn asks_for_credentials_masking_secrets_and_shows_failures() {
         let mut app = app_on_branch(tracking(0, 0), false);
-        assert_eq!(key(&mut app, "f"), [Effect::Sync(SyncOp::Fetch)]);
-        app.update(Message::CredentialRequested(Credential::Password));
+        assert_eq!(
+            key(&mut app, "f"),
+            [Effect::Core(Command::Sync(SyncOp::Fetch))]
+        );
+        app.update(Message::Core(Event::CredentialRequested(
+            Credential::Password,
+        )));
         type_text(&mut app, "q secret");
         assert!(!app.quit);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::AnswerCredential("q secret".into())]
+            [Effect::Core(Command::AnswerCredential("q secret".into()))]
         );
-        app.update(Message::CredentialRequested(Credential::Password));
+        app.update(Message::Core(Event::CredentialRequested(
+            Credential::Password,
+        )));
         app.update(Message::PopupRead(app.popups_opened));
         app.update(Message::Paste("pasted\n".into()));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::AnswerCredential("pasted".into())]
+            [Effect::Core(Command::AnswerCredential("pasted".into()))]
         );
-        app.update(Message::CredentialRequested(Credential::Username));
+        app.update(Message::Core(Event::CredentialRequested(
+            Credential::Username,
+        )));
         assert_eq!(
             key(&mut app, "<esc>"),
-            [Effect::AnswerCredential(String::new())],
+            [Effect::Core(Command::AnswerCredential(String::new()))],
             "closing answers with nothing"
         );
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::Fetch,
             result: Err(SyncFailure::Failed("Authentication failed".into())),
-        });
+        }));
         assert!(matches!(
             &app.popup,
             Some(Popup::Alert { message, .. }) if message == "Authentication failed"
@@ -19829,10 +19743,14 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert_eq!(shown_status(&app).as_deref(), Some("Committing"));
         assert_eq!(app.notice, None, "the red notice is for errors");
-        app.update(Message::Committed {
-            status: Some(COMMITTING),
+        app.update(Message::Core(Event::Committed {
+            op: CommitOp::Commit {
+                summary: String::new(),
+                description: String::new(),
+                skip_hooks: false,
+            },
             result: Ok(()),
-        });
+        }));
         assert_eq!(shown_status(&app), None);
         let effects = key(&mut app, "|");
         let [Effect::ExpireStatus { id, .. }] = effects[..] else {
@@ -19857,20 +19775,20 @@ diff --git a/file1 b/file1
             message: message.into(),
             amends: None,
         };
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             branches: vec![],
             remotes: vec![],
             stash: vec![entry("On main: newest"), entry("On main: older")],
             ..empty_snapshot(vec![file(b" M", "a")])
-        })));
+        })))));
         app
     }
 
     fn stash_effect(op: StashOp) -> Effect {
-        Effect::Stash {
+        Effect::Core(Command::Stash {
             op,
             accepted: Vec::new(),
-        }
+        })
     }
 
     #[test]
@@ -19881,13 +19799,16 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         let op = StashOp::Pop(NEWEST_STASH.into());
         let accepted = vec![DiscardLoss::Ignored(vec![".env".into()])];
-        app.update(Message::StashDone {
+        app.update(Message::Core(Event::StashDone {
             op: op.clone(),
             result: Ok(accepted.clone()),
-        });
+        }));
         assert_eq!(app.focused, Panel::Stash, "nothing is popped yet");
         assert_eq!(confirm_title(&app), Some("Pop stash"));
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Stash { op, accepted }]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Stash { op, accepted })]
+        );
     }
 
     #[test]
@@ -19932,13 +19853,13 @@ diff --git a/file1 b/file1
                 message: "kept".into()
             })]
         );
-        app.update(Message::StashDone {
+        app.update(Message::Core(Event::StashDone {
             op: StashOp::Rename {
                 hash: OLDER_STASH.into(),
                 message: "kept".into(),
             },
             result: Ok(Vec::new()),
-        });
+        }));
         assert_eq!(app.stash.list.selected, 0, "the renamed entry is newest");
     }
 
@@ -19946,10 +19867,10 @@ diff --git a/file1 b/file1
     fn goes_to_the_files_once_a_stash_entry_is_applied() {
         let mut app = app_with_stash();
         key(&mut app, "5");
-        let effects = app.update(Message::StashDone {
+        let effects = app.update(Message::Core(Event::StashDone {
             op: StashOp::Pop(NEWEST_STASH.into()),
             result: Ok(Vec::new()),
-        });
+        }));
         assert_eq!(app.focused, Panel::Files);
         assert!(effects.contains(&Effect::Core(Command::Refresh)));
     }
@@ -20013,7 +19934,7 @@ diff --git a/file1 b/file1
 
     fn app_with_reflog_and_tags() -> App {
         let mut app = empty_app();
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             commits: vec![git_commit("c0", &["c1"]), git_commit("c1", &[])].into(),
             branches: vec![branch("main", true)],
             remotes: vec![Remote {
@@ -20042,7 +19963,7 @@ diff --git a/file1 b/file1
                 message: "first release".into(),
             }],
             ..empty_snapshot(vec![])
-        })));
+        })))));
         app
     }
 
@@ -20051,7 +19972,9 @@ diff --git a/file1 b/file1
         let mut config = Config::default();
         config.gui.switch_tabs_with_panel_jump_keys = true;
         let mut app = App::new("repo".into(), config, Background::Dark);
-        app.update(Message::Refreshed(Ok(empty_snapshot(Vec::new()))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(Vec::new()),
+        )))));
         assert_eq!(app.focused, Panel::Files);
         key(&mut app, "]");
         assert_eq!(app.view(Panel::Files), View::Worktrees);
@@ -20156,9 +20079,12 @@ diff --git a/file1 b/file1
         assert_eq!(last_action(&app).as_deref(), Some("Amend commit"));
         let mut app = commits_panel(4);
         let effects = key(&mut app, "<c-j>");
-        assert!(matches!(effects[..], [Effect::Rebase { .. }]));
+        assert!(matches!(
+            effects[..],
+            [Effect::Core(Command::Rebase { .. })]
+        ));
         assert_eq!(last_action(&app), None, "it may ask before it starts");
-        app.update(Message::ActionStarted("Move commit down"));
+        app.update(Message::Core(Event::Started("Move commit down")));
         assert_eq!(last_action(&app).as_deref(), Some("Move commit down"));
     }
 
@@ -20183,13 +20109,13 @@ diff --git a/file1 b/file1
             ..empty_snapshot(Vec::new())
         };
         let (mut app, _) = app_with(Vec::new());
-        app.update(Message::Refreshed(Ok(tags(3))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(tags(3))))));
         key(&mut app, "3");
         key(&mut app, "[");
         key(&mut app, "<down>");
         key(&mut app, "<down>");
         key(&mut app, "]");
-        app.update(Message::Refreshed(Ok(tags(1))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(tags(1))))));
         key(&mut app, "[");
         assert_eq!(app.list(Panel::Branches).map(|list| list.selected), Some(0));
     }
@@ -20208,12 +20134,16 @@ diff --git a/file1 b/file1
             ..empty_snapshot(Vec::new())
         };
         let (mut app, _) = app_with(Vec::new());
-        app.update(Message::Refreshed(Ok(remotes(&["origin", "fork"]))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(remotes(&[
+            "origin", "fork",
+        ]))))));
         key(&mut app, "3");
         key(&mut app, "]");
         key(&mut app, "<down>");
         key(&mut app, "<enter>");
-        app.update(Message::Refreshed(Ok(remotes(&["fork"]))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(remotes(&[
+            "fork",
+        ]))))));
         key(&mut app, "<esc>");
         assert_eq!(app.list(Panel::Branches).map(|list| list.selected), Some(0));
     }
@@ -20229,7 +20159,9 @@ diff --git a/file1 b/file1
         assert_eq!(key(&mut app, "<space>"), [], "asks first");
         assert_eq!(
             key(&mut app, "<enter>").last(),
-            Some(&Effect::Branch(BranchOp::Checkout("r1".into())))
+            Some(&Effect::Core(Command::Branch(BranchOp::Checkout(
+                "r1".into()
+            ))))
         );
         key(&mut app, "4");
         assert_eq!(commit_render(&key(&mut app, "[")).as_deref(), Some("c0"));
@@ -20250,11 +20182,11 @@ diff --git a/file1 b/file1
         type_text(&mut app, "notes");
         assert_eq!(
             key(&mut app, "<c-s>"),
-            [Effect::Tag(TagOp::Create {
+            [Effect::Core(Command::Tag(TagOp::Create {
                 name: "v2".into(),
                 at: Some("c1".into()),
                 message: "notes".into()
-            })]
+            }))]
         );
         key(&mut app, "3");
         key(&mut app, "]");
@@ -20264,11 +20196,11 @@ diff --git a/file1 b/file1
         type_text(&mut app, "light");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Tag(TagOp::Create {
+            [Effect::Core(Command::Tag(TagOp::Create {
                 name: "light".into(),
                 at: None,
                 message: String::new()
-            })]
+            }))]
         );
         assert_eq!(
             app.preserved_message,
@@ -20287,7 +20219,9 @@ diff --git a/file1 b/file1
         assert_eq!(log_render(&effects).as_deref(), Some("refs/tags/v1"));
         assert_eq!(
             key(&mut app, "<space>").last(),
-            Some(&Effect::Branch(BranchOp::Checkout("refs/tags/v1".into())))
+            Some(&Effect::Core(Command::Branch(BranchOp::Checkout(
+                "refs/tags/v1".into()
+            ))))
         );
         key(&mut app, "[");
         key(&mut app, "[");
@@ -20299,14 +20233,14 @@ diff --git a/file1 b/file1
         key(&mut app, "d");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Tag(TagOp::Delete("v1".into()))]
+            [Effect::Core(Command::Tag(TagOp::Delete("v1".into())))]
         );
         let v1 = Item::Tag("v1".into());
         assert_eq!(app.statuses.on(&v1), Some("Deleting"));
-        app.update(Message::TagDone {
+        app.update(Message::Core(Event::TagDone {
             op: TagOp::Delete("v1".into()),
             result: Err("failed".into()),
-        });
+        }));
         assert_eq!(app.statuses.on(&v1), None);
         app.popup = None;
         key(&mut app, "P");
@@ -20316,10 +20250,10 @@ diff --git a/file1 b/file1
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Sync(SyncOp::PushTag {
+            [Effect::Core(Command::Sync(SyncOp::PushTag {
                 remote: "origin".into(),
                 tag: "v1".into()
-            })]
+            }))]
         );
         assert_eq!(app.statuses.on(&v1), Some("Pushing"));
     }
@@ -20338,23 +20272,26 @@ diff --git a/file1 b/file1
             name: "fork".into(),
             url: "git@example.com:me/repo".into(),
         };
-        assert_eq!(key(&mut app, "<enter>"), [Effect::Remote(add.clone())]);
-        let effects = app.update(Message::RemoteDone {
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Remote(add.clone()))]
+        );
+        let effects = app.update(Message::Core(Event::RemoteDone {
             op: add,
             result: Ok(()),
-        });
+        }));
         assert_eq!(
             effects,
             [
-                Effect::Sync(SyncOp::FetchRemote("fork".into())),
+                Effect::Core(Command::Sync(SyncOp::FetchRemote("fork".into()))),
                 Effect::Core(Command::Refresh)
             ],
             "fetched as it is added"
         );
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::FetchRemote("fork".into()),
             result: Ok(()),
-        });
+        }));
         key(&mut app, "e");
         type_text(&mut app, "-main");
         key(&mut app, "<enter>");
@@ -20365,28 +20302,32 @@ diff --git a/file1 b/file1
         type_text(&mut app, "/elsewhere");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Remote(RemoteOp::Edit {
+            [Effect::Core(Command::Remote(RemoteOp::Edit {
                 name: "origin".into(),
                 new_name: "origin-main".into(),
                 url: "/elsewhere".into()
-            })]
+            }))]
         );
         key(&mut app, "d");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Remote(RemoteOp::Remove("origin".into()))]
+            [Effect::Core(Command::Remote(RemoteOp::Remove(
+                "origin".into()
+            )))]
         );
         assert_eq!(
             key(&mut app, "f"),
-            [Effect::Sync(SyncOp::FetchRemote("origin".into()))]
+            [Effect::Core(Command::Sync(SyncOp::FetchRemote(
+                "origin".into()
+            )))]
         );
         let origin = Item::Remote("origin".into());
         assert_eq!(app.statuses.on(&origin), Some("Fetching"));
         assert_eq!(shown_status(&app), None, "shown on the remote instead");
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::FetchRemote("origin".into()),
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.statuses.on(&origin), None);
     }
 
@@ -20410,15 +20351,17 @@ diff --git a/file1 b/file1
         }];
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Sync(SyncOp::DeleteRemoteBranches(topic.clone()))]
+            [Effect::Core(Command::Sync(SyncOp::DeleteRemoteBranches(
+                topic.clone()
+            )))]
         );
         let item = Item::RemoteBranch("origin/topic".into());
         assert_eq!(app.statuses.on(&item), Some("Deleting"));
         assert_eq!(shown_status(&app), None, "shown on the branch instead");
-        app.update(Message::Synced {
+        app.update(Message::Core(Event::Synced {
             op: SyncOp::DeleteRemoteBranches(topic),
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.statuses.on(&item), None);
     }
 
@@ -20437,11 +20380,14 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "d");
         let feature = deleting(&["feature"], false, LeftWorktrees::None);
-        assert_eq!(key(&mut app, "c"), [Effect::Branch(feature.clone())]);
-        app.update(Message::BranchDone {
+        assert_eq!(
+            key(&mut app, "c"),
+            [Effect::Core(Command::Branch(feature.clone()))]
+        );
+        app.update(Message::Core(Event::BranchDone {
             op: feature,
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.branch_operation("feature"), None);
         assert_eq!(app.statuses.on(&topic), Some("Deleting"), "still under way");
     }
@@ -20465,14 +20411,14 @@ diff --git a/file1 b/file1
         assert_eq!(confirm_title(&app), Some("Delete selected branches?"));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Sync(SyncOp::DeleteRemoteBranches(
+            [Effect::Core(Command::Sync(SyncOp::DeleteRemoteBranches(
                 ["topic", "other"]
                     .map(|branch| NewUpstream {
                         remote: "origin".into(),
                         branch: branch.into()
                     })
                     .into()
-            ))]
+            )))]
         );
     }
 
@@ -20490,13 +20436,13 @@ diff --git a/file1 b/file1
         let step = undo::Step::SoftReset("r1".into());
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Undo { step, redo: false }]
+            [Effect::Core(Command::Undo { step, redo: false })]
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Undoing"));
-        app.update(Message::Undone {
+        app.update(Message::Core(Event::Undone {
             redo: false,
             result: Ok(()),
-        });
+        }));
         assert_eq!(shown_status(&app), None);
         app.operation = Some(Operation::Rebase);
         assert_eq!(key(&mut app, "z"), []);
@@ -20515,7 +20461,7 @@ diff --git a/file1 b/file1
             current,
             missing: false,
         };
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             head: Head::Branch("repo".into()),
             branches: vec![branch("repo", true), branch("existing", false)],
             remotes: vec![],
@@ -20531,7 +20477,7 @@ diff --git a/file1 b/file1
                 path: "/code/repo/lib".into(),
             }],
             ..empty_snapshot(vec![])
-        })));
+        })))));
         key(&mut app, "2");
         key(&mut app, "]");
         app
@@ -20565,10 +20511,10 @@ diff --git a/file1 b/file1
         let linked = Item::Worktree("/code/linked".into());
         assert_eq!(app.statuses.on(&linked), Some("Deleting"));
         assert_eq!(shown_status(&app), None, "shown on the worktree instead");
-        app.update(Message::Discarded {
+        app.update(Message::Core(Event::Discarded {
             op: remove,
             result: Ok(Vec::new()),
-        });
+        }));
         assert_eq!(app.statuses.on(&linked), None);
     }
 
@@ -20602,17 +20548,17 @@ diff --git a/file1 b/file1
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::AddWorktree {
+            [Effect::Core(Command::AddWorktree {
                 path: "/code/existing".into(),
                 base: "existing".into(),
                 branch: None,
-            }]
+            })]
         );
         assert_eq!(
-            app.update(Message::WorktreeAdded {
+            app.update(Message::Core(Event::WorktreeAdded {
                 path: "/code/existing".into(),
                 result: Ok(())
-            }),
+            })),
             [Effect::OpenRepo {
                 path: "/code/existing".into(),
                 return_here: false,
@@ -20628,11 +20574,11 @@ diff --git a/file1 b/file1
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::AddWorktree {
+            [Effect::Core(Command::AddWorktree {
                 path: "/code/new-idea".into(),
                 base: "refs/heads/repo".into(),
                 branch: Some("new-idea".into())
-            }]
+            })]
         );
     }
 
@@ -20645,11 +20591,11 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::AddWorktree {
+            [Effect::Core(Command::AddWorktree {
                 path: "/code/topic".into(),
                 base: "refs/remotes/origin/topic".into(),
                 branch: Some("topic".into()),
-            }]
+            })]
         );
     }
 
@@ -20746,13 +20692,13 @@ diff --git a/file1 b/file1
 
     /// Answers the `FindConsumers` among `effects` with the stand-in's report.
     fn find_consumers(app: &mut App, effects: &[Effect]) -> ConsumersRequest {
-        let [Effect::FindConsumers(request)] = effects else {
+        let [Effect::Core(Command::FindConsumers(request))] = effects else {
             panic!("expected the consumers asked for, got {effects:?}");
         };
-        app.update(Message::FoundConsumers {
+        app.update(Message::Core(Event::ConsumersFound {
             request: request.clone(),
             report: Ok(consumers_report(request.depth)),
-        });
+        }));
         request.clone()
     }
 
@@ -20904,13 +20850,13 @@ diff --git a/file1 b/file1
         let mut app = consumers_app("consumers");
         key(&mut app, "0");
         let effects = key(&mut app, "i");
-        let [Effect::FindConsumers(request)] = &effects[..] else {
+        let [Effect::Core(Command::FindConsumers(request))] = &effects[..] else {
             panic!("expected the consumers asked for, got {effects:?}");
         };
-        app.update(Message::FoundConsumers {
+        app.update(Message::Core(Event::ConsumersFound {
             request: request.clone(),
             report: Err("The consumersCommand failed: no report for depth 7".into()),
-        });
+        }));
         assert_eq!(
             app.notice.as_deref(),
             Some("The consumersCommand failed: no report for depth 7")
@@ -20920,10 +20866,10 @@ diff --git a/file1 b/file1
     }
 
     fn rebasing(op: RebaseOp) -> Effect {
-        Effect::Rebase {
+        Effect::Core(Command::Rebase {
             op,
             accepted: Vec::new(),
-        }
+        })
     }
 
     fn rebase_start(base: Option<&str>, edit: TodoEdit) -> Effect {
@@ -21002,7 +20948,7 @@ diff --git a/file1 b/file1
             base: Some("c2".into()),
             edit: TodoEdit::Change(vec![todo_change("c0", TodoCommand::Squash, "")]),
         };
-        let effects = app.update(Message::Rebased { op, result: Ok(()) });
+        let effects = app.update(Message::Core(Event::Rebased { op, result: Ok(()) }));
         assert_eq!(effects, [Effect::Core(Command::Refresh)]);
         assert_eq!(shown_status(&app), None);
     }
@@ -21214,10 +21160,10 @@ diff --git a/file1 b/file1
         }];
         assert_eq!(
             key(&mut app, "p"),
-            [Effect::Sync(SyncOp::Pull {
+            [Effect::Core(Command::Sync(SyncOp::Pull {
                 upstream: None,
                 reconcile: None
-            })]
+            }))]
         );
     }
 
@@ -21263,10 +21209,10 @@ diff --git a/file1 b/file1
     fn offers_to_view_or_abort_conflicts_a_rebase_stopped_for() {
         let mut app = commits_panel(3);
         let op = RebaseOp::Step(Operation::CherryPick, OperationStep::Continue);
-        let effects = app.update(Message::Rebased {
+        let effects = app.update(Message::Core(Event::Rebased {
             op,
             result: conflicts(Operation::CherryPick),
-        });
+        }));
         assert_eq!(
             effects,
             [Effect::Core(Command::Refresh), Effect::GiveTimeToRead(1)]
@@ -21282,10 +21228,10 @@ diff --git a/file1 b/file1
         assert_eq!(app.focused, Panel::Files);
         assert_eq!(app.popup, None);
 
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::ChangeTodos(Vec::new()),
             result: Err(RebaseFailure::Failed("fatal: no".into())),
-        });
+        }));
         assert!(matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "fatal: no"));
     }
 
@@ -21299,10 +21245,10 @@ diff --git a/file1 b/file1
     #[test]
     fn offers_to_abort_only_a_merge_that_conflicts_in_a_rebase() {
         let mut app = commits_panel(3);
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Step(Operation::Rebase, OperationStep::Continue),
             result: conflicts(Operation::Merge),
-        });
+        }));
         refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Merge));
         assert_eq!(menu_labels(&app)[1], (Some('a'), "Abort the merge".into()));
         assert_eq!(
@@ -21318,17 +21264,17 @@ diff --git a/file1 b/file1
         let warns = |app: &App| matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if prompt == warning);
         let go_on = rebase_effect(RebaseOp::Step(Operation::Rebase, OperationStep::Continue));
         let mut app = commits_panel(3);
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Step(Operation::Rebase, OperationStep::Continue),
             result: conflicts(Operation::Merge),
-        });
+        }));
         refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Merge));
         key(&mut app, "a");
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             operation: Some(Operation::Rebase),
             aborted_merge: Some("Merge branch 'topic'".into()),
             ..empty_snapshot(Vec::new())
-        })));
+        })))));
         assert!(warns(&app));
         key(&mut app, "<esc>");
         key(&mut app, "m");
@@ -21410,7 +21356,8 @@ diff --git a/file1 b/file1
                 purpose.clone(),
             )));
             let submit = |app: &mut App| {
-                let Some(Effect::Rebase { op, .. }) = key(app, "<enter>").pop() else {
+                let Some(Effect::Core(Command::Rebase { op, .. })) = key(app, "<enter>").pop()
+                else {
                     panic!("{purpose:?}: {:?}", app.notice);
                 };
                 assert_eq!(app.popup, None);
@@ -21425,7 +21372,7 @@ diff --git a/file1 b/file1
             let asked = |app: &mut App, op| {
                 let lost = vec![DiscardLoss::Staged(vec!["file1".into()])];
                 let result = Err(RebaseFailure::WouldLose(lost));
-                app.update(Message::Rebased { op, result });
+                app.update(Message::Core(Event::Rebased { op, result }));
             };
 
             let op = submit(&mut app);
@@ -21444,10 +21391,10 @@ diff --git a/file1 b/file1
             app.head = checked_out;
 
             let op = submit(&mut app);
-            app.update(Message::Rebased {
+            app.update(Message::Core(Event::Rebased {
                 op,
                 result: Err(RebaseFailure::Failed("refused".into())),
-            });
+            }));
             app.update(Message::PopupRead(app.popups_opened));
             key(&mut app, "<esc>");
             is_back(&app, "a failure");
@@ -21511,7 +21458,10 @@ diff --git a/file1 b/file1
         let mut app = commits_panel(3);
         key(&mut app, "R");
         assert_eq!(confirm_title(&app), Some("Reword in editor"));
-        assert_eq!(key(&mut app, "<enter>"), [Effect::RewordHeadInEditor]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Commit(CommitOp::RewordHeadInEditor))]
+        );
         key(&mut app, "j");
         key(&mut app, "R");
         let (base, hash) = (Some("c2".to_owned()), "c1".to_owned());
@@ -21521,8 +21471,11 @@ diff --git a/file1 b/file1
         };
         assert_eq!(key(&mut app, "<enter>"), rebase_effect(op.clone()));
         assert_eq!(
-            app.update(Message::Rebased { op, result: Ok(()) }),
-            [Effect::RewordInEditor { base, hash }]
+            app.update(Message::Core(Event::Rebased { op, result: Ok(()) })),
+            [Effect::Core(Command::Commit(CommitOp::RewordInEditor {
+                base,
+                hash
+            }))]
         );
     }
 
@@ -21567,7 +21520,7 @@ diff --git a/file1 b/file1
             })
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Moving"));
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Move {
                 down: true,
                 by: 1,
@@ -21579,7 +21532,7 @@ diff --git a/file1 b/file1
                 },
             },
             result: Ok(()),
-        });
+        }));
         assert_eq!(
             app.commits.list.selected, 2,
             "the selection follows the commit"
@@ -21624,13 +21577,13 @@ diff --git a/file1 b/file1
                 by: -1
             })
         );
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::MoveTodos {
                 targets: vec![TodoTarget::Commit("c0".into())],
                 by: -1,
             },
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.commits.list.selected, 0);
         key(&mut app, "j");
         key(&mut app, "j");
@@ -21643,7 +21596,7 @@ diff --git a/file1 b/file1
         let mut app = commits_panel(4);
         key(&mut app, "j");
         key(&mut app, "]");
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Move {
                 base: None,
                 edit: TodoEdit::Change(Vec::new()),
@@ -21651,7 +21604,7 @@ diff --git a/file1 b/file1
                 by: 1,
             },
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.view(Panel::Commits), View::Reflog);
         assert_eq!(app.commits.list.selected, 2);
     }
@@ -21709,13 +21662,13 @@ diff --git a/file1 b/file1
             key(&mut app, "<enter>"),
             [rebase_start(Some("c3"), squash.clone())]
         );
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Start {
                 base: Some("c3".into()),
                 edit: squash,
             },
             result: Ok(()),
-        });
+        }));
         assert_eq!(
             (app.commits.list.selected, app.commits.list.range),
             (0, None),
@@ -22065,10 +22018,10 @@ diff --git a/file1 b/file1
             },
         };
         assert_eq!(key(&mut app, "<c-j>"), rebase_effect(down.clone()));
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: down,
             result: Ok(()),
-        });
+        }));
         assert_eq!(
             app.commits.list.selected_range(),
             2..=3,
@@ -22128,10 +22081,10 @@ diff --git a/file1 b/file1
             by: -1,
         };
         assert_eq!(key(&mut app, "<c-k>"), rebase_effect(up.clone()));
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: up,
             result: Ok(()),
-        });
+        }));
         assert_eq!(app.commits.list.selected_range(), 0..=1);
         key(&mut app, "<esc>");
         key(&mut app, "j");
@@ -22152,10 +22105,10 @@ diff --git a/file1 b/file1
             changes: vec![todo_change("c0", TodoCommand::Drop, "")],
         };
         assert_eq!(key(&mut app, "<enter>"), rebase_effect(drop.clone()));
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: drop,
             result: Ok(()),
-        });
+        }));
         assert_eq!(
             app.commits.list.selected_range(),
             0..=0,
@@ -22181,7 +22134,7 @@ diff --git a/file1 b/file1
         key(&mut app, "A");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Amend],
+            [Effect::Core(Command::Commit(CommitOp::Amend))],
             "head, by amending"
         );
     }
@@ -22396,30 +22349,30 @@ diff --git a/file1 b/file1
         files: Vec<File>,
         operation: Option<Operation>,
     ) -> Vec<Effect> {
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             operation,
             ..empty_snapshot(files)
-        })))
+        })))))
     }
 
     /// The files panel on `a`, conflicted, its conflicts read; `b`, changed, is left out while
     /// there are conflicts.
     fn merging_app() -> App {
         let (mut app, effects) = app_with(vec![file(b"UU", "a"), file(b"M ", "b")]);
-        assert!(effects.contains(&Effect::LoadConflicts("a".into())));
+        assert!(effects.contains(&Effect::Core(Command::LoadConflicts("a".into()))));
         assert!(renders(&effects).is_empty(), "no diff of a conflicted file");
-        app.update(Message::ConflictsLoaded {
+        app.update(Message::Core(Event::ConflictsLoaded {
             path: "a".into(),
             result: Ok(CONFLICTED.into()),
-        });
+        }));
         app
     }
 
     fn discard(op: DiscardOp) -> Effect {
-        Effect::Discard {
+        Effect::Core(Command::Discard {
             op,
             accepted: Vec::new(),
-        }
+        })
     }
 
     #[test]
@@ -22474,7 +22427,7 @@ diff --git a/file1 b/file1
             submodules: app.submodules.items.clone(),
             ..empty_snapshot(files)
         };
-        app.update(Message::Refreshed(Ok(snapshot)));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(snapshot)))));
         app
     }
 
@@ -22512,7 +22465,7 @@ diff --git a/file1 b/file1
                 file(b"M ", "z"),
             ]
         };
-        let toggle = |files: &[File]| [Effect::ToggleStaged(files.to_vec())];
+        let toggle = |files: &[File]| [Effect::Core(Command::ToggleStaged(files.to_vec()))];
         let (mut app, _) = app_with(files());
         // The conflict shows alone until it's resolved.
         assert_eq!(key(&mut app, "a"), toggle(&files()[2..3]));
@@ -22558,10 +22511,10 @@ diff --git a/file1 b/file1
             );
             assert_eq!(
                 key(&mut app, "i"),
-                [Effect::ResolveConflict {
+                [Effect::Core(Command::ResolveConflict {
                     path: "a".into(),
                     resolution: Resolution::Theirs
-                }]
+                })]
             );
         }
     }
@@ -22586,10 +22539,10 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "k"),
-            [Effect::ResolveConflict {
+            [Effect::Core(Command::ResolveConflict {
                 path: "lib".into(),
                 resolution: Resolution::Keep
-            }]
+            })]
         );
     }
 
@@ -22608,10 +22561,10 @@ diff --git a/file1 b/file1
                 assert_eq!(menu_labels(&app), labels);
                 assert_eq!(
                     key(&mut app, "d"),
-                    [Effect::ResolveConflict {
+                    [Effect::Core(Command::ResolveConflict {
                         path: "a".into(),
                         resolution: Resolution::Delete
-                    }]
+                    })]
                 );
             }
         }
@@ -22658,7 +22611,7 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b"??", "nested")]);
         key(&mut app, "d");
         let effects = key(&mut app, "x");
-        let [Effect::Discard { op, accepted }] = &effects[..] else {
+        let [Effect::Core(Command::Discard { op, accepted })] = &effects[..] else {
             panic!("{effects:?}");
         };
         assert_eq!(accepted, &[]);
@@ -22669,9 +22622,11 @@ diff --git a/file1 b/file1
             DiscardLoss::Submodules("in/tree".into()),
             DiscardLoss::Ignored((0..12).map(|index| format!("in/tree/{index}")).collect()),
         ];
-        let would_lose = || Message::Discarded {
-            op: op.clone(),
-            result: Ok(losses.clone()),
+        let would_lose = || {
+            Message::Core(Event::Discarded {
+                op: op.clone(),
+                result: Ok(losses.clone()),
+            })
         };
         assert_eq!(app.update(would_lose()), [Effect::GiveTimeToRead(1)]);
         let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
@@ -22698,10 +22653,10 @@ diff --git a/file1 b/file1
         app.update(Message::PopupRead(2));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Discard {
+            [Effect::Core(Command::Discard {
                 op: op.clone(),
                 accepted: losses.clone(),
-            }]
+            })]
         );
         assert!(
             !app.command_log
@@ -22788,13 +22743,13 @@ diff --git a/file1 b/file1
         let mut app = commits_panel(3);
         key(&mut app, "j");
         key(&mut app, "g");
-        let [Effect::Discard { op, .. }] = &key(&mut app, "m")[..] else {
+        let [Effect::Core(Command::Discard { op, .. })] = &key(&mut app, "m")[..] else {
             panic!("no reset");
         };
-        app.update(Message::Discarded {
+        app.update(Message::Core(Event::Discarded {
             op: op.clone(),
             result: Ok(Vec::new()),
-        });
+        }));
         assert_eq!(app.commits.list.selected, 0);
         assert_eq!(shown_status(&app), None);
     }
@@ -22817,14 +22772,14 @@ diff --git a/file1 b/file1
         );
         let op = DiscardOp::Reset(Reset::Everything);
         assert_eq!(key(&mut app, "x"), [discard(op.clone())]);
-        app.update(Message::Discarded {
+        app.update(Message::Core(Event::Discarded {
             op,
             result: Ok(vec![
                 DiscardLoss::Operation(Operation::Merge),
                 DiscardLoss::Uncommitted(vec!["file".into()]),
                 DiscardLoss::Untracked(vec!["new".into(), "other".into()]),
             ]),
-        });
+        }));
         let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
             panic!("no question");
         };
@@ -22844,7 +22799,7 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "d");
         let effects = key(&mut app, "x");
-        let [Effect::Discard { op, .. }] = &effects[..] else {
+        let [Effect::Core(Command::Discard { op, .. })] = &effects[..] else {
             panic!("{effects:?}");
         };
         key(&mut app, "c");
@@ -22852,10 +22807,10 @@ diff --git a/file1 b/file1
         assert!(matches!(popup, Some(Popup::CommitMessage(_))), "{popup:?}");
         let would_lose = |app: &mut App| {
             let result = Ok(vec![DiscardLoss::History("nested".into())]);
-            app.update(Message::Discarded {
+            app.update(Message::Core(Event::Discarded {
                 op: op.clone(),
                 result,
-            })
+            }))
         };
         assert_eq!(would_lose(&mut app), []);
         assert_eq!(app.popup, popup);
@@ -22875,9 +22830,9 @@ diff --git a/file1 b/file1
     fn refreshes_the_files_behind_another_tab() {
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "]");
-        app.update(Message::Refreshed(Ok(empty_snapshot(vec![file(
-            b"??", "b",
-        )]))));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b"??", "b")]),
+        )))));
         key(&mut app, "[");
         assert_eq!(
             app.selected_node().map(|node| node.path().to_string()),
@@ -22925,15 +22880,17 @@ diff --git a/file1 b/file1
         assert_eq!(key(&mut app, "x"), [discard(op.clone())]);
 
         let would_lose = Ok(vec![DiscardLoss::Changes("dir/sub/b".into())]);
-        app.update(Message::Discarded {
+        app.update(Message::Core(Event::Discarded {
             op: op.clone(),
             result: would_lose,
-        });
+        }));
         key(&mut app, "<esc>");
         assert!(app.files_list.selects_several(), "answering no keeps it");
-        let discarded = |op: &DiscardOp| Message::Discarded {
-            op: op.clone(),
-            result: Ok(Vec::new()),
+        let discarded = |op: &DiscardOp| {
+            Message::Core(Event::Discarded {
+                op: op.clone(),
+                result: Ok(Vec::new()),
+            })
         };
         app.update(discarded(&DiscardOp::Worktree("/code/linked".into())));
         key(&mut app, "j");
@@ -22951,7 +22908,9 @@ diff --git a/file1 b/file1
             |names: &[&str]| -> Vec<File> { names.iter().map(|name| file(b" M", name)).collect() };
         let range = |app: &mut App| {
             let names = ["b", "d", "f"];
-            app.update(Message::Refreshed(Ok(empty_snapshot(files(&names)))));
+            app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+                empty_snapshot(files(&names)),
+            )))));
             app.files_list = ListState::default();
             key(app, "j");
             key(app, "<s-down>");
@@ -22965,7 +22924,9 @@ diff --git a/file1 b/file1
             (&["b", "f"], &["f"]),
         ] {
             range(&mut app);
-            app.update(Message::Refreshed(Ok(empty_snapshot(files(after)))));
+            app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+                empty_snapshot(files(after)),
+            )))));
             assert_eq!(selected_paths(&app), selected, "{after:?}");
         }
         range(&mut app);
@@ -22998,10 +22959,10 @@ diff --git a/file1 b/file1
             files: vec![file(b"A ", "a")],
             directories: Vec::new(),
         };
-        app.update(Message::Discarded {
+        app.update(Message::Core(Event::Discarded {
             op: all,
             result: Ok(Vec::new()),
-        });
+        }));
         let effects = refresh_during(
             &mut app,
             vec![file(b"??", "untracked")],
@@ -23015,7 +22976,7 @@ diff --git a/file1 b/file1
         assert!(
             !effects
                 .iter()
-                .any(|effect| matches!(effect, Effect::Rebase { .. })),
+                .any(|effect| matches!(effect, Effect::Core(Command::Rebase { .. }))),
             "only on the refresh after a discard"
         );
     }
@@ -23059,15 +23020,15 @@ diff --git a/file1 b/file1
             ..file(b"UU", "a")
         }]);
         key(&mut app, "j");
-        app.update(Message::ConflictsLoaded {
+        app.update(Message::Core(Event::ConflictsLoaded {
             path: "a".into(),
             result: Ok("<<<<<<<<<< HEAD\nours\n==========\ntheirs\n>>>>>>>>>> topic\n".into()),
-        });
+        }));
         assert!(app.merge.as_ref().is_some_and(MergeView::has_conflicts));
-        app.update(Message::ConflictsLoaded {
+        app.update(Message::Core(Event::ConflictsLoaded {
             path: "a".into(),
             result: Ok(CONFLICTED.into()),
-        });
+        }));
         assert_eq!(
             app.merge, None,
             "7-character markers aren't this file's, and it shows as resolved"
@@ -23087,10 +23048,10 @@ diff --git a/file1 b/file1
         let effects = key(&mut app, "<space>");
         assert_eq!(
             effects[0],
-            Effect::WriteFile {
+            Effect::Core(Command::WriteFile {
                 path: "a".into(),
                 content: "a\ntheirs\nb\n".into()
-            }
+            })
         );
         assert!(
             !app.main_focused,
@@ -23118,18 +23079,18 @@ diff --git a/file1 b/file1
         let effects = key(&mut app, "b");
         assert_eq!(
             effects.first(),
-            Some(&Effect::WriteFile {
+            Some(&Effect::Core(Command::WriteFile {
                 path: "a".into(),
                 content: "a\nours\ntheirs\nb\n".into()
-            })
+            }))
         );
         key(&mut app, "0");
         assert_eq!(
             key(&mut app, "z"),
-            [Effect::WriteFile {
+            [Effect::Core(Command::WriteFile {
                 path: "a".into(),
                 content: CONFLICTED.into()
-            }]
+            })]
         );
         assert_eq!(
             key(&mut app, "e"),
@@ -23151,10 +23112,10 @@ diff --git a/file1 b/file1
         let effects = key(&mut app, "b");
         assert_eq!(
             effects.first(),
-            Some(&Effect::WriteFile {
+            Some(&Effect::Core(Command::WriteFile {
                 path: "a".into(),
                 content: "a\nours\ntheirs\nb\n".into()
-            })
+            }))
         );
     }
 
@@ -23162,10 +23123,10 @@ diff --git a/file1 b/file1
     fn shows_the_diff_of_a_conflicted_file_without_markers() {
         let (mut app, _) = app_with(vec![file(b"UU", "a"), file(b"M ", "b")]);
         key(&mut app, "j");
-        let effects = app.update(Message::ConflictsLoaded {
+        let effects = app.update(Message::Core(Event::ConflictsLoaded {
             path: "a".into(),
             result: Ok("resolved\n".into()),
-        });
+        }));
         assert_eq!(renders(&effects), [diff_request("a", DiffSide::Unstaged)]);
         assert_eq!(app.merge, None);
     }
@@ -23185,10 +23146,10 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "i"),
-            [Effect::MergeFile {
+            [Effect::Core(Command::MergeFile {
                 path: "a".into(),
                 strategy: MergeStrategy::Theirs
-            }]
+            })]
         );
         // `a` resolved stays shown while `c` has conflicts.
         refresh_during(
@@ -23239,10 +23200,10 @@ diff --git a/file1 b/file1
 
     /// The files at `paths` found to have unstaged changes on the way to continuing a merge.
     fn unstaged_found(paths: &[&str]) -> Message {
-        Message::UnstagedFound {
+        Message::Core(Event::UnstagedFound {
             operation: Operation::Merge,
             result: Ok(paths.iter().map(|&path| path.into()).collect()),
-        }
+        })
     }
 
     #[test]
@@ -23290,10 +23251,10 @@ diff --git a/file1 b/file1
     #[test]
     fn offers_to_continue_once_the_conflicts_it_stopped_for_are_resolved() {
         let mut app = merging_app();
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Step(Operation::Rebase, OperationStep::Continue),
             result: conflicts(Operation::Rebase),
-        });
+        }));
         app.popup = None;
         refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Rebase));
         refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Rebase));
@@ -23304,11 +23265,13 @@ diff --git a/file1 b/file1
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::FindUnstaged(Operation::Rebase)]
+            [Effect::Core(Command::FindUnstaged(Operation::Rebase))]
         );
-        let found = |files: &[&str]| Message::UnstagedFound {
-            operation: Operation::Rebase,
-            result: Ok(files.iter().map(|&file| file.into()).collect()),
+        let found = |files: &[&str]| {
+            Message::Core(Event::UnstagedFound {
+                operation: Operation::Rebase,
+                result: Ok(files.iter().map(|&file| file.into()).collect()),
+            })
         };
         assert_eq!(
             app.update(found(&[])),
@@ -23431,12 +23394,12 @@ index 1111111..2222222 100644
             message: "commit (amend): subject".into(),
             amends: Some((*from).into()),
         };
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             commits: commits.into(),
             commit_limit: None,
             reflog: amended.iter().map(entry).collect(),
             ..empty_snapshot(Vec::new())
-        })))
+        })))))
     }
 
     #[test]
@@ -23485,11 +23448,11 @@ index 1111111..2222222 100644
             hash: "other".into(),
             ..git_commit("c1", &[])
         };
-        let effects = app.update(Message::Refreshed(Ok(Snapshot {
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             commits: vec![alike].into(),
             commit_limit: None,
             ..empty_snapshot(Vec::new())
-        })));
+        })))));
         refused(&mut app, &effects);
 
         let mut app = commit_files_app();
@@ -23605,10 +23568,10 @@ index 1111111..2222222 100644
         };
         assert_eq!(key(&mut app, "c"), [discard(op("file1"))]);
         let losses = vec![DiscardLoss::Overwritten(vec!["file1".into()])];
-        let effects = app.update(Message::Discarded {
+        let effects = app.update(Message::Core(Event::Discarded {
             op: op("file1"),
             result: Ok(losses.clone()),
-        });
+        }));
         let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
             panic!("{:?}", app.popup);
         };
@@ -23622,10 +23585,10 @@ index 1111111..2222222 100644
         app.update(Message::PopupRead(1));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Discard {
+            [Effect::Core(Command::Discard {
                 op: op("file1"),
                 accepted: losses,
-            }]
+            })]
         );
         key(&mut app, "v");
         key(&mut app, "k");
@@ -23657,13 +23620,13 @@ index 1111111..2222222 100644
         assert!(prompt.ends_with("\n\nNote: This will reset the active custom patch!"));
         let op = discard_from_c1(&["file1"]);
         assert_eq!(key(&mut app, "<enter>"), rebase_effect(op.clone()));
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: op.clone(),
             result: Err(RebaseFailure::Failed("no".into())),
-        });
+        }));
         assert!(app.patch.is_some(), "nothing was discarded");
         key(&mut app, "<esc>");
-        app.update(Message::Rebased { op, result: Ok(()) });
+        app.update(Message::Core(Event::Rebased { op, result: Ok(()) }));
         assert_eq!(app.patch, None);
 
         key(&mut app, "k");
@@ -23708,10 +23671,10 @@ index 1111111..2222222 100644
         key(&mut app, "d");
         key(&mut app, "<enter>");
         let losses = vec![DiscardLoss::Ignored(vec![".env".into()])];
-        let effects = app.update(Message::Rebased {
+        let effects = app.update(Message::Core(Event::Rebased {
             op: discard_from_c1(&["file1"]),
             result: Err(RebaseFailure::WouldLose(losses.clone())),
-        });
+        }));
         assert_eq!(effects, [Effect::GiveTimeToRead(1)]);
         assert!(
             matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if prompt.ends_with("- ignored: .env"))
@@ -23720,15 +23683,15 @@ index 1111111..2222222 100644
         app.update(Message::PopupRead(1));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Rebase {
+            [Effect::Core(Command::Rebase {
                 op: discard_from_c1(&["file1"]),
                 accepted: losses.clone(),
-            }]
+            })]
         );
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: discard_from_c1(&["file1"]),
             result: Err(RebaseFailure::WouldLose(losses)),
-        });
+        }));
         app.update(Message::PopupRead(2));
         app.commits.items.remove(0);
         assert_eq!(key(&mut app, "<enter>"), [], "the branch has moved since");
@@ -23879,12 +23842,12 @@ index 1111111..2222222 100644
         }];
         key(&mut app, "j");
         key(&mut app, "<enter>");
-        app.update(Message::BranchCommitsLoaded {
+        app.update(Message::Core(Event::BranchCommitsLoaded {
             of: CommitsOf::new("refs/heads/feature"),
             limit: Some(300),
             reload: false,
             result: Ok(vec![git_commit("f1", &[])].into()),
-        });
+        }));
         key(&mut app, "<enter>");
         app.update(Message::CommitFilesLoaded {
             panel: Panel::Branches,
@@ -24399,10 +24362,10 @@ index 1111111..2222222 100644
         type_text(&mut app, "next");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Branch(BranchOp::Create {
+            [Effect::Core(Command::Branch(BranchOp::Create {
                 name: "next".into(),
                 base: None,
-            })]
+            }))]
         );
     }
 
@@ -24527,7 +24490,7 @@ index 1111111..2222222 100644
                 op: PatchOp::Remove(stop_at(Some("c2"), &["c1"])),
             };
             assert_eq!(key(&mut app, "<enter>"), [rebasing(op.clone())]);
-            app.update(Message::Rebased { op, result: Ok(()) });
+            app.update(Message::Core(Event::Rebased { op, result: Ok(()) }));
             assert_eq!(app.patch, None);
             assert!(app.carry_on.is_some(), "at the change in their place");
             key(&mut app, "<esc>");
@@ -24632,7 +24595,10 @@ index 1111111..2222222 100644
             ]
         );
         let patch = app.patch.clone().expect("c1's file1 is in it");
-        assert_eq!(key(&mut app, "y"), [Effect::CopyPatch(patch)]);
+        assert_eq!(
+            key(&mut app, "y"),
+            [Effect::Core(Command::BuildPatch(patch))]
+        );
         let effects = app.update(Message::Copied {
             what: "Patch",
             result: Ok(()),
@@ -24726,10 +24692,10 @@ index 1111111..2222222 100644
     #[test]
     fn applies_the_patch_staging_the_files_it_touches_first() {
         let mut app = patched_app();
-        app.update(Message::Refreshed(Ok(Snapshot {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             commits: app.commits.items.clone().into(),
             ..empty_snapshot(vec![file(b" M", "file1")])
-        })));
+        })))));
         key(&mut app, "<c-p>");
         key(&mut app, "r");
         assert_eq!(confirm_title(&app), Some("Must stage files"));
@@ -24759,25 +24725,25 @@ index 1111111..2222222 100644
             op: PatchOp::Remove(stop_at(Some("c2"), &["c1"])),
         };
         let left = vec![PatchStep::AmendHead, PatchStep::Continue];
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op,
             result: Err(RebaseFailure::Conflicts {
                 operation: Some(Operation::Rebase),
                 left: left.clone(),
             }),
-        });
+        }));
         assert_eq!(app.patch, None, "the patch is done with");
         app.popup = None;
         app.operation = Some(Operation::Rebase);
         key(&mut app, "m");
         assert_eq!(key(&mut app, "c"), [rebasing(resume(left.clone()))]);
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: resume(left.clone()),
             result: Err(RebaseFailure::Conflicts {
                 operation: Some(Operation::Rebase),
                 left: left.clone(),
             }),
-        });
+        }));
         key(&mut app, "a");
         refresh_during(&mut app, Vec::new(), None);
         refresh_during(&mut app, Vec::new(), Some(Operation::Rebase));
@@ -24796,13 +24762,13 @@ index 1111111..2222222 100644
     fn keeps_what_a_patchs_move_has_left_as_continuing_fails() {
         let mut app = patched_app();
         let left = vec![PatchStep::Continue, PatchStep::StashPop];
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: resume(left.clone()),
             result: Err(RebaseFailure::StepFailed {
                 error: "file: needs merge".into(),
                 left: left.clone(),
             }),
-        });
+        }));
         assert!(matches!(
             &app.popup,
             Some(Popup::Alert { message, .. }) if message == "file: needs merge"
@@ -24817,20 +24783,20 @@ index 1111111..2222222 100644
     fn keeps_what_a_patchs_move_has_left_through_another_operation() {
         let mut app = patched_app();
         let left = vec![PatchStep::Continue, PatchStep::StashPop];
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: resume(Vec::new()),
             result: Err(RebaseFailure::Conflicts {
                 operation: Some(Operation::Rebase),
                 left: left.clone(),
             }),
-        });
-        app.update(Message::Rebased {
+        }));
+        app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Merge {
                 branch: "feature".into(),
                 variant: MergeVariant::Regular,
             },
             result: conflicts(Operation::Merge),
-        });
+        }));
         refresh_during(&mut app, Vec::new(), Some(Operation::Rebase));
         app.popup = None;
         key(&mut app, "m");
@@ -24841,13 +24807,13 @@ index 1111111..2222222 100644
     fn skips_a_commit_a_patchs_move_stopped_at() {
         let mut app = patched_app();
         let mut skip = |left: &[PatchStep]| {
-            app.update(Message::Rebased {
+            app.update(Message::Core(Event::Rebased {
                 op: resume(Vec::new()),
                 result: Err(RebaseFailure::Conflicts {
                     operation: Some(Operation::Rebase),
                     left: left.to_vec(),
                 }),
-            });
+            }));
             app.popup = None;
             app.operation = Some(Operation::Rebase);
             key(&mut app, "m");
@@ -24874,13 +24840,13 @@ index 1111111..2222222 100644
     fn keeps_what_a_patchs_move_has_left_as_only_a_merge_is_aborted() {
         let mut app = patched_app();
         let left = vec![PatchStep::Continue, PatchStep::StashPop];
-        app.update(Message::Rebased {
+        app.update(Message::Core(Event::Rebased {
             op: resume(Vec::new()),
             result: Err(RebaseFailure::Conflicts {
                 operation: Some(Operation::Merge),
                 left: left.clone(),
             }),
-        });
+        }));
         key(&mut app, "a");
         refresh_during(&mut app, Vec::new(), Some(Operation::Rebase));
         app.popup = None;
@@ -24924,16 +24890,22 @@ index 1111111..2222222 100644
             "as it is typed"
         );
         key(&mut app, "<enter>");
-        let shown = Effect::ToggleStaged(vec![files[0].clone(), files[2].clone()]);
+        let shown = Effect::Core(Command::ToggleStaged(vec![
+            files[0].clone(),
+            files[2].clone(),
+        ]));
         assert_eq!(key(&mut app, "a"), [shown]);
-        let shown = Effect::ToggleStaged(vec![files[0].clone(), files[2].clone()]);
+        let shown = Effect::Core(Command::ToggleStaged(vec![
+            files[0].clone(),
+            files[2].clone(),
+        ]));
         assert_eq!(key(&mut app, "<space>"), [shown], "in the directory");
         key(&mut app, "d");
         let effects = key(&mut app, "x");
         assert!(
             matches!(
                 &effects[..],
-                [Effect::Discard { op: DiscardOp::Files { files: discarded, .. }, .. }]
+                [Effect::Core(Command::Discard { op: DiscardOp::Files { files: discarded, .. }, .. })]
                     if *discarded == [files[0].clone(), files[2].clone()]
             ),
             "{effects:?}"
@@ -25039,7 +25011,9 @@ index 1111111..2222222 100644
         search_for(&mut app, "feature");
         let effects = key(&mut app, "<space>");
         assert!(
-            effects.contains(&Effect::Branch(BranchOp::Checkout("feature".into()))),
+            effects.contains(&Effect::Core(Command::Branch(BranchOp::Checkout(
+                "feature".into()
+            )))),
             "{effects:?}"
         );
     }
@@ -25053,10 +25027,10 @@ index 1111111..2222222 100644
             shown.map(|branch| branch.name.clone()).collect()
         };
         let refresh = |app: &mut App, branches: &[&str]| {
-            app.update(Message::Refreshed(Ok(Snapshot {
+            app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
                 branches: branches.iter().map(|name| branch(name, false)).collect(),
                 ..empty_snapshot(Vec::new())
-            })));
+            })))));
         };
         refresh(&mut app, &["main", "to-a", "to-b"]);
         search_for(&mut app, "to-");
@@ -25223,7 +25197,7 @@ index 1111111..2222222 100644
             let mut snapshot = empty_snapshot(Vec::new());
             snapshot.commits = commits.collect::<Vec<_>>().into();
             snapshot.commit_limit = None;
-            app.update(Message::Refreshed(Ok(snapshot)))
+            app.update(Message::Core(Event::Refreshed(Ok(Box::new(snapshot)))))
         };
         let started = |text: &str| {
             let mut app = app_with_commits(300, Some(300));
@@ -25402,13 +25376,13 @@ index 1111111..2222222 100644
         assert!(
             matches!(
                 &effects[..],
-                [Effect::Discard {
+                [Effect::Core(Command::Discard {
                     op: DiscardOp::Reset(Reset::To {
                         mode: ResetMode::Hard,
                         ..
                     }),
                     ..
-                }]
+                })]
             ),
             "{effects:?}"
         );
@@ -25594,7 +25568,7 @@ index 1111111..2222222 100644
         assert_eq!(labels, ["Stage all"]);
         let effects = key(&mut app, "<enter>");
         assert!(
-            matches!(&effects[..], [Effect::ToggleStaged(_)]),
+            matches!(&effects[..], [Effect::Core(Command::ToggleStaged(_))]),
             "{effects:?}"
         );
         assert!(app.popup.is_none() && app.prompt.is_none());
