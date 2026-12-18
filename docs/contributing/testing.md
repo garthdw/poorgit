@@ -23,6 +23,8 @@ CI runs the tests only on Linux, so run them on macOS yourself before you merge.
 
 For a bug, write the failing test first. For a lazygit feature, port the scenario of its [integration test](porting.md#where-to-look).
 
+Run git in a test with `poorgit_git::test_support::git` or `git_command`, which ignore your git config. A `Repo` or a session runs git itself, so a test of one calls `test_support::isolate` first. Otherwise your settings, such as `tag.gpgsign`, change what git does, and the test passes only on machines without them.
+
 Write a script that a test runs as a program, such as a hook or a stand-in for `gh`, with `poorgit_git::test_support::write_executable`. Writing it with `std::fs::write` lets another test's process inherit the open file, so that Linux sometimes refuses to run the script with "Text file busy". A script run as `sh <script>` is only read, so `std::fs::write` is fine there.
 
 ## Record renderers again
