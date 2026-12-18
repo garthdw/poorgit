@@ -11,7 +11,7 @@ weight: 5
 
 ## Sessions
 
-A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git` and `refresher` sections of `config.yml`), the process's `FetchTimes` and a callback for its events. The frontend sends it a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
+A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git` and `refresher` sections of `config.yml`, the enabled `Forges` and the pull request cache), the process's `FetchTimes` and a callback for its events. The frontend sends it a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
 
 | Command | Event |
 | --- | --- |
@@ -37,6 +37,14 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `Stash` | `StashDone`, after `Started` if it went ahead, or with what applying or popping would lose |
 | `Tag` | `TagDone` |
 | `Remote` | `RemoteDone` |
+| `LoadCachedPullRequests` | `PullRequestsCached`, reading pull requests cached by an earlier run |
+| `FetchPullRequests` | `PullRequestsFetched`, fetching the branches' pull requests from their forge and caching them |
+| `LoadReviews` | `ReviewsLoaded`, listing the open pull requests to review |
+| `FetchReviewCommits` | `ReviewCommitsFetched`, fetching a pull request's commits and finding their merge base, with `CredentialRequested` if needed |
+| `LoadReviewThreads` | `ReviewThreadsLoaded`, reading the threads and remarks on a pull request |
+| `DeleteComment` | `CommentDeleted`, deleting a pending review comment one at a time |
+| `Review` | `Reviewed`, sending a comment, reply or review one at a time |
+| `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
 
 A callback, rather than a channel, lets each frontend choose where events go. The TUI's sends them to its run loop as messages, tagged with the repository open, so that those of a repository switched away from are dropped. Tests send them to a channel.
 
@@ -50,7 +58,7 @@ The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its 
 
 A checkout, a branch deletion, a rebase or a stash works the same way. `BranchDone` fails with `BranchFailure::Losing` or `ChangesInTheWay`, `Rebased` with `RebaseFailure::WouldLose`, and `StashDone` answers with what applying or popping would lose; the frontend sends the `Checkout`, `BranchDeletion`, `Rebase` or `Stash` again with what the user accepted.
 
-Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, rebasing, merging and custom patches in `poorgit_core::rebase`, syncing, remotes and tags in `poorgit_core::sync`, and stashing in `poorgit_core::stash`. A frontend can also call them directly with a `Repo`. The TUI does that to copy a custom patch to the clipboard.
+Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, rebasing, merging and custom patches in `poorgit_core::rebase`, syncing, remotes and tags in `poorgit_core::sync`, stashing in `poorgit_core::stash`, pull requests in `poorgit_core::pull_requests`, and reviews in `poorgit_core::reviews`. A frontend can also call them directly with a `Repo`. The TUI does that to copy a custom patch to the clipboard.
 
 ## Timers
 
@@ -65,6 +73,6 @@ Dropping a session stops its timers. Opening another repository drops the old se
 
 ## What the TUI still does
 
-Every effect other than refreshing, staging, discarding, changing branches, adding worktrees, reading a branch's commits, rebasing, merging, patches, conflict resolution, syncing, stashing, tags and remotes still runs in `poorgit-ui`'s run loop, against `Session::repo` (and `Session::ask_for_credentials` when fetching review commits). Rewording `HEAD` and creating a tag in the terminal when git signs them still run in the event loop until terminal handover moves into the session. Moving the rest into commands is the next steps of #52.
+Every effect other than refreshing, staging, discarding, changing branches, adding worktrees, reading a branch's commits, rebasing, merging, patches, conflict resolution, syncing, stashing, tags, remotes, pull requests and reviews still runs in `poorgit-ui`'s run loop, against `Session::repo`. Rewording `HEAD` and creating a tag in the terminal when git signs them still run in the event loop until terminal handover moves into the session. Moving the rest into commands is the next steps of #52.
 
-The TUI keeps what a command is on the way to: `App` holds the commit to start once `StageAll` is answered.
+The TUI keeps what a command is on the way to: `App` holds the commit to start once `StageAll` is answered, and the review boxes in flight until `Reviewed` answers.
