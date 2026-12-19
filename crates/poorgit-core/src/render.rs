@@ -10,8 +10,8 @@ use anyhow::Context as _;
 use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::Commands;
-use poorgit_git::DiffSide;
 use poorgit_git::bstr::{BStr, BString};
+use poorgit_git::{DiffOptions, DiffSide};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::{
     Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
@@ -173,7 +173,11 @@ pub(crate) fn start_render(
         .and_then(|index| git.diff_renderers.get(index));
     let paths: Vec<&BStr> = request.paths.iter().map(AsRef::as_ref).collect();
     let command = |renderer| {
-        let options = diff_options(renderer, git);
+        let options = DiffOptions {
+            context: request.context,
+            ignore_whitespace: request.ignore_whitespace,
+            ..diff_options(renderer, git)
+        };
         match &request.source {
             Source::Side(side) => {
                 let directory = match side {

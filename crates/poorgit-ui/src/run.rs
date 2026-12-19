@@ -1321,18 +1321,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keeps_changed_diff_options_in_a_repository_opened_next() -> Result<()> {
+    async fn renders_with_the_context_the_request_asks_for() -> Result<()> {
         let before: String = (1..=9).map(|line| format!("{line}\n")).collect();
         let after = before.replace("5\n", "five\n");
-        let (_first, repo) = repo_with(&before, &after)?;
+        let (_dir, repo) = repo_with(&before, &after)?;
         let (channel, mut messages) = mpsc::unbounded_channel();
         let mut runner = runner_sending(repo, channel);
-        runner.run(Effect::DiffOptions {
-            context: 1,
-            ignore_whitespace: false,
-        });
-        let (_next, repo) = repo_with(&before, &after)?;
-        runner.open(repo);
 
         let request = DiffRequest {
             path: "file1".into(),
