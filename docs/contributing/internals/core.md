@@ -70,6 +70,10 @@ A checkout, a branch deletion, a rebase or a stash works the same way. `BranchDo
 
 Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, rebasing, merging and custom patches in `poorgit_core::rebase`, syncing, remotes and tags in `poorgit_core::sync`, stashing in `poorgit_core::stash`, pull requests in `poorgit_core::pull_requests`, and reviews in `poorgit_core::reviews`. A frontend can also call them directly with a `Repo`. The TUI does that to copy a custom patch to the clipboard.
 
+## Refreshing
+
+After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend never has to ask. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place, for every command.
+
 ## Timers
 
 A session works on the tokio runtime it was opened on, as its settings say:
