@@ -212,7 +212,7 @@ async fn event_loop(
                             parents.push(runner.commands.workdir().to_owned());
                         }
                         let name = repo_name(&opened);
-                        runner.open(opened);
+                        runner.open(opened, &app.config.git);
                         app = App::new(name, app.config.clone(), app.background);
                         app.capabilities = runner.session.capabilities();
                         app.parent_repos = parents;
@@ -315,7 +315,8 @@ const LOADING_DELAY: Duration = Duration::from_millis(200);
 /// What effects run against.
 struct Runner {
     session: Session,
-    /// What the sessions of the repositories opened in turn work by.
+    /// What the sessions of the repositories opened in turn work by, but for the git config,
+    /// which `open` is given as the app has it then.
     settings: Settings,
     fetched: FetchTimes,
     /// The repository's commands, to make without waiting for it while it is busy, as it is
@@ -401,14 +402,18 @@ impl Runner {
         }
     }
 
-    /// Puts `repo` in place of the repository open, whose late messages are dropped.
-    fn open(&mut self, repo: Repo) {
+    /// Puts `repo` in place of the repository open, whose late messages are dropped. Its session
+    /// works by `git`, the config as it is now, with the diff options changed since startup.
+    fn open(&mut self, repo: Repo, git: &config::Git) {
         self.commands = repo.commands();
         self.sender = self.sender.next();
         self.pending = Arc::default();
         self.session = open_session(
             repo,
-            self.settings.clone(),
+            Settings {
+                git: git.clone(),
+                ..self.settings.clone()
+            },
             self.fetched.clone(),
             &self.sender,
             self.os.clone(),
@@ -427,18 +432,6 @@ impl Runner {
     fn run(&mut self, effect: Effect) {
         match effect {
             Effect::Core(command) => self.session.send(command),
-            Effect::DiffOptions {
-                context,
-                ignore_whitespace,
-            } => {
-                let git = &mut self.settings.git;
-                git.diff_context_size = context;
-                git.ignore_whitespace_in_diff_view = ignore_whitespace;
-                self.session.send(Command::SetDiffOptions {
-                    context,
-                    ignore_whitespace,
-                });
-            }
             Effect::Autoscroll(tick) => {
                 self.send_after(tick.after, Message::Autoscroll(tick.generation))
             }

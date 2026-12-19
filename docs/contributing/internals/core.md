@@ -45,7 +45,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `DeleteComment` | `CommentDeleted`, deleting a pending review comment one at a time |
 | `Review` | `Reviewed`, sending a comment, reply or review one at a time |
 | `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
-| `SetDiffOptions` | Updates the diff context size for later diffs and patches, and the whitespace setting for later diffs. Patches keep whitespace, as lazygit's do, or their context wouldn't match the file |
+| `SetDiffOptions` | Updates the diff context size for the patches built after it. Patches keep whitespace, as lazygit's do, or their context wouldn't match the file. A render takes its context and whitespace setting from its `DiffRequest` |
 | `Commit` | `Committed`, asking for the terminal with `TerminalRequested` when needed and reporting `pre-commit` hooks with `HookStarted` / `HookFinished` |
 | `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
 | `Undo` | `Undone`, taking an undo or redo step |
@@ -83,7 +83,7 @@ A session works on the tokio runtime it was opened on, as its settings say:
 
 The first fetch is at once, unless `FetchTimes` says that the working tree was fetched within the interval, in which case it comes an interval after that fetch. The TUI shares one `FetchTimes` between the sessions it opens, so that going into a submodule and back doesn't fetch the repository again. The fetch runs on a thread of its own, which quitting doesn't wait for.
 
-Dropping a session stops its timers and renders, even one waiting to read more rows. Opening another repository drops the old session and opens a new one, with the diff options changed by `SetDiffOptions` since startup.
+Dropping a session stops its timers and renders, even one waiting to read more rows. Opening another repository drops the old session and opens a new one. The TUI gives it the git config as the app has it then, including diff options changed since startup.
 
 ## Capabilities and optional features
 

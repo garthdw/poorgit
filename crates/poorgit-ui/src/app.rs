@@ -897,11 +897,6 @@ pub enum Effect {
     },
     /// Gives the terminal to the editor that runs with this command.
     RunEditor(String),
-    /// The diff's context and whitespace settings have changed to these.
-    DiffOptions {
-        context: u32,
-        ignore_whitespace: bool,
-    },
     /// Opens a file or directory of the repository in its default program.
     OpenFile {
         path: String,
@@ -10750,12 +10745,13 @@ impl App {
         }
     }
 
-    /// The effect that gives the running config the diff's context and whitespace settings.
+    /// The command that gives the session the diff's context and whitespace settings, for the
+    /// patches it builds.
     fn diff_options(&self) -> Effect {
-        Effect::DiffOptions {
+        Effect::Core(Command::SetDiffOptions {
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
-        }
+        })
     }
 
     /// Refuses `what` with no context to place a patch by, naming the key that adds context.
@@ -13999,10 +13995,10 @@ diff --git a/file1 b/file1
                 Some(format!("Changed diff context size to {context}"))
             );
             assert!(
-                effects.contains(&Effect::DiffOptions {
+                effects.contains(&Effect::Core(Command::SetDiffOptions {
                     context: u32::try_from(context).unwrap_or(u32::MAX),
                     ignore_whitespace: false,
-                }),
+                })),
                 "{effects:?}"
             );
             let request = render_into(&effects, PaneId::Main);
@@ -14033,10 +14029,10 @@ diff --git a/file1 b/file1
         let mut app = focused_on(text_rows(&changed_lines(3, &[5])), true);
         let effects = key(&mut app, "<c-w>");
         assert!(app.config.git.ignore_whitespace_in_diff_view);
-        assert!(effects.contains(&Effect::DiffOptions {
+        assert!(effects.contains(&Effect::Core(Command::SetDiffOptions {
             context: 3,
             ignore_whitespace: true,
-        }));
+        })));
         assert!(render_into(&effects, PaneId::Main).ignore_whitespace);
         key(&mut app, "<c-w>");
         assert!(!app.config.git.ignore_whitespace_in_diff_view);
