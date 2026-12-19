@@ -15,6 +15,12 @@ A line the renderer leaves wider than the pane wraps where lazygit would wrap it
 
 With `gui.wrapLinesInDiffView` off, such a line runs past the edge instead, and `H` and `L` scroll the focused diff sideways by a third of its width, until focus leaves it, its content changes or another file is jumped to. A branch's log wraps either way, and a file with merge conflicts never does, as in lazygit.
 
+## The panes' heights
+
+Stacked, the focused pane weighs `gui.expandedMainPaneWeight` against the other's 1 under `gui.expandFocusedMainPane`, which the fork lacks. The staged pane fits its rendering, frame included, where that is less than its share, as the fork's `fittedSecondaryPaneHeight`. Until the rendering is done its height isn't known, and the pane takes its share, since a pane reads only as many rows as it is tall.
+
+A pane that grows, as the staged pane's fit or the focus changes, reads on to its new height. A render asks for the section's rows rather than the pane's, so a change of height doesn't render it again.
+
 ## Images
 
 A renderer sends an image with the kitty graphics protocol, and prints placeholder cells that name it by their colour and say which part of it each shows. The cells are ordinary text to poorgit, so scrolling, popups and the edge of the pane need nothing special.

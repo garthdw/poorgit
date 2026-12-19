@@ -663,10 +663,23 @@
           "deprecationMessage": "A lazygit setting that poorgit skips.",
           "description": "A lazygit setting that poorgit skips."
         },
+        "expandFocusedMainPane": {
+          "default": true,
+          "description": "Whether the focused one of two stacked diff panes is taller than the other, by\n`expanded_main_pane_weight`.",
+          "type": "boolean"
+        },
         "expandFocusedSidePanel": {
           "default": false,
           "description": "Whether the focused side panel is taller than the others, by\n`expanded_side_panel_weight`.",
           "type": "boolean"
+        },
+        "expandedMainPaneWeight": {
+          "default": 2,
+          "description": "The focused stacked diff pane's share of the height against the other's 1.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
         },
         "expandedSidePanelWeight": {
           "default": 2,

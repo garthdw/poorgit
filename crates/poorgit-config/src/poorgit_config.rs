@@ -103,6 +103,11 @@ pub struct Gui {
     pub expand_focused_side_panel: bool,
     /// The focused side panel's share of the height against the others' 1.
     pub expanded_side_panel_weight: u16,
+    /// Whether the focused one of two stacked diff panes is taller than the other, by
+    /// `expanded_main_pane_weight`.
+    pub expand_focused_main_pane: bool,
+    /// The focused stacked diff pane's share of the height against the other's 1.
+    pub expanded_main_pane_weight: u16,
     /// Whether titles start with the key that focuses them, such as `[1]`.
     pub show_panel_jumps: bool,
     /// Whether a panel's jump key, pressed in the panel, goes to its next tab.
@@ -213,6 +218,8 @@ impl Default for Gui {
             side_panel_width: 0.3333,
             expand_focused_side_panel: false,
             expanded_side_panel_weight: 2,
+            expand_focused_main_pane: true,
+            expanded_main_pane_weight: 2,
             show_panel_jumps: true,
             switch_tabs_with_panel_jump_keys: false,
             show_command_log: true,

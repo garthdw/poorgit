@@ -1242,6 +1242,8 @@ impl App {
             if let Some(merge) = &mut self.merge {
                 merge.left = 0;
             }
+            // Stacked, the focused pane is the taller one.
+            effects.extend(self.read_to_pane_heights());
         }
         if (self.focused, self.view(self.focused)) != side_view {
             self.side_left = 0;
@@ -2237,13 +2239,17 @@ impl App {
                 None => {}
             }
         }
-        // The staged pane fits its content, so either pane may have grown, and each reads to its
-        // height.
-        for pane in PaneId::ALL {
-            let page = self.page(pane);
-            effects.extend(self.pane(pane).read_more(page));
-        }
+        // The staged pane fits its content, so either pane may have grown.
+        effects.extend(self.read_to_pane_heights());
         effects
+    }
+
+    /// Reads further into each pane's rendering, for a pane that has grown.
+    fn read_to_pane_heights(&self) -> Vec<Effect> {
+        PaneId::ALL
+            .into_iter()
+            .flat_map(|pane| self.pane(pane).read_more(self.page(pane)))
+            .collect()
     }
 
     pub fn pane(&self, pane: PaneId) -> &DiffPane {
@@ -2302,9 +2308,10 @@ impl App {
     }
 
     /// Where `pane` is drawn, if it is shown. A pane shown alone takes the whole main window. Two
-    /// side by side share it, the staged one on the right. Stacked, the staged one is below,
-    /// fitted to its content where that takes less than half the window, so a few staged lines
-    /// leave the rest to the unstaged ones.
+    /// side by side share it, the staged one on the right. Stacked, the staged one is below, the
+    /// focused one taller by `gui.expandedMainPaneWeight` under `gui.expandFocusedMainPane`, and
+    /// the staged one fitted to its content where that takes less than its share, so a few
+    /// staged lines leave the rest to the unstaged ones.
     pub fn pane_area(&self, pane: PaneId) -> Option<Rect> {
         let section = self.areas().main;
         if !self.shows(pane) {
@@ -2314,24 +2321,35 @@ impl App {
         if !self.shows(other) {
             return Some(section);
         }
-        let (direction, secondary) = if self.side_by_side() {
-            (Direction::Horizontal, Size::Weight(1))
+        let (direction, sizes) = if self.side_by_side() {
+            (Direction::Horizontal, [Size::Weight(1); 2])
         } else {
+            let gui = &self.config.gui;
+            let weight = |pane: PaneId| {
+                if gui.expand_focused_main_pane && self.main_focused && self.focused_pane == pane {
+                    gui.expanded_main_pane_weight.max(1)
+                } else {
+                    1
+                }
+            };
+            let main = Size::Weight(weight(PaneId::Main));
+            let secondary = Size::Weight(weight(PaneId::Secondary));
+            let [_, share] = view::split(section, Direction::Vertical, [main, secondary]);
             // Until a rendering is shown, or while it has rows left to read, how tall it is
-            // isn't known, and the pane takes its half.
+            // isn't known, and the pane takes its share.
             let fitted = self
                 .secondary
                 .shown
                 .as_ref()
                 .filter(|shown| shown.done)
                 .and_then(|shown| u16::try_from(shown.height().max(1) + 2).ok())
-                .filter(|&fitted| fitted < section.height / 2);
+                .filter(|&fitted| fitted < share.height);
             (
                 Direction::Vertical,
-                fitted.map_or(Size::Weight(1), Size::Fixed),
+                [main, fitted.map_or(secondary, Size::Fixed)],
             )
         };
-        let [main, secondary] = view::split(section, direction, [Size::Weight(1), secondary]);
+        let [main, secondary] = view::split(section, direction, sizes);
         Some(match pane {
             PaneId::Main => main,
             PaneId::Secondary => secondary,
@@ -12514,6 +12532,104 @@ pub mod tests {
         assert_eq!(height(&app), Some(5), "kept while it renders again");
         rendered(&mut app, &again, 0, rows(200, "staged"), true);
         assert_eq!(height(&app), Some(half), "too much to fit in half");
+    }
+
+    /// The heights of the unstaged and staged panes.
+    fn pane_heights(app: &App) -> (Option<u16>, Option<u16>) {
+        let height = |pane| app.pane_area(pane).map(|area| area.height);
+        (height(PaneId::Main), height(PaneId::Secondary))
+    }
+
+    /// A file with both sides, each rendered `rows` long, in `config`'s app.
+    fn rendered_both_sides(config: Config, rows_each: usize) -> App {
+        let mut app = configured_app(config);
+        let effects = snapshot(&mut app, vec![file(b"MM", "a")]);
+        for pane in PaneId::ALL {
+            rendered(
+                &mut app,
+                &render_into(&effects, pane),
+                0,
+                rows(rows_each, "row"),
+                true,
+            );
+        }
+        app
+    }
+
+    #[test]
+    fn grows_the_focused_one_of_two_stacked_panes() {
+        let mut app = rendered_both_sides(Config::default(), 200);
+        assert_eq!(app.areas().main.height, 29);
+        assert_eq!(
+            pane_heights(&app),
+            (Some(15), Some(14)),
+            "halves while neither has focus"
+        );
+        key(&mut app, "0");
+        assert_eq!(pane_heights(&app), (Some(19), Some(10)));
+        key(&mut app, "<tab>");
+        assert_eq!(pane_heights(&app), (Some(10), Some(19)));
+        key(&mut app, "<esc>");
+        assert_eq!(pane_heights(&app), (Some(15), Some(14)));
+    }
+
+    #[test]
+    fn fits_the_staged_pane_to_its_share_of_the_height() {
+        // 13 rows framed: less than its half of 14, but more than its third of 10.
+        let mut app = rendered_both_sides(Config::default(), 11);
+        assert_eq!(pane_heights(&app).1, Some(13));
+        key(&mut app, "0");
+        assert_eq!(pane_heights(&app).1, Some(10), "too much for its third");
+        key(&mut app, "<tab>");
+        assert_eq!(pane_heights(&app).1, Some(13), "focused, and still fitted");
+    }
+
+    #[test]
+    fn keeps_halves_when_focus_doesnt_expand_a_pane() {
+        let mut config = Config::default();
+        config.gui.expand_focused_main_pane = false;
+        let mut app = rendered_both_sides(config, 200);
+        key(&mut app, "0");
+        assert_eq!(pane_heights(&app), (Some(15), Some(14)));
+    }
+
+    #[test]
+    fn keeps_halves_side_by_side() {
+        let mut config = Config::default();
+        config.gui.main_panel_split_mode = MainPanelSplitMode::Horizontal;
+        let mut app = rendered_both_sides(config, 200);
+        let before = (
+            app.pane_area(PaneId::Main),
+            app.pane_area(PaneId::Secondary),
+        );
+        key(&mut app, "0");
+        assert_eq!(
+            (
+                app.pane_area(PaneId::Main),
+                app.pane_area(PaneId::Secondary)
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn reads_further_into_a_pane_that_grows_with_focus() {
+        let mut app = configured_app(Config::default());
+        let effects = snapshot(&mut app, vec![file(b"MM", "a")]);
+        let staged = render_into(&effects, PaneId::Secondary);
+        key(&mut app, "0");
+        let third = app.page(PaneId::Secondary);
+        rendered(&mut app, &staged, 0, rows(2 * third + 1, "staged"), false);
+        let effects = key(&mut app, "<tab>");
+        let page = app.page(PaneId::Secondary);
+        assert!(page > third);
+        assert!(
+            effects.contains(&Effect::ReadRender {
+                pane: PaneId::Secondary,
+                rows: 3 * page
+            }),
+            "got {effects:?}"
+        );
     }
 
     #[test]

@@ -40,6 +40,8 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | `gui.expandFocusedSidePanel` | `false` | Makes the focused side panel taller than the others. |
 | `gui.expandedSidePanelWeight` | `2` | How many times taller, when there is room for them all. |
 | `gui.mainPanelSplitMode` | `flexible` | How the unstaged and staged panes share the space: `horizontal` is side by side, and `vertical` is one above the other. `flexible` puts them side by side in a terminal that has 200 columns or more, or 30 rows or fewer. |
+| `gui.expandFocusedMainPane` | `true` | Makes the focused diff pane taller than the other, when they are one above the other. |
+| `gui.expandedMainPaneWeight` | `2` | How many times taller. |
 | `gui.splitDiff` | `auto` | `always` shows both panes even when one has no changes. |
 | `gui.showPanelJumps` | `true` | Shows each panel's number in its title. |
 | `gui.switchTabsWithPanelJumpKeys` | `false` | Makes a panel's number go to its next tab when the panel has focus. |
