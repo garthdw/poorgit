@@ -96,6 +96,8 @@ pub struct UniversalKeys {
     pub increase_context_in_diff_view: Keybinding,
     pub decrease_context_in_diff_view: Keybinding,
     pub toggle_whitespace_in_diff_view: Keybinding,
+    pub next_screen_mode: Keybinding,
+    pub prev_screen_mode: Keybinding,
     pub scroll_up_main: Keybinding,
     pub scroll_down_main: Keybinding,
     #[serde(rename = "scrollUpMain-alt1")]
@@ -185,6 +187,8 @@ impl UniversalKeys {
             increase_context_in_diff_view: keys(&["}"]),
             decrease_context_in_diff_view: keys(&["{"]),
             toggle_whitespace_in_diff_view: keys(&["<ctrl+w>"]),
+            next_screen_mode: keys(&["+"]),
+            prev_screen_mode: keys(&["_"]),
             scroll_up_main: keys(&["<pgup>"]),
             scroll_down_main: keys(&["<pgdown>"]),
             scroll_up_main_alt1: keys(&["K"]),

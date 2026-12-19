@@ -4,7 +4,7 @@ use std::ops::Range;
 use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
-use poorgit_config::SelectionBlend;
+use poorgit_config::{EnlargedSideViewLocation, ScreenMode, SelectionBlend};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::Row;
 use poorgit_git::{Credential, File, Head};
@@ -63,9 +63,15 @@ impl Areas {
 
 /// lazygit's default window arrangement: side panels on the left, the main pane on the right,
 /// and the options bar along the bottom. Diff panes `side_by_side` take the side panels' room.
+/// Out of the normal `screen_mode`, the focused side panel shows alone, and the side panels make
+/// way for the main window while it is `main_window_focused`, as lazygit's
+/// `getMidSectionWeights`. A focused command log counts, unlike lazygit's extras window, which
+/// the full mode would hide while it has focus.
 pub fn areas(
     area: Rect,
     focused: Panel,
+    main_window_focused: bool,
+    screen_mode: ScreenMode,
     gui: &poorgit_config::Gui,
     side_by_side: bool,
     extras_height: Option<u16>,
@@ -78,18 +84,35 @@ pub fn areas(
     } else {
         (WIDTH_WEIGHTS * (1.0 - side_panel_width)).round() as u16
     };
+    let top = gui.enlarged_side_view_location == EnlargedSideViewLocation::Top;
+    let (side_weight, main_weight) = match screen_mode {
+        ScreenMode::Normal => (side_weight, main_weight),
+        _ if main_window_focused => (0, main_weight),
+        ScreenMode::Half if top => (side_weight, side_weight.saturating_mul(2)),
+        ScreenMode::Half => (side_weight, side_weight),
+        ScreenMode::Full => (side_weight, 0),
+    };
     let [body, footer] = split(area, Direction::Vertical, [Size::Weight(1), Size::Fixed(1)]);
+    let direction = if screen_mode == ScreenMode::Half && top {
+        Direction::Vertical
+    } else {
+        Direction::Horizontal
+    };
     let [side, main] = split(
         body,
-        Direction::Horizontal,
+        direction,
         [Size::Weight(side_weight), Size::Weight(main_weight)],
     );
     let expanded = gui
         .expand_focused_side_panel
         .then_some(gui.expanded_side_panel_weight);
-    let sizes = Panel::ALL.map(|panel| side_size(panel, focused, expanded, side.height));
+    let sizes = Panel::ALL.map(|panel| match screen_mode {
+        ScreenMode::Normal => side_size(panel, focused, expanded, side.height),
+        _ if panel == focused => Size::Weight(1),
+        _ => Size::Fixed(0),
+    });
     let (main, extras) = match extras_height {
-        Some(height) => {
+        Some(height) if !main.is_empty() => {
             let [main, extras] = split(
                 main,
                 Direction::Vertical,
@@ -97,7 +120,7 @@ pub fn areas(
             );
             (main, Some(extras))
         }
-        None => (main, None),
+        _ => (main, None),
     };
     Areas {
         side: split(side, Direction::Vertical, sizes),
@@ -214,7 +237,12 @@ pub fn inner(area: Rect) -> Rect {
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let areas = app.areas();
-    for panel in Panel::ALL {
+    // A screen mode leaves the panels it hides no room, where a footer or scrollbar drawn a
+    // cell in from the edge would land on the border of the one beside it.
+    for panel in Panel::ALL
+        .into_iter()
+        .filter(|&panel| !areas.panel(panel).is_empty())
+    {
         draw_panel(frame, app, panel, areas.panel(panel));
     }
     for pane in PaneId::ALL {
@@ -3378,6 +3406,33 @@ mod tests {
         assert!(stash.ends_with("─0 of 0─╯"), "{stash}");
         let status = bottom_border(&rows, app.areas().panel(Panel::Status));
         assert!(!status.contains(" of "), "{status}");
+        Ok(())
+    }
+
+    #[test]
+    fn draws_nothing_of_the_windows_a_screen_mode_hides() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut app = app_with_file(*b"MM", 120, 40);
+        for mode in [ScreenMode::Half, ScreenMode::Full] {
+            app.screen_mode = mode;
+            let rows = screen(&app, 120, 40)?;
+            let files = app.areas().panel(Panel::Files);
+            let border = bottom_border(&rows, files);
+            assert!(border.ends_with("─1 of 1─╯"), "{mode:?}: {border}");
+            let right_edge: String = rows
+                .iter()
+                .skip(usize::from(files.y + 1))
+                .take(usize::from(files.height.saturating_sub(2)))
+                .filter_map(|row| {
+                    row.chars()
+                        .nth(usize::from(files.right().saturating_sub(1)))
+                })
+                .collect();
+            assert!(
+                right_edge.chars().all(|edge| edge == '│'),
+                "{mode:?}: {right_edge}"
+            );
+        }
         Ok(())
     }
 

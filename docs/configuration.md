@@ -43,6 +43,8 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | `gui.expandFocusedMainPane` | `true` | Makes the focused diff pane taller than the other, when they are one above the other. |
 | `gui.expandedMainPaneWeight` | `2` | How many times taller. |
 | `gui.splitDiff` | `auto` | `always` shows both panes even when one has no changes. |
+| `gui.screenMode` | `normal` | The [screen mode](getting-started.md#move-around) to start in: `normal`, `half` or `full`. `--screen-mode`, or `-sm`, overrides it. |
+| `gui.enlargedSideViewLocation` | `left` | Where the half screen mode puts the focused side panel. `top` puts it above the diff, a third of the height. |
 | `gui.showPanelJumps` | `true` | Shows each panel's number in its title. |
 | `gui.switchTabsWithPanelJumpKeys` | `false` | Makes a panel's number go to its next tab when the panel has focus. |
 | `gui.showCommandLog` | `true` | Shows the [command log](using/command-log.md). |
@@ -195,7 +197,7 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 
 | Section | Names |
 |---------|-------|
-| `universal` | `quit`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `extrasMenu`, `startSearch`, `nextMatch`, `prevMatch` |
+| `universal` | `quit`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `extrasMenu`, `startSearch`, `nextMatch`, `prevMatch` |
 | `files` | `toggleTreeView`, `collapseAll`, `expandAll`, `commitChanges`, `commitChangesWithoutHook`, `amendLastCommit`, `commitChangesWithEditor`, `fetch`, `stashAllChanges`, `viewStashOptions`, `viewResetOptions`, `openMergeOptions`, `toggleStagedAll`, `confirmDiscard` |
 | `branches` | `checkoutBranchByName`, `checkoutPreviousBranch`, `renameBranch`, `pushTag`, `fetchRemote`, `fastForward`, `rebaseBranch`, `mergeIntoCurrentBranch`, `setUpstream`, `createPullRequest`, `viewPullRequestOptions`, `copyPullRequestURL`, `openPullRequestInBrowser`, `submitReview` |
 | `commits` | `tagCommit`, `squashDown`, `markCommitAsFixup`, `pickCommit`, `renameCommit`, `renameCommitWithEditor`, `setFixupMessage`, `createFixupCommit`, `squashAboveCommits`, `moveDownCommit`, `moveUpCommit`, `amendToCommit`, `startInteractiveRebase`, `markCommitAsBaseForRebase`, `cherryPickCopy`, `pasteCommits`, `resetCherryPick`, `revertCommit`, `viewResetOptions`, `resetCommitAuthor`, `openPullRequestInBrowser` |
