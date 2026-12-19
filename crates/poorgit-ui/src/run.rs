@@ -212,7 +212,7 @@ async fn event_loop(
                             parents.push(runner.commands.workdir().to_owned());
                         }
                         let name = repo_name(&opened);
-                        runner.open(opened);
+                        runner.open(opened, &app.config.git);
                         app = App::new(name, app.config.clone(), app.background);
                         app.capabilities = runner.session.capabilities();
                         app.parent_repos = parents;
@@ -315,7 +315,8 @@ const LOADING_DELAY: Duration = Duration::from_millis(200);
 /// What effects run against.
 struct Runner {
     session: Session,
-    /// What the sessions of the repositories opened in turn work by.
+    /// What the sessions of the repositories opened in turn work by, but for the git config,
+    /// which `open` is given as the app has it then.
     settings: Settings,
     fetched: FetchTimes,
     /// The repository's commands, to make without waiting for it while it is busy, as it is
@@ -401,14 +402,18 @@ impl Runner {
         }
     }
 
-    /// Puts `repo` in place of the repository open, whose late messages are dropped.
-    fn open(&mut self, repo: Repo) {
+    /// Puts `repo` in place of the repository open, whose late messages are dropped. Its session
+    /// works by `git`, the config as it is now, with the diff options changed since startup.
+    fn open(&mut self, repo: Repo, git: &config::Git) {
         self.commands = repo.commands();
         self.sender = self.sender.next();
         self.pending = Arc::default();
         self.session = open_session(
             repo,
-            self.settings.clone(),
+            Settings {
+                git: git.clone(),
+                ..self.settings.clone()
+            },
             self.fetched.clone(),
             &self.sender,
             self.os.clone(),
@@ -427,18 +432,6 @@ impl Runner {
     fn run(&mut self, effect: Effect) {
         match effect {
             Effect::Core(command) => self.session.send(command),
-            Effect::DiffOptions {
-                context,
-                ignore_whitespace,
-            } => {
-                let git = &mut self.settings.git;
-                git.diff_context_size = context;
-                git.ignore_whitespace_in_diff_view = ignore_whitespace;
-                self.session.send(Command::SetDiffOptions {
-                    context,
-                    ignore_whitespace,
-                });
-            }
             Effect::Autoscroll(tick) => {
                 self.send_after(tick.after, Message::Autoscroll(tick.generation))
             }
@@ -693,15 +686,6 @@ fn open_session(
     let sender = sender.clone();
     Session::open(repo, settings, fetched, move |event| {
         let message = match event {
-            CoreEvent::FileWritten(result) => {
-                if let Err(error) = result {
-                    send(&sender, Message::Notice(error));
-                }
-                Message::Refresh
-            }
-            CoreEvent::ConflictResolved(result) => {
-                Message::Core(CoreEvent::Staged(result.map(|()| Vec::new())))
-            }
             CoreEvent::TerminalRequested(command) => {
                 if sender.terminal.send((sender.repo, command)).is_err() {
                     // UI already exited.
@@ -1128,6 +1112,8 @@ mod tests {
             op: RebaseOp::Step(operation, OperationStep::Continue),
             result: conflicts(operation),
         }));
+        // As the session does after a rebase it ran.
+        effects.push(Effect::Core(Command::Refresh));
         app.popup = None;
         let mut asked = Vec::new();
         let mut resolved = false;
@@ -1226,8 +1212,13 @@ mod tests {
             (answered(true), Ok(())),
         ] {
             runner.run(effect);
-            let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
-            let (_, message) = message.await?.context("the runner went away")?;
+            let message = loop {
+                let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
+                match message.await?.context("the runner went away")? {
+                    (_, Message::Core(CoreEvent::Refreshed(_))) => {}
+                    (_, message) => break message,
+                }
+            };
             assert!(
                 matches!(&message, Message::Core(CoreEvent::BranchDone { op, result }) if *op == checkout && *result == expected),
                 "{message:?}"
@@ -1323,18 +1314,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keeps_changed_diff_options_in_a_repository_opened_next() -> Result<()> {
+    async fn renders_with_the_context_the_request_asks_for() -> Result<()> {
         let before: String = (1..=9).map(|line| format!("{line}\n")).collect();
         let after = before.replace("5\n", "five\n");
-        let (_first, repo) = repo_with(&before, &after)?;
+        let (_dir, repo) = repo_with(&before, &after)?;
         let (channel, mut messages) = mpsc::unbounded_channel();
         let mut runner = runner_sending(repo, channel);
-        runner.run(Effect::DiffOptions {
-            context: 1,
-            ignore_whitespace: false,
-        });
-        let (_next, repo) = repo_with(&before, &after)?;
-        runner.open(repo);
 
         let request = DiffRequest {
             path: "file1".into(),

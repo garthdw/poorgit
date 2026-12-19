@@ -430,6 +430,32 @@ pub enum Event {
     },
 }
 
+impl Event {
+    /// Whether the command it answers may have changed the repository, which the session then
+    /// reads again: even a failure may have done part of its work. One held back for what it would
+    /// lose changed nothing.
+    fn changed_repository(&self) -> bool {
+        match self {
+            Self::Staged(_)
+            | Self::StagedAll(_)
+            | Self::BranchDone { .. }
+            | Self::WorktreeAdded { .. }
+            | Self::FileWritten(_)
+            | Self::ConflictResolved(_)
+            | Self::Synced { .. }
+            | Self::TagDone { .. }
+            | Self::RemoteDone { .. }
+            | Self::Committed { .. }
+            | Self::Undone { .. } => true,
+            Self::Discarded { result, .. } | Self::StashDone { result, .. } => {
+                !matches!(result, Ok(losses) if !losses.is_empty())
+            }
+            Self::Rebased { result, .. } => !matches!(result, Err(RebaseFailure::WouldLose(_))),
+            _ => false,
+        }
+    }
+}
+
 /// Which optional subsystems a session has enabled: both compiled in and turned on in settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Capabilities {
@@ -958,7 +984,7 @@ impl Session {
                         tab_width: shared.tab_width,
                         wrap: request.wraps(shared.wrap_diffs),
                         background: shared.background,
-                        diff_context: git.diff_context_size,
+                        diff_context: request.context,
                     };
                     let on_update = {
                         // Weak, since `shared.renders` owns the render that keeps this: dropping
@@ -1191,14 +1217,23 @@ impl Shared {
     /// Runs `job` off the runtime's threads, and tells the frontend what it gives.
     fn spawn(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
-        tokio::task::spawn_blocking(move || (shared.on_event)(job(&shared)));
+        tokio::task::spawn_blocking(move || shared.tell(job(&shared)));
     }
 
     /// As `spawn`, on a thread of its own, unlike tokio's blocking pool, which quitting would
     /// wait for: for what can take as long as the network.
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
-        std::thread::spawn(move || (shared.on_event)(job(&shared)));
+        std::thread::spawn(move || shared.tell(job(&shared)));
+    }
+
+    /// Tells the frontend `event`, then what the repository has become if it changed.
+    fn tell(self: &Arc<Self>, event: Event) {
+        let changed = event.changed_repository();
+        (self.on_event)(event);
+        if changed {
+            self.refresh();
+        }
     }
 
     /// Runs `job`, telling the frontend that a hook runs and how it went, if `hooked`.
@@ -1583,6 +1618,7 @@ mod tests {
             let staged = next(&mut events).await?;
             assert!(matches!(staged, Event::Staged(Ok(_))), "{staged:?}");
             assert_eq!(index(&dir)?, in_index);
+            refreshed(&mut events).await?;
         }
         Ok(())
     }
@@ -1644,16 +1680,20 @@ mod tests {
             "{discarded:?}"
         );
         assert_eq!(std::fs::read_to_string(dir.path().join("file1"))?, "one\n");
+        refreshed(&mut events).await?;
         Ok(())
     }
 
+    /// The result of a change to the branches, after which the session refreshes.
     async fn branch_done(
         events: &mut UnboundedReceiver<Event>,
     ) -> Result<Result<(), BranchFailure>> {
-        match next(events).await? {
-            Event::BranchDone { result, .. } => Ok(result),
+        let result = match next(events).await? {
+            Event::BranchDone { result, .. } => result,
             event => anyhow::bail!("{event:?} rather than a branch change"),
-        }
+        };
+        refreshed(events).await?;
+        Ok(result)
     }
 
     fn head(dir: &tempfile::TempDir) -> Result<String> {
@@ -1899,23 +1939,27 @@ mod tests {
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
         session.send(Command::LoadConflicts("file1".into()));
-        match next(&mut events).await? {
+        let text = match next(&mut events).await? {
             Event::ConflictsLoaded { path, result } => {
                 assert_eq!(path, "file1");
-                let text = result.map_err(anyhow::Error::msg)?;
-                assert!(text.contains("<<<<<<<"), "{text}");
+                result.map_err(anyhow::Error::msg)?
             }
             event => anyhow::bail!("{event:?} rather than conflicts"),
-        }
+        };
+        assert!(text.contains("<<<<<<<"), "{text}");
 
+        // Still conflicted, as the refresh after it would stage a file with no markers left.
+        let content = format!("edited\n{text}");
         session.send(Command::WriteFile {
             path: "file1".into(),
-            content: "resolved\n".into(),
+            content: content.clone(),
         });
         assert!(matches!(
             next(&mut events).await?,
             Event::FileWritten(Ok(()))
         ));
+        refreshed(&mut events).await?;
+        assert_eq!(std::fs::read_to_string(dir.path().join("file1"))?, content);
 
         session.send(Command::MergeFile {
             path: "file1".into(),
@@ -1926,6 +1970,7 @@ mod tests {
             Event::ConflictResolved(Ok(()))
         ));
         assert_eq!(index(&dir)?, "ours\n");
+        refreshed(&mut events).await?;
 
         std::fs::write(dir.path().join("file1"), "edited\n")?;
         session.send(Command::FindUnstaged(Operation::Merge));
@@ -2018,6 +2063,7 @@ mod tests {
             }
             event => anyhow::bail!("{event:?} rather than a sync result"),
         }
+        refreshed(&mut events).await?;
 
         session.send(Command::Sync(SyncOp::Fetch));
         match next(&mut events).await? {
@@ -2053,6 +2099,7 @@ mod tests {
             next(&mut events).await?,
             Event::StashDone { op, result: Ok(losses) } if op == push && losses.is_empty()
         ));
+        refreshed(&mut events).await?;
 
         // Recreate the file as ignored so applying the stash would overwrite it.
         std::fs::write(dir.path().join(".git/info/exclude"), "ignored\n")?;
@@ -2113,6 +2160,7 @@ mod tests {
             Event::TagDone { op, result: Ok(()) } if op == create
         ));
         assert_eq!(git(dir.path(), &["tag", "--list"])?, "v1.0\n");
+        refreshed(&mut events).await?;
 
         let delete = TagOp::Delete("v1.0".into());
         session.send(Command::Tag(delete.clone()));
@@ -2138,6 +2186,7 @@ mod tests {
             next(&mut events).await?,
             Event::RemoteDone { op, result: Ok(()) } if op == add
         ));
+        refreshed(&mut events).await?;
         assert_eq!(
             git(dir.path(), &["remote", "get-url", "origin"])?.trim(),
             "https://example.com/one.git"
@@ -2153,6 +2202,7 @@ mod tests {
             next(&mut events).await?,
             Event::RemoteDone { op, result: Ok(()) } if op == edit
         ));
+        refreshed(&mut events).await?;
         assert_eq!(
             git(dir.path(), &["remote", "get-url", "upstream"])?.trim(),
             "https://example.com/two.git"
@@ -2481,6 +2531,7 @@ mod tests {
             next(&mut events).await?,
             Event::Committed { op, result: Ok(()) } if op == commit
         ));
+        refreshed(&mut events).await?;
         assert_eq!(
             git(dir.path(), &["log", "-1", "--format=%s"])?.trim(),
             "update file1"
@@ -2499,6 +2550,7 @@ mod tests {
                 result: Ok(()),
             }
         ));
+        refreshed(&mut events).await?;
 
         git(dir.path(), &["config", "tag.gpgSign", "true"])?;
         let tag = TagOp::Create {
@@ -2516,6 +2568,7 @@ mod tests {
             next(&mut events).await?,
             Event::TagDone { op, result: Ok(()) } if op == tag
         ));
+        refreshed(&mut events).await?;
 
         git(dir.path(), &["config", "commit.gpgSign", "true"])?;
         let head = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
