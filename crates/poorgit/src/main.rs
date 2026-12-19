@@ -27,18 +27,27 @@ struct Args {
     path: PathBuf,
 }
 
+/// The value `arg` gives the option it names, if it is one of `names`: in the next argument, or
+/// after an `=`.
+fn option_value(
+    arg: &OsStr,
+    names: &[&str],
+    args: &mut impl Iterator<Item = OsString>,
+) -> Option<OsString> {
+    names
+        .iter()
+        .find_map(|name| match arg.as_bytes().strip_prefix(name.as_bytes())? {
+            [] => Some(args.next().unwrap_or_default()),
+            [b'=', value @ ..] => Some(OsStr::from_bytes(value).to_owned()),
+            _ => None,
+        })
+}
+
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Args> {
     let mut config_dir = None;
     let mut path = None;
     while let Some(arg) = args.next() {
-        let dir = ["--use-config-dir", "-ucd"].iter().find_map(|option| {
-            match arg.as_bytes().strip_prefix(option.as_bytes())? {
-                [] => Some(args.next().unwrap_or_default()),
-                [b'=', dir @ ..] => Some(OsStr::from_bytes(dir).to_owned()),
-                _ => None,
-            }
-        });
-        match dir {
+        match option_value(&arg, &["--use-config-dir", "-ucd"], &mut args) {
             Some(dir) if !dir.is_empty() => config_dir = Some(dir.into()),
             None if path.is_none() => path = Some(arg.into()),
             _ => bail!(USAGE),

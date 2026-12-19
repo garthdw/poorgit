@@ -1269,16 +1269,22 @@ impl App {
         effects
     }
 
+    /// Keeps the files' selection in view, and renders the diff again to its pane's new size,
+    /// once the windows have moved.
+    fn relaid_out(&mut self) -> Vec<Effect> {
+        let rows = self.files.rows().len();
+        let height = self.panel_height(Panel::Files);
+        self.files_list.scroll_as_little(rows, height);
+        self.show_selected_diff()
+    }
+
     fn handle(&mut self, message: Message) -> Vec<Effect> {
         match message {
             Message::Key(key) => return self.key(&key),
             Message::Resize { width, height } => {
                 self.width = width;
                 self.height = height;
-                let rows = self.files.rows().len();
-                let height = self.panel_height(Panel::Files);
-                self.files_list.scroll_as_little(rows, height);
-                return self.show_selected_diff();
+                return self.relaid_out();
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
             // As lazygit's `PostFetchRefresh`.
