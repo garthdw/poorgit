@@ -20,6 +20,8 @@ The diff of the selected file shows its unstaged and staged changes in a pane ea
 
 Press `<tab>` to go to the staged pane, where `<space>` unstages. You can commit with `c` without leaving the diff.
 
+When the panes are one above the other, the one with focus is twice as tall as the other by default. The staged pane is never taller than its changes need. To keep the panes the same height, turn off [`gui.expandFocusedMainPane`](../configuration.md#panels-and-layout).
+
 ## Discard lines and hunks
 
 Press `d` to discard what you selected from the file on disk. Git has no copy of it, so poorgit asks first. To stop it asking, set [`gui.skipDiscardChangeWarning`](../configuration.md#questions-to-skip).

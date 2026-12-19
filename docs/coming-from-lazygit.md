@@ -26,6 +26,7 @@ poorgit skips lazygit's settings for features that it doesn't have, without a no
 | Setting | What it does |
 |---------|--------------|
 | [`git.path`](configuration.md#editor-and-programs) | The git to run. |
+| [`gui.expandFocusedMainPane`, `gui.expandedMainPaneWeight`](configuration.md#panels-and-layout) | Make the focused one of the stacked diff panes taller. |
 | [`agents`](using/agents.md#add-an-agent) | Commands to offer a comment on a diff to. |
 | [`selectedLineBgBlend`](diff-renderers.md#the-selection), in a diff renderer | How a selected row's colour mixes with the renderer's. |
 
