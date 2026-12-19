@@ -2253,13 +2253,17 @@ impl App {
                 None => {}
             }
         }
-        // The staged pane fits its content, so either pane may have grown, and each reads to its
-        // height.
-        for pane in PaneId::ALL {
-            let page = self.page(pane);
-            effects.extend(self.pane(pane).read_more(page));
-        }
+        // The staged pane fits its content, so either pane may have grown.
+        effects.extend(self.read_to_pane_heights());
         effects
+    }
+
+    /// Reads further into each pane's rendering, for a pane that has grown.
+    fn read_to_pane_heights(&self) -> Vec<Effect> {
+        PaneId::ALL
+            .into_iter()
+            .flat_map(|pane| self.pane(pane).read_more(self.page(pane)))
+            .collect()
     }
 
     pub fn pane(&self, pane: PaneId) -> &DiffPane {
