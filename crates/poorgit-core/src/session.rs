@@ -984,7 +984,7 @@ impl Session {
                         tab_width: shared.tab_width,
                         wrap: request.wraps(shared.wrap_diffs),
                         background: shared.background,
-                        diff_context: git.diff_context_size,
+                        diff_context: request.context,
                     };
                     let on_update = {
                         // Weak, since `shared.renders` owns the render that keeps this: dropping
