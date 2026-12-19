@@ -108,6 +108,10 @@ pub struct Gui {
     pub expand_focused_main_pane: bool,
     /// The focused stacked diff pane's share of the height against the other's 1.
     pub expanded_main_pane_weight: u16,
+    /// The screen mode poorgit starts in.
+    pub screen_mode: ScreenMode,
+    /// Where the focused side panel goes in the half screen mode.
+    pub enlarged_side_view_location: EnlargedSideViewLocation,
     /// Whether titles start with the key that focuses them, such as `[1]`.
     pub show_panel_jumps: bool,
     /// Whether a panel's jump key, pressed in the panel, goes to its next tab.
@@ -220,6 +224,8 @@ impl Default for Gui {
             expanded_side_panel_weight: 2,
             expand_focused_main_pane: true,
             expanded_main_pane_weight: 2,
+            screen_mode: ScreenMode::Normal,
+            enlarged_side_view_location: EnlargedSideViewLocation::Left,
             show_panel_jumps: true,
             switch_tabs_with_panel_jump_keys: false,
             show_command_log: true,
@@ -285,6 +291,61 @@ pub enum FilterMode {
     Substring,
     /// The items with its letters in order, the best match first.
     Fuzzy,
+}
+
+/// How much of the screen the focused window takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ScreenMode {
+    /// The side panels and the main window side by side.
+    #[default]
+    Normal,
+    /// The focused side panel alone, sharing the screen with the main window; or the main window
+    /// alone, while a diff has focus.
+    Half,
+    /// The focused side panel, or the focused diff pane, alone on the screen.
+    Full,
+}
+
+impl ScreenMode {
+    /// The mode `universal.nextScreenMode` goes to.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Half,
+            Self::Half => Self::Full,
+            Self::Full => Self::Normal,
+        }
+    }
+
+    /// The mode `universal.prevScreenMode` goes to.
+    pub fn previous(self) -> Self {
+        match self {
+            Self::Normal => Self::Full,
+            Self::Half => Self::Normal,
+            Self::Full => Self::Half,
+        }
+    }
+
+    /// The mode `--screen-mode` names.
+    pub fn from_arg(arg: &str) -> Option<Self> {
+        match arg {
+            "normal" => Some(Self::Normal),
+            "half" => Some(Self::Half),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+/// Where the half screen mode puts the focused side panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum EnlargedSideViewLocation {
+    /// On the left, half the width.
+    #[default]
+    Left,
+    /// Above the main window, a third of the height.
+    Top,
 }
 
 /// How the staged and unstaged panes share the main window when both show.

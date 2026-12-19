@@ -22,6 +22,7 @@ These notes are for people who change poorgit. They record why each area works a
 - [Upstreams](upstreams.md): pushing and divergence.
 - [Pull requests](pull-requests.md): fetching them, and the URLs of hosting services.
 - [Filtering and searching](search.md): lists, commits and diffs.
+- [Layout](layout.md): how the windows share the screen, and the screen modes.
 - [Command log](command-log.md): what it records.
 - [Popups](popups.md): those that open on their own.
 - [Agents](agents.md): finding coding agents, and giving them comments.

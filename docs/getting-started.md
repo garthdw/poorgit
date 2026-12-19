@@ -28,6 +28,7 @@ The panels on the left show the status, files, branches, commits and stash. The 
 - Press `[` and `]` to change a panel's tab, such as from commits to the reflog.
 - Press `<enter>` to open what you selected, and `<esc>` to go back.
 - Press `?` to list the keys that work where you are.
+- Press `+` to give what has focus more of the screen, and again for all of it. A third `+`, or `_`, goes back.
 
 The mouse works too: click a row to select it, and scroll a panel to move through it.
 

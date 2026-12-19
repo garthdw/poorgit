@@ -315,6 +315,21 @@
         }
       ]
     },
+    "EnlargedSideViewLocation": {
+      "description": "Where the half screen mode puts the focused side panel.",
+      "oneOf": [
+        {
+          "const": "left",
+          "description": "On the left, half the width.",
+          "type": "string"
+        },
+        {
+          "const": "top",
+          "description": "Above the main window, a third of the height.",
+          "type": "string"
+        }
+      ]
+    },
     "Features": {
       "additionalProperties": false,
       "description": "Optional subsystems that can be turned on or off at runtime.",
@@ -659,9 +674,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "enlargedSideViewLocation": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/EnlargedSideViewLocation",
+          "description": "Where the focused side panel goes in the half screen mode."
         },
         "expandFocusedMainPane": {
           "default": true,
@@ -742,9 +756,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "screenMode": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/ScreenMode",
+          "description": "The screen mode poorgit starts in."
         },
         "scrollHeight": {
           "default": 2,
@@ -1177,6 +1190,26 @@
       },
       "type": "object"
     },
+    "ScreenMode": {
+      "description": "How much of the screen the focused window takes.",
+      "oneOf": [
+        {
+          "const": "normal",
+          "description": "The side panels and the main window side by side.",
+          "type": "string"
+        },
+        {
+          "const": "half",
+          "description": "The focused side panel alone, sharing the screen with the main window; or the main window\nalone, while a diff has focus.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "The focused side panel, or the focused diff pane, alone on the screen.",
+          "type": "string"
+        }
+      ]
+    },
     "ScrollOffBehavior": {
       "description": "How a view scrolls as the selection steps towards its edge.",
       "oneOf": [
@@ -1532,9 +1565,7 @@
           "$ref": "#/$defs/Keybinding"
         },
         "nextScreenMode": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding"
         },
         "nextTab": {
           "$ref": "#/$defs/Keybinding"
@@ -1578,9 +1609,7 @@
           "$ref": "#/$defs/Keybinding"
         },
         "prevScreenMode": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding"
         },
         "prevTab": {
           "$ref": "#/$defs/Keybinding"

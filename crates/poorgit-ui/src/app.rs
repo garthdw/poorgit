@@ -7,7 +7,7 @@ use std::sync::Arc;
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Place, Via};
 use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
-    SplitDiff,
+    ScreenMode, SplitDiff,
 };
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
@@ -195,6 +195,8 @@ pub enum Action {
     /// Adds `by` lines of context to the diff, or takes them away if negative.
     ChangeContext(i32),
     ToggleWhitespace,
+    NextScreenMode,
+    PrevScreenMode,
     CommitChanges,
     CommitWithoutHooks,
     AmendLastCommit,
@@ -420,6 +422,8 @@ impl Action {
             Action::ChangeContext(by) if by > 0 => "Increase diff context size",
             Action::ChangeContext(_) => "Decrease diff context size",
             Action::ToggleWhitespace => "Toggle whitespace",
+            Action::NextScreenMode => "Next screen mode (normal/half/fullscreen)",
+            Action::PrevScreenMode => "Prev screen mode",
             Action::OpenCommitFiles => "View files",
             Action::CheckoutBranch | Action::CheckoutReflogCommit | Action::CheckoutCommitFile => {
                 "Checkout"
@@ -1054,6 +1058,10 @@ pub struct App {
     pub main_focused: bool,
     /// The diff pane with focus while `main_focused`.
     pub focused_pane: PaneId,
+    /// How much of the screen the focused side panel or diff takes.
+    pub screen_mode: ScreenMode,
+    /// The main window's width when the diff was last asked for.
+    diff_width: u16,
     /// A range being selected by dragging in a diff pane.
     pane_drag: Option<PaneDrag>,
     carry_on: Option<CarryOn>,
@@ -1111,6 +1119,8 @@ impl App {
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),
             forges,
             capabilities,
+            screen_mode: config.gui.screen_mode,
+            diff_width: 0,
             config,
             repo_name,
             head: None,
@@ -1239,6 +1249,14 @@ impl App {
         if self.popup.is_none() {
             self.popup_read = self.popups_opened;
             self.planned = None;
+        }
+        // Out of the normal screen mode, the windows move as focus does, and a diff is laid out
+        // to its pane's width: one on screen renders again once that has changed.
+        let shown = PaneId::ALL
+            .into_iter()
+            .any(|pane| self.pane_area(pane).is_some());
+        if shown && self.areas().main.width != self.diff_width {
+            effects.extend(self.show_selected_diff());
         }
         // As lazygit, a view left for another goes back to the start of its lines.
         if self.main_focused.then_some(self.focused_pane) != focused_pane {
@@ -2329,19 +2347,24 @@ impl App {
             }
     }
 
-    /// Where `pane` is drawn, if it is shown. A pane shown alone takes the whole main window. Two
-    /// side by side share it, the staged one on the right. Stacked, the staged one is below, the
-    /// focused one taller by `gui.expandedMainPaneWeight` under `gui.expandFocusedMainPane`, and
-    /// the staged one fitted to its content where that takes less than its share, so a few
-    /// staged lines leave the rest to the unstaged ones.
+    /// Where `pane` is drawn, if it is shown. A pane shown alone takes the whole main window, as
+    /// the focused one does in the full screen mode. Two side by side share it, the staged one on
+    /// the right. Stacked, the staged one is below, the focused one taller by
+    /// `gui.expandedMainPaneWeight` under `gui.expandFocusedMainPane`, and the staged one fitted
+    /// to its content where that takes less than its share, so a few staged lines leave the rest
+    /// to the unstaged ones. The full screen mode leaves a focused side panel the screen, and the
+    /// panes none.
     pub fn pane_area(&self, pane: PaneId) -> Option<Rect> {
         let section = self.areas().main;
-        if !self.shows(pane) {
+        if !self.shows(pane) || section.is_empty() {
             return None;
         }
         let other = pane.other();
         if !self.shows(other) {
             return Some(section);
+        }
+        if self.screen_mode == ScreenMode::Full && self.main_focused {
+            return (pane == self.focused_pane).then_some(section);
         }
         let (direction, sizes) = if self.side_by_side() {
             (Direction::Horizontal, [Size::Weight(1); 2])
@@ -2650,6 +2673,8 @@ impl App {
                 &universal.toggle_whitespace_in_diff_view,
                 Action::ToggleWhitespace,
             ),
+            (&universal.next_screen_mode, Action::NextScreenMode),
+            (&universal.prev_screen_mode, Action::PrevScreenMode),
         ];
         let jumps = universal_jumps(&keys.universal.jump_to_block);
         (focused, universal.into_iter().chain(jumps).collect())
@@ -3573,6 +3598,14 @@ impl App {
                 let mut effects = vec![self.diff_options()];
                 effects.extend(self.show_selected_diff());
                 return effects;
+            }
+            Action::NextScreenMode | Action::PrevScreenMode => {
+                self.screen_mode = if action == Action::NextScreenMode {
+                    self.screen_mode.next()
+                } else {
+                    self.screen_mode.previous()
+                };
+                return self.relaid_out();
             }
             Action::CycleDiffRenderersReverse => {
                 let renderers = self.config.git.diff_renderers.len();
@@ -10609,6 +10642,7 @@ impl App {
     /// Renders the selected node's unstaged changes in the main pane and its staged ones in the
     /// secondary pane, those that are shown and aren't being rendered already.
     fn show_selected_diff(&mut self) -> Vec<Effect> {
+        self.diff_width = self.areas().main.width;
         match self.view(self.focused) {
             View::Commits | View::CommitFiles | View::Reflog | View::BranchCommits => {
                 return self.show_selected_commit();
@@ -10969,6 +11003,8 @@ impl App {
         view::areas(
             Rect::new(0, 0, self.width, self.height),
             self.focused,
+            self.main_focused || self.command_log.focused,
+            self.screen_mode,
             &self.config.gui,
             self.side_by_side(),
             self.command_log
@@ -11733,6 +11769,7 @@ pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use crate::selection::Blocks;
+    use poorgit_config::EnlargedSideViewLocation;
     use poorgit_git::RemoteTip;
     use poorgit_hosting::pull_request::{Remark, RemarkKind, ThreadState};
     use poorgit_term::Row;
@@ -12651,6 +12688,143 @@ pub mod tests {
             }),
             "got {effects:?}"
         );
+    }
+
+    #[test]
+    fn cycles_the_screen_mode() {
+        let mut app = empty_app();
+        assert_eq!(app.screen_mode, ScreenMode::Normal);
+        key(&mut app, "+");
+        assert_eq!(app.screen_mode, ScreenMode::Half);
+        key(&mut app, "+");
+        assert_eq!(app.screen_mode, ScreenMode::Full);
+        key(&mut app, "+");
+        assert_eq!(app.screen_mode, ScreenMode::Normal);
+        key(&mut app, "_");
+        assert_eq!(app.screen_mode, ScreenMode::Full);
+    }
+
+    #[test]
+    fn starts_in_the_configured_screen_mode() {
+        let mut config = Config::default();
+        config.gui.screen_mode = ScreenMode::Full;
+        assert_eq!(configured_app(config).screen_mode, ScreenMode::Full);
+    }
+
+    /// The width and height of each side panel, and of the main window.
+    fn sizes(app: &App) -> ([(u16, u16); 5], (u16, u16)) {
+        let areas = app.areas();
+        let size = |area: Rect| (area.width, area.height);
+        (
+            Panel::ALL.map(|panel| size(areas.panel(panel))),
+            size(areas.main),
+        )
+    }
+
+    #[test]
+    fn enlarges_the_focused_side_panel() {
+        let mut app = empty_app();
+        assert_eq!(app.focused, Panel::Files);
+        let hidden = (60, 0);
+        key(&mut app, "+");
+        let (panels, main) = sizes(&app);
+        assert_eq!(panels, [hidden, (60, 39), hidden, hidden, hidden]);
+        assert_eq!(main.0, 60, "half the width");
+        key(&mut app, "+");
+        let (panels, main) = sizes(&app);
+        assert_eq!(panels[Panel::Files.index()], (120, 39));
+        assert_eq!(main.0, 0, "the whole screen");
+        key(&mut app, "+");
+        let (panels, main) = sizes(&app);
+        assert_eq!(panels[Panel::Files.index()].0, 40, "back to normal");
+        assert_eq!(main.0, 80);
+    }
+
+    #[test]
+    fn puts_the_enlarged_side_panel_on_top_when_asked_to() {
+        let mut config = Config::default();
+        config.gui.enlarged_side_view_location = EnlargedSideViewLocation::Top;
+        let mut app = configured_app(config);
+        key(&mut app, "+");
+        let areas = app.areas();
+        assert_eq!(areas.panel(Panel::Files), Rect::new(0, 0, 120, 13));
+        assert_eq!((areas.main.y, areas.main.width), (13, 120));
+    }
+
+    #[test]
+    fn enlarges_the_focused_diff() {
+        let mut app = rendered_both_sides(Config::default(), 200);
+        key(&mut app, "0");
+        key(&mut app, "+");
+        let (panels, main) = sizes(&app);
+        assert!(panels.iter().all(|&(width, _)| width == 0), "{panels:?}");
+        assert_eq!(main.0, 120);
+        assert!(
+            app.pane_area(PaneId::Main).is_some() && app.pane_area(PaneId::Secondary).is_some(),
+            "both panes in half"
+        );
+        key(&mut app, "+");
+        let section = Some(app.areas().main);
+        assert_eq!(
+            (
+                app.pane_area(PaneId::Main),
+                app.pane_area(PaneId::Secondary)
+            ),
+            (section, None),
+            "the focused pane alone in full"
+        );
+        key(&mut app, "<tab>");
+        assert_eq!(
+            (
+                app.pane_area(PaneId::Main),
+                app.pane_area(PaneId::Secondary)
+            ),
+            (None, section)
+        );
+    }
+
+    #[test]
+    fn keeps_the_focused_command_log_in_view() {
+        let mut config = Config::default();
+        config.gui.screen_mode = ScreenMode::Full;
+        let mut app = configured_app(config);
+        app.command_log.focused = true;
+        let extras = app.areas().extras.map(|area| area.width);
+        assert_eq!(extras, Some(120), "the main window, with the log in it");
+    }
+
+    #[test]
+    fn renders_the_diff_again_as_focus_moves_the_windows() {
+        let mut config = Config::default();
+        config.gui.screen_mode = ScreenMode::Half;
+        let mut app = configured_app(config);
+        snapshot(&mut app, vec![file(b" M", "a")]);
+        key(&mut app, "@");
+        let effects = key(&mut app, "f");
+        assert!(app.command_log.focused);
+        assert_eq!(renders(&effects), [], "the log hides the diff");
+        let effects = key(&mut app, "<esc>");
+        assert_eq!(renders(&effects), [], "back to the width it was");
+
+        key(&mut app, "0");
+        key(&mut app, "@");
+        key(&mut app, "f");
+        let effects = key(&mut app, "<esc>");
+        let width = app
+            .pane_area(PaneId::Main)
+            .map(|area| view::inner(area).width);
+        assert_eq!(width, Some(58), "beside the files again");
+        assert_eq!(Some(render_into(&effects, PaneId::Main).columns), width);
+    }
+
+    #[test]
+    fn renders_the_diff_again_at_its_new_width() {
+        let (mut app, _) = app_with(vec![file(b"MM", "a")]);
+        let effects = key(&mut app, "+");
+        let width = app
+            .pane_area(PaneId::Main)
+            .map(|area| view::inner(area).width);
+        assert_eq!(Some(render_into(&effects, PaneId::Main).columns), width);
     }
 
     #[test]

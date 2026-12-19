@@ -1,0 +1,23 @@
+---
+title: Layout
+description: How the windows share the screen, and the screen modes.
+page_type: concept
+weight: 125
+---
+
+# Layout
+
+`view::areas` is lazygit's `GetWindowDimensions`: the side panels and the main window share the width by weight, and `view::split` hands out a weight's remainder a cell at a time as boxlayout does, so the sizes match lazygit's to the cell. `App::pane_area` lays the diff panes out inside the main window; [Diff renderers](diff-renderers.md#the-panes-heights) has how they share it.
+
+## Screen modes
+
+`+` and `_` cycle the normal, half and full screen modes, as lazygit's `ScreenModeActions`. The mode starts as `gui.screenMode`, or `--screen-mode` over it, and lives in the `App`, not the config, so a mode left behind isn't saved.
+
+- With a side panel focused, the half mode gives it half the width, as lazygit's `getMidSectionWeights`, or under `gui.enlargedSideViewLocation: top` a third of the height above the main window, as its portrait mode. The full mode gives it the screen. Either way the other side panels take no room, as its `fullHeightBox`.
+- With a diff pane or the command log focused, both modes leave the side panels no room. lazygit counts its extras window as a side window here, which the full mode hides while it has focus; poorgit counts the log with the main window it sits in.
+- With a diff pane focused, the full mode shows it alone, as the fork's `mainSectionChildren`, so `pane_area` gives the other none while `App::shows` still holds for it: it keeps its rendering, and `<tab>` shows it again without rendering it.
+- A side panel or main window left no room is an empty `Rect`. `view::draw` skips empty panels, and `pane_area` and `Areas::extras` give none for an empty main window, since a list's footer or a scrollbar is drawn a cell in from the edge and would land on the border of the window beside it. An empty `Rect` takes no clicks.
+
+A mode change moves the windows as a resize does, through `App::relaid_out`. The diff renders again at its pane's new width, which a renderer that lays its output out to the width, or git's diffstat, needs, as the fork's `stat_follows_a_screen_mode_change` test pins down. Out of the normal mode, focus moving between a side panel and the main window moves the windows too, wherever the focus comes from. `App::update` renders the diff again once the main window's width differs from `diff_width`, its width when the diff was last asked for, while a pane is on screen. The command log, focused, takes the panes' room, so moving in and out of it renders nothing unless the width the panes come back to has changed. A render asked for twice at the same size, as a resize's is, starts once.
+
+lazygit also widens the commits and branches lists in the half and full modes, with author and date columns and `git.log.showGraph: when-maximised`. poorgit doesn't yet.

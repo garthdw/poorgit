@@ -56,6 +56,8 @@ fn refuses_arguments_it_cannot_place() -> Result<()> {
         &["--use-config-dir"][..],
         &["--use-config-dir="],
         &["-ucd", ""],
+        &["--screen-mode"],
+        &["-sm=huge"],
         &["one", "two"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_poorgit"))
@@ -64,7 +66,10 @@ fn refuses_arguments_it_cannot_place() -> Result<()> {
         let stderr = String::from_utf8(output.stderr)?;
         assert!(!output.status.success());
         assert!(
-            stderr.contains("usage: poorgit [--version | [--use-config-dir <dir>] [path]]"),
+            stderr.contains(
+                "usage: poorgit [--version | [--use-config-dir <dir>] \
+                 [--screen-mode normal|half|full] [path]]"
+            ),
             "{args:?}: {stderr}"
         );
     }
