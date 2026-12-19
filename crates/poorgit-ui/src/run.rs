@@ -693,15 +693,6 @@ fn open_session(
     let sender = sender.clone();
     Session::open(repo, settings, fetched, move |event| {
         let message = match event {
-            CoreEvent::FileWritten(result) => {
-                if let Err(error) = result {
-                    send(&sender, Message::Notice(error));
-                }
-                Message::Refresh
-            }
-            CoreEvent::ConflictResolved(result) => {
-                Message::Core(CoreEvent::Staged(result.map(|()| Vec::new())))
-            }
             CoreEvent::TerminalRequested(command) => {
                 if sender.terminal.send((sender.repo, command)).is_err() {
                     // UI already exited.
@@ -1128,6 +1119,8 @@ mod tests {
             op: RebaseOp::Step(operation, OperationStep::Continue),
             result: conflicts(operation),
         }));
+        // As the session does after a rebase it ran.
+        effects.push(Effect::Core(Command::Refresh));
         app.popup = None;
         let mut asked = Vec::new();
         let mut resolved = false;
@@ -1226,8 +1219,13 @@ mod tests {
             (answered(true), Ok(())),
         ] {
             runner.run(effect);
-            let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
-            let (_, message) = message.await?.context("the runner went away")?;
+            let message = loop {
+                let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
+                match message.await?.context("the runner went away")? {
+                    (_, Message::Core(CoreEvent::Refreshed(_))) => {}
+                    (_, message) => break message,
+                }
+            };
             assert!(
                 matches!(&message, Message::Core(CoreEvent::BranchDone { op, result }) if *op == checkout && *result == expected),
                 "{message:?}"
