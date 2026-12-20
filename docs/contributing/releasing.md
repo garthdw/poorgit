@@ -7,7 +7,7 @@ weight: 70
 
 # Make a release
 
-Publishing a GitHub release starts the `release` workflow. It builds the binaries, attaches them to the release, and updates the formula in `garthdw/homebrew-tap`.
+Publishing a GitHub release starts the `release` workflow. It builds the binaries, attaches them to the release, and updates the formula in `garthdw/homebrew-tap`. It also starts the `docs` workflow, which publishes the docs site from the release's tag.
 
 ## Prerequisites
 

@@ -3,7 +3,7 @@ name: docs
 on:
   pull_request:
     # What `scripts/docs` reads, and the script itself.
-    paths: &paths
+    paths:
       - docs/**
       - docs-site/**
       - "*.md"
@@ -13,9 +13,10 @@ on:
       - scripts/docs
       - scripts/check_docs_links.py
       - .github/workflows/docs.yml
-  push:
-    branches: [main]
-    paths: *paths
+  # The site describes the latest release, so it changes only when one is published.
+  # To fix a page between releases, run the workflow by hand on a tag or branch.
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -56,7 +57,8 @@ jobs:
   publish:
     needs: build
     # GitHub Pages sites are public, even those of a private repository.
-    if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
+    # A prerelease leaves the site on the latest release.
+    if: ${{ github.event_name != 'pull_request' && !github.event.repository.private && !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
