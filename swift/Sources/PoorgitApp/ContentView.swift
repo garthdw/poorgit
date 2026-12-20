@@ -13,7 +13,11 @@ struct ContentView: View {
                     CommitHeaderView(detail: detail)
                     Divider()
                     HSplitView {
-                        CommitFilesView(detail: detail, onSelect: model.selectCommitFile)
+                        CommitFilesView(
+                            detail: detail,
+                            onSelect: model.selectCommitFile,
+                            onToggleDirectory: model.toggleCommitDirectory
+                        )
                             .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
                         diffView
                     }
@@ -99,23 +103,9 @@ struct ContentView: View {
 
     private func fileRowView(_ row: FfiFileRow) -> some View {
         HStack(spacing: 6) {
-            Spacer()
-                .frame(width: CGFloat(row.depth) * 16)
-
-            // Files keep the chevron's slot empty so their checkbox lines up under the folder icon.
-            Group {
-                if row.isDir {
-                    Button {
-                        model.toggleDirectory(path: row.path)
-                    } label: {
-                        Image(systemName: row.isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
+            TreeDisclosure(depth: row.depth, isDir: row.isDir, isExpanded: row.isExpanded) {
+                model.toggleDirectory(path: row.path)
             }
-            .frame(width: 12)
 
             if row.isDir {
                 Image(systemName: "folder")
@@ -239,5 +229,31 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
         .background(.background)
+    }
+}
+
+/// A file tree row's indent, and its directory's chevron. Files keep the chevron's slot empty so
+/// their icon lines up under the directory's.
+struct TreeDisclosure: View {
+    let depth: UInt32
+    let isDir: Bool
+    let isExpanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        Spacer()
+            .frame(width: CGFloat(depth) * 16)
+
+        Group {
+            if isDir {
+                Button(action: onToggle) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(width: 12)
     }
 }
