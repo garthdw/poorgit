@@ -56,7 +56,7 @@ final class PoorgitModel {
         do {
             let newSession = try CoreSession.open(repoPath: repoPath, listener: bridge)
             self.session = newSession
-            newSession.refresh()
+            newSession.send(command: .refresh)
         } catch {
             self.errorMessage = error.localizedDescription
             self.statusMessage = nil
@@ -75,43 +75,39 @@ final class PoorgitModel {
     }
 
     func refresh() {
-        session?.refresh()
+        session?.send(command: .refresh)
     }
 
     func loadAllCommits() {
-        session?.loadAllCommits()
+        session?.send(command: .loadAllCommits)
     }
 
     func toggleStaged(path: String) {
-        do {
-            try session?.toggleStaged(path: path)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        session?.send(command: .toggleStaged(path: path))
     }
 
     func stageAll() {
-        session?.stageAll()
+        session?.send(command: .stageAll)
     }
 
     func toggleTreeView() {
         showTree.toggle()
-        session?.toggleTreeView()
+        session?.send(command: .toggleTreeView)
     }
 
     func toggleDirectory(path: String) {
-        session?.toggleDirectory(path: path)
+        session?.send(command: .toggleDirectory(path: path))
     }
 
     func checkoutBranch(name: String) {
-        session?.checkoutBranch(name: name)
+        session?.send(command: .branch(op: .checkout(name)))
     }
 
     func commit() {
         let summary = commitSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else { return }
         let description = commitDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        session?.commit(summary: summary, description: description.isEmpty ? nil : description)
+        session?.send(command: .commit(op: .commit(summary: summary, description: description, skipHooks: false)))
         commitSummary = ""
         commitDescription = ""
     }
@@ -121,13 +117,14 @@ final class PoorgitModel {
         commitDetail = nil
         diffTitle = staged ? "\(path) (staged)" : path
         resetDiff(key: "file:\(staged):\(path)")
-        session?.requestDiffFile(path: path, staged: staged, columns: 100, rows: Self.diffPageRows)
+        session?.send(command: .diffFile(path: path, staged: staged, columns: 100, rows: Self.diffPageRows))
     }
 
     func selectCommit(commit: FfiCommit) {
         selection = .commit(hash: commit.hash)
         commitDetail = CommitDetail(commit: commit)
-        session?.loadCommit(hash: commit.hash)
+        session?.send(command: .loadCommitMessage(hash: commit.hash))
+        session?.send(command: .loadCommitFiles(hash: commit.hash))
         showCommitDiff(path: nil)
     }
 
@@ -137,7 +134,7 @@ final class PoorgitModel {
     }
 
     func toggleCommitDirectory(path: String) {
-        session?.toggleCommitDirectory(path: path)
+        session?.send(command: .toggleCommitDirectory(path: path))
     }
 
     private func showCommitDiff(path: String?) {
@@ -146,22 +143,18 @@ final class PoorgitModel {
         if let path {
             diffTitle = path
             resetDiff(key: "commit:\(commit.hash):\(path)")
-            do {
-                try session?.requestDiffCommitFile(hash: commit.hash, path: path, columns: 100, rows: Self.diffPageRows)
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            session?.send(command: .diffCommitFile(hash: commit.hash, path: path, columns: 100, rows: Self.diffPageRows))
         } else {
             diffTitle = "\(commit.shortHash) — \(commit.subject)"
             resetDiff(key: "commit:\(commit.hash)")
-            session?.requestDiffCommit(hash: commit.hash, columns: 100, rows: Self.diffPageRows)
+            session?.send(command: .diffCommit(hash: commit.hash, columns: 100, rows: Self.diffPageRows))
         }
     }
 
     func readMoreDiff() {
         guard !diffDone else { return }
         diffRowsWanted = diffRows.count + Int(Self.diffPageRows) * 4
-        session?.readDiff(rows: UInt32(diffRowsWanted))
+        session?.send(command: .readDiff(rows: UInt32(diffRowsWanted)))
     }
 
     private func resetDiff(key: String) {
@@ -173,35 +166,42 @@ final class PoorgitModel {
         diffRowsWanted = Int(Self.diffPageRows) * 4
     }
 
-    fileprivate func applySnapshot(_ snapshot: FfiSnapshot) {
-        self.snapshot = snapshot
-        self.statusMessage = nil
-    }
-
-    fileprivate func applyDiffUpdate(_ update: FfiDiffUpdate) {
-        for row in update.rows {
-            diffRowsByIndex[row.index] = row
+    fileprivate func apply(_ event: FfiEvent) {
+        switch event {
+        case .refreshed(let snapshot):
+            self.snapshot = snapshot
+            statusMessage = nil
+        case .started(let action):
+            statusMessage = action
+        case .staged(let warnings):
+            if !warnings.isEmpty {
+                statusMessage = warnings.joined(separator: "; ")
+            }
+        case .stagedAll(let failure), .committed(_, let failure):
+            if let failure {
+                errorMessage = failure
+            }
+        case .branchDone(_, let failure):
+            if let failure {
+                errorMessage = String(describing: failure)
+            }
+        case .rendered(let update):
+            for row in update.rows {
+                diffRowsByIndex[row.index] = row
+            }
+            diffRows = diffRowsByIndex.keys.sorted().compactMap { diffRowsByIndex[$0] }
+            diffDone = update.done
+        case .renderNotice(let message):
+            statusMessage = message
+        case .commitMessageLoaded(let hash, let message):
+            guard commitDetail?.commit.hash == hash else { return }
+            commitDetail?.message = message
+        case .commitFilesLoaded(let files):
+            guard commitDetail?.commit.hash == files.hash else { return }
+            commitDetail?.files = files
+        case .failed(let message):
+            errorMessage = message
         }
-        diffRows = diffRowsByIndex.keys.sorted().compactMap { diffRowsByIndex[$0] }
-        diffDone = update.done
-    }
-
-    fileprivate func applyCommitMessage(hash: String, message: String) {
-        guard commitDetail?.commit.hash == hash else { return }
-        commitDetail?.message = message
-    }
-
-    fileprivate func applyCommitFiles(_ files: FfiCommitFiles) {
-        guard commitDetail?.commit.hash == files.hash else { return }
-        commitDetail?.files = files
-    }
-
-    fileprivate func applyStatus(_ message: String) {
-        self.statusMessage = message
-    }
-
-    fileprivate func applyError(_ message: String) {
-        self.errorMessage = message
     }
 }
 
@@ -212,39 +212,9 @@ private final class ListenerBridge: SessionListener, @unchecked Sendable {
         self.model = model
     }
 
-    func onSnapshot(snapshot: FfiSnapshot) {
+    func onEvent(event: FfiEvent) {
         Task { @MainActor [weak self] in
-            self?.model?.applySnapshot(snapshot)
-        }
-    }
-
-    func onDiffUpdate(update: FfiDiffUpdate) {
-        Task { @MainActor [weak self] in
-            self?.model?.applyDiffUpdate(update)
-        }
-    }
-
-    func onCommitMessage(hash: String, message: String) {
-        Task { @MainActor [weak self] in
-            self?.model?.applyCommitMessage(hash: hash, message: message)
-        }
-    }
-
-    func onCommitFiles(files: FfiCommitFiles) {
-        Task { @MainActor [weak self] in
-            self?.model?.applyCommitFiles(files)
-        }
-    }
-
-    func onStatus(message: String) {
-        Task { @MainActor [weak self] in
-            self?.model?.applyStatus(message)
-        }
-    }
-
-    func onError(message: String) {
-        Task { @MainActor [weak self] in
-            self?.model?.applyError(message)
+            self?.model?.apply(event)
         }
     }
 }

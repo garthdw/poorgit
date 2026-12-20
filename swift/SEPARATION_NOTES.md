@@ -35,7 +35,7 @@ or translate internal types.
 
 `Session::open` and `Session::send` both assume an active Tokio runtime on the
 calling thread (`Session::send` calls `tokio::task::spawn_blocking` directly
-instead of storing `Handle::current()`). Calling `CoreSession::refresh()` from
+instead of storing `Handle::current()`). Sending `FfiCommand::Refresh` from
 Swift's main thread panicked across FFI until every `session.send` call entered
 the owned `tokio::runtime::Runtime`.
 
@@ -69,7 +69,24 @@ pipeline as the TUI, which works great for a monospace diff view, **but** pulls
 Zig/`libghostty-vt` into the macOS native library build. Worth comparing against
 a structured `poorgit-diff` hunk/line payload for a native SwiftUI diff view.
 
-### 6. `--no-default-features` warnings in `poorgit-core`
+### 6. Commands and events across the bridge
+
+`CoreSession` takes one `send(FfiCommand)` and answers through one
+`SessionListener::on_event(FfiEvent)`, mirroring the core's `Command` and
+`Event` (#94). The core's own enums can't cross as they are: UniFFI has no
+`Result` inside an enum, no `usize`, `Arc<[T]>`, `[u8; N]` or `&'static str`,
+and `Snapshot` and `Update` are shaped for the TUI.
+
+- Types whose fields UniFFI already carries cross with `#[uniffi::remote]`
+  (`CommitOp`, `BranchOp`, `BranchFailure`, `DiscardLoss` and what they hold).
+  The restatement is checked against the real type when it compiles.
+- `convert_event` names every `Event` variant, so a new one doesn't compile
+  until the bridge decides on it, except those of the core's optional features:
+  Cargo turns those on for the whole workspace, so they share a wildcard arm.
+- `ToggleStaged`, `DiffFile`, `DiffCommitFile` and the tree toggles still read
+  the bridge's `BridgeState`, until the core keeps file trees (#93).
+
+### 7. `--no-default-features` warnings in `poorgit-core`
 
 Compiling `poorgit-core` with `default-features = false` succeeds, but warns
 about an unused `capabilities` binding and unreachable refusal handler in
