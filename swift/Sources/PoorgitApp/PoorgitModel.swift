@@ -126,6 +126,7 @@ final class PoorgitModel {
         commitDetail = CommitDetail(commit: commit)
         session?.send(command: .loadCommitMessage(hash: commit.hash))
         session?.send(command: .loadCommitFiles(hash: commit.hash))
+        session?.send(command: .loadCommitLineCounts(hash: commit.hash))
         showCommitDiff(path: nil)
     }
 

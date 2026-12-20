@@ -140,6 +140,19 @@ struct CommitFilesView: View {
                     .truncationMode(.head)
             }
             Spacer()
+            if let counts = row.lineCounts {
+                HStack(spacing: 6) {
+                    if counts.added > 0 {
+                        Text("+\(counts.added)")
+                            .foregroundStyle(.green)
+                    }
+                    if counts.deleted > 0 {
+                        Text("-\(counts.deleted)")
+                            .foregroundStyle(.red)
+                    }
+                }
+                .font(.system(.callout, design: .monospaced))
+            }
             if !row.isDir {
                 StatusBadge(status: row.status)
             }
