@@ -15,7 +15,7 @@ use poorgit_core::{
 };
 use poorgit_filetree::{FileTree, Options as TreeOptions, SortOrder};
 use poorgit_git::bstr::{BString, ByteSlice};
-use poorgit_git::{DiffSide, Head, Repo, UpstreamStatus};
+use poorgit_git::{CommitChanges, DiffSide, Head, Repo, UpstreamStatus};
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -75,6 +75,13 @@ pub struct FfiCommit {
     pub subject: String,
     pub tags: Vec<String>,
     pub graph_prefix: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCommitFile {
+    pub path: String,
+    pub previous_path: Option<String>,
+    pub status: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -142,6 +149,8 @@ pub struct FfiDiffUpdate {
 pub trait SessionListener: Send + Sync {
     fn on_snapshot(&self, snapshot: FfiSnapshot);
     fn on_diff_update(&self, update: FfiDiffUpdate);
+    fn on_commit_message(&self, hash: String, message: String);
+    fn on_commit_files(&self, hash: String, files: Vec<FfiCommitFile>);
     fn on_status(&self, message: String);
     fn on_error(&self, message: String);
 }
@@ -149,6 +158,8 @@ pub trait SessionListener: Send + Sync {
 struct BridgeState {
     snapshot: Option<Snapshot>,
     tree: FileTree,
+    /// The latest commit whose files were loaded, which their diffs are against.
+    commit_files: Option<(String, CommitChanges)>,
 }
 
 #[derive(uniffi::Object)]
@@ -180,6 +191,7 @@ impl CoreSession {
         let listener: Arc<dyn SessionListener> = Arc::from(listener);
         let state = Arc::new(Mutex::new(BridgeState {
             snapshot: None,
+            commit_files: None,
             tree: FileTree::new(TreeOptions {
                 show_tree: true,
                 show_root_item: false,
@@ -338,6 +350,52 @@ impl CoreSession {
         });
     }
 
+    pub fn load_commit(&self, hash: String) {
+        self.send(Command::LoadCommitMessage(hash.clone()));
+        self.send(Command::LoadCommitFiles(hash));
+    }
+
+    pub fn request_diff_commit_file(
+        &self,
+        hash: String,
+        path: String,
+        columns: u16,
+        rows: u16,
+    ) -> Result<(), FfiError> {
+        let target = BString::from(path);
+        let (parent, paths) = {
+            let guard = lock(&self.state);
+            let Some((_, changes)) = guard
+                .commit_files
+                .as_ref()
+                .filter(|(loaded, _)| *loaded == hash)
+            else {
+                return Err(FfiError::Message("commit files have not loaded yet".into()));
+            };
+            let Some(file) = changes.files.iter().find(|file| file.path == target) else {
+                return Err(FfiError::Message("file not found in commit".into()));
+            };
+            let paths: Arc<[BString]> = file.paths().map(ToOwned::to_owned).collect();
+            (changes.parent.clone(), paths)
+        };
+        let request = DiffRequest {
+            path: target,
+            paths,
+            source: Source::CommitFile { hash, parent },
+            renderer: None,
+            columns: columns.max(20),
+            rows: rows.max(10),
+            context: self.diff_context,
+            ignore_whitespace: false,
+        };
+        self.send(Command::Render {
+            slot: DIFF_SLOT,
+            request,
+            rows_wanted: usize::from(rows.max(10)) * 4,
+        });
+        Ok(())
+    }
+
     pub fn stop_diff(&self) {
         self.send(Command::StopRender(DIFF_SLOT));
     }
@@ -404,6 +462,35 @@ fn handle_event(event: Event, state: &Mutex<BridgeState>, listener: &dyn Session
             update: Err(error), ..
         } => listener.on_error(error),
         Event::RenderNotice(notice) => listener.on_status(notice),
+        Event::CommitMessageLoaded {
+            hash,
+            result: Ok(message),
+        } => listener.on_commit_message(hash, message),
+        Event::CommitFilesLoaded {
+            hash,
+            result: Ok(changes),
+        } => {
+            let files = changes
+                .files
+                .iter()
+                .map(|file| FfiCommitFile {
+                    path: file.path.to_str_lossy().into_owned(),
+                    previous_path: file
+                        .previous_path
+                        .as_ref()
+                        .map(|path| path.to_str_lossy().into_owned()),
+                    status: status_char(file.short_status[0]),
+                })
+                .collect();
+            lock(state).commit_files = Some((hash.clone(), changes));
+            listener.on_commit_files(hash, files);
+        }
+        Event::CommitMessageLoaded {
+            result: Err(error), ..
+        }
+        | Event::CommitFilesLoaded {
+            result: Err(error), ..
+        } => listener.on_error(error),
         _ => {}
     }
 }
