@@ -426,7 +426,7 @@ struct CommitFiles {
 
 #[derive(uniffi::Object)]
 pub struct CoreSession {
-    // Keep the Tokio runtime alive for the session's auto-refresh/auto-fetch timers.
+    // Keep the Tokio runtime alive: the session runs its timers and commands on it.
     _runtime: Runtime,
     session: Session,
     state: Arc<Mutex<BridgeState>>,
@@ -501,16 +501,18 @@ impl CoreSession {
 impl CoreSession {
     fn dispatch(&self, command: FfiCommand) -> Result<(), String> {
         match command {
-            FfiCommand::Refresh => self.send_core(Command::Refresh),
-            FfiCommand::LoadAllCommits => self.send_core(Command::LoadAllCommits),
+            FfiCommand::Refresh => self.session.send(Command::Refresh),
+            FfiCommand::LoadAllCommits => self.session.send(Command::LoadAllCommits),
             FfiCommand::ToggleStaged { path } => self.toggle_staged(path)?,
-            FfiCommand::StageAll => self.send_core(Command::StageAll),
-            FfiCommand::Branch { op } => self.send_core(Command::Branch(op)),
-            FfiCommand::Commit { op } => self.send_core(Command::Commit(op)),
+            FfiCommand::StageAll => self.session.send(Command::StageAll),
+            FfiCommand::Branch { op } => self.session.send(Command::Branch(op)),
+            FfiCommand::Commit { op } => self.session.send(Command::Commit(op)),
             FfiCommand::LoadCommitMessage { hash } => {
-                self.send_core(Command::LoadCommitMessage(hash));
+                self.session.send(Command::LoadCommitMessage(hash));
             }
-            FfiCommand::LoadCommitFiles { hash } => self.send_core(Command::LoadCommitFiles(hash)),
+            FfiCommand::LoadCommitFiles { hash } => {
+                self.session.send(Command::LoadCommitFiles(hash))
+            }
             FfiCommand::DiffFile {
                 path,
                 staged,
@@ -534,11 +536,11 @@ impl CoreSession {
                 columns,
                 rows,
             } => self.diff_commit_file(hash, path, columns, rows)?,
-            FfiCommand::ReadDiff { rows } => self.send_core(Command::ReadRender {
+            FfiCommand::ReadDiff { rows } => self.session.send(Command::ReadRender {
                 slot: DIFF_SLOT,
                 rows: rows as usize,
             }),
-            FfiCommand::StopDiff => self.send_core(Command::StopRender(DIFF_SLOT)),
+            FfiCommand::StopDiff => self.session.send(Command::StopRender(DIFF_SLOT)),
             FfiCommand::ToggleTreeView => self.toggle_tree_view(),
             FfiCommand::ToggleDirectory { path } => self.toggle_directory(path),
             FfiCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
@@ -557,7 +559,7 @@ impl CoreSession {
         if files.is_empty() {
             return Err("file not found in current status".into());
         }
-        self.send_core(Command::ToggleStaged(files));
+        self.session.send(Command::ToggleStaged(files));
         Ok(())
     }
 
@@ -656,19 +658,11 @@ impl CoreSession {
             context: self.diff_context,
             ignore_whitespace: false,
         };
-        self.send_core(Command::Render {
+        self.session.send(Command::Render {
             slot: DIFF_SLOT,
             request,
             rows_wanted: usize::from(rows) * 4,
         });
-    }
-
-    fn send_core(&self, command: Command) {
-        // `Session::send` spawns directly via `tokio::task::spawn_blocking`,
-        // so non-Tokio caller threads (such as Swift's main thread) must enter
-        // the owned runtime first.
-        let _guard = self._runtime.enter();
-        self.session.send(command);
     }
 }
 
