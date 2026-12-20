@@ -14,7 +14,7 @@ use poorgit_core::{
     Source, todo_count,
 };
 use poorgit_filetree::{FileTree, Options as TreeOptions, SortOrder};
-use poorgit_git::bstr::{BString, ByteSlice};
+use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::{CommitChanges, DiffSide, Head, Repo, UpstreamStatus};
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
@@ -192,12 +192,7 @@ impl CoreSession {
         let state = Arc::new(Mutex::new(BridgeState {
             snapshot: None,
             commit_files: None,
-            tree: FileTree::new(TreeOptions {
-                show_tree: true,
-                show_root_item: false,
-                sort_order: SortOrder::Mixed,
-                sort_case_sensitive: true,
-            }),
+            tree: FileTree::new(tree_options()),
         }));
 
         let settings = Settings {
@@ -281,17 +276,9 @@ impl CoreSession {
     }
 
     pub fn toggle_directory(&self, path: String) {
-        let target = BString::from(path);
         let projection = {
             let mut guard = lock(&self.state);
-            let row_index = guard
-                .tree
-                .rows()
-                .iter()
-                .position(|row| row.node.path() == target.as_bstr());
-            if let Some(index) = row_index {
-                guard.tree.toggle_collapsed(index);
-            }
+            toggle_collapsed_at(&mut guard.tree, path.as_bytes().as_bstr());
             guard
                 .snapshot
                 .as_ref()
@@ -315,39 +302,18 @@ impl CoreSession {
                 .filter(|file| file.is_untracked())
                 .map_or(DiffSide::Unstaged, |_| DiffSide::Untracked)
         };
-        let request = DiffRequest {
-            path: target.clone(),
-            paths: Arc::from([target]),
-            source: Source::Side(side),
-            renderer: None,
-            columns: columns.max(20),
-            rows: rows.max(10),
-            context: self.diff_context,
-            ignore_whitespace: false,
-        };
-        self.send(Command::Render {
-            slot: DIFF_SLOT,
-            request,
-            rows_wanted: usize::from(rows.max(10)) * 4,
-        });
+        let paths = Arc::from([target.clone()]);
+        self.render(target, paths, Source::Side(side), columns, rows);
     }
 
     pub fn request_diff_commit(&self, hash: String, columns: u16, rows: u16) {
-        let request = DiffRequest {
-            path: BString::default(),
-            paths: Arc::from([]),
-            source: Source::Commit(hash),
-            renderer: None,
-            columns: columns.max(20),
-            rows: rows.max(10),
-            context: self.diff_context,
-            ignore_whitespace: false,
-        };
-        self.send(Command::Render {
-            slot: DIFF_SLOT,
-            request,
-            rows_wanted: usize::from(rows.max(10)) * 4,
-        });
+        self.render(
+            BString::default(),
+            Arc::from([]),
+            Source::Commit(hash),
+            columns,
+            rows,
+        );
     }
 
     pub fn load_commit(&self, hash: String) {
@@ -378,21 +344,8 @@ impl CoreSession {
             let paths: Arc<[BString]> = file.paths().map(ToOwned::to_owned).collect();
             (changes.parent.clone(), paths)
         };
-        let request = DiffRequest {
-            path: target,
-            paths,
-            source: Source::CommitFile { hash, parent },
-            renderer: None,
-            columns: columns.max(20),
-            rows: rows.max(10),
-            context: self.diff_context,
-            ignore_whitespace: false,
-        };
-        self.send(Command::Render {
-            slot: DIFF_SLOT,
-            request,
-            rows_wanted: usize::from(rows.max(10)) * 4,
-        });
+        let source = Source::CommitFile { hash, parent };
+        self.render(target, paths, source, columns, rows);
         Ok(())
     }
 
@@ -422,12 +375,53 @@ impl CoreSession {
 }
 
 impl CoreSession {
+    fn render(
+        &self,
+        path: BString,
+        paths: Arc<[BString]>,
+        source: Source,
+        columns: u16,
+        rows: u16,
+    ) {
+        let rows = rows.max(10);
+        let request = DiffRequest {
+            path,
+            paths,
+            source,
+            renderer: None,
+            columns: columns.max(20),
+            rows,
+            context: self.diff_context,
+            ignore_whitespace: false,
+        };
+        self.send(Command::Render {
+            slot: DIFF_SLOT,
+            request,
+            rows_wanted: usize::from(rows) * 4,
+        });
+    }
+
     fn send(&self, command: Command) {
         // `Session::send` spawns directly via `tokio::task::spawn_blocking`,
         // so non-Tokio caller threads (such as Swift's main thread) must enter
         // the owned runtime first.
         let _guard = self._runtime.enter();
         self.session.send(command);
+    }
+}
+
+fn tree_options() -> TreeOptions {
+    TreeOptions {
+        show_tree: true,
+        show_root_item: false,
+        sort_order: SortOrder::Mixed,
+        sort_case_sensitive: true,
+    }
+}
+
+fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
+    if let Some(index) = tree.rows().iter().position(|row| row.node.path() == path) {
+        tree.toggle_collapsed(index);
     }
 }
 
