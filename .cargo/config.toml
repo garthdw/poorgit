@@ -1,4 +1,10 @@
 # libghostty-vt-sys builds Ghostty from source under target/, where its build
 # would read poorgit's tags as its own and panic on a tagged commit.
+#
+# Lets git worktrees share sccache entries: sccache strips this checkout's
+# root from each compile's cache key. Crates that bake their manifest path in
+# with env! stay cached per checkout, so they never load another one's files.
 [env]
 GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
+SCCACHE_BASEDIRS = { value = "", relative = true }
+SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS = "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
