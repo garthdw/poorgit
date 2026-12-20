@@ -516,7 +516,7 @@ impl CoreSession {
                 staged,
                 columns,
                 rows,
-            } => self.diff_file(path, staged, columns, rows),
+            } => self.diff_file(path, staged, columns, rows)?,
             FfiCommand::DiffCommit {
                 hash,
                 columns,
@@ -599,10 +599,18 @@ impl CoreSession {
         }
     }
 
-    fn diff_file(&self, target: BString, staged: bool, columns: u16, rows: u16) {
-        let (paths, unstaged) = working_tree_diff(&lock(&self.state).tree, target.as_bstr());
+    fn diff_file(
+        &self,
+        target: BString,
+        staged: bool,
+        columns: u16,
+        rows: u16,
+    ) -> Result<(), String> {
+        let (paths, unstaged) = working_tree_diff(&lock(&self.state).tree, target.as_bstr())
+            .ok_or("file not found in current status")?;
         let side = if staged { DiffSide::Staged } else { unstaged };
         self.render(target, paths, Source::Side(side), columns, rows);
+        Ok(())
     }
 
     fn diff_commit_file(
@@ -680,23 +688,19 @@ fn node_at<'a>(tree: &'a FileTree, path: &BStr) -> Option<&'a Node> {
 
 /// The files to stage or unstage for the row at `path`.
 fn files_to_stage(tree: &FileTree, path: &BStr) -> Vec<File> {
-    tree.files()
-        .iter()
-        .filter(|file| file.path == path)
-        .cloned()
-        .collect()
+    node_at(tree, path).map_or_else(Vec::new, |node| node.files().cloned().collect())
 }
 
 /// The paths a diff of the working tree's row at `path` is limited to, and the side its unstaged
 /// changes are on.
-fn working_tree_diff(tree: &FileTree, path: &BStr) -> (Arc<[BString]>, DiffSide) {
-    let side = tree
-        .files()
-        .iter()
-        .find(|file| file.path == path)
-        .filter(|file| file.is_untracked())
-        .map_or(DiffSide::Unstaged, |_| DiffSide::Untracked);
-    (Arc::from([path.to_owned()]), side)
+fn working_tree_diff(tree: &FileTree, path: &BStr) -> Option<(Arc<[BString]>, DiffSide)> {
+    let node = node_at(tree, path)?;
+    let side = if node.is_file() && node.files().any(File::is_untracked) {
+        DiffSide::Untracked
+    } else {
+        DiffSide::Unstaged
+    };
+    Some((tree.diff_paths(node).into(), side))
 }
 
 fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
@@ -1040,4 +1044,53 @@ fn status_char(byte: u8) -> String {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(status: &[u8; 2], path: &str) -> File {
+        File {
+            path: path.into(),
+            previous_path: None,
+            short_status: *status,
+            conflict_marker_size: poorgit_git::MARKER_SIZE,
+        }
+    }
+
+    fn tree(files: Vec<File>) -> FileTree {
+        let mut tree = FileTree::new(tree_options());
+        tree.set_files(files);
+        tree
+    }
+
+    #[test]
+    fn stages_a_directorys_files() {
+        let tree = tree(vec![
+            file(b" M", "dir/a"),
+            file(b" M", "dir/b"),
+            file(b" M", "c"),
+        ]);
+        let staged = files_to_stage(&tree, b"dir".as_bstr());
+        let paths: Vec<&BStr> = staged.iter().map(|file| file.path.as_bstr()).collect();
+        assert_eq!(paths, ["dir/a", "dir/b"]);
+    }
+
+    #[test]
+    fn diffs_both_ends_of_a_rename() {
+        let tree = tree(vec![File {
+            previous_path: Some("old".into()),
+            ..file(b"R ", "new")
+        }]);
+        let paths = working_tree_diff(&tree, b"new".as_bstr()).map(|(paths, _)| paths.to_vec());
+        assert_eq!(paths, Some(vec!["new".into(), "old".into()]));
+    }
+
+    #[test]
+    fn diffs_an_untracked_file_that_replaces_a_deleted_one_as_untracked() {
+        let tree = tree(vec![file(b" D", "a"), file(b"??", "a")]);
+        let side = working_tree_diff(&tree, b"a".as_bstr()).map(|(_, side)| side);
+        assert_eq!(side, Some(DiffSide::Untracked));
+    }
 }
