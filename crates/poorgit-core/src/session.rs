@@ -14,8 +14,8 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Commands, CommitChanges, Credential, DiscardLoss, File, GitCommand, MergeStrategy, Operation,
-    Repo, Resolution, undo,
+    Commands, CommitChanges, Credential, DiscardLoss, Discards, File, GitCommand, MergeStrategy,
+    Operation, OperationStep, PatchStep, Repo, Resolution, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::forge::HostedRemote;
@@ -240,6 +240,10 @@ pub enum Command {
 pub enum Event {
     /// The repository's state, or why it couldn't be read.
     Refreshed(Result<Box<Snapshot>, String>),
+    /// Every conflict that `operation` stopped for at the frontend's asking is resolved, which a
+    /// refresh says after `Refreshed`, for the frontend to offer to continue it, as lazygit does.
+    /// A squash merge left uncommitted isn't offered: the user asked for its changes alone.
+    ConflictsResolved(Operation),
     /// The background fetch finished, whether or not it succeeded, and its refresh follows.
     Fetched,
     /// A command began changing the repository, as lazygit's command log words the action.
@@ -456,6 +460,111 @@ impl Event {
     }
 }
 
+/// What the operation under way has left the session to do, as refreshes see it through.
+#[derive(Debug, Default)]
+struct Workflow {
+    /// Whether the operation under way stopped for conflicts at the frontend's asking, so that
+    /// `Event::ConflictsResolved` says when they are resolved.
+    stopped_here: bool,
+    /// Whether the last refresh found conflicted files.
+    had_conflicts: bool,
+    /// What a custom patch's move has left to do once the conflicts it stopped for are resolved,
+    /// in place of continuing the rebase.
+    steps_left: Vec<PatchStep>,
+    /// Whether every change of something was just discarded, for the refresh after to end a
+    /// squash merge left with none.
+    discarded_all: bool,
+}
+
+/// What a refresh leaves the session to do.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AfterRefresh {
+    /// The operation whose conflicts are all resolved, to offer to continue.
+    resolved: Option<Operation>,
+    /// Whether to abort the squash merge under way, as lazygit's
+    /// `AbortSquashMergeIfNoChangesAreLeft`.
+    aborts_squash_merge: bool,
+}
+
+impl Workflow {
+    /// What to run in place of `op`, if anything: continuing or skipping a rebase that a custom
+    /// patch's move stopped takes the steps it has left, as lazygit's `onSuccessfulContinue`.
+    fn resume(&mut self, op: &RebaseOp) -> Result<Option<RebaseOp>, RebaseFailure> {
+        if self.steps_left.is_empty() {
+            return Ok(None);
+        }
+        let (stage, skip) = match op {
+            RebaseOp::Step(Operation::Rebase, OperationStep::Continue) => (Vec::new(), false),
+            RebaseOp::StageAndContinue {
+                operation: Operation::Rebase,
+                stage,
+            } => (stage.clone(), false),
+            RebaseOp::Step(Operation::Rebase, OperationStep::Skip) => (Vec::new(), true),
+            _ => return Ok(None),
+        };
+        if skip {
+            match self.steps_left.first_mut() {
+                Some(step) if *step == PatchStep::Continue => *step = PatchStep::Skip,
+                _ => {
+                    return Err(RebaseFailure::Failed(
+                        "Can't skip: the patch being moved would be lost".into(),
+                    ));
+                }
+            }
+        }
+        let steps = std::mem::take(&mut self.steps_left);
+        Ok(Some(RebaseOp::Resume { stage, steps }))
+    }
+
+    /// Takes in what `event` says the operation under way has become.
+    fn saw(&mut self, event: &Event) {
+        match event {
+            Event::Rebased {
+                op,
+                result: Err(RebaseFailure::Conflicts { left, .. }),
+            } => {
+                self.stopped_here = !matches!(op, RebaseOp::SquashMerge { commit: false, .. });
+                // Others can stop for conflicts in a rebase that a patch's move has stopped.
+                if !left.is_empty() {
+                    self.steps_left.clone_from(left);
+                }
+            }
+            Event::Rebased {
+                result: Err(RebaseFailure::StepFailed { left, .. }),
+                ..
+            } => self.steps_left.clone_from(left),
+            Event::Discarded {
+                op: DiscardOp::Files { discards, .. },
+                result: Ok(losses),
+            } if losses.is_empty() => self.discarded_all = *discards == Discards::All,
+            _ => {}
+        }
+    }
+
+    /// Takes in a refresh finding `files` while `operation` is under way.
+    fn refreshed(&mut self, files: &[File], operation: Option<Operation>) -> AfterRefresh {
+        if operation.is_none() {
+            self.stopped_here = false;
+            self.steps_left.clear();
+        }
+        let conflicted = files.iter().any(File::has_merge_conflicts);
+        let resolved = self.had_conflicts && !conflicted && self.stopped_here;
+        self.had_conflicts = conflicted;
+        // A squash merge whose changes are all discarded is kept under way by its `SQUASH_MSG`,
+        // and would give the next commit its message. Untracked files don't count, as it stages
+        // those it adds.
+        let aborts_squash_merge = std::mem::take(&mut self.discarded_all)
+            && operation == Some(Operation::SquashMerge)
+            && !files
+                .iter()
+                .any(|file| file.is_tracked() || file.has_staged_changes());
+        AfterRefresh {
+            resolved: operation.filter(|_| resolved),
+            aborts_squash_merge,
+        }
+    }
+}
+
 /// Which optional subsystems a session has enabled: both compiled in and turned on in settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Capabilities {
@@ -573,6 +682,8 @@ struct Shared {
     /// Whether a refresh is waiting to start, which any refresh asked for meanwhile can join:
     /// timer ticks pile up while a command in the terminal holds the repository.
     refresh_queued: AtomicBool,
+    /// Never locked while waiting for `repo`, which is held across commands.
+    workflow: Mutex<Workflow>,
 }
 
 impl Session {
@@ -628,6 +739,7 @@ impl Session {
             on_event: Box::new(on_event),
             limit_commits: AtomicBool::new(true),
             refresh_queued: AtomicBool::new(false),
+            workflow: Mutex::default(),
         });
         let mut timers = Vec::new();
         if let Some(period) = refresh_every {
@@ -765,7 +877,13 @@ impl Session {
                             let command = repo.reword_head_command(summary, description);
                             terminal(command).map_err(RebaseFailure::Failed)
                         }
-                        _ => rebase::rebase(repo, &git, &op, &accepted, started),
+                        _ => match lock(&shared.workflow).resume(&op) {
+                            Ok(resumed) => {
+                                let run = resumed.as_ref().unwrap_or(&op);
+                                rebase::rebase(repo, &git, run, &accepted, started)
+                            }
+                            Err(failure) => Err(failure),
+                        },
                     };
                     Event::Rebased { op, result }
                 });
@@ -1229,6 +1347,7 @@ impl Shared {
 
     /// Tells the frontend `event`, then what the repository has become if it changed.
     fn tell(self: &Arc<Self>, event: Event) {
+        lock(&self.workflow).saw(&event);
         let changed = event.changed_repository();
         (self.on_event)(event);
         if changed {
@@ -1257,7 +1376,7 @@ impl Shared {
         tokio::task::spawn_blocking(move || shared.refresh_now());
     }
 
-    fn refresh_now(&self) {
+    fn refresh_now(self: &Arc<Self>) {
         self.refresh_queued.store(false, Ordering::Relaxed);
         let commit_limit = self
             .limit_commits
@@ -1266,7 +1385,25 @@ impl Shared {
         let snapshot = read_snapshot(&self.repo, &self.git(), commit_limit)
             .map(Box::new)
             .map_err(error_text);
+        let after = snapshot
+            .as_ref()
+            .ok()
+            .map(|snapshot| lock(&self.workflow).refreshed(&snapshot.files, snapshot.operation));
         (self.on_event)(Event::Refreshed(snapshot));
+        let Some(after) = after else {
+            return;
+        };
+        if let Some(operation) = after.resolved {
+            (self.on_event)(Event::ConflictsResolved(operation));
+        }
+        if after.aborts_squash_merge {
+            self.run(|shared, repo| {
+                let op = RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort);
+                let started = || (shared.on_event)(Event::Started(op.action()));
+                let result = rebase::rebase(repo, &shared.git(), &op, &[], started);
+                Event::Rebased { op, result }
+            });
+        }
     }
 
     /// Fetches without asking for credentials, then refreshes, as lazygit's background fetch
@@ -1982,6 +2119,265 @@ mod tests {
             event => anyhow::bail!("{event:?} rather than unstaged files"),
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn says_when_the_conflicts_it_stopped_for_are_resolved() -> Result<()> {
+        let dir = repo_with_file("base\n", "base\n")?;
+        git(dir.path(), &["switch", "-q", "-c", "topic"])?;
+        std::fs::write(dir.path().join("file1"), "theirs\n")?;
+        git(dir.path(), &["commit", "-q", "-am", "theirs"])?;
+        git(dir.path(), &["switch", "-q", "main"])?;
+        std::fs::write(dir.path().join("file1"), "ours\n")?;
+        git(dir.path(), &["commit", "-q", "-am", "ours"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Rebase {
+            op: RebaseOp::Merge {
+                branch: "topic".into(),
+                variant: poorgit_git::MergeVariant::Regular,
+            },
+            accepted: Vec::new(),
+        });
+        assert!(matches!(next(&mut events).await?, Event::Started("Merge")));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Rebased {
+                result: Err(RebaseFailure::Conflicts { .. }),
+                ..
+            }
+        ));
+        let snapshot = refreshed(&mut events).await?;
+        assert!(snapshot.files.iter().any(File::has_merge_conflicts));
+
+        std::fs::write(dir.path().join("file1"), "both\n")?;
+        git(dir.path(), &["add", "file1"])?;
+        session.send(Command::Refresh);
+        refreshed(&mut events).await?;
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ConflictsResolved(Operation::Merge)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aborts_a_squash_merge_whose_changes_are_all_discarded() -> Result<()> {
+        let dir = repo_with_file("base\n", "base\n")?;
+        git(dir.path(), &["switch", "-q", "-c", "topic"])?;
+        std::fs::write(dir.path().join("file1"), "theirs\n")?;
+        git(dir.path(), &["commit", "-q", "-am", "theirs"])?;
+        git(dir.path(), &["switch", "-q", "main"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Rebase {
+            op: RebaseOp::SquashMerge {
+                branch: "topic".into(),
+                message: "squashed".into(),
+                commit: false,
+            },
+            accepted: Vec::new(),
+        });
+        assert!(matches!(next(&mut events).await?, Event::Started(_)));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Rebased { result: Ok(()), .. }
+        ));
+        let snapshot = refreshed(&mut events).await?;
+        assert_eq!(snapshot.operation, Some(Operation::SquashMerge));
+
+        session.send(Command::Discard {
+            op: DiscardOp::Files {
+                discards: poorgit_git::Discards::All,
+                files: snapshot.files.clone(),
+                directories: Vec::new(),
+            },
+            accepted: Vec::new(),
+        });
+        assert!(matches!(next(&mut events).await?, Event::Started(_)));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Discarded { result: Ok(_), .. }
+        ));
+        refreshed(&mut events).await?;
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Started("Merge/Rebase: abort")
+        ));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Rebased {
+                op: RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort),
+                result: Ok(()),
+            }
+        ));
+        assert_eq!(refreshed(&mut events).await?.operation, None);
+        Ok(())
+    }
+
+    fn file_a(status: &[u8; 2]) -> Vec<File> {
+        vec![File {
+            path: "a".into(),
+            previous_path: None,
+            short_status: *status,
+            conflict_marker_size: poorgit_git::MARKER_SIZE,
+        }]
+    }
+
+    fn stopped(op: RebaseOp, operation: Operation, left: Vec<PatchStep>) -> Event {
+        Event::Rebased {
+            op,
+            result: Err(RebaseFailure::Conflicts {
+                operation: Some(operation),
+                left,
+            }),
+        }
+    }
+
+    fn resume(stage: &[&str], steps: Vec<PatchStep>) -> Option<RebaseOp> {
+        Some(RebaseOp::Resume {
+            stage: stage.iter().map(|&path| path.into()).collect(),
+            steps,
+        })
+    }
+
+    const CONTINUE: RebaseOp = RebaseOp::Step(Operation::Rebase, OperationStep::Continue);
+    const SKIP: RebaseOp = RebaseOp::Step(Operation::Rebase, OperationStep::Skip);
+
+    #[test]
+    fn resumes_a_patchs_move_once_its_conflicts_are_resolved() -> Result<()> {
+        let mut workflow = Workflow::default();
+        let left = vec![PatchStep::AmendHead, PatchStep::Continue];
+        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
+        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left.clone())));
+        assert_eq!(workflow.resume(&CONTINUE), Ok(None), "taken once");
+
+        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
+        let stage = RebaseOp::StageAndContinue {
+            operation: Operation::Rebase,
+            stage: vec!["a".into()],
+        };
+        assert_eq!(workflow.resume(&stage), Ok(resume(&["a"], left.clone())));
+
+        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left));
+        let merge = RebaseOp::Step(Operation::Merge, OperationStep::Continue);
+        assert_eq!(workflow.resume(&merge), Ok(None), "a merge has no steps");
+        workflow.refreshed(&[], None);
+        assert_eq!(
+            workflow.resume(&CONTINUE),
+            Ok(None),
+            "aborting forgets them"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_what_a_patchs_move_has_left_as_continuing_fails() {
+        let mut workflow = Workflow::default();
+        let left = vec![PatchStep::Continue, PatchStep::StashPop];
+        workflow.saw(&Event::Rebased {
+            op: CONTINUE,
+            result: Err(RebaseFailure::StepFailed {
+                error: "file: needs merge".into(),
+                left: left.clone(),
+            }),
+        });
+        workflow.refreshed(&file_a(b"UU"), Some(Operation::Rebase));
+        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left)));
+    }
+
+    #[test]
+    fn keeps_what_a_patchs_move_has_left_through_another_operation() {
+        let mut workflow = Workflow::default();
+        let left = vec![PatchStep::Continue, PatchStep::StashPop];
+        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
+        let merge = RebaseOp::Merge {
+            branch: "feature".into(),
+            variant: poorgit_git::MergeVariant::Regular,
+        };
+        workflow.saw(&stopped(merge, Operation::Merge, Vec::new()));
+        workflow.refreshed(&[], Some(Operation::Rebase));
+        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left)));
+    }
+
+    #[test]
+    fn skips_a_commit_a_patchs_move_stopped_at() {
+        let mut workflow = Workflow::default();
+        workflow.saw(&stopped(
+            CONTINUE,
+            Operation::Rebase,
+            vec![PatchStep::Continue, PatchStep::StashPop],
+        ));
+        assert_eq!(
+            workflow.resume(&SKIP),
+            Ok(resume(&[], vec![PatchStep::Skip, PatchStep::StashPop]))
+        );
+
+        let left = vec![PatchStep::AmendHead, PatchStep::Continue];
+        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
+        assert!(
+            matches!(workflow.resume(&SKIP), Err(RebaseFailure::Failed(_))),
+            "the patch itself conflicts"
+        );
+        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left)));
+    }
+
+    #[test]
+    fn offers_to_continue_once_the_conflicts_it_stopped_for_are_resolved() {
+        let mut workflow = Workflow::default();
+        workflow.saw(&stopped(CONTINUE, Operation::Rebase, Vec::new()));
+        let rebase = Some(Operation::Rebase);
+        assert_eq!(
+            workflow.refreshed(&file_a(b"UU"), rebase),
+            AfterRefresh::default()
+        );
+        assert_eq!(workflow.refreshed(&file_a(b"M "), rebase).resolved, rebase);
+        assert_eq!(workflow.refreshed(&file_a(b"M "), rebase).resolved, None);
+    }
+
+    #[test]
+    fn leaves_conflicts_it_didnt_stop_for_to_be_continued_by_hand() {
+        let mut workflow = Workflow::default();
+        let merge = Some(Operation::Merge);
+        workflow.refreshed(&file_a(b"UU"), merge);
+        assert_eq!(workflow.refreshed(&file_a(b"M "), merge).resolved, None);
+    }
+
+    #[test]
+    fn leaves_a_squash_merge_left_uncommitted_to_the_user() {
+        for (commit, offered) in [(false, None), (true, Some(Operation::SquashMerge))] {
+            let mut workflow = Workflow::default();
+            let squash = RebaseOp::SquashMerge {
+                branch: "feature".into(),
+                message: String::new(),
+                commit,
+            };
+            workflow.saw(&stopped(squash, Operation::SquashMerge, Vec::new()));
+            workflow.refreshed(&file_a(b"UU"), Some(Operation::SquashMerge));
+            let refreshed = workflow.refreshed(&file_a(b"M "), Some(Operation::SquashMerge));
+            assert_eq!(refreshed.resolved, offered);
+        }
+    }
+
+    #[test]
+    fn ends_a_squash_merge_whose_changes_are_all_discarded() {
+        let mut workflow = Workflow::default();
+        let squash = Some(Operation::SquashMerge);
+        workflow.saw(&Event::Discarded {
+            op: DiscardOp::Files {
+                discards: poorgit_git::Discards::All,
+                files: file_a(b"A "),
+                directories: Vec::new(),
+            },
+            result: Ok(Vec::new()),
+        });
+        assert!(
+            workflow
+                .refreshed(&file_a(b"??"), squash)
+                .aborts_squash_merge
+        );
+        assert!(
+            !workflow.refreshed(&[], squash).aborts_squash_merge,
+            "only on the refresh after a discard"
+        );
     }
 
     #[tokio::test]

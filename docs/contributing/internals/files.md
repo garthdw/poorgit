@@ -56,7 +56,7 @@ Its staged-only and unstaged-only stashes aren't ported. Unlike lazygit's, `s` i
 
 A submodule offers to stash its uncommitted changes, untracked ones too, and check out the commit the repository has for it, as lazygit's `ResetSubmodule`. A linked worktree offers to remove it, as `d` in the Worktrees tab does. With other files selected, either is refused.
 
-A squash merge whose changes are all discarded would be kept under way by its `SQUASH_MSG`, giving the next commit its message, so the refresh after discarding everything aborts it, as lazygit's `AbortSquashMergeIfNoChangesAreLeft`.
+A squash merge whose changes are all discarded would be kept under way by its `SQUASH_MSG`, giving the next commit its message, so the session aborts it on the refresh after discarding everything, as lazygit's `AbortSquashMergeIfNoChangesAreLeft`.
 
 ### Lines of a diff
 
