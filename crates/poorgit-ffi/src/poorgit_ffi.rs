@@ -283,17 +283,28 @@ impl CoreSession {
         self.send(Command::StageAll);
     }
 
+    /// Toggles the tree view of the working tree's files and the commit's files together, as
+    /// the frontend has one control for both.
     pub fn toggle_tree_view(&self) {
-        let projection = {
+        let (snapshot, commit_files) = {
             let mut guard = lock(&self.state);
             guard.tree.toggle_show_tree();
-            guard
+            let guard = &mut *guard;
+            let commit_files = guard.commit_files.as_mut().map(|commit_files| {
+                commit_files.tree.toggle_show_tree();
+                project_commit_files(commit_files)
+            });
+            let snapshot = guard
                 .snapshot
                 .as_ref()
-                .map(|snapshot| project_snapshot(snapshot, &guard.tree))
+                .map(|snapshot| project_snapshot(snapshot, &guard.tree));
+            (snapshot, commit_files)
         };
-        if let Some(snapshot) = projection {
+        if let Some(snapshot) = snapshot {
             self.listener.on_snapshot(snapshot);
+        }
+        if let Some(commit_files) = commit_files {
+            self.listener.on_commit_files(commit_files);
         }
     }
 
@@ -508,15 +519,22 @@ fn handle_event(event: Event, state: &Mutex<BridgeState>, listener: &dyn Session
             hash,
             result: Ok(changes),
         } => {
-            let mut tree = FileTree::new(tree_options());
-            tree.set_files(changes.files);
-            let commit_files = CommitFiles {
-                hash,
-                parent: changes.parent,
-                tree,
+            let projection = {
+                let mut guard = lock(state);
+                let mut tree = FileTree::new(TreeOptions {
+                    show_tree: guard.tree.show_tree(),
+                    ..tree_options()
+                });
+                tree.set_files(changes.files);
+                let commit_files = CommitFiles {
+                    hash,
+                    parent: changes.parent,
+                    tree,
+                };
+                let projection = project_commit_files(&commit_files);
+                guard.commit_files = Some(commit_files);
+                projection
             };
-            let projection = project_commit_files(&commit_files);
-            lock(state).commit_files = Some(commit_files);
             listener.on_commit_files(projection);
         }
         Event::CommitMessageLoaded {
