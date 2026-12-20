@@ -28,6 +28,7 @@ use poorgit_hosting::pull_request::{ReviewRequest, Reviewable, Threads};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::Consumers;
 use poorgit_renderer::{Update, Values, speaks_osc1717};
+use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
@@ -677,6 +678,7 @@ struct Shared {
     #[cfg(feature = "reviews")]
     reviewing: Mutex<()>,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
+    runtime: Handle,
     /// Whether a refresh reads only the first commits.
     limit_commits: AtomicBool,
     /// Whether a refresh is waiting to start, which any refresh asked for meanwhile can join:
@@ -737,6 +739,7 @@ impl Session {
             #[cfg(feature = "reviews")]
             reviewing: Mutex::new(()),
             on_event: Box::new(on_event),
+            runtime: Handle::current(),
             limit_commits: AtomicBool::new(true),
             refresh_queued: AtomicBool::new(false),
             workflow: Mutex::default(),
@@ -1094,7 +1097,7 @@ impl Session {
             } => {
                 let generation = lock(&self.shared.renders).begin(slot);
                 let shared = self.shared.clone();
-                tokio::task::spawn_blocking(move || {
+                self.shared.runtime.spawn_blocking(move || {
                     let git = shared.git();
                     let values = Values {
                         width: request.columns,
@@ -1344,7 +1347,8 @@ impl Shared {
     /// Runs `job` off the runtime's threads, and tells the frontend what it gives.
     fn spawn(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
-        tokio::task::spawn_blocking(move || shared.tell(job(&shared)));
+        self.runtime
+            .spawn_blocking(move || shared.tell(job(&shared)));
     }
 
     /// As `spawn`, on a thread of its own, unlike tokio's blocking pool, which quitting would
@@ -1382,7 +1386,7 @@ impl Shared {
             return;
         }
         let shared = self.clone();
-        tokio::task::spawn_blocking(move || shared.refresh_now());
+        self.runtime.spawn_blocking(move || shared.refresh_now());
     }
 
     fn refresh_now(self: &Arc<Self>) {
@@ -3242,6 +3246,21 @@ mod tests {
             ));
         }
         let _ = &mut events;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn send_works_from_a_thread_without_a_tokio_runtime() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let sent = std::thread::spawn(move || {
+            session.send(Command::Refresh);
+            session
+        })
+        .join()
+        .map_err(|_| anyhow::anyhow!("thread panicked while calling Session::send"))?;
+        assert!(matches!(next(&mut events).await?, Event::Refreshed(Ok(_))));
+        drop(sent);
         Ok(())
     }
 }
