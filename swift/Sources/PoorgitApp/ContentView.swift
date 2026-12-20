@@ -55,7 +55,12 @@ struct ContentView: View {
     }
 
     private var diffView: some View {
-        DiffView(title: model.diffTitle, rows: model.diffRows, done: model.diffDone)
+        DiffView(
+            title: model.diffTitle,
+            rows: model.diffRows,
+            done: model.diffDone,
+            onReachEnd: model.readMoreDiff
+        )
     }
 
     private var sidebar: some View {

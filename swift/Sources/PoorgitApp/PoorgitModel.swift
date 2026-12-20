@@ -32,6 +32,9 @@ final class PoorgitModel {
     var commitDescription: String = ""
     var showTree: Bool = true
 
+    /// The rows of a diff shown at once, which the core reads four times over before waiting.
+    private static let diffPageRows: UInt16 = 40
+
     private var session: CoreSession?
     private var diffRowsByIndex: [UInt32: FfiDiffRow] = [:]
     private var activeDiffKey: String = ""
@@ -115,7 +118,7 @@ final class PoorgitModel {
         commitDetail = nil
         diffTitle = staged ? "\(path) (staged)" : path
         resetDiff(key: "file:\(staged):\(path)")
-        session?.requestDiffFile(path: path, staged: staged, columns: 100, rows: 40)
+        session?.requestDiffFile(path: path, staged: staged, columns: 100, rows: Self.diffPageRows)
     }
 
     func selectCommit(commit: FfiCommit) {
@@ -137,15 +140,20 @@ final class PoorgitModel {
             diffTitle = path
             resetDiff(key: "commit:\(commit.hash):\(path)")
             do {
-                try session?.requestDiffCommitFile(hash: commit.hash, path: path, columns: 100, rows: 40)
+                try session?.requestDiffCommitFile(hash: commit.hash, path: path, columns: 100, rows: Self.diffPageRows)
             } catch {
                 errorMessage = error.localizedDescription
             }
         } else {
             diffTitle = "\(commit.shortHash) — \(commit.subject)"
             resetDiff(key: "commit:\(commit.hash)")
-            session?.requestDiffCommit(hash: commit.hash, columns: 100, rows: 40)
+            session?.requestDiffCommit(hash: commit.hash, columns: 100, rows: Self.diffPageRows)
         }
+    }
+
+    func readMoreDiff() {
+        guard !diffDone else { return }
+        session?.readDiff(rows: UInt32(diffRows.count) + UInt32(Self.diffPageRows) * 4)
     }
 
     private func resetDiff(key: String) {
