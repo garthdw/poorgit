@@ -52,10 +52,12 @@ struct CommitHeaderView: View {
 struct CommitFilesView: View {
     let detail: CommitDetail
     let onSelect: (String?) -> Void
+    let onToggleDirectory: (String) -> Void
 
     private enum Row: Hashable {
         case wholeCommit
-        case file(String)
+        /// A file, or a directory standing for every file under it.
+        case path(String)
     }
 
     var body: some View {
@@ -63,11 +65,11 @@ struct CommitFilesView: View {
             Label("All changes", systemImage: "doc.on.doc")
                 .tag(Row.wholeCommit)
 
-            if let files = detail.files {
-                Section("Files (\(files.count))") {
-                    ForEach(files, id: \.path) { file in
-                        fileRow(file)
-                            .tag(Row.file(file.path))
+            if let rows = detail.files {
+                Section("Files (\(rows.filter { !$0.isDir }.count))") {
+                    ForEach(rows, id: \.path) { row in
+                        treeRow(row)
+                            .tag(Row.path(row.path))
                     }
                 }
             } else {
@@ -80,44 +82,44 @@ struct CommitFilesView: View {
 
     private var selection: Binding<Row?> {
         Binding(
-            get: { detail.selectedPath.map(Row.file) ?? .wholeCommit },
+            get: { detail.selectedPath.map(Row.path) ?? .wholeCommit },
             set: { row in
                 switch row {
                 case .wholeCommit: onSelect(nil)
-                case .file(let path): onSelect(path)
+                case .path(let path): onSelect(path)
                 case nil: break
                 }
             }
         )
     }
 
-    private func fileRow(_ file: FfiCommitFile) -> some View {
+    private func treeRow(_ row: FfiCommitFileRow) -> some View {
         HStack(spacing: 6) {
-            Text(file.status)
-                .font(.system(.caption, design: .monospaced))
-                .fontWeight(.semibold)
-                .foregroundStyle(statusColor(file.status))
-                .frame(width: 12)
-            VStack(alignment: .leading, spacing: 0) {
-                Text((file.path as NSString).lastPathComponent)
+            TreeDisclosure(depth: row.depth, isDir: row.isDir, isExpanded: row.isExpanded) {
+                onToggleDirectory(row.path)
+            }
+            if row.isDir {
+                Image(systemName: "folder")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(row.status)
+                    .font(.system(.caption, design: .monospaced))
+                    .fontWeight(.semibold)
+                    .foregroundStyle(statusColor(row.status))
+                    .frame(width: 12)
+            }
+            Text(row.name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let previous = row.previousPath {
+                Text("from \(previous)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
-                let directory = (file.path as NSString).deletingLastPathComponent
-                if let previous = file.previousPath {
-                    Text("from \(previous)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                } else if !directory.isEmpty {
-                    Text(directory)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                }
+                    .truncationMode(.head)
             }
         }
-        .help(file.path)
+        .help(row.path)
     }
 
     private func statusColor(_ status: String) -> Color {
