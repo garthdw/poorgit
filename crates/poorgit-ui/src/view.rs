@@ -1718,7 +1718,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         .map(|renderer| renderer.selected_line_bg_blend)
         .unwrap_or_default();
     let text = app.diff_area(id).unwrap_or(inner(area));
-    for row in selected_in_view(app, id, height).unwrap_or_default() {
+    for row in selected_in_view(app, id, height).into_iter().flatten() {
         highlight_diff_row(
             frame,
             inner(area),
@@ -2492,24 +2492,33 @@ pub fn thread_page_and_limit(
     (page, scroll_limit(popup, rows.len()))
 }
 
-/// The rows that the selection of `id` takes of its view `height` rows tall, from the view's top.
-/// Only the pane with focus shows its selection, as in lazygit.
-fn selected_in_view(app: &App, id: PaneId, height: usize) -> Option<Range<usize>> {
+/// The runs of rows that the selection of `id` takes of its view `height` rows tall, from the
+/// view's top. Only the pane with focus shows its selection, as in lazygit.
+fn selected_in_view(app: &App, id: PaneId, height: usize) -> Vec<Range<usize>> {
     let pane = app.pane(id);
-    let selection = pane
-        .selection
-        .filter(|_| app.main_focused && app.focused_pane == id && app.review_page().is_none())?;
-    let selected = pane.shown.as_ref()?.screen_rows(selection.rows());
+    let (Some(selection), Some(shown)) = (
+        pane.selection
+            .filter(|_| app.main_focused && app.focused_pane == id && app.review_page().is_none()),
+        &pane.shown,
+    ) else {
+        return Vec::new();
+    };
     let in_view = |row: usize| row.saturating_sub(pane.offset).min(height);
-    Some(in_view(selected.start)..in_view(selected.end))
+    shown
+        .selected_runs(selection)
+        .into_iter()
+        .map(|run| shown.screen_rows(run))
+        .map(|selected| in_view(selected.start)..in_view(selected.end))
+        .filter(|run| !run.is_empty())
+        .collect()
 }
 
 /// The rows of the screen that the selected lines of the main pane take, if any are in view.
 fn selected_on_screen(app: &App) -> Option<Range<u16>> {
     let pane = inner(app.pane_area(PaneId::Main)?);
-    let rows = selected_in_view(app, PaneId::Main, pane.height.into())?;
+    let runs = selected_in_view(app, PaneId::Main, pane.height.into());
     let on_screen = |row: usize| Some(pane.y + u16::try_from(row).ok()?);
-    (!rows.is_empty()).then_some(on_screen(rows.start)?..on_screen(rows.end)?)
+    Some(on_screen(runs.first()?.start)?..on_screen(runs.last()?.end)?)
 }
 
 /// `popup` moved below or above `rows` of the screen if it covers any, where `area` has room.

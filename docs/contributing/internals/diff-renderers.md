@@ -79,6 +79,7 @@ Under a renderer that sends `s` records, a hunk is a change unit:
 - Focusing a diff pane selects the first unit on screen, whatever `gui.useHunkModeInDiffView` says.
 - The select toggle (`a`) steps line → change unit → entity, and the options bar names the mode. Without `s` records it switches between line and hunk, as before.
 - Up and down step from unit to unit, or entity to entity, a unit that is only a span included. An entity's header is no stop of its own in unit mode while it has units below it.
+- A unit's rows can lie apart, around another unit's, as when a moved statement's two ends are one unit. Selecting it highlights, stages and comments on its own rows only, and stepping goes to the unit between them before the one below. A range of units still takes every row from its first to its last.
 - Stepping by hunk, unit or entity (including `<left>` / `<right>` and extending with shift) fits the selected block in view and keeps `gui.scrollOffMargin` rows beyond it where there is room, honouring `gui.scrollOffBehavior`.
 - In a file shown without entities, such as a line diff, a hunk is a run of change rows, an edited line shown as one `e` row included.
 - Shift grows a range by a unit or an entity at a time.
