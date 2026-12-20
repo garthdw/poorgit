@@ -1041,7 +1041,7 @@ impl Repo {
 
     /// The remote that `branch`, a full ref name, tracks, and the full name of the branch there,
     /// as its config gives them.
-    fn tracked(&self, branch: &gix::bstr::BStr) -> Option<(String, String)> {
+    pub(crate) fn tracked(&self, branch: &gix::bstr::BStr) -> Option<(String, String)> {
         let name: &gix::refs::FullNameRef = branch.try_into().ok()?;
         let direction = gix::remote::Direction::Fetch;
         let remote = self.repo.branch_remote_name(name.shorten(), direction)?;

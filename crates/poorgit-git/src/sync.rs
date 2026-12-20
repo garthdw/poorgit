@@ -11,7 +11,7 @@ use gix::bstr::ByteSlice as _;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use regex::Regex;
 
-use crate::{Commands, ENGLISH, GitCommand, Refs, Repo, command_log, git_program};
+use crate::{Commands, ENGLISH, GitCommand, Head, Refs, Repo, command_log, git_program};
 
 /// What git, or ssh under it, asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,49 +246,49 @@ impl Repo {
         bail!("Some staged changes are now only in the stash, as '{message}'.")
     }
 
-    /// A push of the checked-out branch `branch` to `target`, forced with a `lease` if given.
-    pub fn push(&self, branch: &str, lease: Option<&Lease>, target: &PushTarget) -> Push {
+    /// A push of local branch `branch` to `target`, forced with a `lease` if given. Only the
+    /// checked-out branch is left for `git push` to find where it goes, as lazygit leaves it.
+    pub fn push(&self, branch: &str, lease: Option<&Lease>, target: &PushTarget) -> Result<Push> {
+        let checked_out = self.head()? == Head::Branch(branch.to_owned());
         // As lazygit's `PushCmdObj`.
         let mut args = vec!["push".to_owned()];
         args.extend(lease.map(|lease| match lease {
             Lease::Fetched => "--force-with-lease".to_owned(),
             Lease::Tip(tip) => format!("--force-with-lease={}:{}", tip.of.branch, tip.hash),
         }));
-        let of = match target {
+        let (to, named) = match target {
             PushTarget::Upstream => {
-                let upstream = self.pushed_unstored_upstream(branch);
-                if let Some(upstream) = &upstream {
-                    args.extend([
-                        upstream.remote.clone(),
-                        format!("refs/heads/{branch}:{}", upstream.branch),
-                    ]);
-                }
-                upstream
+                let to = self.pushed_upstream(branch, checked_out);
+                let named = to.is_some();
+                (to, named)
             }
             PushTarget::Current => {
                 args.push("--set-upstream".to_owned());
-                self.pushed_current(branch)
+                (self.pushed_current(branch), !checked_out)
             }
             PushTarget::New(upstream) => {
-                args.extend([
-                    "--set-upstream".to_owned(),
-                    upstream.remote.clone(),
-                    format!("refs/heads/{branch}:{}", upstream.branch),
-                ]);
-                Some(NewUpstream {
+                args.push("--set-upstream".to_owned());
+                let to = NewUpstream {
                     remote: upstream.remote.clone(),
                     branch: format!("refs/heads/{}", upstream.branch),
-                })
+                };
+                (Some(to), true)
             }
         };
-        Push {
-            command: GitCommand::new(&self.workdir, args),
-            find_tip: of.map(|of| {
-                let args = ["ls-remote", &of.remote, &of.branch];
-                let command = GitCommand::new(&self.workdir, args);
-                (of, command)
-            }),
+        if named && let Some(to) = &to {
+            args.extend([
+                to.remote.clone(),
+                format!("refs/heads/{branch}:{}", to.branch),
+            ]);
         }
+        Ok(Push {
+            command: GitCommand::new(&self.workdir, args),
+            find_tip: to.map(|to| {
+                let args = ["ls-remote", &to.remote, &to.branch];
+                let command = GitCommand::new(&self.workdir, args);
+                (to, command)
+            }),
+        })
     }
 
     /// The branch that `push.default: current` pushes `branch` to, by its full name on its remote.
@@ -304,21 +304,29 @@ impl Repo {
         })
     }
 
-    /// The upstream of `branch`, by its full name on its remote, if it isn't stored here but is what
-    /// the branch is pushed to. `git push` refuses where its name differs from the branch's.
-    fn pushed_unstored_upstream(&self, branch: &str) -> Option<NewUpstream> {
+    /// Where to push `branch` by name, as `git push` pushes it when checked out: to its upstream
+    /// if it is fetched from the remote it is pushed to, and otherwise to a branch of the same
+    /// name, by its full name on that remote. The checked-out branch is pushed by name only to
+    /// an upstream that isn't stored here, as `git push` refuses where its name differs.
+    fn pushed_upstream(&self, branch: &str, checked_out: bool) -> Option<NewUpstream> {
         let name = format!("refs/heads/{branch}");
         let name = name.as_bytes().as_bstr();
-        if self.upstream(name).is_some() || self.pushes_to_current() {
+        if checked_out && (self.upstream(name).is_some() || self.pushes_to_current()) {
             return None;
         }
         let remote = |direction| self.repo.branch_remote_name(branch, direction);
         let from = remote(gix::remote::Direction::Fetch)?;
         let to = remote(gix::remote::Direction::Push)?;
-        let upstream = self.unstored_upstream(name)?;
-        (from == to).then(|| NewUpstream {
+        let reference = if from == to && !self.pushes_to_current() {
+            self.tracked(name)?.1
+        } else if checked_out {
+            return None;
+        } else {
+            name.to_string()
+        };
+        Some(NewUpstream {
             remote: to.as_bstr().to_string(),
-            branch: upstream.reference,
+            branch: reference,
         })
     }
 

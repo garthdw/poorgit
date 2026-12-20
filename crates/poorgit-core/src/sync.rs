@@ -128,7 +128,7 @@ pub fn sync(
                 lease,
                 target,
             } => {
-                let push = locked.push(branch, lease.as_ref(), target);
+                let push = locked.push(branch, lease.as_ref(), target)?;
                 drop(locked);
                 return match push.run(ask)? {
                     Some(tip) => Err(SyncFailure::Rejected(tip)),
