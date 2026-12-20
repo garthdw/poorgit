@@ -47,7 +47,7 @@ struct ContentView: View {
     private var sidebar: some View {
         List {
             if let snapshot = model.snapshot {
-                Section("Files (\(snapshot.files.count))") {
+                Section("Files (\(snapshot.files.filter { !$0.isDir }.count))") {
                     ForEach(snapshot.files, id: \.index) { row in
                         fileRowView(row)
                     }
@@ -81,18 +81,24 @@ struct ContentView: View {
     private func fileRowView(_ row: FfiFileRow) -> some View {
         HStack(spacing: 6) {
             Spacer()
-                .frame(width: CGFloat(row.depth) * 12)
+                .frame(width: CGFloat(row.depth) * 16)
+
+            // Files keep the chevron's slot empty so their checkbox lines up under the folder icon.
+            Group {
+                if row.isDir {
+                    Button {
+                        model.toggleDirectory(path: row.path)
+                    } label: {
+                        Image(systemName: row.isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(width: 12)
 
             if row.isDir {
-                Button {
-                    model.toggleDirectory(path: row.path)
-                } label: {
-                    Image(systemName: row.isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-
                 Image(systemName: "folder")
                     .foregroundStyle(.secondary)
                 Text(row.name)
