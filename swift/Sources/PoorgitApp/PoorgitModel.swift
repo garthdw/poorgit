@@ -40,7 +40,6 @@ final class PoorgitModel {
     private var diffRowsWanted = 0
     private var session: CoreSession?
     private var diffRowsByIndex: [UInt32: FfiDiffRow] = [:]
-    private var activeDiffKey: String = ""
 
     func open(repoPath: String) {
         self.repoPath = repoPath
@@ -116,7 +115,7 @@ final class PoorgitModel {
         selection = .file(path: path, staged: staged)
         commitDetail = nil
         diffTitle = staged ? "\(path) (staged)" : path
-        resetDiff(key: "file:\(staged):\(path)")
+        resetDiff()
         session?.send(command: .diffFile(path: path, staged: staged, columns: 100, rows: Self.diffPageRows))
     }
 
@@ -142,11 +141,11 @@ final class PoorgitModel {
         commitDetail?.selectedPath = path
         if let path {
             diffTitle = path
-            resetDiff(key: "commit:\(commit.hash):\(path)")
+            resetDiff()
             session?.send(command: .diffCommitFile(hash: commit.hash, path: path, columns: 100, rows: Self.diffPageRows))
         } else {
             diffTitle = "\(commit.shortHash) — \(commit.subject)"
-            resetDiff(key: "commit:\(commit.hash)")
+            resetDiff()
             session?.send(command: .diffCommit(hash: commit.hash, columns: 100, rows: Self.diffPageRows))
         }
     }
@@ -157,8 +156,7 @@ final class PoorgitModel {
         session?.send(command: .readDiff(rows: UInt32(diffRowsWanted)))
     }
 
-    private func resetDiff(key: String) {
-        activeDiffKey = key
+    private func resetDiff() {
         diffRowsByIndex = [:]
         diffRows = []
         diffDone = false
