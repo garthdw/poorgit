@@ -4014,7 +4014,9 @@ impl App {
             Action::PasteCommits => self.paste_commits(),
             Action::ResetCopiedCommits => self.copied = Copied::default(),
             Action::RevertCommits => self.revert_commits(),
-            Action::Pull => match self.checked_out_branch() {
+            Action::Pull => match self.synced_branch() {
+                // git merges or rebases only into the checked-out branch.
+                Some(branch) if !branch.head => return self.fast_forward(),
                 Some(branch) if branch.upstream.is_none() => {
                     let name = branch.name.clone();
                     self.ask_for_upstream(&name, Prompted::PullUpstream);
@@ -5193,6 +5195,16 @@ impl App {
             .find(|branch| branch.head && !branch.detached)
     }
 
+    /// The branch that pushing and pulling act on: the selected one in the local branches,
+    /// unlike lazygit, which acts on the checked-out one everywhere.
+    fn synced_branch(&self) -> Option<&Branch> {
+        if self.view(self.focused) == View::LocalBranches {
+            self.branches.selected().filter(|branch| !branch.detached)
+        } else {
+            self.checked_out_branch()
+        }
+    }
+
     fn current_worktree(&self) -> Option<&Worktree> {
         self.worktrees
             .items
@@ -5217,11 +5229,11 @@ impl App {
             .map_or("origin", |remote| &remote.name)
     }
 
-    /// Pushes the checked-out branch as lazygit does: asking before forcing it over an upstream
-    /// that has moved on, and for an upstream if it has none and `push.default` isn't
-    /// `current`.
+    /// Pushes the `synced_branch` as lazygit pushes the checked-out one: asking before forcing
+    /// it over an upstream that has moved on, and for an upstream if it has none and
+    /// `push.default` isn't `current`.
     fn push(&mut self) -> Vec<Effect> {
-        let Some(branch) = self.checked_out_branch() else {
+        let Some(branch) = self.synced_branch() else {
             return self.refuse(NO_BRANCH_CHECKED_OUT);
         };
         if !branch.is_real() {
@@ -5534,19 +5546,17 @@ impl App {
 
     /// Why `popup` isn't worth opening any more.
     fn too_late_for(&self, popup: &Popup) -> Option<&'static str> {
+        let exists = |name: &String| {
+            self.branches
+                .items
+                .iter()
+                .any(|branch| branch.name == *name)
+        };
         match popup {
             Popup::Confirm {
                 then: Confirmed::DeleteBranches(deletion),
                 ..
-            } => {
-                let exists = |name: &String| {
-                    self.branches
-                        .items
-                        .iter()
-                        .any(|branch| branch.name == *name)
-                };
-                (!deletion.names.iter().all(exists)).then_some(BRANCH_GONE)
-            }
+            } => (!deletion.names.iter().all(exists)).then_some(BRANCH_GONE),
             Popup::Confirm {
                 then:
                     Confirmed::Sync(SyncOp::Push {
@@ -5555,11 +5565,7 @@ impl App {
                         ..
                     }),
                 ..
-            } => {
-                let checked_out = self.checked_out_branch();
-                (!checked_out.is_some_and(|checked_out| checked_out.name == *branch))
-                    .then_some("Nothing was pushed, as another branch is checked out")
-            }
+            } => (!exists(branch)).then_some(BRANCH_GONE),
             Popup::CommitMessage(
                 popup @ CommitMessage {
                     purpose: Purpose::Reword { hash } | Purpose::AmendCommit { hash, .. },
@@ -19767,9 +19773,9 @@ diff --git a/file1 b/file1
             branch("topic", false),
         ]);
         key(&mut app, "3");
-        key(&mut app, "j");
         key(&mut app, "p");
         assert_eq!(app.branch_operation("main"), Some("Pulling"));
+        key(&mut app, "j");
         assert_eq!(key(&mut app, "<space>"), []);
         assert_eq!(
             app.notice.as_deref(),
@@ -19813,6 +19819,61 @@ diff --git a/file1 b/file1
             result: Ok(()),
         }));
         assert_eq!(shown_status(&app), None);
+    }
+
+    #[test]
+    fn pushes_and_pulls_the_selected_branch_in_the_branches_panel() {
+        let with_upstream = |name: &str, head, upstream| Branch {
+            upstream,
+            ..branch(name, head)
+        };
+        let mut app = app_with_local_branches(vec![
+            with_upstream("main", true, tracking(0, 0)),
+            with_upstream("feature", false, tracking(0, 0)),
+        ]);
+        let synced = |app: &mut App| {
+            app.update(Message::Core(Event::Synced {
+                op: SyncOp::Fetch,
+                result: Ok(()),
+            }));
+        };
+        key(&mut app, "j");
+        assert_eq!(
+            key(&mut app, "P"),
+            [Effect::Core(Command::Sync(SyncOp::Push {
+                branch: "feature".into(),
+                lease: None,
+                target: PushTarget::Upstream,
+            }))]
+        );
+        assert_eq!(app.branch_operation("feature"), Some("Pushing"));
+        synced(&mut app);
+        assert_eq!(
+            key(&mut app, "p"),
+            [Effect::Core(Command::Sync(SyncOp::FastForward(vec![
+                "feature".into()
+            ])))],
+            "git can only fast-forward a branch that isn't checked out"
+        );
+        synced(&mut app);
+        key(&mut app, "k");
+        let pull = SyncOp::Pull {
+            upstream: None,
+            reconcile: None,
+        };
+        assert_eq!(key(&mut app, "p"), [Effect::Core(Command::Sync(pull))]);
+        synced(&mut app);
+        key(&mut app, "j");
+        key(&mut app, "2");
+        assert_eq!(
+            key(&mut app, "P"),
+            [Effect::Core(Command::Sync(SyncOp::Push {
+                branch: "main".into(),
+                lease: None,
+                target: PushTarget::Upstream,
+            }))],
+            "the checked-out branch outside the branches panel"
+        );
     }
 
     #[test]
@@ -19867,7 +19928,19 @@ diff --git a/file1 b/file1
         }));
         app.branches.items[0].head = false;
         app.update(rejected());
-        assert_eq!(app.popup, None, "another branch is checked out by now");
+        assert!(
+            matches!(&app.popup, Some(Popup::Confirm { .. })),
+            "pushed by name, whichever branch is checked out"
+        );
+
+        app.popup = None;
+        app.update(Message::Core(Event::Synced {
+            op: SyncOp::Fetch,
+            result: Ok(()),
+        }));
+        app.branches.items.clear();
+        app.update(rejected());
+        assert_eq!(app.popup, None, "the branch is gone by now");
         assert!(app.notice.is_some());
     }
 
