@@ -3,7 +3,7 @@ import Foundation
 import Observation
 
 enum Selection: Hashable {
-    case file(path: String, staged: Bool)
+    case file(path: Data, staged: Bool)
     case commit(hash: String)
     case branch(name: String)
 }
@@ -13,7 +13,7 @@ struct CommitDetail {
     var message: String?
     var files: FfiCommitFiles?
     /// The file whose diff is shown, or `nil` for the whole commit.
-    var selectedPath: String?
+    var selectedPath: Data?
 }
 
 @Observable
@@ -81,7 +81,7 @@ final class PoorgitModel {
         session?.send(command: .loadAllCommits)
     }
 
-    func toggleStaged(path: String) {
+    func toggleStaged(path: Data) {
         session?.send(command: .toggleStaged(path: path))
     }
 
@@ -94,7 +94,7 @@ final class PoorgitModel {
         session?.send(command: .toggleTreeView)
     }
 
-    func toggleDirectory(path: String) {
+    func toggleDirectory(path: Data) {
         session?.send(command: .toggleDirectory(path: path))
     }
 
@@ -111,12 +111,12 @@ final class PoorgitModel {
         commitDescription = ""
     }
 
-    func selectFile(path: String, staged: Bool) {
-        selection = .file(path: path, staged: staged)
+    func selectFile(_ row: FfiFileRow, staged: Bool) {
+        selection = .file(path: row.path, staged: staged)
         commitDetail = nil
-        diffTitle = staged ? "\(path) (staged)" : path
+        diffTitle = staged ? "\(row.displayPath) (staged)" : row.displayPath
         resetDiff()
-        session?.send(command: .diffFile(path: path, staged: staged, columns: 100, rows: Self.diffPageRows))
+        session?.send(command: .diffFile(path: row.path, staged: staged, columns: 100, rows: Self.diffPageRows))
     }
 
     func selectCommit(commit: FfiCommit) {
@@ -127,20 +127,20 @@ final class PoorgitModel {
         showCommitDiff(path: nil)
     }
 
-    func selectCommitFile(path: String?) {
+    func selectCommitFile(path: Data?) {
         guard commitDetail?.selectedPath != path else { return }
         showCommitDiff(path: path)
     }
 
-    func toggleCommitDirectory(path: String) {
+    func toggleCommitDirectory(path: Data) {
         session?.send(command: .toggleCommitDirectory(path: path))
     }
 
-    private func showCommitDiff(path: String?) {
+    private func showCommitDiff(path: Data?) {
         guard let commit = commitDetail?.commit else { return }
         commitDetail?.selectedPath = path
         if let path {
-            diffTitle = path
+            diffTitle = commitDetail?.files?.rows.first { $0.path == path }?.displayPath ?? ""
             resetDiff()
             session?.send(command: .diffCommitFile(hash: commit.hash, path: path, columns: 100, rows: Self.diffPageRows))
         } else {
