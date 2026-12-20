@@ -90,11 +90,21 @@ pub struct FfiCommitFileRow {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCommitFiles {
+    pub hash: String,
+    /// How many files the commit changes, collapsed directories' included.
+    pub file_count: u32,
+    pub rows: Vec<FfiCommitFileRow>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiSnapshot {
     pub branch_name: String,
     pub head_hash: String,
     pub is_detached: bool,
     pub operation: Option<String>,
+    /// How many files have changes, collapsed directories' included.
+    pub file_count: u32,
     pub files: Vec<FfiFileRow>,
     pub branches: Vec<FfiBranch>,
     pub commits: Vec<FfiCommit>,
@@ -155,7 +165,7 @@ pub trait SessionListener: Send + Sync {
     fn on_snapshot(&self, snapshot: FfiSnapshot);
     fn on_diff_update(&self, update: FfiDiffUpdate);
     fn on_commit_message(&self, hash: String, message: String);
-    fn on_commit_files(&self, hash: String, rows: Vec<FfiCommitFileRow>);
+    fn on_commit_files(&self, files: FfiCommitFiles);
     fn on_status(&self, message: String);
     fn on_error(&self, message: String);
 }
@@ -367,14 +377,11 @@ impl CoreSession {
             let mut guard = lock(&self.state);
             guard.commit_files.as_mut().map(|commit_files| {
                 toggle_collapsed_at(&mut commit_files.tree, path.as_bytes().as_bstr());
-                (
-                    commit_files.hash.clone(),
-                    project_commit_files(&commit_files.tree),
-                )
+                project_commit_files(commit_files)
             })
         };
-        if let Some((hash, rows)) = projection {
-            self.listener.on_commit_files(hash, rows);
+        if let Some(files) = projection {
+            self.listener.on_commit_files(files);
         }
     }
 
@@ -503,13 +510,14 @@ fn handle_event(event: Event, state: &Mutex<BridgeState>, listener: &dyn Session
         } => {
             let mut tree = FileTree::new(tree_options());
             tree.set_files(changes.files);
-            let rows = project_commit_files(&tree);
-            lock(state).commit_files = Some(CommitFiles {
-                hash: hash.clone(),
+            let commit_files = CommitFiles {
+                hash,
                 parent: changes.parent,
                 tree,
-            });
-            listener.on_commit_files(hash, rows);
+            };
+            let projection = project_commit_files(&commit_files);
+            lock(state).commit_files = Some(commit_files);
+            listener.on_commit_files(projection);
         }
         Event::CommitMessageLoaded {
             result: Err(error), ..
@@ -641,6 +649,7 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
         head_hash,
         is_detached,
         operation: snapshot.operation.map(|operation| format!("{operation:?}")),
+        file_count: tree.files().len() as u32,
         files,
         branches,
         commits,
@@ -648,8 +657,10 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
     }
 }
 
-fn project_commit_files(tree: &FileTree) -> Vec<FfiCommitFileRow> {
-    tree.rows()
+fn project_commit_files(commit_files: &CommitFiles) -> FfiCommitFiles {
+    let tree = &commit_files.tree;
+    let rows = tree
+        .rows()
         .into_iter()
         .enumerate()
         .map(|(index, row)| {
@@ -670,7 +681,12 @@ fn project_commit_files(tree: &FileTree) -> Vec<FfiCommitFileRow> {
                     .unwrap_or_default(),
             }
         })
-        .collect()
+        .collect();
+    FfiCommitFiles {
+        hash: commit_files.hash.clone(),
+        file_count: tree.files().len() as u32,
+        rows,
+    }
 }
 
 fn convert_update(slot: usize, request: &DiffRequest, update: Update) -> FfiDiffUpdate {
