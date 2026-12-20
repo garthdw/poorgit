@@ -1,0 +1,31 @@
+[package]
+name = "poorgit-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "UniFFI bridge exposing poorgit-core to native frontends such as Swift"
+
+[lib]
+path = "src/poorgit_ffi.rs"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+default = []
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+libghostty-vt.workspace = true
+poorgit-config.workspace = true
+poorgit-core = { workspace = true, default-features = false }
+poorgit-filetree.workspace = true
+poorgit-git.workspace = true
+poorgit-renderer.workspace = true
+poorgit-term.workspace = true
+tokio.workspace = true
+uniffi.workspace = true
