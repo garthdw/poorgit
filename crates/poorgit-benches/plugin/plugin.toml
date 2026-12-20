@@ -1,0 +1,10 @@
+name = "poorgit"
+description = "A repository's changes, from poorgit"
+exec = "benches-poorgit"
+mode = "persistent"
+timeout = "30s"
+
+[[panel]]
+id = "changes"
+title = "Changes"
+files = [".git"]
