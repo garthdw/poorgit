@@ -321,10 +321,8 @@ struct ContentView: View {
             model.selectCommit(commit: commit)
         } label: {
             HStack(spacing: 6) {
-                if !commit.graphPrefix.isEmpty {
-                    Text(commit.graphPrefix)
-                        .font(.system(.callout, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                if let graph = commit.graph {
+                    CommitGraphCell(row: graph, lanes: model.graphLanes)
                 }
                 Text(commit.shortHash)
                     .font(.system(.caption, design: .monospaced))
@@ -334,10 +332,12 @@ struct ContentView: View {
                     .truncationMode(.tail)
                 Spacer()
             }
-            .padding(.vertical, 3)
+            .frame(height: CommitGraphCell.rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // The graph's lines run from one row's edge to the next's.
+        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
         .listRowBackground(RowHighlight(isSelected: model.selection == .commit(hash: commit.hash)))
     }
 
@@ -467,6 +467,88 @@ extension SidebarHeader where Tab == Int {
 extension SidebarHeader where Tab == Int, Accessory == EmptyView {
     init(title: String, isExpanded: Binding<Bool>) {
         self.init(title: title, isExpanded: isExpanded) { EmptyView() }
+    }
+}
+
+/// A commit's row of the commit graph. Each line crosses the row's middle: from where it comes
+/// down from the row above, or from the commit, to where it goes on down to the row below, or
+/// into the commit.
+struct CommitGraphCell: View {
+    let row: FfiGraphRow
+    /// How many lanes wide every row is, so the commits' hashes line up.
+    let lanes: Int
+
+    static let rowHeight: CGFloat = 26
+    static let laneWidth: CGFloat = 12
+    /// How far the lines reach past the row, across the space the list leaves between rows.
+    private static let bleed: CGFloat = 3
+    /// Each lane's colour, the leftmost's neutral. A line takes the colour of the lane it runs
+    /// down, so a lane keeps one colour from row to row. They're opaque, as the ends of two rows'
+    /// lines overlap.
+    private static let laneColors: [Color] = [
+        .gray, .orange, .purple, .blue, .green, .pink, .teal, .yellow,
+    ]
+
+    private static func color(lane: UInt32) -> Color {
+        laneColors[Int(lane) % laneColors.count]
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let (top, bottom) = (Self.bleed, size.height - Self.bleed)
+            let middle = size.height / 2
+            func x(_ cell: UInt32) -> CGFloat {
+                (CGFloat(cell) + 0.5) * Self.laneWidth
+            }
+            // The line into the first commit leads from nothing shown.
+            for pipe in row.pipes where !pipe.intoFirstCommit && !pipe.leadsToEmptyTree {
+                let (start, end) = (x(pipe.startCell), x(pipe.endCell))
+                var path = Path()
+                switch pipe.kind {
+                case .starts:
+                    path.move(to: CGPoint(x: start, y: middle))
+                    path.addQuadCurve(
+                        to: CGPoint(x: end, y: bottom),
+                        control: CGPoint(x: end, y: middle)
+                    )
+                    path.addLine(to: CGPoint(x: end, y: size.height))
+                case .terminates:
+                    path.move(to: CGPoint(x: start, y: 0))
+                    path.addLine(to: CGPoint(x: start, y: top))
+                    path.addQuadCurve(
+                        to: CGPoint(x: end, y: middle),
+                        control: CGPoint(x: start, y: middle)
+                    )
+                case .continues:
+                    path.move(to: CGPoint(x: start, y: 0))
+                    path.addLine(to: CGPoint(x: start, y: top))
+                    path.addCurve(
+                        to: CGPoint(x: end, y: bottom),
+                        control1: CGPoint(x: start, y: middle),
+                        control2: CGPoint(x: end, y: middle)
+                    )
+                    path.addLine(to: CGPoint(x: end, y: size.height))
+                }
+                context.stroke(
+                    path,
+                    with: .color(Self.color(lane: pipe.kind == .terminates ? pipe.startCell : pipe.endCell)),
+                    style: StrokeStyle(lineWidth: 1.5)
+                )
+            }
+
+            let node = CGRect(x: x(row.commitCell) - 4, y: middle - 4, width: 8, height: 8)
+            let nodeColor = Self.color(lane: row.commitCell)
+            // Clearing the node's circle leaves it hollow over the lines that meet in it.
+            context.blendMode = .clear
+            context.fill(Path(ellipseIn: node.insetBy(dx: -1, dy: -1)), with: .color(.black))
+            context.blendMode = .normal
+            context.stroke(Path(ellipseIn: node), with: .color(nodeColor), lineWidth: 1.5)
+            if row.isMerge {
+                context.fill(Path(ellipseIn: node.insetBy(dx: 2.5, dy: 2.5)), with: .color(nodeColor))
+            }
+        }
+        .frame(width: CGFloat(lanes) * Self.laneWidth, height: Self.rowHeight + 2 * Self.bleed)
+        .padding(.vertical, -Self.bleed)
     }
 }
 

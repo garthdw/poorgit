@@ -33,6 +33,9 @@ final class PoorgitModel {
     var commitSummary: String = ""
     var commitDescription: String = ""
     var showTree: Bool = true
+    /// How many lanes the commit graph takes, its widest row's at most, so wide histories leave
+    /// room for the subjects.
+    private(set) var graphLanes = 1
 
     /// The rows of a diff shown at once, which the core reads four times over before waiting.
     private static let diffPageRows: UInt16 = 40
@@ -182,6 +185,11 @@ final class PoorgitModel {
         case .refreshed(let snapshot):
             self.snapshot = snapshot
             statusMessage = nil
+            let widest = snapshot.commits.lazy
+                .compactMap(\.graph)
+                .flatMap { row in row.pipes.flatMap { [$0.startCell, $0.endCell] } + [row.commitCell] }
+                .max() ?? 0
+            graphLanes = min(Int(widest) + 1, 4)
             if let hash = pendingCommitHash {
                 if let commit = snapshot.commits.first(where: { $0.hash == hash }) {
                     pendingCommitHash = nil

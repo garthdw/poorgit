@@ -79,8 +79,11 @@ a structured `poorgit-diff` hunk/line payload for a native SwiftUI diff view.
 and `Snapshot` and `Update` are shaped for the TUI.
 
 - Types whose fields UniFFI already carries cross with `#[uniffi::remote]`
-  (`CommitOp`, `BranchOp`, `BranchFailure`, `DiscardLoss`, `Operation` and
-  what they hold).
+  (`CommitOp`, `BranchOp`, `BranchFailure`, `DiscardLoss`, `Operation`,
+  `PipeKind` and what they hold).
+- The commit graph crosses as each row's pipes, re-exported from
+  `poorgit-graph` through `poorgit-core`, rather than `Graph::render`'s
+  box-drawing text, so Swift draws its lanes with curves and colours.
   The restatement is checked against the real type when it compiles.
 - `convert_event` names every `Event` variant, so a new one doesn't compile
   until the bridge decides on it, except those of the core's optional features:
