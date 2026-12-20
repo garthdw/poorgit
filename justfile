@@ -72,4 +72,7 @@ swift:
 # Build and run the SwiftUI app, such as `just swift-run <repository>`
 swift-run *args:
     swift/build.sh
-    swift run --package-path swift PoorgitApp "$@"
+    swift run --package-path swift \
+        -Xlinker -L{{justfile_directory()}}/target/debug \
+        -Xlinker -rpath -Xlinker {{justfile_directory()}}/target/debug \
+        PoorgitApp "$@"
