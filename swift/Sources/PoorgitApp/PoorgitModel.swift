@@ -173,15 +173,17 @@ final class PoorgitModel {
             snapshot?.files = files
         case .started(let action):
             statusMessage = action
+        // A command's own event ends what `started` said, as a refresh that changes nothing isn't
+        // sent.
         case .staged(let warnings):
-            if !warnings.isEmpty {
-                statusMessage = warnings.joined(separator: "; ")
-            }
+            statusMessage = warnings.isEmpty ? nil : warnings.joined(separator: "; ")
         case .stagedAll(let failure), .committed(_, let failure):
+            statusMessage = nil
             if let failure {
                 errorMessage = failure
             }
         case .branchDone(_, let failure):
+            statusMessage = nil
             if let failure {
                 errorMessage = String(describing: failure)
             }
