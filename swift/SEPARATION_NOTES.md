@@ -43,8 +43,8 @@ entered, since it spawns the refresh and fetch timers; `CoreSession` owns a
 In this prototype, `poorgit-ffi` holds `BridgeState { snapshot, tree,
 commit_files }`: the working tree's files and the latest loaded commit's files,
 each with its own `FileTree`. Toggling tree view or collapsing a directory
-doesn't touch git, so it re-projects the cached `Snapshot` immediately and
-pushes a new `FfiSnapshot` to Swift.
+doesn't touch git, so it re-projects just that tree immediately and pushes
+`FilesChanged` or `CommitFilesLoaded` to Swift.
 
 This raises an architectural question for `poorgit-core`:
 

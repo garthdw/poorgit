@@ -169,6 +169,8 @@ final class PoorgitModel {
         case .refreshed(let snapshot):
             self.snapshot = snapshot
             statusMessage = nil
+        case .filesChanged(let files):
+            snapshot?.files = files
         case .started(let action):
             statusMessage = action
         case .staged(let warnings):

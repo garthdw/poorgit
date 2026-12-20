@@ -71,8 +71,8 @@ struct ContentView: View {
     private var sidebar: some View {
         List {
             if let snapshot = model.snapshot {
-                Section("Files (\(snapshot.fileCount))") {
-                    ForEach(snapshot.files, id: \.index) { row in
+                Section("Files (\(snapshot.files.fileCount))") {
+                    ForEach(snapshot.files.rows, id: \.index) { row in
                         fileRowView(row)
                     }
                 }
