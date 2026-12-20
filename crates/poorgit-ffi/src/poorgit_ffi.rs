@@ -4,14 +4,13 @@
 //! so the frontend stays a thin view over ready-to-render rows.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config as config;
 use poorgit_core::{
-    BranchOp, Command, CommitOp, DiffRequest, Event, FetchTimes, Session, Settings, Snapshot,
-    Source, todo_count,
+    Command, DiffRequest, Event, FetchTimes, Session, Settings, Snapshot, Source, todo_count,
 };
 use poorgit_filetree::{FileTree, Options as TreeOptions, SortOrder};
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
@@ -160,14 +159,232 @@ pub struct FfiDiffUpdate {
     pub image_count: u32,
 }
 
+// The core's types that cross as they are. Each is restated for UniFFI, which destructures the
+// real type with it, so a restatement that drifts from the core fails to compile.
+
+pub type CommitOp = poorgit_core::CommitOp;
+
+#[uniffi::remote(Enum)]
+pub enum CommitOp {
+    Commit {
+        summary: String,
+        description: String,
+        skip_hooks: bool,
+    },
+    Amend,
+    InEditor,
+    RewordHeadInEditor,
+    RewordInEditor {
+        base: Option<String>,
+        hash: String,
+    },
+    MergeTool,
+}
+
+pub type BranchOp = poorgit_core::BranchOp;
+
+#[uniffi::remote(Enum)]
+pub enum BranchOp {
+    Checkout(String),
+    CheckoutPrevious,
+    CheckoutRemote(String),
+    Create {
+        name: String,
+        base: Option<String>,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+    SetUpstream {
+        branch: String,
+        upstream: NewUpstream,
+    },
+    UnsetUpstream(String),
+    Delete(BranchDeletion),
+}
+
+pub type BranchDeletion = poorgit_core::BranchDeletion;
+
+#[uniffi::remote(Record)]
+pub struct BranchDeletion {
+    pub names: Vec<String>,
+    pub force: bool,
+    pub worktrees: LeftWorktrees,
+    pub upstreams: Vec<NewUpstream>,
+}
+
+pub type LeftWorktrees = poorgit_core::LeftWorktrees;
+
+#[uniffi::remote(Enum)]
+pub enum LeftWorktrees {
+    None,
+    Detach(Vec<PathBuf>),
+    Remove {
+        paths: Vec<PathBuf>,
+        accepted: Vec<DiscardLoss>,
+    },
+}
+
+pub type BranchFailure = poorgit_core::BranchFailure;
+
+#[uniffi::remote(Enum)]
+pub enum BranchFailure {
+    NotFound,
+    ChangesInTheWay { accepted: Vec<DiscardLoss> },
+    NotMerged,
+    Losing(Vec<DiscardLoss>),
+    Failed(String),
+}
+
+pub type NewUpstream = poorgit_git::NewUpstream;
+
+#[uniffi::remote(Record)]
+pub struct NewUpstream {
+    pub remote: String,
+    pub branch: String,
+}
+
+pub type DiscardLoss = poorgit_git::DiscardLoss;
+
+#[uniffi::remote(Enum)]
+pub enum DiscardLoss {
+    History(String),
+    Submodules(String),
+    Changes(String),
+    Commits(String),
+    Ignored(Vec<String>),
+    Overwritten(Vec<String>),
+    Uncommitted(Vec<String>),
+    Staged(Vec<String>),
+    Untracked(Vec<String>),
+    Operation(Operation),
+    Lines { paths: Vec<String>, patch: String },
+}
+
+pub type Operation = poorgit_git::Operation;
+
+#[uniffi::remote(Enum)]
+pub enum Operation {
+    Rebase,
+    Merge,
+    SquashMerge,
+    CherryPick,
+    Revert,
+    ApplyPatches,
+}
+
+// Worktree paths are lossy for now, as #86 has yet to decide how non-UTF-8 paths cross.
+uniffi::custom_type!(PathBuf, String, {
+    remote,
+    lower: |path| path.to_string_lossy().into_owned(),
+    try_lift: |path| Ok(PathBuf::from(path)),
+});
+
+/// What the frontend asks: the core's commands, and the bridge's own for the file trees it keeps
+/// until the core does (#93).
+#[derive(Debug, uniffi::Enum)]
+pub enum FfiCommand {
+    Refresh,
+    LoadAllCommits,
+    /// Stages the file or directory at `path` as the latest refresh showed it.
+    ToggleStaged {
+        path: String,
+    },
+    StageAll,
+    Branch {
+        op: BranchOp,
+    },
+    Commit {
+        op: CommitOp,
+    },
+    LoadCommitMessage {
+        hash: String,
+    },
+    LoadCommitFiles {
+        hash: String,
+    },
+    DiffFile {
+        path: String,
+        staged: bool,
+        columns: u16,
+        rows: u16,
+    },
+    DiffCommit {
+        hash: String,
+        columns: u16,
+        rows: u16,
+    },
+    /// Diffs the file or directory at `path` of the commit whose files were loaded last.
+    DiffCommitFile {
+        hash: String,
+        path: String,
+        columns: u16,
+        rows: u16,
+    },
+    /// Reads the diff being shown through row `rows`, for a frontend scrolled near its end.
+    ReadDiff {
+        rows: u32,
+    },
+    StopDiff,
+    /// Toggles the tree view of the working tree's files and the commit's files together, as
+    /// the frontend has one control for both.
+    ToggleTreeView,
+    ToggleDirectory {
+        path: String,
+    },
+    ToggleCommitDirectory {
+        path: String,
+    },
+}
+
+/// What the session tells the frontend. A core event whose result is `Result<(), E>` carries
+/// `failure: Option<E>`; one with a value to give is sent only on success, and `Failed` otherwise.
+#[derive(Debug, uniffi::Enum)]
+pub enum FfiEvent {
+    /// The repository's state, sent again when a files tree changes shape.
+    Refreshed {
+        snapshot: FfiSnapshot,
+    },
+    Started {
+        action: String,
+    },
+    Staged {
+        warnings: Vec<String>,
+    },
+    StagedAll {
+        failure: Option<String>,
+    },
+    BranchDone {
+        op: BranchOp,
+        failure: Option<BranchFailure>,
+    },
+    Committed {
+        op: CommitOp,
+        failure: Option<String>,
+    },
+    Rendered {
+        update: FfiDiffUpdate,
+    },
+    RenderNotice {
+        message: String,
+    },
+    CommitMessageLoaded {
+        hash: String,
+        message: String,
+    },
+    /// A commit's files, sent again when their tree changes shape.
+    CommitFilesLoaded {
+        files: FfiCommitFiles,
+    },
+    Failed {
+        message: String,
+    },
+}
+
 #[uniffi::export(callback_interface)]
 pub trait SessionListener: Send + Sync {
-    fn on_snapshot(&self, snapshot: FfiSnapshot);
-    fn on_diff_update(&self, update: FfiDiffUpdate);
-    fn on_commit_message(&self, hash: String, message: String);
-    fn on_commit_files(&self, files: FfiCommitFiles);
-    fn on_status(&self, message: String);
-    fn on_error(&self, message: String);
+    fn on_event(&self, event: FfiEvent);
 }
 
 struct BridgeState {
@@ -248,21 +465,69 @@ impl CoreSession {
         }))
     }
 
-    pub fn refresh(&self) {
-        self.send(Command::Refresh);
+    pub fn send(&self, command: FfiCommand) {
+        if let Err(message) = self.dispatch(command) {
+            self.listener.on_event(FfiEvent::Failed { message });
+        }
+    }
+}
+
+impl CoreSession {
+    fn dispatch(&self, command: FfiCommand) -> Result<(), String> {
+        match command {
+            FfiCommand::Refresh => self.send_core(Command::Refresh),
+            FfiCommand::LoadAllCommits => self.send_core(Command::LoadAllCommits),
+            FfiCommand::ToggleStaged { path } => self.toggle_staged(path)?,
+            FfiCommand::StageAll => self.send_core(Command::StageAll),
+            FfiCommand::Branch { op } => self.send_core(Command::Branch(op)),
+            FfiCommand::Commit { op } => self.send_core(Command::Commit(op)),
+            FfiCommand::LoadCommitMessage { hash } => {
+                self.send_core(Command::LoadCommitMessage(hash));
+            }
+            FfiCommand::LoadCommitFiles { hash } => self.send_core(Command::LoadCommitFiles(hash)),
+            FfiCommand::DiffFile {
+                path,
+                staged,
+                columns,
+                rows,
+            } => self.diff_file(path, staged, columns, rows),
+            FfiCommand::DiffCommit {
+                hash,
+                columns,
+                rows,
+            } => self.render(
+                BString::default(),
+                Arc::from([]),
+                Source::Commit(hash),
+                columns,
+                rows,
+            ),
+            FfiCommand::DiffCommitFile {
+                hash,
+                path,
+                columns,
+                rows,
+            } => self.diff_commit_file(hash, path, columns, rows)?,
+            FfiCommand::ReadDiff { rows } => self.send_core(Command::ReadRender {
+                slot: DIFF_SLOT,
+                rows: rows as usize,
+            }),
+            FfiCommand::StopDiff => self.send_core(Command::StopRender(DIFF_SLOT)),
+            FfiCommand::ToggleTreeView => self.toggle_tree_view(),
+            FfiCommand::ToggleDirectory { path } => self.toggle_directory(path),
+            FfiCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
+        }
+        Ok(())
     }
 
-    pub fn load_all_commits(&self) {
-        self.send(Command::LoadAllCommits);
-    }
-
-    pub fn toggle_staged(&self, path: String) -> Result<(), FfiError> {
+    fn toggle_staged(&self, path: String) -> Result<(), String> {
         let target = BString::from(path);
         let files = {
             let guard = lock(&self.state);
-            let Some(snapshot) = guard.snapshot.as_ref() else {
-                return Err(FfiError::Message("repository has not loaded yet".into()));
-            };
+            let snapshot = guard
+                .snapshot
+                .as_ref()
+                .ok_or("repository has not loaded yet")?;
             snapshot
                 .files
                 .iter()
@@ -270,22 +535,14 @@ impl CoreSession {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-
         if files.is_empty() {
-            return Err(FfiError::Message("file not found in current status".into()));
+            return Err("file not found in current status".into());
         }
-
-        self.send(Command::ToggleStaged(files));
+        self.send_core(Command::ToggleStaged(files));
         Ok(())
     }
 
-    pub fn stage_all(&self) {
-        self.send(Command::StageAll);
-    }
-
-    /// Toggles the tree view of the working tree's files and the commit's files together, as
-    /// the frontend has one control for both.
-    pub fn toggle_tree_view(&self) {
+    fn toggle_tree_view(&self) {
         let (snapshot, commit_files) = {
             let mut guard = lock(&self.state);
             guard.tree.toggle_show_tree();
@@ -301,14 +558,15 @@ impl CoreSession {
             (snapshot, commit_files)
         };
         if let Some(snapshot) = snapshot {
-            self.listener.on_snapshot(snapshot);
+            self.listener.on_event(FfiEvent::Refreshed { snapshot });
         }
-        if let Some(commit_files) = commit_files {
-            self.listener.on_commit_files(commit_files);
+        if let Some(files) = commit_files {
+            self.listener
+                .on_event(FfiEvent::CommitFilesLoaded { files });
         }
     }
 
-    pub fn toggle_directory(&self, path: String) {
+    fn toggle_directory(&self, path: String) {
         let projection = {
             let mut guard = lock(&self.state);
             toggle_collapsed_at(&mut guard.tree, path.as_bytes().as_bstr());
@@ -318,11 +576,25 @@ impl CoreSession {
                 .map(|snapshot| project_snapshot(snapshot, &guard.tree))
         };
         if let Some(snapshot) = projection {
-            self.listener.on_snapshot(snapshot);
+            self.listener.on_event(FfiEvent::Refreshed { snapshot });
         }
     }
 
-    pub fn request_diff_file(&self, path: String, staged: bool, columns: u16, rows: u16) {
+    fn toggle_commit_directory(&self, path: String) {
+        let projection = {
+            let mut guard = lock(&self.state);
+            guard.commit_files.as_mut().map(|commit_files| {
+                toggle_collapsed_at(&mut commit_files.tree, path.as_bytes().as_bstr());
+                project_commit_files(commit_files)
+            })
+        };
+        if let Some(files) = projection {
+            self.listener
+                .on_event(FfiEvent::CommitFilesLoaded { files });
+        }
+    }
+
+    fn diff_file(&self, path: String, staged: bool, columns: u16, rows: u16) {
         let target = BString::from(path);
         let side = if staged {
             DiffSide::Staged
@@ -339,42 +611,26 @@ impl CoreSession {
         self.render(target, paths, Source::Side(side), columns, rows);
     }
 
-    pub fn request_diff_commit(&self, hash: String, columns: u16, rows: u16) {
-        self.render(
-            BString::default(),
-            Arc::from([]),
-            Source::Commit(hash),
-            columns,
-            rows,
-        );
-    }
-
-    pub fn load_commit(&self, hash: String) {
-        self.send(Command::LoadCommitMessage(hash.clone()));
-        self.send(Command::LoadCommitFiles(hash));
-    }
-
-    pub fn request_diff_commit_file(
+    fn diff_commit_file(
         &self,
         hash: String,
         path: String,
         columns: u16,
         rows: u16,
-    ) -> Result<(), FfiError> {
+    ) -> Result<(), String> {
         let target = BString::from(path);
         let (parent, paths) = {
             let guard = lock(&self.state);
-            let Some(commit_files) = guard
+            let commit_files = guard
                 .commit_files
                 .as_ref()
                 .filter(|commit_files| commit_files.hash == hash)
-            else {
-                return Err(FfiError::Message("commit files have not loaded yet".into()));
-            };
+                .ok_or("commit files have not loaded yet")?;
             let rows = commit_files.tree.rows();
-            let Some(row) = rows.iter().find(|row| row.node.path() == target) else {
-                return Err(FfiError::Message("file not found in commit".into()));
-            };
+            let row = rows
+                .iter()
+                .find(|row| row.node.path() == target)
+                .ok_or("file not found in commit")?;
             let paths: Arc<[BString]> = commit_files.tree.diff_paths(row.node).into();
             (commit_files.parent.clone(), paths)
         };
@@ -383,45 +639,6 @@ impl CoreSession {
         Ok(())
     }
 
-    pub fn toggle_commit_directory(&self, path: String) {
-        let projection = {
-            let mut guard = lock(&self.state);
-            guard.commit_files.as_mut().map(|commit_files| {
-                toggle_collapsed_at(&mut commit_files.tree, path.as_bytes().as_bstr());
-                project_commit_files(commit_files)
-            })
-        };
-        if let Some(files) = projection {
-            self.listener.on_commit_files(files);
-        }
-    }
-
-    /// Reads the diff being shown through row `rows`, for a frontend scrolled near its end.
-    pub fn read_diff(&self, rows: u32) {
-        self.send(Command::ReadRender {
-            slot: DIFF_SLOT,
-            rows: rows as usize,
-        });
-    }
-
-    pub fn stop_diff(&self) {
-        self.send(Command::StopRender(DIFF_SLOT));
-    }
-
-    pub fn commit(&self, summary: String, description: Option<String>) {
-        self.send(Command::Commit(CommitOp::Commit {
-            summary,
-            description: description.unwrap_or_default(),
-            skip_hooks: false,
-        }));
-    }
-
-    pub fn checkout_branch(&self, name: String) {
-        self.send(Command::Branch(BranchOp::Checkout(name)));
-    }
-}
-
-impl CoreSession {
     fn render(
         &self,
         path: BString,
@@ -441,14 +658,14 @@ impl CoreSession {
             context: self.diff_context,
             ignore_whitespace: false,
         };
-        self.send(Command::Render {
+        self.send_core(Command::Render {
             slot: DIFF_SLOT,
             request,
             rows_wanted: usize::from(rows) * 4,
         });
     }
 
-    fn send(&self, command: Command) {
+    fn send_core(&self, command: Command) {
         // `Session::send` spawns directly via `tokio::task::spawn_blocking`,
         // so non-Tokio caller threads (such as Swift's main thread) must enter
         // the owned runtime first.
@@ -473,77 +690,111 @@ fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
 }
 
 fn handle_event(event: Event, state: &Mutex<BridgeState>, listener: &dyn SessionListener) {
+    if let Some(event) = convert_event(event, state) {
+        listener.on_event(event);
+    }
+}
+
+/// The frontend's form of `event`, or `None` for one it has no use for yet. Each of the core's
+/// events is named, so a new one doesn't compile until it is decided here.
+fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
+    let failed = |message| Some(FfiEvent::Failed { message });
     match event {
         Event::Refreshed(Ok(snapshot)) => {
-            let projection = {
-                let mut guard = lock(state);
-                guard.tree.set_files(snapshot.files.clone());
-                let projected = project_snapshot(&snapshot, &guard.tree);
-                guard.snapshot = Some(*snapshot);
-                projected
-            };
-            listener.on_snapshot(projection);
+            let mut guard = lock(state);
+            guard.tree.set_files(snapshot.files.clone());
+            let projected = project_snapshot(&snapshot, &guard.tree);
+            guard.snapshot = Some(*snapshot);
+            Some(FfiEvent::Refreshed {
+                snapshot: projected,
+            })
         }
-        Event::Refreshed(Err(error)) => listener.on_error(error),
-        Event::Started(action) => listener.on_status(action.to_string()),
-        Event::Staged(Ok(warnings)) => {
-            if !warnings.is_empty() {
-                listener.on_status(warnings.join("; "));
-            }
-        }
-        Event::Staged(Err(error)) => listener.on_error(error),
-        Event::StagedAll(Err(error)) => listener.on_error(error),
-        Event::Committed {
-            result: Err(error), ..
-        } => listener.on_error(error),
-        Event::BranchDone {
-            result: Err(failure),
-            ..
-        } => listener.on_error(format!("{failure:?}")),
+        Event::Started(action) => Some(FfiEvent::Started {
+            action: action.to_owned(),
+        }),
+        Event::Staged(Ok(warnings)) => Some(FfiEvent::Staged { warnings }),
+        Event::StagedAll(result) => Some(FfiEvent::StagedAll {
+            failure: result.err(),
+        }),
+        Event::BranchDone { op, result } => Some(FfiEvent::BranchDone {
+            op,
+            failure: result.err(),
+        }),
+        Event::Committed { op, result } => Some(FfiEvent::Committed {
+            op,
+            failure: result.err(),
+        }),
         Event::Rendered {
             slot,
             request,
             update: Ok(update),
-        } => {
-            listener.on_diff_update(convert_update(slot, &request, update));
-        }
-        Event::Rendered {
-            update: Err(error), ..
-        } => listener.on_error(error),
-        Event::RenderNotice(notice) => listener.on_status(notice),
+        } => Some(FfiEvent::Rendered {
+            update: convert_update(slot, &request, update),
+        }),
+        Event::RenderNotice(message) => Some(FfiEvent::RenderNotice { message }),
         Event::CommitMessageLoaded {
             hash,
             result: Ok(message),
-        } => listener.on_commit_message(hash, message),
+        } => Some(FfiEvent::CommitMessageLoaded { hash, message }),
         Event::CommitFilesLoaded {
             hash,
             result: Ok(changes),
         } => {
-            let projection = {
-                let mut guard = lock(state);
-                let mut tree = FileTree::new(TreeOptions {
-                    show_tree: guard.tree.show_tree(),
-                    ..tree_options()
-                });
-                tree.set_files(changes.files);
-                let commit_files = CommitFiles {
-                    hash,
-                    parent: changes.parent,
-                    tree,
-                };
-                let projection = project_commit_files(&commit_files);
-                guard.commit_files = Some(commit_files);
-                projection
+            let mut guard = lock(state);
+            let mut tree = FileTree::new(TreeOptions {
+                show_tree: guard.tree.show_tree(),
+                ..tree_options()
+            });
+            tree.set_files(changes.files);
+            let commit_files = CommitFiles {
+                hash,
+                parent: changes.parent,
+                tree,
             };
-            listener.on_commit_files(projection);
+            let files = project_commit_files(&commit_files);
+            guard.commit_files = Some(commit_files);
+            Some(FfiEvent::CommitFilesLoaded { files })
         }
-        Event::CommitMessageLoaded {
+        Event::Refreshed(Err(error))
+        | Event::Staged(Err(error))
+        | Event::Rendered {
+            update: Err(error), ..
+        }
+        | Event::CommitMessageLoaded {
             result: Err(error), ..
         }
         | Event::CommitFilesLoaded {
             result: Err(error), ..
-        } => listener.on_error(error),
-        _ => {}
+        } => failed(error),
+        Event::ConflictsResolved(_)
+        | Event::Fetched
+        | Event::Discarded { .. }
+        | Event::WorktreeAdded { .. }
+        | Event::BranchCommitsLoaded { .. }
+        | Event::BaseBranchFound { .. }
+        | Event::Rebased { .. }
+        | Event::MarkedBaseChecked { .. }
+        | Event::MergePlanned { .. }
+        | Event::RebasePlanned { .. }
+        | Event::UnstagedFound { .. }
+        | Event::ConflictsLoaded { .. }
+        | Event::FileWritten(_)
+        | Event::ConflictResolved(_)
+        | Event::HookStarted
+        | Event::HookFinished { .. }
+        | Event::CredentialRequested(_)
+        | Event::Synced { .. }
+        | Event::StashDone { .. }
+        | Event::TagDone { .. }
+        | Event::RemoteDone { .. }
+        | Event::TerminalRequested(_)
+        | Event::Undone { .. }
+        | Event::PatchBuilt(_)
+        | Event::RendererProbed { .. } => None,
+        // The events of the core's optional features, which it has when another crate in the
+        // same build turns them on, though this one doesn't.
+        #[allow(unreachable_patterns)]
+        _ => None,
     }
 }
 
