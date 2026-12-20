@@ -716,10 +716,17 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
     match event {
         Event::Refreshed(Ok(mut snapshot)) => {
             let mut guard = lock(state);
+            let files = std::mem::take(&mut snapshot.files);
+            // Most refreshes find nothing changed, and the frontend has the last one already.
+            let unchanged = guard.tree.files() == files.as_slice()
+                && guard
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|shown| shows_the_same(shown, &snapshot));
             // The tree holds the files from here; the snapshot keeps the rest.
-            guard.tree.set_files(std::mem::take(&mut snapshot.files));
+            guard.tree.set_files(files);
             guard.snapshot = Some(*snapshot);
-            guard.refreshed()
+            if unchanged { None } else { guard.refreshed() }
         }
         Event::Started(action) => Some(FfiEvent::Started {
             action: action.to_owned(),
@@ -806,6 +813,15 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         #[allow(unreachable_patterns)]
         _ => None,
     }
+}
+
+/// Whether `project_snapshot` makes the same of both, but for the files, which the tree holds.
+fn shows_the_same(old: &Snapshot, new: &Snapshot) -> bool {
+    old.head == new.head
+        && old.branches == new.branches
+        && old.commits.commits == new.commits.commits
+        && old.commit_limit == new.commit_limit
+        && old.operation == new.operation
 }
 
 fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
@@ -1063,6 +1079,41 @@ mod tests {
         let mut tree = FileTree::new(tree_options());
         tree.set_files(files);
         tree
+    }
+
+    fn refreshed(head: &str, files: Vec<File>) -> Event {
+        Event::Refreshed(Ok(Box::new(Snapshot {
+            head: Head::Branch(head.into()),
+            files,
+            commits: poorgit_core::GraphedCommits::default(),
+            commit_limit: None,
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            pushes_to_current: false,
+            updates_refs: false,
+            stash: Vec::new(),
+            reflog: Vec::new(),
+            tags: Vec::new(),
+            operation: None,
+            rebased_branch: None,
+            aborted_merge: None,
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+        })))
+    }
+
+    #[test]
+    fn sends_a_refresh_only_when_what_it_shows_changed() {
+        let state = Mutex::new(BridgeState {
+            snapshot: None,
+            tree: FileTree::new(tree_options()),
+            commit_files: None,
+        });
+        let sent = |event| convert_event(event, &state).is_some();
+        assert!(sent(refreshed("main", vec![file(b" M", "a")])));
+        assert!(!sent(refreshed("main", vec![file(b" M", "a")])));
+        assert!(sent(refreshed("main", vec![file(b"M ", "a")])));
+        assert!(sent(refreshed("topic", vec![file(b"M ", "a")])));
     }
 
     #[test]
