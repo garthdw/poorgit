@@ -24,6 +24,8 @@ final class PoorgitModel {
     var diffRows: [FfiDiffRow] = []
     var diffTitle: String = "Select a file or commit to view its diff"
     var diffDone: Bool = true
+    /// Whether rows asked for are still to come, rather than waiting to be scrolled to.
+    var diffLoading: Bool { !diffDone && diffRows.count < diffRowsWanted }
     var statusMessage: String?
     var errorMessage: String?
     var selection: Selection?
@@ -35,6 +37,7 @@ final class PoorgitModel {
     /// The rows of a diff shown at once, which the core reads four times over before waiting.
     private static let diffPageRows: UInt16 = 40
 
+    private var diffRowsWanted = 0
     private var session: CoreSession?
     private var diffRowsByIndex: [UInt32: FfiDiffRow] = [:]
     private var activeDiffKey: String = ""
@@ -157,7 +160,8 @@ final class PoorgitModel {
 
     func readMoreDiff() {
         guard !diffDone else { return }
-        session?.readDiff(rows: UInt32(diffRows.count) + UInt32(Self.diffPageRows) * 4)
+        diffRowsWanted = diffRows.count + Int(Self.diffPageRows) * 4
+        session?.readDiff(rows: UInt32(diffRowsWanted))
     }
 
     private func resetDiff(key: String) {
@@ -165,6 +169,8 @@ final class PoorgitModel {
         diffRowsByIndex = [:]
         diffRows = []
         diffDone = false
+        // As many as the bridge's first read for a request.
+        diffRowsWanted = Int(Self.diffPageRows) * 4
     }
 
     fileprivate func applySnapshot(_ snapshot: FfiSnapshot) {

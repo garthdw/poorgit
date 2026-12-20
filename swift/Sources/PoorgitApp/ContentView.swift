@@ -63,6 +63,7 @@ struct ContentView: View {
             title: model.diffTitle,
             rows: model.diffRows,
             done: model.diffDone,
+            loading: model.diffLoading,
             onReachEnd: model.readMoreDiff
         )
     }
