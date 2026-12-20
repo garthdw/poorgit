@@ -4,8 +4,11 @@ struct DiffView: View {
     let title: String
     let rows: [FfiDiffRow]
     let done: Bool
+    /// Asks for more rows once the last one read is scrolled into view.
+    let onReachEnd: () -> Void
 
     var body: some View {
+        let lines = lines
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(title)
@@ -39,6 +42,11 @@ struct DiffView: View {
                                 .padding(.vertical, 1)
                                 .frame(minWidth: geometry.size.width, alignment: .leading)
                                 .background(backgroundColor(for: item.line))
+                                .onAppear {
+                                    if !done && item.id == lines.last?.id {
+                                        onReachEnd()
+                                    }
+                                }
                         }
                     }
                     .padding(.vertical, 6)
