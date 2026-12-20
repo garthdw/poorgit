@@ -11,7 +11,7 @@ enum Selection: Hashable {
 struct CommitDetail {
     let commit: FfiCommit
     var message: String?
-    var files: [FfiCommitFileRow]?
+    var files: FfiCommitFiles?
     /// The file whose diff is shown, or `nil` for the whole commit.
     var selectedPath: String?
 }
@@ -185,8 +185,8 @@ final class PoorgitModel {
         commitDetail?.message = message
     }
 
-    fileprivate func applyCommitFiles(hash: String, files: [FfiCommitFileRow]) {
-        guard commitDetail?.commit.hash == hash else { return }
+    fileprivate func applyCommitFiles(_ files: FfiCommitFiles) {
+        guard commitDetail?.commit.hash == files.hash else { return }
         commitDetail?.files = files
     }
 
@@ -224,9 +224,9 @@ private final class ListenerBridge: SessionListener, @unchecked Sendable {
         }
     }
 
-    func onCommitFiles(hash: String, rows: [FfiCommitFileRow]) {
+    func onCommitFiles(files: FfiCommitFiles) {
         Task { @MainActor [weak self] in
-            self?.model?.applyCommitFiles(hash: hash, files: rows)
+            self?.model?.applyCommitFiles(files)
         }
     }
 

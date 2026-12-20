@@ -65,9 +65,9 @@ struct CommitFilesView: View {
             Label("All changes", systemImage: "doc.on.doc")
                 .tag(Row.wholeCommit)
 
-            if let rows = detail.files {
-                Section("Files (\(rows.filter { !$0.isDir }.count))") {
-                    ForEach(rows, id: \.path) { row in
+            if let files = detail.files {
+                Section("Files (\(files.fileCount))") {
+                    ForEach(files.rows, id: \.path) { row in
                         treeRow(row)
                             .tag(Row.path(row.path))
                     }
