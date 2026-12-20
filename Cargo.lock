@@ -3253,9 +3253,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "benches-plugin",
+ "libghostty-vt",
  "poorgit-config",
  "poorgit-core",
  "poorgit-git",
+ "poorgit-term",
  "serde_json",
  "tokio",
 ]

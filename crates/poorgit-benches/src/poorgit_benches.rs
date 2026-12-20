@@ -1,5 +1,5 @@
 //! A Benches plugin that shows a repository's changes in a panel, kept current by a poorgit-core
-//! `Session` for each open panel, whose rows stage and unstage files.
+//! `Session` for each open panel, whose rows stage and unstage files and show their diffs.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -7,20 +7,26 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use benches_plugin::{
-    Answer, Badge, Effect, Enter, Method, PanelButton, PanelRow, PanelSection, PanelUpdate,
-    PanelView, Request, Tone, push, serve,
+    Answer, Badge, Effect, Enter, Method, PanelButton, PanelDetail, PanelRow, PanelSection,
+    PanelUpdate, PanelView, Request, StyledLine, TextColor, TextStyle, Tone, push, serve,
 };
+use libghostty_vt::style::{Style, StyleColor};
 use poorgit_config as config;
-use poorgit_core::{Command, Event, FetchTimes, Session, Settings, Snapshot};
+use poorgit_core::{Command, DiffRequest, Event, FetchTimes, Session, Settings, Snapshot, Source};
 use poorgit_git::bstr::ByteSlice;
-use poorgit_git::{File, Head, Repo};
+use poorgit_git::{DiffSide, File, Head, Repo};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
+/// The render slot of a panel's diff.
+const DIFF_SLOT: usize = 0;
+/// How many rows of a diff are shown, as each view carries them all.
+const DIFF_ROWS: usize = 5000;
+const MIN_COLUMNS: u16 = 20;
+
 struct Panel {
     session: Session,
-    /// The files the last refresh found, which staging names.
-    files: Arc<Mutex<Vec<File>>>,
+    shown: Arc<Mutex<Shown>>,
     runtime: Runtime,
 }
 
@@ -29,6 +35,48 @@ impl Panel {
         // `Session::send` spawns onto the runtime it finds on the calling thread.
         let _runtime = self.runtime.enter();
         self.session.send(command);
+    }
+}
+
+/// What a panel shows, which each change pushes whole.
+struct Shown {
+    panel: u64,
+    /// The files the last refresh found, which staging names.
+    files: Vec<File>,
+    list: PanelView,
+    diff: Option<Diff>,
+    /// The view pushed last, as a timed refresh that finds nothing new would send it again.
+    pushed: Option<PanelView>,
+}
+
+/// The selected file's diff, as far as it has been rendered.
+struct Diff {
+    request: DiffRequest,
+    title: String,
+    lines: Vec<StyledLine>,
+}
+
+impl Shown {
+    fn push(&mut self) {
+        let detail = self.diff.as_ref().map(|diff| PanelDetail {
+            title: diff.title.clone(),
+            lines: diff.lines.clone(),
+        });
+        let view = PanelView {
+            detail,
+            ..self.list.clone()
+        };
+        if self.pushed.as_ref() == Some(&view) {
+            return;
+        }
+        let update = PanelUpdate {
+            panel: self.panel,
+            view,
+        };
+        if let Err(error) = push(&update) {
+            eprintln!("push panel {}: {error}", self.panel);
+        }
+        self.pushed = Some(update.view);
     }
 }
 
@@ -57,17 +105,10 @@ fn answer(request: &Request, panels: &Mutex<HashMap<u64, Panel>>) -> Result<Answ
             let panel = panels.get(&id).context("The panel is closed")?;
             match request.contribution.as_str() {
                 "toggle" => {
-                    let path = (request.data.as_ref())
-                        .and_then(|data| data.get("path"))
-                        .and_then(Value::as_str)
-                        .context("No file to stage")?;
-                    let file = lock(&panel.files)
-                        .iter()
-                        .find(|file| file.path == path.as_bytes())
-                        .cloned()
-                        .with_context(|| format!("{path} has no changes now"))?;
+                    let file = changed_file(panel, request)?;
                     panel.send(Command::ToggleStaged(vec![file]));
                 }
+                "show" => show_diff(panel, request)?,
                 "stage_all" => panel.send(Command::StageAll),
                 other => bail!("No action “{other}”"),
             }
@@ -77,7 +118,61 @@ fn answer(request: &Request, panels: &Mutex<HashMap<u64, Panel>>) -> Result<Answ
     Ok(Answer::Effects(Vec::new()))
 }
 
-/// Opens a session on the repository at `root`, pushing the panel's view on every refresh.
+/// The changed file a row's `data` names.
+fn changed_file(panel: &Panel, request: &Request) -> Result<File> {
+    let path = (request.data.as_ref())
+        .and_then(|data| data.get("path"))
+        .and_then(Value::as_str)
+        .context("No file named")?;
+    lock(&panel.shown)
+        .files
+        .iter()
+        .find(|file| file.path == path.as_bytes())
+        .cloned()
+        .with_context(|| format!("{path} has no changes now"))
+}
+
+/// Starts rendering the diff of a row's file, on the side its section shows, replacing the one
+/// shown.
+fn show_diff(panel: &Panel, request: &Request) -> Result<()> {
+    let file = changed_file(panel, request)?;
+    let staged = (request.data.as_ref())
+        .and_then(|data| data.get("staged"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let side = if staged {
+        DiffSide::Staged
+    } else if file.is_untracked() {
+        DiffSide::Untracked
+    } else {
+        DiffSide::Unstaged
+    };
+    let path = file.path.to_str_lossy().into_owned();
+    let request = DiffRequest {
+        path: file.path.clone(),
+        paths: Arc::from([file.path]),
+        source: Source::Side(side),
+        renderer: None,
+        columns: request.columns.unwrap_or(80).max(MIN_COLUMNS),
+        rows: 40,
+        context: config::Git::default().diff_context_size,
+        ignore_whitespace: false,
+    };
+    lock(&panel.shown).diff = Some(Diff {
+        request: request.clone(),
+        title: format!("{path} ({})", if staged { "staged" } else { "unstaged" }),
+        lines: Vec::new(),
+    });
+    panel.send(Command::Render {
+        slot: DIFF_SLOT,
+        request,
+        rows_wanted: DIFF_ROWS,
+    });
+    Ok(())
+}
+
+/// Opens a session on the repository at `root`, pushing the panel's view on every refresh and
+/// once the selected file's diff has rendered.
 fn open(panel: u64, root: &Path) -> Result<Panel> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -92,44 +187,60 @@ fn open(panel: u64, root: &Path) -> Result<Panel> {
             agents: false,
             consumers: false,
         },
+        wrap_diffs: false,
         ..Settings::default()
     };
-    let files = Arc::new(Mutex::new(Vec::new()));
-    // A timed refresh that finds nothing new would otherwise send the same view again.
-    let pushed = Mutex::new(None);
+    let shown = Arc::new(Mutex::new(Shown {
+        panel,
+        files: Vec::new(),
+        list: PanelView::default(),
+        diff: None,
+        pushed: None,
+    }));
     let session = {
         let _runtime = runtime.enter();
-        let (files, root) = (files.clone(), root.to_owned());
+        let (shown, root) = (shown.clone(), root.to_owned());
         Session::open(repo, settings, FetchTimes::default(), move |event| {
-            let view = match event {
+            let mut shown = lock(&shown);
+            match event {
                 Event::Refreshed(Ok(snapshot)) => {
-                    *lock(&files) = snapshot.files.clone();
-                    view(&snapshot, &root)
+                    shown.list = view(&snapshot, &root);
+                    shown.files = snapshot.files;
                 }
                 Event::Refreshed(Err(error))
                 | Event::Staged(Err(error))
-                | Event::StagedAll(Err(error)) => PanelView {
-                    status: Some(format!("✗ {error}")),
-                    ..PanelView::default()
-                },
+                | Event::StagedAll(Err(error)) => {
+                    shown.list.status = Some(format!("✗ {error}"));
+                }
+                Event::Rendered {
+                    slot: DIFF_SLOT,
+                    request,
+                    update,
+                } => {
+                    let Some(diff) = (shown.diff.as_mut()).filter(|diff| diff.request == request)
+                    else {
+                        return;
+                    };
+                    match update {
+                        Ok(update) => {
+                            diff.lines.truncate(update.from);
+                            diff.lines.extend(update.rows.iter().map(styled_line));
+                            // Each push carries the whole diff, so wait for all of it.
+                            if !update.done && diff.lines.len() < DIFF_ROWS {
+                                return;
+                            }
+                        }
+                        Err(error) => diff.lines = vec![plain(&format!("✗ {error}"))],
+                    }
+                }
                 _ => return,
-            };
-            let mut pushed = lock(&pushed);
-            if pushed.as_ref() == Some(&view) {
-                return;
             }
-            if let Err(error) = push(&PanelUpdate {
-                panel,
-                view: view.clone(),
-            }) {
-                eprintln!("push panel {panel}: {error}");
-            }
-            *pushed = Some(view);
+            shown.push();
         })
     };
     Ok(Panel {
         session,
-        files,
+        shown,
         runtime,
     })
 }
@@ -174,6 +285,7 @@ fn view(snapshot: &Snapshot, root: &Path) -> PanelView {
                 rows: unstaged,
             },
         ],
+        detail: None,
     }
 }
 
@@ -208,11 +320,60 @@ fn file_row(file: &File, side: usize) -> Option<PanelRow> {
             tone,
         }),
         depth: 0,
-        data: Some(json!({ "path": path })),
+        data: Some(json!({ "path": path, "staged": side == 0 })),
         enter: Some(Enter::Invoke {
             invoke: "toggle".to_owned(),
         }),
+        select: Some(Enter::Invoke {
+            invoke: "show".to_owned(),
+        }),
     })
+}
+
+/// A rendered row as one line, as diffs render unwrapped, with the styles of its text.
+fn styled_line(row: &poorgit_term::Row) -> StyledLine {
+    let mut line = StyledLine::default();
+    for (text, format) in row.line(0) {
+        let start = line.text.len();
+        line.text.push_str(text);
+        if let Some(style) = text_style(format.style, start, line.text.len()) {
+            line.styles.push(style);
+        }
+    }
+    line
+}
+
+fn text_style(style: Style, start: usize, end: usize) -> Option<TextStyle> {
+    let (fg, bg) = if style.inverse {
+        (style.bg_color, style.fg_color)
+    } else {
+        (style.fg_color, style.bg_color)
+    };
+    let style = TextStyle {
+        start,
+        end,
+        fg: text_color(fg),
+        bg: text_color(bg),
+        bold: style.bold,
+        italic: style.italic,
+    };
+    let plain = style.fg.is_none() && style.bg.is_none() && !style.bold && !style.italic;
+    (!plain).then_some(style)
+}
+
+fn text_color(color: StyleColor) -> Option<TextColor> {
+    match color {
+        StyleColor::None => None,
+        StyleColor::Palette(index) => Some(TextColor::Palette(index.0)),
+        StyleColor::Rgb(rgb) => Some(TextColor::Rgb([rgb.r, rgb.g, rgb.b])),
+    }
+}
+
+fn plain(text: &str) -> StyledLine {
+    StyledLine {
+        text: text.to_owned(),
+        styles: Vec::new(),
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

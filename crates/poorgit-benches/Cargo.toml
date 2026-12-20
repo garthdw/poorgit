@@ -13,8 +13,10 @@ path = "src/poorgit_benches.rs"
 [dependencies]
 anyhow.workspace = true
 benches-plugin.workspace = true
+libghostty-vt.workspace = true
 poorgit-config.workspace = true
 poorgit-core = { workspace = true, default-features = false }
 poorgit-git.workspace = true
+poorgit-term.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
