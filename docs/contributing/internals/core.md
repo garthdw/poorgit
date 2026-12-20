@@ -26,7 +26,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `AddWorktree` | `WorktreeAdded` |
 | `LoadBranchCommits` | `BranchCommitsLoaded`, giving back `reload`, which says whether the frontend is refreshing what it shows |
 | `FindBaseBranch` | `BaseBranchFound`, with the main branch's full ref name |
-| `Rebase` | `Rebased`, after `Started` if it went ahead, or with what it would lose or the conflicts it stopped for |
+| `Rebase` | `Rebased`, after `Started` if it went ahead, or with what it would lose or the conflicts it stopped for; continuing or skipping a rebase that a custom patch's move stopped takes the steps it has left (see [Workflows](#workflows)) |
 | `CheckMarkedBase` | `MarkedBaseChecked`, saying whether the marked commit is still in `HEAD` |
 | `PlanMerge`, `PlanRebase` | `MergePlanned` and `RebasePlanned`, with the fast-forward preference or base branch |
 | `FindUnstaged` | `UnstagedFound`, with the unstaged files to stage before continuing |
@@ -74,6 +74,16 @@ Staging and discarding live in `poorgit_core::staging`, branch changes in `poorg
 
 After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend never has to ask. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place, for every command.
 
+## Workflows
+
+Some operations go on over several commands and refreshes. The session sees them through itself, in its `Workflow`, so that every frontend behaves alike:
+
+- When a rebase, merge or the like that the frontend asked for stops for conflicts, the refresh that finds them all resolved is followed by `ConflictsResolved`, naming the operation, for the frontend to offer to continue it. A squash merge left uncommitted isn't offered, as the user asked for its changes alone. Conflicts the user ran into outside poorgit are left for them to continue.
+- When a custom patch's move stops, the session keeps the steps it has left. A `Rebase` that continues or skips the rebase then takes them in place of `git rebase --continue`, and fails where skipping would lose the patch. They are forgotten once a refresh finds nothing under way.
+- When a discard leaves a squash merge with no changes, the refresh after it aborts the merge, sending `Started` and `Rebased` as if the frontend had asked.
+
+The `Rebased` that answers a frontend's command names the op it sent, even where the session ran another in its place.
+
 ## Timers
 
 A session works on the tokio runtime it was opened on, as its settings say:
@@ -94,3 +104,5 @@ Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`p
 All repository operations now run through `Session`. `poorgit-ui`'s run loop only handles OS and terminal work: suspending the terminal for `TerminalRequested` and external editors, opening files and links, copying text to the clipboard, persisting `state.yml` and replacing the `Session` when switching repositories.
 
 `App` asks the session through `Effect::Core(Command)`, and its events come back as `Message::Core(Event)`. The run loop turns only a few into messages of its own: a render's slot into its pane, a loaded commit's message or files into what they were read for, and a built patch into a copy to the clipboard.
+
+`App` keeps only the TUI's state: what it shows of the latest `Snapshot`, selections, popups and modes such as the marked base and copied commits. What an operation under way has left to do is the session's.

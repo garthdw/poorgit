@@ -866,10 +866,10 @@ mod tests {
     use std::time::Instant;
 
     use poorgit_core::{
-        BranchFailure, BranchOp, Checkout, CommitOp, DiffRequest, RebaseFailure, RebaseOp, Source,
+        BranchFailure, BranchOp, Checkout, CommitOp, DiffRequest, RebaseOp, Source,
     };
     use poorgit_git::test_support::{git, repo_with};
-    use poorgit_git::{DiffSide, DiscardLoss, Operation, OperationStep};
+    use poorgit_git::{DiffSide, DiscardLoss, MergeVariant, Operation, OperationStep};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1048,13 +1048,6 @@ mod tests {
         }
     }
 
-    fn conflicts(operation: poorgit_git::Operation) -> Result<(), RebaseFailure> {
-        Err(RebaseFailure::Conflicts {
-            operation: Some(operation),
-            left: Vec::new(),
-        })
-    }
-
     /// A runner of `repo` with the default config, whose messages go to `channel`.
     fn runner_sending(repo: Repo, channel: UnboundedSender<(u64, Message)>) -> Runner {
         runner_with_settings(repo, channel, Settings::default())
@@ -1090,12 +1083,12 @@ mod tests {
         }
     }
 
-    /// Resolves the conflicts `command` stops for beside an untracked file, changes `file1` to
-    /// `fixed`, if given, while poorgit asks whether to continue `operation`, says yes to all it
-    /// asks, and gives what it asked and `git status` after.
+    /// Has the session do what `start` readies, which stops for conflicts in `file1` that `topic`
+    /// has with `main`, resolves them beside an untracked file, changes `file1` to `fixed`, if
+    /// given, while poorgit asks whether to continue, says yes to all it asks, and gives what it
+    /// asked and `git status` after.
     async fn continued(
-        operation: Operation,
-        command: &[&str],
+        start: fn(&Conflicting) -> Result<RebaseOp>,
         fixed: Option<&str>,
     ) -> Result<(Vec<String>, String)> {
         let stopped = Conflicting::new()?;
@@ -1103,18 +1096,15 @@ mod tests {
         stopped.commit("theirs")?;
         stopped.git(&["switch", "-q", "main"])?;
         stopped.commit("ours")?;
-        assert!(stopped.git(command).is_err());
+        let op = start(&stopped)?;
 
         let (channel, mut messages) = mpsc::unbounded_channel();
         let mut runner = runner_sending(Repo::open(stopped.dir.path())?, channel);
         let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        let mut effects = app.update(Message::Core(CoreEvent::Rebased {
-            op: RebaseOp::Step(operation, OperationStep::Continue),
-            result: conflicts(operation),
-        }));
-        // As the session does after a rebase it ran.
-        effects.push(Effect::Core(Command::Refresh));
-        app.popup = None;
+        let mut effects = vec![Effect::Core(Command::Rebase {
+            op,
+            accepted: Vec::new(),
+        })];
         let mut asked = Vec::new();
         let mut resolved = false;
         loop {
@@ -1122,6 +1112,8 @@ mod tests {
                 runner.run(effect);
             }
             if !resolved && app.operation.is_some() {
+                // The menu of what to do about the conflicts.
+                app.popup = None;
                 std::fs::write(stopped.dir.path().join("untracked"), "precious")?;
                 std::fs::write(stopped.dir.path().join("file1"), "resolved")?;
                 runner.run(Effect::Core(Command::Refresh));
@@ -1151,23 +1143,30 @@ mod tests {
     #[tokio::test]
     async fn continues_without_committing_untracked_files() -> Result<()> {
         let unstaged = "These files have unstaged changes. Stage them and continue?\n\n- file1";
-        for (operation, command, go_on) in [
-            (
-                Operation::Merge,
-                ["merge", "topic"],
-                "All merge conflicts resolved. Continue the merge?",
-            ),
-            (
-                Operation::Rebase,
-                ["rebase", "topic"],
-                "All merge conflicts resolved. Continue the rebase?",
-            ),
+        let merge: fn(&Conflicting) -> Result<RebaseOp> = |_| {
+            Ok(RebaseOp::Merge {
+                branch: "topic".into(),
+                variant: MergeVariant::Regular,
+            })
+        };
+        // Continuing past the first of two commits that conflict, as the session can't start a
+        // rebase without poorgit as git's sequence editor.
+        let rebase: fn(&Conflicting) -> Result<RebaseOp> = |stopped| {
+            stopped.commit("ours again")?;
+            assert!(stopped.git(&["rebase", "topic"]).is_err());
+            std::fs::write(stopped.dir.path().join("file1"), "first")?;
+            stopped.git(&["add", "file1"])?;
+            Ok(RebaseOp::Step(Operation::Rebase, OperationStep::Continue))
+        };
+        for (start, go_on) in [
+            (merge, "All merge conflicts resolved. Continue the merge?"),
+            (rebase, "All merge conflicts resolved. Continue the rebase?"),
         ] {
-            let (asked, status) = continued(operation, &command, None).await?;
+            let (asked, status) = continued(start, None).await?;
             assert_eq!(status.trim(), "?? untracked");
             assert_eq!(asked, [go_on]);
 
-            let (asked, status) = continued(operation, &command, Some("fixed")).await?;
+            let (asked, status) = continued(start, Some("fixed")).await?;
             assert_eq!(status.trim(), "?? untracked");
             assert_eq!(asked, [go_on, unstaged]);
         }

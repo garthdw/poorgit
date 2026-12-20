@@ -24,10 +24,9 @@ use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
     Discards, FastForwardPreference, File, Head, Lease, MergeStrategy, MergeVariant, NewUpstream,
-    Operation, OperationStep, PatchOp, PatchStep, PushTarget, RebaseOnto, RebaseStop, Reconcile,
-    ReflogEntry, Remote, RemoteBranch, Reset, ResetMode, Resolution, StashKind, Submodule, Tag,
-    TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree, short_hash,
-    short_ref_name,
+    Operation, OperationStep, PatchOp, PushTarget, RebaseOnto, RebaseStop, Reconcile, ReflogEntry,
+    Remote, RemoteBranch, Reset, ResetMode, Resolution, StashKind, Submodule, Tag, TodoChange,
+    TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree, short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -989,9 +988,6 @@ pub struct App {
     pub branch_commits: Option<BranchCommits>,
     pushes_to_current: bool,
     updates_refs: bool,
-    /// Whether every change of something was just discarded, for the refresh after to end a
-    /// squash merge left with none.
-    discarded_all: bool,
     /// How many popups have opened unexpectedly, as a key meant for what was there before isn't an
     /// answer to one.
     popups_opened: u64,
@@ -1029,16 +1025,8 @@ pub struct App {
     pub merge: Option<MergeView>,
     /// A file git calls conflicted that has no markers left, whose diff is shown instead.
     unmarked: Option<String>,
-    /// Whether the last refresh found conflicted files.
-    had_conflicts: bool,
-    /// Whether the operation under way stopped for conflicts at poorgit's hand, so that
-    /// poorgit offers to continue it once they are resolved.
-    stopped_here: bool,
     /// The custom patch being built.
     pub patch: Option<CustomPatch>,
-    /// What a custom patch's move has left to do once the conflicts it stopped for are
-    /// resolved, in place of continuing the rebase.
-    patch_steps_left: Vec<PatchStep>,
     pub files_tab: FilesTab,
     pub worktrees: Listed<Worktree>,
     pub submodules: Listed<Submodule>,
@@ -1131,7 +1119,6 @@ impl App {
             branch_commits: None,
             pushes_to_current: false,
             updates_refs: false,
-            discarded_all: false,
             popups_opened: 0,
             popup_read: 0,
             popup_arrived: false,
@@ -1153,10 +1140,7 @@ impl App {
             aborted_merge: None,
             merge: None,
             unmarked: None,
-            had_conflicts: false,
-            stopped_here: false,
             patch: None,
-            patch_steps_left: Vec::new(),
             files_tab: FilesTab::Files,
             worktrees: Listed::default(),
             submodules: Listed::default(),
@@ -1302,6 +1286,9 @@ impl App {
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
             // As lazygit's `PostFetchRefresh`.
             Message::Core(Event::Fetched) => self.pull_requests.want(),
+            Message::Core(Event::ConflictsResolved(operation)) => {
+                self.offer_to_continue(operation);
+            }
             Message::Mouse { kind, column, row } => {
                 self.notice = None;
                 return self.mouse(kind, Position::new(column, row));
@@ -1484,7 +1471,7 @@ impl App {
                 };
             }
             Message::Core(Event::UnstagedFound { operation, .. })
-                if self.operation != Some(operation) || self.had_conflicts => {}
+                if self.operation != Some(operation) || self.has_conflicts() => {}
             Message::Core(Event::UnstagedFound { operation, result }) => match result {
                 Ok(stage) if stage.is_empty() => {
                     return self.continue_operation(operation, stage);
@@ -1736,21 +1723,6 @@ impl App {
         let mut effects = self.show_selected_diff();
         let height = self.panel_height(Panel::Files);
         self.files_list.clamp(self.files.rows().len(), height);
-        // A squash merge whose changes are all discarded is kept under way by its
-        // `SQUASH_MSG`, and would give the next commit its message. Untracked files
-        // don't count, as it stages those it adds.
-        if std::mem::take(&mut self.discarded_all)
-            && self.operation == Some(Operation::SquashMerge)
-            && !self
-                .files
-                .files()
-                .iter()
-                .any(|file| file.is_tracked() || file.has_staged_changes())
-        {
-            effects.extend(
-                self.start_rebase(RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort)),
-            );
-        }
         effects.extend(self.follow_amended_commit());
         effects.extend(self.follow_marked_base());
         effects.extend(self.go_to_awaited_match(View::Commits));
@@ -1856,14 +1828,8 @@ impl App {
             _ => {}
         }
         match result {
-            // As lazygit's `AbortSquashMergeIfNoChangesAreLeft`, once the refresh says
-            // whether any are left.
             Ok(losses) if losses.is_empty() => {
-                if let DiscardOp::Files {
-                    discards, files, ..
-                } = &op
-                {
-                    self.discarded_all = *discards == Discards::All;
+                if let DiscardOp::Files { files, .. } = &op {
                     let nodes = self.selected_nodes();
                     let selected = nodes.iter().flat_map(|node| node.files());
                     if selected
@@ -2183,14 +2149,7 @@ impl App {
                     self.commits.list.select(0, len, height);
                 }
             }
-            Err(RebaseFailure::Conflicts { operation, left }) => {
-                // As lazygit, a squash merge left uncommitted isn't continued once its
-                // conflicts are resolved: the user asked for its changes alone.
-                self.stopped_here = !matches!(op, RebaseOp::SquashMerge { commit: false, .. });
-                // Others can stop for conflicts in a rebase that a patch's move has stopped.
-                if !left.is_empty() {
-                    self.patch_steps_left = left;
-                }
+            Err(RebaseFailure::Conflicts { operation, .. }) => {
                 let abort = operation.map(|operation| {
                     (
                         format!("Abort {}", operation_words(operation).name),
@@ -2203,8 +2162,7 @@ impl App {
                 self.close_if(is_conflicts_menu);
                 self.open_menu(CONFLICTS, std::iter::once(view).chain(abort));
             }
-            Err(RebaseFailure::StepFailed { error, left }) => {
-                self.patch_steps_left = left;
+            Err(RebaseFailure::StepFailed { error, .. }) => {
                 self.alert(error);
                 self.reopen_message(op);
             }
@@ -5899,17 +5857,13 @@ impl App {
         self.alert(message.into());
     }
 
-    /// Takes in what a refresh says of the conflicts: once those of an operation that stopped
-    /// at poorgit's hand are all resolved, offers to continue it, as lazygit does, until it has
-    /// moved on or has conflicts again.
+    /// Takes in what a refresh says of the conflicts: an offer to continue is withdrawn once
+    /// the operation has moved on or has conflicts again.
     fn conflicts_refreshed(&mut self, snapshot: &Snapshot) {
         self.unmarked = None;
+        let had_conflicts = self.has_conflicts();
         let conflicted = snapshot.files.iter().any(File::has_merge_conflicts);
-        if snapshot.operation.is_none() {
-            self.stopped_here = false;
-            self.patch_steps_left.clear();
-        }
-        let conflicts_again = conflicted && !self.had_conflicts;
+        let conflicts_again = conflicted && !had_conflicts;
         self.close_if(|popup| match popup {
             Popup::Confirm {
                 then:
@@ -5919,28 +5873,33 @@ impl App {
             } => conflicts_again || snapshot.operation != Some(*operation),
             _ => false,
         });
-        if self.had_conflicts && !conflicted {
+        if had_conflicts && !conflicted {
             self.waiting.retain(
                 |waiting| !matches!(waiting, Waiting::Popup(popup) if is_conflicts_menu(popup)),
             );
         }
-        let resolved = self.had_conflicts && !conflicted && self.stopped_here;
-        self.had_conflicts = conflicted;
-        if let (true, Some(operation)) = (resolved, snapshot.operation) {
-            self.open(Popup::Confirm {
-                title: "Continue".into(),
-                prompt: snapshot.aborted_merge.as_deref().map_or_else(
-                    || {
-                        format!(
-                            "All merge conflicts resolved. Continue {}?",
-                            operation_words(operation).name
-                        )
-                    },
-                    without_merge_prompt,
-                ),
-                then: Confirmed::ContinueAfterConflicts(operation),
-            });
-        }
+    }
+
+    /// Whether the last refresh found conflicted files.
+    fn has_conflicts(&self) -> bool {
+        self.files.files().iter().any(File::has_merge_conflicts)
+    }
+
+    /// Offers to continue `operation`, whose conflicts are all resolved.
+    fn offer_to_continue(&mut self, operation: Operation) {
+        self.open(Popup::Confirm {
+            title: "Continue".into(),
+            prompt: self.aborted_merge.as_deref().map_or_else(
+                || {
+                    format!(
+                        "All merge conflicts resolved. Continue {}?",
+                        operation_words(operation).name
+                    )
+                },
+                without_merge_prompt,
+            ),
+            then: Confirmed::ContinueAfterConflicts(operation),
+        });
     }
 
     /// The one of `hash` and what it was amended to or from that is among the commits.
@@ -6586,13 +6545,8 @@ impl App {
         })
     }
 
-    /// Continues `operation`, staging `stage` first: by the steps a custom patch's move has
-    /// left, if it stopped for conflicts, as lazygit's `onSuccessfulContinue`.
+    /// Continues `operation`, staging `stage` first.
     fn continue_operation(&mut self, operation: Operation, stage: Vec<BString>) -> Vec<Effect> {
-        if operation == Operation::Rebase && !self.patch_steps_left.is_empty() {
-            let steps = std::mem::take(&mut self.patch_steps_left);
-            return self.start_rebase(RebaseOp::Resume { stage, steps });
-        }
         if stage.is_empty() {
             self.start_rebase(RebaseOp::Step(operation, OperationStep::Continue))
         } else {
@@ -8599,21 +8553,6 @@ impl App {
                     Confirmed::Rebase(RebaseOp::DiscardAndAbort { operation, files }),
                 );
                 vec![]
-            }
-            Chosen::Step(Operation::Rebase, OperationStep::Skip)
-                if !self.patch_steps_left.is_empty() =>
-            {
-                if self.patch_steps_left.first() != Some(&PatchStep::Continue) {
-                    return self.refuse("Can't skip: the patch being moved would be lost");
-                }
-                let left = std::mem::take(&mut self.patch_steps_left);
-                let steps = std::iter::once(PatchStep::Skip)
-                    .chain(left.into_iter().skip(1))
-                    .collect();
-                self.start_rebase(RebaseOp::Resume {
-                    stage: Vec::new(),
-                    steps,
-                })
             }
             Chosen::Step(operation, step) => self.start_rebase(RebaseOp::Step(operation, step)),
             Chosen::Patch(action) => self.patch_action(action, false),
@@ -18434,6 +18373,7 @@ diff --git a/file1 b/file1
             result: conflicts(Operation::Merge),
         }));
         refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Merge));
+        app.update(Message::Core(Event::ConflictsResolved(Operation::Merge)));
         key(&mut app, "<esc>");
         assert_eq!(confirm_title(&app), Some("Continue"));
         key(&mut app, "<esc>");
@@ -19255,19 +19195,17 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn leaves_a_squash_merge_that_stopped_for_conflicts_to_the_user() {
+    fn offers_to_abort_a_squash_merge_that_stopped_for_conflicts() {
         let mut app = app_with_branches();
-        let squash = |commit| RebaseOp::SquashMerge {
-            branch: "feature".into(),
-            message: String::new(),
-            commit,
-        };
-        for (commit, continued) in [(false, false), (true, true)] {
+        for commit in [false, true] {
             app.update(Message::Core(Event::Rebased {
-                op: squash(commit),
+                op: RebaseOp::SquashMerge {
+                    branch: "feature".into(),
+                    message: String::new(),
+                    commit,
+                },
                 result: conflicts(Operation::SquashMerge),
             }));
-            assert_eq!(app.stopped_here, continued);
             assert_eq!(menu_labels(&app)[1], (Some('a'), "Abort the merge".into()));
         }
     }
@@ -21545,6 +21483,7 @@ diff --git a/file1 b/file1
             aborted_merge: Some("Merge branch 'topic'".into()),
             ..empty_snapshot(Vec::new())
         })))));
+        app.update(Message::Core(Event::ConflictsResolved(Operation::Rebase)));
         assert!(warns(&app));
         key(&mut app, "<esc>");
         key(&mut app, "m");
@@ -23222,36 +23161,6 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn ends_a_squash_merge_whose_changes_are_all_discarded() {
-        let (mut app, _) = app_with(vec![file(b"A ", "a")]);
-        let all = DiscardOp::Files {
-            discards: Discards::All,
-            files: vec![file(b"A ", "a")],
-            directories: Vec::new(),
-        };
-        app.update(Message::Core(Event::Discarded {
-            op: all,
-            result: Ok(Vec::new()),
-        }));
-        let effects = refresh_during(
-            &mut app,
-            vec![file(b"??", "untracked")],
-            Some(Operation::SquashMerge),
-        );
-        assert!(effects.contains(&rebasing(RebaseOp::Step(
-            Operation::SquashMerge,
-            OperationStep::Abort
-        ))));
-        let effects = refresh_during(&mut app, Vec::new(), Some(Operation::SquashMerge));
-        assert!(
-            !effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::Core(Command::Rebase { .. }))),
-            "only on the refresh after a discard"
-        );
-    }
-
-    #[test]
     fn shows_only_the_conflicted_files_while_there_are_some() {
         let mut app = App::new("repo".into(), Config::default(), Background::Dark);
         let shown = |app: &App| -> Vec<String> {
@@ -23521,13 +23430,8 @@ diff --git a/file1 b/file1
     #[test]
     fn offers_to_continue_once_the_conflicts_it_stopped_for_are_resolved() {
         let mut app = merging_app();
-        app.update(Message::Core(Event::Rebased {
-            op: RebaseOp::Step(Operation::Rebase, OperationStep::Continue),
-            result: conflicts(Operation::Rebase),
-        }));
-        app.popup = None;
-        refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Rebase));
         refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Rebase));
+        app.update(Message::Core(Event::ConflictsResolved(Operation::Rebase)));
         assert!(matches!(
             &app.popup,
             Some(Popup::Confirm { prompt, .. })
@@ -23555,15 +23459,6 @@ diff --git a/file1 b/file1
                 stage: vec!["a".into()],
             })
         );
-        app.patch_steps_left = vec![PatchStep::Continue];
-        app.update(found(&["a"]));
-        assert_eq!(
-            key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::Resume {
-                stage: vec!["a".into()],
-                steps: vec![PatchStep::Continue],
-            })
-        );
     }
 
     #[test]
@@ -23577,8 +23472,8 @@ diff --git a/file1 b/file1
         ] {
             for modified in [false, true] {
                 let mut app = merging_app();
-                app.stopped_here = true;
                 refresh_during(&mut app, vec![file(b"M ", "a")], merge);
+                app.update(Message::Core(Event::ConflictsResolved(Operation::Merge)));
                 if modified {
                     key(&mut app, "<enter>");
                     app.update(unstaged_found(&["a"]));
@@ -23608,14 +23503,6 @@ diff --git a/file1 b/file1
             refresh_during(&mut app, vec![file(after, "a")], operation);
             assert_eq!(app.popup.is_some(), warns, "{after:?} {operation:?}");
         }
-    }
-
-    #[test]
-    fn leaves_conflicts_it_didnt_stop_for_to_be_continued_by_hand() {
-        let mut app = merging_app();
-        refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Merge));
-        refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Merge));
-        assert_eq!(app.popup, None);
     }
 
     const FILE1_DIFF: &str = "\
@@ -24980,148 +24867,21 @@ index 1111111..2222222 100644
         assert!(app.patch.is_some(), "an applied patch is kept");
     }
 
-    fn resume(steps: Vec<PatchStep>) -> RebaseOp {
-        RebaseOp::Resume {
-            stage: Vec::new(),
-            steps,
-        }
-    }
-
     #[test]
-    fn resumes_a_patchs_move_once_its_conflicts_are_resolved() {
+    fn is_done_with_a_moved_patch_that_stopped_for_conflicts() {
         let mut app = patched_app();
         let op = RebaseOp::Patch {
             patch: CustomPatch::new("c1".into(), true),
             op: PatchOp::Remove(stop_at(Some("c2"), &["c1"])),
         };
-        let left = vec![PatchStep::AmendHead, PatchStep::Continue];
         app.update(Message::Core(Event::Rebased {
             op,
             result: Err(RebaseFailure::Conflicts {
                 operation: Some(Operation::Rebase),
-                left: left.clone(),
+                left: Vec::new(),
             }),
         }));
-        assert_eq!(app.patch, None, "the patch is done with");
-        app.popup = None;
-        app.operation = Some(Operation::Rebase);
-        key(&mut app, "m");
-        assert_eq!(key(&mut app, "c"), [rebasing(resume(left.clone()))]);
-        app.update(Message::Core(Event::Rebased {
-            op: resume(left.clone()),
-            result: Err(RebaseFailure::Conflicts {
-                operation: Some(Operation::Rebase),
-                left: left.clone(),
-            }),
-        }));
-        key(&mut app, "a");
-        refresh_during(&mut app, Vec::new(), None);
-        refresh_during(&mut app, Vec::new(), Some(Operation::Rebase));
-        key(&mut app, "m");
-        assert_eq!(
-            key(&mut app, "c"),
-            [rebasing(RebaseOp::Step(
-                Operation::Rebase,
-                OperationStep::Continue
-            ))],
-            "aborting forgets what was left"
-        );
-    }
-
-    #[test]
-    fn keeps_what_a_patchs_move_has_left_as_continuing_fails() {
-        let mut app = patched_app();
-        let left = vec![PatchStep::Continue, PatchStep::StashPop];
-        app.update(Message::Core(Event::Rebased {
-            op: resume(left.clone()),
-            result: Err(RebaseFailure::StepFailed {
-                error: "file: needs merge".into(),
-                left: left.clone(),
-            }),
-        }));
-        assert!(matches!(
-            &app.popup,
-            Some(Popup::Alert { message, .. }) if message == "file: needs merge"
-        ));
-        refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Rebase));
-        app.popup = None;
-        key(&mut app, "m");
-        assert_eq!(key(&mut app, "c"), rebase_effect(resume(left)));
-    }
-
-    #[test]
-    fn keeps_what_a_patchs_move_has_left_through_another_operation() {
-        let mut app = patched_app();
-        let left = vec![PatchStep::Continue, PatchStep::StashPop];
-        app.update(Message::Core(Event::Rebased {
-            op: resume(Vec::new()),
-            result: Err(RebaseFailure::Conflicts {
-                operation: Some(Operation::Rebase),
-                left: left.clone(),
-            }),
-        }));
-        app.update(Message::Core(Event::Rebased {
-            op: RebaseOp::Merge {
-                branch: "feature".into(),
-                variant: MergeVariant::Regular,
-            },
-            result: conflicts(Operation::Merge),
-        }));
-        refresh_during(&mut app, Vec::new(), Some(Operation::Rebase));
-        app.popup = None;
-        key(&mut app, "m");
-        assert_eq!(key(&mut app, "c"), rebase_effect(resume(left)));
-    }
-
-    #[test]
-    fn skips_a_commit_a_patchs_move_stopped_at() {
-        let mut app = patched_app();
-        let mut skip = |left: &[PatchStep]| {
-            app.update(Message::Core(Event::Rebased {
-                op: resume(Vec::new()),
-                result: Err(RebaseFailure::Conflicts {
-                    operation: Some(Operation::Rebase),
-                    left: left.to_vec(),
-                }),
-            }));
-            app.popup = None;
-            app.operation = Some(Operation::Rebase);
-            key(&mut app, "m");
-            key(&mut app, "s")
-        };
-        assert_eq!(
-            skip(&[PatchStep::Continue, PatchStep::StashPop]),
-            rebase_effect(resume(vec![PatchStep::Skip, PatchStep::StashPop]))
-        );
-        assert_eq!(
-            skip(&[PatchStep::AmendHead, PatchStep::Continue]),
-            [],
-            "the patch itself conflicts"
-        );
-        assert!(app.notice.is_some());
-        key(&mut app, "m");
-        assert_eq!(
-            key(&mut app, "c"),
-            rebase_effect(resume(vec![PatchStep::AmendHead, PatchStep::Continue]))
-        );
-    }
-
-    #[test]
-    fn keeps_what_a_patchs_move_has_left_as_only_a_merge_is_aborted() {
-        let mut app = patched_app();
-        let left = vec![PatchStep::Continue, PatchStep::StashPop];
-        app.update(Message::Core(Event::Rebased {
-            op: resume(Vec::new()),
-            result: Err(RebaseFailure::Conflicts {
-                operation: Some(Operation::Merge),
-                left: left.clone(),
-            }),
-        }));
-        key(&mut app, "a");
-        refresh_during(&mut app, Vec::new(), Some(Operation::Rebase));
-        app.popup = None;
-        key(&mut app, "m");
-        assert_eq!(key(&mut app, "c"), rebase_effect(resume(left)));
+        assert_eq!(app.patch, None);
     }
 
     /// Filters or searches what has focus for `text`.
