@@ -5,22 +5,34 @@ struct CommitHeaderView: View {
 
     var body: some View {
         let commit = detail.commit
-        VStack(alignment: .leading, spacing: 6) {
-            Text(commit.subject)
-                .font(.headline)
+        let date = Date(timeIntervalSince1970: TimeInterval(commit.timestamp))
+        VStack(alignment: .leading, spacing: 8) {
+            Text("\(commit.shortHash) · \(commit.subject)")
+                .font(.title3.weight(.semibold))
+                .lineLimit(2)
                 .textSelection(.enabled)
 
-            HStack(spacing: 10) {
-                Text(commit.shortHash)
-                    .font(.system(.caption, design: .monospaced))
-                    .help(commit.hash)
-                Text("\(commit.authorName) <\(commit.authorEmail)>")
-                Text(Date(timeIntervalSince1970: TimeInterval(commit.timestamp)), format: .dateTime)
+            HStack(spacing: 16) {
+                Label {
+                    Text("\(commit.authorName) committed \(date, format: .relative(presentation: .named))")
+                } icon: {
+                    Image(systemName: "person.crop.circle.fill")
+                }
+                .help("\(commit.authorName) <\(commit.authorEmail)>, \(date.formatted(.dateTime))")
+
+                Label {
+                    Text(commit.shortHash)
+                        .font(.system(.callout, design: .monospaced))
+                } icon: {
+                    Image(systemName: "smallcircle.filled.circle")
+                }
+                .help(commit.hash)
+
                 ForEach(commit.tags, id: \.self) { tag in
                     Label(tag, systemImage: "tag")
                 }
             }
-            .font(.caption)
+            .font(.callout)
             .foregroundStyle(.secondary)
             .textSelection(.enabled)
 
@@ -36,9 +48,9 @@ struct CommitHeaderView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.bar)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
     }
 
     /// The message after its subject line, which the header already shows.
@@ -54,59 +66,49 @@ struct CommitFilesView: View {
     let onSelect: (Data?) -> Void
     let onToggleDirectory: (Data) -> Void
 
-    private enum Row: Hashable {
-        case wholeCommit
-        /// A file, or a directory standing for every file under it.
-        case path(Data)
-    }
-
     var body: some View {
-        List(selection: selection) {
-            Label("All changes", systemImage: "doc.on.doc")
-                .tag(Row.wholeCommit)
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                rowButton(isSelected: detail.selectedPath == nil, action: { onSelect(nil) }) {
+                    Image(systemName: "doc.on.doc")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    Text(allChangesTitle)
+                }
 
-            if let files = detail.files {
-                Section("Files (\(files.fileCount))") {
+                if let files = detail.files {
                     ForEach(files.rows, id: \.path) { row in
                         treeRow(row)
-                            .tag(Row.path(row.path))
                     }
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(4)
                 }
-            } else {
-                ProgressView()
-                    .controlSize(.small)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
         }
-        .listStyle(.sidebar)
+        .frame(maxHeight: 200)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var selection: Binding<Row?> {
-        Binding(
-            get: { detail.selectedPath.map(Row.path) ?? .wholeCommit },
-            set: { row in
-                switch row {
-                case .wholeCommit: onSelect(nil)
-                case .path(let path): onSelect(path)
-                case nil: break
-                }
-            }
-        )
+    private var allChangesTitle: String {
+        guard let files = detail.files else { return "All changes" }
+        return files.fileCount == 1 ? "All changes · 1 file" : "All changes · \(files.fileCount) files"
     }
 
     private func treeRow(_ row: FfiCommitFileRow) -> some View {
-        HStack(spacing: 6) {
+        rowButton(isSelected: detail.selectedPath == row.path, action: { onSelect(row.path) }) {
             TreeDisclosure(depth: row.depth, isDir: row.isDir, isExpanded: row.isExpanded) {
                 onToggleDirectory(row.path)
             }
             if row.isDir {
                 Image(systemName: "folder")
                     .foregroundStyle(.secondary)
+                    .frame(width: 16)
             } else {
-                Text(row.status)
-                    .font(.system(.caption, design: .monospaced))
-                    .fontWeight(.semibold)
-                    .foregroundStyle(statusColor(row.status))
-                    .frame(width: 12)
+                FileIcon(name: row.name)
             }
             Text(row.name)
                 .lineLimit(1)
@@ -118,16 +120,32 @@ struct CommitFilesView: View {
                     .lineLimit(1)
                     .truncationMode(.head)
             }
+            Spacer()
+            if !row.isDir {
+                StatusBadge(status: row.status)
+            }
         }
         .help(row.displayPath)
     }
 
-    private func statusColor(_ status: String) -> Color {
-        switch status {
-        case "A": return .green
-        case "D": return .red
-        case "R", "C": return .blue
-        default: return .orange
+    private func rowButton<Label: View>(
+        isSelected: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                label()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isSelected ? Color.primary.opacity(0.1) : .clear)
+            )
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }

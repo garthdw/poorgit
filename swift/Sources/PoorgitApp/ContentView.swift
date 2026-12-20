@@ -1,7 +1,12 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Bindable var model: PoorgitModel
+    @State private var changesExpanded = true
+    @State private var branchesExpanded = true
+    @State private var commitsExpanded = true
 
     var body: some View {
         NavigationSplitView {
@@ -11,16 +16,19 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 if let detail = model.commitDetail {
                     CommitHeaderView(detail: detail)
-                    Divider()
-                    HSplitView {
-                        CommitFilesView(
-                            detail: detail,
-                            onSelect: model.selectCommitFile,
-                            onToggleDirectory: model.toggleCommitDirectory
-                        )
-                            .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
-                        diffView
-                    }
+                    CommitFilesView(
+                        detail: detail,
+                        onSelect: model.selectCommitFile,
+                        onToggleDirectory: model.toggleCommitDirectory
+                    )
+                }
+                if model.selection == nil {
+                    ContentUnavailableView(
+                        "Nothing Selected",
+                        systemImage: "doc.text.magnifyingglass",
+                        description: Text("Select a file or commit to view its diff.")
+                    )
+                    .frame(maxHeight: .infinity)
                 } else {
                     diffView
                 }
@@ -29,23 +37,23 @@ struct ContentView: View {
                 statusBar
             }
         }
+        .navigationTitle("")
         .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button(action: model.pickRepository) {
-                    Label("Open", systemImage: "folder")
+            ToolbarItem(placement: .navigation) {
+                Menu {
+                    Button("Open Repository…", action: model.pickRepository)
+                } label: {
+                    Label(repoName, systemImage: "chevron.down")
+                        .labelStyle(.titleAndIcon)
                 }
+                .menuIndicator(.hidden)
+                .help(model.repoPath)
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button(action: model.refresh) {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                Button(action: model.toggleTreeView) {
-                    Label(
-                        model.showTree ? "Flat List" : "Tree View",
-                        systemImage: model.showTree ? "list.bullet" : "list.bullet.indent"
-                    )
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Stage All", action: model.stageAll)
+                .help("Refresh (⌘R)")
             }
         }
         .alert("Error", isPresented: Binding(
@@ -56,6 +64,10 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+    }
+
+    private var repoName: String {
+        URL(fileURLWithPath: model.repoPath).lastPathComponent
     }
 
     private var diffView: some View {
@@ -71,19 +83,32 @@ struct ContentView: View {
     private var sidebar: some View {
         List {
             if let snapshot = model.snapshot {
-                Section("Files (\(snapshot.files.fileCount))") {
+                // Headers are plain rows, as a sidebar `Section` header adds its own collapse
+                // chevron on hover beside the header's always-visible one.
+                SidebarHeader(title: "Changes (\(snapshot.files.fileCount))", isExpanded: $changesExpanded) {
+                    Button(action: model.toggleTreeView) {
+                        Image(systemName: model.showTree ? "list.bullet.indent" : "list.bullet")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(model.showTree ? "Show as a list" : "Show as a tree")
+                    Button("Stage All", action: model.stageAll)
+                        .controlSize(.small)
+                }
+                if changesExpanded {
                     ForEach(snapshot.files.rows, id: \.index) { row in
                         fileRowView(row)
                     }
                 }
 
-                Section("Branches (\(snapshot.branches.count))") {
+                SidebarHeader(title: "Local (\(snapshot.branches.count))", isExpanded: $branchesExpanded)
+                if branchesExpanded {
                     ForEach(snapshot.branches, id: \.name) { branch in
                         branchRowView(branch)
                     }
                 }
 
-                Section("Commits (\(snapshot.commits.count))") {
+                SidebarHeader(title: "Commits (\(snapshot.commits.count))", isExpanded: $commitsExpanded)
+                if commitsExpanded {
                     ForEach(snapshot.commits, id: \.hash) { commit in
                         commitRowView(commit)
                     }
@@ -112,35 +137,56 @@ struct ContentView: View {
                 Image(systemName: "folder")
                     .foregroundStyle(.secondary)
                 Text(row.name)
-                    .font(.body)
                 Spacer()
             } else {
-                Button {
-                    model.toggleStaged(path: row.path)
-                } label: {
-                    Image(systemName: row.hasStagedChanges ? "checkmark.square.fill" : "square")
-                        .foregroundStyle(row.hasStagedChanges ? .green : .secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Toggle staged")
-
                 Button {
                     let stagedOnly = row.hasStagedChanges && !row.hasUnstagedChanges
                     model.selectFile(row, staged: stagedOnly)
                 } label: {
-                    HStack {
+                    HStack(spacing: 6) {
+                        FileIcon(name: row.name)
                         Text(row.name)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
-                        Text("\(row.stagedStatus)\(row.unstagedStatus)")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(row.isConflicted ? .red : .secondary)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                StatusBadge(status: fileStatus(row))
+                    .help("\(row.stagedStatus)\(row.unstagedStatus)")
+
+                Button {
+                    model.toggleStaged(path: row.path)
+                } label: {
+                    Image(systemName: stageSymbol(row))
+                        .foregroundStyle(row.hasStagedChanges ? .green : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Toggle staged")
             }
+        }
+        .padding(.vertical, 3)
+        .listRowBackground(RowHighlight(isSelected: isSelected(row)))
+    }
+
+    private func isSelected(_ row: FfiFileRow) -> Bool {
+        if case .file(let path, _) = model.selection { return path == row.path }
+        return false
+    }
+
+    /// The one letter that best sums up a file's two-letter status.
+    private func fileStatus(_ row: FfiFileRow) -> String {
+        if row.isConflicted { return "U" }
+        return (row.stagedStatus + row.unstagedStatus).first { $0 != " " }.map(String.init) ?? ""
+    }
+
+    private func stageSymbol(_ row: FfiFileRow) -> String {
+        switch (row.hasStagedChanges, row.hasUnstagedChanges) {
+        case (true, true): "minus.square.fill"
+        case (true, false): "checkmark.square.fill"
+        default: "square"
         }
     }
 
@@ -150,32 +196,44 @@ struct ContentView: View {
                 model.checkoutBranch(name: branch.name)
             }
         } label: {
-            HStack {
-                Image(systemName: branch.isHead ? "checkmark.circle.fill" : "arrow.triangle.branch")
-                    .foregroundStyle(branch.isHead ? .green : .secondary)
+            HStack(spacing: 8) {
+                Group {
+                    if branch.isHead {
+                        Circle()
+                            .fill(.green)
+                            .frame(width: 9, height: 9)
+                    } else {
+                        Image(systemName: "arrow.triangle.branch")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 16)
                 Text(branch.name)
                     .fontWeight(branch.isHead ? .semibold : .regular)
                     .lineLimit(1)
                 Spacer()
                 if branch.ahead > 0 || branch.behind > 0 {
                     Text("↑\(branch.ahead) ↓\(branch.behind)")
-                        .font(.caption2)
+                        .font(.caption)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
             }
+            .padding(.vertical, 3)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowBackground(RowHighlight(isSelected: branch.isHead))
     }
 
     private func commitRowView(_ commit: FfiCommit) -> some View {
         Button {
             model.selectCommit(commit: commit)
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 if !commit.graphPrefix.isEmpty {
                     Text(commit.graphPrefix)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(.system(.callout, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
                 Text(commit.shortHash)
@@ -186,50 +244,60 @@ struct ContentView: View {
                     .truncationMode(.tail)
                 Spacer()
             }
+            .padding(.vertical, 3)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowBackground(RowHighlight(isSelected: model.selection == .commit(hash: commit.hash)))
     }
 
     private var commitBar: some View {
         HStack(spacing: 8) {
-            TextField("Commit summary", text: $model.commitSummary)
-                .textFieldStyle(.roundedBorder)
+            TextField("Commit summary… (⌘↩)", text: $model.commitSummary)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(.separator)
+                )
                 .onSubmit(model.commit)
             Button("Commit", action: model.commit)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(model.commitSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
+        .padding(.vertical, 10)
     }
 
     private var statusBar: some View {
         HStack {
             if let snapshot = model.snapshot {
                 Label(snapshot.branchName, systemImage: "arrow.triangle.branch")
-                    .font(.caption)
                 if let operation = snapshot.operation {
                     Text("• \(operation.status)")
-                        .font(.caption)
                         .foregroundStyle(.orange)
                 }
             }
             Spacer()
             if let status = model.statusMessage {
                 Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             Text(model.repoPath)
-                .font(.caption)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .truncationMode(.head)
         }
+        .font(.caption)
+        .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .background(.background)
+        .padding(.bottom, 6)
     }
 }
 
@@ -242,6 +310,121 @@ extension Operation {
         case .cherryPick: "Cherry-picking"
         case .revert: "Reverting"
         case .applyPatches: "Applying patches"
+        }
+    }
+}
+
+/// A collapsible sidebar section's tabs, the selected one as a pill, with its section's actions
+/// on the right. Clicking the selected tab collapses or expands the section.
+struct SidebarHeader<Tab: Hashable, Accessory: View>: View {
+    let tabs: [(tab: Tab, title: String)]
+    @Binding var selection: Tab
+    @Binding var isExpanded: Bool
+    @ViewBuilder var accessory: Accessory
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: toggle) {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isExpanded ? 0 : -90))
+                    .frame(width: 10, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            ForEach(tabs, id: \.tab) { tab in
+                let isSelected = tab.tab == selection
+                Button {
+                    if isSelected {
+                        toggle()
+                    } else {
+                        selection = tab.tab
+                        isExpanded = true
+                    }
+                } label: {
+                    Text(tab.title)
+                        .font(.callout)
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            isSelected ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+                            in: RoundedRectangle(cornerRadius: 5)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+            accessory
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 2)
+    }
+
+    private func toggle() {
+        withAnimation(.snappy) { isExpanded.toggle() }
+    }
+}
+
+extension SidebarHeader where Tab == Int {
+    init(title: String, isExpanded: Binding<Bool>, @ViewBuilder accessory: () -> Accessory) {
+        self.init(tabs: [(0, title)], selection: .constant(0), isExpanded: isExpanded, accessory: accessory)
+    }
+}
+
+extension SidebarHeader where Tab == Int, Accessory == EmptyView {
+    init(title: String, isExpanded: Binding<Bool>) {
+        self.init(title: title, isExpanded: isExpanded) { EmptyView() }
+    }
+}
+
+/// The rounded fill behind a selected list row.
+struct RowHighlight: View {
+    let isSelected: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(isSelected ? Color.primary.opacity(0.1) : .clear)
+            .padding(.horizontal, 8)
+    }
+}
+
+/// The icon Finder shows for a file of this name's type.
+struct FileIcon: View {
+    let name: String
+
+    var body: some View {
+        let type = UTType(filenameExtension: (name as NSString).pathExtension) ?? .data
+        Image(nsImage: NSWorkspace.shared.icon(for: type))
+            .resizable()
+            .frame(width: 16, height: 16)
+    }
+}
+
+/// A file's status letter in an outlined box, coloured by what happened to it.
+struct StatusBadge: View {
+    let status: String
+
+    var body: some View {
+        Text(status)
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .foregroundStyle(color)
+            .frame(width: 16, height: 16)
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(color.opacity(0.7))
+            )
+    }
+
+    private var color: Color {
+        switch status {
+        case "A": .green
+        case "D", "U": .red
+        case "R", "C": .blue
+        case "?": .secondary
+        default: .orange
         }
     }
 }

@@ -11,9 +11,9 @@ struct DiffView: View {
     var body: some View {
         let lines = lines
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(title)
-                    .font(.headline)
+                    .font(.callout.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
@@ -24,7 +24,6 @@ struct DiffView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(.bar)
 
             Divider()
 
@@ -58,8 +57,14 @@ struct DiffView: View {
                     )
                 }
             }
-            .background(Color(nsColor: .textBackgroundColor))
         }
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(.separator)
+        )
+        .padding(12)
     }
 
     /// Every row's lines in one list: a lazy stack flattens nested `ForEach`es, so ids must be

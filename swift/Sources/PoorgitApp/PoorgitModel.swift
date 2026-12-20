@@ -22,7 +22,7 @@ final class PoorgitModel {
     var repoPath: String = ""
     var snapshot: FfiSnapshot?
     var diffRows: [FfiDiffRow] = []
-    var diffTitle: String = "Select a file or commit to view its diff"
+    var diffTitle: String = ""
     var diffDone: Bool = true
     /// Whether rows asked for are still to come, rather than waiting to be scrolled to.
     var diffLoading: Bool { !diffDone && diffRows.count < diffRowsWanted }
