@@ -1206,73 +1206,82 @@ impl Session {
 
     /// `command`, unless it needs a subsystem that is off: then the frontend is told so instead.
     fn unless_disabled(&self, command: Command) -> Option<Command> {
-        let capabilities = self.shared.capabilities;
-        let refusal = match command {
+        let checked: Result<Command, Event> = match command {
             #[cfg(feature = "pull-requests")]
-            Command::LoadCachedPullRequests if !capabilities.pull_requests => {
-                Event::PullRequestsCached(Err("Pull requests are disabled".into()))
-            }
+            Command::LoadCachedPullRequests if !self.shared.capabilities.pull_requests => Err(
+                Event::PullRequestsCached(Err("Pull requests are disabled".into())),
+            ),
             #[cfg(feature = "pull-requests")]
-            Command::FetchPullRequests(_) if !capabilities.pull_requests => {
-                Event::PullRequestsFetched(Err("Pull requests are disabled".into()))
-            }
+            Command::FetchPullRequests(_) if !self.shared.capabilities.pull_requests => Err(
+                Event::PullRequestsFetched(Err("Pull requests are disabled".into())),
+            ),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             Command::SetGithubBaseRemote(_)
-                if !capabilities.pull_requests && !capabilities.reviews =>
+                if !(self.shared.capabilities.pull_requests
+                    || self.shared.capabilities.reviews) =>
             {
-                Event::GithubBaseRemoteSet(Err("Pull requests are disabled".into()))
+                Err(Event::GithubBaseRemoteSet(Err(
+                    "Pull requests are disabled".into(),
+                )))
             }
             #[cfg(feature = "reviews")]
-            Command::LoadReviews(_) if !capabilities.reviews => {
-                Event::ReviewsLoaded(Err("Reviews are disabled".into()))
+            Command::LoadReviews(_) if !self.shared.capabilities.reviews => {
+                Err(Event::ReviewsLoaded(Err("Reviews are disabled".into())))
             }
             #[cfg(feature = "reviews")]
-            Command::FetchReviewCommits(commits) if !capabilities.reviews => {
-                Event::ReviewCommitsFetched {
+            Command::FetchReviewCommits(commits) if !self.shared.capabilities.reviews => {
+                Err(Event::ReviewCommitsFetched {
                     commits,
                     merge_base: Err("Reviews are disabled".into()),
-                }
+                })
             }
             #[cfg(feature = "reviews")]
-            Command::LoadReviewThreads(pull_request) if !capabilities.reviews => {
-                Event::ReviewThreadsLoaded {
+            Command::LoadReviewThreads(pull_request) if !self.shared.capabilities.reviews => {
+                Err(Event::ReviewThreadsLoaded {
                     id: pull_request.id,
                     threads: Err("Reviews are disabled".into()),
-                }
+                })
             }
             #[cfg(feature = "reviews")]
-            Command::DeleteComment { .. } if !capabilities.reviews => {
-                Event::CommentDeleted(Err("Reviews are disabled".into()))
+            Command::DeleteComment { .. } if !self.shared.capabilities.reviews => {
+                Err(Event::CommentDeleted(Err("Reviews are disabled".into())))
             }
             #[cfg(feature = "reviews")]
-            Command::Review(request) if !capabilities.reviews => Event::Reviewed {
+            Command::Review(request) if !self.shared.capabilities.reviews => Err(Event::Reviewed {
                 request,
                 result: Err("Reviews are disabled".into()),
-            },
+            }),
             #[cfg(feature = "consumers")]
-            Command::FindConsumers(request) if !capabilities.consumers => Event::ConsumersFound {
-                request,
-                report: Err("Consumers are disabled".into()),
-            },
-            #[cfg(feature = "agents")]
-            Command::WriteComment { .. } if !capabilities.agents => {
-                Event::CommentWritten(Err("Agents are disabled".into()))
+            Command::FindConsumers(request) if !self.shared.capabilities.consumers => {
+                Err(Event::ConsumersFound {
+                    request,
+                    report: Err("Consumers are disabled".into()),
+                })
             }
             #[cfg(feature = "agents")]
-            Command::FindAgents { comment, .. } if !capabilities.agents => Event::AgentsFound {
-                comment,
-                found: Found::default(),
-            },
+            Command::WriteComment { .. } if !self.shared.capabilities.agents => {
+                Err(Event::CommentWritten(Err("Agents are disabled".into())))
+            }
             #[cfg(feature = "agents")]
-            Command::SendComment { agent, comment } if !capabilities.agents => Event::CommentSent {
-                comment,
-                to: agent.name,
-                result: Err("Agents are disabled".into()),
-            },
-            command => return Some(command),
+            Command::FindAgents { comment, .. } if !self.shared.capabilities.agents => {
+                Err(Event::AgentsFound {
+                    comment,
+                    found: Found::default(),
+                })
+            }
+            #[cfg(feature = "agents")]
+            Command::SendComment { agent, comment } if !self.shared.capabilities.agents => {
+                Err(Event::CommentSent {
+                    comment,
+                    to: agent.name,
+                    result: Err("Agents are disabled".into()),
+                })
+            }
+            command => Ok(command),
         };
-        (self.shared.on_event)(refusal);
-        None
+        checked
+            .map_err(|refusal| (self.shared.on_event)(refusal))
+            .ok()
     }
 }
 
@@ -2721,7 +2730,7 @@ mod tests {
         let forge = Arc::new(FakeForge {
             pull_requests: vec![pr.clone()],
             reviewable: Vec::new(),
-            threads: Threads::default(),
+            threads: poorgit_hosting::pull_request::Threads::default(),
             reviewed: Mutex::default(),
             deleted: Mutex::default(),
         });
