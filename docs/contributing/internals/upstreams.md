@@ -15,6 +15,8 @@ A remote being fetched shows `Fetching` after its branch count in the same way, 
 
 ## Pushing
 
+In the local branches tab, `P` pushes the selected branch, and `p` pulls it, unlike lazygit, where both act on the checked-out branch everywhere (`App::synced_branch`). git merges or rebases only into the checked-out branch, so pulling another one [fast-forwards](branches.md#fast-forwarding) it. `git push` alone pushes the checked-out branch, so poorgit names any other branch's remote and destination as `git push` would work them out if it were checked out: its upstream where it is fetched from the remote it is pushed to, and otherwise a branch of the same name. As the push names its branch, a question about forcing it still counts once another branch is checked out, and is dropped only if the branch is gone.
+
 An upstream that isn't stored here is pushed to by its remote and full name, as `git push` refuses where the names differ; with `push.default=current`, or where the branch is pushed to another remote than it is pulled from, git decides. One that isn't a branch, such as `refs/pull/1/head`, takes no pushes, so poorgit asks for another.
 
 Whether such an upstream, or one just entered, has moved on is known only once it rejects a push. poorgit then asks, as lazygit does, before forcing it. Where lazygit uses plain `--force`, since a lease on a branch that isn't stored is always stale, poorgit finds the commit there with `git ls-remote` and leases that (`Repo::push`), so what is pushed there meanwhile isn't lost.

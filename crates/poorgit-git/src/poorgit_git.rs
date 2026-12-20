@@ -3891,7 +3891,7 @@ mod tests {
         let (upstream, clone) = cloned_with_a_feature_branch(&[])?;
         let repo = Repo::open(clone.path())?;
         let no_credentials = |_| None;
-        repo.push("feature", None, &PushTarget::Upstream)
+        repo.push("feature", None, &PushTarget::Upstream)?
             .run(no_credentials)?;
         clone.git(&["switch", "-q", "-c", "topic"])?;
         repo.push(
@@ -3901,7 +3901,7 @@ mod tests {
                 remote: "origin".into(),
                 branch: "remote-topic".into(),
             }),
-        )
+        )?
         .run(no_credentials)?;
         let upstream_of_topic = |repo: &Repo| -> Result<Option<Upstream>> {
             Ok(repo
@@ -3991,7 +3991,7 @@ mod tests {
         let (upstream, clone) = tracking_by_url("refs/heads/theirs")?;
         let repo = Repo::open(clone.path())?;
         let push = |lease: Option<Lease>| {
-            repo.push("topic", lease.as_ref(), &PushTarget::Upstream)
+            repo.push("topic", lease.as_ref(), &PushTarget::Upstream)?
                 .run(|_| None)
         };
         let theirs = || git(upstream.path(), &["log", "-1", "--format=%s", "theirs"]);
@@ -4034,18 +4034,52 @@ mod tests {
         clone.git(&["config", "push.default", "current"])?;
         for target in [new, PushTarget::Current] {
             let repo = Repo::open(clone.path())?;
-            let replaced = repo.push("topic", None, &target).run(|_| None)?;
+            let replaced = repo.push("topic", None, &target)?.run(|_| None)?;
             let replaced = replaced.context("not rejected")?;
             assert_eq!(replaced.of.remote, "origin");
             assert_eq!(replaced.of.branch, "refs/heads/topic");
             let lease = Lease::Tip(replaced);
             assert_eq!(
-                repo.push("topic", Some(&lease), &target).run(|_| None)?,
+                repo.push("topic", Some(&lease), &target)?.run(|_| None)?,
                 None
             );
             clone.git(&["push", "-q", "--force", "origin", "feature:topic"])?;
             clone.git(&["config", "--remove-section", "branch.topic"])?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pushes_a_branch_that_isnt_checked_out() -> Result<()> {
+        let (upstream, local) = pushed_feature(|_| Ok(()))?;
+        local.git(&["commit", "-q", "--allow-empty", "-m", "four"])?;
+        local.git(&["branch", "-q", "--no-track", "topic"])?;
+        local.git(&["switch", "-q", "main"])?;
+        local.git(&["commit", "-q", "--allow-empty", "-m", "unpushed"])?;
+        let subject = |branch: &str| git(upstream.path(), &["log", "-1", "--format=%s", branch]);
+
+        let repo = Repo::open(local.path())?;
+        assert_eq!(
+            repo.push("feature", None, &PushTarget::Upstream)?
+                .run(|_| None)?,
+            None
+        );
+        assert_eq!(subject("feature")?.trim(), "four");
+        assert_eq!(subject("main")?.trim(), "one", "not the checked-out branch");
+
+        local.git(&["config", "push.default", "current"])?;
+        let repo = Repo::open(local.path())?;
+        assert_eq!(
+            repo.push("topic", None, &PushTarget::Current)?
+                .run(|_| None)?,
+            None
+        );
+        assert_eq!(subject("topic")?.trim(), "four");
+        assert_eq!(subject("main")?.trim(), "one");
+        assert_eq!(
+            git(local.path(), &["config", "branch.topic.merge"])?.trim(),
+            "refs/heads/topic"
+        );
         Ok(())
     }
 
