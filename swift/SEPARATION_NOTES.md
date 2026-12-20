@@ -25,7 +25,7 @@ or translate internal types.
 | Crate | Why `poorgit-ffi` needed it | Candidate core change |
 | --- | --- | --- |
 | `poorgit-filetree` | `Event::Refreshed` returns raw `Snapshot.files`, not a projected tree. `poorgit-ffi` keeps `FileTree` in `BridgeState`. | Move `FileTree` projection/state into `Session` (or an optional core view layer) if frontends shouldn't rebuild it. |
-| `poorgit-git` | `Session::open` takes `Repo`; `Command::ToggleStaged` takes `Vec<File>`; `Snapshot` exposes `Head`, `Branch`, `Commit`, `UpstreamStatus`, `Operation`, `BString`. | Expose `Session::open_path(&Path)`, path-based `ToggleStaged(Vec<BString>)`, and decide how non-UTF-8 paths cross FFI. |
+| `poorgit-git` | `Session::open` takes `Repo`; `Command::ToggleStaged` takes `Vec<File>`; `Snapshot` exposes `Head`, `Branch`, `Commit`, `UpstreamStatus`, `Operation`, `BString`. | Expose `Session::open_path(&Path)`, path-based `ToggleStaged(Vec<BString>)`. |
 | `poorgit-term` | `Event::Rendered` yields `poorgit_term::Row` (`libghostty-vt` terminal rows). | Already decoupled from `ratatui`, though tightly coupled to terminal cells/styles. |
 | `libghostty-vt` | `poorgit_term::Row` exposes `libghostty_vt::style::{Style, Color, Underline}` directly instead of re-exporting a frontend-neutral style type. | Re-export or wrap `Style` in `poorgit-term` so frontends don't depend on `libghostty-vt` directly. |
 | `poorgit-renderer` | `Event::Rendered` yields `poorgit_renderer::Update`. | Re-export `Update` from `poorgit-core` (or wrap it). |
@@ -59,8 +59,11 @@ This raises an architectural question for `poorgit-core`:
 
 - `Event` variants return `String` for most errors, `BranchFailure` for branches,
   `RebaseFailure` for rebases, etc., with no shared `Display`/UniFFI error mapping.
-- File paths use `bstr::BString` throughout; `poorgit-ffi` currently uses
-  `to_str_lossy()`, which would break round-tripping on non-UTF-8 filenames.
+- File paths use `bstr::BString` throughout, and cross as bytes (Swift `Data`)
+  through one `custom_type`, with a `display_path` on rows for the text shown.
+  A non-UTF-8 path from history survives the round trip, and Swift compares
+  paths byte for byte rather than by canonical equivalence, as it does a
+  `String`, so an NFC and an NFD spelling of one name stay apart (#86).
 
 ### 5. `libghostty-vt` in a native macOS app
 

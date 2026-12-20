@@ -126,7 +126,7 @@ struct ContentView: View {
 
                 Button {
                     let stagedOnly = row.hasStagedChanges && !row.hasUnstagedChanges
-                    model.selectFile(path: row.path, staged: stagedOnly)
+                    model.selectFile(row, staged: stagedOnly)
                 } label: {
                     HStack {
                         Text(row.name)

@@ -51,13 +51,13 @@ struct CommitHeaderView: View {
 
 struct CommitFilesView: View {
     let detail: CommitDetail
-    let onSelect: (String?) -> Void
-    let onToggleDirectory: (String) -> Void
+    let onSelect: (Data?) -> Void
+    let onToggleDirectory: (Data) -> Void
 
     private enum Row: Hashable {
         case wholeCommit
         /// A file, or a directory standing for every file under it.
-        case path(String)
+        case path(Data)
     }
 
     var body: some View {
@@ -119,7 +119,7 @@ struct CommitFilesView: View {
                     .truncationMode(.head)
             }
         }
-        .help(row.path)
+        .help(row.displayPath)
     }
 
     private func statusColor(_ status: String) -> Color {
