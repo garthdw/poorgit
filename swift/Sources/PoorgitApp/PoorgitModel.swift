@@ -8,6 +8,14 @@ enum Selection: Hashable {
     case branch(name: String)
 }
 
+struct CommitDetail {
+    let commit: FfiCommit
+    var message: String?
+    var files: [FfiCommitFile]?
+    /// The file whose diff is shown, or `nil` for the whole commit.
+    var selectedPath: String?
+}
+
 @Observable
 @MainActor
 final class PoorgitModel {
@@ -19,6 +27,7 @@ final class PoorgitModel {
     var statusMessage: String?
     var errorMessage: String?
     var selection: Selection?
+    var commitDetail: CommitDetail?
     var commitSummary: String = ""
     var commitDescription: String = ""
     var showTree: Bool = true
@@ -35,6 +44,7 @@ final class PoorgitModel {
         self.diffRowsByIndex = [:]
         self.snapshot = nil
         self.selection = nil
+        self.commitDetail = nil
 
         let bridge = ListenerBridge(model: self)
         do {
@@ -102,6 +112,7 @@ final class PoorgitModel {
 
     func selectFile(path: String, staged: Bool) {
         selection = .file(path: path, staged: staged)
+        commitDetail = nil
         diffTitle = staged ? "\(path) (staged)" : path
         resetDiff(key: "file:\(staged):\(path)")
         session?.requestDiffFile(path: path, staged: staged, columns: 100, rows: 40)
@@ -109,9 +120,32 @@ final class PoorgitModel {
 
     func selectCommit(commit: FfiCommit) {
         selection = .commit(hash: commit.hash)
-        diffTitle = "\(commit.shortHash) — \(commit.subject)"
-        resetDiff(key: "commit:\(commit.hash)")
-        session?.requestDiffCommit(hash: commit.hash, columns: 100, rows: 40)
+        commitDetail = CommitDetail(commit: commit)
+        session?.loadCommit(hash: commit.hash)
+        showCommitDiff(path: nil)
+    }
+
+    func selectCommitFile(path: String?) {
+        guard commitDetail?.selectedPath != path else { return }
+        showCommitDiff(path: path)
+    }
+
+    private func showCommitDiff(path: String?) {
+        guard let commit = commitDetail?.commit else { return }
+        commitDetail?.selectedPath = path
+        if let path {
+            diffTitle = path
+            resetDiff(key: "commit:\(commit.hash):\(path)")
+            do {
+                try session?.requestDiffCommitFile(hash: commit.hash, path: path, columns: 100, rows: 40)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        } else {
+            diffTitle = "\(commit.shortHash) — \(commit.subject)"
+            resetDiff(key: "commit:\(commit.hash)")
+            session?.requestDiffCommit(hash: commit.hash, columns: 100, rows: 40)
+        }
     }
 
     private func resetDiff(key: String) {
@@ -132,6 +166,16 @@ final class PoorgitModel {
         }
         diffRows = diffRowsByIndex.keys.sorted().compactMap { diffRowsByIndex[$0] }
         diffDone = update.done
+    }
+
+    fileprivate func applyCommitMessage(hash: String, message: String) {
+        guard commitDetail?.commit.hash == hash else { return }
+        commitDetail?.message = message
+    }
+
+    fileprivate func applyCommitFiles(hash: String, files: [FfiCommitFile]) {
+        guard commitDetail?.commit.hash == hash else { return }
+        commitDetail?.files = files
     }
 
     fileprivate func applyStatus(_ message: String) {
@@ -159,6 +203,18 @@ private final class ListenerBridge: SessionListener, @unchecked Sendable {
     func onDiffUpdate(update: FfiDiffUpdate) {
         Task { @MainActor [weak self] in
             self?.model?.applyDiffUpdate(update)
+        }
+    }
+
+    func onCommitMessage(hash: String, message: String) {
+        Task { @MainActor [weak self] in
+            self?.model?.applyCommitMessage(hash: hash, message: message)
+        }
+    }
+
+    func onCommitFiles(hash: String, files: [FfiCommitFile]) {
+        Task { @MainActor [weak self] in
+            self?.model?.applyCommitFiles(hash: hash, files: files)
         }
     }
 
