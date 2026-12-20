@@ -286,6 +286,24 @@ impl<S: Copy> Cell<S> {
     }
 }
 
+/// The cell of the commit of a row with `pipes`, and whether it is a merge: every line that
+/// starts or ends on a row starts or ends at its commit, and a merge starts one per parent.
+fn commit_cell(pipes: &[Pipe]) -> (usize, bool) {
+    let cell = pipes
+        .iter()
+        .find_map(|pipe| match pipe.kind {
+            PipeKind::Starts => Some(pipe.start_cell()),
+            PipeKind::Terminates => Some(pipe.end_cell()),
+            PipeKind::Continues => None,
+        })
+        .unwrap_or_default();
+    let starts = pipes
+        .iter()
+        .filter(|pipe| pipe.kind == PipeKind::Starts)
+        .count();
+    (cell, starts > 1)
+}
+
 fn render_pipes<'a, S: Copy + PartialEq>(
     pipes: &[Pipe],
     row: usize,
@@ -294,20 +312,8 @@ fn render_pipes<'a, S: Copy + PartialEq>(
     default: S,
     highlight: S,
 ) -> Vec<Span<S>> {
-    let mut max_pos = 0;
-    let mut commit_pos = 0;
-    let mut starts = 0;
-    for pipe in pipes {
-        match pipe.kind {
-            PipeKind::Starts => {
-                starts += 1;
-                commit_pos = pipe.start_cell();
-            }
-            PipeKind::Terminates => commit_pos = pipe.end_cell(),
-            PipeKind::Continues => {}
-        }
-        max_pos = max_pos.max(pipe.right());
-    }
+    let (commit_pos, is_merge) = commit_cell(pipes);
+    let max_pos = pipes.iter().map(Pipe::right).max().unwrap_or(0);
     let mut cells = vec![
         Cell {
             up: false,
@@ -390,7 +396,7 @@ fn render_pipes<'a, S: Copy + PartialEq>(
         }
     }
 
-    cells[commit_pos].cell_type = if starts > 1 {
+    cells[commit_pos].cell_type = if is_merge {
         CellType::Merge
     } else {
         CellType::Commit
