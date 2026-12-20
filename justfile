@@ -64,3 +64,12 @@ profile *args:
 # Install poorgit from this checkout
 install:
     cargo install --path crates/poorgit --locked
+
+# Build poorgit-ffi, generate Swift bindings, and build the SwiftUI app
+swift:
+    swift/build.sh
+
+# Build and run the SwiftUI app, such as `just swift-run <repository>`
+swift-run *args:
+    swift/build.sh
+    swift run --package-path swift PoorgitApp "$@"
