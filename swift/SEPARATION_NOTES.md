@@ -29,24 +29,22 @@ or translate internal types.
 | `poorgit-term` | `Event::Rendered` yields `poorgit_term::Row` (`libghostty-vt` terminal rows). | Already decoupled from `ratatui`, though tightly coupled to terminal cells/styles. |
 | `libghostty-vt` | `poorgit_term::Row` exposes `libghostty_vt::style::{Style, Color, Underline}` directly instead of re-exporting a frontend-neutral style type. | Re-export or wrap `Style` in `poorgit-term` so frontends don't depend on `libghostty-vt` directly. |
 | `poorgit-renderer` | `Event::Rendered` yields `poorgit_renderer::Update`. | Re-export `Update` from `poorgit-core` (or wrap it). |
-| `poorgit-config` | `Session::open` takes `config::Git`, `config::Refresher`, `config::Features`, `config::Background`. | Provide a `Settings` builder or loader helper in `poorgit-core`. |
+| `poorgit-config` | `Settings` (with a `Default`) holds `config::Git`, `config::Refresher`, `config::Features` and `config::Background`, so turning the optional features off means naming `config::Features`. | Re-export the config types from `poorgit-core`, or a loader helper. |
 
-### 2. Async runtime ownership
+### 2. Async runtime ownership (resolved)
 
-`Session::open` and `Session::send` both assume an active Tokio runtime on the
-calling thread (`Session::send` calls `tokio::task::spawn_blocking` directly
-instead of storing `Handle::current()`). Sending `FfiCommand::Refresh` from
-Swift's main thread panicked across FFI until every `session.send` call entered
-the owned `tokio::runtime::Runtime`.
-
-**Core fix candidate:** Store `tokio::runtime::Handle::current()` on `Session`
-at `Session::open` so `Session::send` can be called safely from any thread.
+`Session::open` stores `Handle::current()`, so `Session::send` works from any
+thread, Swift's main thread included. Only `Session::open` needs a runtime
+entered, since it spawns the refresh and fetch timers; `CoreSession` owns a
+`tokio::runtime::Runtime` and enters it there.
 
 ### 3. `Snapshot` ownership and local UI-state mutations
 
-In this prototype, `poorgit-ffi` holds `BridgeState { snapshot, tree }`. Toggling
-tree view or collapsing a directory doesn't touch git, so it re-projects the
-cached `Snapshot` immediately and pushes a new `FfiSnapshot` to Swift.
+In this prototype, `poorgit-ffi` holds `BridgeState { snapshot, tree,
+commit_files }`: the working tree's files and the latest loaded commit's files,
+each with its own `FileTree`. Toggling tree view or collapsing a directory
+doesn't touch git, so it re-projects the cached `Snapshot` immediately and
+pushes a new `FfiSnapshot` to Swift.
 
 This raises an architectural question for `poorgit-core`:
 
@@ -81,17 +79,11 @@ a structured `poorgit-diff` hunk/line payload for a native SwiftUI diff view.
 and `Snapshot` and `Update` are shaped for the TUI.
 
 - Types whose fields UniFFI already carries cross with `#[uniffi::remote]`
-  (`CommitOp`, `BranchOp`, `BranchFailure`, `DiscardLoss` and what they hold).
+  (`CommitOp`, `BranchOp`, `BranchFailure`, `DiscardLoss`, `Operation` and
+  what they hold).
   The restatement is checked against the real type when it compiles.
 - `convert_event` names every `Event` variant, so a new one doesn't compile
   until the bridge decides on it, except those of the core's optional features:
   Cargo turns those on for the whole workspace, so they share a wildcard arm.
 - `ToggleStaged`, `DiffFile`, `DiffCommitFile` and the tree toggles still read
   the bridge's `BridgeState`, until the core keeps file trees (#93).
-
-### 7. `--no-default-features` warnings in `poorgit-core`
-
-Compiling `poorgit-core` with `default-features = false` succeeds, but warns
-about an unused `capabilities` binding and unreachable refusal handler in
-`crates/poorgit-core/src/session.rs:1091-1156` when all optional feature flags
-are off.
