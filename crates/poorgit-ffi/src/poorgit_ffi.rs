@@ -12,9 +12,9 @@ use poorgit_config as config;
 use poorgit_core::{
     Command, DiffRequest, Event, FetchTimes, Session, Settings, Snapshot, Source, todo_count,
 };
-use poorgit_filetree::{FileTree, Options as TreeOptions, SortOrder};
-use poorgit_git::bstr::{BStr, BString, ByteSlice};
-use poorgit_git::{DiffSide, Head, Repo, UpstreamStatus};
+use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
+use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
+use poorgit_git::{DiffSide, File, Head, Repo, UpstreamStatus, short_hash};
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -405,6 +405,18 @@ struct BridgeState {
     commit_files: Option<CommitFiles>,
 }
 
+impl BridgeState {
+    fn refreshed(&self) -> Option<FfiEvent> {
+        let snapshot = project_snapshot(self.snapshot.as_ref()?, &self.tree);
+        Some(FfiEvent::Refreshed { snapshot })
+    }
+
+    fn commit_files_loaded(&self) -> Option<FfiEvent> {
+        let files = project_commit_files(self.commit_files.as_ref()?);
+        Some(FfiEvent::CommitFilesLoaded { files })
+    }
+}
+
 struct CommitFiles {
     hash: String,
     /// What the files' diffs are against: the first parent, or nothing for a root commit.
@@ -429,8 +441,9 @@ impl CoreSession {
         repo_path: String,
         listener: Box<dyn SessionListener>,
     ) -> Result<Arc<Self>, FfiError> {
+        // One worker drives the session's timers; its git work runs on the blocking pool.
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(1)
             .enable_time()
             .build()
             .map_err(|error| FfiError::Message(format!("failed to start runtime: {error}")))?;
@@ -463,7 +476,9 @@ impl CoreSession {
         let session = {
             let _guard = runtime.enter();
             Session::open(repo, settings, FetchTimes::default(), move |event| {
-                handle_event(event, &event_state, event_listener.as_ref());
+                if let Some(event) = convert_event(event, &event_state) {
+                    event_listener.on_event(event);
+                }
             })
         };
 
@@ -501,7 +516,7 @@ impl CoreSession {
                 staged,
                 columns,
                 rows,
-            } => self.diff_file(path, staged, columns, rows),
+            } => self.diff_file(path, staged, columns, rows)?,
             FfiCommand::DiffCommit {
                 hash,
                 columns,
@@ -534,16 +549,10 @@ impl CoreSession {
     fn toggle_staged(&self, target: BString) -> Result<(), String> {
         let files = {
             let guard = lock(&self.state);
-            let snapshot = guard
-                .snapshot
-                .as_ref()
-                .ok_or("repository has not loaded yet")?;
-            snapshot
-                .files
-                .iter()
-                .filter(|file| file.path == target)
-                .cloned()
-                .collect::<Vec<_>>()
+            if guard.snapshot.is_none() {
+                return Err("repository has not loaded yet".into());
+            }
+            files_to_stage(&guard.tree, target.as_bstr())
         };
         if files.is_empty() {
             return Err("file not found in current status".into());
@@ -553,71 +562,55 @@ impl CoreSession {
     }
 
     fn toggle_tree_view(&self) {
-        let (snapshot, commit_files) = {
+        let events = {
             let mut guard = lock(&self.state);
             guard.tree.toggle_show_tree();
-            let guard = &mut *guard;
-            let commit_files = guard.commit_files.as_mut().map(|commit_files| {
+            if let Some(commit_files) = &mut guard.commit_files {
                 commit_files.tree.toggle_show_tree();
-                project_commit_files(commit_files)
-            });
-            let snapshot = guard
-                .snapshot
-                .as_ref()
-                .map(|snapshot| project_snapshot(snapshot, &guard.tree));
-            (snapshot, commit_files)
+            }
+            [guard.refreshed(), guard.commit_files_loaded()]
         };
-        if let Some(snapshot) = snapshot {
-            self.listener.on_event(FfiEvent::Refreshed { snapshot });
-        }
-        if let Some(files) = commit_files {
-            self.listener
-                .on_event(FfiEvent::CommitFilesLoaded { files });
+        for event in events.into_iter().flatten() {
+            self.listener.on_event(event);
         }
     }
 
     fn toggle_directory(&self, path: BString) {
-        let projection = {
+        let event = {
             let mut guard = lock(&self.state);
             toggle_collapsed_at(&mut guard.tree, path.as_bstr());
-            guard
-                .snapshot
-                .as_ref()
-                .map(|snapshot| project_snapshot(snapshot, &guard.tree))
+            guard.refreshed()
         };
-        if let Some(snapshot) = projection {
-            self.listener.on_event(FfiEvent::Refreshed { snapshot });
+        if let Some(event) = event {
+            self.listener.on_event(event);
         }
     }
 
     fn toggle_commit_directory(&self, path: BString) {
-        let projection = {
+        let event = {
             let mut guard = lock(&self.state);
-            guard.commit_files.as_mut().map(|commit_files| {
+            if let Some(commit_files) = &mut guard.commit_files {
                 toggle_collapsed_at(&mut commit_files.tree, path.as_bstr());
-                project_commit_files(commit_files)
-            })
+            }
+            guard.commit_files_loaded()
         };
-        if let Some(files) = projection {
-            self.listener
-                .on_event(FfiEvent::CommitFilesLoaded { files });
+        if let Some(event) = event {
+            self.listener.on_event(event);
         }
     }
 
-    fn diff_file(&self, target: BString, staged: bool, columns: u16, rows: u16) {
-        let side = if staged {
-            DiffSide::Staged
-        } else {
-            let guard = lock(&self.state);
-            guard
-                .snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.files.iter().find(|file| file.path == target))
-                .filter(|file| file.is_untracked())
-                .map_or(DiffSide::Unstaged, |_| DiffSide::Untracked)
-        };
-        let paths = Arc::from([target.clone()]);
+    fn diff_file(
+        &self,
+        target: BString,
+        staged: bool,
+        columns: u16,
+        rows: u16,
+    ) -> Result<(), String> {
+        let (paths, unstaged) = working_tree_diff(&lock(&self.state).tree, target.as_bstr())
+            .ok_or("file not found in current status")?;
+        let side = if staged { DiffSide::Staged } else { unstaged };
         self.render(target, paths, Source::Side(side), columns, rows);
+        Ok(())
     }
 
     fn diff_commit_file(
@@ -634,12 +627,9 @@ impl CoreSession {
                 .as_ref()
                 .filter(|commit_files| commit_files.hash == hash)
                 .ok_or("commit files have not loaded yet")?;
-            let rows = commit_files.tree.rows();
-            let row = rows
-                .iter()
-                .find(|row| row.node.path() == target)
-                .ok_or("file not found in commit")?;
-            let paths: Arc<[BString]> = commit_files.tree.diff_paths(row.node).into();
+            let node =
+                node_at(&commit_files.tree, target.as_bstr()).ok_or("file not found in commit")?;
+            let paths: Arc<[BString]> = commit_files.tree.diff_paths(node).into();
             (commit_files.parent.clone(), paths)
         };
         let source = Source::CommitFile { hash, parent };
@@ -684,11 +674,33 @@ impl CoreSession {
 
 fn tree_options() -> TreeOptions {
     TreeOptions {
-        show_tree: true,
         show_root_item: false,
-        sort_order: SortOrder::Mixed,
-        sort_case_sensitive: true,
+        ..TreeOptions::default()
     }
+}
+
+fn node_at<'a>(tree: &'a FileTree, path: &BStr) -> Option<&'a Node> {
+    tree.rows()
+        .into_iter()
+        .find(|row| row.node.path() == path)
+        .map(|row| row.node)
+}
+
+/// The files to stage or unstage for the row at `path`.
+fn files_to_stage(tree: &FileTree, path: &BStr) -> Vec<File> {
+    node_at(tree, path).map_or_else(Vec::new, |node| node.files().cloned().collect())
+}
+
+/// The paths a diff of the working tree's row at `path` is limited to, and the side its unstaged
+/// changes are on.
+fn working_tree_diff(tree: &FileTree, path: &BStr) -> Option<(Arc<[BString]>, DiffSide)> {
+    let node = node_at(tree, path)?;
+    let side = if node.is_file() && node.files().any(File::is_untracked) {
+        DiffSide::Untracked
+    } else {
+        DiffSide::Unstaged
+    };
+    Some((tree.diff_paths(node).into(), side))
 }
 
 fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
@@ -697,25 +709,24 @@ fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
     }
 }
 
-fn handle_event(event: Event, state: &Mutex<BridgeState>, listener: &dyn SessionListener) {
-    if let Some(event) = convert_event(event, state) {
-        listener.on_event(event);
-    }
-}
-
 /// The frontend's form of `event`, or `None` for one it has no use for yet. Each of the core's
-/// events is named, so a new one doesn't compile until it is decided here.
+/// events is named, so that a new one's arm is decided here, though the catch-all for the
+/// optional features' events means the compiler doesn't insist.
 fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
-    let failed = |message| Some(FfiEvent::Failed { message });
     match event {
-        Event::Refreshed(Ok(snapshot)) => {
+        Event::Refreshed(Ok(mut snapshot)) => {
             let mut guard = lock(state);
-            guard.tree.set_files(snapshot.files.clone());
-            let projected = project_snapshot(&snapshot, &guard.tree);
+            let files = std::mem::take(&mut snapshot.files);
+            // Most refreshes find nothing changed, and the frontend has the last one already.
+            let unchanged = guard.tree.files() == files.as_slice()
+                && guard
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|shown| shows_the_same(shown, &snapshot));
+            // The tree holds the files from here; the snapshot keeps the rest.
+            guard.tree.set_files(files);
             guard.snapshot = Some(*snapshot);
-            Some(FfiEvent::Refreshed {
-                snapshot: projected,
-            })
+            if unchanged { None } else { guard.refreshed() }
         }
         Event::Started(action) => Some(FfiEvent::Started {
             action: action.to_owned(),
@@ -754,14 +765,12 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                 ..tree_options()
             });
             tree.set_files(changes.files);
-            let commit_files = CommitFiles {
+            guard.commit_files = Some(CommitFiles {
                 hash,
                 parent: changes.parent,
                 tree,
-            };
-            let files = project_commit_files(&commit_files);
-            guard.commit_files = Some(commit_files);
-            Some(FfiEvent::CommitFilesLoaded { files })
+            });
+            guard.commit_files_loaded()
         }
         Event::Refreshed(Err(error))
         | Event::Staged(Err(error))
@@ -773,7 +782,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         }
         | Event::CommitFilesLoaded {
             result: Err(error), ..
-        } => failed(error),
+        } => Some(FfiEvent::Failed { message: error }),
         Event::ConflictsResolved(_)
         | Event::Fetched
         | Event::Discarded { .. }
@@ -804,6 +813,15 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         #[allow(unreachable_patterns)]
         _ => None,
     }
+}
+
+/// Whether `project_snapshot` makes the same of both, but for the files, which the tree holds.
+fn shows_the_same(old: &Snapshot, new: &Snapshot) -> bool {
+    old.head == new.head
+        && old.branches == new.branches
+        && old.commits.commits == new.commits.commits
+        && old.commit_limit == new.commit_limit
+        && old.operation == new.operation
 }
 
 fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
@@ -838,7 +856,7 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
                 index: index as u32,
                 path: path.to_owned(),
                 display_path: path.to_str_lossy().into_owned(),
-                name: row.name().to_str_lossy().into_owned(),
+                name: Vec::from(row.name()).into_string_lossy(),
                 depth: row.depth as u32,
                 is_dir: !node.is_file(),
                 is_expanded: !node.is_file() && !tree.is_collapsed(node),
@@ -904,10 +922,9 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
                 .and_then(|graph_index| graph_lines.get(graph_index))
                 .map(|spans| spans.iter().map(|span| span.0.as_str()).collect::<String>())
                 .unwrap_or_default();
-            let short_hash = commit.hash.chars().take(8).collect();
             FfiCommit {
                 hash: commit.hash.clone(),
-                short_hash,
+                short_hash: short_hash(&commit.hash).to_owned(),
                 author_name: commit.author_name.clone(),
                 author_email: commit.author_email.clone(),
                 timestamp: commit.timestamp,
@@ -948,7 +965,7 @@ fn project_commit_files(commit_files: &CommitFiles) -> FfiCommitFiles {
                 index: index as u32,
                 path: node.path().to_owned(),
                 display_path: node.path().to_str_lossy().into_owned(),
-                name: row.name().to_str_lossy().into_owned(),
+                name: Vec::from(row.name()).into_string_lossy(),
                 depth: row.depth as u32,
                 is_dir: !node.is_file(),
                 is_expanded: !node.is_file() && !tree.is_collapsed(node),
@@ -1043,4 +1060,88 @@ fn status_char(byte: u8) -> String {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(status: &[u8; 2], path: &str) -> File {
+        File {
+            path: path.into(),
+            previous_path: None,
+            short_status: *status,
+            conflict_marker_size: poorgit_git::MARKER_SIZE,
+        }
+    }
+
+    fn tree(files: Vec<File>) -> FileTree {
+        let mut tree = FileTree::new(tree_options());
+        tree.set_files(files);
+        tree
+    }
+
+    fn refreshed(head: &str, files: Vec<File>) -> Event {
+        Event::Refreshed(Ok(Box::new(Snapshot {
+            head: Head::Branch(head.into()),
+            files,
+            commits: poorgit_core::GraphedCommits::default(),
+            commit_limit: None,
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            pushes_to_current: false,
+            updates_refs: false,
+            stash: Vec::new(),
+            reflog: Vec::new(),
+            tags: Vec::new(),
+            operation: None,
+            rebased_branch: None,
+            aborted_merge: None,
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
+        })))
+    }
+
+    #[test]
+    fn sends_a_refresh_only_when_what_it_shows_changed() {
+        let state = Mutex::new(BridgeState {
+            snapshot: None,
+            tree: FileTree::new(tree_options()),
+            commit_files: None,
+        });
+        let sent = |event| convert_event(event, &state).is_some();
+        assert!(sent(refreshed("main", vec![file(b" M", "a")])));
+        assert!(!sent(refreshed("main", vec![file(b" M", "a")])));
+        assert!(sent(refreshed("main", vec![file(b"M ", "a")])));
+        assert!(sent(refreshed("topic", vec![file(b"M ", "a")])));
+    }
+
+    #[test]
+    fn stages_a_directorys_files() {
+        let tree = tree(vec![
+            file(b" M", "dir/a"),
+            file(b" M", "dir/b"),
+            file(b" M", "c"),
+        ]);
+        let staged = files_to_stage(&tree, b"dir".as_bstr());
+        let paths: Vec<&BStr> = staged.iter().map(|file| file.path.as_bstr()).collect();
+        assert_eq!(paths, ["dir/a", "dir/b"]);
+    }
+
+    #[test]
+    fn diffs_both_ends_of_a_rename() {
+        let tree = tree(vec![File {
+            previous_path: Some("old".into()),
+            ..file(b"R ", "new")
+        }]);
+        let paths = working_tree_diff(&tree, b"new".as_bstr()).map(|(paths, _)| paths.to_vec());
+        assert_eq!(paths, Some(vec!["new".into(), "old".into()]));
+    }
+
+    #[test]
+    fn diffs_an_untracked_file_that_replaces_a_deleted_one_as_untracked() {
+        let tree = tree(vec![file(b" D", "a"), file(b"??", "a")]);
+        let side = working_tree_diff(&tree, b"a".as_bstr()).map(|(_, side)| side);
+        assert_eq!(side, Some(DiffSide::Untracked));
+    }
 }
