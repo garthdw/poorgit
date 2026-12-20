@@ -4,6 +4,7 @@ struct DiffView: View {
     let title: String
     let rows: [FfiDiffRow]
     let done: Bool
+    let loading: Bool
     /// Asks for more rows once the last one read is scrolled into view.
     let onReachEnd: () -> Void
 
@@ -16,7 +17,7 @@ struct DiffView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                if !done {
+                if loading {
                     ProgressView()
                         .controlSize(.small)
                 }
