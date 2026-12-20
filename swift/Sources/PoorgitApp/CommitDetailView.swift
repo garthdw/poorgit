@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CommitHeaderView: View {
     let detail: CommitDetail
+    let onSelectParent: (String) -> Void
 
     var body: some View {
         let commit = detail.commit
@@ -27,6 +28,24 @@ struct CommitHeaderView: View {
                     Image(systemName: "smallcircle.filled.circle")
                 }
                 .help(commit.hash)
+
+                if !commit.parents.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(commit.parents.count == 1 ? "parent:" : "parents:")
+                        ForEach(Array(commit.parents.enumerated()), id: \.element) { index, parent in
+                            if index > 0 {
+                                Text("+")
+                            }
+                            Button(String(parent.prefix(commit.shortHash.count))) {
+                                onSelectParent(parent)
+                            }
+                            .buttonStyle(.link)
+                            .foregroundStyle(.tint)
+                            .font(.system(.callout, design: .monospaced))
+                            .help("Show \(parent)")
+                        }
+                    }
+                }
 
                 ForEach(commit.tags, id: \.self) { tag in
                     Label(tag, systemImage: "tag")

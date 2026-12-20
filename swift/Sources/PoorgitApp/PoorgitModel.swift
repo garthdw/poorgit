@@ -38,6 +38,8 @@ final class PoorgitModel {
     private static let diffPageRows: UInt16 = 40
 
     private var diffRowsWanted = 0
+    /// The commit to select once every commit is loaded, as it wasn't among those loaded.
+    private var pendingCommitHash: String?
     private var session: CoreSession?
     private var diffRowsByIndex: [UInt32: FfiDiffRow] = [:]
 
@@ -127,6 +129,16 @@ final class PoorgitModel {
         showCommitDiff(path: nil)
     }
 
+    /// Selects the commit `hash`, loading every commit first if it isn't among those loaded.
+    func selectCommit(hash: String) {
+        if let commit = snapshot?.commits.first(where: { $0.hash == hash }) {
+            selectCommit(commit: commit)
+        } else if snapshot?.hasMoreCommits == true {
+            pendingCommitHash = hash
+            loadAllCommits()
+        }
+    }
+
     func selectCommitFile(path: Data?) {
         guard commitDetail?.selectedPath != path else { return }
         showCommitDiff(path: path)
@@ -169,6 +181,14 @@ final class PoorgitModel {
         case .refreshed(let snapshot):
             self.snapshot = snapshot
             statusMessage = nil
+            if let hash = pendingCommitHash {
+                if let commit = snapshot.commits.first(where: { $0.hash == hash }) {
+                    pendingCommitHash = nil
+                    selectCommit(commit: commit)
+                } else if !snapshot.hasMoreCommits {
+                    pendingCommitHash = nil
+                }
+            }
         case .filesChanged(let files):
             snapshot?.files = files
         case .started(let action):

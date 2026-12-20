@@ -7,6 +7,11 @@ struct ContentView: View {
     @State private var changesExpanded = true
     @State private var branchesExpanded = true
     @State private var commitsExpanded = true
+    @State private var refTab = RefTab.local
+
+    private enum RefTab {
+        case local, remotes, tags
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -15,7 +20,7 @@ struct ContentView: View {
         } detail: {
             VStack(spacing: 0) {
                 if let detail = model.commitDetail {
-                    CommitHeaderView(detail: detail)
+                    CommitHeaderView(detail: detail, onSelectParent: model.selectCommit(hash:))
                     CommitFilesView(
                         detail: detail,
                         onSelect: model.selectCommitFile,
@@ -81,6 +86,19 @@ struct ContentView: View {
     }
 
     private var sidebar: some View {
+        ScrollViewReader { proxy in
+            sidebarList
+                // A commit opened from elsewhere, such as a parent in the header, may be off
+                // screen.
+                .onChange(of: model.selection) { _, selection in
+                    if case .commit(let hash) = selection {
+                        withAnimation { proxy.scrollTo(hash) }
+                    }
+                }
+        }
+    }
+
+    private var sidebarList: some View {
         List {
             if let snapshot = model.snapshot {
                 // Headers are plain rows, as a sidebar `Section` header adds its own collapse
@@ -100,10 +118,31 @@ struct ContentView: View {
                     }
                 }
 
-                SidebarHeader(title: "Local (\(snapshot.branches.count))", isExpanded: $branchesExpanded)
+                SidebarHeader(
+                    tabs: [
+                        (RefTab.local, refTabTitle("Local", count: snapshot.branches.count, tab: .local)),
+                        (.remotes, refTabTitle("Remotes", count: snapshot.remotes.count, tab: .remotes)),
+                        (.tags, refTabTitle("Tags", count: snapshot.tags.count, tab: .tags)),
+                    ],
+                    selection: $refTab,
+                    isExpanded: $branchesExpanded
+                ) {
+                    EmptyView()
+                }
                 if branchesExpanded {
-                    ForEach(snapshot.branches, id: \.name) { branch in
-                        branchRowView(branch)
+                    switch refTab {
+                    case .local:
+                        ForEach(snapshot.branches, id: \.name) { branch in
+                            branchRowView(branch)
+                        }
+                    case .remotes:
+                        ForEach(snapshot.remotes, id: \.name) { remote in
+                            remoteRowsView(remote)
+                        }
+                    case .tags:
+                        ForEach(snapshot.tags, id: \.name) { tag in
+                            tagRowView(tag)
+                        }
                     }
                 }
 
@@ -224,6 +263,57 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .listRowBackground(RowHighlight(isSelected: branch.isHead))
+    }
+
+    /// A ref tab's title, with its count only while it is the one shown.
+    private func refTabTitle(_ title: String, count: Int, tab: RefTab) -> String {
+        refTab == tab ? "\(title) (\(count))" : title
+    }
+
+    @ViewBuilder
+    private func remoteRowsView(_ remote: FfiRemote) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "network")
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+            Text(remote.name)
+                .fontWeight(.semibold)
+            Text(remote.url)
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.vertical, 3)
+        .help(remote.url)
+        ForEach(remote.branches, id: \.name) { branch in
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.branch")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                Text(branch.name)
+                    .lineLimit(1)
+            }
+            .padding(.leading, 16)
+            .padding(.vertical, 3)
+        }
+    }
+
+    private func tagRowView(_ tag: FfiTag) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "tag")
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+            Text(tag.name)
+                .lineLimit(1)
+            Text(tag.message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.vertical, 3)
+        .help(tag.message)
     }
 
     private func commitRowView(_ commit: FfiCommit) -> some View {
