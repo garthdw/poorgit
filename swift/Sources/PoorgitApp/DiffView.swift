@@ -24,23 +24,40 @@ struct DiffView: View {
 
             Divider()
 
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows, id: \.index) { row in
-                        ForEach(Array(row.lines.enumerated()), id: \.offset) { _, line in
-                            Text(attributedLine(line))
+            // A two-axis scroll view centres content narrower than itself, and an unbounded
+            // `maxWidth` inside it has no width to fill, so lines size to their text and the stack
+            // is pinned to the top leading corner at least as large as the viewport.
+            GeometryReader { geometry in
+                ScrollView([.vertical, .horizontal]) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(lines, id: \.id) { item in
+                            Text(attributedLine(item.line))
                                 .font(.system(.body, design: .monospaced))
                                 .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize()
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 1)
-                                .background(backgroundColor(for: line))
+                                .frame(minWidth: geometry.size.width, alignment: .leading)
+                                .background(backgroundColor(for: item.line))
                         }
                     }
+                    .padding(.vertical, 6)
+                    .frame(
+                        minWidth: geometry.size.width,
+                        minHeight: geometry.size.height,
+                        alignment: .topLeading
+                    )
                 }
-                .padding(.vertical, 6)
             }
             .background(Color(nsColor: .textBackgroundColor))
+        }
+    }
+
+    /// Every row's lines in one list: a lazy stack flattens nested `ForEach`es, so ids must be
+    /// unique across rows, not only within one.
+    private var lines: [(id: String, line: FfiDiffLine)] {
+        rows.flatMap { row in
+            row.lines.enumerated().map { offset, line in ("\(row.index):\(offset)", line) }
         }
     }
 
