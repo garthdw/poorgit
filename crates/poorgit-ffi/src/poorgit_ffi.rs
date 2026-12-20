@@ -12,9 +12,9 @@ use poorgit_config as config;
 use poorgit_core::{
     Command, DiffRequest, Event, FetchTimes, Session, Settings, Snapshot, Source, todo_count,
 };
-use poorgit_filetree::{FileTree, Options as TreeOptions};
+use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
-use poorgit_git::{DiffSide, Head, Repo, UpstreamStatus, short_hash};
+use poorgit_git::{DiffSide, File, Head, Repo, UpstreamStatus, short_hash};
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -552,13 +552,7 @@ impl CoreSession {
             if guard.snapshot.is_none() {
                 return Err("repository has not loaded yet".into());
             }
-            guard
-                .tree
-                .files()
-                .iter()
-                .filter(|file| file.path == target)
-                .cloned()
-                .collect::<Vec<_>>()
+            files_to_stage(&guard.tree, target.as_bstr())
         };
         if files.is_empty() {
             return Err("file not found in current status".into());
@@ -606,19 +600,8 @@ impl CoreSession {
     }
 
     fn diff_file(&self, target: BString, staged: bool, columns: u16, rows: u16) {
-        let side = if staged {
-            DiffSide::Staged
-        } else {
-            let guard = lock(&self.state);
-            guard
-                .tree
-                .files()
-                .iter()
-                .find(|file| file.path == target)
-                .filter(|file| file.is_untracked())
-                .map_or(DiffSide::Unstaged, |_| DiffSide::Untracked)
-        };
-        let paths = Arc::from([target.clone()]);
+        let (paths, unstaged) = working_tree_diff(&lock(&self.state).tree, target.as_bstr());
+        let side = if staged { DiffSide::Staged } else { unstaged };
         self.render(target, paths, Source::Side(side), columns, rows);
     }
 
@@ -636,12 +619,9 @@ impl CoreSession {
                 .as_ref()
                 .filter(|commit_files| commit_files.hash == hash)
                 .ok_or("commit files have not loaded yet")?;
-            let tree_rows = commit_files.tree.rows();
-            let row = tree_rows
-                .iter()
-                .find(|row| row.node.path() == target)
-                .ok_or("file not found in commit")?;
-            let paths: Arc<[BString]> = commit_files.tree.diff_paths(row.node).into();
+            let node =
+                node_at(&commit_files.tree, target.as_bstr()).ok_or("file not found in commit")?;
+            let paths: Arc<[BString]> = commit_files.tree.diff_paths(node).into();
             (commit_files.parent.clone(), paths)
         };
         let source = Source::CommitFile { hash, parent };
@@ -689,6 +669,34 @@ fn tree_options() -> TreeOptions {
         show_root_item: false,
         ..TreeOptions::default()
     }
+}
+
+fn node_at<'a>(tree: &'a FileTree, path: &BStr) -> Option<&'a Node> {
+    tree.rows()
+        .into_iter()
+        .find(|row| row.node.path() == path)
+        .map(|row| row.node)
+}
+
+/// The files to stage or unstage for the row at `path`.
+fn files_to_stage(tree: &FileTree, path: &BStr) -> Vec<File> {
+    tree.files()
+        .iter()
+        .filter(|file| file.path == path)
+        .cloned()
+        .collect()
+}
+
+/// The paths a diff of the working tree's row at `path` is limited to, and the side its unstaged
+/// changes are on.
+fn working_tree_diff(tree: &FileTree, path: &BStr) -> (Arc<[BString]>, DiffSide) {
+    let side = tree
+        .files()
+        .iter()
+        .find(|file| file.path == path)
+        .filter(|file| file.is_untracked())
+        .map_or(DiffSide::Unstaged, |_| DiffSide::Untracked);
+    (Arc::from([path.to_owned()]), side)
 }
 
 fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
