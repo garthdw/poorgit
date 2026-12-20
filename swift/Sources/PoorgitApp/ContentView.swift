@@ -210,7 +210,7 @@ struct ContentView: View {
                 Label(snapshot.branchName, systemImage: "arrow.triangle.branch")
                     .font(.caption)
                 if let operation = snapshot.operation {
-                    Text("• \(operation)")
+                    Text("• \(operation.status)")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
@@ -230,6 +230,19 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
         .background(.background)
+    }
+}
+
+extension Operation {
+    /// The status bar's word for it, as the terminal app's.
+    var status: String {
+        switch self {
+        case .rebase: "Rebasing"
+        case .merge, .squashMerge: "Merging"
+        case .cherryPick: "Cherry-picking"
+        case .revert: "Reverting"
+        case .applyPatches: "Applying patches"
+        }
     }
 }
 
