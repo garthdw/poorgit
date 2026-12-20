@@ -396,6 +396,14 @@ impl CoreSession {
         Ok(())
     }
 
+    /// Reads the diff being shown through row `rows`, for a frontend scrolled near its end.
+    pub fn read_diff(&self, rows: u32) {
+        self.send(Command::ReadRender {
+            slot: DIFF_SLOT,
+            rows: rows as usize,
+        });
+    }
+
     pub fn stop_diff(&self) {
         self.send(Command::StopRender(DIFF_SLOT));
     }
