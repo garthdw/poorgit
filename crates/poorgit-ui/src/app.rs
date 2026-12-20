@@ -4245,8 +4245,8 @@ impl App {
             return vec![];
         };
         let lines = shown.diff_lines();
-        let selected: Vec<_> = selection
-            .rows()
+        let selected: Vec<_> = shown
+            .selected_rows(selection)
             .filter_map(|row| lines.get(row))
             .flatten()
             .collect();
@@ -4336,10 +4336,15 @@ impl App {
             return Vec::new();
         };
         let lines = shown.diff_lines();
-        let selected = lines.get(selection.rows()).unwrap_or_default();
+        let runs = shown.selected_runs(selection);
         self.threads_under_review()
             .iter()
-            .filter(|thread| reviews::rows_of(thread, selected).is_some())
+            .filter(|thread| {
+                runs.iter().any(|run| {
+                    let selected = lines.get(run.clone()).unwrap_or_default();
+                    reviews::rows_of(thread, selected).is_some()
+                })
+            })
             .collect()
     }
 
@@ -8160,7 +8165,12 @@ impl App {
             return Err(NOTHING.into());
         };
         let lines = shown.diff_lines();
-        let files = FileLines::of(selection.rows().filter_map(|row| lines.get(row)).flatten());
+        let files = FileLines::of(
+            shown
+                .selected_rows(selection)
+                .filter_map(|row| lines.get(row))
+                .flatten(),
+        );
         if files.is_empty() {
             return Err(NOTHING.into());
         }
@@ -8969,7 +8979,10 @@ impl App {
             return Err(NO_ENTITY.into());
         };
         let lines = shown.diff_lines();
-        let selected = selection.rows().filter_map(|row| lines.get(row)).flatten();
+        let selected = shown
+            .selected_rows(selection)
+            .filter_map(|row| lines.get(row))
+            .flatten();
         let targets = poorgit_diff::entity_targets(selected, by_unit);
         if targets.is_empty() {
             return Err(NO_ENTITY.into());
@@ -15091,6 +15104,18 @@ diff --git a/file1 b/file1
         assert_eq!(
             key(&mut app, "<space>"),
             stages(vec![file1_entity(DiffSide::Unstaged, EARLY, &[1, 2])])
+        );
+    }
+
+    #[test]
+    fn stages_a_unit_whose_rows_are_apart_without_the_one_between() {
+        let mut rows = entity_rows(false);
+        rows.swap(3, 4);
+        let mut app = entity_app_showing(vec![file(b" M", "file1")], rows, |_| {});
+        key(&mut app, "0");
+        assert_eq!(
+            key(&mut app, "<space>"),
+            stages(vec![file1_entity(DiffSide::Unstaged, EARLY, &[1])])
         );
     }
 

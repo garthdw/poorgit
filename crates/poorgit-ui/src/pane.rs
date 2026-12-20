@@ -53,12 +53,25 @@ impl Rendering {
             .clone()
     }
 
+    /// The runs of rows `selection` covers: a unit's rows can lie apart, around another's.
+    pub fn selected_runs(&self, selection: Selection) -> Vec<Range<usize>> {
+        selection.runs(&self.select_rows())
+    }
+
+    pub fn selected_rows(&self, selection: Selection) -> impl Iterator<Item = usize> {
+        self.selected_runs(selection).into_iter().flatten()
+    }
+
     /// The change lines `selection` covers, by the path of their file: a directory's diff is of
     /// several files, and a patch of one.
     pub fn changes_by_file(&self, selection: Selection) -> Vec<(String, Vec<ChangeLine>)> {
         let lines = self.diff_lines();
         let mut by_path: Vec<(String, Vec<ChangeLine>)> = Vec::new();
-        for line in selection.rows().filter_map(|row| lines.get(row)).flatten() {
+        for line in self
+            .selected_rows(selection)
+            .filter_map(|row| lines.get(row))
+            .flatten()
+        {
             let changes = line.change_lines();
             if changes.is_empty() {
                 continue;

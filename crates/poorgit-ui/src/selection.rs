@@ -174,6 +174,20 @@ impl Selection {
         self.cursor.min(self.anchor)..self.cursor.max(self.anchor) + 1
     }
 
+    /// The rows selected, in runs: those of the block selected in hunk mode, which leave out
+    /// another unit's rows between a unit's own; otherwise all of them.
+    pub fn runs(&self, rows: &[Row]) -> Vec<Range<usize>> {
+        let selected = self.rows();
+        if let Mode::Hunk { blocks, .. } = self.mode
+            && let Some(block) = block_list(rows, blocks)
+                .into_iter()
+                .find(|block| block.extent == selected)
+        {
+            return block.runs;
+        }
+        vec![selected]
+    }
+
     /// The rows to bring on screen having moved from `before`: the end of a range that moved, or
     /// else all of them.
     pub fn rows_moved(&self, before: Option<Self>) -> Option<Range<usize>> {
@@ -234,26 +248,76 @@ pub fn has_entities(rows: &[Row]) -> bool {
     rows.iter().any(|row| row.entity.is_some())
 }
 
-/// The blocks of `rows`, top to bottom.
-fn blocks(rows: &[Row], by: Blocks) -> Vec<Range<usize>> {
-    let ids: Vec<Option<usize>> = if has_entities(rows) {
-        entity_blocks(rows, by == Blocks::Entities)
-    } else {
-        rows.iter()
-            .map(|row| row.kind.is_change().then_some(0))
-            .collect()
-    };
-    let mut blocks: Vec<Range<usize>> = Vec::new();
-    for (row, &id) in ids.iter().enumerate() {
-        if id.is_none() {
-            continue;
+/// A block that hunk mode selects: its runs of rows, which are apart for a unit with another's
+/// rows between them, and its extent from the first of them to the end of the last.
+#[derive(Debug, PartialEq, Eq)]
+struct Block {
+    extent: Range<usize>,
+    runs: Vec<Range<usize>>,
+}
+
+impl Block {
+    fn of(row: usize) -> Self {
+        let mut block = Block {
+            extent: row..row,
+            runs: Vec::new(),
+        };
+        block.push(row);
+        block
+    }
+
+    /// Adds `row`, which lies past the block's last.
+    fn push(&mut self, row: usize) {
+        match self.runs.last_mut() {
+            Some(run) if run.end == row => run.end += 1,
+            _ => self.runs.push(row..row + 1),
         }
-        match blocks.last_mut() {
-            Some(block) if block.end == row && ids[row - 1] == id => block.end += 1,
-            _ => blocks.push(row..row + 1),
+        self.extent.end = row + 1;
+    }
+
+    fn holds(&self, row: usize) -> bool {
+        self.runs.iter().any(|run| run.contains(&row))
+    }
+}
+
+/// The blocks of `rows`, by where they start.
+fn block_list(rows: &[Row], by: Blocks) -> Vec<Block> {
+    if !has_entities(rows) {
+        let mut blocks: Vec<Block> = Vec::new();
+        for (row, current) in rows.iter().enumerate() {
+            if !current.kind.is_change() {
+                continue;
+            }
+            match blocks.last_mut() {
+                Some(block) if block.extent.end == row => block.push(row),
+                _ => blocks.push(Block::of(row)),
+            }
+        }
+        return blocks;
+    }
+    // Ids are numbered in the order their blocks start.
+    let mut blocks: Vec<Block> = Vec::new();
+    for (row, id) in entity_blocks(rows, by == Blocks::Entities)
+        .into_iter()
+        .enumerate()
+    {
+        let Some(id) = id else {
+            continue;
+        };
+        match blocks.get_mut(id) {
+            Some(block) => block.push(row),
+            None => blocks.push(Block::of(row)),
         }
     }
     blocks
+}
+
+/// The blocks of `rows`, each from its first row to its last, by where they start.
+fn blocks(rows: &[Row], by: Blocks) -> Vec<Range<usize>> {
+    block_list(rows, by)
+        .into_iter()
+        .map(|block| block.extent)
+        .collect()
 }
 
 /// What makes rows one block where the renderer states entities.
@@ -271,8 +335,9 @@ enum Key {
 /// standing in for the units below it is in none: staging it is staging the entity. With
 /// `by_entity` every row of an entity, its header and context included, is one block.
 ///
-/// Rows between the first and last of a block, such as a count of unchanged lines, are in it, so
-/// that stepping from block to block never lands inside one.
+/// Rows between two of a block's own, such as a count of unchanged lines, are in it, so that
+/// stepping from block to block never lands inside one; unless a row of another block is among
+/// them, as in a unit whose rows are apart (a statement that moved), whose runs stay apart.
 fn entity_blocks(rows: &[Row], by_entity: bool) -> Vec<Option<usize>> {
     let mut keys: Vec<Option<Key>> = Vec::with_capacity(rows.len());
     let mut runs = 0;
@@ -312,27 +377,23 @@ fn entity_blocks(rows: &[Row], by_entity: bool) -> Vec<Option<usize>> {
     }
 
     let mut ids: HashMap<Key, usize> = HashMap::new();
-    let mut extents: Vec<(usize, usize)> = Vec::new();
-    for (row, key) in keys.iter().enumerate() {
-        let Some(key) = key else {
+    let mut own: Vec<Option<usize>> = Vec::with_capacity(keys.len());
+    for key in &keys {
+        own.push(key.map(|key| {
+            let next = ids.len();
+            *ids.entry(key).or_insert(next)
+        }));
+    }
+    let mut filled = own.clone();
+    let mut last_of: HashMap<usize, usize> = HashMap::new();
+    for (row, id) in own.iter().enumerate() {
+        let Some(id) = *id else {
             continue;
         };
-        let next = ids.len();
-        let id = *ids.entry(*key).or_insert(next);
-        match extents.get_mut(id) {
-            Some(extent) => extent.1 = row,
-            None => extents.push((row, row)),
-        }
-    }
-    let own: Vec<Option<usize>> = keys
-        .iter()
-        .map(|key| key.and_then(|key| ids.get(&key).copied()))
-        .collect();
-    let mut filled = own.clone();
-    for (id, &(first, last)) in extents.iter().enumerate() {
-        for row in first..=last {
-            if own[row].is_none() && filled[row].is_none_or(|other| id < other) {
-                filled[row] = Some(id);
+        if let Some(previous) = last_of.insert(id, row) {
+            let between = previous + 1..row;
+            if own[between.clone()].iter().all(Option::is_none) {
+                filled[between].fill(Some(id));
             }
         }
     }
@@ -371,12 +432,13 @@ fn drop_stand_in_headers(rows: &[Row], keys: &mut [Option<Key>]) {
 
 /// The block `row` is in, or for a row in none the next one below it, or else the last above.
 fn block_at(rows: &[Row], row: usize, by: Blocks) -> Option<Range<usize>> {
-    let blocks = blocks(rows, by);
+    let blocks = block_list(rows, by);
     blocks
         .iter()
-        .find(|block| row < block.end)
+        .find(|block| block.holds(row))
+        .or_else(|| blocks.iter().find(|block| row < block.extent.start))
         .or(blocks.last())
-        .cloned()
+        .map(|block| block.extent.clone())
 }
 
 /// Whether the file's diff is a single run of one kind with nothing around it, as a new or
@@ -436,7 +498,8 @@ pub fn click(selection: Option<Selection>, rows: &[Row], row: usize, hunks: bool
         None => hunks.then_some(Blocks::Hunks),
     };
     let in_selected_hunk = selection.is_some_and(|selection| {
-        matches!(selection.mode, Mode::Hunk { .. }) && selection.rows().contains(&row)
+        matches!(selection.mode, Mode::Hunk { .. })
+            && selection.runs(rows).iter().any(|run| run.contains(&row))
     });
     let is_change = rows.get(row).is_some_and(|row| row.kind.is_change());
     match blocks.and_then(|by| Some((by, block_at(rows, row, by)?))) {
@@ -735,17 +798,25 @@ pub fn clamp_to(selection: Selection, len: usize) -> Selection {
     }
 }
 
-/// The block after the one `row` is in, or after it when it is in none; or before.
+/// The block after the one `row` is in, or after it when it is in none; or before. Blocks go by
+/// where they start, so a unit whose rows are apart is passed once, at its first run.
 fn adjacent_block(rows: &[Row], row: usize, forward: bool, by: Blocks) -> Option<Range<usize>> {
-    let blocks = blocks(rows, by);
+    let blocks = block_list(rows, by);
     if forward {
-        return blocks.into_iter().find(|block| block.start > row);
+        return blocks
+            .into_iter()
+            .find(|block| block.extent.start > row)
+            .map(|block| block.extent);
     }
     let from = blocks
         .iter()
-        .find(|block| block.contains(&row))
-        .map_or(row, |block| block.start);
-    blocks.into_iter().rev().find(|block| block.end <= from)
+        .find(|block| block.holds(row))
+        .map_or(row, |block| block.extent.start);
+    blocks
+        .into_iter()
+        .rev()
+        .find(|block| block.extent.start < from)
+        .map(|block| block.extent)
 }
 
 fn clamp(rows: &[Row], row: usize) -> usize {
@@ -1217,6 +1288,42 @@ mod tests {
             line(2),
             "a header is no stop"
         );
+    }
+
+    /// An entity whose unit 1 is a statement that moved, its two ends apart with unit 2 between
+    /// them.
+    fn unit_apart() -> Vec<Row> {
+        vec![
+            row(Span, A, None),
+            row(Added, A, Some(1)),
+            row(Added, A, Some(1)),
+            row(Context, A, None),
+            row(Span, A, Some(2)),
+            row(Context, A, None),
+            row(Deleted, A, Some(1)),
+            row(Deleted, A, Some(1)),
+            row(Context, A, None),
+        ]
+    }
+
+    #[test]
+    fn a_unit_whose_rows_are_apart_selects_its_own_rows() {
+        let rows = unit_apart();
+        let first = unit(1..8, false);
+        assert_eq!(establish(&rows, 0..rows.len(), true), Some(first));
+        assert_eq!(first.runs(&rows), [1..3, 6..8], "not the rows between");
+        let second = step(first, &rows, 1);
+        assert_eq!(second, unit(4..5, false));
+        assert_eq!(second.runs(&rows), vec![second.rows()]);
+        assert_eq!(second.rows(), 4..5);
+        assert_eq!(
+            step(second, &rows, 1),
+            second,
+            "never the second run of a unit already passed"
+        );
+        assert_eq!(step(second, &rows, -1), first);
+        assert_eq!(click(None, &rows, 7, true), first, "a row of either run");
+        assert_eq!(click(None, &rows, 4, true), second);
     }
 
     #[test]
