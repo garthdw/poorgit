@@ -189,17 +189,14 @@ impl CoreSession {
         }));
 
         let settings = Settings {
-            git: config::Git::default(),
-            refresher: config::Refresher::default(),
             features: config::Features {
                 pull_requests: false,
                 reviews: false,
                 agents: false,
                 consumers: false,
             },
-            background: config::Background::Dark,
-            tab_width: 4,
             wrap_diffs: false,
+            ..Settings::default()
         };
 
         let diff_context = settings.git.diff_context_size;
