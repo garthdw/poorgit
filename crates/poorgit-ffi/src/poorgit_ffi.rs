@@ -41,7 +41,8 @@ impl std::error::Error for FfiError {}
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiFileRow {
     pub index: u32,
-    pub path: String,
+    pub path: BString,
+    pub display_path: String,
     pub name: String,
     pub depth: u32,
     pub is_dir: bool,
@@ -79,11 +80,13 @@ pub struct FfiCommit {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiCommitFileRow {
     pub index: u32,
-    pub path: String,
+    pub path: BString,
+    pub display_path: String,
     pub name: String,
     pub depth: u32,
     pub is_dir: bool,
     pub is_expanded: bool,
+    /// For display alone, as the frontend doesn't send it back.
     pub previous_path: Option<String>,
     pub status: String,
 }
@@ -152,7 +155,7 @@ pub struct FfiDiffRow {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiDiffUpdate {
     pub slot: u32,
-    pub path: String,
+    pub path: BString,
     pub from: u32,
     pub rows: Vec<FfiDiffRow>,
     pub done: bool,
@@ -274,7 +277,15 @@ pub enum Operation {
     ApplyPatches,
 }
 
-// Worktree paths are lossy for now, as #86 has yet to decide how non-UTF-8 paths cross.
+// Git's paths cross as bytes, which a non-UTF-8 path from history survives and which Swift
+// compares as git does, rather than by canonical equivalence as it does a `String`.
+uniffi::custom_type!(BString, Vec<u8>, {
+    remote,
+    lower: |path| path.into(),
+    try_lift: |bytes| Ok(BString::from(bytes)),
+});
+
+// A worktree's path is lossy, as the OS gave it and git doesn't store it.
 uniffi::custom_type!(PathBuf, String, {
     remote,
     lower: |path| path.to_string_lossy().into_owned(),
@@ -289,7 +300,7 @@ pub enum FfiCommand {
     LoadAllCommits,
     /// Stages the file or directory at `path` as the latest refresh showed it.
     ToggleStaged {
-        path: String,
+        path: BString,
     },
     StageAll,
     Branch {
@@ -305,7 +316,7 @@ pub enum FfiCommand {
         hash: String,
     },
     DiffFile {
-        path: String,
+        path: BString,
         staged: bool,
         columns: u16,
         rows: u16,
@@ -318,7 +329,7 @@ pub enum FfiCommand {
     /// Diffs the file or directory at `path` of the commit whose files were loaded last.
     DiffCommitFile {
         hash: String,
-        path: String,
+        path: BString,
         columns: u16,
         rows: u16,
     },
@@ -331,10 +342,10 @@ pub enum FfiCommand {
     /// the frontend has one control for both.
     ToggleTreeView,
     ToggleDirectory {
-        path: String,
+        path: BString,
     },
     ToggleCommitDirectory {
-        path: String,
+        path: BString,
     },
 }
 
@@ -520,8 +531,7 @@ impl CoreSession {
         Ok(())
     }
 
-    fn toggle_staged(&self, path: String) -> Result<(), String> {
-        let target = BString::from(path);
+    fn toggle_staged(&self, target: BString) -> Result<(), String> {
         let files = {
             let guard = lock(&self.state);
             let snapshot = guard
@@ -566,10 +576,10 @@ impl CoreSession {
         }
     }
 
-    fn toggle_directory(&self, path: String) {
+    fn toggle_directory(&self, path: BString) {
         let projection = {
             let mut guard = lock(&self.state);
-            toggle_collapsed_at(&mut guard.tree, path.as_bytes().as_bstr());
+            toggle_collapsed_at(&mut guard.tree, path.as_bstr());
             guard
                 .snapshot
                 .as_ref()
@@ -580,11 +590,11 @@ impl CoreSession {
         }
     }
 
-    fn toggle_commit_directory(&self, path: String) {
+    fn toggle_commit_directory(&self, path: BString) {
         let projection = {
             let mut guard = lock(&self.state);
             guard.commit_files.as_mut().map(|commit_files| {
-                toggle_collapsed_at(&mut commit_files.tree, path.as_bytes().as_bstr());
+                toggle_collapsed_at(&mut commit_files.tree, path.as_bstr());
                 project_commit_files(commit_files)
             })
         };
@@ -594,8 +604,7 @@ impl CoreSession {
         }
     }
 
-    fn diff_file(&self, path: String, staged: bool, columns: u16, rows: u16) {
-        let target = BString::from(path);
+    fn diff_file(&self, target: BString, staged: bool, columns: u16, rows: u16) {
         let side = if staged {
             DiffSide::Staged
         } else {
@@ -614,11 +623,10 @@ impl CoreSession {
     fn diff_commit_file(
         &self,
         hash: String,
-        path: String,
+        target: BString,
         columns: u16,
         rows: u16,
     ) -> Result<(), String> {
-        let target = BString::from(path);
         let (parent, paths) = {
             let guard = lock(&self.state);
             let commit_files = guard
@@ -729,7 +737,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             request,
             update: Ok(update),
         } => Some(FfiEvent::Rendered {
-            update: convert_update(slot, &request, update),
+            update: convert_update(slot, request.path, update),
         }),
         Event::RenderNotice(message) => Some(FfiEvent::RenderNotice { message }),
         Event::CommitMessageLoaded {
@@ -828,7 +836,8 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
             let path = node.path();
             FfiFileRow {
                 index: index as u32,
-                path: path.to_str_lossy().into_owned(),
+                path: path.to_owned(),
+                display_path: path.to_str_lossy().into_owned(),
                 name: row.name().to_str_lossy().into_owned(),
                 depth: row.depth as u32,
                 is_dir: !node.is_file(),
@@ -937,7 +946,8 @@ fn project_commit_files(commit_files: &CommitFiles) -> FfiCommitFiles {
             let file = node.file.as_ref();
             FfiCommitFileRow {
                 index: index as u32,
-                path: node.path().to_str_lossy().into_owned(),
+                path: node.path().to_owned(),
+                display_path: node.path().to_str_lossy().into_owned(),
                 name: row.name().to_str_lossy().into_owned(),
                 depth: row.depth as u32,
                 is_dir: !node.is_file(),
@@ -958,7 +968,7 @@ fn project_commit_files(commit_files: &CommitFiles) -> FfiCommitFiles {
     }
 }
 
-fn convert_update(slot: usize, request: &DiffRequest, update: Update) -> FfiDiffUpdate {
+fn convert_update(slot: usize, path: BString, update: Update) -> FfiDiffUpdate {
     let rows = update
         .rows
         .into_iter()
@@ -967,7 +977,7 @@ fn convert_update(slot: usize, request: &DiffRequest, update: Update) -> FfiDiff
         .collect();
     FfiDiffUpdate {
         slot: slot as u32,
-        path: request.path.to_str_lossy().into_owned(),
+        path,
         from: update.from as u32,
         rows,
         done: update.done,
