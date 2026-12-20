@@ -342,6 +342,7 @@ dependencies = [
 [[package]]
 name = "benches-platform"
 version = "0.5.0"
+source = "git+https://github.com/garthdw/benches?branch=plugin-panels-spike#8b4ebd4aefdcca30e4185cc88ff317364216c8e6"
 dependencies = [
  "async-channel",
  "async-io",
@@ -359,6 +360,7 @@ dependencies = [
 [[package]]
 name = "benches-plugin"
 version = "0.5.0"
+source = "git+https://github.com/garthdw/benches?branch=plugin-panels-spike#8b4ebd4aefdcca30e4185cc88ff317364216c8e6"
 dependencies = [
  "benches-platform",
  "schemars",

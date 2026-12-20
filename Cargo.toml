@@ -27,8 +27,8 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.105"
-# A sibling worktree of Benches while panels are a spike.
-benches-plugin = { path = "../benches.plugin-panels-spike/crates/benches-plugin" }
+# Benches' panel spike, until its protocol settles.
+benches-plugin = { git = "https://github.com/garthdw/benches", branch = "plugin-panels-spike" }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 dirs = "7.0.0"
