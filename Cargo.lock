@@ -342,7 +342,7 @@ dependencies = [
 [[package]]
 name = "benches-platform"
 version = "0.5.0"
-source = "git+https://github.com/garthdw/benches?branch=plugin-panels-spike#8b4ebd4aefdcca30e4185cc88ff317364216c8e6"
+source = "git+https://github.com/garthdw/benches?branch=plugin-panels-spike#4c9fa2d522df72268c021194dacffa4f59321c5f"
 dependencies = [
  "async-channel",
  "async-io",
@@ -360,7 +360,7 @@ dependencies = [
 [[package]]
 name = "benches-plugin"
 version = "0.5.0"
-source = "git+https://github.com/garthdw/benches?branch=plugin-panels-spike#8b4ebd4aefdcca30e4185cc88ff317364216c8e6"
+source = "git+https://github.com/garthdw/benches?branch=plugin-panels-spike#4c9fa2d522df72268c021194dacffa4f59321c5f"
 dependencies = [
  "benches-platform",
  "schemars",
@@ -1146,7 +1146,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1770,7 +1770,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
 dependencies = [
  "bstr",
- "hashbrown 0.17.2",
+ "hashbrown 0.16.1",
 ]
 
 [[package]]
@@ -3810,7 +3810,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4275,10 +4275,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5051,7 +5051,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
