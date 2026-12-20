@@ -14,8 +14,8 @@ use poorgit_core::{
     Source, todo_count,
 };
 use poorgit_filetree::{FileTree, Options as TreeOptions, SortOrder};
-use poorgit_git::bstr::{BString, ByteSlice};
-use poorgit_git::{CommitChanges, DiffSide, Head, Repo, UpstreamStatus};
+use poorgit_git::bstr::{BStr, BString, ByteSlice};
+use poorgit_git::{DiffSide, Head, Repo, UpstreamStatus};
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -78,8 +78,13 @@ pub struct FfiCommit {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct FfiCommitFile {
+pub struct FfiCommitFileRow {
+    pub index: u32,
     pub path: String,
+    pub name: String,
+    pub depth: u32,
+    pub is_dir: bool,
+    pub is_expanded: bool,
     pub previous_path: Option<String>,
     pub status: String,
 }
@@ -150,7 +155,7 @@ pub trait SessionListener: Send + Sync {
     fn on_snapshot(&self, snapshot: FfiSnapshot);
     fn on_diff_update(&self, update: FfiDiffUpdate);
     fn on_commit_message(&self, hash: String, message: String);
-    fn on_commit_files(&self, hash: String, files: Vec<FfiCommitFile>);
+    fn on_commit_files(&self, hash: String, rows: Vec<FfiCommitFileRow>);
     fn on_status(&self, message: String);
     fn on_error(&self, message: String);
 }
@@ -158,8 +163,15 @@ pub trait SessionListener: Send + Sync {
 struct BridgeState {
     snapshot: Option<Snapshot>,
     tree: FileTree,
-    /// The latest commit whose files were loaded, which their diffs are against.
-    commit_files: Option<(String, CommitChanges)>,
+    /// The latest commit whose files were loaded.
+    commit_files: Option<CommitFiles>,
+}
+
+struct CommitFiles {
+    hash: String,
+    /// What the files' diffs are against: the first parent, or nothing for a root commit.
+    parent: Option<String>,
+    tree: FileTree,
 }
 
 #[derive(uniffi::Object)]
@@ -192,12 +204,7 @@ impl CoreSession {
         let state = Arc::new(Mutex::new(BridgeState {
             snapshot: None,
             commit_files: None,
-            tree: FileTree::new(TreeOptions {
-                show_tree: true,
-                show_root_item: false,
-                sort_order: SortOrder::Mixed,
-                sort_case_sensitive: true,
-            }),
+            tree: FileTree::new(tree_options()),
         }));
 
         let settings = Settings {
@@ -281,17 +288,9 @@ impl CoreSession {
     }
 
     pub fn toggle_directory(&self, path: String) {
-        let target = BString::from(path);
         let projection = {
             let mut guard = lock(&self.state);
-            let row_index = guard
-                .tree
-                .rows()
-                .iter()
-                .position(|row| row.node.path() == target.as_bstr());
-            if let Some(index) = row_index {
-                guard.tree.toggle_collapsed(index);
-            }
+            toggle_collapsed_at(&mut guard.tree, path.as_bytes().as_bstr());
             guard
                 .snapshot
                 .as_ref()
@@ -315,39 +314,18 @@ impl CoreSession {
                 .filter(|file| file.is_untracked())
                 .map_or(DiffSide::Unstaged, |_| DiffSide::Untracked)
         };
-        let request = DiffRequest {
-            path: target.clone(),
-            paths: Arc::from([target]),
-            source: Source::Side(side),
-            renderer: None,
-            columns: columns.max(20),
-            rows: rows.max(10),
-            context: self.diff_context,
-            ignore_whitespace: false,
-        };
-        self.send(Command::Render {
-            slot: DIFF_SLOT,
-            request,
-            rows_wanted: usize::from(rows.max(10)) * 4,
-        });
+        let paths = Arc::from([target.clone()]);
+        self.render(target, paths, Source::Side(side), columns, rows);
     }
 
     pub fn request_diff_commit(&self, hash: String, columns: u16, rows: u16) {
-        let request = DiffRequest {
-            path: BString::default(),
-            paths: Arc::from([]),
-            source: Source::Commit(hash),
-            renderer: None,
-            columns: columns.max(20),
-            rows: rows.max(10),
-            context: self.diff_context,
-            ignore_whitespace: false,
-        };
-        self.send(Command::Render {
-            slot: DIFF_SLOT,
-            request,
-            rows_wanted: usize::from(rows.max(10)) * 4,
-        });
+        self.render(
+            BString::default(),
+            Arc::from([]),
+            Source::Commit(hash),
+            columns,
+            rows,
+        );
     }
 
     pub fn load_commit(&self, hash: String) {
@@ -365,35 +343,39 @@ impl CoreSession {
         let target = BString::from(path);
         let (parent, paths) = {
             let guard = lock(&self.state);
-            let Some((_, changes)) = guard
+            let Some(commit_files) = guard
                 .commit_files
                 .as_ref()
-                .filter(|(loaded, _)| *loaded == hash)
+                .filter(|commit_files| commit_files.hash == hash)
             else {
                 return Err(FfiError::Message("commit files have not loaded yet".into()));
             };
-            let Some(file) = changes.files.iter().find(|file| file.path == target) else {
+            let rows = commit_files.tree.rows();
+            let Some(row) = rows.iter().find(|row| row.node.path() == target) else {
                 return Err(FfiError::Message("file not found in commit".into()));
             };
-            let paths: Arc<[BString]> = file.paths().map(ToOwned::to_owned).collect();
-            (changes.parent.clone(), paths)
+            let paths: Arc<[BString]> = commit_files.tree.diff_paths(row.node).into();
+            (commit_files.parent.clone(), paths)
         };
-        let request = DiffRequest {
-            path: target,
-            paths,
-            source: Source::CommitFile { hash, parent },
-            renderer: None,
-            columns: columns.max(20),
-            rows: rows.max(10),
-            context: self.diff_context,
-            ignore_whitespace: false,
-        };
-        self.send(Command::Render {
-            slot: DIFF_SLOT,
-            request,
-            rows_wanted: usize::from(rows.max(10)) * 4,
-        });
+        let source = Source::CommitFile { hash, parent };
+        self.render(target, paths, source, columns, rows);
         Ok(())
+    }
+
+    pub fn toggle_commit_directory(&self, path: String) {
+        let projection = {
+            let mut guard = lock(&self.state);
+            guard.commit_files.as_mut().map(|commit_files| {
+                toggle_collapsed_at(&mut commit_files.tree, path.as_bytes().as_bstr());
+                (
+                    commit_files.hash.clone(),
+                    project_commit_files(&commit_files.tree),
+                )
+            })
+        };
+        if let Some((hash, rows)) = projection {
+            self.listener.on_commit_files(hash, rows);
+        }
     }
 
     /// Reads the diff being shown through row `rows`, for a frontend scrolled near its end.
@@ -422,12 +404,53 @@ impl CoreSession {
 }
 
 impl CoreSession {
+    fn render(
+        &self,
+        path: BString,
+        paths: Arc<[BString]>,
+        source: Source,
+        columns: u16,
+        rows: u16,
+    ) {
+        let rows = rows.max(10);
+        let request = DiffRequest {
+            path,
+            paths,
+            source,
+            renderer: None,
+            columns: columns.max(20),
+            rows,
+            context: self.diff_context,
+            ignore_whitespace: false,
+        };
+        self.send(Command::Render {
+            slot: DIFF_SLOT,
+            request,
+            rows_wanted: usize::from(rows) * 4,
+        });
+    }
+
     fn send(&self, command: Command) {
         // `Session::send` spawns directly via `tokio::task::spawn_blocking`,
         // so non-Tokio caller threads (such as Swift's main thread) must enter
         // the owned runtime first.
         let _guard = self._runtime.enter();
         self.session.send(command);
+    }
+}
+
+fn tree_options() -> TreeOptions {
+    TreeOptions {
+        show_tree: true,
+        show_root_item: false,
+        sort_order: SortOrder::Mixed,
+        sort_case_sensitive: true,
+    }
+}
+
+fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
+    if let Some(index) = tree.rows().iter().position(|row| row.node.path() == path) {
+        tree.toggle_collapsed(index);
     }
 }
 
@@ -478,20 +501,15 @@ fn handle_event(event: Event, state: &Mutex<BridgeState>, listener: &dyn Session
             hash,
             result: Ok(changes),
         } => {
-            let files = changes
-                .files
-                .iter()
-                .map(|file| FfiCommitFile {
-                    path: file.path.to_str_lossy().into_owned(),
-                    previous_path: file
-                        .previous_path
-                        .as_ref()
-                        .map(|path| path.to_str_lossy().into_owned()),
-                    status: status_char(file.short_status[0]),
-                })
-                .collect();
-            lock(state).commit_files = Some((hash.clone(), changes));
-            listener.on_commit_files(hash, files);
+            let mut tree = FileTree::new(tree_options());
+            tree.set_files(changes.files);
+            let rows = project_commit_files(&tree);
+            lock(state).commit_files = Some(CommitFiles {
+                hash: hash.clone(),
+                parent: changes.parent,
+                tree,
+            });
+            listener.on_commit_files(hash, rows);
         }
         Event::CommitMessageLoaded {
             result: Err(error), ..
@@ -628,6 +646,31 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
         commits,
         has_more_commits,
     }
+}
+
+fn project_commit_files(tree: &FileTree) -> Vec<FfiCommitFileRow> {
+    tree.rows()
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let node = row.node;
+            let file = node.file.as_ref();
+            FfiCommitFileRow {
+                index: index as u32,
+                path: node.path().to_str_lossy().into_owned(),
+                name: row.name().to_str_lossy().into_owned(),
+                depth: row.depth as u32,
+                is_dir: !node.is_file(),
+                is_expanded: !node.is_file() && !tree.is_collapsed(node),
+                previous_path: file
+                    .and_then(|entry| entry.previous_path.as_ref())
+                    .map(|path| path.to_str_lossy().into_owned()),
+                status: file
+                    .map(|entry| status_char(entry.short_status[0]))
+                    .unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 fn convert_update(slot: usize, request: &DiffRequest, update: Update) -> FfiDiffUpdate {
