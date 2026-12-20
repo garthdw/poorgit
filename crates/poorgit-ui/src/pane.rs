@@ -47,6 +47,12 @@ impl Rendering {
             .clone()
     }
 
+    pub fn select_rows(&self) -> Arc<[SelectRow]> {
+        self.select_rows
+            .get_or_init(|| SelectRow::of_rendering(&self.diff_lines()).into())
+            .clone()
+    }
+
     /// The change lines `selection` covers, by the path of their file: a directory's diff is of
     /// several files, and a patch of one.
     pub fn changes_by_file(&self, selection: Selection) -> Vec<(String, Vec<ChangeLine>)> {
@@ -482,13 +488,9 @@ impl DiffPane {
 
     /// What each row of the rendering shown stands for, as far as selecting goes.
     pub fn select_rows(&self) -> Arc<[SelectRow]> {
-        match &self.shown {
-            Some(shown) => shown
-                .select_rows
-                .get_or_init(|| SelectRow::of_rendering(&shown.diff_lines()).into())
-                .clone(),
-            None => Arc::new([]),
-        }
+        self.shown
+            .as_ref()
+            .map_or_else(|| Arc::new([]), Rendering::select_rows)
     }
 
     /// The row of the rendering on the view's `screen_row`.
