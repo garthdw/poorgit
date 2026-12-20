@@ -9,7 +9,17 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 480)
         } detail: {
             VStack(spacing: 0) {
-                DiffView(title: model.diffTitle, rows: model.diffRows, done: model.diffDone)
+                if let detail = model.commitDetail {
+                    CommitHeaderView(detail: detail)
+                    Divider()
+                    HSplitView {
+                        CommitFilesView(detail: detail, onSelect: model.selectCommitFile)
+                            .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
+                        diffView
+                    }
+                } else {
+                    diffView
+                }
                 Divider()
                 commitBar
                 statusBar
@@ -42,6 +52,10 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+    }
+
+    private var diffView: some View {
+        DiffView(title: model.diffTitle, rows: model.diffRows, done: model.diffDone)
     }
 
     private var sidebar: some View {
