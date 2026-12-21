@@ -160,9 +160,14 @@ final class PoorgitModel {
             resetDiff()
             session?.send(command: .diffCommitFile(hash: commit.hash, path: path, columns: 100, rows: Self.diffPageRows))
         } else {
-            diffTitle = "\(commit.shortHash) — \(commit.subject)"
+            diffTitle = "All changes"
             resetDiff()
-            session?.send(command: .diffCommit(hash: commit.hash, columns: 100, rows: Self.diffPageRows))
+            session?.send(command: .diffCommit(
+                hash: commit.hash,
+                parent: commit.parents.first,
+                columns: 100,
+                rows: Self.diffPageRows
+            ))
         }
     }
 
