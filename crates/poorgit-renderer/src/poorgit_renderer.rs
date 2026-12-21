@@ -147,9 +147,9 @@ fn probe(renderer: &DiffRenderer) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// What a renderer's `entityPatchCommand` is asked for.
+/// What a renderer's `entityStageCommand` or `entityPatchCommand` is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntityPatchValues<'a> {
+pub struct EntityStagingValues<'a> {
     pub entity: &'a str,
     /// The change units to stage; none stages the whole entity.
     pub units: &'a [u32],
@@ -157,7 +157,7 @@ pub struct EntityPatchValues<'a> {
     pub path: &'a str,
     /// The path before a rename, when unstaging a staged one.
     pub old_path: Option<&'a str>,
-    /// Whether the patch takes the entity out of the index rather than putting it in.
+    /// Whether to take the entity out of the index rather than put it in.
     pub unstage: bool,
 }
 
@@ -168,26 +168,51 @@ pub struct EntityPatch {
     pub warnings: Vec<String>,
 }
 
-/// The lines starting with this that an `entityPatchCommand` writes to stderr on success warn of
-/// what it has put together; other lines are not warnings.
+/// The lines starting with this that an entity staging command writes to stderr on success warn
+/// of what it has put together; other lines are not warnings.
 const WARNING_PREFIX: &str = "warning: ";
 
-/// `renderer`'s `entityPatchCommand` with `values` filled in. The text values are quoted, since
-/// the command is run by a shell and an entity id or a path is nobody's idea of a command.
-pub fn entity_patch_command(renderer: &DiffRenderer, values: &EntityPatchValues) -> Result<String> {
+/// How a renderer stages an entity, its command filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntityStagingCommand {
+    /// An `entityStageCommand`, which changes the index itself.
+    Stage(String),
+    /// An `entityPatchCommand`, which prints a patch for `git apply --cached`.
+    Patch(String),
+}
+
+/// `renderer`'s `entityStageCommand`, or else its `entityPatchCommand`, with `values` filled in.
+/// The text values are quoted, since the command is run by a shell and an entity id or a path is
+/// nobody's idea of a command.
+pub fn entity_staging_command(
+    renderer: &DiffRenderer,
+    values: &EntityStagingValues,
+) -> Result<EntityStagingCommand> {
     let units: Vec<String> = values.units.iter().map(u32::to_string).collect();
-    resolve_entity_command(
+    let values = minijinja::context! {
+        entity => quote(values.entity),
+        path => quote(values.path),
+        oldPath => values.old_path.map(quote).unwrap_or_default(),
+        units => units.join(" "),
+        staged => values.unstage,
+        reverse => values.unstage,
+    };
+    if !renderer.entity_stage_command.trim().is_empty() {
+        return Ok(EntityStagingCommand::Stage(render_template(
+            "entityStageCommand",
+            &renderer.entity_stage_command,
+            values,
+        )?));
+    }
+    anyhow::ensure!(
+        !renderer.entity_patch_command.trim().is_empty(),
+        "The diff renderer has no entityStageCommand or entityPatchCommand"
+    );
+    Ok(EntityStagingCommand::Patch(render_template(
         "entityPatchCommand",
         &renderer.entity_patch_command,
-        minijinja::context! {
-            entity => quote(values.entity),
-            path => quote(values.path),
-            oldPath => values.old_path.map(quote).unwrap_or_default(),
-            units => units.join(" "),
-            staged => values.unstage,
-            reverse => values.unstage,
-        },
-    )
+        values,
+    )?))
 }
 
 /// The environment a renderer's command templates are filled in with, as lazygit's Go
@@ -276,12 +301,23 @@ pub fn run_entity_patch_command(command: &str, workdir: &Path) -> Result<EntityP
     Ok(EntityPatch {
         patch: String::from_utf8(output.stdout)
             .context("The entityPatchCommand printed a patch that isn't UTF-8")?,
-        warnings: String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix(WARNING_PREFIX))
-            .map(str::to_owned)
-            .collect(),
+        warnings: warnings(&output.stderr),
     })
+}
+
+/// Runs `command`, an `entityStageCommand` resolved, in `workdir`, the repo's root, and gives
+/// the warnings it gave. A command that fails is reported with what it says about it.
+pub fn run_entity_stage_command(command: &str, workdir: &Path) -> Result<Vec<String>> {
+    let output = run_entity_command("entityStageCommand", command, workdir, |stderr| stderr)?;
+    Ok(warnings(&output.stderr))
+}
+
+fn warnings(stderr: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(WARNING_PREFIX))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Rows the renderer has printed since the last update.
@@ -852,13 +888,24 @@ mod tests {
         }
     }
 
+    /// `renderer`'s patch command with `values` filled in, or why there is none.
+    fn entity_patch_command(
+        renderer: &DiffRenderer,
+        values: &EntityStagingValues,
+    ) -> Result<String> {
+        match entity_staging_command(renderer, values)? {
+            EntityStagingCommand::Patch(command) => Ok(command),
+            EntityStagingCommand::Stage(command) => Err(anyhow!("a stage command: {command}")),
+        }
+    }
+
     const SEMDIFF_PATCH: &str = "semdiff patch --entity {{ entity }}\
         {% if units %} --unit {{ units }}{% endif %}\
         {% if staged %} --staged --reverse{% endif %} -- {{ path }} {{ oldPath }}";
 
     #[test]
     fn fills_in_the_entity_patch_command_quoted() -> Result<()> {
-        let values = EntityPatchValues {
+        let values = EntityStagingValues {
             entity: "file1::fn::early;1",
             units: &[1, 2],
             path: "my file",
@@ -869,7 +916,7 @@ mod tests {
             entity_patch_command(&entity_patcher(SEMDIFF_PATCH), &values)?,
             "semdiff patch --entity \"file1::fn::early;1\" --unit 1 2 -- \"my file\" "
         );
-        let unstage = EntityPatchValues {
+        let unstage = EntityStagingValues {
             units: &[],
             old_path: Some("old"),
             unstage: true,
@@ -892,6 +939,53 @@ mod tests {
             entity_patch_command(&entity_patcher("x {{ entityId }}"), &values).is_err(),
             "a value it doesn't have"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn prefers_the_entity_stage_command() -> Result<()> {
+        let values = EntityStagingValues {
+            entity: "file1::fn::early;1",
+            units: &[1],
+            path: "my file",
+            old_path: Some("old"),
+            unstage: true,
+        };
+        let renderer = DiffRenderer {
+            entity_stage_command: "semdiff stage --entity {{ entity }} --unit {{ units }}\
+                {% if staged %} --staged --reverse{% endif %} -- {{ path }} {{ oldPath }}"
+                .into(),
+            ..entity_patcher(SEMDIFF_PATCH)
+        };
+        assert_eq!(
+            entity_staging_command(&renderer, &values)?,
+            EntityStagingCommand::Stage(
+                "semdiff stage --entity \"file1::fn::early;1\" --unit 1 --staged --reverse -- \
+                 \"my file\" \"old\""
+                    .into()
+            )
+        );
+        assert_eq!(
+            entity_staging_command(&DiffRenderer::default(), &values)
+                .map_or_else(|error| error.to_string(), |_| "no error".into()),
+            "The diff renderer has no entityStageCommand or entityPatchCommand"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn runs_the_entity_stage_command_and_gives_its_warnings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let warnings = run_entity_stage_command(
+            "touch staged; echo 'warning: usesIntroduced: NINE is used by nothing staged' >&2; \
+             echo 'also stages: file1::fn::early' >&2",
+            dir.path(),
+        )?;
+        assert_eq!(warnings, ["usesIntroduced: NINE is used by nothing staged"]);
+        assert!(dir.path().join("staged").exists(), "ran in the repo");
+        let error = run_entity_stage_command("echo 'index.lock exists' >&2; exit 1", dir.path())
+            .map_or_else(|error| error.to_string(), |_| "no error".into());
+        assert_eq!(error, "The entityStageCommand failed: index.lock exists");
         Ok(())
     }
 

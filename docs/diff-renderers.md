@@ -15,8 +15,8 @@ git:
     - name: semdiff
       colorArg: never
       command: semdiff --pager --color=always --theme={{ colorScheme }} --width={{ width }}
-      entityPatchCommand: >-
-        semdiff patch --entity {{ entity }}
+      entityStageCommand: >-
+        semdiff stage --entity {{ entity }}
         {% if units %}--unit {{ units }}{% endif %}
         {% if staged %}--staged --reverse{% endif %}
         -- {{ path }} {{ oldPath }}
@@ -36,7 +36,8 @@ git:
 | `command` | none | The command, as a [template](#template-values). |
 | `colorArg` | `always` | For `stdinFilter`, git's `--color` argument. Use `never` for a renderer that git's colours confuse. |
 | `args` | none | For `rawGit`, more arguments for `git diff`. |
-| `entityPatchCommand` | none | Prints the patch that stages an [entity](#entity-staging). |
+| `entityStageCommand` | none | Stages an [entity](#entity-staging). |
+| `entityPatchCommand` | none | Prints the patch that stages an entity, for a renderer without `entityStageCommand`. |
 | `consumersCommand` | none | Lists what uses an entity. See [Consumers](#consumers). |
 | `selectedLineBgBlend` | `50` | How far, in percent, a background the renderer sets moves towards the selection's colour on a selected row. See [The selection](#the-selection). |
 
@@ -94,7 +95,7 @@ poorgit asks each renderer once, by running it on empty input. If it says nothin
 
 ## Entity staging
 
-`entityPatchCommand` prints a patch that `git apply --cached` can apply:
+`entityStageCommand` stages an entity, or unstages it, in the index itself. A renderer without one can have an `entityPatchCommand` instead, which prints a patch that `git apply --cached` can apply. Both get these values:
 
 | Value | Meaning |
 |-------|---------|
@@ -102,7 +103,7 @@ poorgit asks each renderer once, by running it on empty input. If it says nothin
 | `units` | Numbers of the change units, separated by spaces. Empty for the whole entity. |
 | `path` | The file, relative to the repository. |
 | `oldPath` | Its path before a rename, when you unstage a staged rename. |
-| `staged`, `reverse` | `true` when you unstage. The patch must then be the reverse one. |
+| `staged`, `reverse` | `true` when you unstage. A patch must then be the reverse one. |
 
 - The command runs in the root of the repository.
 - If it fails, poorgit shows what it printed to standard error.

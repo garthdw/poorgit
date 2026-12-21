@@ -60,17 +60,17 @@ Commands run in the user's shell (`$SHELL`), with values quoted as lazygit quote
 
 ## Entity staging
 
-A renderer that sends `s` records may have an `entityPatchCommand`, which prints a patch that `git apply --cached` applies as it is:
+A renderer that sends `s` records may have an `entityStageCommand`, which stages an entity in the index itself, or an `entityPatchCommand`, which prints a patch that `git apply --cached` applies as it is. With both, poorgit runs `entityStageCommand`:
 
 - Values are shell-quoted for you.
-- Unstaging asks for the reversed patch; poorgit never passes `--reverse` to git for it.
+- Unstaging asks the command to unstage, or for the reversed patch; poorgit never passes `--reverse` to git for it.
 - The command runs in the repo's root. The renderer that drew the pane is asked.
 - A non-zero exit is reported with its stderr.
 - On success, stderr lines starting with `warning: ` are shown in the options bar.
-- A patch holding every change of the file on that side stages the whole file instead, so new, deleted and renamed files are staged as such.
-- Several entities are asked for one after the other, each once the one before is applied, since the renderer numbers units from the index as it then is.
+- A patch holding every change of the file on that side stages the whole file instead, so new, deleted and renamed files are staged as such. An `entityStageCommand` handles those itself.
+- Several entities are asked for one after the other, each once the one before is staged, since the renderer numbers units from the index as it then is.
 
-In a diff pane, `stageEntity` (`s`) stages the entities of the selected rows, and `stageChangeUnit` (`u`) their units; a row in no unit, such as an entity's header, stands for its whole entity. In the staged pane they unstage. With a unit or entity selected, `select` (space) does the same through the command, and with lines selected it stages the lines. Under a renderer without the command, `s` and `u` say so.
+In a diff pane, `stageEntity` (`s`) stages the entities of the selected rows, and `stageChangeUnit` (`u`) their units; a row in no unit, such as an entity's header, stands for its whole entity. In the staged pane they unstage. With a unit or entity selected, `select` (space) does the same through the command, and with lines selected it stages the lines. Under a renderer without either command, `s` and `u` say so.
 
 ### Selecting units and entities
 

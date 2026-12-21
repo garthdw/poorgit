@@ -469,9 +469,21 @@ pub struct DiffRenderer {
     pub args: Vec<String>,
     /// A minijinja template printing the patch that stages an entity, or some of its units.
     pub entity_patch_command: String,
+    /// A minijinja template that stages an entity, or some of its units, itself. Used in place of
+    /// `entityPatchCommand` when set.
+    pub entity_stage_command: String,
     /// A minijinja template printing, as JSON, what depends on an entity.
     pub consumers_command: String,
     pub selected_line_bg_blend: SelectionBlend,
+}
+
+impl DiffRenderer {
+    /// Whether it has a command to stage entities with.
+    pub fn stages_entities(&self) -> bool {
+        [&self.entity_stage_command, &self.entity_patch_command]
+            .into_iter()
+            .any(|command| !command.trim().is_empty())
+    }
 }
 
 /// How far a selected row's background goes from a renderer's colour towards the selection's,
