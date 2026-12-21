@@ -50,6 +50,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
 | `Undo` | `Undone`, taking an undo or redo step |
 | `LoadCommitMessage`, `LoadCommitFiles` | `CommitMessageLoaded` and `CommitFilesLoaded`, reading a commit's message or changed files |
+| `LoadCommitLineCounts` | `CommitLineCountsLoaded`, counting the lines a commit adds and deletes in each file, against its first parent as `LoadCommitFiles` lists them. It is a command of its own so the file list doesn't wait for a diff of every file, and the terminal app, which shows no counts, never asks for it |
 | `BuildPatch` | `PatchBuilt`, building the unified patch text of a custom patch |
 | `Render`, `ReadRender`, `StopRender` | `Rendered` updates for a render slot, and `RenderNotice` if a configured renderer falls back to git's diff |
 | `ProbeRenderer` | `RendererProbed`, checking whether a diff renderer speaks OSC 1717 |

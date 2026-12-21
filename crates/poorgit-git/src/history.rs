@@ -314,6 +314,13 @@ pub struct CommitChanges {
     pub versions: BTreeMap<BString, String>,
 }
 
+/// How many lines a change to a file adds and deletes, as `git diff --numstat` counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineCounts {
+    pub added: u64,
+    pub deleted: u64,
+}
+
 /// An entry of a ref's reflog, as `git log -g` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReflogEntry {
@@ -613,6 +620,46 @@ impl Repo {
             files,
             versions,
         })
+    }
+
+    /// How many lines commit `hash` changes in each file `commit_files` lists, by path, or `None`
+    /// for a binary file.
+    pub fn commit_line_counts(
+        &self,
+        hash: &str,
+        rename_threshold: u32,
+    ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
+        let renames = format!("--find-renames={rename_threshold}%");
+        let diff = self.git_stdout(&[
+            "diff-tree",
+            "-r",
+            "--root",
+            "--no-commit-id",
+            "--diff-merges=first-parent",
+            "--numstat",
+            "-z",
+            &renames,
+            hash,
+        ])?;
+        let mut counts = BTreeMap::new();
+        let mut fields = nul_separated(&diff);
+        while let Some(field) = fields.next() {
+            let mut columns = field.splitn_str(3, "\t");
+            let mut count = || columns.next()?.to_str().ok()?.parse::<u64>().ok();
+            let lines = count()
+                .zip(count())
+                .map(|(added, deleted)| LineCounts { added, deleted });
+            // A rename leaves the path empty and gives the old one, then the new, as fields
+            // of their own.
+            let path = match columns.next().filter(|path| !path.is_empty()) {
+                Some(path) => path,
+                None => fields
+                    .nth(1)
+                    .context("couldn't read what git diff-tree printed")?,
+            };
+            counts.insert(path.into(), lines);
+        }
+        Ok(counts)
     }
 
     /// The local branches, the checked-out one first and the rest newest first, as lazygit's

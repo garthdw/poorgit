@@ -1,6 +1,6 @@
 //! A repository open in a frontend: it takes commands and answers with events.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -14,8 +14,8 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Commands, CommitChanges, Credential, DiscardLoss, Discards, File, GitCommand, MergeStrategy,
-    Operation, OperationStep, PatchStep, Repo, Resolution, undo,
+    Commands, CommitChanges, Credential, DiscardLoss, Discards, File, GitCommand, LineCounts,
+    MergeStrategy, Operation, OperationStep, PatchStep, Repo, Resolution, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::forge::HostedRemote;
@@ -200,6 +200,9 @@ pub enum Command {
     LoadCommitMessage(String),
     /// Reads the files commit `hash` changes, answered by `Event::CommitFilesLoaded`.
     LoadCommitFiles(String),
+    /// Counts the lines commit `hash` changes in each of its files, answered by
+    /// `Event::CommitLineCountsLoaded`.
+    LoadCommitLineCounts(String),
     /// Builds the unified patch text of a custom patch, answered by `Event::PatchBuilt`.
     BuildPatch(CustomPatch),
     /// Starts rendering `request` in `slot`, reading at least `rows_wanted` rows, answered by
@@ -401,6 +404,12 @@ pub enum Event {
     CommitFilesLoaded {
         hash: String,
         result: Result<CommitChanges, String>,
+    },
+    /// How many lines commit `hash` changes in each of its files, by path, `None` for a binary
+    /// one, or why they couldn't be counted.
+    CommitLineCountsLoaded {
+        hash: String,
+        result: Result<BTreeMap<BString, Option<LineCounts>>, String>,
     },
     /// The unified patch text of a custom patch, or why it couldn't be built.
     PatchBuilt(Result<String, String>),
@@ -1084,6 +1093,12 @@ impl Session {
                     .commit_files(&hash, shared.git().rename_similarity_threshold)
                     .map_err(error_text);
                 Event::CommitFilesLoaded { hash, result }
+            }),
+            Command::LoadCommitLineCounts(hash) => self.shared.run(move |shared, repo| {
+                let result = repo
+                    .commit_line_counts(&hash, shared.git().rename_similarity_threshold)
+                    .map_err(error_text);
+                Event::CommitLineCountsLoaded { hash, result }
             }),
             Command::BuildPatch(patch) => self.shared.run(move |shared, repo| {
                 let result =

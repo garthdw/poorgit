@@ -117,9 +117,9 @@ pub use conflicts::{
 };
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
 pub use history::{
-    Branch, Commit, CommitChanges, CommitStatus, ReflogEntry, Refs, Remote, RemoteBranch, Tag,
-    TodoAction, Upstream, UpstreamStatus, amended_versions, short_ref_name, stack_branch_heads,
-    update_ref_branches,
+    Branch, Commit, CommitChanges, CommitStatus, LineCounts, ReflogEntry, Refs, Remote,
+    RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus, amended_versions, short_ref_name,
+    stack_branch_heads, update_ref_branches,
 };
 pub use lock_errors::LockRecovery;
 pub use merge::{FastForwardPreference, MergeVariant};
@@ -3499,6 +3499,55 @@ mod tests {
             listed(&first.hash)?,
             git(&["show", "--format=", "--name-status", "HEAD^"])?,
             "a root commit's files are all added"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn counts_the_lines_a_commit_changes_in_each_file() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        let head = || Repo::open(scratch.path())?.head_hash();
+        scratch.write("old", &"a long enough line\n".repeat(10))?;
+        scratch.write("modified", "one\ntwo\n")?;
+        scratch.write("binary", "\0one")?;
+        scratch.commit_all("first")?;
+        let first = head()?;
+        scratch.git(&["checkout", "-q", "-b", "topic"])?;
+        scratch.write("topic", "one\n")?;
+        scratch.commit_all("topic")?;
+        scratch.git(&["checkout", "-q", "-"])?;
+        scratch.git(&["mv", "old", "new"])?;
+        scratch.write("modified", "one\nthree\nfour\n")?;
+        scratch.write("binary", "\0two")?;
+        scratch.commit_all("second")?;
+        let second = head()?;
+        scratch.git(&["merge", "-q", "--no-ff", "-m", "merge", "topic"])?;
+        let merge = head()?;
+        let repo = Repo::open(scratch.path())?;
+        let counts = |hash: &str| -> Result<Vec<String>> {
+            Ok(repo
+                .commit_line_counts(hash, RENAME_THRESHOLD)?
+                .into_iter()
+                .map(|(path, counts)| match counts {
+                    Some(LineCounts { added, deleted }) => format!("{path} +{added} -{deleted}"),
+                    None => format!("{path} binary"),
+                })
+                .collect())
+        };
+        assert_eq!(
+            counts(&second)?,
+            ["binary binary", "modified +2 -1", "new +0 -0"],
+            "a rename counts under its new path"
+        );
+        assert_eq!(
+            counts(&first)?,
+            ["binary binary", "modified +2 -0", "old +10 -0"],
+            "a root commit's lines are all added"
+        );
+        assert_eq!(
+            counts(&merge)?,
+            ["topic +1 -0"],
+            "a merge counts against its first parent"
         );
         Ok(())
     }
