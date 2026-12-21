@@ -75,6 +75,29 @@ pub struct FfiCommit {
     pub subject: String,
     pub tags: Vec<String>,
     pub graph_prefix: String,
+    /// Whole hashes, the first parent first.
+    pub parents: Vec<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRemote {
+    pub name: String,
+    pub url: String,
+    pub branches: Vec<FfiRemoteBranch>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRemoteBranch {
+    /// Its name on the remote, such as `main`.
+    pub name: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiTag {
+    pub name: String,
+    pub hash: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -116,6 +139,8 @@ pub struct FfiSnapshot {
     pub branches: Vec<FfiBranch>,
     pub commits: Vec<FfiCommit>,
     pub has_more_commits: bool,
+    pub remotes: Vec<FfiRemote>,
+    pub tags: Vec<FfiTag>,
 }
 
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -828,6 +853,8 @@ fn shows_the_same(old: &Snapshot, new: &Snapshot) -> bool {
         && old.commits.commits == new.commits.commits
         && old.commit_limit == new.commit_limit
         && old.operation == new.operation
+        && old.remotes == new.remotes
+        && old.tags == new.tags
 }
 
 fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
@@ -906,6 +933,7 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
                 subject: commit.subject.clone(),
                 tags: commit.tags.clone(),
                 graph_prefix,
+                parents: commit.parents.clone(),
             }
         })
         .collect();
@@ -923,6 +951,31 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
         branches,
         commits,
         has_more_commits,
+        remotes: snapshot
+            .remotes
+            .iter()
+            .map(|remote| FfiRemote {
+                name: remote.name.clone(),
+                url: remote.url.clone(),
+                branches: remote
+                    .branches
+                    .iter()
+                    .map(|branch| FfiRemoteBranch {
+                        name: branch.name.clone(),
+                        hash: branch.hash.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        tags: snapshot
+            .tags
+            .iter()
+            .map(|tag| FfiTag {
+                name: tag.name.clone(),
+                hash: tag.hash.clone(),
+                message: tag.message.clone(),
+            })
+            .collect(),
     }
 }
 
