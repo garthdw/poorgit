@@ -141,7 +141,7 @@ struct ContentView: View {
                 switch item {
                 case .file(let path):
                     guard let row = model.snapshot?.files.rows.first(where: { $0.path == path }) else { return }
-                    model.selectFile(row, staged: row.hasStagedChanges && !row.hasUnstagedChanges)
+                    selectFile(row)
                 case .branch(let name):
                     model.selectBranch(name: name)
                 case .commit(let hash):
@@ -221,6 +221,8 @@ struct ContentView: View {
             }
         }
         .listStyle(.sidebar)
+        .onKeyPress(.rightArrow) { expandSelection() }
+        .onKeyPress(.leftArrow) { collapseSelection() }
         .contextMenu(forSelectionType: SidebarItem.self) { items in
             if items.count == 1, case .branch(let name)? = items.first {
                 Button("Check Out") { model.checkoutBranch(name: name) }
@@ -231,6 +233,37 @@ struct ContentView: View {
                 model.checkoutBranch(name: name)
             }
         }
+    }
+
+    private func selectFile(_ row: FfiFileRow) {
+        model.selectFile(row, staged: row.hasStagedChanges && !row.hasUnstagedChanges)
+    }
+
+    private var selectedFileRow: FfiFileRow? {
+        guard case .file(let path, _) = model.selection else { return nil }
+        return model.snapshot?.files.rows.first { $0.path == path }
+    }
+
+    private func expandSelection() -> KeyPress.Result {
+        guard let row = selectedFileRow, row.isDir, !row.isExpanded else { return .ignored }
+        model.toggleDirectory(path: row.path)
+        return .handled
+    }
+
+    /// Collapses the selected directory, or else selects the directory it or the selected file is
+    /// in, as Finder does.
+    private func collapseSelection() -> KeyPress.Result {
+        guard let row = selectedFileRow else { return .ignored }
+        if row.isDir && row.isExpanded {
+            model.toggleDirectory(path: row.path)
+            return .handled
+        }
+        guard let rows = model.snapshot?.files.rows,
+              let index = rows.firstIndex(where: { $0.path == row.path }),
+              let directory = rows[..<index].last(where: { $0.depth < row.depth })
+        else { return .ignored }
+        selectFile(directory)
+        return .handled
     }
 
     private func isHead(_ branch: String) -> Bool {
