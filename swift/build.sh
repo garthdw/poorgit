@@ -24,6 +24,4 @@ if [ -f "$SWIFT_GEN/poorgit_ffiFFI.modulemap" ]; then
 fi
 
 echo "==> Building Swift package"
-swift build --package-path "$SWIFT_DIR" \
-    -Xlinker -L"$TARGET_DIR" \
-    -Xlinker -rpath -Xlinker "$TARGET_DIR"
+swift build --package-path "$SWIFT_DIR"
