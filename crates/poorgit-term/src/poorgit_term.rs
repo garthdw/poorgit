@@ -326,7 +326,7 @@ impl DiffTerminal {
             } else if let Some(erase) = ERASES.iter().find(|erase| rest.starts_with(erase)) {
                 length = erase.len();
                 self.follow_cursor()?;
-                let style = self.terminal.cursor_style()?;
+                let style = self.terminal.cursor_visual_style()?;
                 self.erased.insert(self.printing.followed_to, style);
                 // About to wrap, the cursor is still on the row's last character, which this
                 // would erase.
