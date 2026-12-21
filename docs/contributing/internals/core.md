@@ -26,6 +26,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `AddWorktree` | `WorktreeAdded` |
 | `LoadBranchCommits` | `BranchCommitsLoaded`, giving back `reload`, which says whether the frontend is refreshing what it shows |
 | `FindBaseBranch` | `BaseBranchFound`, with the main branch's full ref name |
+| `CompareBranch` | `BranchCompared`, with how a local branch compares with the main branch `FindBaseBranch` finds for it: the merge base, the commits ahead and behind, and the files and line counts it changes since, as `git diff main...branch` shows them. `None` without a main branch. The desktop app shows it for a selected branch; the terminal app shows a branch's log instead and never asks |
 | `Rebase` | `Rebased`, after `Started` if it went ahead, or with what it would lose or the conflicts it stopped for; continuing or skipping a rebase that a custom patch's move stopped takes the steps it has left (see [Workflows](#workflows)) |
 | `CheckMarkedBase` | `MarkedBaseChecked`, saying whether the marked commit is still in `HEAD` |
 | `PlanMerge`, `PlanRebase` | `MergePlanned` and `RebasePlanned`, with the fast-forward preference or base branch |
@@ -50,6 +51,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
 | `Undo` | `Undone`, taking an undo or redo step |
 | `LoadCommitMessage`, `LoadCommitFiles` | `CommitMessageLoaded` and `CommitFilesLoaded`, reading a commit's message or changed files |
+| `LoadCommitLineCounts` | `CommitLineCountsLoaded`, counting the lines a commit adds and deletes in each file, against its first parent as `LoadCommitFiles` lists them. It is a command of its own so the file list doesn't wait for a diff of every file, and the terminal app, which shows no counts, never asks for it |
 | `BuildPatch` | `PatchBuilt`, building the unified patch text of a custom patch |
 | `Render`, `ReadRender`, `StopRender` | `Rendered` updates for a render slot, and `RenderNotice` if a configured renderer falls back to git's diff |
 | `ProbeRenderer` | `RendererProbed`, checking whether a diff renderer speaks OSC 1717 |

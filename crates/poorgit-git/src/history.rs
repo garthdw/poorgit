@@ -314,6 +314,28 @@ pub struct CommitChanges {
     pub versions: BTreeMap<BString, String>,
 }
 
+/// How many lines a change to a file adds and deletes, as `git diff --numstat` counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineCounts {
+    pub added: u64,
+    pub deleted: u64,
+}
+
+/// How a branch has moved on from the main branch it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainComparison {
+    /// The main branch's full ref name.
+    pub main: String,
+    /// The newest commit the branch shares with the main branch.
+    pub merge_base: String,
+    /// The branch's commit.
+    pub tip: String,
+    /// How many commits the branch has that the main branch hasn't.
+    pub ahead: usize,
+    /// How many commits the main branch has that the branch hasn't.
+    pub behind: usize,
+}
+
 /// An entry of a ref's reflog, as `git log -g` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReflogEntry {
@@ -519,12 +541,34 @@ impl Repo {
     /// commit, as `git diff --name-status --find-renames` lists them: each with its status
     /// first in `short_status`, sorted by path.
     pub fn commit_files(&self, hash: &str, rename_threshold: u32) -> Result<CommitChanges> {
+        let commit = self.find_commit(hash)?;
+        let parent = commit.parent_ids().next().map(|id| id.detach());
+        self.changes(parent, &commit, rename_threshold)
+    }
+
+    /// The files changed from commit `base` to commit `hash`, as `commit_files` lists them.
+    pub fn changes_between(
+        &self,
+        base: &str,
+        hash: &str,
+        rename_threshold: u32,
+    ) -> Result<CommitChanges> {
+        let base = ObjectId::from_hex(base.as_bytes())?;
+        self.changes(Some(base), &self.find_commit(hash)?, rename_threshold)
+    }
+
+    /// The files changed from commit `base`, or from nothing, to `commit`, as `commit_files`
+    /// lists them.
+    fn changes(
+        &self,
+        base: Option<ObjectId>,
+        commit: &gix::Commit<'_>,
+        rename_threshold: u32,
+    ) -> Result<CommitChanges> {
         use gix::object::tree::EntryKind;
         use gix::object::tree::diff::ChangeDetached;
-        let commit = self.find_commit(hash)?;
-        let parent = commit.parent_ids().next();
-        let old_tree = match parent {
-            Some(parent) => parent.object()?.into_commit().tree()?,
+        let old_tree = match base {
+            Some(base) => self.repo.find_commit(base)?.tree()?,
             None => self.repo.empty_tree(),
         };
         let mut options = gix::diff::Options::default();
@@ -609,10 +653,73 @@ impl Repo {
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(CommitChanges {
-            parent: parent.map(|id| id.to_string()),
+            parent: base.map(|id| id.to_string()),
             files,
             versions,
         })
+    }
+
+    /// How many lines commit `hash` changes in each file `commit_files` lists, by path, or `None`
+    /// for a binary file.
+    pub fn commit_line_counts(
+        &self,
+        hash: &str,
+        rename_threshold: u32,
+    ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
+        self.line_counts(
+            &["--root", "--diff-merges=first-parent", hash],
+            rename_threshold,
+        )
+    }
+
+    /// How many lines change from commit `base` to commit `hash` in each file `changes_between`
+    /// lists, by path, or `None` for a binary file.
+    pub fn line_counts_between(
+        &self,
+        base: &str,
+        hash: &str,
+        rename_threshold: u32,
+    ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
+        self.line_counts(&[base, hash], rename_threshold)
+    }
+
+    /// How many lines `git diff-tree` with `revisions` changes in each file, by path, or `None`
+    /// for a binary file.
+    fn line_counts(
+        &self,
+        revisions: &[&str],
+        rename_threshold: u32,
+    ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
+        let renames = format!("--find-renames={rename_threshold}%");
+        let mut args = vec![
+            "diff-tree",
+            "-r",
+            "--no-commit-id",
+            "--numstat",
+            "-z",
+            &renames,
+        ];
+        args.extend_from_slice(revisions);
+        let diff = self.git_stdout(&args)?;
+        let mut counts = BTreeMap::new();
+        let mut fields = nul_separated(&diff);
+        while let Some(field) = fields.next() {
+            let mut columns = field.splitn_str(3, "\t");
+            let mut count = || columns.next()?.to_str().ok()?.parse::<u64>().ok();
+            let lines = count()
+                .zip(count())
+                .map(|(added, deleted)| LineCounts { added, deleted });
+            // A rename leaves the path empty and gives the old one, then the new, as fields
+            // of their own.
+            let path = match columns.next().filter(|path| !path.is_empty()) {
+                Some(path) => path,
+                None => fields
+                    .nth(1)
+                    .context("couldn't read what git diff-tree printed")?,
+            };
+            counts.insert(path.into(), lines);
+        }
+        Ok(counts)
     }
 
     /// The local branches, the checked-out one first and the rest newest first, as lazygit's
@@ -1017,6 +1124,33 @@ impl Repo {
             }
         }
         Ok(None)
+    }
+
+    /// How `branch`, a full ref name, has moved on from the main branch it came from, as
+    /// `base_branch` finds it, or `None` without one.
+    pub fn compare_with_main(
+        &self,
+        branch: &str,
+        main_branches: &[String],
+    ) -> Result<Option<MainComparison>> {
+        let Some(main) = self.base_branch(branch, main_branches)? else {
+            return Ok(None);
+        };
+        let refs = self.refs()?;
+        let tip_of = |reference: &str| refs.map.get(reference.as_bytes().as_bstr()).copied();
+        let (Some(tip), Some(main_tip)) = (tip_of(branch), tip_of(&main)) else {
+            return Ok(None);
+        };
+        let Some(merge_base) = self.repo.merge_base(tip, main_tip)? else {
+            return Ok(None);
+        };
+        Ok(Some(MainComparison {
+            ahead: self.reachable(tip, &[main_tip])?.len(),
+            behind: self.reachable(main_tip, &[tip])?.len(),
+            main,
+            merge_base: merge_base.to_string(),
+            tip: tip.to_string(),
+        }))
     }
 
     fn head_branch_upstream(&self, head: &Head, refs: &RefMap) -> Option<ObjectId> {

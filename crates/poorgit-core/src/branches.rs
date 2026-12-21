@@ -1,11 +1,14 @@
 //! Checking out, creating, renaming and deleting branches, adding worktrees, and reading a
 //! branch's commits.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use poorgit_config as config;
+use poorgit_git::bstr::BString;
 use poorgit_git::{
-    ChangesInTheWay, DiscardLoss, NewUpstream, Repo, WouldLose, loses_more, short_ref_name,
+    ChangesInTheWay, CommitChanges, DiscardLoss, LineCounts, MainComparison, NewUpstream, Repo,
+    WouldLose, loses_more, short_ref_name,
 };
 
 use crate::{GraphedCommits, error_text};
@@ -234,6 +237,36 @@ impl CommitsOf {
             Some(other) => format!("{} <-> {}", self.name(), short_ref_name(other)),
         }
     }
+}
+
+/// How a branch has moved on from the main branch it came from, and what it changes since they
+/// split, as `git diff main...branch` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchComparison {
+    pub comparison: MainComparison,
+    /// The files changed from the merge base to the branch, `parent` being the merge base.
+    pub changes: CommitChanges,
+    /// How many lines each of `changes`' files changes, by path, `None` for a binary one.
+    pub line_counts: BTreeMap<BString, Option<LineCounts>>,
+}
+
+/// How local branch `branch` compares with the main branch it came from, or `None` without one.
+pub fn compare(
+    repo: &Repo,
+    git: &config::Git,
+    branch: &str,
+) -> anyhow::Result<Option<BranchComparison>> {
+    let reference = format!("refs/heads/{branch}");
+    let Some(comparison) = repo.compare_with_main(&reference, &git.main_branches)? else {
+        return Ok(None);
+    };
+    let threshold = git.rename_similarity_threshold;
+    let (base, tip) = (&comparison.merge_base, &comparison.tip);
+    Ok(Some(BranchComparison {
+        changes: repo.changes_between(base, tip, threshold)?,
+        line_counts: repo.line_counts_between(base, tip, threshold)?,
+        comparison,
+    }))
 }
 
 /// The commits `of` a branch or tag, the first `limit` of them unless it is `None`.

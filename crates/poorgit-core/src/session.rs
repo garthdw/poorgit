@@ -1,6 +1,6 @@
 //! A repository open in a frontend: it takes commands and answers with events.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -14,8 +14,8 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Commands, CommitChanges, Credential, DiscardLoss, Discards, File, GitCommand, MergeStrategy,
-    Operation, OperationStep, PatchStep, Repo, Resolution, undo,
+    Commands, CommitChanges, Credential, DiscardLoss, Discards, File, GitCommand, LineCounts,
+    MergeStrategy, Operation, OperationStep, PatchStep, Repo, Resolution, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::forge::HostedRemote;
@@ -34,7 +34,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 #[cfg(feature = "agents")]
 use crate::agents::{self, CommentOn};
-use crate::branches::{self, BranchFailure, BranchOp, Checkout, CommitsOf};
+use crate::branches::{self, BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::{self, CommitOp};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests;
@@ -200,6 +200,12 @@ pub enum Command {
     LoadCommitMessage(String),
     /// Reads the files commit `hash` changes, answered by `Event::CommitFilesLoaded`.
     LoadCommitFiles(String),
+    /// Counts the lines commit `hash` changes in each of its files, answered by
+    /// `Event::CommitLineCountsLoaded`.
+    LoadCommitLineCounts(String),
+    /// Compares local branch `name` with the main branch it came from, answered by
+    /// `Event::BranchCompared`.
+    CompareBranch(String),
     /// Builds the unified patch text of a custom patch, answered by `Event::PatchBuilt`.
     BuildPatch(CustomPatch),
     /// Starts rendering `request` in `slot`, reading at least `rows_wanted` rows, answered by
@@ -401,6 +407,18 @@ pub enum Event {
     CommitFilesLoaded {
         hash: String,
         result: Result<CommitChanges, String>,
+    },
+    /// How many lines commit `hash` changes in each of its files, by path, `None` for a binary
+    /// one, or why they couldn't be counted.
+    CommitLineCountsLoaded {
+        hash: String,
+        result: Result<BTreeMap<BString, Option<LineCounts>>, String>,
+    },
+    /// How local branch `branch` compares with the main branch it came from, `None` without
+    /// one, or why it couldn't be compared.
+    BranchCompared {
+        branch: String,
+        result: Result<Option<BranchComparison>, String>,
     },
     /// The unified patch text of a custom patch, or why it couldn't be built.
     PatchBuilt(Result<String, String>),
@@ -1084,6 +1102,16 @@ impl Session {
                     .commit_files(&hash, shared.git().rename_similarity_threshold)
                     .map_err(error_text);
                 Event::CommitFilesLoaded { hash, result }
+            }),
+            Command::LoadCommitLineCounts(hash) => self.shared.run(move |shared, repo| {
+                let result = repo
+                    .commit_line_counts(&hash, shared.git().rename_similarity_threshold)
+                    .map_err(error_text);
+                Event::CommitLineCountsLoaded { hash, result }
+            }),
+            Command::CompareBranch(branch) => self.shared.run(move |shared, repo| {
+                let result = branches::compare(repo, &shared.git(), &branch).map_err(error_text);
+                Event::BranchCompared { branch, result }
             }),
             Command::BuildPatch(patch) => self.shared.run(move |shared, repo| {
                 let result =
@@ -2999,6 +3027,56 @@ mod tests {
         assert!(matches!(
             next(&mut events).await?,
             Event::Rebased { op, result: Ok(()) } if op == reword
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn compares_a_branch_with_its_main_branch() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let base = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        git(dir.path(), &["checkout", "-q", "-b", "topic"])?;
+        std::fs::write(dir.path().join("topic"), "one\ntwo\n")?;
+        git(dir.path(), &["add", "topic"])?;
+        git(dir.path(), &["commit", "-q", "-m", "topic"])?;
+        let tip = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::CompareBranch("topic".into()));
+        let Event::BranchCompared {
+            branch,
+            result: Ok(Some(compared)),
+        } = next(&mut events).await?
+        else {
+            anyhow::bail!("topic compared with main");
+        };
+        assert_eq!(branch, "topic");
+        assert_eq!(
+            (
+                compared.comparison.merge_base.as_str(),
+                compared.comparison.tip.as_str()
+            ),
+            (base.as_str(), tip.as_str())
+        );
+        let files: Vec<_> = compared
+            .changes
+            .files
+            .iter()
+            .map(|file| &file.path)
+            .collect();
+        assert_eq!(files, ["topic"]);
+        assert_eq!(
+            compared.line_counts.get(b"topic".as_bstr()),
+            Some(&Some(LineCounts {
+                added: 2,
+                deleted: 0
+            }))
+        );
+
+        session.send(Command::CompareBranch("main".into()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::BranchCompared { branch, result: Ok(None) } if branch == "main"
         ));
         Ok(())
     }

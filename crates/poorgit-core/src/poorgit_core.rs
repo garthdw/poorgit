@@ -17,7 +17,9 @@ mod sync;
 
 #[cfg(feature = "agents")]
 pub use agents::CommentOn;
-pub use branches::{BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees};
+pub use branches::{
+    BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
+};
 pub use commits::CommitOp;
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};

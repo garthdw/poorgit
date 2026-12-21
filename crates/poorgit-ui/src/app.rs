@@ -1629,6 +1629,9 @@ impl App {
                 | Event::Rendered { .. }
                 | Event::RenderNotice(_),
             ) => {}
+            // It shows a branch's log rather than its changes, and its commit files no line
+            // counts, so it never asks for either.
+            Message::Core(Event::CommitLineCountsLoaded { .. } | Event::BranchCompared { .. }) => {}
             Message::Core(Event::Committed { op, result }) => {
                 if let Some(status) = commit_status(&op) {
                     self.statuses.stop(status);
