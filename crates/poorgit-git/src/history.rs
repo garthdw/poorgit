@@ -526,12 +526,23 @@ impl Repo {
     /// commit, as `git diff --name-status --find-renames` lists them: each with its status
     /// first in `short_status`, sorted by path.
     pub fn commit_files(&self, hash: &str, rename_threshold: u32) -> Result<CommitChanges> {
+        let commit = self.find_commit(hash)?;
+        let parent = commit.parent_ids().next().map(|id| id.detach());
+        self.changes(parent, &commit, rename_threshold)
+    }
+
+    /// The files changed from commit `base`, or from nothing, to `commit`, as `commit_files`
+    /// lists them.
+    fn changes(
+        &self,
+        base: Option<ObjectId>,
+        commit: &gix::Commit<'_>,
+        rename_threshold: u32,
+    ) -> Result<CommitChanges> {
         use gix::object::tree::EntryKind;
         use gix::object::tree::diff::ChangeDetached;
-        let commit = self.find_commit(hash)?;
-        let parent = commit.parent_ids().next();
-        let old_tree = match parent {
-            Some(parent) => parent.object()?.into_commit().tree()?,
+        let old_tree = match base {
+            Some(base) => self.repo.find_commit(base)?.tree()?,
             None => self.repo.empty_tree(),
         };
         let mut options = gix::diff::Options::default();
@@ -616,7 +627,7 @@ impl Repo {
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(CommitChanges {
-            parent: parent.map(|id| id.to_string()),
+            parent: base.map(|id| id.to_string()),
             files,
             versions,
         })
@@ -629,18 +640,30 @@ impl Repo {
         hash: &str,
         rename_threshold: u32,
     ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
+        self.line_counts(
+            &["--root", "--diff-merges=first-parent", hash],
+            rename_threshold,
+        )
+    }
+
+    /// How many lines `git diff-tree` with `revisions` changes in each file, by path, or `None`
+    /// for a binary file.
+    fn line_counts(
+        &self,
+        revisions: &[&str],
+        rename_threshold: u32,
+    ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
         let renames = format!("--find-renames={rename_threshold}%");
-        let diff = self.git_stdout(&[
+        let mut args = vec![
             "diff-tree",
             "-r",
-            "--root",
             "--no-commit-id",
-            "--diff-merges=first-parent",
             "--numstat",
             "-z",
             &renames,
-            hash,
-        ])?;
+        ];
+        args.extend_from_slice(revisions);
+        let diff = self.git_stdout(&args)?;
         let mut counts = BTreeMap::new();
         let mut fields = nul_separated(&diff);
         while let Some(field) = fields.next() {
