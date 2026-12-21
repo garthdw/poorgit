@@ -1,74 +1,40 @@
 name: docs
 
 on:
+  # What `scripts/docs` reads.
   pull_request:
-    # What `scripts/docs` reads, and the script itself.
     paths:
       - docs/**
       - docs-site/**
       - "*.md"
       - .claude/skills/**
+      - .agents/skills/**
       - .vale.ini
       - .vale/**
       - scripts/docs
-      - scripts/check_docs_links.py
       - .github/workflows/docs.yml
   # The site describes the latest release, so it changes only when one is published.
   # To fix a page between releases, run the workflow by hand on a tag or branch.
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the site, not only check it.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - env:
-          HUGO_VERSION: 0.172.3
-          HUGO_SHA256: b05a8b1bb32e36b4e87e83b9f3ea26ccb1376c52385b9e9b919ddcf4832ad57f
-        run: |
-          curl -fsSLo hugo.tar.gz "https://github.com/gohugoio/hugo/releases/download/v$HUGO_VERSION/hugo_${HUGO_VERSION}_linux-amd64.tar.gz"
-          echo "$HUGO_SHA256  hugo.tar.gz" | sha256sum --check
-          sudo tar -xzf hugo.tar.gz -C /usr/local/bin hugo
-
-      - env:
-          VALE_VERSION: 3.31.0
-          VALE_SHA256: 78a1eb4c3ba135e90867cad31d4c3833aa14fb996a1ac1c8c15b1bdadf95c407
-        run: |
-          curl -fsSLo vale.tar.gz "https://github.com/errata-ai/vale/releases/download/v$VALE_VERSION/vale_${VALE_VERSION}_Linux_64-bit.tar.gz"
-          echo "$VALE_SHA256  vale.tar.gz" | sha256sum --check
-          sudo tar -xzf vale.tar.gz -C /usr/local/bin vale
-
-      # mermaid-cli draws in Chrome, whose sandbox needs the user namespaces that Ubuntu restricts.
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      - run: scripts/docs
-
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: target/docs-site
-
-  publish:
-    needs: build
-    # GitHub Pages sites are public, even those of a private repository.
-    # A prerelease leaves the site on the latest release.
-    if: ${{ github.event_name != 'pull_request' && !github.event.repository.private && !github.event.release.prerelease }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  docs:
+    # Pin the same docs-kit version as docs-site/go.mod: the workflow checks that they agree.
+    uses: garthdw/docs-kit/.github/workflows/docs.yml@b71a048c0cf53143c46a6bd9255ff7848b99b945 # v0.1.1
+    with:
+      publish: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
     permissions:
+      contents: read
+      actions: read
       pages: write
       id-token: write
-    concurrency:
-      group: pages
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

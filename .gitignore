@@ -3,3 +3,6 @@
 /prebuilt
 /THIRD-PARTY-LICENSES
 /docs-site/.hugo_build.lock
+# scripts/docs copies these from docs-kit on each run.
+/.vale/styles/Google/
+/.vale/styles/DocsKit/

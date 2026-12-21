@@ -15,13 +15,19 @@ dark = "favicon-dark.svg"
 width = 20
 height = 20
 
-# Hextra fetches `mermaid@latest` by default, so a build could change the site's diagrams with no change here.
-[params.mermaid]
-base = "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist"
-
 # Classes instead of inline colours, so Hextra's light and dark syntax styles apply.
 [markup.highlight]
 noClasses = false
+
+# The green of an added line.
+[params.accent]
+hue = 145
+saturation = 45
+lightness = 36
+
+[params.accent.dark]
+saturation = 40
+lightness = 50
 
 [[menu.main]]
 name = "Search"
@@ -38,4 +44,4 @@ icon = "github"
 
 [module]
 [[module.imports]]
-path = "github.com/imfing/hextra"
+path = "github.com/garthdw/docs-kit"
