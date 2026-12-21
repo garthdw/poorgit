@@ -117,9 +117,9 @@ pub use conflicts::{
 };
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
 pub use history::{
-    Branch, Commit, CommitChanges, CommitStatus, LineCounts, ReflogEntry, Refs, Remote,
-    RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus, amended_versions, short_ref_name,
-    stack_branch_heads, update_ref_branches,
+    Branch, Commit, CommitChanges, CommitStatus, LineCounts, MainComparison, ReflogEntry, Refs,
+    Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus, amended_versions,
+    short_ref_name, stack_branch_heads, update_ref_branches,
 };
 pub use lock_errors::LockRecovery;
 pub use merge::{FastForwardPreference, MergeVariant};
@@ -3500,6 +3500,66 @@ mod tests {
             git(&["show", "--format=", "--name-status", "HEAD^"])?,
             "a root commit's files are all added"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn compares_a_branch_with_the_main_branch_it_came_from() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        scratch.write("shared", "one\n")?;
+        scratch.commit_all("first")?;
+        let first = git(scratch.path(), &["rev-parse", "HEAD"])?
+            .trim()
+            .to_owned();
+        scratch.git(&["checkout", "-q", "-b", "topic"])?;
+        scratch.write("shared", "one\ntwo\n")?;
+        scratch.write("added", "one\n")?;
+        scratch.commit_all("topic one")?;
+        scratch.write("added", "one\ntwo\nthree\n")?;
+        scratch.commit_all("topic two")?;
+        let tip = git(scratch.path(), &["rev-parse", "HEAD"])?
+            .trim()
+            .to_owned();
+        scratch.git(&["checkout", "-q", "main"])?;
+        scratch.write("on-main", "one\n")?;
+        scratch.commit_all("main moves on")?;
+        let repo = Repo::open(scratch.path())?;
+
+        let comparison = repo
+            .compare_with_main("refs/heads/topic", &main_branches())?
+            .context("topic came from main")?;
+        assert_eq!(
+            comparison,
+            MainComparison {
+                main: "refs/heads/main".into(),
+                merge_base: first.clone(),
+                tip: tip.clone(),
+                ahead: 2,
+                behind: 1,
+            }
+        );
+
+        let changes = repo.changes_between(&first, &tip, RENAME_THRESHOLD)?;
+        assert_eq!(changes.parent.as_deref(), Some(first.as_str()));
+        let listed: Vec<String> = changes
+            .files
+            .iter()
+            .map(|file| format!("{}\t{}\n", file.short_status[0] as char, file.path))
+            .collect();
+        assert_eq!(
+            listed.concat(),
+            git(scratch.path(), &["diff", "--name-status", "main...topic"])?,
+            "only what the branch changes, not what main did since"
+        );
+        let counts: Vec<String> = repo
+            .line_counts_between(&first, &tip, RENAME_THRESHOLD)?
+            .into_iter()
+            .map(|(path, counts)| match counts {
+                Some(LineCounts { added, deleted }) => format!("{path} +{added} -{deleted}"),
+                None => format!("{path} binary"),
+            })
+            .collect();
+        assert_eq!(counts, ["added +3 -0", "shared +1 -0"]);
         Ok(())
     }
 

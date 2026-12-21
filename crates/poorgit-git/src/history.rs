@@ -321,6 +321,21 @@ pub struct LineCounts {
     pub deleted: u64,
 }
 
+/// How a branch has moved on from the main branch it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainComparison {
+    /// The main branch's full ref name.
+    pub main: String,
+    /// The newest commit the branch shares with the main branch.
+    pub merge_base: String,
+    /// The branch's commit.
+    pub tip: String,
+    /// How many commits the branch has that the main branch hasn't.
+    pub ahead: usize,
+    /// How many commits the main branch has that the branch hasn't.
+    pub behind: usize,
+}
+
 /// An entry of a ref's reflog, as `git log -g` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReflogEntry {
@@ -531,6 +546,17 @@ impl Repo {
         self.changes(parent, &commit, rename_threshold)
     }
 
+    /// The files changed from commit `base` to commit `hash`, as `commit_files` lists them.
+    pub fn changes_between(
+        &self,
+        base: &str,
+        hash: &str,
+        rename_threshold: u32,
+    ) -> Result<CommitChanges> {
+        let base = ObjectId::from_hex(base.as_bytes())?;
+        self.changes(Some(base), &self.find_commit(hash)?, rename_threshold)
+    }
+
     /// The files changed from commit `base`, or from nothing, to `commit`, as `commit_files`
     /// lists them.
     fn changes(
@@ -644,6 +670,17 @@ impl Repo {
             &["--root", "--diff-merges=first-parent", hash],
             rename_threshold,
         )
+    }
+
+    /// How many lines change from commit `base` to commit `hash` in each file `changes_between`
+    /// lists, by path, or `None` for a binary file.
+    pub fn line_counts_between(
+        &self,
+        base: &str,
+        hash: &str,
+        rename_threshold: u32,
+    ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
+        self.line_counts(&[base, hash], rename_threshold)
     }
 
     /// How many lines `git diff-tree` with `revisions` changes in each file, by path, or `None`
@@ -1087,6 +1124,33 @@ impl Repo {
             }
         }
         Ok(None)
+    }
+
+    /// How `branch`, a full ref name, has moved on from the main branch it came from, as
+    /// `base_branch` finds it, or `None` without one.
+    pub fn compare_with_main(
+        &self,
+        branch: &str,
+        main_branches: &[String],
+    ) -> Result<Option<MainComparison>> {
+        let Some(main) = self.base_branch(branch, main_branches)? else {
+            return Ok(None);
+        };
+        let refs = self.refs()?;
+        let tip_of = |reference: &str| refs.map.get(reference.as_bytes().as_bstr()).copied();
+        let (Some(tip), Some(main_tip)) = (tip_of(branch), tip_of(&main)) else {
+            return Ok(None);
+        };
+        let Some(merge_base) = self.repo.merge_base(tip, main_tip)? else {
+            return Ok(None);
+        };
+        Ok(Some(MainComparison {
+            ahead: self.reachable(tip, &[main_tip])?.len(),
+            behind: self.reachable(main_tip, &[tip])?.len(),
+            main,
+            merge_base: merge_base.to_string(),
+            tip: tip.to_string(),
+        }))
     }
 
     fn head_branch_upstream(&self, head: &Head, refs: &RefMap) -> Option<ObjectId> {
