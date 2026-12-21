@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config as config;
 use poorgit_core::{
-    Command, DiffRequest, Event, FetchTimes, Session, Settings, Snapshot, Source, todo_count,
+    Command, DiffRequest, Event, FetchTimes, Pipe, PipeKind, Session, Settings, Snapshot, Source,
+    commit_cell, todo_count,
 };
 use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -75,9 +76,36 @@ pub struct FfiCommit {
     pub timestamp: i64,
     pub subject: String,
     pub tags: Vec<String>,
-    pub graph_prefix: String,
+    /// `None` for a todo of the rebase under way, which the graph leaves out.
+    pub graph: Option<FfiGraphRow>,
     /// Whole hashes, the first parent first.
     pub parents: Vec<String>,
+}
+
+/// A commit's row of the commit graph, in cells counted from the left.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiGraphRow {
+    pub commit_cell: u32,
+    pub is_merge: bool,
+    pub pipes: Vec<FfiPipe>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiPipe {
+    pub kind: PipeKind,
+    pub start_cell: u32,
+    pub end_cell: u32,
+    /// Whether it is the line into the first commit, which starts at no commit.
+    pub into_first_commit: bool,
+    /// Whether it leads from a root commit to the empty tree, which has no line.
+    pub leads_to_empty_tree: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PipeKind {
+    Terminates,
+    Starts,
+    Continues,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -945,33 +973,17 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
         })
         .collect();
 
+    // The graph's rows are the commits' after the rebase's todos.
     let todos = todo_count(&snapshot.commits.commits);
-    let graph_lines = snapshot.commits.graph.render(
-        0..snapshot.commits.commits.len().saturating_sub(todos),
-        |row| {
-            let hash = snapshot
-                .commits
-                .commits
-                .get(todos + row)
-                .map_or("", |commit| commit.hash.as_str());
-            (hash, ())
-        },
-        None,
-        (),
-        (),
-    );
-
     let commits = snapshot
         .commits
         .commits
         .iter()
         .enumerate()
         .map(|(index, commit)| {
-            let graph_prefix = index
+            let graph = index
                 .checked_sub(todos)
-                .and_then(|graph_index| graph_lines.get(graph_index))
-                .map(|spans| spans.iter().map(|span| span.0.as_str()).collect::<String>())
-                .unwrap_or_default();
+                .map(|row| project_graph_row(snapshot.commits.graph.pipes(row)));
             FfiCommit {
                 hash: commit.hash.clone(),
                 short_hash: short_hash(&commit.hash).to_owned(),
@@ -980,7 +992,7 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
                 timestamp: commit.timestamp,
                 subject: commit.subject.clone(),
                 tags: commit.tags.clone(),
-                graph_prefix,
+                graph,
                 parents: commit.parents.clone(),
             }
         })
@@ -1022,6 +1034,24 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
                 name: tag.name.clone(),
                 hash: tag.hash.clone(),
                 message: tag.message.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn project_graph_row(pipes: &[Pipe]) -> FfiGraphRow {
+    let (cell, is_merge) = commit_cell(pipes);
+    FfiGraphRow {
+        commit_cell: cell as u32,
+        is_merge,
+        pipes: pipes
+            .iter()
+            .map(|pipe| FfiPipe {
+                kind: pipe.kind(),
+                start_cell: pipe.start_cell() as u32,
+                end_cell: pipe.end_cell() as u32,
+                into_first_commit: pipe.start_row().is_none(),
+                leads_to_empty_tree: pipe.leads_to_empty_tree(),
             })
             .collect(),
     }

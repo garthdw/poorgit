@@ -21,6 +21,7 @@ pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
 };
 pub use commits::CommitOp;
+pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use rebase::{AmendTarget, IntoBranch, MergePlan, RebaseFailure, RebaseOp};
