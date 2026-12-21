@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var branchesExpanded = true
     @State private var commitsExpanded = true
     @State private var refTab = RefTab.local
+    @State private var collapsedRemotes: Set<String> = []
 
     private enum RefTab {
         case local, remotes, tags
@@ -17,6 +18,14 @@ struct ContentView: View {
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 480)
+                .toolbar {
+                    ToolbarItem {
+                        Button(action: model.refresh) {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                        .help("Refresh (⌘R)")
+                    }
+                }
         } detail: {
             VStack(spacing: 0) {
                 if let detail = model.commitDetail {
@@ -53,12 +62,6 @@ struct ContentView: View {
                 }
                 .menuIndicator(.hidden)
                 .help(model.repoPath)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button(action: model.refresh) {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .help("Refresh (⌘R)")
             }
         }
         .alert("Error", isPresented: Binding(
@@ -98,8 +101,38 @@ struct ContentView: View {
         }
     }
 
+    /// What the sidebar's selection can be: the file or commit shown. Branches stay out of it, as
+    /// clicking one checks it out, which moving through the list with the arrow keys mustn't do.
+    private enum SidebarItem: Hashable {
+        case file(Data)
+        case commit(String)
+    }
+
+    private var sidebarSelection: Binding<SidebarItem?> {
+        Binding(
+            get: {
+                switch model.selection {
+                case .file(let path, _): .file(path)
+                case .commit(let hash): .commit(hash)
+                case nil: nil
+                }
+            },
+            set: { item in
+                switch item {
+                case .file(let path):
+                    guard let row = model.snapshot?.files.rows.first(where: { $0.path == path }) else { return }
+                    model.selectFile(row, staged: row.hasStagedChanges && !row.hasUnstagedChanges)
+                case .commit(let hash):
+                    model.selectCommit(hash: hash)
+                case nil:
+                    break
+                }
+            }
+        )
+    }
+
     private var sidebarList: some View {
-        List {
+        List(selection: sidebarSelection) {
             if let snapshot = model.snapshot {
                 // Headers are plain rows, as a sidebar `Section` header adds its own collapse
                 // chevron on hover beside the header's always-visible one.
@@ -129,6 +162,7 @@ struct ContentView: View {
                 ) {
                     EmptyView()
                 }
+                .padding(.top, 10)
                 if branchesExpanded {
                     switch refTab {
                     case .local:
@@ -147,6 +181,7 @@ struct ContentView: View {
                 }
 
                 SidebarHeader(title: "Commits (\(snapshot.commits.count))", isExpanded: $commitsExpanded)
+                    .padding(.top, 10)
                 if commitsExpanded {
                     ForEach(snapshot.commits, id: \.hash) { commit in
                         commitRowView(commit)
@@ -178,20 +213,11 @@ struct ContentView: View {
                 Text(row.name)
                 Spacer()
             } else {
-                Button {
-                    let stagedOnly = row.hasStagedChanges && !row.hasUnstagedChanges
-                    model.selectFile(row, staged: stagedOnly)
-                } label: {
-                    HStack(spacing: 6) {
-                        FileIcon(name: row.name)
-                        Text(row.name)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                FileIcon(name: row.name)
+                Text(row.name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
 
                 StatusBadge(status: fileStatus(row))
                     .help("\(row.stagedStatus)\(row.unstagedStatus)")
@@ -207,12 +233,7 @@ struct ContentView: View {
             }
         }
         .padding(.vertical, 3)
-        .listRowBackground(RowHighlight(isSelected: isSelected(row)))
-    }
-
-    private func isSelected(_ row: FfiFileRow) -> Bool {
-        if case .file(let path, _) = model.selection { return path == row.path }
-        return false
+        .tag(SidebarItem.file(row.path))
     }
 
     /// The one letter that best sums up a file's two-letter status.
@@ -272,7 +293,16 @@ struct ContentView: View {
 
     @ViewBuilder
     private func remoteRowsView(_ remote: FfiRemote) -> some View {
-        HStack(spacing: 8) {
+        let isExpanded = !collapsedRemotes.contains(remote.name)
+        let toggle = {
+            if isExpanded {
+                collapsedRemotes.insert(remote.name)
+            } else {
+                collapsedRemotes.remove(remote.name)
+            }
+        }
+        HStack(spacing: 6) {
+            TreeDisclosure(depth: 0, isDir: true, isExpanded: isExpanded, onToggle: toggle)
             Image(systemName: "network")
                 .foregroundStyle(.secondary)
                 .frame(width: 16)
@@ -283,19 +313,24 @@ struct ContentView: View {
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            Spacer()
         }
         .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
         .help(remote.url)
-        ForEach(remote.branches, id: \.name) { branch in
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.branch")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16)
-                Text(branch.name)
-                    .lineLimit(1)
+        if isExpanded {
+            ForEach(remote.branches, id: \.name) { branch in
+                HStack(spacing: 6) {
+                    TreeDisclosure(depth: 1, isDir: false, isExpanded: false) {}
+                    Image(systemName: "arrow.triangle.branch")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    Text(branch.name)
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 3)
             }
-            .padding(.leading, 16)
-            .padding(.vertical, 3)
         }
     }
 
@@ -317,28 +352,20 @@ struct ContentView: View {
     }
 
     private func commitRowView(_ commit: FfiCommit) -> some View {
-        Button {
-            model.selectCommit(commit: commit)
-        } label: {
-            HStack(spacing: 6) {
-                if let graph = commit.graph {
-                    CommitGraphCell(row: graph, lanes: model.graphLanes)
-                }
-                Text(commit.shortHash)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Text(commit.subject)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer()
+        HStack(spacing: 6) {
+            if let graph = commit.graph {
+                CommitGraphCell(row: graph, lanes: model.graphLanes)
             }
-            .frame(height: CommitGraphCell.rowHeight)
-            .contentShape(Rectangle())
+            Text(commit.subject)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer()
         }
-        .buttonStyle(.plain)
+        .frame(height: CommitGraphCell.rowHeight)
+        .help(commit.shortHash)
         // The graph's lines run from one row's edge to the next's.
         .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
-        .listRowBackground(RowHighlight(isSelected: model.selection == .commit(hash: commit.hash)))
+        .tag(SidebarItem.commit(commit.hash))
     }
 
     private var commitBar: some View {
@@ -449,7 +476,6 @@ struct SidebarHeader<Tab: Hashable, Accessory: View>: View {
             Spacer()
             accessory
         }
-        .padding(.top, 10)
         .padding(.bottom, 2)
     }
 
@@ -613,16 +639,21 @@ struct TreeDisclosure: View {
         Spacer()
             .frame(width: CGFloat(depth) * 16)
 
-        Group {
-            if isDir {
-                Button(action: onToggle) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+        if isDir {
+            Button(action: onToggle) {
+                // The glyph alone is too small to hit, and a near miss lands on the row instead.
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12, height: 20)
+                    .padding(.horizontal, 4)
+                    .contentShape(Rectangle())
+                    .padding(.horizontal, -4)
             }
+            .buttonStyle(.plain)
+        } else {
+            Color.clear
+                .frame(width: 12, height: 1)
         }
-        .frame(width: 12)
     }
 }

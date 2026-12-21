@@ -8,7 +8,7 @@ struct CommitHeaderView: View {
         let commit = detail.commit
         let date = Date(timeIntervalSince1970: TimeInterval(commit.timestamp))
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(commit.shortHash) · \(commit.subject)")
+            Text(commit.subject)
                 .font(.title3.weight(.semibold))
                 .lineLimit(2)
                 .textSelection(.enabled)
@@ -57,7 +57,7 @@ struct CommitHeaderView: View {
 
             if let body = messageBody, !body.isEmpty {
                 ScrollView {
-                    Text(body)
+                    Text(Self.markdown(body))
                         .font(.callout)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -72,6 +72,16 @@ struct CommitHeaderView: View {
         .padding(.bottom, 8)
     }
 
+    /// A message's inline Markdown, such as `code`, emphasis and links, keeping its line breaks:
+    /// git messages are hard-wrapped, and block parsing would join their lines and list items.
+    /// Text that isn't valid Markdown shows as it is.
+    private static func markdown(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+
     /// The message after its subject line, which the header already shows.
     private var messageBody: String? {
         guard let message = detail.message else { return nil }
@@ -84,25 +94,34 @@ struct CommitFilesView: View {
     let detail: CommitDetail
     let onSelect: (Data?) -> Void
     let onToggleDirectory: (Data) -> Void
+    @State private var filesExpanded = true
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 2) {
-                rowButton(isSelected: detail.selectedPath == nil, action: { onSelect(nil) }) {
+                rowButton(isSelected: detail.selectedPath == nil, action: {
+                    onSelect(nil)
+                    filesExpanded.toggle()
+                }) {
+                    TreeDisclosure(depth: 0, isDir: true, isExpanded: filesExpanded) {
+                        filesExpanded.toggle()
+                    }
                     Image(systemName: "doc.on.doc")
                         .foregroundStyle(.secondary)
                         .frame(width: 16)
                     Text(allChangesTitle)
                 }
 
-                if let files = detail.files {
-                    ForEach(files.rows, id: \.path) { row in
-                        treeRow(row)
+                if filesExpanded {
+                    if let files = detail.files {
+                        ForEach(files.rows, id: \.path) { row in
+                            treeRow(row)
+                        }
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                            .padding(4)
                     }
-                } else {
-                    ProgressView()
-                        .controlSize(.small)
-                        .padding(4)
                 }
             }
             .padding(.horizontal, 12)
@@ -119,7 +138,7 @@ struct CommitFilesView: View {
 
     private func treeRow(_ row: FfiCommitFileRow) -> some View {
         rowButton(isSelected: detail.selectedPath == row.path, action: { onSelect(row.path) }) {
-            TreeDisclosure(depth: row.depth, isDir: row.isDir, isExpanded: row.isExpanded) {
+            TreeDisclosure(depth: row.depth + 1, isDir: row.isDir, isExpanded: row.isExpanded) {
                 onToggleDirectory(row.path)
             }
             if row.isDir {

@@ -5,7 +5,6 @@ import Observation
 enum Selection: Hashable {
     case file(path: Data, staged: Bool)
     case commit(hash: String)
-    case branch(name: String)
 }
 
 struct CommitDetail {
