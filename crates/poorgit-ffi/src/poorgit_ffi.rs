@@ -18,6 +18,7 @@ use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
     CommitChanges, DiffSide, File, Head, LineCounts, Repo, UpstreamStatus, short_hash,
+    short_ref_name,
 };
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
@@ -159,6 +160,19 @@ pub struct FfiCommitFiles {
     /// How many files the commit changes, collapsed directories' included.
     pub file_count: u32,
     pub rows: Vec<FfiCommitFileRow>,
+}
+
+/// How a branch has moved on from the main branch it came from, and the files it changes since
+/// they split, as a commit's files with the merge base as the parent.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiBranchComparison {
+    /// The main branch's short name, such as `main` or `origin/main`.
+    pub main: String,
+    pub merge_base: String,
+    pub tip: String,
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: FfiCommitFiles,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -387,6 +401,11 @@ pub enum FfiCommand {
     LoadCommitLineCounts {
         hash: String,
     },
+    /// Compares local branch `name` with the main branch it came from, whose files
+    /// `DiffCommit` and `DiffCommitFile` then diff, from the merge base to the branch.
+    CompareBranch {
+        name: String,
+    },
     DiffFile {
         path: BString,
         staged: bool,
@@ -466,6 +485,11 @@ pub enum FfiEvent {
     CommitFilesLoaded {
         files: FfiCommitFiles,
     },
+    /// Local branch `branch` compared with its main branch, `None` without one.
+    BranchCompared {
+        branch: String,
+        comparison: Option<FfiBranchComparison>,
+    },
     Failed {
         message: String,
     },
@@ -492,6 +516,7 @@ struct BridgeState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FilesWanted {
     Commit(String),
+    Branch(String),
 }
 
 impl BridgeState {
@@ -512,14 +537,18 @@ impl BridgeState {
     }
 
     fn commit_files_loaded(&self) -> Option<FfiEvent> {
+        let files = self.projected_commit_files()?;
+        Some(FfiEvent::CommitFilesLoaded { files })
+    }
+
+    fn projected_commit_files(&self) -> Option<FfiCommitFiles> {
         let commit_files = self.commit_files.as_ref()?;
         let line_counts = self
             .commit_line_counts
             .as_ref()
             .filter(|line_counts| line_counts.hash == commit_files.hash)
             .map(|line_counts| &line_counts.counts);
-        let files = project_commit_files(commit_files, line_counts);
-        Some(FfiEvent::CommitFilesLoaded { files })
+        Some(project_commit_files(commit_files, line_counts))
     }
 
     fn set_commit_files(&mut self, hash: String, changes: CommitChanges) {
@@ -633,6 +662,10 @@ impl CoreSession {
             FfiCommand::LoadCommitFiles { hash } => {
                 lock(&self.state).files_wanted = Some(FilesWanted::Commit(hash.clone()));
                 self.session.send(Command::LoadCommitFiles(hash))
+            }
+            FfiCommand::CompareBranch { name } => {
+                lock(&self.state).files_wanted = Some(FilesWanted::Branch(name.clone()));
+                self.session.send(Command::CompareBranch(name))
             }
             FfiCommand::LoadCommitLineCounts { hash } => {
                 self.session.send(Command::LoadCommitLineCounts(hash))
@@ -906,6 +939,47 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                 None
             }
         }
+        Event::BranchCompared {
+            branch,
+            result: Ok(compared),
+        } => {
+            let mut guard = lock(state);
+            if guard.files_wanted != Some(FilesWanted::Branch(branch.clone())) {
+                return None;
+            }
+            let Some(compared) = compared else {
+                guard.commit_files = None;
+                return Some(FfiEvent::BranchCompared {
+                    branch,
+                    comparison: None,
+                });
+            };
+            let comparison = compared.comparison;
+            // A refresh compares again, and keeps the directories collapsed unless an end moved.
+            let unmoved = guard.commit_files.as_ref().is_some_and(|commit_files| {
+                commit_files.hash == comparison.tip
+                    && commit_files.parent.as_ref() == Some(&comparison.merge_base)
+            });
+            if !unmoved {
+                guard.set_commit_files(comparison.tip.clone(), compared.changes);
+            }
+            guard.commit_line_counts = Some(CommitLineCounts {
+                hash: comparison.tip.clone(),
+                counts: compared.line_counts,
+            });
+            let files = guard.projected_commit_files()?;
+            Some(FfiEvent::BranchCompared {
+                branch,
+                comparison: Some(FfiBranchComparison {
+                    main: short_ref_name(&comparison.main).to_owned(),
+                    merge_base: comparison.merge_base,
+                    tip: comparison.tip,
+                    ahead: comparison.ahead as u32,
+                    behind: comparison.behind as u32,
+                    files,
+                }),
+            })
+        }
         Event::Refreshed(Err(error))
         | Event::Staged(Err(error))
         | Event::Rendered {
@@ -918,6 +992,9 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Err(error), ..
         }
         | Event::CommitLineCountsLoaded {
+            result: Err(error), ..
+        }
+        | Event::BranchCompared {
             result: Err(error), ..
         } => Some(FfiEvent::Failed { message: error }),
         Event::ConflictsResolved(_)
