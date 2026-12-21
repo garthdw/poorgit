@@ -9,6 +9,10 @@ weight: 20
 
 `v`, or shift and an arrow, selects a range of files and directories, as in the commits panel. Only staging, discarding and editing act on several; enter, opening and the merge conflict options, which lazygit offers for several files too, refuse a range. A refresh, or collapsing or expanding directories, ends a range that would then select other files, so that nothing is done to one that wasn't chosen.
 
+## A directory's diff
+
+The unstaged diff of a directory shows its untracked files as new files, where lazygit's `git diff -- <directory>` leaves them out. git has no diff of both, so `Commands::unstaged_diff_command` copies the index, adds the untracked files to the copy with `--intent-to-add`, and diffs against the copy through `GIT_INDEX_FILE`. The repository's own index isn't touched. The copy goes once the render stops, as the core keeps it beside the render (`render::Running`). A file's diff needs no copy, nor does a directory without untracked files.
+
 ## Staging
 
 `space` stages the selected files and directories, or unstages them once they have nothing left to stage, and `a` does so for every file shown, as lazygit's. It works for what the diff can't stage: untracked files in a directory, and binary, empty and mode-only changes. Conflicts that aren't resolved are refused. Repositories inside this one are left out, and of a submodule, only a new commit can be staged.

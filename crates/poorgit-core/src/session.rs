@@ -3145,6 +3145,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn renders_a_directorys_untracked_files_with_its_changes() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        std::fs::create_dir(dir.path().join("dir"))?;
+        std::fs::write(dir.path().join("dir/new"), "untracked line\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let request = DiffRequest {
+            path: "dir".into(),
+            paths: ["dir".into()].into(),
+            source: render::Source::Side(DiffSide::Unstaged),
+            renderer: None,
+            columns: 80,
+            rows: 20,
+            context: 3,
+            ignore_whitespace: false,
+        };
+        session.send(Command::Render {
+            slot: 0,
+            request: request.clone(),
+            rows_wanted: usize::MAX,
+        });
+        let mut text = String::new();
+        loop {
+            if let Event::Rendered {
+                slot: 0,
+                request: of,
+                update,
+            } = next(&mut events).await?
+                && of == request
+            {
+                let update = update.map_err(anyhow::Error::msg)?;
+                text.extend(update.rows.iter().map(|row| format!("{}\n", row.text)));
+                if update.done {
+                    break;
+                }
+            }
+        }
+        assert!(text.contains("+untracked line"), "{text}");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dropping_the_session_stops_a_paused_render() -> Result<()> {
         let old: String = (1..=500).map(|line| format!("{line}\n")).collect();
         let new: String = (1..=500).map(|line| format!("line {line}\n")).collect();

@@ -265,6 +265,32 @@ fn git_behind_shim() -> Option<OsString> {
     (found.status.success() && Path::new(git).is_file()).then(|| git.to_owned())
 }
 
+/// A copy of a repository's index, for a command that mustn't change the real one, deleted when
+/// dropped.
+#[derive(Debug)]
+pub struct IndexCopy {
+    directory: tempfile::TempDir,
+}
+
+impl IndexCopy {
+    fn new(workdir: &Path) -> Result<Self> {
+        let copy = Self {
+            directory: tempfile::tempdir().context("couldn't make a directory")?,
+        };
+        let index = GitCommand::new(workdir, ["rev-parse", "--git-path", "index"]).read()?;
+        let index = workdir.join(gix::path::from_bstr(index.trim_end().as_bstr())?);
+        // A repository without commits may have no index yet, which git starts afresh.
+        if index.is_file() {
+            std::fs::copy(&index, copy.path()).context("couldn't copy the index")?;
+        }
+        Ok(copy)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.directory.path().join("index")
+    }
+}
+
 /// A git command to run in the working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitCommand {
@@ -1462,6 +1488,54 @@ impl Commands {
         self.command_on_paths(args, paths)
     }
 
+    /// The `git diff` of `paths`' unstaged changes, as `diff_command` gives it, but showing the
+    /// untracked files in a directory among them as new files, which `git diff` alone leaves out
+    /// and lazygit doesn't show. It reads a copy of the index that intends to add them, which has
+    /// to outlive the command's run.
+    pub fn unstaged_diff_command(
+        &self,
+        paths: &[&BStr],
+        options: &DiffOptions,
+    ) -> Result<(GitCommand, Option<IndexCopy>)> {
+        let mut command = self.diff_command(paths, DiffSide::Unstaged, options)?;
+        let mut directories = Vec::new();
+        for path in paths {
+            if discard::is_directory(&self.workdir.join(gix::path::from_bstr(*path)?)) {
+                directories.push(*path);
+            }
+        }
+        if directories.is_empty() {
+            return Ok((command, None));
+        }
+        let args = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        let listed = self
+            .command_on_paths(args.map(OsString::from).to_vec(), &directories)?
+            .read()?;
+        let untracked: Vec<&BStr> = listed
+            .split_str("\0")
+            .filter(|path| !path.is_empty())
+            .map(ByteSlice::as_bstr)
+            .collect();
+        if untracked.is_empty() {
+            return Ok((command, None));
+        }
+        let index = IndexCopy::new(&self.workdir)?;
+        let index_file = (
+            "GIT_INDEX_FILE".to_owned(),
+            index
+                .path()
+                .to_str()
+                .context("a temporary path isn't UTF-8")?
+                .to_owned(),
+        );
+        let args = ["add", "--intent-to-add", "--"];
+        let mut intend = self.command_on_paths(args.map(OsString::from).to_vec(), &untracked)?;
+        intend.env.push(index_file.clone());
+        intend.read()?;
+        command.env.push(index_file);
+        Ok((command, Some(index)))
+    }
+
     /// What stands in for the diff of the untracked directory at `path`, which git has none of:
     /// the status of the repository it is, as lazygit's `NestedRepositoryStatusCmdObj`, or the
     /// files in it, as its `UntrackedFilesCmdObj`. None if there is no directory.
@@ -2590,6 +2664,43 @@ mod tests {
         );
         let untracked = diff("new", DiffSide::Untracked)?;
         assert!(untracked.contains("untracked"), "{untracked}");
+        Ok(())
+    }
+
+    #[test]
+    fn diffs_a_directorys_untracked_files_as_new_ones_without_touching_the_index() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        scratch.write("dir/a", "one\n")?;
+        scratch.commit_all("one")?;
+        scratch.write("dir/a", "changed\n")?;
+        scratch.write("dir/sub/new", "untracked\n")?;
+        scratch.write("other", "elsewhere\n")?;
+        let commands = Repo::open(scratch.path())?.commands();
+        let diff = |path: &str| -> Result<(String, bool)> {
+            let paths = [path.as_bytes().as_bstr()];
+            let (command, index) =
+                commands.unstaged_diff_command(&paths, &diff_options().plain())?;
+            let output = command.std_command().output()?;
+            Ok((output.stdout.to_str_lossy().into_owned(), index.is_some()))
+        };
+
+        let (directory, copied) = diff("dir")?;
+        assert!(directory.contains("+changed"), "{directory}");
+        assert!(
+            directory.contains("new file mode") && directory.contains("+untracked"),
+            "{directory}"
+        );
+        assert!(!directory.contains("elsewhere"), "{directory}");
+        assert!(copied, "the index copy outlives the command");
+        assert_eq!(
+            git(scratch.path(), &["status", "--porcelain"])?,
+            " M dir/a\n?? dir/sub/\n?? other\n",
+            "the repository's own index is untouched"
+        );
+
+        let (file, copied) = diff("dir/a")?;
+        assert!(file.contains("+changed"), "{file}");
+        assert!(!copied, "a tracked file needs no index of its own");
         Ok(())
     }
 

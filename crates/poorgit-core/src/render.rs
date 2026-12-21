@@ -11,7 +11,7 @@ use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::Commands;
 use poorgit_git::bstr::{BStr, BString};
-use poorgit_git::{DiffOptions, DiffSide};
+use poorgit_git::{DiffOptions, DiffSide, IndexCopy};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::{
     Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
@@ -118,7 +118,13 @@ pub(crate) struct Renders {
 #[derive(Default)]
 struct RenderSlot {
     generation: u64,
-    current: Option<Render>,
+    current: Option<Running>,
+}
+
+/// A render, and the index copy its git command reads, if any, which goes once it stops.
+pub(crate) struct Running {
+    render: Render,
+    _index: Option<IndexCopy>,
 }
 
 impl Renders {
@@ -131,7 +137,7 @@ impl Renders {
     }
 
     /// Stores `render` in `slot` if no newer render has started since `generation`.
-    pub(crate) fn install(&mut self, slot: usize, generation: u64, render: Render) {
+    pub(crate) fn install(&mut self, slot: usize, generation: u64, render: Running) {
         let entry = self.slots.entry(slot).or_default();
         if entry.generation == generation {
             entry.current = Some(render);
@@ -145,7 +151,7 @@ impl Renders {
             .get(&slot)
             .and_then(|entry| entry.current.as_ref())
         {
-            render.read_until(rows);
+            render.render.read_until(rows);
         }
     }
 
@@ -167,7 +173,7 @@ pub(crate) fn start_render(
     rows_wanted: usize,
     on_update: impl Fn(Result<Update, String>) + Clone + Send + 'static,
     on_notice: impl FnOnce(String),
-) -> Result<Render> {
+) -> Result<Running> {
     let renderer = request
         .renderer
         .and_then(|index| git.diff_renderers.get(index));
@@ -178,7 +184,10 @@ pub(crate) fn start_render(
             ignore_whitespace: request.ignore_whitespace,
             ..diff_options(renderer, git)
         };
-        match &request.source {
+        let command = match &request.source {
+            Source::Side(DiffSide::Unstaged) => {
+                return commands.unstaged_diff_command(&paths, &options);
+            }
             Source::Side(side) => {
                 let directory = match side {
                     DiffSide::Untracked => {
@@ -187,20 +196,21 @@ pub(crate) fn start_render(
                     DiffSide::Unstaged | DiffSide::Staged => None,
                 };
                 match directory {
-                    Some(command) => Ok(command),
-                    None => commands.diff_command(&paths, *side, &options),
+                    Some(command) => command,
+                    None => commands.diff_command(&paths, *side, &options)?,
                 }
             }
-            Source::Commit(hash) => commands.show_command(hash, &paths, &options),
-            Source::Log { branch, .. } => Ok(commands.branch_log_command(branch)),
-            Source::Stash(index) => Ok(commands.stash_show_command(*index, &options)),
+            Source::Commit(hash) => commands.show_command(hash, &paths, &options)?,
+            Source::Log { branch, .. } => commands.branch_log_command(branch),
+            Source::Stash(index) => commands.stash_show_command(*index, &options),
             Source::CommitFile { hash, parent } => {
-                commands.commit_diff_command(hash, parent.as_deref(), &paths, &options)
+                commands.commit_diff_command(hash, parent.as_deref(), &paths, &options)?
             }
             Source::CommitRange { parent, last, .. } => {
-                Ok(commands.range_diff_command(parent.as_deref(), last, &options))
+                commands.range_diff_command(parent.as_deref(), last, &options)
             }
-        }
+        };
+        Ok((command, None))
     };
     // As lazygit's `PrefixForWidth`, a rule under a log's header spans the pane.
     let prefix = match &request.source {
@@ -210,16 +220,20 @@ pub(crate) fn start_render(
         } => format!("{header}\r\n{}\r\n", "─".repeat(values.width.into())).into_bytes(),
         _ => Vec::new(),
     };
-    let start = |command, renderer| {
+    let start = |(command, index), renderer| {
         let on_update = on_update.clone();
-        Render::start(
+        let render = Render::start(
             command,
             prefix.clone(),
             renderer,
             values,
             rows_wanted,
             move |update: Result<Update>| on_update(update.map_err(error_text)),
-        )
+        )?;
+        Ok(Running {
+            render,
+            _index: index,
+        })
     };
     match start(command(renderer)?, renderer) {
         // As lazygit does, git's own diff stands in for a renderer whose command can't be used.
