@@ -3,6 +3,7 @@
 //! Owns the Tokio runtime and a core-side projection of `Snapshot` + `FileTree`
 //! so the frontend stays a thin view over ready-to-render rows.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,11 +11,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config as config;
 use poorgit_core::{
-    Command, DiffRequest, Event, FetchTimes, Session, Settings, Snapshot, Source, todo_count,
+    Command, DiffRequest, Event, FetchTimes, Pipe, PipeKind, Session, Settings, Snapshot, Source,
+    commit_cell, todo_count,
 };
 use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
-use poorgit_git::{DiffSide, File, Head, Repo, UpstreamStatus, short_hash};
+use poorgit_git::{
+    CommitChanges, DiffSide, File, Head, LineCounts, Repo, UpstreamStatus, short_hash,
+    short_ref_name,
+};
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -74,7 +79,57 @@ pub struct FfiCommit {
     pub timestamp: i64,
     pub subject: String,
     pub tags: Vec<String>,
-    pub graph_prefix: String,
+    /// `None` for a todo of the rebase under way, which the graph leaves out.
+    pub graph: Option<FfiGraphRow>,
+    /// Whole hashes, the first parent first.
+    pub parents: Vec<String>,
+}
+
+/// A commit's row of the commit graph, in cells counted from the left.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiGraphRow {
+    pub commit_cell: u32,
+    pub is_merge: bool,
+    pub pipes: Vec<FfiPipe>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiPipe {
+    pub kind: PipeKind,
+    pub start_cell: u32,
+    pub end_cell: u32,
+    /// Whether it is the line into the first commit, which starts at no commit.
+    pub into_first_commit: bool,
+    /// Whether it leads from a root commit to the empty tree, which has no line.
+    pub leads_to_empty_tree: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PipeKind {
+    Terminates,
+    Starts,
+    Continues,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRemote {
+    pub name: String,
+    pub url: String,
+    pub branches: Vec<FfiRemoteBranch>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRemoteBranch {
+    /// Its name on the remote, such as `main`.
+    pub name: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiTag {
+    pub name: String,
+    pub hash: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -89,6 +144,14 @@ pub struct FfiCommitFileRow {
     /// For display alone, as the frontend doesn't send it back.
     pub previous_path: Option<String>,
     pub status: String,
+    /// `None` for a directory, a binary file, or until the counts are loaded.
+    pub line_counts: Option<FfiLineCounts>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiLineCounts {
+    pub added: u64,
+    pub deleted: u64,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -99,18 +162,38 @@ pub struct FfiCommitFiles {
     pub rows: Vec<FfiCommitFileRow>,
 }
 
+/// How a branch has moved on from the main branch it came from, and the files it changes since
+/// they split, as a commit's files with the merge base as the parent.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiBranchComparison {
+    /// The main branch's short name, such as `main` or `origin/main`.
+    pub main: String,
+    pub merge_base: String,
+    pub tip: String,
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: FfiCommitFiles,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiFiles {
+    /// How many files have changes, collapsed directories' included.
+    pub file_count: u32,
+    pub rows: Vec<FfiFileRow>,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiSnapshot {
     pub branch_name: String,
     pub head_hash: String,
     pub is_detached: bool,
-    pub operation: Option<String>,
-    /// How many files have changes, collapsed directories' included.
-    pub file_count: u32,
-    pub files: Vec<FfiFileRow>,
+    pub operation: Option<Operation>,
+    pub files: FfiFiles,
     pub branches: Vec<FfiBranch>,
     pub commits: Vec<FfiCommit>,
     pub has_more_commits: bool,
+    pub remotes: Vec<FfiRemote>,
+    pub tags: Vec<FfiTag>,
 }
 
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -315,14 +398,25 @@ pub enum FfiCommand {
     LoadCommitFiles {
         hash: String,
     },
+    LoadCommitLineCounts {
+        hash: String,
+    },
+    /// Compares local branch `name` with the main branch it came from, whose files
+    /// `DiffCommit` and `DiffCommitFile` then diff, from the merge base to the branch.
+    CompareBranch {
+        name: String,
+    },
     DiffFile {
         path: BString,
         staged: bool,
         columns: u16,
         rows: u16,
     },
+    /// Diffs every file of commit `hash` against its first parent, `None` for a root commit,
+    /// without `git show`'s header, which the frontend shows itself.
     DiffCommit {
         hash: String,
+        parent: Option<String>,
         columns: u16,
         rows: u16,
     },
@@ -353,9 +447,12 @@ pub enum FfiCommand {
 /// `failure: Option<E>`; one with a value to give is sent only on success, and `Failed` otherwise.
 #[derive(Debug, uniffi::Enum)]
 pub enum FfiEvent {
-    /// The repository's state, sent again when a files tree changes shape.
     Refreshed {
         snapshot: FfiSnapshot,
+    },
+    /// The working tree's files, sent again when their tree changes shape.
+    FilesChanged {
+        files: FfiFiles,
     },
     Started {
         action: String,
@@ -388,6 +485,11 @@ pub enum FfiEvent {
     CommitFilesLoaded {
         files: FfiCommitFiles,
     },
+    /// Local branch `branch` compared with its main branch, `None` without one.
+    BranchCompared {
+        branch: String,
+        comparison: Option<FfiBranchComparison>,
+    },
     Failed {
         message: String,
     },
@@ -399,21 +501,67 @@ pub trait SessionListener: Send + Sync {
 }
 
 struct BridgeState {
+    /// The latest refresh's, but for its files, which `tree` holds.
     snapshot: Option<Snapshot>,
     tree: FileTree,
     /// The latest commit whose files were loaded.
     commit_files: Option<CommitFiles>,
+    /// The latest commit whose line counts were loaded, which may come before or after its files.
+    commit_line_counts: Option<CommitLineCounts>,
+    /// Whose files the frontend asked for last, as commands run at once and can answer out of
+    /// order: an older answer would replace the files that `DiffCommitFile` diffs.
+    files_wanted: Option<FilesWanted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FilesWanted {
+    Commit(String),
+    Branch(String),
 }
 
 impl BridgeState {
-    fn refreshed(&self) -> Option<FfiEvent> {
-        let snapshot = project_snapshot(self.snapshot.as_ref()?, &self.tree);
-        Some(FfiEvent::Refreshed { snapshot })
+    fn new() -> Self {
+        Self {
+            snapshot: None,
+            tree: FileTree::new(tree_options()),
+            commit_files: None,
+            commit_line_counts: None,
+            files_wanted: None,
+        }
+    }
+
+    fn files_changed(&self) -> Option<FfiEvent> {
+        self.snapshot.as_ref().map(|_| FfiEvent::FilesChanged {
+            files: project_files(&self.tree),
+        })
     }
 
     fn commit_files_loaded(&self) -> Option<FfiEvent> {
-        let files = project_commit_files(self.commit_files.as_ref()?);
+        let files = self.projected_commit_files()?;
         Some(FfiEvent::CommitFilesLoaded { files })
+    }
+
+    fn projected_commit_files(&self) -> Option<FfiCommitFiles> {
+        let commit_files = self.commit_files.as_ref()?;
+        let line_counts = self
+            .commit_line_counts
+            .as_ref()
+            .filter(|line_counts| line_counts.hash == commit_files.hash)
+            .map(|line_counts| &line_counts.counts);
+        Some(project_commit_files(commit_files, line_counts))
+    }
+
+    fn set_commit_files(&mut self, hash: String, changes: CommitChanges) {
+        let mut tree = FileTree::new(TreeOptions {
+            show_tree: self.tree.show_tree(),
+            ..tree_options()
+        });
+        tree.set_files(changes.files);
+        self.commit_files = Some(CommitFiles {
+            hash,
+            parent: changes.parent,
+            tree,
+        });
     }
 }
 
@@ -424,9 +572,14 @@ struct CommitFiles {
     tree: FileTree,
 }
 
+struct CommitLineCounts {
+    hash: String,
+    counts: BTreeMap<BString, Option<LineCounts>>,
+}
+
 #[derive(uniffi::Object)]
 pub struct CoreSession {
-    // Keep the Tokio runtime alive for the session's auto-refresh/auto-fetch timers.
+    // Keep the Tokio runtime alive: the session runs its timers and commands on it.
     _runtime: Runtime,
     session: Session,
     state: Arc<Mutex<BridgeState>>,
@@ -452,11 +605,7 @@ impl CoreSession {
             .map_err(|error| FfiError::Message(format!("{error:#}")))?;
 
         let listener: Arc<dyn SessionListener> = Arc::from(listener);
-        let state = Arc::new(Mutex::new(BridgeState {
-            snapshot: None,
-            commit_files: None,
-            tree: FileTree::new(tree_options()),
-        }));
+        let state = Arc::new(Mutex::new(BridgeState::new()));
 
         let settings = Settings {
             features: config::Features {
@@ -501,16 +650,26 @@ impl CoreSession {
 impl CoreSession {
     fn dispatch(&self, command: FfiCommand) -> Result<(), String> {
         match command {
-            FfiCommand::Refresh => self.send_core(Command::Refresh),
-            FfiCommand::LoadAllCommits => self.send_core(Command::LoadAllCommits),
+            FfiCommand::Refresh => self.session.send(Command::Refresh),
+            FfiCommand::LoadAllCommits => self.session.send(Command::LoadAllCommits),
             FfiCommand::ToggleStaged { path } => self.toggle_staged(path)?,
-            FfiCommand::StageAll => self.send_core(Command::StageAll),
-            FfiCommand::Branch { op } => self.send_core(Command::Branch(op)),
-            FfiCommand::Commit { op } => self.send_core(Command::Commit(op)),
+            FfiCommand::StageAll => self.session.send(Command::StageAll),
+            FfiCommand::Branch { op } => self.session.send(Command::Branch(op)),
+            FfiCommand::Commit { op } => self.session.send(Command::Commit(op)),
             FfiCommand::LoadCommitMessage { hash } => {
-                self.send_core(Command::LoadCommitMessage(hash));
+                self.session.send(Command::LoadCommitMessage(hash));
             }
-            FfiCommand::LoadCommitFiles { hash } => self.send_core(Command::LoadCommitFiles(hash)),
+            FfiCommand::LoadCommitFiles { hash } => {
+                lock(&self.state).files_wanted = Some(FilesWanted::Commit(hash.clone()));
+                self.session.send(Command::LoadCommitFiles(hash))
+            }
+            FfiCommand::CompareBranch { name } => {
+                lock(&self.state).files_wanted = Some(FilesWanted::Branch(name.clone()));
+                self.session.send(Command::CompareBranch(name))
+            }
+            FfiCommand::LoadCommitLineCounts { hash } => {
+                self.session.send(Command::LoadCommitLineCounts(hash))
+            }
             FfiCommand::DiffFile {
                 path,
                 staged,
@@ -519,12 +678,13 @@ impl CoreSession {
             } => self.diff_file(path, staged, columns, rows)?,
             FfiCommand::DiffCommit {
                 hash,
+                parent,
                 columns,
                 rows,
             } => self.render(
                 BString::default(),
                 Arc::from([]),
-                Source::Commit(hash),
+                Source::CommitFile { hash, parent },
                 columns,
                 rows,
             ),
@@ -534,11 +694,11 @@ impl CoreSession {
                 columns,
                 rows,
             } => self.diff_commit_file(hash, path, columns, rows)?,
-            FfiCommand::ReadDiff { rows } => self.send_core(Command::ReadRender {
+            FfiCommand::ReadDiff { rows } => self.session.send(Command::ReadRender {
                 slot: DIFF_SLOT,
                 rows: rows as usize,
             }),
-            FfiCommand::StopDiff => self.send_core(Command::StopRender(DIFF_SLOT)),
+            FfiCommand::StopDiff => self.session.send(Command::StopRender(DIFF_SLOT)),
             FfiCommand::ToggleTreeView => self.toggle_tree_view(),
             FfiCommand::ToggleDirectory { path } => self.toggle_directory(path),
             FfiCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
@@ -557,7 +717,7 @@ impl CoreSession {
         if files.is_empty() {
             return Err("file not found in current status".into());
         }
-        self.send_core(Command::ToggleStaged(files));
+        self.session.send(Command::ToggleStaged(files));
         Ok(())
     }
 
@@ -568,7 +728,7 @@ impl CoreSession {
             if let Some(commit_files) = &mut guard.commit_files {
                 commit_files.tree.toggle_show_tree();
             }
-            [guard.refreshed(), guard.commit_files_loaded()]
+            [guard.files_changed(), guard.commit_files_loaded()]
         };
         for event in events.into_iter().flatten() {
             self.listener.on_event(event);
@@ -579,7 +739,7 @@ impl CoreSession {
         let event = {
             let mut guard = lock(&self.state);
             toggle_collapsed_at(&mut guard.tree, path.as_bstr());
-            guard.refreshed()
+            guard.files_changed()
         };
         if let Some(event) = event {
             self.listener.on_event(event);
@@ -656,19 +816,11 @@ impl CoreSession {
             context: self.diff_context,
             ignore_whitespace: false,
         };
-        self.send_core(Command::Render {
+        self.session.send(Command::Render {
             slot: DIFF_SLOT,
             request,
             rows_wanted: usize::from(rows) * 4,
         });
-    }
-
-    fn send_core(&self, command: Command) {
-        // `Session::send` spawns directly via `tokio::task::spawn_blocking`,
-        // so non-Tokio caller threads (such as Swift's main thread) must enter
-        // the owned runtime first.
-        let _guard = self._runtime.enter();
-        self.session.send(command);
     }
 }
 
@@ -723,10 +875,12 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                     .snapshot
                     .as_ref()
                     .is_some_and(|shown| shows_the_same(shown, &snapshot));
-            // The tree holds the files from here; the snapshot keeps the rest.
             guard.tree.set_files(files);
+            let event = (!unchanged).then(|| FfiEvent::Refreshed {
+                snapshot: project_snapshot(&snapshot, &guard.tree),
+            });
             guard.snapshot = Some(*snapshot);
-            if unchanged { None } else { guard.refreshed() }
+            event
         }
         Event::Started(action) => Some(FfiEvent::Started {
             action: action.to_owned(),
@@ -760,17 +914,71 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Ok(changes),
         } => {
             let mut guard = lock(state);
-            let mut tree = FileTree::new(TreeOptions {
-                show_tree: guard.tree.show_tree(),
-                ..tree_options()
-            });
-            tree.set_files(changes.files);
-            guard.commit_files = Some(CommitFiles {
-                hash,
-                parent: changes.parent,
-                tree,
-            });
+            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
+                return None;
+            }
+            guard.set_commit_files(hash, changes);
             guard.commit_files_loaded()
+        }
+        Event::CommitLineCountsLoaded {
+            hash,
+            result: Ok(counts),
+        } => {
+            let mut guard = lock(state);
+            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
+                return None;
+            }
+            let shown = guard
+                .commit_files
+                .as_ref()
+                .is_some_and(|commit_files| commit_files.hash == hash);
+            guard.commit_line_counts = Some(CommitLineCounts { hash, counts });
+            if shown {
+                guard.commit_files_loaded()
+            } else {
+                None
+            }
+        }
+        Event::BranchCompared {
+            branch,
+            result: Ok(compared),
+        } => {
+            let mut guard = lock(state);
+            if guard.files_wanted != Some(FilesWanted::Branch(branch.clone())) {
+                return None;
+            }
+            let Some(compared) = compared else {
+                guard.commit_files = None;
+                return Some(FfiEvent::BranchCompared {
+                    branch,
+                    comparison: None,
+                });
+            };
+            let comparison = compared.comparison;
+            // A refresh compares again, and keeps the directories collapsed unless an end moved.
+            let unmoved = guard.commit_files.as_ref().is_some_and(|commit_files| {
+                commit_files.hash == comparison.tip
+                    && commit_files.parent.as_ref() == Some(&comparison.merge_base)
+            });
+            if !unmoved {
+                guard.set_commit_files(comparison.tip.clone(), compared.changes);
+            }
+            guard.commit_line_counts = Some(CommitLineCounts {
+                hash: comparison.tip.clone(),
+                counts: compared.line_counts,
+            });
+            let files = guard.projected_commit_files()?;
+            Some(FfiEvent::BranchCompared {
+                branch,
+                comparison: Some(FfiBranchComparison {
+                    main: short_ref_name(&comparison.main).to_owned(),
+                    merge_base: comparison.merge_base,
+                    tip: comparison.tip,
+                    ahead: comparison.ahead as u32,
+                    behind: comparison.behind as u32,
+                    files,
+                }),
+            })
         }
         Event::Refreshed(Err(error))
         | Event::Staged(Err(error))
@@ -781,6 +989,12 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Err(error), ..
         }
         | Event::CommitFilesLoaded {
+            result: Err(error), ..
+        }
+        | Event::CommitLineCountsLoaded {
+            result: Err(error), ..
+        }
+        | Event::BranchCompared {
             result: Err(error), ..
         } => Some(FfiEvent::Failed { message: error }),
         Event::ConflictsResolved(_)
@@ -822,6 +1036,8 @@ fn shows_the_same(old: &Snapshot, new: &Snapshot) -> bool {
         && old.commits.commits == new.commits.commits
         && old.commit_limit == new.commit_limit
         && old.operation == new.operation
+        && old.remotes == new.remotes
+        && old.tags == new.tags
 }
 
 fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
@@ -838,7 +1054,118 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
         Head::Detached(hash) => (format!("HEAD ({hash})"), hash.clone(), true),
     };
 
-    let files = tree
+    let branches = snapshot
+        .branches
+        .iter()
+        .map(|branch| {
+            let (upstream_name, ahead, behind) = match &branch.upstream {
+                Some(upstream) => {
+                    let (ahead, behind) = match upstream.status {
+                        UpstreamStatus::Tracking { ahead, behind } => (ahead as u32, behind as u32),
+                        UpstreamStatus::Gone | UpstreamStatus::NotStored => (0, 0),
+                    };
+                    (Some(upstream.reference.clone()), ahead, behind)
+                }
+                None => (None, 0, 0),
+            };
+            FfiBranch {
+                name: branch.name.clone(),
+                hash: branch.hash.clone(),
+                is_head: branch.head,
+                is_detached: branch.detached,
+                upstream_name,
+                ahead,
+                behind,
+            }
+        })
+        .collect();
+
+    // The graph's rows are the commits' after the rebase's todos.
+    let todos = todo_count(&snapshot.commits.commits);
+    let commits = snapshot
+        .commits
+        .commits
+        .iter()
+        .enumerate()
+        .map(|(index, commit)| {
+            let graph = index
+                .checked_sub(todos)
+                .map(|row| project_graph_row(snapshot.commits.graph.pipes(row)));
+            FfiCommit {
+                hash: commit.hash.clone(),
+                short_hash: short_hash(&commit.hash).to_owned(),
+                author_name: commit.author_name.clone(),
+                author_email: commit.author_email.clone(),
+                timestamp: commit.timestamp,
+                subject: commit.subject.clone(),
+                tags: commit.tags.clone(),
+                graph,
+                parents: commit.parents.clone(),
+            }
+        })
+        .collect();
+
+    let has_more_commits = snapshot
+        .commit_limit
+        .is_some_and(|limit| snapshot.commits.commits.len() >= limit);
+
+    FfiSnapshot {
+        branch_name,
+        head_hash,
+        is_detached,
+        operation: snapshot.operation,
+        files: project_files(tree),
+        branches,
+        commits,
+        has_more_commits,
+        remotes: snapshot
+            .remotes
+            .iter()
+            .map(|remote| FfiRemote {
+                name: remote.name.clone(),
+                url: remote.url.clone(),
+                branches: remote
+                    .branches
+                    .iter()
+                    .map(|branch| FfiRemoteBranch {
+                        name: branch.name.clone(),
+                        hash: branch.hash.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        tags: snapshot
+            .tags
+            .iter()
+            .map(|tag| FfiTag {
+                name: tag.name.clone(),
+                hash: tag.hash.clone(),
+                message: tag.message.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn project_graph_row(pipes: &[Pipe]) -> FfiGraphRow {
+    let (cell, is_merge) = commit_cell(pipes);
+    FfiGraphRow {
+        commit_cell: cell as u32,
+        is_merge,
+        pipes: pipes
+            .iter()
+            .map(|pipe| FfiPipe {
+                kind: pipe.kind(),
+                start_cell: pipe.start_cell() as u32,
+                end_cell: pipe.end_cell() as u32,
+                into_first_commit: pipe.start_row().is_none(),
+                leads_to_empty_tree: pipe.leads_to_empty_tree(),
+            })
+            .collect(),
+    }
+}
+
+fn project_files(tree: &FileTree) -> FfiFiles {
+    let rows = tree
         .rows()
         .into_iter()
         .enumerate()
@@ -868,91 +1195,16 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
             }
         })
         .collect();
-
-    let branches = snapshot
-        .branches
-        .iter()
-        .map(|branch| {
-            let (upstream_name, ahead, behind) = match &branch.upstream {
-                Some(upstream) => {
-                    let (ahead, behind) = match upstream.status {
-                        UpstreamStatus::Tracking { ahead, behind } => (ahead as u32, behind as u32),
-                        UpstreamStatus::Gone | UpstreamStatus::NotStored => (0, 0),
-                    };
-                    (Some(upstream.reference.clone()), ahead, behind)
-                }
-                None => (None, 0, 0),
-            };
-            FfiBranch {
-                name: branch.name.clone(),
-                hash: branch.hash.clone(),
-                is_head: branch.head,
-                is_detached: branch.detached,
-                upstream_name,
-                ahead,
-                behind,
-            }
-        })
-        .collect();
-
-    let todos = todo_count(&snapshot.commits.commits);
-    let graph_lines = snapshot.commits.graph.render(
-        0..snapshot.commits.commits.len().saturating_sub(todos),
-        |row| {
-            let hash = snapshot
-                .commits
-                .commits
-                .get(todos + row)
-                .map_or("", |commit| commit.hash.as_str());
-            (hash, ())
-        },
-        None,
-        (),
-        (),
-    );
-
-    let commits = snapshot
-        .commits
-        .commits
-        .iter()
-        .enumerate()
-        .map(|(index, commit)| {
-            let graph_prefix = index
-                .checked_sub(todos)
-                .and_then(|graph_index| graph_lines.get(graph_index))
-                .map(|spans| spans.iter().map(|span| span.0.as_str()).collect::<String>())
-                .unwrap_or_default();
-            FfiCommit {
-                hash: commit.hash.clone(),
-                short_hash: short_hash(&commit.hash).to_owned(),
-                author_name: commit.author_name.clone(),
-                author_email: commit.author_email.clone(),
-                timestamp: commit.timestamp,
-                subject: commit.subject.clone(),
-                tags: commit.tags.clone(),
-                graph_prefix,
-            }
-        })
-        .collect();
-
-    let has_more_commits = snapshot
-        .commit_limit
-        .is_some_and(|limit| snapshot.commits.commits.len() >= limit);
-
-    FfiSnapshot {
-        branch_name,
-        head_hash,
-        is_detached,
-        operation: snapshot.operation.map(|operation| format!("{operation:?}")),
+    FfiFiles {
         file_count: tree.files().len() as u32,
-        files,
-        branches,
-        commits,
-        has_more_commits,
+        rows,
     }
 }
 
-fn project_commit_files(commit_files: &CommitFiles) -> FfiCommitFiles {
+fn project_commit_files(
+    commit_files: &CommitFiles,
+    line_counts: Option<&BTreeMap<BString, Option<LineCounts>>>,
+) -> FfiCommitFiles {
     let tree = &commit_files.tree;
     let rows = tree
         .rows()
@@ -975,6 +1227,12 @@ fn project_commit_files(commit_files: &CommitFiles) -> FfiCommitFiles {
                 status: file
                     .map(|entry| status_char(entry.short_status[0]))
                     .unwrap_or_default(),
+                line_counts: line_counts
+                    .and_then(|counts| counts.get(node.path()).copied().flatten())
+                    .map(|counts| FfiLineCounts {
+                        added: counts.added,
+                        deleted: counts.deleted,
+                    }),
             }
         })
         .collect();
@@ -1104,16 +1362,34 @@ mod tests {
 
     #[test]
     fn sends_a_refresh_only_when_what_it_shows_changed() {
-        let state = Mutex::new(BridgeState {
-            snapshot: None,
-            tree: FileTree::new(tree_options()),
-            commit_files: None,
-        });
+        let state = Mutex::new(BridgeState::new());
         let sent = |event| convert_event(event, &state).is_some();
         assert!(sent(refreshed("main", vec![file(b" M", "a")])));
         assert!(!sent(refreshed("main", vec![file(b" M", "a")])));
         assert!(sent(refreshed("main", vec![file(b"M ", "a")])));
         assert!(sent(refreshed("topic", vec![file(b"M ", "a")])));
+    }
+
+    #[test]
+    fn keeps_the_files_asked_for_last_when_an_earlier_ask_answers_after_it() {
+        let state = Mutex::new(BridgeState::new());
+        let loaded = |hash: &str, path: &str| Event::CommitFilesLoaded {
+            hash: hash.into(),
+            result: Ok(CommitChanges {
+                parent: None,
+                files: vec![file(b"M ", path)],
+                versions: BTreeMap::new(),
+            }),
+        };
+        lock(&state).files_wanted = Some(FilesWanted::Commit("second".into()));
+        assert!(convert_event(loaded("second", "b"), &state).is_some());
+        assert!(convert_event(loaded("first", "a"), &state).is_none());
+        let guard = lock(&state);
+        let commit_files = guard.commit_files.as_ref();
+        assert_eq!(
+            commit_files.map(|files| files.hash.as_str()),
+            Some("second")
+        );
     }
 
     #[test]

@@ -10,17 +10,22 @@ const MERGE_SYMBOL: &str = "◎";
 /// A run of text in one style.
 pub type Span<S> = (String, S);
 
+/// What a pipe does on its row. Its line is drawn across the row's middle, from its start cell to
+/// its end cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum PipeKind {
+pub enum PipeKind {
+    /// Comes down from the row above at its start cell, and ends at the row's commit.
     Terminates,
+    /// Leaves the row's commit, and goes down to the row below at its end cell.
     Starts,
+    /// Comes down from the row above at its start cell, and goes on down at its end cell.
     Continues,
 }
 
 /// A line from one row of the graph to the next. Its integers are narrow since a long history has
 /// hundreds of thousands of pipes, kept from one refresh to the next.
 #[derive(Debug, Clone, Copy)]
-struct Pipe {
+pub struct Pipe {
     /// The row of the commit it starts at, or `None` for the one into the first commit.
     from: Option<u32>,
     /// Whether it leads from a root commit to the empty tree.
@@ -31,16 +36,27 @@ struct Pipe {
 }
 
 impl Pipe {
-    fn start_row(&self) -> Option<usize> {
+    pub fn kind(&self) -> PipeKind {
+        self.kind
+    }
+
+    /// The row of the commit it starts at, whose style it takes, or `None` for the one into the
+    /// first commit.
+    pub fn start_row(&self) -> Option<usize> {
         self.from.map(|row| row as usize)
     }
 
-    fn start_cell(&self) -> usize {
+    pub fn start_cell(&self) -> usize {
         self.from_pos as usize
     }
 
-    fn end_cell(&self) -> usize {
+    pub fn end_cell(&self) -> usize {
         self.to_pos as usize
+    }
+
+    /// Whether it leads from a root commit to the empty tree, which has no line.
+    pub fn leads_to_empty_tree(&self) -> bool {
+        self.to_empty_tree
     }
 
     /// The pipe on the next row, from where it got to on this one to `to_pos`.
@@ -103,6 +119,11 @@ impl Graph {
             }
             pipes
         }));
+    }
+
+    /// The pipes of `row`, for a frontend that draws them itself rather than as `render`'s text.
+    pub fn pipes(&self, row: usize) -> &[Pipe] {
+        self.rows.get(row).map_or(&[], Vec::as_slice)
     }
 
     /// The lines of the commits in `rows`, as spans of text and style. `commit` gives the hash
@@ -286,6 +307,24 @@ impl<S: Copy> Cell<S> {
     }
 }
 
+/// The cell of the commit of a row with `pipes`, and whether it is a merge: every line that
+/// starts or ends on a row starts or ends at its commit, and a merge starts one per parent.
+pub fn commit_cell(pipes: &[Pipe]) -> (usize, bool) {
+    let cell = pipes
+        .iter()
+        .find_map(|pipe| match pipe.kind {
+            PipeKind::Starts => Some(pipe.start_cell()),
+            PipeKind::Terminates => Some(pipe.end_cell()),
+            PipeKind::Continues => None,
+        })
+        .unwrap_or_default();
+    let starts = pipes
+        .iter()
+        .filter(|pipe| pipe.kind == PipeKind::Starts)
+        .count();
+    (cell, starts > 1)
+}
+
 fn render_pipes<'a, S: Copy + PartialEq>(
     pipes: &[Pipe],
     row: usize,
@@ -294,20 +333,8 @@ fn render_pipes<'a, S: Copy + PartialEq>(
     default: S,
     highlight: S,
 ) -> Vec<Span<S>> {
-    let mut max_pos = 0;
-    let mut commit_pos = 0;
-    let mut starts = 0;
-    for pipe in pipes {
-        match pipe.kind {
-            PipeKind::Starts => {
-                starts += 1;
-                commit_pos = pipe.start_cell();
-            }
-            PipeKind::Terminates => commit_pos = pipe.end_cell(),
-            PipeKind::Continues => {}
-        }
-        max_pos = max_pos.max(pipe.right());
-    }
+    let (commit_pos, is_merge) = commit_cell(pipes);
+    let max_pos = pipes.iter().map(Pipe::right).max().unwrap_or(0);
     let mut cells = vec![
         Cell {
             up: false,
@@ -390,7 +417,7 @@ fn render_pipes<'a, S: Copy + PartialEq>(
         }
     }
 
-    cells[commit_pos].cell_type = if starts > 1 {
+    cells[commit_pos].cell_type = if is_merge {
         CellType::Merge
     } else {
         CellType::Commit
@@ -757,6 +784,75 @@ mod tests {
             highlighted(&[("1", &["2"]), ("2", &["3"]), ("3", &[])], "1"),
             ["○", "", ""],
             "a straight line to the next commit isn't highlighted twice"
+        );
+    }
+
+    #[test]
+    fn describes_each_rows_lines_for_frontends_that_draw_them() {
+        let commits: [(&str, &[&str]); 3] = [("1", &["2", "3"]), ("3", &["2"]), ("2", &[])];
+        let graph = graph(&commits);
+        let described = |row: usize| {
+            let pipes = graph.pipes(row);
+            let lines: Vec<String> = pipes
+                .iter()
+                .map(|pipe| {
+                    let (kind, from) = (pipe.kind(), pipe.start_row());
+                    format!(
+                        "{kind:?} {from:?} {}→{}",
+                        pipe.start_cell(),
+                        pipe.end_cell()
+                    )
+                })
+                .collect();
+            (commit_cell(pipes), lines)
+        };
+        assert_eq!(
+            described(0),
+            (
+                (0, true),
+                [
+                    "Terminates None 0→0",
+                    "Starts Some(0) 0→0",
+                    "Starts Some(0) 0→1"
+                ]
+                .map(String::from)
+                .to_vec()
+            ),
+            "a merge starts a line to each parent"
+        );
+        assert_eq!(
+            described(1),
+            (
+                (1, false),
+                [
+                    "Continues Some(0) 0→0",
+                    "Terminates Some(0) 1→1",
+                    "Starts Some(1) 1→1"
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+        assert_eq!(
+            described(2),
+            (
+                (0, false),
+                [
+                    "Terminates Some(0) 0→0",
+                    "Terminates Some(1) 1→0",
+                    "Starts Some(2) 0→0"
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+        assert!(
+            graph.pipes(2)[2].leads_to_empty_tree(),
+            "a root commit's line leads nowhere"
+        );
+        assert!(
+            graph.pipes(3).is_empty(),
+            "a row past the graph has no lines"
         );
     }
 }
