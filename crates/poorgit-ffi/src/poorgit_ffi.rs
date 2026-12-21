@@ -391,8 +391,11 @@ pub enum FfiCommand {
         columns: u16,
         rows: u16,
     },
+    /// Diffs every file of commit `hash` against its first parent, `None` for a root commit,
+    /// without `git show`'s header, which the frontend shows itself.
     DiffCommit {
         hash: String,
+        parent: Option<String>,
         columns: u16,
         rows: u16,
     },
@@ -613,12 +616,13 @@ impl CoreSession {
             } => self.diff_file(path, staged, columns, rows)?,
             FfiCommand::DiffCommit {
                 hash,
+                parent,
                 columns,
                 rows,
             } => self.render(
                 BString::default(),
                 Arc::from([]),
-                Source::Commit(hash),
+                Source::CommitFile { hash, parent },
                 columns,
                 rows,
             ),
