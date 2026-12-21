@@ -31,7 +31,7 @@ weight: 30
          consumersCommand: semdiff impact --entity {{ entity }} --depth {{ depth }} --json
    ```
 
-   `semdiff stage` needs semdiff 0.2.1 or later. With an older semdiff, use `entityPatchCommand` in its place, and `semdiff patch` in place of `semdiff stage`.
+   `semdiff stage` needs semdiff 0.3.0 or later. With an older semdiff, use `entityPatchCommand` in its place, and `semdiff patch` in place of `semdiff stage`.
 
 3. Start poorgit, and select a changed file. Each changed function has a heading of its own.
 
