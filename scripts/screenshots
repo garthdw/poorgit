@@ -21,7 +21,7 @@ git:
     - name: semdiff
       colorArg: never
       command: semdiff --pager --color=always --theme=dark --width={{ width }}
-      entityPatchCommand: semdiff patch --entity {{ entity }} {% if units %}--unit {{ units }}{% endif %} {% if staged %}--staged --reverse{% endif %} -- {{ path }} {{ oldPath }}
+      entityStageCommand: semdiff stage --entity {{ entity }} {% if units %}--unit {{ units }}{% endif %} {% if staged %}--staged --reverse{% endif %} -- {{ path }} {{ oldPath }}
       consumersCommand: semdiff impact --entity {{ entity }} --depth {{ depth }} --json
 YAML
 

@@ -8,7 +8,8 @@ use poorgit_diff::{ChangeLine, Staging};
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::{DiffSide, DiscardLoss, Discards, File, Repo, Reset, ResetMode, loses_more};
 use poorgit_renderer::{
-    EntityStagingValues, diff_options, entity_patch_command, run_entity_patch_command,
+    EntityStagingCommand, EntityStagingValues, diff_options, entity_staging_command,
+    run_entity_patch_command, run_entity_stage_command,
 };
 
 /// A file of the files panel, on the side of its diff that a pane shows.
@@ -223,9 +224,10 @@ fn plan_discarding_lines(
     Ok(discard)
 }
 
-/// Stages `stagings`, or unstages those on the staged side, with the patches the `renderer`'s
-/// `entityPatchCommand` prints, and gives the warnings it gave. Each patch is asked for once the
-/// one before it is applied, since the renderer numbers units from the index as it then is.
+/// Stages `stagings`, or unstages those on the staged side, with the `renderer`'s
+/// `entityStageCommand`, or else the patches its `entityPatchCommand` prints, and gives the
+/// warnings they gave. Each entity is asked for once the one before it is staged, since the
+/// renderer numbers units from the index as it then is.
 pub fn stage_entities(
     repo: &Repo,
     git: &config::Git,
@@ -235,7 +237,7 @@ pub fn stage_entities(
     let renderer = git
         .diff_renderers
         .get(renderer)
-        .context("The diff renderer has no entityPatchCommand")?;
+        .context("The diff renderer has no entityStageCommand or entityPatchCommand")?;
     let options = diff_options(None, git);
     let mut warnings: Vec<String> = Vec::new();
     for EntityStaging {
@@ -255,7 +257,7 @@ pub fn stage_entities(
             Some(previous_path) if unstage => Some(utf8(previous_path)?),
             _ => None,
         };
-        let command = entity_patch_command(
+        let command = entity_staging_command(
             renderer,
             &EntityStagingValues {
                 entity,
@@ -265,17 +267,25 @@ pub fn stage_entities(
                 unstage,
             },
         )?;
-        let patch = run_entity_patch_command(&command, repo.workdir())?;
-        // A patch of every change the file has on this side is the file staged as a whole,
-        // which applying it is not for a new, deleted or renamed file.
-        let diff = repo.plain_diff(&file.paths(), file.side, &options)?;
-        if poorgit_diff::makes_every_change(&patch.patch, &diff, unstage) {
-            stage_whole_file(repo, file)?;
-        } else {
-            // The command prints the reversed patch itself to unstage.
-            repo.apply_to_index(&patch.patch, false)?;
-        }
-        for warning in patch.warnings {
+        let given = match command {
+            EntityStagingCommand::Stage(command) => {
+                run_entity_stage_command(&command, repo.workdir())?
+            }
+            EntityStagingCommand::Patch(command) => {
+                let patch = run_entity_patch_command(&command, repo.workdir())?;
+                // A patch of every change the file has on this side is the file staged as a
+                // whole, which applying it is not for a new, deleted or renamed file.
+                let diff = repo.plain_diff(&file.paths(), file.side, &options)?;
+                if poorgit_diff::makes_every_change(&patch.patch, &diff, unstage) {
+                    stage_whole_file(repo, file)?;
+                } else {
+                    // The command prints the reversed patch itself to unstage.
+                    repo.apply_to_index(&patch.patch, false)?;
+                }
+                patch.warnings
+            }
+        };
+        for warning in given {
             if !warnings.contains(&warning) {
                 warnings.push(warning);
             }
@@ -858,6 +868,28 @@ esac
     #[test]
     fn stages_an_entity_and_gives_its_warnings() -> Result<()> {
         let (patcher, git_config) = entity_patcher()?;
+        let (dir, repo) = repo_with(TEN, AFTER)?;
+        let staging = entity(file1(DiffSide::Unstaged), "file1::fn::late", &[]);
+        let warnings = stage_entities(&repo, &git_config, 0, &[staging])?;
+        assert_eq!(warnings, ["usesIntroduced: NINE is used by nothing staged"]);
+        assert_eq!(
+            git(dir.path(), &["show", ":file1"])?,
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nNINE\nten\n"
+        );
+        assert_eq!(calls(&patcher)?, "file1::fn::late||false|file1|\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stages_with_the_entity_stage_command_in_place_of_a_patch() -> Result<()> {
+        let (patcher, mut git_config) = entity_patcher()?;
+        let renderer = git_config
+            .diff_renderers
+            .first_mut()
+            .context("a renderer")?;
+        renderer.entity_stage_command =
+            format!("{} | git apply --cached", renderer.entity_patch_command);
+        renderer.entity_patch_command = "echo 'no patch command' >&2; exit 1".into();
         let (dir, repo) = repo_with(TEN, AFTER)?;
         let staging = entity(file1(DiffSide::Unstaged), "file1::fn::late", &[]);
         let warnings = stage_entities(&repo, &git_config, 0, &[staging])?;

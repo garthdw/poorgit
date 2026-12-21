@@ -8050,8 +8050,8 @@ impl App {
     }
 
     /// Stages what the focused pane has selected, or unstages it in the staged pane. Whole units
-    /// or entities go through the renderer's `entityPatchCommand` where it has one, since the
-    /// renderer knows where one ends better than the lines of a diff can say.
+    /// or entities go through the renderer's `entityStageCommand` or `entityPatchCommand` where it
+    /// has one, since the renderer knows where one ends better than the lines of a diff can say.
     fn stage(&mut self) -> Vec<Effect> {
         if let Some(source) = self.patch_source(PaneId::Main) {
             return self.toggle_patch_lines(source);
@@ -8257,18 +8257,18 @@ impl App {
         }));
     }
 
-    /// The renderer that drew the focused pane, if it has the `command`.
-    fn acting_renderer(&self, command: impl Fn(&DiffRenderer) -> &str) -> Option<usize> {
+    /// The renderer that drew the focused pane, if `can` says it can act.
+    fn acting_renderer(&self, can: impl Fn(&DiffRenderer) -> bool) -> Option<usize> {
         let shown = self.pane(self.focused_pane).shown.as_ref()?;
         let index = shown.request.renderer?;
         let renderer = self.config.git.diff_renderers.get(index)?;
-        (!command(renderer).trim().is_empty()).then_some(index)
+        can(renderer).then_some(index)
     }
 
     fn consumers_request(&self) -> Result<ConsumersRequest, &'static str> {
         let pane = self.pane(self.focused_pane);
         let renderer = self
-            .acting_renderer(|renderer| &renderer.consumers_command)
+            .acting_renderer(|renderer| !renderer.consumers_command.trim().is_empty())
             .ok_or("The diff renderer has no consumersCommand")?;
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return Err(NO_ENTITY);
@@ -8975,13 +8975,13 @@ impl App {
     }
 
     /// The entities, or `by_unit` the change units, of the focused pane's selected rows, as the
-    /// renderer that drew them says, with that renderer's `entityPatchCommand` to stage them.
+    /// renderer that drew them says, with that renderer's command to stage them.
     fn entity_stage(&self, by_unit: bool) -> Result<EntityStage, String> {
         let id = self.focused_pane;
         let pane = self.pane(id);
         let renderer = self
-            .acting_renderer(|renderer| &renderer.entity_patch_command)
-            .ok_or("The diff renderer has no entityPatchCommand")?;
+            .acting_renderer(DiffRenderer::stages_entities)
+            .ok_or("The diff renderer has no entityStageCommand or entityPatchCommand")?;
         let (Some(selection), Some(shown), Some(node)) =
             (pane.selection, &pane.shown, self.selected_node())
         else {
@@ -15166,6 +15166,20 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn stages_by_entity_with_only_an_entity_stage_command() {
+        let mut app = entity_app(vec![file(b" M", "file1")], false, |config| {
+            let renderer = &mut config.git.diff_renderers[0];
+            renderer.entity_patch_command.clear();
+            renderer.entity_stage_command = "stage {{ entity }}".into();
+        });
+        key(&mut app, "0");
+        assert_eq!(
+            key(&mut app, "s"),
+            stages(vec![file1_entity(DiffSide::Unstaged, EARLY, &[])])
+        );
+    }
+
+    #[test]
     fn says_why_it_cant_stage_by_entity() {
         let mut app = entity_app(vec![file(b" M", "file1")], false, |config| {
             config.git.diff_renderers[0].entity_patch_command.clear();
@@ -15174,12 +15188,12 @@ diff --git a/file1 b/file1
         assert_eq!(key(&mut app, "s"), []);
         assert_eq!(
             app.notice.as_deref(),
-            Some("The diff renderer has no entityPatchCommand")
+            Some("The diff renderer has no entityStageCommand or entityPatchCommand")
         );
         assert_eq!(key(&mut app, "u"), []);
         assert_eq!(
             app.notice.as_deref(),
-            Some("The diff renderer has no entityPatchCommand")
+            Some("The diff renderer has no entityStageCommand or entityPatchCommand")
         );
         assert!(
             matches!(

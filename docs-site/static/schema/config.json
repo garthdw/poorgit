@@ -283,6 +283,11 @@
           "description": "A minijinja template printing the patch that stages an entity, or some of its units.",
           "type": "string"
         },
+        "entityStageCommand": {
+          "default": "",
+          "description": "A minijinja template that stages an entity, or some of its units, itself. Used in place of\n`entityPatchCommand` when set.",
+          "type": "string"
+        },
         "name": {
           "default": "",
           "type": "string"
