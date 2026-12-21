@@ -36,7 +36,7 @@ hsluv = "0.3.1"
 insta = "1.49.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 libc = "0.2.191"
-libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", default-features = false, features = ["vendored"] }
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", default-features = false, features = ["vendored"] }
 md-5 = "0.11.0"
 minijinja = "3.1.0"
 osc1717e = { git = "https://github.com/garthdw/osc1717e", tag = "v0.2.0" }

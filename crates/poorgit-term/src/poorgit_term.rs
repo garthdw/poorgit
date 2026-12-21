@@ -8,8 +8,9 @@ use libghostty_vt::effect::{OnUnknownSequence, UnknownSequence};
 use libghostty_vt::grid_ref::GridRef;
 use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point};
-use libghostty_vt::screen::{CellWide, cell};
+use libghostty_vt::screen::{CellWide, keys};
 use libghostty_vt::style::{self, Style};
+use libghostty_vt::value::MultiSource;
 use osc1717e::Record;
 
 // Long enough for a record naming a deeply nested entity in a deeply nested file.
@@ -326,7 +327,7 @@ impl DiffTerminal {
             } else if let Some(erase) = ERASES.iter().find(|erase| rest.starts_with(erase)) {
                 length = erase.len();
                 self.follow_cursor()?;
-                let style = self.terminal.cursor_style()?;
+                let style = self.terminal.cursor_visual_style()?;
                 self.erased.insert(self.printing.followed_to, style);
                 // About to wrap, the cursor is still on the row's last character, which this
                 // would erase.
@@ -582,12 +583,16 @@ impl DiffTerminal {
                     continue;
                 }
                 let grid_ref = self.cell(screen_row, x)?;
-                let (wide, codepoint, style_id, linked) = grid_ref.cell()?.get_multi((
-                    cell::Wide,
-                    cell::Codepoint,
-                    cell::StyleId,
-                    cell::HasHyperlink,
-                ))?;
+                let (Some(wide), Some(codepoint), Some(style_id), Some(linked)) =
+                    grid_ref.cell()?.get_multi::<(
+                        keys::Wide,
+                        keys::Codepoint,
+                        keys::StyleId,
+                        keys::HasHyperlink,
+                    )>(Default::default())?
+                else {
+                    anyhow::bail!("libghostty has no width, text, style or link for a cell");
+                };
                 let width = match wide {
                     CellWide::SpacerTail | CellWide::SpacerHead => continue,
                     CellWide::Wide => 2,
