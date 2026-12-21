@@ -31,16 +31,35 @@ struct ContentView: View {
                 if let detail = model.commitDetail {
                     CommitHeaderView(detail: detail, onSelectParent: model.selectCommit(hash:))
                     CommitFilesView(
-                        detail: detail,
+                        files: detail.files,
+                        selectedPath: detail.selectedPath,
                         onSelect: model.selectCommitFile,
                         onToggleDirectory: model.toggleCommitDirectory
                     )
+                }
+                if let detail = model.branchDetail {
+                    BranchHeaderView(detail: detail)
+                    if detail.comparison != nil {
+                        CommitFilesView(
+                            files: detail.files,
+                            selectedPath: detail.selectedPath,
+                            onSelect: model.selectBranchFile,
+                            onToggleDirectory: model.toggleCommitDirectory
+                        )
+                    }
                 }
                 if model.selection == nil {
                     ContentUnavailableView(
                         "Nothing Selected",
                         systemImage: "doc.text.magnifyingglass",
-                        description: Text("Select a file or commit to view its diff.")
+                        description: Text("Select a file, branch or commit to view its diff.")
+                    )
+                    .frame(maxHeight: .infinity)
+                } else if model.branchDetail?.hasNoMain == true {
+                    ContentUnavailableView(
+                        "Nothing to Compare",
+                        systemImage: "arrow.triangle.branch",
+                        description: Text("This branch has no main branch to compare with.")
                     )
                     .frame(maxHeight: .infinity)
                 } else {
@@ -101,10 +120,10 @@ struct ContentView: View {
         }
     }
 
-    /// What the sidebar's selection can be: the file or commit shown. Branches stay out of it, as
-    /// clicking one checks it out, which moving through the list with the arrow keys mustn't do.
+    /// What the sidebar's selection can be: the file, branch or commit shown.
     private enum SidebarItem: Hashable {
         case file(Data)
+        case branch(String)
         case commit(String)
     }
 
@@ -113,6 +132,7 @@ struct ContentView: View {
             get: {
                 switch model.selection {
                 case .file(let path, _): .file(path)
+                case .branch(let name): .branch(name)
                 case .commit(let hash): .commit(hash)
                 case nil: nil
                 }
@@ -122,6 +142,8 @@ struct ContentView: View {
                 case .file(let path):
                     guard let row = model.snapshot?.files.rows.first(where: { $0.path == path }) else { return }
                     model.selectFile(row, staged: row.hasStagedChanges && !row.hasUnstagedChanges)
+                case .branch(let name):
+                    model.selectBranch(name: name)
                 case .commit(let hash):
                     model.selectCommit(hash: hash)
                 case nil:
@@ -199,6 +221,20 @@ struct ContentView: View {
             }
         }
         .listStyle(.sidebar)
+        .contextMenu(forSelectionType: SidebarItem.self) { items in
+            if items.count == 1, case .branch(let name)? = items.first {
+                Button("Check Out") { model.checkoutBranch(name: name) }
+                    .disabled(isHead(name))
+            }
+        } primaryAction: { items in
+            if items.count == 1, case .branch(let name)? = items.first, !isHead(name) {
+                model.checkoutBranch(name: name)
+            }
+        }
+    }
+
+    private func isHead(_ branch: String) -> Bool {
+        model.snapshot?.branches.contains { $0.name == branch && $0.isHead } == true
     }
 
     private func fileRowView(_ row: FfiFileRow) -> some View {
@@ -251,39 +287,32 @@ struct ContentView: View {
     }
 
     private func branchRowView(_ branch: FfiBranch) -> some View {
-        Button {
-            if !branch.isHead {
-                model.checkoutBranch(name: branch.name)
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Group {
-                    if branch.isHead {
-                        Circle()
-                            .fill(.green)
-                            .frame(width: 9, height: 9)
-                    } else {
-                        Image(systemName: "arrow.triangle.branch")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: 16)
-                Text(branch.name)
-                    .fontWeight(branch.isHead ? .semibold : .regular)
-                    .lineLimit(1)
-                Spacer()
-                if branch.ahead > 0 || branch.behind > 0 {
-                    Text("↑\(branch.ahead) ↓\(branch.behind)")
-                        .font(.caption)
-                        .monospacedDigit()
+        HStack(spacing: 8) {
+            Group {
+                if branch.isHead {
+                    Circle()
+                        .fill(.green)
+                        .frame(width: 9, height: 9)
+                } else {
+                    Image(systemName: "arrow.triangle.branch")
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
+            .frame(width: 16)
+            Text(branch.name)
+                .fontWeight(branch.isHead ? .semibold : .regular)
+                .lineLimit(1)
+            Spacer()
+            if branch.ahead > 0 || branch.behind > 0 {
+                Text("↑\(branch.ahead) ↓\(branch.behind)")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
         }
-        .buttonStyle(.plain)
-        .listRowBackground(RowHighlight(isSelected: branch.isHead))
+        .padding(.vertical, 3)
+        .help(branch.isHead ? "Checked out" : "Double-click to check out")
+        .tag(SidebarItem.branch(branch.name))
     }
 
     /// A ref tab's title, with its count only while it is the one shown.
@@ -575,17 +604,6 @@ struct CommitGraphCell: View {
         }
         .frame(width: CGFloat(lanes) * Self.laneWidth, height: Self.rowHeight + 2 * Self.bleed)
         .padding(.vertical, -Self.bleed)
-    }
-}
-
-/// The rounded fill behind a selected list row.
-struct RowHighlight: View {
-    let isSelected: Bool
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 6)
-            .fill(isSelected ? Color.primary.opacity(0.1) : .clear)
-            .padding(.horizontal, 8)
     }
 }
 

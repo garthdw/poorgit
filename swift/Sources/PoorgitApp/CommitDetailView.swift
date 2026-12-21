@@ -90,8 +90,54 @@ struct CommitHeaderView: View {
     }
 }
 
+struct BranchHeaderView: View {
+    let detail: BranchDetail
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(detail.name)
+                .font(.title3.weight(.semibold))
+                .lineLimit(1)
+                .textSelection(.enabled)
+
+            Group {
+                if let comparison = detail.comparison {
+                    HStack(spacing: 16) {
+                        Label(
+                            "\(Self.commits(comparison.ahead)) ahead of \(comparison.main)",
+                            systemImage: "arrow.up"
+                        )
+                        Label("\(Self.commits(comparison.behind)) behind", systemImage: "arrow.down")
+                    }
+                } else if detail.hasNoMain {
+                    Text("No main branch to compare with")
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Comparing with main…")
+                    }
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+    }
+
+    private static func commits(_ count: UInt32) -> String {
+        count == 1 ? "1 commit" : "\(count) commits"
+    }
+}
+
+/// The files a commit or a branch changes, under a row for all of them.
 struct CommitFilesView: View {
-    let detail: CommitDetail
+    let files: FfiCommitFiles?
+    /// The file whose diff is shown, or `nil` for all of them.
+    let selectedPath: Data?
     let onSelect: (Data?) -> Void
     let onToggleDirectory: (Data) -> Void
     @State private var filesExpanded = true
@@ -99,7 +145,7 @@ struct CommitFilesView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 2) {
-                rowButton(isSelected: detail.selectedPath == nil, action: {
+                rowButton(isSelected: selectedPath == nil, action: {
                     onSelect(nil)
                     filesExpanded.toggle()
                 }) {
@@ -113,7 +159,7 @@ struct CommitFilesView: View {
                 }
 
                 if filesExpanded {
-                    if let files = detail.files {
+                    if let files {
                         ForEach(files.rows, id: \.path) { row in
                             treeRow(row)
                         }
@@ -132,12 +178,12 @@ struct CommitFilesView: View {
     }
 
     private var allChangesTitle: String {
-        guard let files = detail.files else { return "All changes" }
+        guard let files else { return "All changes" }
         return files.fileCount == 1 ? "All changes · 1 file" : "All changes · \(files.fileCount) files"
     }
 
     private func treeRow(_ row: FfiCommitFileRow) -> some View {
-        rowButton(isSelected: detail.selectedPath == row.path, action: { onSelect(row.path) }) {
+        rowButton(isSelected: selectedPath == row.path, action: { onSelect(row.path) }) {
             TreeDisclosure(depth: row.depth + 1, isDir: row.isDir, isExpanded: row.isExpanded) {
                 onToggleDirectory(row.path)
             }
