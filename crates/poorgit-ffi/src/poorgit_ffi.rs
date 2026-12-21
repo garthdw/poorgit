@@ -3,6 +3,7 @@
 //! Owns the Tokio runtime and a core-side projection of `Snapshot` + `FileTree`
 //! so the frontend stays a thin view over ready-to-render rows.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,7 +15,7 @@ use poorgit_core::{
 };
 use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
-use poorgit_git::{DiffSide, File, Head, Repo, UpstreamStatus, short_hash};
+use poorgit_git::{DiffSide, File, Head, LineCounts, Repo, UpstreamStatus, short_hash};
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -112,6 +113,14 @@ pub struct FfiCommitFileRow {
     /// For display alone, as the frontend doesn't send it back.
     pub previous_path: Option<String>,
     pub status: String,
+    /// `None` for a directory, a binary file, or until the counts are loaded.
+    pub line_counts: Option<FfiLineCounts>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiLineCounts {
+    pub added: u64,
+    pub deleted: u64,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -345,6 +354,9 @@ pub enum FfiCommand {
     LoadCommitFiles {
         hash: String,
     },
+    LoadCommitLineCounts {
+        hash: String,
+    },
     DiffFile {
         path: BString,
         staged: bool,
@@ -437,6 +449,8 @@ struct BridgeState {
     tree: FileTree,
     /// The latest commit whose files were loaded.
     commit_files: Option<CommitFiles>,
+    /// The latest commit whose line counts were loaded, which may come before or after its files.
+    commit_line_counts: Option<CommitLineCounts>,
 }
 
 impl BridgeState {
@@ -447,7 +461,13 @@ impl BridgeState {
     }
 
     fn commit_files_loaded(&self) -> Option<FfiEvent> {
-        let files = project_commit_files(self.commit_files.as_ref()?);
+        let commit_files = self.commit_files.as_ref()?;
+        let line_counts = self
+            .commit_line_counts
+            .as_ref()
+            .filter(|line_counts| line_counts.hash == commit_files.hash)
+            .map(|line_counts| &line_counts.counts);
+        let files = project_commit_files(commit_files, line_counts);
         Some(FfiEvent::CommitFilesLoaded { files })
     }
 }
@@ -457,6 +477,11 @@ struct CommitFiles {
     /// What the files' diffs are against: the first parent, or nothing for a root commit.
     parent: Option<String>,
     tree: FileTree,
+}
+
+struct CommitLineCounts {
+    hash: String,
+    counts: BTreeMap<BString, Option<LineCounts>>,
 }
 
 #[derive(uniffi::Object)]
@@ -490,6 +515,7 @@ impl CoreSession {
         let state = Arc::new(Mutex::new(BridgeState {
             snapshot: None,
             commit_files: None,
+            commit_line_counts: None,
             tree: FileTree::new(tree_options()),
         }));
 
@@ -547,6 +573,9 @@ impl CoreSession {
             }
             FfiCommand::LoadCommitFiles { hash } => {
                 self.session.send(Command::LoadCommitFiles(hash))
+            }
+            FfiCommand::LoadCommitLineCounts { hash } => {
+                self.session.send(Command::LoadCommitLineCounts(hash))
             }
             FfiCommand::DiffFile {
                 path,
@@ -803,6 +832,22 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             });
             guard.commit_files_loaded()
         }
+        Event::CommitLineCountsLoaded {
+            hash,
+            result: Ok(counts),
+        } => {
+            let mut guard = lock(state);
+            let shown = guard
+                .commit_files
+                .as_ref()
+                .is_some_and(|commit_files| commit_files.hash == hash);
+            guard.commit_line_counts = Some(CommitLineCounts { hash, counts });
+            if shown {
+                guard.commit_files_loaded()
+            } else {
+                None
+            }
+        }
         Event::Refreshed(Err(error))
         | Event::Staged(Err(error))
         | Event::Rendered {
@@ -812,6 +857,9 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Err(error), ..
         }
         | Event::CommitFilesLoaded {
+            result: Err(error), ..
+        }
+        | Event::CommitLineCountsLoaded {
             result: Err(error), ..
         } => Some(FfiEvent::Failed { message: error }),
         Event::ConflictsResolved(_)
@@ -1016,7 +1064,10 @@ fn project_files(tree: &FileTree) -> FfiFiles {
     }
 }
 
-fn project_commit_files(commit_files: &CommitFiles) -> FfiCommitFiles {
+fn project_commit_files(
+    commit_files: &CommitFiles,
+    line_counts: Option<&BTreeMap<BString, Option<LineCounts>>>,
+) -> FfiCommitFiles {
     let tree = &commit_files.tree;
     let rows = tree
         .rows()
@@ -1039,6 +1090,12 @@ fn project_commit_files(commit_files: &CommitFiles) -> FfiCommitFiles {
                 status: file
                     .map(|entry| status_char(entry.short_status[0]))
                     .unwrap_or_default(),
+                line_counts: line_counts
+                    .and_then(|counts| counts.get(node.path()).copied().flatten())
+                    .map(|counts| FfiLineCounts {
+                        added: counts.added,
+                        deleted: counts.deleted,
+                    }),
             }
         })
         .collect();
@@ -1172,6 +1229,7 @@ mod tests {
             snapshot: None,
             tree: FileTree::new(tree_options()),
             commit_files: None,
+            commit_line_counts: None,
         });
         let sent = |event| convert_event(event, &state).is_some();
         assert!(sent(refreshed("main", vec![file(b" M", "a")])));
