@@ -149,7 +149,7 @@ fn probe(renderer: &DiffRenderer) -> Result<Vec<u8>> {
 
 /// What a renderer's `entityPatchCommand` is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntityPatchValues<'a> {
+pub struct EntityStagingValues<'a> {
     pub entity: &'a str,
     /// The change units to stage; none stages the whole entity.
     pub units: &'a [u32],
@@ -174,7 +174,10 @@ const WARNING_PREFIX: &str = "warning: ";
 
 /// `renderer`'s `entityPatchCommand` with `values` filled in. The text values are quoted, since
 /// the command is run by a shell and an entity id or a path is nobody's idea of a command.
-pub fn entity_patch_command(renderer: &DiffRenderer, values: &EntityPatchValues) -> Result<String> {
+pub fn entity_patch_command(
+    renderer: &DiffRenderer,
+    values: &EntityStagingValues,
+) -> Result<String> {
     let units: Vec<String> = values.units.iter().map(u32::to_string).collect();
     resolve_entity_command(
         "entityPatchCommand",
@@ -858,7 +861,7 @@ mod tests {
 
     #[test]
     fn fills_in_the_entity_patch_command_quoted() -> Result<()> {
-        let values = EntityPatchValues {
+        let values = EntityStagingValues {
             entity: "file1::fn::early;1",
             units: &[1, 2],
             path: "my file",
@@ -869,7 +872,7 @@ mod tests {
             entity_patch_command(&entity_patcher(SEMDIFF_PATCH), &values)?,
             "semdiff patch --entity \"file1::fn::early;1\" --unit 1 2 -- \"my file\" "
         );
-        let unstage = EntityPatchValues {
+        let unstage = EntityStagingValues {
             units: &[],
             old_path: Some("old"),
             unstage: true,

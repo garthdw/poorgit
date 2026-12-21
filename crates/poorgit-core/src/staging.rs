@@ -8,7 +8,7 @@ use poorgit_diff::{ChangeLine, Staging};
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::{DiffSide, DiscardLoss, Discards, File, Repo, Reset, ResetMode, loses_more};
 use poorgit_renderer::{
-    EntityPatchValues, diff_options, entity_patch_command, run_entity_patch_command,
+    EntityStagingValues, diff_options, entity_patch_command, run_entity_patch_command,
 };
 
 /// A file of the files panel, on the side of its diff that a pane shows.
@@ -257,7 +257,7 @@ pub fn stage_entities(
         };
         let command = entity_patch_command(
             renderer,
-            &EntityPatchValues {
+            &EntityStagingValues {
                 entity,
                 units,
                 path: &path,
