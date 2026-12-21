@@ -16,7 +16,9 @@ use poorgit_core::{
 };
 use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
-use poorgit_git::{DiffSide, File, Head, LineCounts, Repo, UpstreamStatus, short_hash};
+use poorgit_git::{
+    CommitChanges, DiffSide, File, Head, LineCounts, Repo, UpstreamStatus, short_hash,
+};
 use poorgit_renderer::Update;
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -485,6 +487,15 @@ struct BridgeState {
 }
 
 impl BridgeState {
+    fn new() -> Self {
+        Self {
+            snapshot: None,
+            tree: FileTree::new(tree_options()),
+            commit_files: None,
+            commit_line_counts: None,
+        }
+    }
+
     fn files_changed(&self) -> Option<FfiEvent> {
         self.snapshot.as_ref().map(|_| FfiEvent::FilesChanged {
             files: project_files(&self.tree),
@@ -500,6 +511,19 @@ impl BridgeState {
             .map(|line_counts| &line_counts.counts);
         let files = project_commit_files(commit_files, line_counts);
         Some(FfiEvent::CommitFilesLoaded { files })
+    }
+
+    fn set_commit_files(&mut self, hash: String, changes: CommitChanges) {
+        let mut tree = FileTree::new(TreeOptions {
+            show_tree: self.tree.show_tree(),
+            ..tree_options()
+        });
+        tree.set_files(changes.files);
+        self.commit_files = Some(CommitFiles {
+            hash,
+            parent: changes.parent,
+            tree,
+        });
     }
 }
 
@@ -543,12 +567,7 @@ impl CoreSession {
             .map_err(|error| FfiError::Message(format!("{error:#}")))?;
 
         let listener: Arc<dyn SessionListener> = Arc::from(listener);
-        let state = Arc::new(Mutex::new(BridgeState {
-            snapshot: None,
-            commit_files: None,
-            commit_line_counts: None,
-            tree: FileTree::new(tree_options()),
-        }));
+        let state = Arc::new(Mutex::new(BridgeState::new()));
 
         let settings = Settings {
             features: config::Features {
@@ -852,16 +871,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Ok(changes),
         } => {
             let mut guard = lock(state);
-            let mut tree = FileTree::new(TreeOptions {
-                show_tree: guard.tree.show_tree(),
-                ..tree_options()
-            });
-            tree.set_files(changes.files);
-            guard.commit_files = Some(CommitFiles {
-                hash,
-                parent: changes.parent,
-                tree,
-            });
+            guard.set_commit_files(hash, changes);
             guard.commit_files_loaded()
         }
         Event::CommitLineCountsLoaded {
@@ -1259,12 +1269,7 @@ mod tests {
 
     #[test]
     fn sends_a_refresh_only_when_what_it_shows_changed() {
-        let state = Mutex::new(BridgeState {
-            snapshot: None,
-            tree: FileTree::new(tree_options()),
-            commit_files: None,
-            commit_line_counts: None,
-        });
+        let state = Mutex::new(BridgeState::new());
         let sent = |event| convert_event(event, &state).is_some();
         assert!(sent(refreshed("main", vec![file(b" M", "a")])));
         assert!(!sent(refreshed("main", vec![file(b" M", "a")])));
