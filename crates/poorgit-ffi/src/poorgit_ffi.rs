@@ -484,6 +484,14 @@ struct BridgeState {
     commit_files: Option<CommitFiles>,
     /// The latest commit whose line counts were loaded, which may come before or after its files.
     commit_line_counts: Option<CommitLineCounts>,
+    /// Whose files the frontend asked for last, as commands run at once and can answer out of
+    /// order: an older answer would replace the files that `DiffCommitFile` diffs.
+    files_wanted: Option<FilesWanted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FilesWanted {
+    Commit(String),
 }
 
 impl BridgeState {
@@ -493,6 +501,7 @@ impl BridgeState {
             tree: FileTree::new(tree_options()),
             commit_files: None,
             commit_line_counts: None,
+            files_wanted: None,
         }
     }
 
@@ -622,6 +631,7 @@ impl CoreSession {
                 self.session.send(Command::LoadCommitMessage(hash));
             }
             FfiCommand::LoadCommitFiles { hash } => {
+                lock(&self.state).files_wanted = Some(FilesWanted::Commit(hash.clone()));
                 self.session.send(Command::LoadCommitFiles(hash))
             }
             FfiCommand::LoadCommitLineCounts { hash } => {
@@ -871,6 +881,9 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Ok(changes),
         } => {
             let mut guard = lock(state);
+            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
+                return None;
+            }
             guard.set_commit_files(hash, changes);
             guard.commit_files_loaded()
         }
@@ -879,6 +892,9 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Ok(counts),
         } => {
             let mut guard = lock(state);
+            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
+                return None;
+            }
             let shown = guard
                 .commit_files
                 .as_ref()
@@ -1275,6 +1291,28 @@ mod tests {
         assert!(!sent(refreshed("main", vec![file(b" M", "a")])));
         assert!(sent(refreshed("main", vec![file(b"M ", "a")])));
         assert!(sent(refreshed("topic", vec![file(b"M ", "a")])));
+    }
+
+    #[test]
+    fn keeps_the_files_asked_for_last_when_an_earlier_ask_answers_after_it() {
+        let state = Mutex::new(BridgeState::new());
+        let loaded = |hash: &str, path: &str| Event::CommitFilesLoaded {
+            hash: hash.into(),
+            result: Ok(CommitChanges {
+                parent: None,
+                files: vec![file(b"M ", path)],
+                versions: BTreeMap::new(),
+            }),
+        };
+        lock(&state).files_wanted = Some(FilesWanted::Commit("second".into()));
+        assert!(convert_event(loaded("second", "b"), &state).is_some());
+        assert!(convert_event(loaded("first", "a"), &state).is_none());
+        let guard = lock(&state);
+        let commit_files = guard.commit_files.as_ref();
+        assert_eq!(
+            commit_files.map(|files| files.hash.as_str()),
+            Some("second")
+        );
     }
 
     #[test]
