@@ -100,14 +100,19 @@ pub struct FfiCommitFiles {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiFiles {
+    /// How many files have changes, collapsed directories' included.
+    pub file_count: u32,
+    pub rows: Vec<FfiFileRow>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiSnapshot {
     pub branch_name: String,
     pub head_hash: String,
     pub is_detached: bool,
     pub operation: Option<String>,
-    /// How many files have changes, collapsed directories' included.
-    pub file_count: u32,
-    pub files: Vec<FfiFileRow>,
+    pub files: FfiFiles,
     pub branches: Vec<FfiBranch>,
     pub commits: Vec<FfiCommit>,
     pub has_more_commits: bool,
@@ -353,9 +358,12 @@ pub enum FfiCommand {
 /// `failure: Option<E>`; one with a value to give is sent only on success, and `Failed` otherwise.
 #[derive(Debug, uniffi::Enum)]
 pub enum FfiEvent {
-    /// The repository's state, sent again when a files tree changes shape.
     Refreshed {
         snapshot: FfiSnapshot,
+    },
+    /// The working tree's files, sent again when their tree changes shape.
+    FilesChanged {
+        files: FfiFiles,
     },
     Started {
         action: String,
@@ -399,6 +407,7 @@ pub trait SessionListener: Send + Sync {
 }
 
 struct BridgeState {
+    /// The latest refresh's, but for its files, which `tree` holds.
     snapshot: Option<Snapshot>,
     tree: FileTree,
     /// The latest commit whose files were loaded.
@@ -406,9 +415,10 @@ struct BridgeState {
 }
 
 impl BridgeState {
-    fn refreshed(&self) -> Option<FfiEvent> {
-        let snapshot = project_snapshot(self.snapshot.as_ref()?, &self.tree);
-        Some(FfiEvent::Refreshed { snapshot })
+    fn files_changed(&self) -> Option<FfiEvent> {
+        self.snapshot.as_ref().map(|_| FfiEvent::FilesChanged {
+            files: project_files(&self.tree),
+        })
     }
 
     fn commit_files_loaded(&self) -> Option<FfiEvent> {
@@ -570,7 +580,7 @@ impl CoreSession {
             if let Some(commit_files) = &mut guard.commit_files {
                 commit_files.tree.toggle_show_tree();
             }
-            [guard.refreshed(), guard.commit_files_loaded()]
+            [guard.files_changed(), guard.commit_files_loaded()]
         };
         for event in events.into_iter().flatten() {
             self.listener.on_event(event);
@@ -581,7 +591,7 @@ impl CoreSession {
         let event = {
             let mut guard = lock(&self.state);
             toggle_collapsed_at(&mut guard.tree, path.as_bstr());
-            guard.refreshed()
+            guard.files_changed()
         };
         if let Some(event) = event {
             self.listener.on_event(event);
@@ -717,10 +727,12 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                     .snapshot
                     .as_ref()
                     .is_some_and(|shown| shows_the_same(shown, &snapshot));
-            // The tree holds the files from here; the snapshot keeps the rest.
             guard.tree.set_files(files);
+            let event = (!unchanged).then(|| FfiEvent::Refreshed {
+                snapshot: project_snapshot(&snapshot, &guard.tree),
+            });
             guard.snapshot = Some(*snapshot);
-            if unchanged { None } else { guard.refreshed() }
+            event
         }
         Event::Started(action) => Some(FfiEvent::Started {
             action: action.to_owned(),
@@ -832,37 +844,6 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
         Head::Detached(hash) => (format!("HEAD ({hash})"), hash.clone(), true),
     };
 
-    let files = tree
-        .rows()
-        .into_iter()
-        .enumerate()
-        .map(|(index, row)| {
-            let node = row.node;
-            let file = node.file.as_ref();
-            let staged_status = file
-                .map(|entry| status_char(entry.short_status[0]))
-                .unwrap_or_default();
-            let unstaged_status = file
-                .map(|entry| status_char(entry.short_status[1]))
-                .unwrap_or_default();
-            let path = node.path();
-            FfiFileRow {
-                index: index as u32,
-                path: path.to_owned(),
-                display_path: path.to_str_lossy().into_owned(),
-                name: Vec::from(row.name()).into_string_lossy(),
-                depth: row.depth as u32,
-                is_dir: !node.is_file(),
-                is_expanded: !node.is_file() && !tree.is_collapsed(node),
-                staged_status,
-                unstaged_status,
-                is_conflicted: file.is_some_and(|entry| entry.has_merge_conflicts()),
-                has_staged_changes: file.is_some_and(|entry| entry.has_staged_changes()),
-                has_unstaged_changes: file.is_some_and(|entry| entry.has_unstaged_changes()),
-            }
-        })
-        .collect();
-
     let branches = snapshot
         .branches
         .iter()
@@ -938,11 +919,47 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
         head_hash,
         is_detached,
         operation: snapshot.operation.map(|operation| format!("{operation:?}")),
-        file_count: tree.files().len() as u32,
-        files,
+        files: project_files(tree),
         branches,
         commits,
         has_more_commits,
+    }
+}
+
+fn project_files(tree: &FileTree) -> FfiFiles {
+    let rows = tree
+        .rows()
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let node = row.node;
+            let file = node.file.as_ref();
+            let staged_status = file
+                .map(|entry| status_char(entry.short_status[0]))
+                .unwrap_or_default();
+            let unstaged_status = file
+                .map(|entry| status_char(entry.short_status[1]))
+                .unwrap_or_default();
+            let path = node.path();
+            FfiFileRow {
+                index: index as u32,
+                path: path.to_owned(),
+                display_path: path.to_str_lossy().into_owned(),
+                name: Vec::from(row.name()).into_string_lossy(),
+                depth: row.depth as u32,
+                is_dir: !node.is_file(),
+                is_expanded: !node.is_file() && !tree.is_collapsed(node),
+                staged_status,
+                unstaged_status,
+                is_conflicted: file.is_some_and(|entry| entry.has_merge_conflicts()),
+                has_staged_changes: file.is_some_and(|entry| entry.has_staged_changes()),
+                has_unstaged_changes: file.is_some_and(|entry| entry.has_unstaged_changes()),
+            }
+        })
+        .collect();
+    FfiFiles {
+        file_count: tree.files().len() as u32,
+        rows,
     }
 }
 
