@@ -60,6 +60,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 
 - **Git.** On macOS, poorgit prefers Homebrew's git to Apple's. The [`git.path`](configuration.md#editor-and-programs) setting chooses another.
 - **Staging.** One nested repository doesn't stop you staging the other files. Unstaging a rename unstages both of its paths.
+- **A directory's diff.** It shows the untracked files in the directory as new files, beside the changes to tracked ones. lazygit leaves them out.
 - **Stashing.** `S` can also stash a snapshot of your changes and leave them in place.
 - **Conflicts.** A binary file or link in conflict stays in conflict until you choose a side. lazygit stages your side.
 - **Diverged pulls.** When git's config doesn't say how to pull a diverged branch, poorgit offers to merge or rebase. lazygit shows git's error.
