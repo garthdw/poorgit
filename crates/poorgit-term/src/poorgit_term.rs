@@ -8,8 +8,8 @@ use libghostty_vt::effect::{OnUnknownSequence, UnknownSequence};
 use libghostty_vt::grid_ref::GridRef;
 use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point};
-use libghostty_vt::screen::CellWide;
-use libghostty_vt::style::Style;
+use libghostty_vt::screen::{CellWide, cell};
+use libghostty_vt::style::{self, Style};
 use osc1717e::Record;
 
 // Long enough for a record naming a deeply nested entity in a deeply nested file.
@@ -516,7 +516,9 @@ impl DiffTerminal {
         }
         for row in self.printing.followed_to..cursor_row {
             if self.terminal_row(row)?.is_wrapped()? {
-                let last = self.cell(row, self.terminal.cols()? - 1)?.cell()?;
+                let last = self
+                    .cell(self.screen_row(row)?, self.terminal.cols()? - 1)?
+                    .cell()?;
                 self.printing.skipped += usize::from(last.wide()? == CellWide::SpacerHead);
             } else {
                 self.printing.start = row + 1;
@@ -528,12 +530,18 @@ impl DiffTerminal {
     }
 
     fn terminal_row(&self, row: usize) -> Result<libghostty_vt::screen::Row> {
-        Ok(self.cell(row, 0)?.row()?)
+        Ok(self.cell(self.screen_row(row)?, 0)?.row()?)
     }
 
-    fn cell(&self, row: usize, x: u16) -> Result<GridRef<'_>> {
-        let y = u32::try_from(row - self.dropped()?)?;
-        Ok(self.terminal.grid_ref(Point::Screen(Coordinate { x, y }))?)
+    /// Where one of the terminal's rows is on its screen, which starts at the first not dropped.
+    fn screen_row(&self, row: usize) -> Result<u32> {
+        Ok(u32::try_from(row - self.dropped()?)?)
+    }
+
+    fn cell(&self, screen_row: u32, x: u16) -> Result<GridRef<'_>> {
+        Ok(self
+            .terminal
+            .grid_ref(Point::Screen(Coordinate { x, y: screen_row }))?)
     }
 
     /// The row that is on `rows` of the terminal's, with the records `placed` on them.
@@ -555,47 +563,83 @@ impl DiffTerminal {
         // Where the text ends without the empty cells after it.
         let mut text_end = 0;
         let columns = self.terminal.cols()?;
-        for (y, x) in rows.clone().flat_map(|y| (0..columns).map(move |x| (y, x))) {
-            while let Some(placed) = placed.next_if(|placed| (placed.row, placed.column) <= (y, x))
-            {
-                record = placed.record.map(|record| row.record_index(record));
-            }
-            if cells.len() == ROW_MAX_CELLS {
-                continue;
-            }
-            let grid_ref = self.cell(y, x)?;
-            let cell = grid_ref.cell()?;
-            let width = match cell.wide()? {
-                CellWide::SpacerTail | CellWide::SpacerHead => continue,
-                CellWide::Wide => 2,
-                CellWide::Narrow => 1,
-            };
-            let start = row.text.len();
-            cells.push(Cell { start, width });
-            push_text(&grid_ref, &mut row.text)?;
-            let style = grid_ref.style()?;
-            let empty = row.text.len() == start;
-            if empty {
-                // As one the cursor moved past.
-                row.text.push(' ');
-            }
-            let end = row.text.len();
-            if !empty || !style.is_default() {
-                text_end = end;
-            }
-            let link = if cell.has_hyperlink()? {
-                Some(hyperlink(&grid_ref)?)
-            } else {
-                None
-            };
-            let format = row.format_index(Format {
-                style,
-                link,
-                record,
-            });
-            match row.runs.last_mut() {
-                Some(run) if run.format == format => run.end = end,
-                _ => row.runs.push(Run { end, format }),
+        for y in rows.clone() {
+            let screen_row = self.screen_row(y)?;
+            // Ghostty sets it for any cell of the row with more than its one codepoint.
+            let clustered = self.cell(screen_row, 0)?.row()?.has_grapheme_cluster()?;
+            // Each cell's style is looked up, and its format found, only when it differs from the
+            // cell before's. Style ids are kept apart for each of Ghostty's pages, which hold
+            // whole rows of the terminal's.
+            let mut last_style: Option<(style::Id, Style, bool)> = None;
+            let mut last_format: Option<(style::Id, Option<usize>, usize)> = None;
+            for x in 0..columns {
+                while let Some(placed) =
+                    placed.next_if(|placed| (placed.row, placed.column) <= (y, x))
+                {
+                    record = placed.record.map(|record| row.record_index(record));
+                }
+                if cells.len() == ROW_MAX_CELLS {
+                    continue;
+                }
+                let grid_ref = self.cell(screen_row, x)?;
+                let (wide, codepoint, style_id, linked) = grid_ref.cell()?.get_multi((
+                    cell::Wide,
+                    cell::Codepoint,
+                    cell::StyleId,
+                    cell::HasHyperlink,
+                ))?;
+                let width = match wide {
+                    CellWide::SpacerTail | CellWide::SpacerHead => continue,
+                    CellWide::Wide => 2,
+                    CellWide::Narrow => 1,
+                };
+                let start = row.text.len();
+                cells.push(Cell { start, width });
+                if clustered {
+                    push_text(&grid_ref, &mut row.text)?;
+                } else if codepoint != '\0' {
+                    row.text.push(codepoint);
+                }
+                let (_, style, default) = match last_style {
+                    Some(last) if last.0 == style_id => last,
+                    _ => {
+                        let style = grid_ref.style()?;
+                        *last_style.insert((style_id, style, style.is_default()))
+                    }
+                };
+                let empty = row.text.len() == start;
+                if empty {
+                    // As one the cursor moved past.
+                    row.text.push(' ');
+                }
+                let end = row.text.len();
+                if !empty || !default {
+                    text_end = end;
+                }
+                let format = match last_format {
+                    Some((id, last_record, format))
+                        if !linked && id == style_id && last_record == record =>
+                    {
+                        format
+                    }
+                    _ => {
+                        let link = if linked {
+                            Some(hyperlink(&grid_ref)?)
+                        } else {
+                            None
+                        };
+                        row.format_index(Format {
+                            style,
+                            link,
+                            record,
+                        })
+                    }
+                };
+                last_format = (!linked).then_some((style_id, record, format));
+                match row.runs.last_mut() {
+                    Some(run) if run.format == format => run.end = end,
+                    _ => row.runs.push(Run { end, format }),
+                }
             }
         }
         while let Some(placed) = placed.next_if(|placed| placed.row < rows.end) {
