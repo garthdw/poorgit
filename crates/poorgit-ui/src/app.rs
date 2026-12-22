@@ -1454,6 +1454,13 @@ impl App {
             Message::Core(Event::ReviewFilesLoaded { commits, files }) => {
                 return self.review_files_loaded(commits, files);
             }
+            Message::Core(Event::ReviewFilesOrdered { commits, paths }) => {
+                let height = self.panel_height(Panel::Branches);
+                match paths {
+                    Ok(paths) => self.reviews.files_ordered(&commits, paths, height),
+                    Err(error) => self.notice = Some(error),
+                }
+            }
             Message::Core(Event::ViewedFilesLoaded { id, viewed }) => {
                 if let Err(error) = &viewed {
                     self.notice = Some(error.clone());
@@ -18223,6 +18230,41 @@ diff --git a/file1 b/file1
             files: Ok(vec![file(b"A ", "new.rs"), file(b"M ", "src/a.rs")]),
         }));
         assert_eq!(selected_review_path(&app), "src/a.rs", "stays selected");
+    }
+
+    #[test]
+    fn lists_the_files_in_the_order_a_renderer_gives() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let mut ordered = |number, paths: Result<Vec<String>, String>| {
+            app.update(Message::Core(Event::ReviewFilesOrdered {
+                commits: review_commits(number),
+                paths,
+            }));
+            let files = app.reviews.files().into_iter();
+            let files = files.flat_map(|files| files.tree.root().files());
+            let files: Vec<_> = files.map(|file| file.path.to_string()).collect();
+            (files, selected_review_path(&app), app.notice.take())
+        };
+        let by_path = ["README.md", "src/a.rs", "src/b.rs", "test.rs"].map(String::from);
+        let selected = || "src/a.rs".to_owned();
+        let failed = Some("no order".to_owned());
+        assert_eq!(
+            ordered(7, Err("no order".into())),
+            (by_path.to_vec(), selected(), failed)
+        );
+        let paths = ["src/b.rs", "test.rs", "src/a.rs", "README.md"].map(String::from);
+        assert_eq!(
+            ordered(6, Ok(paths.to_vec())),
+            (by_path.to_vec(), selected(), None),
+            "of another pull request"
+        );
+        let in_order = ["src/b.rs", "src/a.rs", "test.rs", "README.md"].map(String::from);
+        assert_eq!(
+            ordered(7, Ok(paths.to_vec())),
+            (in_order.to_vec(), selected(), None)
+        );
+        key(&mut app, "u");
+        assert_eq!(selected_review_path(&app), "test.rs");
     }
 
     #[test]

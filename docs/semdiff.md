@@ -29,9 +29,10 @@ weight: 30
          command: semdiff --pager --color=always --theme={{ colorScheme }} --width={{ width }}
          entityStageCommand: semdiff stage --entity {{ entity }} {% if units %}--unit {{ units }}{% endif %} {% if staged %}--staged --reverse{% endif %} -- {{ path }} {{ oldPath }}
          consumersCommand: semdiff impact --entity {{ entity }} --depth {{ depth }} --json
+         fileOrderCommand: semdiff --order=dependency --json {{ from }}..{{ to }}
    ```
 
-   `semdiff stage` needs semdiff 0.3.0 or later. With an older semdiff, use `entityPatchCommand` in its place, and `semdiff patch` in place of `semdiff stage`.
+   `semdiff stage` needs semdiff 0.3.0 or later. With an older semdiff, use `entityPatchCommand` in its place, and `semdiff patch` in place of `semdiff stage`. `--order` needs a semdiff later than 0.3.0. Leave `fileOrderCommand` out with an older one.
 
 3. Start poorgit, and select a changed file. Each changed function has a heading of its own.
 

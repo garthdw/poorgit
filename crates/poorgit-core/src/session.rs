@@ -27,6 +27,8 @@ use poorgit_hosting::pull_request::{Cache, PullRequest};
 use poorgit_hosting::pull_request::{ReviewRequest, Reviewable, Threads, ViewedState};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::Consumers;
+#[cfg(feature = "reviews")]
+use poorgit_renderer::file_order;
 use poorgit_renderer::{Update, Values, speaks_osc1717};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -180,7 +182,8 @@ pub enum Command {
     #[cfg(feature = "reviews")]
     Review(Box<ReviewRequest>),
     /// Lists the files that a pull request changes from `merge_base` to its head, once
-    /// `FetchReviewCommits` has fetched `commits`, answered by `Event::ReviewFilesLoaded`.
+    /// `FetchReviewCommits` has fetched `commits`, answered by `Event::ReviewFilesLoaded`, and by
+    /// `Event::ReviewFilesOrdered` too, before or after it, if a renderer has a `fileOrderCommand`.
     #[cfg(feature = "reviews")]
     LoadReviewFiles {
         commits: reviews::Commits,
@@ -397,6 +400,13 @@ pub enum Event {
     ReviewFilesLoaded {
         commits: reviews::Commits,
         files: Result<Vec<File>, String>,
+    },
+    /// The order to read the files that the pull request between `commits` changes in, by path, or
+    /// why the renderer gave none.
+    #[cfg(feature = "reviews")]
+    ReviewFilesOrdered {
+        commits: reviews::Commits,
+        paths: Result<Vec<String>, String>,
     },
     /// Which files of pull request `id` the user has viewed, by path, or why that couldn't be
     /// read.
@@ -1102,14 +1112,25 @@ impl Session {
             Command::LoadReviewFiles {
                 commits,
                 merge_base,
-            } => self.shared.run(move |shared, repo| {
-                let threshold = shared.git().rename_similarity_threshold;
-                let files = repo
-                    .changes_between(&merge_base, &commits.head, threshold)
-                    .map(|changes| changes.files)
-                    .map_err(error_text);
-                Event::ReviewFilesLoaded { commits, files }
-            }),
+            } => {
+                if let Some(renderer) = self.shared.git().file_orderer().cloned() {
+                    let (commits, merge_base) = (commits.clone(), merge_base.clone());
+                    self.shared.spawn_detached(move |shared| {
+                        let paths =
+                            file_order(&renderer, shared.workdir(), &merge_base, &commits.head)
+                                .map_err(error_text);
+                        Event::ReviewFilesOrdered { commits, paths }
+                    });
+                }
+                self.shared.run(move |shared, repo| {
+                    let threshold = shared.git().rename_similarity_threshold;
+                    let files = repo
+                        .changes_between(&merge_base, &commits.head, threshold)
+                        .map(|changes| changes.files)
+                        .map_err(error_text);
+                    Event::ReviewFilesLoaded { commits, files }
+                });
+            }
             #[cfg(feature = "reviews")]
             Command::LoadViewedFiles(pull_request) => {
                 self.shared.spawn_detached(move |shared| {
@@ -3062,10 +3083,14 @@ mod tests {
             viewed: Mutex::default(),
             deleted: Mutex::default(),
         });
-        let settings = Settings {
+        let mut settings = Settings {
             forges: Forges::new(vec![forge]),
             ..quiet()
         };
+        settings.git.diff_renderers = vec![config::DiffRenderer {
+            file_order_command: r#"echo '{"files": [{"path": "'{{ from }}..{{ to }}'"}]}'"#.into(),
+            ..config::DiffRenderer::default()
+        }];
         let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
         let commits = reviews::Commits {
             remote: "origin".into(),
@@ -3080,12 +3105,21 @@ mod tests {
                 merge_base: Ok(found),
             } if fetched == commits && found == base
         ));
+        let range = format!("{base}..{}", commits.head);
         session.send(Command::LoadReviewFiles {
             commits: commits.clone(),
             merge_base: base,
         });
+        let mut answers = [next(&mut events).await?, next(&mut events).await?];
+        answers.sort_by_key(|event| matches!(event, Event::ReviewFilesOrdered { .. }));
+        let [loaded, ordered] = answers;
         assert!(matches!(
-            next(&mut events).await?,
+            ordered,
+            Event::ReviewFilesOrdered { commits: ordered, paths: Ok(paths) }
+                if ordered == commits && paths == [range]
+        ));
+        assert!(matches!(
+            loaded,
             Event::ReviewFilesLoaded { commits: listed, files: Ok(files) }
                 if listed == commits && matches!(&files[..], [file] if file.path == "added" && file.short_status == *b"A ")
         ));

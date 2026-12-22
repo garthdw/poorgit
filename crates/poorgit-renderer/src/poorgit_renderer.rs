@@ -1,4 +1,5 @@
 mod consumers;
+mod file_order;
 
 use std::io::Read;
 use std::path::Path;
@@ -17,6 +18,7 @@ use serde::de::DeserializeOwned;
 pub use consumers::{
     Consumer, Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
 };
+pub use file_order::file_order;
 
 /// Where a render is going: the size of the main pane, and what a renderer's command template
 /// can refer to.

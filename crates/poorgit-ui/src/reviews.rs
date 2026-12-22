@@ -12,7 +12,7 @@ use poorgit_git::File;
 use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_hosting::pull_request::{Reviewable, Thread, Threads, ViewedState};
 
-use crate::list::{ListState, Listed, rebuild_tree};
+use crate::list::{ListState, Listed, rebuild_tree, rebuild_tree_in_view};
 
 /// What the main pane shows of the pull request selected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -410,6 +410,18 @@ impl Reviews {
                 files.listed = Some(commits);
             }
             None => files.is_open = false,
+        }
+    }
+
+    /// Shows the files that the pull request between `commits` changes in the order of `paths`, in
+    /// a view `height` rows tall, unless others are shown by now.
+    pub fn files_ordered(&mut self, commits: &Commits, paths: Vec<String>, height: usize) {
+        let files = self.files.as_mut();
+        if let Some(files) = files.filter(|files| files.are_between(commits)) {
+            let paths = paths.into_iter().map(Into::into).collect();
+            rebuild_tree_in_view(&mut files.tree, &mut files.list, height, |tree| {
+                tree.set_order(paths);
+            });
         }
     }
 

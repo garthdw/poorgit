@@ -474,7 +474,19 @@ pub struct DiffRenderer {
     pub entity_stage_command: String,
     /// A minijinja template printing, as JSON, what depends on an entity.
     pub consumers_command: String,
+    /// A minijinja template printing, as JSON, the files that a range of commits changes, in the
+    /// order to read them. A pull request's files are listed in that of the first renderer with one.
+    pub file_order_command: String,
     pub selected_line_bg_blend: SelectionBlend,
+}
+
+impl Git {
+    /// The renderer whose `fileOrderCommand` orders the files of a pull request, if one has it.
+    pub fn file_orderer(&self) -> Option<&DiffRenderer> {
+        self.diff_renderers
+            .iter()
+            .find(|renderer| !renderer.file_order_command.trim().is_empty())
+    }
 }
 
 impl DiffRenderer {
@@ -798,7 +810,7 @@ mod tests {
     fn reads_diff_renderers() -> Result<()> {
         let loaded = parse(
             "git:\n  diffRenderers:\n    - command: delta --{{ colorScheme }}\n      \
-             entityPatchCommand: semdiff patch\n      consumersCommand: semdiff impact\n    - type: extDiff\n      command: difft\n    \
+             entityPatchCommand: semdiff patch\n      consumersCommand: semdiff impact\n      fileOrderCommand: semdiff --json\n    - type: extDiff\n      command: difft\n    \
              - type: rawGit\n      args: [--color-words]\n      colorArg: never\n      typo: 1\n",
         )?;
         let renderers = &loaded.config.git.diff_renderers;
@@ -810,6 +822,7 @@ mod tests {
         assert_eq!(renderers[2].color_arg, ColorArg::Never);
         assert_eq!(renderers[0].entity_patch_command, "semdiff patch");
         assert_eq!(renderers[0].consumers_command, "semdiff impact");
+        assert_eq!(renderers[0].file_order_command, "semdiff --json");
         assert_eq!(loaded.unknown_keys, ["git.diffRenderers.2.typo"]);
         Ok(())
     }
