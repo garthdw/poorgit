@@ -1410,7 +1410,7 @@ impl App {
                     self.notice = Some(error.clone());
                 }
                 self.reviews.threads_loaded(id, threads);
-                if self.view(self.focused) == View::PullRequests {
+                if self.is_reviewing() {
                     return self.load_review_threads();
                 }
             }
@@ -1430,7 +1430,7 @@ impl App {
                 merge_base,
             }) => {
                 self.reviews.fetched(commits, merge_base);
-                if self.view(self.focused) == View::PullRequests {
+                if self.is_reviewing() {
                     return self.show_selected_diff();
                 }
             }
@@ -2350,7 +2350,7 @@ impl App {
     /// the renderer names it. A selected line names none: stepping line by line crosses rows of
     /// no entity, and the title would flicker.
     pub fn pane_title(&self, pane: PaneId) -> String {
-        if self.view(self.focused) == View::PullRequests {
+        if self.is_reviewing() {
             return match self.reviews.list.selected() {
                 Some(Reviewable {
                     summary: pull_request,
@@ -2444,6 +2444,11 @@ impl App {
             .chain(universal)
             .find(|(binding, _)| binding.contains(key))
             .map(|(_, action)| action)
+    }
+
+    /// Whether what has focus is over a pull request to review.
+    pub fn is_reviewing(&self) -> bool {
+        self.view(self.focused) == View::PullRequests
     }
 
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
@@ -2553,7 +2558,7 @@ impl App {
                 )
                 .chain(commit_keys)
                 .chain(
-                    (self.view(self.focused) == View::PullRequests)
+                    self.is_reviewing()
                         .then_some([
                             (&universal.go_into, Action::ReadComments),
                             (&universal.remove, Action::DeleteComment),
@@ -4158,7 +4163,7 @@ impl App {
             _ => return vec![],
         }
         let mut effects = self.show_selected_diff();
-        if self.view(self.focused) == View::PullRequests {
+        if self.is_reviewing() {
             effects.extend(self.load_reviews());
         }
         effects
@@ -4222,7 +4227,7 @@ impl App {
         if self.reviews.loaded(loaded, height) {
             effects.extend(self.load_reviews());
         }
-        if self.view(self.focused) == View::PullRequests {
+        if self.is_reviewing() {
             effects.extend(self.show_selected_diff());
         }
         effects
@@ -4234,7 +4239,7 @@ impl App {
         if self.review_page().is_some() {
             self.reply_to_selected_item();
             vec![]
-        } else if self.view(self.focused) == View::PullRequests {
+        } else if self.is_reviewing() {
             self.comment_in_review()
         } else {
             self.comment_to_agent()
@@ -4299,8 +4304,7 @@ impl App {
             return None;
         };
         let selected = self.reviews.list.selected()?;
-        (self.view(self.focused) == View::PullRequests && selected.head == *last)
-            .then_some(selected)
+        (self.is_reviewing() && selected.head == *last).then_some(selected)
     }
 
     /// The mark of the comments on each of `rows` of `pane`'s rendering, or `None` unless it is
@@ -5004,7 +5008,7 @@ impl App {
     /// Whether the main pane, focused, shows the diff of commits, which a pull request may show.
     fn shows_commit_diff(&self) -> bool {
         self.focused_pane == PaneId::Main
-            && self.view(self.focused) != View::PullRequests
+            && !self.is_reviewing()
             && self.main.shown.as_ref().is_some_and(|shown| {
                 matches!(
                     shown.request.source,

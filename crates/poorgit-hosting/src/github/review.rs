@@ -1,7 +1,7 @@
 //! Reviewing a repository's open pull requests on GitHub. Comments are collected in a pending
 //! review, which only its author sees until it is submitted.
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 
 use crate::HostedRepo;
@@ -448,12 +448,7 @@ impl Gh {
 }",
             &[("id", &pull_request.id)],
         )?;
-        if node.head_ref_oid != pull_request.head {
-            bail!(
-                "#{} has new commits. Refresh to see them",
-                pull_request.summary.number
-            );
-        }
+        ensure_head(pull_request, &node.head_ref_oid)?;
         if let Some(Id { id }) = node.reviews.nodes.first() {
             return act(id);
         }
@@ -521,6 +516,16 @@ impl Gh {
         }
         Ok(())
     }
+}
+
+/// Fails unless `head`, which `pull_request` is at now, is the commit whose diff the user sees.
+fn ensure_head(pull_request: &Reviewable, head: &str) -> Result<()> {
+    ensure!(
+        head == pull_request.head,
+        "#{} has new commits. Refresh to see them",
+        pull_request.summary.number
+    );
+    Ok(())
 }
 
 fn line_and_side(line: DiffLine) -> (u32, &'static str) {

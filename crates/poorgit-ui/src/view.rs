@@ -611,7 +611,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
         }
         let pane = app.pane(app.focused_pane);
         let staging = app.diffs_files();
-        let reviewing = app.view(app.focused) == View::PullRequests && pane.selection.is_some();
+        let reviewing = app.is_reviewing() && pane.selection.is_some();
         let has_entities = crate::selection::has_entities(&pane.select_rows());
         let entities = staging && has_entities;
         let consumers = has_entities
