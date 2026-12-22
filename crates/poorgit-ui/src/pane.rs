@@ -683,12 +683,8 @@ fn apply(rendering: &mut Rendering, update: Update) {
     rendering.diff_lines = OnceCell::new();
     rendering.select_rows = OnceCell::new();
     rendering.done = update.done;
-    // Only `git show`, `git stash show` and a range's diff open with a diffstat; another
-    // rendering, such as a long log, would be searched to its end for one on every update.
-    if matches!(
-        rendering.request.source,
-        Source::Commit(_) | Source::Stash(_) | Source::CommitRange { .. }
-    ) {
+    // Another, such as a long log, would be searched to its end for one on every update.
+    if rendering.request.opens_with_stat() {
         diffstat::link_entries(&mut rendering.rows);
     }
 }

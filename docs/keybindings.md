@@ -183,6 +183,23 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `]` | Next tab |
 | `[` | Previous tab |
 
+## Files of a pull request
+
+| Key | Action |
+|-----|--------|
+| `<space>` | Toggle viewed |
+| `u` | Go to next unviewed file |
+| `S` | Submit review |
+| `G` | Open pull request in browser |
+| `<esc>` | Cancel |
+| `` ` `` | Toggle file tree view |
+| `-` | Collapse all files |
+| `=` | Expand all files |
+| `<enter>` | Toggle directory |
+| `v` | Toggle range select |
+| `<shift+up>` | Range select up |
+| `<shift+down>` | Range select down |
+
 ## Commits
 
 | Key | Action |

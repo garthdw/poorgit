@@ -24,7 +24,7 @@ use poorgit_hosting::forge::{Fetched, Forges};
 #[cfg(feature = "pull-requests")]
 use poorgit_hosting::pull_request::{Cache, PullRequest};
 #[cfg(feature = "reviews")]
-use poorgit_hosting::pull_request::{ReviewRequest, Reviewable, Threads};
+use poorgit_hosting::pull_request::{ReviewRequest, Reviewable, Threads, ViewedState};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::Consumers;
 use poorgit_renderer::{Update, Values, speaks_osc1717};
@@ -179,6 +179,25 @@ pub enum Command {
     /// Sends a comment, reply or review to its forge, answered by `Event::Reviewed`.
     #[cfg(feature = "reviews")]
     Review(Box<ReviewRequest>),
+    /// Lists the files that a pull request changes from `merge_base` to its head, once
+    /// `FetchReviewCommits` has fetched `commits`, answered by `Event::ReviewFilesLoaded`.
+    #[cfg(feature = "reviews")]
+    LoadReviewFiles {
+        commits: reviews::Commits,
+        merge_base: String,
+    },
+    /// Reads which files of a pull request the user has viewed, answered by
+    /// `Event::ViewedFilesLoaded`.
+    #[cfg(feature = "reviews")]
+    LoadViewedFiles(Box<Reviewable>),
+    /// Marks files of a pull request as viewed, or as not `viewed`, answered by
+    /// `Event::MarkedViewed`.
+    #[cfg(feature = "reviews")]
+    MarkViewed {
+        pull_request: Box<Reviewable>,
+        paths: Vec<String>,
+        viewed: bool,
+    },
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`,
     /// answered by `Event::GithubBaseRemoteSet`.
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
@@ -372,6 +391,25 @@ pub enum Event {
     ReviewThreadsLoaded {
         id: String,
         threads: Result<Threads, String>,
+    },
+    /// The files that the pull request between `commits` changes, or why they couldn't be listed.
+    #[cfg(feature = "reviews")]
+    ReviewFilesLoaded {
+        commits: reviews::Commits,
+        files: Result<Vec<File>, String>,
+    },
+    /// Which files of pull request `id` the user has viewed, by path, or why that couldn't be
+    /// read.
+    #[cfg(feature = "reviews")]
+    ViewedFilesLoaded {
+        id: String,
+        viewed: Result<BTreeMap<String, ViewedState>, String>,
+    },
+    /// Files of pull request `id` were marked, or why they couldn't be.
+    #[cfg(feature = "reviews")]
+    MarkedViewed {
+        id: String,
+        result: Result<(), String>,
     },
     /// A comment of the pending review was deleted, or why it couldn't be.
     #[cfg(feature = "reviews")]
@@ -1060,6 +1098,39 @@ impl Session {
                     .map_err(error_text);
                 Event::Reviewed { request, result }
             }),
+            #[cfg(feature = "reviews")]
+            Command::LoadReviewFiles {
+                commits,
+                merge_base,
+            } => self.shared.run(move |shared, repo| {
+                let threshold = shared.git().rename_similarity_threshold;
+                let files = repo
+                    .changes_between(&merge_base, &commits.head, threshold)
+                    .map(|changes| changes.files)
+                    .map_err(error_text);
+                Event::ReviewFilesLoaded { commits, files }
+            }),
+            #[cfg(feature = "reviews")]
+            Command::LoadViewedFiles(pull_request) => {
+                self.shared.spawn_detached(move |shared| {
+                    let viewed =
+                        reviews::viewed_files(&shared.forges, &pull_request).map_err(error_text);
+                    let id = pull_request.id;
+                    Event::ViewedFilesLoaded { id, viewed }
+                });
+            }
+            #[cfg(feature = "reviews")]
+            Command::MarkViewed {
+                pull_request,
+                paths,
+                viewed,
+            } => self.shared.spawn(move |shared| {
+                let (reviewing, forges) = (&shared.reviewing, &shared.forges);
+                let result = reviews::mark_viewed(reviewing, forges, &pull_request, &paths, viewed)
+                    .map_err(error_text);
+                let id = pull_request.id;
+                Event::MarkedViewed { id, result }
+            }),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             Command::SetGithubBaseRemote(remote) => self.shared.run(move |_, repo| {
                 let result = repo.set_github_base_remote(&remote).map_err(error_text);
@@ -1282,6 +1353,27 @@ impl Session {
                 request,
                 result: Err("Reviews are disabled".into()),
             }),
+            #[cfg(feature = "reviews")]
+            Command::LoadReviewFiles { commits, .. } if !self.shared.capabilities.reviews => {
+                Err(Event::ReviewFilesLoaded {
+                    commits,
+                    files: Err("Reviews are disabled".into()),
+                })
+            }
+            #[cfg(feature = "reviews")]
+            Command::LoadViewedFiles(pull_request) if !self.shared.capabilities.reviews => {
+                Err(Event::ViewedFilesLoaded {
+                    id: pull_request.id,
+                    viewed: Err("Reviews are disabled".into()),
+                })
+            }
+            #[cfg(feature = "reviews")]
+            Command::MarkViewed { pull_request, .. } if !self.shared.capabilities.reviews => {
+                Err(Event::MarkedViewed {
+                    id: pull_request.id,
+                    result: Err("Reviews are disabled".into()),
+                })
+            }
             #[cfg(feature = "consumers")]
             Command::FindConsumers(request) if !self.shared.capabilities.consumers => {
                 Err(Event::ConsumersFound {
@@ -2661,6 +2753,7 @@ mod tests {
         reviewable: Vec<poorgit_hosting::pull_request::Reviewable>,
         threads: poorgit_hosting::pull_request::Threads,
         reviewed: Mutex<Vec<poorgit_hosting::pull_request::ReviewRequest>>,
+        viewed: Mutex<BTreeMap<String, poorgit_hosting::pull_request::ViewedState>>,
         deleted: Mutex<Vec<String>>,
     }
 
@@ -2714,6 +2807,29 @@ mod tests {
             Ok(())
         }
 
+        fn viewed_files(
+            &self,
+            _pull_request: &poorgit_hosting::pull_request::Reviewable,
+        ) -> Result<BTreeMap<String, poorgit_hosting::pull_request::ViewedState>> {
+            Ok(lock(&self.viewed).clone())
+        }
+
+        fn mark_viewed(
+            &self,
+            _pull_request: &poorgit_hosting::pull_request::Reviewable,
+            paths: &[String],
+            viewed: bool,
+        ) -> Result<()> {
+            use poorgit_hosting::pull_request::ViewedState;
+            let state = if viewed {
+                ViewedState::Viewed
+            } else {
+                ViewedState::Unviewed
+            };
+            lock(&self.viewed).extend(paths.iter().map(|path| (path.clone(), state)));
+            Ok(())
+        }
+
         fn line_url(
             &self,
             _pull_request: &poorgit_hosting::pull_request::PullRequest,
@@ -2764,6 +2880,7 @@ mod tests {
             reviewable: Vec::new(),
             threads: poorgit_hosting::pull_request::Threads::default(),
             reviewed: Mutex::default(),
+            viewed: Mutex::default(),
             deleted: Mutex::default(),
         });
         let cache = tempfile::tempdir()?;
@@ -2841,6 +2958,7 @@ mod tests {
             reviewable: vec![pr.clone()],
             threads: threads.clone(),
             reviewed: Mutex::default(),
+            viewed: Mutex::default(),
             deleted: Mutex::default(),
         });
         let settings = Settings {
@@ -2877,6 +2995,22 @@ mod tests {
         ));
         assert_eq!(*lock(&forge.reviewed), [request]);
 
+        session.send(Command::MarkViewed {
+            pull_request: Box::new(pr.clone()),
+            paths: vec!["file1".into()],
+            viewed: true,
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::MarkedViewed { id, result: Ok(()) } if id == "PR_1"
+        ));
+        session.send(Command::LoadViewedFiles(Box::new(pr.clone())));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ViewedFilesLoaded { id, viewed: Ok(viewed) }
+                if id == "PR_1" && viewed == BTreeMap::from([("file1".into(), ViewedState::Viewed)])
+        ));
+
         session.send(Command::DeleteComment {
             pull_request: Box::new(pr),
             id: "C_1".into(),
@@ -2901,10 +3035,9 @@ mod tests {
         git(dir.path(), &["clone", "-q", &url, "."])?;
 
         git(remote.path(), &["switch", "-q", "-c", "topic"])?;
-        git(
-            remote.path(),
-            &["commit", "-q", "--allow-empty", "-m", "pr commit"],
-        )?;
+        std::fs::write(remote.path().join("added"), "")?;
+        git(remote.path(), &["add", "added"])?;
+        git(remote.path(), &["commit", "-q", "-m", "pr commit"])?;
         let head = git(remote.path(), &["rev-parse", "topic"])?
             .trim()
             .to_owned();
@@ -2926,6 +3059,7 @@ mod tests {
                 remarks: Vec::new(),
             },
             reviewed: Mutex::default(),
+            viewed: Mutex::default(),
             deleted: Mutex::default(),
         });
         let settings = Settings {
@@ -2945,6 +3079,15 @@ mod tests {
                 commits: fetched,
                 merge_base: Ok(found),
             } if fetched == commits && found == base
+        ));
+        session.send(Command::LoadReviewFiles {
+            commits: commits.clone(),
+            merge_base: base,
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ReviewFilesLoaded { commits: listed, files: Ok(files) }
+                if listed == commits && matches!(&files[..], [file] if file.path == "added" && file.short_status == *b"A ")
         ));
         Ok(())
     }

@@ -1597,19 +1597,23 @@ impl Commands {
         self.command_on_paths(args, paths)
     }
 
-    /// The `git diff` from `parent`, or nothing for a range from the root, to commit `hash`, its
-    /// stat then its patch, as lazygit shows a range of commits.
+    /// The `git diff` from `parent`, or nothing for a range from the root, to commit `hash`: of all
+    /// of it, its stat then its patch, as lazygit shows a range of commits, or the patch of `paths`.
     pub fn range_diff_command(
         &self,
         parent: Option<&str>,
         hash: &str,
+        paths: &[&BStr],
         options: &DiffOptions,
-    ) -> GitCommand {
+    ) -> Result<GitCommand> {
         let mut args = diff_args(&["diff"], options);
         args.extend(["--submodule".into(), color_arg(options)]);
         args.extend(self.diff_ends(parent, hash));
-        args.extend(["--stat".into(), "-p".into(), "--".into()]);
-        GitCommand::new(&self.workdir, args)
+        if paths.is_empty() {
+            args.extend(["--stat".into(), "-p".into()]);
+        }
+        args.push("--".into());
+        self.command_on_paths(args, paths)
     }
 
     /// `parent`, or the empty tree, and `hash`, for git to diff.
@@ -2890,7 +2894,7 @@ mod tests {
         let diff = |parent: Option<&str>| -> Result<String> {
             let command = repo
                 .commands()
-                .range_diff_command(parent, &third.hash, &plain);
+                .range_diff_command(parent, &third.hash, &[], &plain)?;
             let output = Command::new(git_program())
                 .current_dir(&command.workdir)
                 .args(&command.args)

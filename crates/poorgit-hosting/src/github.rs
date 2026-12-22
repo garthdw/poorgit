@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::forge::Forge;
 use crate::pull_request::{
-    Checks, DiffLine, PullRequest, ReviewRequest, Reviewable, State, Threads,
+    Checks, DiffLine, PullRequest, ReviewRequest, Reviewable, State, Threads, ViewedState,
 };
 use crate::{HostedRepo, Provider};
 
@@ -328,6 +328,14 @@ impl Forge for Gh {
 
     fn review(&self, request: &ReviewRequest) -> Result<()> {
         Gh::review(self, request)
+    }
+
+    fn viewed_files(&self, pull_request: &Reviewable) -> Result<BTreeMap<String, ViewedState>> {
+        Gh::viewed_files(self, pull_request)
+    }
+
+    fn mark_viewed(&self, pull_request: &Reviewable, paths: &[String], viewed: bool) -> Result<()> {
+        Gh::mark_viewed(self, pull_request, paths, viewed)
     }
 
     /// lazygit's `githubPullRequestLineURL`.

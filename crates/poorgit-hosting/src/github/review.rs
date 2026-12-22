@@ -1,15 +1,20 @@
 //! Reviewing a repository's open pull requests on GitHub. Comments are collected in a pending
 //! review, which only its author sees until it is submitted.
 
-use anyhow::{Context as _, Result, bail, ensure};
+use std::collections::BTreeMap;
+
+use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 
 use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
     Comment, DiffLine, Place, Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Thread,
-    Threads, Verdict,
+    Threads, Verdict, ViewedState,
 };
+
+/// How many files to mark in one request, for it to be done well within `Gh::timeout`.
+const MARKED_AT_ONCE: usize = 20;
 
 #[derive(Deserialize)]
 struct Found {
@@ -308,6 +313,127 @@ impl Gh {
         Ok(())
     }
 
+    /// Which files of `pull_request` the user has viewed, by path.
+    pub(super) fn viewed_files(
+        &self,
+        pull_request: &Reviewable,
+    ) -> Result<BTreeMap<String, ViewedState>> {
+        #[derive(Deserialize)]
+        struct Data {
+            node: Node,
+        }
+        #[derive(Deserialize)]
+        struct Node {
+            files: Files,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Files {
+            nodes: Vec<File>,
+            page_info: PageInfo,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct File {
+            path: String,
+            viewer_viewed_state: ViewedState,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PageInfo {
+            has_next_page: bool,
+            end_cursor: Option<String>,
+        }
+        let mut viewed = BTreeMap::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut variables = vec![("id", pull_request.id.as_str())];
+            variables.extend(after.as_deref().map(|after| ("after", after)));
+            let Data { node } = self.graphql(
+                &pull_request.repo.web_domain,
+                "query($id: ID!, $after: String) {
+  node(id: $id) { ... on PullRequest {
+    files(first: 100, after: $after) {
+      nodes { path viewerViewedState }
+      pageInfo { hasNextPage endCursor }
+    }
+  } }
+}",
+                &variables,
+            )?;
+            let files = node.files;
+            viewed.extend(
+                files
+                    .nodes
+                    .into_iter()
+                    .map(|file| (file.path, file.viewer_viewed_state)),
+            );
+            after = files.page_info.end_cursor;
+            if !files.page_info.has_next_page || after.is_none() {
+                return Ok(viewed);
+            }
+        }
+    }
+
+    /// Marks the files of `pull_request` at `paths` as viewed, or as not `viewed`. Fails if the
+    /// pull request isn't at the commit whose diff the user sees, as GitHub would mark the files
+    /// of the newer one, and so hide the changes that the user has yet to see.
+    pub(super) fn mark_viewed(
+        &self,
+        pull_request: &Reviewable,
+        paths: &[String],
+        viewed: bool,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Data {
+            node: Node,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Node {
+            head_ref_oid: String,
+        }
+        let host = &pull_request.repo.web_domain;
+        let Data { node } = self.graphql(
+            host,
+            "query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid } } }",
+            &[("id", &pull_request.id)],
+        )?;
+        ensure_head(pull_request, &node.head_ref_oid)?;
+        let mark = if viewed {
+            "markFileAsViewed"
+        } else {
+            "unmarkFileAsViewed"
+        };
+        for paths in paths.chunks(MARKED_AT_ONCE) {
+            let names: Vec<_> = (1..=paths.len())
+                .map(|file| format!("path{file}"))
+                .collect();
+            let declarations: String = names
+                .iter()
+                .map(|name| format!(", ${name}: String!"))
+                .collect();
+            let marks: String = names
+                .iter()
+                .map(|name| {
+                    format!(
+                        "  {name}: {mark}(input: {{pullRequestId: $id, path: ${name}}}) \
+                         {{ clientMutationId }}\n"
+                    )
+                })
+                .collect();
+            let mut variables = vec![("id", pull_request.id.as_str())];
+            let paths = paths.iter().map(String::as_str);
+            variables.extend(names.iter().map(String::as_str).zip(paths));
+            self.graphql::<serde_json::Value>(
+                host,
+                &format!("mutation($id: ID!{declarations}) {{\n{marks}}}"),
+                &variables,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Makes the change that `request` asks for.
     pub(super) fn review(&self, request: &ReviewRequest) -> Result<()> {
         let pull_request = &request.pull_request;
@@ -448,12 +574,7 @@ impl Gh {
 }",
             &[("id", &pull_request.id)],
         )?;
-        if node.head_ref_oid != pull_request.head {
-            bail!(
-                "#{} has new commits. Refresh to see them",
-                pull_request.summary.number
-            );
-        }
+        ensure_head(pull_request, &node.head_ref_oid)?;
         if let Some(Id { id }) = node.reviews.nodes.first() {
             return act(id);
         }
@@ -523,6 +644,16 @@ impl Gh {
     }
 }
 
+/// Fails unless `head`, which `pull_request` is at now, is the commit whose diff the user sees.
+fn ensure_head(pull_request: &Reviewable, head: &str) -> Result<()> {
+    ensure!(
+        head == pull_request.head,
+        "#{} has new commits. Refresh to see them",
+        pull_request.summary.number
+    );
+    Ok(())
+}
+
 fn line_and_side(line: DiffLine) -> (u32, &'static str) {
     match line {
         DiffLine::New(line) => (line, "RIGHT"),
@@ -532,7 +663,6 @@ fn line_and_side(line: DiffLine) -> (u32, &'static str) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::collections::BTreeMap;
     use std::path::Path;
 
     use pretty_assertions::assert_eq;
@@ -792,6 +922,68 @@ esac"#;
             gh.submit_review(&reviewed()?, verdict, summary)?;
             assert_eq!(changes(dir.path())?, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_which_files_are_viewed_from_every_page() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(
+            dir.path(),
+            r#"case "$*" in
+  *after=next*) echo '{"data": {"node": {"files": {
+    "nodes": [{"path": "c", "viewerViewedState": "UNVIEWED"}],
+    "pageInfo": {"hasNextPage": false, "endCursor": "last"}}}}}' ;;
+  *) echo '{"data": {"node": {"files": {
+    "nodes": [{"path": "a", "viewerViewedState": "VIEWED"},
+              {"path": "b", "viewerViewedState": "DISMISSED"}],
+    "pageInfo": {"hasNextPage": true, "endCursor": "next"}}}}}' ;;
+esac"#,
+        )?;
+        assert_eq!(
+            gh.viewed_files(&reviewed()?)?,
+            BTreeMap::from([
+                ("a".to_owned(), ViewedState::Viewed),
+                ("b".to_owned(), ViewedState::ChangedSince),
+                ("c".to_owned(), ViewedState::Unviewed),
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn marks_files_as_viewed_a_batch_at_a_time() -> Result<()> {
+        let files: Vec<_> = (0..=MARKED_AT_ONCE)
+            .map(|file| format!("{file}.rs"))
+            .collect();
+        for (viewed, mark) in [(true, "markFileAsViewed"), (false, "unmarkFileAsViewed")] {
+            let dir = tempfile::tempdir()?;
+            let gh = reviewing_gh(dir.path(), "head", "", THREAD, 0)?;
+            gh.mark_viewed(&reviewed()?, &files, viewed)?;
+            let sent = changes(dir.path())?;
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            assert!(sent[0].contains(" -f path1=0.rs -f path2=1.rs"), "{sent:?}");
+            assert_eq!(
+                sent[1],
+                format!(
+                    "path1: {mark}(input: {{pullRequestId: $id, path: $path1}}) id=PR_2 -f \
+                     path1=20.rs"
+                )
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_to_mark_files_of_a_commit_that_is_no_longer_the_head() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = reviewing_gh(dir.path(), "newer", "", THREAD, 0)?;
+        let refused = gh.mark_viewed(&reviewed()?, &["a.rs".into()], true);
+        assert_eq!(
+            refused.map_err(|error| error.to_string()),
+            Err("#2 has new commits. Refresh to see them".into())
+        );
+        assert_eq!(changes(dir.path())?, [""; 0]);
         Ok(())
     }
 

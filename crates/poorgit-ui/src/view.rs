@@ -6,9 +6,9 @@ use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::{EnlargedSideViewLocation, ScreenMode, SelectionBlend};
 use poorgit_diff::FileInPatch;
-use poorgit_filetree::Row;
+use poorgit_filetree::{FileTree, Node, Row};
 use poorgit_git::{Credential, File, Head};
-use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
+use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState, ViewedState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::buffer::Cell;
@@ -290,6 +290,11 @@ fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
         | View::RemoteBranches
         | View::Tags
         | View::PullRequests => branch_lines(app, height),
+        View::ReviewFiles => app
+            .reviews
+            .files()
+            .map(|files| review_file_lines(app, files, height))
+            .unwrap_or_default(),
         View::Stash => stash_lines(app, height),
     };
     let left = if app.focused == panel {
@@ -611,7 +616,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
         }
         let pane = app.pane(app.focused_pane);
         let staging = app.diffs_files();
-        let reviewing = app.view(app.focused) == View::PullRequests && pane.selection.is_some();
+        let reviewing = app.is_reviewing() && pane.selection.is_some();
         let has_entities = crate::selection::has_entities(&pane.select_rows());
         let entities = staging && has_entities;
         let consumers = has_entities
@@ -1066,6 +1071,7 @@ fn panel_title(app: &App, panel: Panel) -> Line<'static> {
     );
     let untabbed = match (app.view(panel), &app.branch_commits) {
         (View::CommitFiles, _) => Some(app.panel_title(panel).to_owned()),
+        (View::ReviewFiles, _) => Some(review_files_title(app)),
         (View::BranchCommits, Some(branch_commits)) => {
             Some(format!("Commits ({})", branch_commits.of.title()))
         }
@@ -1225,6 +1231,58 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
         ),
     ];
     spans.into_iter().chain(pending).collect()
+}
+
+/// The number of the pull request whose files are open, and how many of them the user has viewed.
+fn review_files_title(app: &App) -> String {
+    let number = app
+        .reviews
+        .list
+        .selected()
+        .map_or(0, |review| review.summary.number);
+    match app.reviews.files().and_then(reviews::Files::viewed_count) {
+        Some((viewed, files)) => format!("Files of #{number} · {viewed} of {files} viewed"),
+        None => format!("Files of #{number}"),
+    }
+}
+
+/// The files of a pull request, as those of a commit are drawn, after a mark for what the user has
+/// viewed: `✓`, on a dimmed line, or `●` where it has changed since.
+fn review_file_lines(app: &App, files: &reviews::Files, height: usize) -> Vec<Line<'static>> {
+    if !files.is_listed() {
+        return vec![Line::styled("loading...", app.theme.default_text)];
+    }
+    let grey = app.theme.inactive_border;
+    files
+        .tree
+        .rows()
+        .iter()
+        .skip(files.list.offset)
+        .take(height)
+        .map(|row| {
+            let viewed = files.viewed(row.node);
+            let default = app.theme.default_text;
+            let (mark, style) = match viewed {
+                Some(ViewedState::Viewed) => (Span::styled("✓ ", grey), grey),
+                Some(ViewedState::ChangedSince) => {
+                    let yellow = Style::new().fg(app.theme.palette.yellow);
+                    (Span::styled("● ", yellow), default)
+                }
+                Some(ViewedState::Unviewed) | None => (Span::raw("  "), default),
+            };
+            let status = match &row.node.file {
+                None => directory_arrow(&files.tree, row.node, style),
+                Some(file) if viewed == Some(ViewedState::Viewed) => {
+                    change_status(app, file).style(grey)
+                }
+                Some(file) => change_status(app, file),
+            };
+            let mut spans = vec![mark, Span::raw("  ".repeat(row.depth)), status];
+            spans.extend(file_icon(app, row, false, Style::new()));
+            spans.push(Span::styled(row.name().to_string(), style));
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// The branches panel's tab: the local branches, the remotes, a remote's branches, the tags or
@@ -1494,38 +1552,44 @@ fn commit_file_lines(app: &App, commit_files: &CommitFiles, area: Rect) -> Vec<L
             };
             let mut spans = vec![Span::raw("  ".repeat(row.depth))];
             match &row.node.file {
-                None => {
-                    let arrow = if tree.is_collapsed(row.node) {
-                        COLLAPSED_ARROW
-                    } else {
-                        EXPANDED_ARROW
-                    };
-                    spans.push(Span::styled(format!("{arrow} "), name_style));
-                }
+                None => spans.push(directory_arrow(tree, row.node, name_style)),
                 Some(_) if in_patch == FileInPatch::Whole => {
                     spans.push(Span::styled("● ", name_style));
                 }
                 Some(_) if in_patch == FileInPatch::Part => {
                     spans.push(Span::styled("◐ ", name_style));
                 }
-                Some(file) => {
-                    let status = file.short_status[0];
-                    let style = match status {
-                        b'A' => Style::new().fg(palette.green),
-                        b'M' | b'R' => Style::new().fg(palette.yellow),
-                        b'D' => app.theme.unstaged_changes,
-                        b'C' => Style::new().fg(palette.cyan),
-                        b'T' => Style::new().fg(palette.magenta),
-                        _ => app.theme.default_text,
-                    };
-                    spans.push(Span::styled(format!("{} ", char::from(status)), style));
-                }
+                Some(file) => spans.push(change_status(app, file)),
             }
             spans.extend(file_icon(app, row, false, Style::new()));
             spans.push(Span::styled(row.name().to_string(), name_style));
             Line::from(spans)
         })
         .collect()
+}
+
+fn directory_arrow(tree: &FileTree, node: &Node, style: Style) -> Span<'static> {
+    let arrow = if tree.is_collapsed(node) {
+        COLLAPSED_ARROW
+    } else {
+        EXPANDED_ARROW
+    };
+    Span::styled(format!("{arrow} "), style)
+}
+
+/// How a commit or a pull request changes `file`, in its colour.
+fn change_status(app: &App, file: &File) -> Span<'static> {
+    let palette = app.theme.palette;
+    let status = file.short_status[0];
+    let style = match status {
+        b'A' => Style::new().fg(palette.green),
+        b'M' | b'R' => Style::new().fg(palette.yellow),
+        b'D' => app.theme.unstaged_changes,
+        b'C' => Style::new().fg(palette.cyan),
+        b'T' => Style::new().fg(palette.magenta),
+        _ => app.theme.default_text,
+    };
+    Span::styled(format!("{} ", char::from(status)), style)
 }
 
 fn file_lines(app: &App, height: usize) -> Vec<Line<'static>> {
@@ -1575,14 +1639,7 @@ fn file_line(app: &App, row: &Row) -> Line<'static> {
     };
     let mut spans = vec![Span::raw("  ".repeat(row.depth))];
     match &row.node.file {
-        None => {
-            let arrow = if app.files.is_collapsed(row.node) {
-                COLLAPSED_ARROW
-            } else {
-                EXPANDED_ARROW
-            };
-            spans.push(Span::styled(format!("{arrow} "), name_style));
-        }
+        None => spans.push(directory_arrow(&app.files, row.node, name_style)),
         Some(file) => {
             let [index, worktree] = file.short_status;
             let index_style = match index {
@@ -2769,7 +2826,7 @@ fn cell_color(color: StyleColor) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{empty_app, empty_snapshot};
+    use crate::app::tests::{empty_app, empty_snapshot, file};
     use crate::app::{Effect, Message, Mouse, RemoteBranches};
     use crate::keybindings::Key;
     use crate::list::RangeStart;
@@ -3048,6 +3105,20 @@ mod tests {
         })
     }
 
+    fn app_reviewing() -> Result<App, Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.focused = Panel::Branches;
+        app.branches_tab = BranchesTab::PullRequests;
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![reviewable()?],
+            }),
+            10,
+        );
+        Ok(app)
+    }
+
     #[test]
     fn lists_the_open_pull_requests_once_they_are_loaded() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -3078,17 +3149,61 @@ mod tests {
     }
 
     #[test]
-    fn describes_the_pull_request_selected() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = app_with_file(*b" M", 120, 40);
-        app.focused = Panel::Branches;
-        app.branches_tab = BranchesTab::PullRequests;
-        app.reviews.loaded(
-            Some(Loaded {
-                remote: "origin".into(),
-                pull_requests: vec![reviewable()?],
-            }),
-            10,
+    fn marks_the_files_of_a_pull_request_that_are_viewed() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut app = app_reviewing()?;
+        let commits = reviews::Commits {
+            remote: "origin".into(),
+            base: "base".into(),
+            head: "head".into(),
+        };
+        app.reviews.fetched(commits.clone(), Ok("start".into()));
+        app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
+        let panel = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+            let area = app.areas().panel(Panel::Branches);
+            let rows = screen(app, 120, 40)?;
+            Ok(rows[area.y.into()..]
+                .iter()
+                .take(7)
+                .map(|row| row.chars().take(area.width.into()).collect::<String>())
+                .map(|row| row.trim_matches(['│', '▐', '─', '╮', ' ']).to_owned())
+                .collect())
+        };
+        assert_eq!(panel(&app)?[..2], ["╭─[3]─Files of #7", "loading..."]);
+        app.update(Message::Core(Event::ReviewFilesLoaded {
+            commits,
+            files: Ok(["a/one", "b/two", "b/viewed"]
+                .map(|path| file(b"M ", path))
+                .to_vec()),
+        }));
+        app.update(Message::Core(Event::ViewedFilesLoaded {
+            id: "PR_7".into(),
+            viewed: Ok([
+                ("a/one", ViewedState::Viewed),
+                ("b/two", ViewedState::ChangedSince),
+                ("b/viewed", ViewedState::Viewed),
+            ]
+            .map(|(path, state)| (path.to_owned(), state))
+            .into()),
+        }));
+        assert_eq!(
+            panel(&app)?,
+            [
+                "╭─[3]─Files of #7 · 2 of 3 viewed",
+                "● ▼ /",
+                "✓   ▼ a",
+                "✓     M one",
+                "●   ▼ b",
+                "●     M two",
+                "✓     M viewed",
+            ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn describes_the_pull_request_selected() -> Result<(), Box<dyn std::error::Error>> {
+        let app = app_reviewing()?;
         let shown = screen(&app, 120, 40)?;
         let main = app.areas().main;
         let rows: Vec<_> = shown
@@ -3115,16 +3230,7 @@ mod tests {
 
     #[test]
     fn lists_the_comments_of_a_pull_request() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = app_with_file(*b" M", 120, 40);
-        app.focused = Panel::Branches;
-        app.branches_tab = BranchesTab::PullRequests;
-        app.reviews.loaded(
-            Some(Loaded {
-                remote: "origin".into(),
-                pull_requests: vec![reviewable()?],
-            }),
-            10,
-        );
+        let mut app = app_reviewing()?;
         app.reviews.show_tab(Tab::Comments);
         let rows = |app: &App| -> Vec<String> {
             let rows = review_page_rows(app);

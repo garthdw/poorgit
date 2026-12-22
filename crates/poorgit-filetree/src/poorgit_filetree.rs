@@ -410,9 +410,22 @@ impl FileTree {
         let Some(path) = rows.get(row).map(|row| row.node.internal_path.clone()) else {
             return;
         };
-        for directory in parents(path.as_bstr()) {
+        self.expand_parents(path.as_bstr());
+    }
+
+    fn expand_parents(&mut self, internal_path: &BStr) {
+        for directory in parents(internal_path) {
             self.collapsed.remove(directory);
         }
+    }
+
+    /// Expands the directories that the file at `path` is in, and gives its row, if it is shown.
+    pub fn reveal(&mut self, path: &BStr) -> Option<usize> {
+        let internal_path = internal_path(path, self.options.show_root_item);
+        self.expand_parents(internal_path.as_bstr());
+        self.rows()
+            .iter()
+            .position(|row| row.node.is_file() && row.node.path() == path)
     }
 
     pub fn collapse_all(&mut self) {
@@ -915,6 +928,24 @@ mod tests {
         assert_eq!(render(&tree), ["dir1/", "dir2/"]);
         tree.expand_all();
         assert_eq!(render(&tree).len(), 6);
+    }
+
+    #[test]
+    fn reveals_a_file_in_collapsed_directories() {
+        for show_root_item in [true, false] {
+            let options = Options {
+                show_root_item,
+                ..Options::default()
+            };
+            let mut tree = tree(options, &["a/b/file", "a/file", "c/file"]);
+            tree.collapse_all();
+            let row = tree.reveal(b"a/b/file".as_bstr());
+            let revealed = row.and_then(|row| Some(tree.rows().get(row)?.node.path().to_owned()));
+            assert_eq!(revealed, Some("a/b/file".into()));
+            let shown = render(&tree);
+            assert!(!shown.iter().any(|row| row.contains("c/file")), "{shown:?}");
+            assert_eq!(tree.reveal(b"gone".as_bstr()), None);
+        }
     }
 
     #[test]

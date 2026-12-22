@@ -78,6 +78,10 @@
           "deprecationMessage": "A lazygit setting that poorgit skips.",
           "description": "A lazygit setting that poorgit skips."
         },
+        "nextUnviewedFile": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Selects the next file of a pull request that the user has yet to view."
+        },
         "openPullRequestInBrowser": {
           "$ref": "#/$defs/Keybinding",
           "description": "Opens the selected branch's pull request, fetched from GitHub."

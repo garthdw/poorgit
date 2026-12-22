@@ -43,9 +43,23 @@ GitHub's diff is from the merge base of the base and head branches to the head, 
 
 The diff is a `Source::CommitRange`, drawn as the diff of a range of commits is. The commits needn't be on any local branch, so discarding lines from them and opening the branch's pull request at a line aren't offered there.
 
-The main pane has tabs over a pull request, `reviews::Tab`. The diff is rendered whichever is shown, so that it is ready to switch to. `App::review_page` is the tab shown in its place, if one is, and then the pane takes none of the diff's keys. Selecting another pull request goes back to the description, and `universal.goInto` goes to the diff. HTML comments in the description are left out, as GitHub leaves them out.
+The main pane has tabs over a pull request, `reviews::Tab`. The diff is rendered whichever is shown, so that it is ready to switch to. `App::review_page` is the tab shown in its place, if one is, and then the pane takes none of the diff's keys. Selecting another pull request goes back to the description. HTML comments in the description are left out, as GitHub leaves them out.
 
 The comments tab lists `reviews::items`: the remarks on the pull request as a whole, then the threads by path and line. Unlike the diff's marks, these include threads whose lines have changed since (`Thread::is_outdated`), and they show whatever commit the diff is of. Each thread is under the end of the hunk that GitHub keeps from when it was written. Going from one to its lines reads the diff as far as it has to. A remark can't be replied to: GitHub publishes it at once, and everything else here waits for the review to be submitted.
+
+## A pull request's files
+
+`universal.goInto` opens the files of the selected pull request in place of the list, as `View::ReviewFiles`. `reviews::Files` holds them. The main pane then has the diff alone, without the tabs: a `Source::CommitRange` limited to the paths selected, or for the root item, the same whole diff as the list shows. `App::is_reviewing` is whether either view has focus, so comments and their marks work in both.
+
+`Repo::changes_between` lists the files, from the merge base to the head, so they show before GitHub answers. They are listed again when the head moves. A file that GitHub doesn't list, as where the two pair up renames differently, has no mark and can't be given one, and the count leaves it out.
+
+GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DISMISSED` for one that has changed since it was viewed. `Gh::viewed_files` reads them, a page of 100 at a time, when the files are opened or refreshed, and once new commits are listed. A comment or a review changes none of them, so the list alone is loaded after one. `Gh::mark_viewed` sets them, 20 files to a request, as each is a mutation of its own and a request has 10 seconds.
+
+- **At once:** a mark shows before it is sent. If it can't be sent, the states are loaded again.
+- **Racing a load:** states asked for before a mark may come after it, without it. `Reviews::viewed_loaded` drops them, and they are asked for again once no mark is on its way.
+- **New commits:** GitHub marks a file as it is at the head. A mark is refused if the head isn't the commit whose files are listed, or it would hide changes that the user hasn't seen.
+
+`branches.nextUnviewedFile` (`u`) goes through the files in the order they are shown, from the selected one and round again. The order doesn't change as files are viewed.
 
 ## Reviewing
 

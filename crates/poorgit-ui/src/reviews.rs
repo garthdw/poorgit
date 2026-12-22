@@ -1,15 +1,18 @@
 //! The open pull requests to review, and the commits their diffs are between
 //! (`docs/contributing/internals/pull-requests.md`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub use poorgit_core::reviews::{
     Commits, Item, Loaded, Mark, code_of, items, place_name, place_of, rows_of,
     without_html_comments,
 };
-use poorgit_hosting::pull_request::{Reviewable, Thread, Threads};
+use poorgit_filetree::{FileTree, Node, Options};
+use poorgit_git::File;
+use poorgit_git::bstr::{BString, ByteSlice};
+use poorgit_hosting::pull_request::{Reviewable, Thread, Threads, ViewedState};
 
-use crate::list::Listed;
+use crate::list::{ListState, Listed, rebuild_tree};
 
 /// What the main pane shows of the pull request selected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,12 +35,145 @@ impl Tab {
     }
 }
 
+/// The files of a pull request, shown in place of the list, and which of them the user has viewed.
+#[derive(Debug)]
+pub struct Files {
+    /// The ID of the pull request they are of.
+    of: String,
+    /// They are kept once closed, for marks being sent then to show when they are opened again.
+    is_open: bool,
+    pub tree: FileTree,
+    pub list: ListState,
+    /// The commits whose files `tree` has, once they are listed.
+    listed: Option<Commits>,
+    listing: Option<Commits>,
+    /// By path, once it is loaded.
+    viewed: Option<BTreeMap<String, ViewedState>>,
+    /// Whether `viewed` is to be loaded, as it is out of date, or may be.
+    wants_viewed: bool,
+    is_loading_viewed: bool,
+    /// How many marks are being sent. What is loaded meanwhile may lack them.
+    marking: usize,
+}
+
+/// The files to mark as viewed, or as not `viewed`, in the diff to `head`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Marked {
+    pub head: String,
+    pub paths: Vec<String>,
+    pub viewed: bool,
+}
+
+impl Files {
+    fn new(of: String, options: Options) -> Self {
+        Self {
+            of,
+            is_open: true,
+            tree: FileTree::new(options),
+            list: ListState::default(),
+            listed: None,
+            listing: None,
+            viewed: None,
+            wants_viewed: true,
+            is_loading_viewed: false,
+            marking: 0,
+        }
+    }
+
+    pub fn is_listed(&self) -> bool {
+        self.listed.is_some()
+    }
+
+    fn state_at(&self, path: &BString) -> Option<ViewedState> {
+        self.viewed.as_ref()?.get(path.to_str().ok()?).copied()
+    }
+
+    /// Whether the user has viewed `node`: all of the files in a directory, or if any changed
+    /// since, that. None while it isn't known.
+    pub fn viewed(&self, node: &Node) -> Option<ViewedState> {
+        node.files()
+            .filter_map(|file| self.state_at(&file.path))
+            .max()
+    }
+
+    /// How many files the user has viewed, and of how many, once that is known.
+    pub fn viewed_count(&self) -> Option<(usize, usize)> {
+        self.viewed.as_ref()?;
+        let files = self.tree.files().iter();
+        let states: Vec<_> = files.filter_map(|file| self.state_at(&file.path)).collect();
+        let viewed = states.iter().filter(|&&state| state == ViewedState::Viewed);
+        Some((viewed.count(), states.len()))
+    }
+
+    /// Marks the selected files as viewed, or if they all are, as not, and gives those to mark on
+    /// the hosting service too, or why there are none.
+    pub fn toggle_viewed(&mut self) -> Result<Marked, &'static str> {
+        const LOADING: &str = "Which files you have viewed is still being loaded";
+        let head = self.listed.as_ref().ok_or(LOADING)?.head.clone();
+        let states = self.viewed.as_mut().ok_or(LOADING)?;
+        let nodes = self.tree.nodes(self.list.selected_range());
+        let (already, yet): (Vec<_>, Vec<_>) = nodes
+            .into_iter()
+            .flat_map(Node::files)
+            .map(|file| file.path.to_string())
+            .filter(|path| states.contains_key(path))
+            .partition(|path| states[path] == ViewedState::Viewed);
+        let viewed = !yet.is_empty();
+        let (paths, state) = if viewed {
+            (yet, ViewedState::Viewed)
+        } else {
+            (already, ViewedState::Unviewed)
+        };
+        if paths.is_empty() {
+            return Err("The pull request doesn't list this file, so it can't be marked");
+        }
+        states.extend(paths.iter().map(|path| (path.clone(), state)));
+        self.marking += 1;
+        // What is being loaded may be from before the mark.
+        self.wants_viewed |= self.is_loading_viewed;
+        Ok(Marked {
+            head,
+            paths,
+            viewed,
+        })
+    }
+
+    /// Selects the next file that the user has yet to view as it is now, starting again from the
+    /// top after the last, in a view `height` rows tall. Says so if there is none.
+    pub fn select_next_unviewed(&mut self, height: usize) -> Result<(), &'static str> {
+        const NONE: &str = "You have viewed every file";
+        let files: Vec<_> = self.tree.root().files().map(|file| &file.path).collect();
+        let rows = self.tree.rows();
+        let selected = rows.get(self.list.selected).map(|row| row.node);
+        let start = selected
+            .and_then(|node| {
+                let first = &node.files().next()?.path;
+                let index = files.iter().position(|path| *path == first)?;
+                Some(if node.is_file() { index + 1 } else { index })
+            })
+            .unwrap_or_default();
+        let next = (files.iter().cycle().skip(start).take(files.len()))
+            .find(|path| {
+                self.state_at(path)
+                    .is_some_and(|state| state != ViewedState::Viewed)
+            })
+            .ok_or(NONE)?;
+        let next = (*next).clone();
+        let row = self.tree.reveal(next.as_ref()).ok_or(NONE)?;
+        self.list.range = None;
+        self.list.select(row, self.tree.rows().len(), height);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Reviews {
     pub list: Listed<Reviewable>,
     pub tab: Tab,
     /// The first row shown of a tab other than the diff, which scrolls in its pane.
     pub offset: usize,
+    /// Those of the pull request opened last.
+    files: Option<Files>,
     /// The index of the item selected in the comments tab.
     item: usize,
     /// The thread whose lines to go to once the diff has been read as far.
@@ -193,6 +329,120 @@ impl Reviews {
 
     pub fn select_item(&mut self, index: usize) {
         self.item = index;
+    }
+
+    /// The files of the selected pull request, if they are open.
+    pub fn files(&self) -> Option<&Files> {
+        self.files.as_ref().filter(|files| files.is_open)
+    }
+
+    pub fn files_mut(&mut self) -> Option<&mut Files> {
+        self.files.as_mut().filter(|files| files.is_open)
+    }
+
+    /// Opens the files of the selected pull request, in a tree of `options` if it isn't the one
+    /// opened last.
+    pub fn open_files(&mut self, options: Options) {
+        let Some(selected) = self.list.selected() else {
+            return;
+        };
+        match self.files.as_mut().filter(|files| files.of == selected.id) {
+            Some(files) => {
+                files.is_open = true;
+                files.wants_viewed = true;
+            }
+            None => self.files = Some(Files::new(selected.id.clone(), options)),
+        }
+        self.going_to = None;
+    }
+
+    pub fn close_files(&mut self) {
+        if let Some(files) = &mut self.files {
+            files.is_open = false;
+        }
+    }
+
+    /// Closes the files if their pull request is no longer the one selected, as once it is merged,
+    /// and says whether it did.
+    pub fn close_files_of_others(&mut self) -> bool {
+        let selected = self.list.selected().map(|selected| &selected.id);
+        let of_other = self
+            .files()
+            .is_some_and(|files| Some(&files.of) != selected);
+        if of_other {
+            self.close_files();
+        }
+        of_other
+    }
+
+    /// The commits to list the files between now, and where the diff between them starts, if the
+    /// open files are of others.
+    pub fn start_listing_files(&mut self) -> Option<(Commits, String)> {
+        let commits = self.selected_commits()?;
+        let merge_base = self.selected_merge_base()?.as_ref().ok()?.clone();
+        let files = self.files_mut()?;
+        if files.listed.as_ref() == Some(&commits) || files.listing.as_ref() == Some(&commits) {
+            return None;
+        }
+        files.listing = Some(commits.clone());
+        Some((commits, merge_base))
+    }
+
+    /// Takes the files listed between `commits`, or closes them if they couldn't be, unless others
+    /// are wanted by now. New commits take marks off the files they change.
+    pub fn files_listed(&mut self, commits: Commits, listed: Option<Vec<File>>) {
+        let files = self.files.as_mut();
+        let Some(files) = files.filter(|files| files.listing.as_ref() == Some(&commits)) else {
+            return;
+        };
+        files.listing = None;
+        match listed {
+            Some(listed) => {
+                rebuild_tree(&mut files.tree, &mut files.list, |tree| {
+                    tree.set_files(listed);
+                });
+                files.wants_viewed |= files.is_listed();
+                files.listed = Some(commits);
+            }
+            None => files.is_open = false,
+        }
+    }
+
+    pub fn want_viewed(&mut self) {
+        if let Some(files) = &mut self.files {
+            files.wants_viewed = true;
+        }
+    }
+
+    /// The pull request to load the viewed files of now, if they are wanted and no mark is on its
+    /// way, which they might lack.
+    pub fn start_loading_viewed(&mut self) -> Option<Reviewable> {
+        let files = self.files_mut()?;
+        if !files.wants_viewed || files.is_loading_viewed || files.marking > 0 {
+            return None;
+        }
+        files.wants_viewed = false;
+        files.is_loading_viewed = true;
+        self.list.selected().cloned()
+    }
+
+    /// Takes which files of pull request `id` the user has viewed, unless a mark was made since
+    /// they were asked for. The last ones stay if they couldn't be loaded.
+    pub fn viewed_loaded(&mut self, id: &str, viewed: Option<BTreeMap<String, ViewedState>>) {
+        if let Some(files) = self.files.as_mut().filter(|files| files.of == id) {
+            files.is_loading_viewed = false;
+            if !files.wants_viewed && viewed.is_some() {
+                files.viewed = viewed;
+            }
+        }
+    }
+
+    /// Takes that marks were made on pull request `id`, or if they weren't, asks for what is so.
+    pub fn marked(&mut self, id: &str, succeeded: bool) {
+        if let Some(files) = self.files.as_mut().filter(|files| files.of == id) {
+            files.marking = files.marking.saturating_sub(1);
+            files.wants_viewed |= !succeeded;
+        }
     }
 
     pub fn fetched(&mut self, commits: Commits, merge_base: Result<String, String>) {
