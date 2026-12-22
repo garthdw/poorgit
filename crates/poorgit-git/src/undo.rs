@@ -455,16 +455,22 @@ mod tests {
 
     #[test]
     fn keeps_in_the_stash_what_was_only_staged_and_no_longer_applies() -> Result<()> {
-        for (on_disk, entries) in [("staged", 1), ("changed", 2)] {
+        for (staged, on_disk, entries) in [
+            // Too near the line that the undo changes for some versions of git to apply, but not
+            // to merge.
+            (["a", "staged"], "staged", 1),
+            // On the line that the undo changes, so that no version can stage it again.
+            (["mine", "3"], "changed", 2),
+        ] {
+            let [first, third] = staged;
             let (dir, repo) = with_a_stash()?;
             let path = dir.path();
-            // Too near the line that the undo changes to apply, but not to merge.
             run(
                 path,
                 &format!(
                     "seq 9 > lines; git add .; git commit -qm lines; git tag to
                     (echo a; seq 2 9) > lines; git commit -qam a
-                    (echo a; echo 2; echo staged; seq 4 9) > lines; git add .
+                    (echo {first}; echo 2; echo {third}; seq 4 9) > lines; git add .
                     (echo a; echo 2; echo {on_disk}; seq 4 9) > lines"
                 ),
             )?;
