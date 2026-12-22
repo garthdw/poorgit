@@ -1127,12 +1127,14 @@ mod tests {
 
     #[test]
     fn pastes_beside_what_is_staged() -> Result<()> {
-        // The last would only be in the stash.
         for (staged, on_disk, is_kept) in [
-            ("staged", "staged", false),
-            ("staged", "staged\nand more", false),
-            ("staged", "changed since", true),
+            (["1", "staged"], "staged", false),
+            (["1", "staged"], "staged\nand more", false),
+            // On the line that the commit changes, so that it can't be staged again and would only
+            // be in the stash.
+            (["mine", "3"], "changed since", true),
         ] {
+            let [first, third] = staged;
             let lines =
                 |first: &str, third: &str| format!("{first}\n2\n{third}\n4\n5\n6\n7\n8\n9\n");
             let (dir, repo) = repo_with(&lines("1", "3"), &lines("1", "3"))?;
@@ -1144,7 +1146,7 @@ mod tests {
             git(path, &["commit", "-q", "-a", "-m", "two"])?;
             let hashes = vec![repo.head_hash()?];
             git(path, &["reset", "-q", "--hard", "HEAD~1"])?;
-            std::fs::write(path.join("file1"), lines("1", staged))?;
+            std::fs::write(path.join("file1"), lines(first, third))?;
             git(path, &["add", "."])?;
             std::fs::write(path.join("file1"), lines("1", on_disk))?;
             let stash = Some("stash".to_owned());
