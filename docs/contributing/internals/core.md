@@ -45,6 +45,9 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `LoadReviewThreads` | `ReviewThreadsLoaded`, reading the threads and remarks on a pull request |
 | `DeleteComment` | `CommentDeleted`, deleting a pending review comment one at a time |
 | `Review` | `Reviewed`, sending a comment, reply or review one at a time |
+| `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base |
+| `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |
+| `MarkViewed` | `MarkedViewed`, marking files as viewed or not, one request at a time |
 | `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
 | `SetDiffOptions` | Updates the diff context size for the patches built after it. Patches keep whitespace, as lazygit's do, or their context wouldn't match the file. A render takes its context and whitespace setting from its `DiffRequest` |
 | `Commit` | `Committed`, asking for the terminal with `TerminalRequested` when needed and reporting `pre-commit` hooks with `HookStarted` / `HookFinished` |

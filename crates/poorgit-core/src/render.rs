@@ -76,6 +76,16 @@ impl DiffRequest {
         self.path == other.path && self.source == other.source
     }
 
+    /// Whether it opens with a diffstat: what `git show` and `git stash show` give, and the whole
+    /// diff of a range.
+    pub fn opens_with_stat(&self) -> bool {
+        match self.source {
+            Source::Commit(_) | Source::Stash(_) => true,
+            Source::CommitRange { .. } => self.paths.is_empty(),
+            _ => false,
+        }
+    }
+
     /// Whether its long lines wrap, with `wrap_diffs` as `gui.wrapLinesInDiffView`. As in lazygit,
     /// the setting is for diffs, and a log always wraps.
     pub fn wraps(&self, wrap_diffs: bool) -> bool {
@@ -207,7 +217,7 @@ pub(crate) fn start_render(
                 commands.commit_diff_command(hash, parent.as_deref(), &paths, &options)?
             }
             Source::CommitRange { parent, last, .. } => {
-                commands.range_diff_command(parent.as_deref(), last, &options)
+                commands.range_diff_command(parent.as_deref(), last, &paths, &options)?
             }
         };
         Ok((command, None))

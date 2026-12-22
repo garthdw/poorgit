@@ -48,7 +48,7 @@ use crate::consumers::{ConsumersPopup, ConsumersRequest, Outcome};
 use crate::diffstat;
 use crate::icons::Icons;
 use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
-use crate::list::{FilterOn, List, ListState, Listed, StashEntry};
+use crate::list::{FilterOn, List, ListState, Listed, StashEntry, rebuild_tree};
 use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::popup::{
@@ -95,6 +95,8 @@ pub enum View {
     Tags,
     /// The open pull requests, to review.
     PullRequests,
+    /// The files of the pull request opened from those.
+    ReviewFiles,
     /// The commits of a branch or tag, opened from the branches panel.
     BranchCommits,
     Commits,
@@ -105,10 +107,14 @@ pub enum View {
 }
 
 impl View {
-    /// Whether the tab keys switch tabs in it: a commit's files show in place of the tabs, and
-    /// the stash has none.
+    /// Whether the tab keys switch tabs in it: a commit's or pull request's files show in place of
+    /// the tabs, and the stash has none.
     fn switches_tabs(self) -> bool {
-        !matches!(self, View::CommitFiles | View::Stash)
+        !matches!(self, View::CommitFiles | View::ReviewFiles | View::Stash)
+    }
+
+    fn is_of_reviews(self) -> bool {
+        matches!(self, View::PullRequests | View::ReviewFiles)
     }
 
     fn selects_ranges(self) -> bool {
@@ -120,6 +126,7 @@ impl View {
                 | View::Commits
                 | View::BranchCommits
                 | View::CommitFiles
+                | View::ReviewFiles
         )
     }
 }
@@ -170,8 +177,10 @@ pub enum Action {
     DiscardLines,
     ShowConsumers,
     ReadComments,
-    /// Reviews the selected pull request's diff.
+    /// Opens the selected pull request's files, to review their diffs.
     Review,
+    ToggleViewed,
+    NextUnviewed,
     /// Goes from the comment selected in the comments tab to its lines in the diff.
     GoToComment,
     Comment,
@@ -201,7 +210,8 @@ pub enum Action {
     AmendLastCommit,
     CommitInEditor,
     OpenCommitFiles,
-    CloseCommitFiles,
+    /// Goes back from the files of a commit or a pull request.
+    CloseFiles,
     CheckoutBranch,
     CheckoutByName,
     CheckoutPrevious,
@@ -329,7 +339,7 @@ impl Action {
                 | Action::NewTag
                 | Action::CloseRemote
                 | Action::CloseBranchCommits
-                | Action::CloseCommitFiles
+                | Action::CloseFiles
         )
     }
 
@@ -379,6 +389,8 @@ impl Action {
             Action::ShowConsumers => "Show consumers",
             Action::ReadComments => "Read comments",
             Action::Review => "Review",
+            Action::ToggleViewed => "Toggle viewed",
+            Action::NextUnviewed => "Go to next unviewed file",
             Action::GoToComment => "Go to the comment's lines",
             Action::Comment => "Comment",
             Action::DeleteComment => "Delete pending comment",
@@ -415,7 +427,7 @@ impl Action {
             | Action::LeaveCommandLog
             | Action::CloseRemote
             | Action::CloseBranchCommits
-            | Action::CloseCommitFiles => "Cancel",
+            | Action::CloseFiles => "Cancel",
             Action::CycleDiffRenderers => "Cycle diff renderers",
             Action::CycleDiffRenderersReverse => "Cycle diff renderers (reverse)",
             Action::ChangeContext(by) if by > 0 => "Increase diff context size",
@@ -1434,6 +1446,23 @@ impl App {
                     return self.show_selected_diff();
                 }
             }
+            Message::Core(Event::ReviewFilesLoaded { commits, files }) => {
+                return self.review_files_loaded(commits, files);
+            }
+            Message::Core(Event::ViewedFilesLoaded { id, viewed }) => {
+                if let Err(error) = &viewed {
+                    self.notice = Some(error.clone());
+                }
+                self.reviews.viewed_loaded(&id, viewed.ok());
+                return self.load_review_files();
+            }
+            Message::Core(Event::MarkedViewed { id, result }) => {
+                self.reviews.marked(&id, result.is_ok());
+                if let Err(error) = result {
+                    self.alert(error);
+                }
+                return self.load_review_files();
+            }
             Message::Core(Event::GithubBaseRemoteSet(result)) => {
                 if let Err(error) = result {
                     self.alert(error);
@@ -2448,7 +2477,7 @@ impl App {
 
     /// Whether what has focus is over a pull request to review.
     pub fn is_reviewing(&self) -> bool {
-        self.view(self.focused) == View::PullRequests
+        self.view(self.focused).is_of_reviews()
     }
 
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
@@ -2637,7 +2666,7 @@ impl App {
             Action::Return
             | Action::CloseRemote
             | Action::CloseBranchCommits
-            | Action::CloseCommitFiles => self.escape_hint().or(action.description()),
+            | Action::CloseFiles => self.escape_hint().or(action.description()),
             Action::Stage if self.patch_source(PaneId::Main).is_some() => {
                 Some("Toggle lines in patch")
             }
@@ -2737,7 +2766,9 @@ impl App {
             return Some(DISMISS_RANGE);
         }
         match self.view(self.focused) {
-            View::RemoteBranches | View::BranchCommits | View::CommitFiles => Some("Exit subview"),
+            View::RemoteBranches | View::BranchCommits | View::CommitFiles | View::ReviewFiles => {
+                Some("Exit subview")
+            }
             _ => match self.mode() {
                 Some(Mode::MarkedBase) => Some("Cancel marked base commit"),
                 Some(Mode::Copied) => Some("Reset copied commits"),
@@ -2965,6 +2996,33 @@ impl App {
                     Some("Open in browser"),
                 ),
             ],
+            View::ReviewFiles => vec![
+                (
+                    &universal.select,
+                    Action::ToggleViewed,
+                    Some("Toggle viewed"),
+                ),
+                (
+                    &keys.branches.next_unviewed_file,
+                    Action::NextUnviewed,
+                    Some("Next unviewed"),
+                ),
+                (
+                    &keys.branches.submit_review,
+                    Action::SubmitReview,
+                    Some("Submit review"),
+                ),
+                (
+                    &keys.branches.open_pull_request_in_browser,
+                    Action::OpenPullRequest,
+                    Some("Open in browser"),
+                ),
+                (&universal.return_, Action::CloseFiles, None),
+                (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
+                (&keys.files.collapse_all, Action::CollapseAll, None),
+                (&keys.files.expand_all, Action::ExpandAll, None),
+                (&universal.go_into, Action::ToggleDirectory, None),
+            ],
             View::Commits => {
                 let mut view_keys = vec![
                     (
@@ -3071,7 +3129,7 @@ impl App {
                     Some("Toggle file included in patch"),
                 ),
                 (&universal.open_file, Action::OpenFile, None),
-                (&universal.return_, Action::CloseCommitFiles, None),
+                (&universal.return_, Action::CloseFiles, None),
                 (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
                 (&keys.files.collapse_all, Action::CollapseAll, None),
                 (&keys.files.expand_all, Action::ExpandAll, None),
@@ -3483,12 +3541,14 @@ impl App {
             Action::JumpToBlock(panel) => return self.focus_side_panel(panel),
             Action::FocusMainView => return self.focus_pane(self.main_view_pane()),
             Action::Review => {
-                self.reviews.show_tab(reviews::Tab::Diff);
-                return self.focus_pane(PaneId::Main);
+                self.reviews.open_files(tree_options(&self.config));
+                return self.show_selected_diff();
             }
+            Action::ToggleViewed => return self.toggle_viewed(),
+            Action::NextUnviewed => return self.select_next_unviewed(),
             Action::TogglePanel => self.switch_pane(),
             // As lazygit, escape ends a range before it leaves.
-            Action::Return | Action::CloseBranchCommits | Action::CloseCommitFiles
+            Action::Return | Action::CloseBranchCommits | Action::CloseFiles
                 if !self.main_focused
                     && self
                         .list(self.focused)
@@ -3502,7 +3562,7 @@ impl App {
             // Then a filter.
             Action::Return
             | Action::CloseBranchCommits
-            | Action::CloseCommitFiles
+            | Action::CloseFiles
             | Action::CloseRemote
                 if let Some(searched) = self.searched()
                     && self.filter(searched).is_some() =>
@@ -3572,17 +3632,13 @@ impl App {
             }
             Action::ScrollLeft => self.scroll_sideways(usize::saturating_sub),
             Action::ScrollRight => self.scroll_sideways(usize::saturating_add),
-            // As lazygit, a conflicted file opens its merge conflicts view, and a commit's file
-            // its diff to build a patch from.
-            Action::ToggleDirectory
-                if self.shown_merge().is_some() || self.selected_commit_file().is_some() =>
-            {
+            // As lazygit, a conflicted file opens its merge conflicts view, another its diff to
+            // stage its lines, and a commit's file its diff to build a patch from. A pull
+            // request's opens its diff to comment on.
+            Action::ToggleDirectory if self.shown_merge().is_some() => {
                 return self.focus_pane(PaneId::Main);
             }
-            // As lazygit, a file opens its diff, to stage its lines.
-            Action::ToggleDirectory
-                if self.diffs_files() && self.selected_node().is_some_and(Node::is_file) =>
-            {
+            Action::ToggleDirectory if self.focused_node().is_some_and(Node::is_file) => {
                 return self.focus_pane(self.main_view_pane());
             }
             Action::TogglePatchFile | Action::TogglePatchAll => {
@@ -3616,11 +3672,9 @@ impl App {
             }
             Action::EditFiles => {}
             Action::OpenFile => {
-                if let Some((tree, list)) = self.tree(self.view(self.focused))
-                    && let Some(row) = tree.rows().get(list.selected)
-                {
+                if let Some(node) = self.focused_node() {
                     return vec![Effect::OpenFile {
-                        path: row.node.path().to_string(),
+                        path: node.path().to_string(),
                         diff: self.diff_of_files(),
                     }];
                 }
@@ -3663,8 +3717,12 @@ impl App {
                     }];
                 }
             }
-            Action::CloseCommitFiles => {
-                self.commit_files = None;
+            Action::CloseFiles => {
+                if self.view(self.focused) == View::ReviewFiles {
+                    self.reviews.close_files();
+                } else {
+                    self.commit_files = None;
+                }
                 return self.show_selected_diff();
             }
             Action::CheckoutBranch => return self.checkout_selected(),
@@ -4164,6 +4222,7 @@ impl App {
         }
         let mut effects = self.show_selected_diff();
         if self.is_reviewing() {
+            self.reviews.want_viewed();
             effects.extend(self.load_reviews());
         }
         effects
@@ -4173,13 +4232,15 @@ impl App {
     fn refresh_asked_for(&mut self) -> Vec<Effect> {
         self.pull_requests.want();
         let mut effects = vec![Effect::Core(Command::Refresh)];
-        if self.view(Panel::Branches) == View::PullRequests {
+        if self.view(Panel::Branches).is_of_reviews() {
+            self.reviews.want_viewed();
             effects.extend(self.load_reviews());
         }
         effects
     }
 
-    /// Loads the open pull requests again, and the comments on the selected one.
+    /// Loads the open pull requests again, and the comments on the selected one, and what its files
+    /// lack, if they are open.
     fn load_reviews(&mut self) -> Vec<Effect> {
         if !self.capabilities.reviews {
             return vec![];
@@ -4194,7 +4255,70 @@ impl App {
             ))));
         }
         effects.extend(self.load_review_threads());
+        effects.extend(self.load_review_files());
         effects
+    }
+
+    /// Loads what the open files of a pull request lack: the files, or which are viewed.
+    fn load_review_files(&mut self) -> Vec<Effect> {
+        let files = self.reviews.start_listing_files();
+        let files = files.map(|(commits, merge_base)| Command::LoadReviewFiles {
+            commits,
+            merge_base,
+        });
+        let viewed = self.reviews.start_loading_viewed();
+        let viewed = viewed.map(|it| Command::LoadViewedFiles(Box::new(it)));
+        files.into_iter().chain(viewed).map(Effect::Core).collect()
+    }
+
+    fn review_files_loaded(
+        &mut self,
+        commits: reviews::Commits,
+        files: Result<Vec<File>, String>,
+    ) -> Vec<Effect> {
+        if let Err(error) = &files {
+            self.notice = Some(error.clone());
+        }
+        self.reviews.files_listed(commits, files.ok());
+        self.clamp_list(Panel::Branches);
+        if self.is_reviewing() {
+            self.show_selected_diff()
+        } else {
+            vec![]
+        }
+    }
+
+    /// Marks the selected files of the pull request as viewed, or as not. That shows at once, and
+    /// is taken back if it can't be sent.
+    fn toggle_viewed(&mut self) -> Vec<Effect> {
+        let (Some(selected), Some(files)) = (
+            self.reviews.list.selected().cloned(),
+            self.reviews.files_mut(),
+        ) else {
+            return vec![];
+        };
+        match files.toggle_viewed() {
+            Ok(marked) => vec![Effect::Core(Command::MarkViewed {
+                pull_request: Box::new(Reviewable {
+                    head: marked.head,
+                    ..selected
+                }),
+                paths: marked.paths,
+                viewed: marked.viewed,
+            })],
+            Err(refused) => self.refuse(refused),
+        }
+    }
+
+    fn select_next_unviewed(&mut self) -> Vec<Effect> {
+        let height = self.panel_height(self.focused);
+        let Some(files) = self.reviews.files_mut() else {
+            return vec![];
+        };
+        match files.select_next_unviewed(height) {
+            Ok(()) => self.show_selected_diff(),
+            Err(refused) => self.refuse(refused),
+        }
     }
 
     fn load_review_threads(&mut self) -> Vec<Effect> {
@@ -4226,6 +4350,9 @@ impl App {
         let mut effects = Vec::new();
         if self.reviews.loaded(loaded, height) {
             effects.extend(self.load_reviews());
+        }
+        if self.reviews.close_files_of_others() {
+            self.notice = Some("The pull request is no longer among the open ones".into());
         }
         if self.is_reviewing() {
             effects.extend(self.show_selected_diff());
@@ -4998,7 +5125,9 @@ impl App {
     /// panel, else the checked-out branch's.
     fn pull_request_to_open(&self) -> Option<&PullRequest> {
         let branch = match self.view(self.focused) {
-            View::PullRequests => return Some(&self.reviews.list.selected()?.summary),
+            View::PullRequests | View::ReviewFiles => {
+                return Some(&self.reviews.list.selected()?.summary);
+            }
             View::LocalBranches => self.branches.selected(),
             _ => self.checked_out_branch(),
         }?;
@@ -9638,6 +9767,9 @@ impl App {
                 (BranchesTab::Remotes, None) => View::Remotes,
                 (BranchesTab::Remotes, Some(_)) => View::RemoteBranches,
                 (BranchesTab::Tags, _) => View::Tags,
+                (BranchesTab::PullRequests, _) if self.reviews.files().is_some() => {
+                    View::ReviewFiles
+                }
                 (BranchesTab::PullRequests, _) => View::PullRequests,
             },
             Panel::Commits => match self.commits_tab {
@@ -9739,7 +9871,7 @@ impl App {
     /// The list `view` shows, unless it shows a tree.
     fn listed(&self, view: View) -> Option<&dyn List> {
         Some(match view {
-            View::Status | View::Files | View::CommitFiles => return None,
+            View::Status | View::Files | View::CommitFiles | View::ReviewFiles => return None,
             View::Worktrees => &self.worktrees,
             View::Submodules => &self.submodules,
             View::LocalBranches => &self.branches,
@@ -9756,7 +9888,7 @@ impl App {
 
     fn listed_mut(&mut self, view: View) -> Option<&mut dyn List> {
         Some(match view {
-            View::Status | View::Files | View::CommitFiles => return None,
+            View::Status | View::Files | View::CommitFiles | View::ReviewFiles => return None,
             View::Worktrees => &mut self.worktrees,
             View::Submodules => &mut self.submodules,
             View::LocalBranches => &mut self.branches,
@@ -9835,7 +9967,9 @@ impl App {
 
     fn list_mut(&mut self, panel: Panel) -> Option<&mut ListState> {
         match self.view(panel) {
-            view @ (View::Files | View::CommitFiles) => self.tree_mut(view).map(|(_, list)| list),
+            view @ (View::Files | View::CommitFiles | View::ReviewFiles) => {
+                self.tree_mut(view).map(|(_, list)| list)
+            }
             view => self.listed_mut(view).map(List::state_mut),
         }
     }
@@ -10544,6 +10678,7 @@ impl App {
                 .commit_files
                 .as_ref()
                 .map(|commit_files| (&commit_files.files, &commit_files.list)),
+            View::ReviewFiles => self.reviews.files().map(|files| (&files.tree, &files.list)),
             _ => None,
         }
     }
@@ -10555,8 +10690,18 @@ impl App {
                 .commit_files
                 .as_mut()
                 .map(|commit_files| (&mut commit_files.files, &mut commit_files.list)),
+            View::ReviewFiles => self
+                .reviews
+                .files_mut()
+                .map(|files| (&mut files.tree, &mut files.list)),
             _ => None,
         }
+    }
+
+    /// The file or directory selected in the focused panel, if it shows a tree of files.
+    fn focused_node(&self) -> Option<&Node> {
+        let (tree, list) = self.tree(self.view(self.focused))?;
+        Some(tree.rows().get(list.selected)?.node)
     }
 
     pub fn selected_node(&self) -> Option<&Node> {
@@ -10599,7 +10744,7 @@ impl App {
             View::LocalBranches | View::Remotes | View::RemoteBranches | View::Tags => {
                 return self.show_selected_branch();
             }
-            View::PullRequests => return self.show_selected_review(),
+            View::PullRequests | View::ReviewFiles => return self.show_selected_review(),
             View::Stash => {
                 let renderer = self.rendering_renderer();
                 let shown = self
@@ -10864,7 +11009,7 @@ impl App {
     }
 
     /// Renders the selected pull request's diff in the main pane, as GitHub shows it, once its
-    /// commits are here.
+    /// commits are here: of the selected one of its files, if they are open.
     fn show_selected_review(&mut self) -> Vec<Effect> {
         self.reviews.update_tab();
         let renderer = self.rendering_renderer();
@@ -10881,7 +11026,15 @@ impl App {
                     last: selected.head.clone(),
                 })
             });
-        let shown = range.map(|range| (BString::default(), Vec::new(), range));
+        // The root item stands for the whole diff, which opens with its stat.
+        let limit = self
+            .reviews
+            .files()
+            .zip(self.focused_node())
+            .filter(|(files, node)| node.path() != "." || files.tree.hides_files())
+            .map(|(files, node)| (node.path().to_owned(), files.tree.diff_paths(node)));
+        let (path, paths) = limit.unwrap_or_default();
+        let shown = range.map(|range| (path, paths, range));
         let mut effects = self.show_in_main(shown, renderer);
         if let Some(Err(error)) = merge_base {
             self.notice = Some(error);
@@ -10894,6 +11047,7 @@ impl App {
                 .map(|value| Effect::Core(Command::FetchReviewCommits(value))),
         );
         effects.extend(self.load_review_threads());
+        effects.extend(self.load_review_files());
         effects
     }
 
@@ -11326,40 +11480,6 @@ fn first_of(items: &[String], separator: &str) -> String {
     shown
 }
 
-/// Rebuilds `tree` with `rebuild`, keeping the selected path where it is still shown. A range
-/// lasts only while it selects the same paths, so that what is done to it is done to no others.
-fn rebuild_tree(tree: &mut FileTree, list: &mut ListState, rebuild: impl FnOnce(&mut FileTree)) {
-    let selected_paths = |tree: &FileTree, list: &ListState| -> Vec<BString> {
-        let selected = list.selected_range();
-        tree.rows()
-            .iter()
-            .take(selected.end() + 1)
-            .skip(*selected.start())
-            .map(|row| row.node.path().to_owned())
-            .collect()
-    };
-    let before = selected_paths(tree, list);
-    let selected_path = tree
-        .rows()
-        .get(list.selected)
-        .map(|row| row.node.path().to_owned());
-    // What is hidden by then would leave another path selected.
-    tree.expand_to(list.selected);
-    rebuild(tree);
-    let rows = tree.rows();
-    let selected = selected_path
-        .and_then(|path| rows.iter().position(|row| row.node.path() == path))
-        .unwrap_or(list.selected)
-        .min(rows.len().saturating_sub(1));
-    if let Some(range) = &mut list.range {
-        range.index = (range.index + selected).saturating_sub(list.selected);
-    }
-    list.selected = selected;
-    if selected_paths(tree, list) != before {
-        list.range = None;
-    }
-}
-
 /// The files the files panel shows once a refresh finds `files`, if not all of them, as lazygit's
 /// `DisplayConflicted` filter: those with conflicts, from when some first appear until none are
 /// left, along with those resolved since, so that their diffs can be checked meanwhile.
@@ -11713,7 +11833,7 @@ pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::pull_requests::Fetch;
     use poorgit_git::Credential;
-    use poorgit_hosting::pull_request::Threads;
+    use poorgit_hosting::pull_request::{Threads, ViewedState};
     use poorgit_renderer::Consumers;
 
     use super::*;
@@ -11726,7 +11846,7 @@ pub mod tests {
     use pretty_assertions::assert_eq;
     use std::ops::Range;
 
-    fn file(status: &[u8; 2], path: &str) -> File {
+    pub fn file(status: &[u8; 2], path: &str) -> File {
         File {
             path: path.into(),
             previous_path: None,
@@ -17546,6 +17666,10 @@ diff --git a/file1 b/file1
 
     fn load_reviews(app: &mut App, numbers: &[u64]) -> Vec<Effect> {
         let pull_requests = numbers.iter().map(|&it| reviewable(app, it)).collect();
+        reviews_loaded(app, pull_requests)
+    }
+
+    fn reviews_loaded(app: &mut App, pull_requests: Vec<Reviewable>) -> Vec<Effect> {
         app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::Found(
             reviews::Loaded {
                 remote: "upstream".into(),
@@ -17745,7 +17869,7 @@ diff --git a/file1 b/file1
                 "https://github.com/parent/repo/pull/7".into()
             )]
         );
-        key(&mut app, "<enter>");
+        review_diff(&mut app);
         assert!(app.main_focused);
         // Its commits aren't the checked-out branch's, to discard lines of or open at a line.
         let actions: Vec<_> = app
@@ -17756,6 +17880,275 @@ diff --git a/file1 b/file1
             .collect();
         assert!(!actions.contains(&Action::DiscardLines));
         assert!(!actions.contains(&Action::OpenPullRequestAtLine));
+    }
+
+    /// Focuses the diff of the pull request selected in the list.
+    fn review_diff(app: &mut App) {
+        key(app, "0");
+        key(app, "]");
+        assert_eq!(app.review_tab(), Some(reviews::Tab::Diff));
+    }
+
+    /// The files of pull request 7, of which `viewed` are the states, with `src/a.rs` selected.
+    fn app_with_review_files(viewed: &[(&str, ViewedState)]) -> App {
+        let mut app = app_reviewing(&[7, 6]);
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [
+                Effect::Core(Command::LoadReviewFiles {
+                    commits: review_commits(7),
+                    merge_base: "start".into()
+                }),
+                Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7)))),
+            ],
+            "the whole diff goes on showing"
+        );
+        assert_eq!(app.view(Panel::Branches), View::ReviewFiles);
+        review_files_loaded(&mut app, 7);
+        viewed_loaded(&mut app, viewed);
+        for _ in 0..3 {
+            key(&mut app, "j");
+        }
+        assert_eq!(selected_review_path(&app), "src/a.rs");
+        app
+    }
+
+    fn review_files_loaded(app: &mut App, number: u64) -> Vec<Effect> {
+        let files = ["README.md", "src/a.rs", "src/b.rs", "test.rs"];
+        app.update(Message::Core(Event::ReviewFilesLoaded {
+            commits: review_commits(number),
+            files: Ok(files.map(|path| file(b"M ", path)).to_vec()),
+        }))
+    }
+
+    fn viewed_loaded(app: &mut App, viewed: &[(&str, ViewedState)]) -> Vec<Effect> {
+        let viewed = viewed.iter().map(|(path, state)| ((*path).into(), *state));
+        app.update(Message::Core(Event::ViewedFilesLoaded {
+            id: "PR_7".into(),
+            viewed: Ok(viewed.collect()),
+        }))
+    }
+
+    fn marked_viewed(app: &mut App, result: Result<(), String>) -> Vec<Effect> {
+        app.update(Message::Core(Event::MarkedViewed {
+            id: "PR_7".into(),
+            result,
+        }))
+    }
+
+    fn selected_review_path(app: &App) -> String {
+        app.focused_node()
+            .map(|node| node.path().to_string())
+            .unwrap_or_default()
+    }
+
+    fn viewed_count(app: &App) -> Option<(usize, usize)> {
+        app.reviews.files()?.viewed_count()
+    }
+
+    fn marks(paths: &[&str], viewed: bool) -> impl Fn(&App) -> Effect {
+        let paths: Vec<_> = paths.iter().map(ToString::to_string).collect();
+        move |app| {
+            Effect::Core(Command::MarkViewed {
+                pull_request: Box::new(reviewable(app, 7)),
+                paths: paths.clone(),
+                viewed,
+            })
+        }
+    }
+
+    const UNVIEWED: [(&str, ViewedState); 4] = [
+        ("README.md", ViewedState::Viewed),
+        ("src/a.rs", ViewedState::Unviewed),
+        ("src/b.rs", ViewedState::ChangedSince),
+        ("test.rs", ViewedState::Unviewed),
+    ];
+
+    #[test]
+    fn opens_a_pull_requests_files_and_shows_the_diff_of_each() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let request = pending_request(&app);
+        assert_eq!(request.source, review_source(7));
+        assert_eq!(request.paths[..], [BString::from("src/a.rs")]);
+        key(&mut app, "k");
+        assert_eq!(pending_request(&app).paths[..], [BString::from("src")]);
+        assert_eq!(
+            hint_names(&app),
+            [
+                "Toggle viewed",
+                "Next unviewed",
+                "Submit review",
+                "Open in browser",
+                "Exit subview"
+            ]
+        );
+        key(&mut app, "j");
+        rendered(
+            &mut app,
+            &request,
+            0,
+            plain_rows(&forty_hunks(&[]), 0),
+            true,
+        );
+        key(&mut app, "<enter>");
+        assert!(app.main_focused);
+        assert!(
+            app.bindings()
+                .0
+                .iter()
+                .any(|(_, it)| *it == Action::Comment),
+            "its diff takes comments"
+        );
+        key(&mut app, "<esc>");
+        key(&mut app, "<esc>");
+        assert_eq!(app.view(Panel::Branches), View::PullRequests);
+    }
+
+    #[test]
+    fn marks_files_as_viewed_and_takes_it_back_if_that_fails() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        assert_eq!(viewed_count(&app), Some((1, 4)));
+        assert_eq!(key(&mut app, "<space>"), [marks(&["src/a.rs"], true)(&app)]);
+        assert_eq!(viewed_count(&app), Some((2, 4)), "at once");
+        assert_eq!(marked_viewed(&mut app, Ok(())), []);
+
+        assert_eq!(
+            key(&mut app, "<space>"),
+            [marks(&["src/a.rs"], false)(&app)]
+        );
+        assert_eq!(viewed_count(&app), Some((1, 4)));
+        let refused = "#7 has new commits. Refresh to see them";
+        let load = Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7))));
+        assert!(marked_viewed(&mut app, Err(refused.into())).contains(&load));
+        assert!(app.popup.is_some());
+        viewed_loaded(&mut app, &UNVIEWED);
+        assert_eq!(viewed_count(&app), Some((1, 4)));
+    }
+
+    #[test]
+    fn marks_the_files_of_a_directory_that_are_yet_to_be_viewed() {
+        let mut app = app_with_review_files(&[
+            ("README.md", ViewedState::Unviewed),
+            ("src/a.rs", ViewedState::Viewed),
+            ("src/b.rs", ViewedState::ChangedSince),
+        ]);
+        key(&mut app, "k");
+        assert_eq!(key(&mut app, "<space>"), [marks(&["src/b.rs"], true)(&app)]);
+        assert_eq!(
+            key(&mut app, "<space>"),
+            [marks(&["src/a.rs", "src/b.rs"], false)(&app)]
+        );
+        key(&mut app, ">");
+        assert_eq!(key(&mut app, "<space>"), []);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("The pull request doesn't list this file, so it can't be marked")
+        );
+    }
+
+    #[test]
+    fn keeps_a_mark_made_while_the_viewed_files_are_loading() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let load = Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7))));
+        assert!(key(&mut app, "R").contains(&load));
+        key(&mut app, "<space>");
+        assert_eq!(viewed_loaded(&mut app, &UNVIEWED), [], "from before it");
+        assert_eq!(viewed_count(&app), Some((2, 4)));
+        assert_eq!(marked_viewed(&mut app, Ok(())), [load]);
+    }
+
+    #[test]
+    fn goes_to_the_next_file_to_view() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        for expected in ["src/b.rs", "test.rs", "src/a.rs"] {
+            key(&mut app, "u");
+            assert_eq!(selected_review_path(&app), expected);
+        }
+        key(&mut app, "<");
+        key(&mut app, "-");
+        key(&mut app, "u");
+        assert_eq!(
+            selected_review_path(&app),
+            "src/a.rs",
+            "in a collapsed directory"
+        );
+        key(&mut app, "<");
+        key(&mut app, "<space>");
+        assert_eq!(viewed_count(&app), Some((4, 4)));
+        key(&mut app, "u");
+        assert_eq!(app.notice.as_deref(), Some("You have viewed every file"));
+    }
+
+    #[test]
+    fn loads_which_files_are_viewed_only_when_that_can_have_changed() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let loads = |effects: &[Effect]| {
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Core(Command::LoadViewedFiles(_))))
+        };
+        assert!(!loads(
+            &app.update(Message::Core(Event::CommentDeleted(Ok(()))))
+        ));
+        assert!(loads(&key(&mut app, "R")));
+        viewed_loaded(&mut app, &UNVIEWED);
+
+        let mut newer = reviewable(&app, 7);
+        newer.head = "newer".into();
+        reviews_loaded(&mut app, vec![newer]);
+        let commits = reviews::Commits {
+            head: "newer".into(),
+            ..review_commits(7)
+        };
+        app.update(Message::Core(Event::ReviewCommitsFetched {
+            commits: commits.clone(),
+            merge_base: Ok("start".into()),
+        }));
+        assert!(loads(&app.update(Message::Core(
+            Event::ReviewFilesLoaded {
+                commits,
+                files: Ok(vec![file(b"M ", "src/a.rs")]),
+            }
+        ))));
+    }
+
+    #[test]
+    fn lists_the_files_again_once_the_pull_request_has_new_commits() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let mut newer = reviewable(&app, 7);
+        newer.head = "newer".into();
+        reviews_loaded(&mut app, vec![newer.clone()]);
+        let marked = key(&mut app, "<space>");
+        assert_eq!(
+            marked,
+            [marks(&["src/a.rs"], true)(&app)],
+            "of the commit whose files are listed, for the forge to refuse"
+        );
+        let commits = reviews::Commits {
+            head: "newer".into(),
+            ..review_commits(7)
+        };
+        let effects = app.update(Message::Core(Event::ReviewCommitsFetched {
+            commits: commits.clone(),
+            merge_base: Ok("start".into()),
+        }));
+        assert!(effects.contains(&Effect::Core(Command::LoadReviewFiles {
+            commits: commits.clone(),
+            merge_base: "start".into()
+        })));
+        app.update(Message::Core(Event::ReviewFilesLoaded {
+            commits,
+            files: Ok(vec![file(b"A ", "new.rs"), file(b"M ", "src/a.rs")]),
+        }));
+        assert_eq!(selected_review_path(&app), "src/a.rs", "stays selected");
+    }
+
+    #[test]
+    fn closes_the_files_of_a_pull_request_that_is_no_longer_open() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        load_reviews(&mut app, &[6]);
+        assert_eq!(app.view(Panel::Branches), View::PullRequests);
+        assert!(app.notice.is_some());
     }
 
     fn text_box(app: &App) -> &TextBox {
@@ -17776,7 +18169,7 @@ diff --git a/file1 b/file1
     #[test]
     fn comments_on_the_selected_lines_and_keeps_the_text_until_it_is_sent() {
         let mut app = app_reviewing(&[7]);
-        key(&mut app, "<enter>");
+        review_diff(&mut app);
         assert_eq!(key(&mut app, "t"), []);
         let title = text_box(&app).title.clone();
         assert!(title.starts_with("Comment on #7 · "), "{title}");
@@ -17880,8 +18273,8 @@ diff --git a/file1 b/file1
         use reviews::Tab::{Description, Diff};
         let mut app = app_reviewing(&[7, 6]);
         assert_eq!(app.review_tab(), Some(Description));
-        // Moving in the list keeps to the description, and reviewing goes to the diff.
-        key(&mut app, "<enter>");
+        // Moving in the list goes back to the description.
+        review_diff(&mut app);
         assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), true));
         assert!(app.main.selection.is_some());
         key(&mut app, "<esc>");
@@ -17987,12 +18380,7 @@ diff --git a/file1 b/file1
         let mut app = app_loading_reviews();
         let mut long = reviewable(&app, 7);
         long.body = (1..=200).map(|row| format!("row {row}\n")).collect();
-        app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::Found(
-            reviews::Loaded {
-                remote: "upstream".into(),
-                pull_requests: vec![long],
-            },
-        )))));
+        reviews_loaded(&mut app, vec![long]);
         // The title, who it is by and a blank row come first.
         let last = 203 - app.page(PaneId::Main);
         key(&mut app, "J");
@@ -18051,7 +18439,7 @@ diff --git a/file1 b/file1
     #[test]
     fn reads_the_threads_of_the_diff() {
         let mut app = app_reviewing(&[7]);
-        key(&mut app, "<enter>");
+        review_diff(&mut app);
         key(&mut app, "<enter>");
         assert_eq!(app.notice.as_deref(), Some("There are no comments to read"));
 
@@ -18106,7 +18494,7 @@ diff --git a/file1 b/file1
     #[test]
     fn replies_to_the_thread_shown() {
         let mut app = app_reviewing(&[7]);
-        key(&mut app, "<enter>");
+        review_diff(&mut app);
         let (line, _) = first_added(&app);
         let threads = ["one", "two"].map(|body| thread(line, ThreadState::Open, body));
         threads_loaded(&mut app, 7, "head7", threads.to_vec());
@@ -18149,7 +18537,7 @@ diff --git a/file1 b/file1
     fn reads_first_the_thread_marked_at_the_selection_then_the_others_in_order() {
         use poorgit_hosting::pull_request::DiffLine::New;
         let mut app = app_reviewing(&[7]);
-        key(&mut app, "<enter>");
+        review_diff(&mut app);
         let (line, row) = first_added(&app);
         // Around the added line are unchanged ones, which are in no hunk.
         let mut across = thread(line, ThreadState::Open, "across");
@@ -18192,7 +18580,7 @@ diff --git a/file1 b/file1
     fn selects_the_lines_of_the_thread_shown() {
         use poorgit_hosting::pull_request::DiffLine::New;
         let mut app = app_reviewing(&[7]);
-        key(&mut app, "<enter>");
+        review_diff(&mut app);
         let (line, row) = first_added(&app);
         let mut range = thread(line, ThreadState::Open, "range");
         range.place.lines = Some((New(line - 1), New(line)));
@@ -18224,7 +18612,7 @@ diff --git a/file1 b/file1
     #[test]
     fn deletes_a_pending_comment_under_the_selection() {
         let mut app = app_reviewing(&[7]);
-        key(&mut app, "<enter>");
+        review_diff(&mut app);
         assert_eq!(key(&mut app, "d"), []);
         let none = Some("There is no pending comment here");
         assert_eq!(app.notice.as_deref(), none);
@@ -25629,6 +26017,7 @@ index 1111111..2222222 100644
             ("Branches of a remote", View::RemoteBranches),
             ("Tags", View::Tags),
             ("Pull requests", View::PullRequests),
+            ("Files of a pull request", View::ReviewFiles),
             ("Commits", View::Commits),
             ("Commits of a branch or tag", View::BranchCommits),
             ("Files of a commit", View::CommitFiles),

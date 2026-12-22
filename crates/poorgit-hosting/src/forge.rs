@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 
-use crate::pull_request::{DiffLine, PullRequest, ReviewRequest, Reviewable, Threads};
+use crate::pull_request::{DiffLine, PullRequest, ReviewRequest, Reviewable, Threads, ViewedState};
 use crate::{HostedRepo, Provider};
 
 /// A remote whose repository is on an enabled forge.
@@ -52,6 +52,12 @@ pub trait Forge: Send + Sync {
     fn delete_pending_comment(&self, pull_request: &Reviewable, id: &str) -> Result<()>;
 
     fn review(&self, request: &ReviewRequest) -> Result<()>;
+
+    /// Which files of `pull_request` the user has viewed, by path.
+    fn viewed_files(&self, pull_request: &Reviewable) -> Result<BTreeMap<String, ViewedState>>;
+
+    /// Marks the files of `pull_request` at `paths` as viewed, or as not `viewed`.
+    fn mark_viewed(&self, pull_request: &Reviewable, paths: &[String], viewed: bool) -> Result<()>;
 
     /// The page of `pull_request` that shows the diff of `commits`, at `line` of the file at
     /// `path`, relative to the repository, or at the file.

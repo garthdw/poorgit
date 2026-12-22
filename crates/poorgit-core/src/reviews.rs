@@ -1,6 +1,7 @@
 //! Reading and writing reviews of open pull requests on their forge, and mapping their
 //! comments to and from diff rows.
 
+use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 use std::sync::Mutex;
 
@@ -9,7 +10,7 @@ use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_git::Repo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    DiffLine, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState, Threads,
+    DiffLine, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState, Threads, ViewedState,
 };
 
 use crate::lock;
@@ -70,6 +71,31 @@ pub fn delete_comment(
 pub fn review(reviewing: &Mutex<()>, forges: &Forges, request: &ReviewRequest) -> Result<()> {
     let _one_at_a_time = lock(reviewing);
     forges.for_repo(&request.pull_request.repo)?.review(request)
+}
+
+/// Which files of `pull_request` the user has viewed, by path.
+pub fn viewed_files(
+    forges: &Forges,
+    pull_request: &Reviewable,
+) -> Result<BTreeMap<String, ViewedState>> {
+    forges
+        .for_repo(&pull_request.repo)?
+        .viewed_files(pull_request)
+}
+
+/// Marks the files of `pull_request` at `paths` as viewed, or as not `viewed`, serialized by
+/// `reviewing`, so that the last mark asked for is the one that stays.
+pub fn mark_viewed(
+    reviewing: &Mutex<()>,
+    forges: &Forges,
+    pull_request: &Reviewable,
+    paths: &[String],
+    viewed: bool,
+) -> Result<()> {
+    let _one_at_a_time = lock(reviewing);
+    forges
+        .for_repo(&pull_request.repo)?
+        .mark_viewed(pull_request, paths, viewed)
 }
 
 /// What a pull request's comments list holds.

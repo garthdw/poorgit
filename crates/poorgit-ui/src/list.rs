@@ -2,6 +2,8 @@
 
 use std::ops::RangeInclusive;
 
+use poorgit_filetree::FileTree;
+use poorgit_git::bstr::BString;
 use poorgit_git::{
     Branch, Commit, ReflogEntry, Remote, RemoteBranch, Submodule, Tag, Worktree, short_hash,
 };
@@ -490,6 +492,44 @@ impl ListState {
     pub fn scroll(&mut self, rows: isize, len: usize, height: usize) {
         self.offset = self.offset.saturating_add_signed(rows);
         self.clamp(len, height);
+    }
+}
+
+/// Rebuilds `tree` with `rebuild`, keeping the selected path where it is still shown. A range
+/// lasts only while it selects the same paths, so that what is done to it is done to no others.
+pub fn rebuild_tree(
+    tree: &mut FileTree,
+    list: &mut ListState,
+    rebuild: impl FnOnce(&mut FileTree),
+) {
+    let selected_paths = |tree: &FileTree, list: &ListState| -> Vec<BString> {
+        let selected = list.selected_range();
+        tree.rows()
+            .iter()
+            .take(selected.end() + 1)
+            .skip(*selected.start())
+            .map(|row| row.node.path().to_owned())
+            .collect()
+    };
+    let before = selected_paths(tree, list);
+    let selected_path = tree
+        .rows()
+        .get(list.selected)
+        .map(|row| row.node.path().to_owned());
+    // What is hidden by then would leave another path selected.
+    tree.expand_to(list.selected);
+    rebuild(tree);
+    let rows = tree.rows();
+    let selected = selected_path
+        .and_then(|path| rows.iter().position(|row| row.node.path() == path))
+        .unwrap_or(list.selected)
+        .min(rows.len().saturating_sub(1));
+    if let Some(range) = &mut list.range {
+        range.index = (range.index + selected).saturating_sub(list.selected);
+    }
+    list.selected = selected;
+    if selected_paths(tree, list) != before {
+        list.range = None;
     }
 }
 

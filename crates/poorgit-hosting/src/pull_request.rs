@@ -163,6 +163,18 @@ pub struct Comment {
     pub is_pending: bool,
 }
 
+/// Whether the user has viewed a file of a pull request, as its hosting service remembers it.
+/// Ordered by which matters most among the files of a directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ViewedState {
+    Viewed,
+    Unviewed,
+    /// Viewed, but changed by commits since.
+    #[serde(rename = "DISMISSED")]
+    ChangedSince,
+}
+
 /// Ordered by which matters most where several are on a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ThreadState {

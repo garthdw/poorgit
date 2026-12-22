@@ -47,11 +47,36 @@ In the diff of a pushed commit, `G` opens the pull request at the selected line.
 
 With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 50 most recently updated open pull requests. Press `3` to focus the branches panel, then `[` to switch to the tab.
 
-Select a pull request to see its description. Press `<enter>` to review its diff, which is the one that GitHub shows, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
+Select a pull request to see its description. Press `<enter>` to open its files, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
 
-The main panel has tabs for the description, the diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them.
+In the list, the main panel has tabs for the description, the whole diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them. The diff is the one that GitHub shows.
 
 The marks are those of [your branches' pull requests](#see-your-pull-requests). Press `R` to load the list again, or `/` to filter it by title, author or number.
+
+### Go through its files
+
+The files show in place of the list, each with its diff in the main panel. Select a directory for the diff of all its files, or `/` for the whole diff.
+
+Mark each file as viewed once you have read it. These are the marks of the **Viewed** checkbox on GitHub, so those you make on either show on both. The title counts them, such as `7 of 25 viewed`.
+
+| Mark | File |
+|------|------|
+| `✓`, dimmed | You have viewed it. |
+| `●` | You viewed it, but commits since have changed it. |
+| None | You have yet to view it. |
+
+A directory has the mark `✓` once you have viewed all its files, and `●` if any of them changed since.
+
+| Key | Action |
+|-----|--------|
+| `<space>` | Mark the selected files as viewed. If they all are, take the marks off. |
+| `u` | Go to the next file to view, including those that changed since. |
+| `<enter>` | Focus the file's diff, or collapse or expand the directory. |
+| `v` | Select a range of files. |
+| `` ` `` | Switch between a tree and a flat list. |
+| `/` | Filter the files. |
+
+Press `R` to load the marks and any new commits. poorgit doesn't mark files while the pull request has commits that you haven't loaded, as you would mark changes you haven't seen.
 
 ### Comment on it
 
