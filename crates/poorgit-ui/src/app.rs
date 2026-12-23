@@ -632,8 +632,8 @@ pub enum Message {
     CommandLogged(Logged),
     /// The popup of this number has been shown long enough to read.
     PopupRead(u64),
-    /// The hosting service has had a moment to work out which pull requests conflict.
-    CheckConflicts,
+    /// The hosting service has had a moment to work out what the list of pull requests lacks.
+    RecheckReviews,
     /// `what`, such as `Patch`, is copied to the clipboard, or why not.
     Copied {
         what: &'static str,
@@ -988,8 +988,8 @@ pub enum Effect {
     },
     /// Sends `PopupRead` in a moment.
     GiveTimeToRead(u64),
-    /// Sends `CheckConflicts` in a few seconds.
-    WaitForConflicts,
+    /// Sends `RecheckReviews` in a few seconds.
+    WaitForService,
 }
 
 impl Effect {
@@ -1544,7 +1544,7 @@ impl App {
             Message::CommandLogged(logged) => self.command_log.log(logged),
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
-            Message::CheckConflicts => return self.check_conflicts(),
+            Message::RecheckReviews => return self.recheck_reviews(),
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(waiting)) => {
@@ -4662,7 +4662,7 @@ impl App {
     }
 
     /// Loads the open pull requests again without saying so, as the user didn't ask for it.
-    fn check_conflicts(&mut self) -> Vec<Effect> {
+    fn recheck_reviews(&mut self) -> Vec<Effect> {
         if self.reviews.start_listing() {
             vec![self.list_reviews()]
         } else {
@@ -4801,8 +4801,8 @@ impl App {
         let mut effects = Vec::new();
         if self.reviews.loaded(loaded, height) {
             effects.extend(self.load_reviews());
-        } else if self.reviews.wait_for_conflicts() {
-            effects.push(Effect::WaitForConflicts);
+        } else if self.reviews.wait_for_service() {
+            effects.push(Effect::WaitForService);
         }
         if self.reviews.close_files_of_others() {
             self.notice = Some("The pull request is no longer among the open ones".into());
@@ -5283,11 +5283,17 @@ impl App {
             }
         };
         let mut effects = Vec::new();
-        // Before the list loads without it, which would close them as if someone else merged it.
-        if matches!(&request.change, ReviewChange::Merge(merge) if merge.is_immediate())
-            && self.reviews.close_files_of(&request.pull_request.id)
+        if let ReviewChange::Merge(merge) = &request.change
+            && merge.is_immediate()
         {
-            effects.extend(self.show_selected_diff());
+            let pull_request = &request.pull_request;
+            let merged = merge.numbers(pull_request);
+            self.reviews.await_retargeting(pull_request, &merged);
+            // Before the list loads without it, which would close them as if someone else merged
+            // it.
+            if self.reviews.close_files_of(&pull_request.id) {
+                effects.extend(self.show_selected_diff());
+            }
         }
         // The newest status shows, so the toast comes after the one for loading.
         effects.extend(self.load_reviews());
@@ -12673,7 +12679,7 @@ pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::pull_requests::Fetch;
     use poorgit_git::Credential;
-    use poorgit_hosting::pull_request::{Stack, StackMember, Threads, ViewedState};
+    use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
 
     use super::*;
@@ -19027,24 +19033,24 @@ diff --git a/file1 b/file1
         key(&mut app, "R");
         for _ in 0..3 {
             let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
-            assert!(effects.contains(&Effect::WaitForConflicts), "{effects:?}");
-            let effects = app.update(Message::CheckConflicts);
+            assert!(effects.contains(&Effect::WaitForService), "{effects:?}");
+            let effects = app.update(Message::RecheckReviews);
             assert!(matches!(
                 &effects[..],
                 [Effect::Core(Command::LoadReviews(_))]
             ));
             assert_eq!(shown_status(&app), None, "nobody asked for it");
-            assert_eq!(app.update(Message::CheckConflicts), [], "it is loading");
+            assert_eq!(app.update(Message::RecheckReviews), [], "it is loading");
         }
         let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
-        assert!(!effects.contains(&Effect::WaitForConflicts));
+        assert!(!effects.contains(&Effect::WaitForService));
 
         key(&mut app, "R");
         let effects = reviews_loaded(&mut app, vec![unknown]);
-        assert!(effects.contains(&Effect::WaitForConflicts));
-        app.update(Message::CheckConflicts);
+        assert!(effects.contains(&Effect::WaitForService));
+        app.update(Message::RecheckReviews);
         let effects = load_reviews(&mut app, &[7]);
-        assert!(!effects.contains(&Effect::WaitForConflicts), "it is known");
+        assert!(!effects.contains(&Effect::WaitForService), "it is known");
     }
 
     #[test]
@@ -20245,6 +20251,70 @@ diff --git a/file1 b/file1
                 .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews(_)))),
             "for it to leave the list"
         );
+    }
+
+    #[test]
+    fn waits_for_those_on_a_merged_pull_request_to_go_into_another_branch() {
+        let entry = |position| StackEntry {
+            number: 1,
+            base: "main".into(),
+            position,
+            size: 3,
+        };
+        // Those on #7, then whether it is waited for that they go into another branch.
+        for (based_on, stack, waits) in [
+            (Some(7), None, true),
+            (None, Some(entry(2)), true),
+            (None, Some(entry(3)), false),
+            (Some(5), None, false),
+        ] {
+            let mut app = app_reviewing(&[7]);
+            let merged = Reviewable {
+                stack: Some(entry(1)),
+                ..reviewable(&app, 7)
+            };
+            let above = Reviewable {
+                base_ref_name: "topic".into(),
+                based_on,
+                stack,
+                ..reviewable(&app, 6)
+            };
+            reviews_loaded(&mut app, vec![merged.clone(), above.clone()]);
+            let merge = |app: &mut App| {
+                app.update(Message::Core(Event::Reviewed {
+                    request: Box::new(ReviewRequest {
+                        pull_request: merged.clone(),
+                        change: ReviewChange::Merge(merge_commit()),
+                    }),
+                    result: Ok(()),
+                }));
+            };
+            let is_waiting = |effects: Vec<Effect>| effects.contains(&Effect::WaitForService);
+
+            merge(&mut app);
+            for _ in 0..3 {
+                let effects = reviews_loaded(&mut app, vec![above.clone()]);
+                assert_eq!(is_waiting(effects), waits, "{above:?}");
+                app.update(Message::RecheckReviews);
+            }
+            let effects = reviews_loaded(&mut app, vec![above.clone()]);
+            assert!(!is_waiting(effects), "its branch may be kept");
+            key(&mut app, "R");
+            let effects = reviews_loaded(&mut app, vec![above.clone()]);
+            assert!(!is_waiting(effects), "it was given up on");
+
+            reviews_loaded(&mut app, vec![merged.clone(), above.clone()]);
+            merge(&mut app);
+            let effects = reviews_loaded(
+                &mut app,
+                vec![Reviewable {
+                    base_ref_name: "main".into(),
+                    based_on: None,
+                    ..above
+                }],
+            );
+            assert!(!is_waiting(effects), "it goes into main by now");
+        }
     }
 
     /// Confirms the popup, whose title and prompt are those given, and has it done.
