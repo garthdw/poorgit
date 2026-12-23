@@ -194,7 +194,7 @@ If GitHub can't merge one of them, poorgit shows the reason under it in the same
 
 A pull request that is only based on another's branch merges into that branch, and not the default one. The title says so, such as `Merge #12 into fix-crash (the branch of #11)`. To get it into the default branch, merge the other one first.
 
-GitHub then moves it to the default branch, but only once the other one's branch is deleted. If the repository keeps the branch, the title says `(the branch of #11, already merged)`. Close the box without merging, and change the pull request's base branch on GitHub.
+GitHub then moves it to the default branch, but only once the other one's branch is deleted. If the repository keeps the branch, the title says `(the branch of #11, already merged)`. Press `b` there to change the pull request's base to the branch that #11 merged into. Then press `m` again to merge it.
 
 poorgit only merges the commits that you have loaded. If there are newer ones, press `R` to see them first. Whether the pull request's branch is deleted afterwards is up to the repository's settings on GitHub.
 

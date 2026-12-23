@@ -286,6 +286,8 @@ pub enum Chosen {
     /// Asks for the summary to submit the pending review with.
     SubmitReview(Reviewable, Verdict),
     MergePullRequest(Reviewable, Merge),
+    /// Has the pull request go into this branch.
+    ChangeBase(Reviewable, String),
     /// Offers to reset the checked-out branch to `reference`, shown as `name`.
     ResetTo {
         name: String,

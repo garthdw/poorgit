@@ -35,8 +35,8 @@ use poorgit_git::{
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    AutoMerge, Checks, Comment, Merge, MergeMessage, MergeMethod, MergeOffer, PullRequest,
-    ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
+    AutoMerge, Checks, Comment, Merge, MergeMessage, MergeMethod, MergeOffer, MergedBase,
+    PullRequest, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
 };
 use poorgit_renderer::Update;
 use poorgit_search::Filter;
@@ -5200,9 +5200,13 @@ impl App {
         vec![Effect::Core(Command::LoadMerges(Box::new(selected)))]
     }
 
-    /// Asks which of `merges` to merge `pull_request` by, if there are several.
+    /// Asks which of `merges` to merge `pull_request` by, if there are several, or whether to have
+    /// it go into another branch first, if it goes into that of a merged one.
     fn offer_merges(&mut self, pull_request: &Reviewable, merges: Vec<Merge>) {
-        if let [merge] = &merges[..] {
+        let base_merged = merges.first().and_then(|merge| merge.base_merged.clone());
+        if let [merge] = &merges[..]
+            && base_merged.is_none()
+        {
             return self.ask_to_merge(pull_request.clone(), merge.clone());
         }
         let title = merges.first().map(|merge| {
@@ -5213,7 +5217,12 @@ impl App {
                 self.merged_into(pull_request, merge)
             )
         });
-        let items = merges.into_iter().map(|merge| {
+        let change_base = base_merged.map(|MergedBase { into, .. }| {
+            let label = format!("Change its base to {into}");
+            let then = Chosen::ChangeBase(pull_request.clone(), into);
+            (label, Some('b'), then)
+        });
+        let ways = merges.into_iter().map(|merge| {
             let (label, key) = match merge.method {
                 MergeMethod::Queue => ("Add to the merge queue", 'q'),
                 MergeMethod::Merge => ("Create a merge commit", 'm'),
@@ -5221,16 +5230,17 @@ impl App {
                 MergeMethod::Rebase => ("Rebase and merge", 'r'),
             };
             let then = Chosen::MergePullRequest(pull_request.clone(), merge);
-            (label, Some(key), then)
+            (label.to_owned(), Some(key), then)
         });
-        self.open_menu(title.unwrap_or_default(), items.collect::<Vec<_>>());
+        let items: Vec<_> = change_base.into_iter().chain(ways).collect();
+        self.open_menu(title.unwrap_or_default(), items);
     }
 
     /// The branch that `merge` brings `pull_request` into, and whose it is if it is that of
     /// another one, open or merged.
     fn merged_into(&self, pull_request: &Reviewable, merge: &Merge) -> String {
         let base = &merge.base;
-        if let Some(number) = merge.base_merged {
+        if let Some(MergedBase { number, .. }) = &merge.base_merged {
             return format!("{base} (the branch of #{number}, already merged)");
         }
         let based_on = self
@@ -5354,6 +5364,7 @@ impl App {
             ReviewChange::TurnOffAutoMerge(auto_merge) => {
                 format!("Turned off auto-merge of {}", listed(&auto_merge.covers))
             }
+            ReviewChange::ChangeBase(base) => format!("#{number} goes into {base} now"),
         };
         let mut effects = Vec::new();
         if let ReviewChange::Merge(merge) = &request.change
@@ -9406,6 +9417,10 @@ impl App {
                 self.ask_to_merge(pull_request, merge);
                 vec![]
             }
+            Chosen::ChangeBase(pull_request, base) => self.send_review(ReviewRequest {
+                pull_request,
+                change: ReviewChange::ChangeBase(base),
+            }),
             Chosen::PickPullRequestRemote { from } => self.pick_pull_request_remote(from),
             Chosen::PickPullRequestBranch { from, remote } => {
                 self.pick_pull_request_branch(from, &remote)
@@ -20561,6 +20576,55 @@ diff --git a/file1 b/file1
         }
     }
 
+    /// #5, merged into main.
+    fn merged_base() -> MergedBase {
+        MergedBase {
+            number: 5,
+            into: "main".into(),
+        }
+    }
+
+    #[test]
+    fn offers_another_branch_to_a_pull_request_on_a_merged_one() {
+        let mut app = app_reviewing(&[7]);
+        let merge = Merge {
+            base: "fix".into(),
+            base_merged: Some(merged_base()),
+            ..merge_commit()
+        };
+        let labels = |app: &App| match &app.popup {
+            Some(Popup::Menu(menu)) => {
+                let items = menu.items.items.iter();
+                items.map(|item| item.label.clone()).collect::<Vec<_>>()
+            }
+            popup => panic!("{popup:?}"),
+        };
+        merges_loaded(&mut app, Ok(vec![merge.clone()]));
+        assert_eq!(
+            labels(&app),
+            ["Change its base to main", "Create a merge commit"]
+        );
+        key(&mut app, "m");
+        assert!(text_box(&app).title.starts_with("Merge #7 into fix"));
+        key(&mut app, "<esc>");
+
+        merges_loaded(&mut app, Ok(vec![merge]));
+        load_reviews(&mut app, &[7]);
+        let [Effect::Core(Command::Review(request))] = &key(&mut app, "b")[..] else {
+            panic!("nothing was sent");
+        };
+        assert_eq!(request.change, ReviewChange::ChangeBase("main".into()));
+        let effects = app.update(Message::Core(Event::Reviewed {
+            request: request.clone(),
+            result: Ok(()),
+        }));
+        assert_eq!(shown_status(&app).as_deref(), Some("#7 goes into main now"));
+        assert!(
+            (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews(_)))),
+            "{effects:?}"
+        );
+    }
+
     #[test]
     fn says_whose_branch_a_pull_request_merges_into() {
         let mut app = app_reviewing(&[5, 7]);
@@ -20588,7 +20652,7 @@ diff --git a/file1 b/file1
                 based.clone(),
                 Merge {
                     base: "fix".into(),
-                    base_merged: Some(5),
+                    base_merged: Some(merged_base()),
                     ..merge_commit()
                 },
                 "Merge #7 into fix (the branch of #5, already merged)",
@@ -20611,6 +20675,7 @@ diff --git a/file1 b/file1
             let title = match &app.popup {
                 Some(Popup::TextBox(text_box)) => &text_box.title,
                 Some(Popup::Confirm { title, .. }) => title,
+                Some(Popup::Menu(menu)) => &menu.title,
                 popup => panic!("{popup:?}"),
             };
             assert!(title.starts_with(expected), "{title}");

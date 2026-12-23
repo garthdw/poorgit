@@ -249,9 +249,9 @@ pub struct Merge {
     /// The branch that all it merges go into, which may have changed since the pull request was
     /// listed.
     pub base: String,
-    /// The number of the pull request that `base` was the branch of, if it is merged already and
-    /// the branch is as it was then, so that what goes into it now gets no further by itself.
-    pub base_merged: Option<u64>,
+    /// The pull request that `base` was the branch of, if it is merged already and the branch is as
+    /// it was then, so that what goes into it now gets no further by itself.
+    pub base_merged: Option<MergedBase>,
     /// That of the commit it makes: none for a rebase, whose commits keep theirs, for a queue,
     /// which writes its own, or where others merge with it, each by a commit of its own.
     pub message: Option<MergeMessage>,
@@ -275,6 +275,14 @@ impl Merge {
             .chain([pull_request.summary.number])
             .collect()
     }
+}
+
+/// A merged pull request whose branch another still goes into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedBase {
+    pub number: u64,
+    /// The branch that it was merged into.
+    pub into: String,
 }
 
 /// Pull requests that each go into the branch of the one below, as their hosting service keeps
@@ -326,6 +334,8 @@ pub enum ReviewChange {
     },
     Merge(Merge),
     TurnOffAutoMerge(AutoMerge),
+    /// Having it go into this branch instead.
+    ChangeBase(String),
 }
 
 /// A local branch's upstream, as its config names it.

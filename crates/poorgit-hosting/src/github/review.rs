@@ -11,9 +11,9 @@ use serde::de::DeserializeOwned;
 use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
-    AutoMerge, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer, Place, Remark,
-    RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, StackMember, Thread,
-    Threads, Verdict, ViewedState,
+    AutoMerge, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer, MergedBase, Place,
+    Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, StackMember,
+    Thread, Threads, Verdict, ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
@@ -662,6 +662,7 @@ impl Gh {
             ReviewChange::TurnOffAutoMerge(auto_merge) => {
                 self.turn_off_auto_merge(pull_request, auto_merge)
             }
+            ReviewChange::ChangeBase(base) => self.change_base(pull_request, base),
         }
     }
 
@@ -710,6 +711,7 @@ impl Gh {
         #[serde(rename_all = "camelCase")]
         struct MergedFrom {
             number: u64,
+            base_ref_name: String,
             head_ref_oid: String,
         }
         #[derive(Deserialize)]
@@ -736,7 +738,7 @@ impl Gh {
       target {{ oid }}
       associatedPullRequests(
         first: 1, states: MERGED, orderBy: {{field: CREATED_AT, direction: DESC}}
-      ) {{ nodes {{ number headRefOid }} }}
+      ) {{ nodes {{ number baseRefName headRefOid }} }}
     }}
     autoMergeRequest {{ pullRequest {{ number }} }}
     viewerCanEnableAutoMerge viewerCanDisableAutoMerge
@@ -804,7 +806,10 @@ impl Gh {
             .filter(|_| stack.is_none() && Some(&base) != default_branch.as_ref())
             .and_then(|branch| {
                 let merged = branch.associated_pull_requests.nodes.into_iter().next()?;
-                (merged.head_ref_oid == branch.target.oid).then_some(merged.number)
+                (merged.head_ref_oid == branch.target.oid).then_some(MergedBase {
+                    number: merged.number,
+                    into: merged.base_ref_name,
+                })
             });
         let has_queue = node.is_merge_queue_enabled;
         ensure!(
@@ -851,7 +856,7 @@ impl Gh {
         .map(|(_, method, message)| Merge {
             method,
             base: base.clone(),
-            base_merged,
+            base_merged: base_merged.clone(),
             message,
             stack: stack.clone(),
             when_ready: blocked.is_some(),
@@ -1032,6 +1037,17 @@ impl Gh {
 }}"
             ),
             &[("id", &pull_request.id)],
+        )?;
+        Ok(())
+    }
+
+    fn change_base(&self, pull_request: &Reviewable, base: &str) -> Result<()> {
+        self.graphql::<serde_json::Value>(
+            &pull_request.repo.web_domain,
+            "mutation($id: ID!, $base: String!) {
+  updatePullRequest(input: {pullRequestId: $id, baseRefName: $base}) { clientMutationId }
+}",
+            &[("id", &pull_request.id), ("base", base)],
         )?;
         Ok(())
     }
@@ -1684,7 +1700,9 @@ esac"#;
             repository["defaultBranchRef"] = serde_json::json!({"name": default_branch});
             let branch = serde_json::json!({
                 "target": {"oid": tip},
-                "associatedPullRequests": {"nodes": [{"number": 1, "headRefOid": "merged"}]},
+                "associatedPullRequests": {"nodes": [
+                    {"number": 1, "baseRefName": "trunk", "headRefOid": "merged"}
+                ]},
             });
             [
                 ("baseRefName", "one".into()),
@@ -1692,10 +1710,14 @@ esac"#;
                 ("repository", repository),
             ]
         };
+        let merged = MergedBase {
+            number: 1,
+            into: "trunk".into(),
+        };
         for (fields, expected, why) in [
             (
                 on("merged", "main"),
-                Some(1),
+                Some(merged),
                 "it was kept as it was merged",
             ),
             (on("newer", "main"), None, "it has commits to merge again"),
@@ -1886,6 +1908,18 @@ esac"#;
                 )]
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn changes_the_branch_that_a_pull_request_goes_into() -> Result<()> {
+        assert_eq!(
+            changed(ReviewChange::ChangeBase("main".into()))?,
+            [
+                "updatePullRequest(input: {pullRequestId: $id, baseRefName: $base}) id=PR_2 \
+                 -f base=main"
+            ]
+        );
         Ok(())
     }
 
