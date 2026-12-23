@@ -342,7 +342,8 @@ mod tests {
     use poorgit_renderer::Update;
 
     use super::*;
-    use crate::{BridgeState, FfiEvent, FilesWanted, answer_event};
+    use crate::{Answer, BridgeState, FfiEvent, FilesWanted, answer_event, lock};
+    use poorgit_git::CommitChanges;
 
     const DIFF: [&str; 9] = [
         "diff --git a/a.rs b/a.rs",
@@ -517,7 +518,7 @@ mod tests {
     }
 
     fn state_reviewing() -> Mutex<BridgeState> {
-        let mut state = BridgeState::new(Forges::none(), BTreeMap::new());
+        let mut state = BridgeState::new(Forges::none(), BTreeMap::new(), true);
         state.files_wanted = Some(FilesWanted::PullRequest("PR".into()));
         state.review = Some(review());
         Mutex::new(state)
@@ -532,9 +533,19 @@ mod tests {
             merge_base: Ok("start".into()),
         };
         assert!(matches!(
-            answer_event(fetched, &state).commands[..],
-            [Command::LoadReviewFiles { .. }]
+            &answer_event(fetched, &state).commands[..],
+            [Command::LoadReviewFiles { .. }, Command::OrderFiles { from: Some(from), to }]
+                if from == "start" && to == "head"
         ));
+        let ordered = Event::FilesOrdered {
+            from: Some("start".into()),
+            to: "head".into(),
+            paths: Ok(vec!["b.rs".into(), "a.rs".into()]),
+        };
+        assert!(
+            answer_event(ordered, &state).event.is_none(),
+            "none are listed yet"
+        );
         let loaded = Event::ReviewFilesLoaded {
             commits,
             files: Ok(vec![file("a.rs"), file("b.rs")]),
@@ -543,7 +554,48 @@ mod tests {
             return Err("no files".into());
         };
         let names: Vec<_> = files.rows.iter().map(|row| row.name.as_str()).collect();
-        assert_eq!(names, ["a.rs", "b.rs"]);
+        assert_eq!(names, ["b.rs", "a.rs"]);
+        assert!(files.is_ordered);
+        Ok(())
+    }
+
+    #[test]
+    fn lists_a_commits_files_by_path_until_their_order_comes() -> Result<(), String> {
+        let state = Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), true));
+        lock(&state).files_wanted = Some(FilesWanted::Commit("b".into()));
+        let loaded = Event::CommitFilesLoaded {
+            hash: "b".into(),
+            result: Ok(CommitChanges {
+                parent: None,
+                files: vec![file("a.rs"), file("b.rs")],
+                versions: BTreeMap::new(),
+            }),
+        };
+        let listed = |answer: &Answer| match &answer.event {
+            Some(FfiEvent::CommitFilesLoaded { files }) => {
+                let names = files.rows.iter().map(|row| row.name.clone());
+                Ok((names.collect::<Vec<_>>(), files.is_ordered))
+            }
+            _ => Err("no files".to_owned()),
+        };
+        let answer = answer_event(loaded, &state);
+        assert_eq!(
+            listed(&answer)?,
+            (vec!["a.rs".into(), "b.rs".into()], false)
+        );
+        assert!(matches!(
+            &answer.commands[..],
+            [Command::OrderFiles { from: None, to }] if to == "b"
+        ));
+
+        let ordered = |to: &str| Event::FilesOrdered {
+            from: None,
+            to: to.into(),
+            paths: Ok(vec!["b.rs".into(), "a.rs".into()]),
+        };
+        assert!(answer_event(ordered("another"), &state).event.is_none());
+        let answer = answer_event(ordered("b"), &state);
+        assert_eq!(listed(&answer)?, (vec!["b.rs".into(), "a.rs".into()], true));
         Ok(())
     }
 }

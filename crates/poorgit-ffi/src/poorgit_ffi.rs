@@ -14,8 +14,8 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Command, DiffRequest, Event, FetchTimes, Pipe, PipeKind, Review, Session, Settings, ShownDiff,
-    Snapshot, Source, commit_cell, todo_count,
+    Command, DiffRange, DiffRequest, Event, FetchTimes, FileOrders, Pipe, PipeKind, Review,
+    Session, Settings, ShownDiff, Snapshot, Source, WantedOrder, commit_cell, todo_count,
 };
 use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -172,9 +172,21 @@ pub struct FfiLineCounts {
     pub deleted: u64,
 }
 
+pub type Layout = poorgit_filetree::Layout;
+
+#[uniffi::remote(Enum)]
+pub enum Layout {
+    Tree,
+    Flat,
+    Ordered,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiCommitFiles {
     pub hash: String,
+    pub layout: Layout,
+    /// Whether they are in the order of a renderer, rather than waiting for it.
+    pub is_ordered: bool,
     /// How many files the commit changes, collapsed directories' included.
     pub file_count: u32,
     pub rows: Vec<FfiCommitFileRow>,
@@ -463,7 +475,13 @@ pub enum FfiCommand {
     StopDiff,
     /// Toggles the tree view of the working tree's files and the commit's files together, as
     /// the frontend has one control for both.
+    /// Switches the files with changes between a tree and a flat list.
     ToggleTreeView,
+    /// Lays out the files of a commit, a branch or a pull request, and of those shown next.
+    /// `Layout::Ordered` is only for where `CoreSession::can_order_files`.
+    LayOutCommitFiles {
+        layout: Layout,
+    },
     ToggleDirectory {
         path: BString,
     },
@@ -618,6 +636,9 @@ struct BridgeState {
     commit_files: Option<CommitFiles>,
     /// The latest commit whose line counts were loaded, which may come before or after its files.
     commit_line_counts: Option<CommitLineCounts>,
+    /// How the files of a commit, a branch or a pull request are laid out: as chosen last.
+    commit_layout: Layout,
+    file_orders: FileOrders,
     /// Whose files the frontend asked for last, as commands run at once and can answer out of
     /// order: an older answer would replace the files that `DiffCommitFile` diffs.
     files_wanted: Option<FilesWanted>,
@@ -642,12 +663,18 @@ enum FilesWanted {
 }
 
 impl BridgeState {
-    fn new(forges: Forges, services: BTreeMap<String, String>) -> Self {
+    fn new(forges: Forges, services: BTreeMap<String, String>, can_order_files: bool) -> Self {
         Self {
             snapshot: None,
             tree: FileTree::new(tree_options()),
             commit_files: None,
             commit_line_counts: None,
+            commit_layout: if can_order_files {
+                Layout::Ordered
+            } else {
+                Layout::Tree
+            },
+            file_orders: FileOrders::default(),
             files_wanted: None,
             rendering: None,
             forges,
@@ -751,9 +778,10 @@ impl BridgeState {
         })
     }
 
-    fn set_commit_files(&mut self, hash: String, changes: CommitChanges) {
+    /// Gives the command for their order, if they are laid out by one that isn't known.
+    fn set_commit_files(&mut self, hash: String, changes: CommitChanges) -> Option<Command> {
         let mut tree = FileTree::new(TreeOptions {
-            layout: self.tree.layout(),
+            layout: self.commit_layout,
             ..tree_options()
         });
         tree.set_files(changes.files);
@@ -762,6 +790,41 @@ impl BridgeState {
             parent: changes.parent,
             tree,
         });
+        self.order_commit_files()
+    }
+
+    fn order_commit_files(&mut self) -> Option<Command> {
+        let shown = self.commit_files.as_mut()?;
+        if shown.tree.layout() != Layout::Ordered {
+            return None;
+        }
+        match self.file_orders.want(&shown.range()) {
+            WantedOrder::Known(paths) => {
+                shown.tree.set_order(paths.to_vec());
+                None
+            }
+            WantedOrder::Ask(command) => Some(*command),
+            WantedOrder::Asked => None,
+        }
+    }
+
+    fn files_ordered(
+        &mut self,
+        range: DiffRange,
+        paths: Result<Vec<String>, String>,
+    ) -> Option<FfiEvent> {
+        let paths = match self.file_orders.answered(range.clone(), paths) {
+            Ok(paths) => paths,
+            Err(message) => return Some(FfiEvent::RenderNotice { message }),
+        };
+        let shown = self.commit_files.as_mut();
+        let shown = shown.filter(|shown| shown.range() == range)?;
+        shown.tree.set_order(paths);
+        // A pull request's may not be listed yet, and come in this order once they are.
+        if shown.tree.files().is_empty() {
+            return None;
+        }
+        self.commit_files_loaded()
     }
 }
 
@@ -770,6 +833,12 @@ struct CommitFiles {
     /// What the files' diffs are against: the first parent, or nothing for a root commit.
     parent: Option<String>,
     tree: FileTree,
+}
+
+impl CommitFiles {
+    fn range(&self) -> DiffRange {
+        (self.parent.clone(), self.hash.clone())
+    }
 }
 
 struct CommitLineCounts {
@@ -787,6 +856,7 @@ pub struct CoreSession {
     diff_context: u32,
     ignore_whitespace: bool,
     renderers: Vec<String>,
+    can_order_files: bool,
     workdir: PathBuf,
 }
 
@@ -837,10 +907,12 @@ impl CoreSession {
             ..Settings::default()
         };
 
+        let can_order_files = settings.git.file_orderer().is_some();
         let listener: Arc<dyn SessionListener> = Arc::from(listener);
         let state = Arc::new(Mutex::new(BridgeState::new(
             settings.forges.clone(),
             config.services,
+            can_order_files,
         )));
         let diff_context = settings.git.diff_context_size;
         let ignore_whitespace = settings.git.ignore_whitespace_in_diff_view;
@@ -879,6 +951,7 @@ impl CoreSession {
             diff_context,
             ignore_whitespace,
             renderers,
+            can_order_files,
             workdir,
         }))
     }
@@ -886,6 +959,11 @@ impl CoreSession {
     /// The names of the diff renderers in the user's config, which `FfiDiffView` picks from.
     pub fn renderers(&self) -> Vec<String> {
         self.renderers.clone()
+    }
+
+    /// Whether a diff renderer has a `fileOrderCommand`, for `Layout::Ordered`.
+    pub fn can_order_files(&self) -> bool {
+        self.can_order_files
     }
 
     pub fn send(&self, command: FfiCommand) {
@@ -934,6 +1012,7 @@ impl CoreSession {
             }),
             FfiCommand::StopDiff => self.session.send(Command::StopRender(DIFF_SLOT)),
             FfiCommand::ToggleTreeView => self.toggle_tree_view(),
+            FfiCommand::LayOutCommitFiles { layout } => self.lay_out_commit_files(layout),
             FfiCommand::ToggleDirectory { path } => self.toggle_directory(path),
             FfiCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
             FfiCommand::LoadPullRequests => {
@@ -1078,17 +1157,32 @@ impl CoreSession {
     }
 
     fn toggle_tree_view(&self) {
-        let events = {
+        let event = {
             let mut guard = lock(&self.state);
             let layout = guard.tree.layout().toggled();
             guard.tree.set_layout(layout);
-            if let Some(commit_files) = &mut guard.commit_files {
-                commit_files.tree.set_layout(layout);
-            }
-            [guard.files_changed(), guard.commit_files_loaded()]
+            guard.files_changed()
         };
-        for event in events.into_iter().flatten() {
+        if let Some(event) = event {
             self.listener.on_event(event);
+        }
+    }
+
+    fn lay_out_commit_files(&self, layout: Layout) {
+        let (event, command) = {
+            let mut guard = lock(&self.state);
+            guard.commit_layout = layout;
+            if let Some(shown) = &mut guard.commit_files {
+                shown.tree.set_layout(layout);
+            }
+            let command = guard.order_commit_files();
+            (guard.commit_files_loaded(), command)
+        };
+        if let Some(event) = event {
+            self.listener.on_event(event);
+        }
+        if let Some(command) = command {
+            self.session.send(command);
         }
     }
 
@@ -1254,16 +1348,18 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                         files: Vec::new(),
                         versions: BTreeMap::new(),
                     };
-                    if !guard.shows_files_between(&merge_base, &commits.head) {
-                        guard.set_commit_files(commits.head.clone(), files);
-                    }
+                    let order = if guard.shows_files_between(&merge_base, &commits.head) {
+                        None
+                    } else {
+                        guard.set_commit_files(commits.head.clone(), files)
+                    };
                     Answer {
                         event: Some(FfiEvent::PullRequestReady {
                             id,
                             head: commits.head,
                             merge_base,
                         }),
-                        commands: vec![load],
+                        commands: [Some(load), order].into_iter().flatten().collect(),
                     }
                 }
                 Err(error) => failed(error),
@@ -1287,6 +1383,67 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 Err(error) => failed(error),
             }
         }
+        Event::CommitFilesLoaded {
+            hash,
+            result: Ok(changes),
+        } => {
+            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
+                return Answer::default();
+            }
+            let order = guard.set_commit_files(hash, changes);
+            Answer {
+                event: guard.commit_files_loaded(),
+                commands: order.into_iter().collect(),
+            }
+        }
+        Event::BranchCompared {
+            branch,
+            result: Ok(compared),
+        } => {
+            if guard.files_wanted != Some(FilesWanted::Branch(branch.clone())) {
+                return Answer::default();
+            }
+            let Some(compared) = compared else {
+                guard.commit_files = None;
+                return Answer::from(FfiEvent::BranchCompared {
+                    branch,
+                    comparison: None,
+                });
+            };
+            let comparison = compared.comparison;
+            // A refresh compares again, and keeps the directories collapsed unless an end moved.
+            let is_shown = guard.shows_files_between(&comparison.merge_base, &comparison.tip);
+            let order = if is_shown {
+                None
+            } else {
+                guard.set_commit_files(comparison.tip.clone(), compared.changes)
+            };
+            guard.commit_line_counts = Some(CommitLineCounts {
+                hash: comparison.tip.clone(),
+                counts: compared.line_counts,
+            });
+            let event = guard
+                .projected_commit_files()
+                .map(|files| FfiEvent::BranchCompared {
+                    branch,
+                    comparison: Some(FfiBranchComparison {
+                        main: short_ref_name(&comparison.main).to_owned(),
+                        merge_base: comparison.merge_base,
+                        tip: comparison.tip,
+                        ahead: comparison.ahead as u32,
+                        behind: comparison.behind as u32,
+                        files,
+                    }),
+                });
+            Answer {
+                event,
+                commands: order.into_iter().collect(),
+            }
+        }
+        Event::FilesOrdered { from, to, paths } => Answer {
+            event: guard.files_ordered((from, to), paths),
+            commands: Vec::new(),
+        },
         Event::ReviewThreadsLoaded { id, threads } => {
             let state = &mut *guard;
             let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
@@ -1484,17 +1641,6 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             hash,
             result: Ok(message),
         } => Some(FfiEvent::CommitMessageLoaded { hash, message }),
-        Event::CommitFilesLoaded {
-            hash,
-            result: Ok(changes),
-        } => {
-            let mut guard = lock(state);
-            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
-                return None;
-            }
-            guard.set_commit_files(hash, changes);
-            guard.commit_files_loaded()
-        }
         Event::CommitLineCountsLoaded {
             hash,
             result: Ok(counts),
@@ -1513,43 +1659,6 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             } else {
                 None
             }
-        }
-        Event::BranchCompared {
-            branch,
-            result: Ok(compared),
-        } => {
-            let mut guard = lock(state);
-            if guard.files_wanted != Some(FilesWanted::Branch(branch.clone())) {
-                return None;
-            }
-            let Some(compared) = compared else {
-                guard.commit_files = None;
-                return Some(FfiEvent::BranchCompared {
-                    branch,
-                    comparison: None,
-                });
-            };
-            let comparison = compared.comparison;
-            // A refresh compares again, and keeps the directories collapsed unless an end moved.
-            if !guard.shows_files_between(&comparison.merge_base, &comparison.tip) {
-                guard.set_commit_files(comparison.tip.clone(), compared.changes);
-            }
-            guard.commit_line_counts = Some(CommitLineCounts {
-                hash: comparison.tip.clone(),
-                counts: compared.line_counts,
-            });
-            let files = guard.projected_commit_files()?;
-            Some(FfiEvent::BranchCompared {
-                branch,
-                comparison: Some(FfiBranchComparison {
-                    main: short_ref_name(&comparison.main).to_owned(),
-                    merge_base: comparison.merge_base,
-                    tip: comparison.tip,
-                    ahead: comparison.ahead as u32,
-                    behind: comparison.behind as u32,
-                    files,
-                }),
-            })
         }
         Event::Refreshed(Err(error))
         | Event::Staged(Err(error))
@@ -1809,6 +1918,8 @@ fn project_commit_files(
         .collect();
     FfiCommitFiles {
         hash: commit_files.hash.clone(),
+        layout: tree.layout(),
+        is_ordered: tree.is_ordered(),
         file_count: tree.files().len() as u32,
         rows,
     }
@@ -1913,7 +2024,7 @@ mod tests {
     }
 
     fn state() -> Mutex<BridgeState> {
-        Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new()))
+        Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), false))
     }
 
     fn refreshed(head: &str, files: Vec<File>) -> Event {
@@ -1962,8 +2073,8 @@ mod tests {
             }),
         };
         lock(&state).files_wanted = Some(FilesWanted::Commit("second".into()));
-        assert!(convert_event(loaded("second", "b"), &state).is_some());
-        assert!(convert_event(loaded("first", "a"), &state).is_none());
+        assert!(answer_event(loaded("second", "b"), &state).event.is_some());
+        assert!(answer_event(loaded("first", "a"), &state).event.is_none());
         let guard = lock(&state);
         let commit_files = guard.commit_files.as_ref();
         assert_eq!(
