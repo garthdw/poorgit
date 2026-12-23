@@ -40,7 +40,7 @@ struct PullRequestDetail {
 enum Sending: Equatable {
     case comment
     case reply(thread: String)
-    case deletion
+    case deletion(comment: String)
     case submission
 }
 
@@ -89,8 +89,8 @@ final class PoorgitModel {
     /// The replies being written, by their threads.
     var replies: [String: String] = [:]
     private(set) var sending: Sending?
-    /// Why the last one couldn't be sent.
-    var sendingFailure: String?
+    /// What was sent last and why it failed, if it did.
+    private var sendingFailure: (what: Sending, why: String)?
     private(set) var agents: [FfiAgent]?
     private(set) var agentProblems: [String] = []
     /// The agent comments were given to last, or the likeliest one.
@@ -449,7 +449,7 @@ final class PoorgitModel {
             commentText = ""
         }
         commentRows = rows
-        sendingFailure = nil
+        forgetFailure(of: .comment)
         if agents == nil {
             findAgents()
         }
@@ -468,6 +468,16 @@ final class PoorgitModel {
         ))
     }
 
+    func startReply(to thread: String) {
+        replies[thread] = ""
+        forgetFailure(of: .reply(thread: thread))
+    }
+
+    func cancelReply(to thread: String) {
+        replies[thread] = nil
+        forgetFailure(of: .reply(thread: thread))
+    }
+
     func reply(to thread: String) {
         guard let text = replies[thread], sending == nil, !text.isBlank else { return }
         send(.reply(thread: thread), .replyToThread(thread: thread, body: text))
@@ -475,12 +485,23 @@ final class PoorgitModel {
 
     func deleteComment(id: String) {
         guard sending == nil else { return }
-        send(.deletion, .deleteReviewComment(id: id))
+        send(.deletion(comment: id), .deleteReviewComment(id: id))
     }
 
     func submitReview(verdict: Verdict, summary: String) {
         guard sending == nil else { return }
         send(.submission, .submitReview(verdict: verdict, summary: summary))
+    }
+
+    /// Why `what` couldn't be sent, if it was the last to be.
+    func failure(of what: Sending) -> String? {
+        sendingFailure?.what == what ? sendingFailure?.why : nil
+    }
+
+    func forgetFailure(of what: Sending) {
+        if sendingFailure?.what == what {
+            sendingFailure = nil
+        }
     }
 
     private func send(_ what: Sending, _ command: FfiCommand) {
@@ -490,14 +511,16 @@ final class PoorgitModel {
     }
 
     private func sent(failure: String?) {
-        let sent = sending
+        guard let sent = sending else { return }
         sending = nil
-        sendingFailure = failure
-        guard failure == nil else { return }
+        if let failure {
+            sendingFailure = (sent, failure)
+            return
+        }
         switch sent {
         case .comment: commentRows = nil
         case .reply(let thread): replies[thread] = nil
-        case .deletion, .submission, nil: break
+        case .deletion, .submission: break
         }
     }
 
@@ -550,7 +573,7 @@ final class PoorgitModel {
         showChanges(path: nil)
     }
 
-    fileprivate func apply(_ event: FfiEvent) {
+    func apply(_ event: FfiEvent) {
         switch event {
         case .refreshedUnchanged:
             if case .file = selection {

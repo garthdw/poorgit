@@ -143,7 +143,7 @@ private struct SubmitReview: View {
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
-            CommentEditor(text: $summary, placeholder: "Summary", failure: model.sendingFailure)
+            CommentEditor(text: $summary, placeholder: "Summary", failure: model.failure(of: .submission))
             HStack {
                 Text("Everyone who can see the pull request will see this.")
                     .font(.caption)
@@ -156,9 +156,9 @@ private struct SubmitReview: View {
         }
         .padding(16)
         .frame(width: 420)
-        .onAppear { model.sendingFailure = nil }
+        .onAppear { model.forgetFailure(of: .submission) }
         .onChange(of: model.sending) { before, now in
-            if before == .submission, now == nil, model.sendingFailure == nil {
+            if before == .submission, now == nil, model.failure(of: .submission) == nil {
                 isPresented = false
             }
         }
@@ -271,6 +271,9 @@ struct ThreadCard: View {
                             }
                         }
                         MarkdownText(comment.body)
+                        if let failure = model.failure(of: .deletion(comment: comment.id)) {
+                            FailureText(failure: failure)
+                        }
                     }
                 }
                 replyArea
@@ -292,6 +295,7 @@ struct ThreadCard: View {
 
     @ViewBuilder
     private var replyArea: some View {
+        let failure = model.failure(of: .reply(thread: thread.id))
         if model.replies[thread.id] != nil {
             CommentEditor(
                 text: Binding(
@@ -299,10 +303,10 @@ struct ThreadCard: View {
                     set: { model.replies[thread.id] = $0 }
                 ),
                 placeholder: "Reply, or say what the agent should do",
-                failure: model.sendingFailure
+                failure: failure
             )
             HStack {
-                Button("Cancel") { model.replies[thread.id] = nil }
+                Button("Cancel") { model.cancelReply(to: thread.id) }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 AgentButton(model: model) { model.sendToAgent(thread: thread.id) }
@@ -313,13 +317,16 @@ struct ThreadCard: View {
         } else {
             HStack {
                 Button("Reply…") {
-                    model.sendingFailure = nil
-                    model.replies[thread.id] = ""
+                    model.startReply(to: thread.id)
                 }
                 Spacer()
                 AgentButton(model: model) { model.sendToAgent(thread: thread.id) }
             }
             .controlSize(.small)
+            // Its comments can be given to an agent without a reply.
+            if let failure {
+                FailureText(failure: failure)
+            }
         }
     }
 }
@@ -338,7 +345,7 @@ struct CommentComposer: View {
             CommentEditor(
                 text: $model.commentText,
                 placeholder: isReview ? "Comment for the review, or for an agent" : "Comment for an agent",
-                failure: model.sendingFailure
+                failure: model.failure(of: .comment)
             )
             HStack {
                 Button("Cancel", action: model.cancelComment)
@@ -498,11 +505,19 @@ private struct CommentEditor: View {
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
             .onAppear { isFocused = true }
         if let failure {
-            Label(failure, systemImage: "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(.red)
-                .textSelection(.enabled)
+            FailureText(failure: failure)
         }
+    }
+}
+
+private struct FailureText: View {
+    let failure: String
+
+    var body: some View {
+        Label(failure, systemImage: "exclamationmark.triangle.fill")
+            .font(.callout)
+            .foregroundStyle(.red)
+            .textSelection(.enabled)
     }
 }
 

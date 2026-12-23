@@ -51,6 +51,8 @@ Tests don't show how a screen looks, so also run a change to what poorgit draws:
 
 ## Try the desktop app
 
+`swift test --package-path swift` runs the desktop app's unit tests, once `swift/build.sh` has built the bridge. They need no window.
+
 A test of the desktop app must never take the focus from whoever is using the computer. Start the app only with `swift/test-in-background.swift`, which gives the command that drives it the app's process ID in `POORGIT_PID`:
 
 ```sh

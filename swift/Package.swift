@@ -33,5 +33,12 @@ let package = Package(
                 .unsafeFlags(["-L", ffiLibraryDir, "-Xlinker", "-rpath", "-Xlinker", ffiLibraryDir]),
             ]
         ),
+        .testTarget(
+            name: "PoorgitAppTests",
+            dependencies: ["PoorgitApp"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5),
+            ]
+        ),
     ]
 )
