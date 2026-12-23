@@ -82,6 +82,7 @@ Under a renderer that sends `s` records, a hunk is a change unit:
 - A unit's rows can lie apart, around another unit's, as when a moved statement's two ends are one unit. Selecting it highlights, stages and comments on its own rows only, and stepping goes to the unit between them before the one below. A range of units still takes every row from its first to its last.
 - Stepping by hunk, unit or entity (including `<left>` / `<right>` and extending with shift) fits the selected block in view and keeps `gui.scrollOffMargin` rows beyond it where there is room, honouring `gui.scrollOffBehavior`.
 - In a file shown without entities, such as a line diff, a hunk is a run of change rows, an edited line shown as one `e` row included.
+- Up and down scroll half a view at a time through a block taller than the pane, and leave it once its end shows. Going up into one starts at its end. `<left>` and `<right>` leave it at once. A unit whose rows are apart is scrolled through only up to the next unit, as its own second part comes after that one. lazygit has none of this: its hunks jump.
 - Shift grows a range by a unit or an entity at a time.
 - A diff is read a part at a time, so a selected hunk, unit or entity can go on past what is read. The pane then reads on until it ends, and selects the rest. Until then, staging, discarding, adding to a custom patch and commenting are refused, as they would take only a part.
 - The focused pane's title names the entity of the selected unit or entity, from `b` records, but not of a selected line.

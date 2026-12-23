@@ -3489,12 +3489,10 @@ impl App {
             // Until a diff pane has a line to select, its items are its lines.
             // A diff with nothing to select is scrolled instead.
             Action::PrevItem | Action::NextItem if self.main_focused => {
-                let by = if action == Action::NextItem { 1 } else { -1 };
+                let down = action == Action::NextItem;
                 return match self.pane(self.focused_pane).selection {
-                    Some(_) => {
-                        self.step_selection(|selection, rows| selection::step(selection, rows, by))
-                    }
-                    None if by > 0 => self.scroll(self.focused_pane, Scroll::Down(1)),
+                    Some(_) => self.step_through_diff(down),
+                    None if down => self.scroll(self.focused_pane, Scroll::Down(1)),
                     None => self.scroll(self.focused_pane, Scroll::Up(1)),
                 };
             }
@@ -8166,6 +8164,26 @@ impl App {
         self.change_selection(change, |pane, selection, page| {
             pane.step(selection, page, scroll_off)
         })
+    }
+
+    /// Steps to the next line or block of the focused pane, or the one before, once the rest of a
+    /// block too tall for the pane has been scrolled through.
+    fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
+        let id = self.focused_pane;
+        let page = self.page(id);
+        let pane = self.pane_mut(id);
+        if pane.read_through_block(page, down) {
+            pane.once_read = None;
+            return pane.read_more(page);
+        }
+        let before = pane.selection;
+        let by = if down { 1 } else { -1 };
+        let effects = self.step_selection(|selection, rows| selection::step(selection, rows, by));
+        let pane = self.pane_mut(id);
+        if !down && pane.selection != before {
+            pane.show_end_of_tall_block(page);
+        }
+        effects
     }
 
     /// Has the focused pane `select` its selection as `change` leaves it, if it has one.
@@ -13523,6 +13541,61 @@ pub mod tests {
         let (mut app, request, _) = focused_when_partly_read(&diff);
         rendered(&mut app, &request, 100, diff[100..].to_vec(), true);
         assert_eq!(selected(&app, PaneId::Main), Some((4..5, LINE)));
+    }
+
+    #[test]
+    fn reads_through_a_hunk_taller_than_the_pane_before_leaving_it() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        let mut diff = String::from("diff --git a/file1 b/file1\n--- a/file1\n+++ b/file1\n");
+        for start in [1, 102, 203] {
+            diff.push_str(&format!("@@ -{start} +{start},101 @@\n"));
+            diff.push_str(&"+line\n".repeat(100));
+            diff.push_str(" after\n");
+        }
+        let diff = text_rows(&diff);
+        let request = render_into(&effects, PaneId::Main);
+        rendered(&mut app, &request, 0, diff.clone(), true);
+        let request = render_into(&key(&mut app, "0"), PaneId::Main);
+        rendered(&mut app, &request, 0, diff, true);
+        let page = app.page(PaneId::Main);
+        let (first, second) = (4..104, 106..206);
+        assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
+
+        let mut presses = 0;
+        while app.main.offset + page < first.end {
+            let before = app.main.offset;
+            key(&mut app, "j");
+            assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
+            assert!((before + 1..=before + page / 2).contains(&app.main.offset));
+            presses += 1;
+        }
+        assert!(presses > 1);
+        assert_eq!(app.main.offset + page, first.end, "no further than its end");
+        key(&mut app, "j");
+        assert_eq!(selected(&app, PaneId::Main), Some((second.clone(), HUNK)));
+        assert_eq!(app.main.offset, second.start, "from its start");
+
+        key(&mut app, "k");
+        assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
+        assert_eq!(app.main.offset + page, first.end, "from its end");
+        for _ in 0..presses {
+            key(&mut app, "k");
+        }
+        assert_eq!(app.main.offset, first.start);
+
+        key(&mut app, "l");
+        assert_eq!(
+            selected(&app, PaneId::Main),
+            Some((second, HUNK)),
+            "going by hunk leaves it at once"
+        );
+        app.main.offset = 0;
+        key(&mut app, "j");
+        assert_eq!(
+            selected(&app, PaneId::Main),
+            Some((208..308, HUNK)),
+            "with nothing of it in view, there is nothing to read on from"
+        );
     }
 
     /// `speaking_renderers` showing `forty_hunks` with the main pane focused.

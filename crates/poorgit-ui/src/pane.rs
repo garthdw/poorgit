@@ -584,6 +584,44 @@ impl DiffPane {
         }
     }
 
+    /// The rows of the screen that the selected block takes, up to the next block, if they are more
+    /// than a view `page` rows tall shows.
+    fn tall_block(&self, page: usize) -> Option<Range<usize>> {
+        let shown = self.shown.as_ref()?;
+        let rows = selection::rows_to_read(self.selection?, &shown.select_rows())?;
+        Some(shown.screen_rows(rows)).filter(|rows| rows.len() > page)
+    }
+
+    /// Scrolls half a view on through the selected block, if it goes on that way past a view `page`
+    /// rows tall that shows some of it, and says whether it did.
+    pub fn read_through_block(&mut self, page: usize, down: bool) -> bool {
+        let Some(block) = self.tall_block(page) else {
+            return false;
+        };
+        let in_view = block.start < self.offset + page && block.end > self.offset;
+        let half = (page / 2).max(1);
+        let offset = if down {
+            (self.offset + half).min(block.end - page).max(self.offset)
+        } else {
+            (self.offset.saturating_sub(half))
+                .max(block.start)
+                .min(self.offset)
+        };
+        if !in_view || offset == self.offset {
+            return false;
+        }
+        self.offset = offset;
+        true
+    }
+
+    /// Shows the end of the selected block, to read up from, if a view `page` rows tall can't show
+    /// all of it.
+    pub fn show_end_of_tall_block(&mut self, page: usize) {
+        if let Some(block) = self.tall_block(page) {
+            self.offset = block.end - page;
+        }
+    }
+
     /// Selects `selection`, a step from the one before, in a view `page` rows tall, keeping
     /// `scroll_off` rows beyond it in view.
     pub fn step(
