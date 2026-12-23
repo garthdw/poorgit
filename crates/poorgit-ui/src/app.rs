@@ -3613,13 +3613,6 @@ impl App {
                 rebasing_below_head.then_some(ALREADY_REBASING)
             }
             Action::AmendTo => rebasing_below_head.then_some(ALREADY_REBASING),
-            // As lazygit's `notPulling`, only in the local branches.
-            Action::CheckoutBranch if self.view(Panel::Branches) == View::LocalBranches => {
-                let head = &self.checked_out_branch()?.name;
-                matches!(self.branch_operation(head), Some(PULLING | FAST_FORWARDING)).then_some(
-                    "You cannot checkout another branch while pulling the current branch",
-                )
-            }
             Action::CopyCommits if self.view(self.focused) == View::Commits => {
                 let range = self.commits.list.selected_range();
                 (self.commits.items.get(range)?)
@@ -8576,7 +8569,8 @@ impl App {
     }
 
     /// The status of what is under way on the local branch called `name`.
-    pub fn branch_operation(&self, name: &str) -> Option<&str> {
+    #[cfg(test)]
+    fn branch_operation(&self, name: &str) -> Option<&str> {
         self.statuses.on(&Item::Branch(name.to_owned()))
     }
 
@@ -21941,7 +21935,7 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn checks_out_no_branch_while_pulling_the_checked_out_one() {
+    fn queues_a_checkout_while_pulling_the_checked_out_branch() {
         let mut app = app_with_local_branches(vec![
             Branch {
                 upstream: tracking(0, 1),
@@ -21953,25 +21947,14 @@ diff --git a/file1 b/file1
         key(&mut app, "p");
         assert_eq!(app.branch_operation("main"), Some("Pulling"));
         key(&mut app, "j");
-        assert_eq!(key(&mut app, "<space>"), []);
-        assert_eq!(
-            app.notice.as_deref(),
-            Some("You cannot checkout another branch while pulling the current branch")
-        );
-        app.update(Message::Core(Event::Synced {
-            op: SyncOp::Pull {
-                branch: "main".into(),
-                upstream: None,
-                reconcile: None,
-            },
-            result: Ok(()),
-        }));
         assert!(matches!(
             key(&mut app, "<space>")[..],
             [Effect::Core(Command::Change(Change::Branch(
                 BranchOp::Checkout(_)
             )))]
         ));
+        assert_eq!(app.branch_operation("main"), Some("Pulling"));
+        assert_eq!(app.branch_operation("topic"), Some("Checking out"));
     }
 
     #[test]

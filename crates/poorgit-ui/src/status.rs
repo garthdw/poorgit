@@ -168,7 +168,8 @@ impl Statuses {
         })
     }
 
-    /// What is under way, shown on `item`.
+    /// What is under way or queued, shown on `item`.
+    #[cfg(test)]
     pub fn on(&self, item: &Item) -> Option<&str> {
         self.list
             .iter()
