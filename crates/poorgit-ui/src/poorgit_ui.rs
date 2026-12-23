@@ -32,8 +32,8 @@ pub type Config = poorgit_config::Config<Keybindings>;
 pub type Loaded = poorgit_config::Loaded<Keybindings>;
 
 /// The release workflow sets `POORGIT_VERSION` from the tag, so releases needn't bump
-/// `Cargo.toml`.
+/// `Cargo.toml`, whose version says nothing about any other build.
 pub const VERSION: &str = match option_env!("POORGIT_VERSION") {
     Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
+    None => "dev",
 };

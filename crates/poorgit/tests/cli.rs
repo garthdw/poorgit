@@ -5,15 +5,12 @@ use anyhow::Result;
 use pretty_assertions::assert_eq;
 
 #[test]
-fn version_prints_the_package_version() -> Result<()> {
+fn a_build_that_isnt_a_release_says_so() -> Result<()> {
     let output = Command::new(env!("CARGO_BIN_EXE_poorgit"))
         .arg("--version")
         .output()?;
     assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8(output.stdout)?,
-        format!("poorgit {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!(String::from_utf8(output.stdout)?, "poorgit dev\n");
     Ok(())
 }
 
