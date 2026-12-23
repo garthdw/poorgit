@@ -2,8 +2,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
 
-use poorgit_git::File;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
+use poorgit_git::{DiffSide, File};
 use poorgit_search::Filter;
 
 /// lazygit's `gui.fileTreeSortOrder`.
@@ -146,6 +146,25 @@ impl Node {
 
     fn files_at_path(&self) -> impl Iterator<Item = &File> {
         self.file.iter().chain(&self.replacement)
+    }
+
+    /// The side of the working tree's diff that this node's unstaged changes are on.
+    pub fn unstaged_side(&self) -> DiffSide {
+        if self.is_file() && self.files().any(File::is_untracked) {
+            DiffSide::Untracked
+        } else {
+            DiffSide::Unstaged
+        }
+    }
+
+    fn find(&self, path: &BStr) -> Option<&Node> {
+        self.children.iter().find_map(|child| {
+            if child.path() == path {
+                Some(child)
+            } else {
+                child.find(path)
+            }
+        })
     }
 
     fn into_leaves(self, leaves: &mut Vec<Node>) {
@@ -293,6 +312,27 @@ impl FileTree {
         }
     }
 
+    /// Takes the files that a refresh of the working tree found. From when some first have
+    /// conflicts until none do, only those are shown, as lazygit's `DisplayConflicted` filter, along
+    /// with those resolved since, so that their diffs can be checked meanwhile.
+    pub fn refresh(&mut self, files: Vec<File>) {
+        let conflicted: HashSet<BString> = files
+            .iter()
+            .filter(|file| file.has_merge_conflicts())
+            .map(|file| file.path.clone())
+            .collect();
+        let shown_only = match &self.shown_only {
+            _ if conflicted.is_empty() => None,
+            Some(shown) => Some(shown.union(&conflicted).cloned().collect()),
+            None if !self.files.iter().any(File::has_merge_conflicts) => Some(conflicted),
+            None => None,
+        };
+        self.set_files(files);
+        if self.shown_only != shown_only {
+            self.show_only(shown_only);
+        }
+    }
+
     /// Has `Layout::Ordered` show the files in the order of `paths`, and any others after them.
     /// Gives whether that is another order than before.
     pub fn set_order(&mut self, paths: Vec<BString>) -> bool {
@@ -353,6 +393,11 @@ impl FileTree {
     /// The directory every file shown is in, whether or not it has a row.
     pub fn root(&self) -> &Node {
         &self.root
+    }
+
+    /// The node at `path`, in a collapsed directory or not.
+    pub fn node_at(&self, path: &BStr) -> Option<&Node> {
+        self.root.find(path)
     }
 
     /// The visible rows, top to bottom.
@@ -447,6 +492,14 @@ impl FileTree {
         let path = node.internal_path.clone();
         if !self.collapsed.remove(&path) {
             self.collapsed.insert(path);
+        }
+    }
+
+    /// Collapses the directory shown at `path`, or expands it.
+    pub fn toggle_collapsed_at(&mut self, path: &BStr) {
+        let row = self.rows().iter().position(|row| row.node.path() == path);
+        if let Some(row) = row {
+            self.toggle_collapsed(row);
         }
     }
 
@@ -647,6 +700,49 @@ mod tests {
             [".", "a", "a/x", "b"],
             "with the root, for two at the top"
         );
+    }
+
+    #[test]
+    fn shows_only_conflicted_files_until_all_are_resolved() {
+        let mut tree = FileTree::new(without_root_item());
+        tree.refresh(vec![file(b" M", "a"), file(b" M", "b")]);
+        assert_eq!(render(&tree), ["a", "b"]);
+        tree.refresh(vec![file(b" M", "a"), file(b"UU", "b"), file(b"UU", "c")]);
+        assert_eq!(render(&tree), ["b", "c"]);
+        tree.refresh(vec![file(b" M", "a"), file(b"M ", "b"), file(b"UU", "c")]);
+        assert_eq!(render(&tree), ["b", "c"], "with the one resolved since");
+        tree.refresh(vec![file(b" M", "a"), file(b"M ", "b"), file(b"M ", "c")]);
+        assert_eq!(render(&tree), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn finds_and_collapses_nodes_by_path() {
+        let mut tree = tree(without_root_item(), &["dir/a", "dir/b", "c"]);
+        tree.toggle_collapsed_at(b"dir".as_bstr());
+        assert_eq!(render(&tree), ["c", "dir/"]);
+        let paths = |path: &str| -> Vec<String> {
+            let node = tree.node_at(path.into());
+            let files = node.into_iter().flat_map(Node::files);
+            files.map(|file| file.path.to_string()).collect()
+        };
+        assert_eq!(paths("dir"), ["dir/a", "dir/b"]);
+        assert_eq!(paths("dir/a"), ["dir/a"], "though it is collapsed");
+        assert!(paths("gone").is_empty());
+        tree.toggle_collapsed_at(b"dir".as_bstr());
+        assert_eq!(render(&tree).len(), 4);
+    }
+
+    #[test]
+    fn diffs_an_untracked_file_that_replaces_a_deleted_one_as_untracked() {
+        let mut tree = FileTree::new(without_root_item());
+        tree.set_files(vec![
+            file(b" D", "a"),
+            file(b"??", "a"),
+            file(b"??", "dir/b"),
+        ]);
+        let side = |path: &str| tree.node_at(path.into()).map(Node::unstaged_side);
+        assert_eq!(side("a"), Some(DiffSide::Untracked));
+        assert_eq!(side("dir"), Some(DiffSide::Unstaged));
     }
 
     #[test]

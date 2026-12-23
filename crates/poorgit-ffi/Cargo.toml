@@ -26,7 +26,6 @@ poorgit-agents.workspace = true
 poorgit-config.workspace = true
 poorgit-core = { workspace = true, default-features = false, features = ["agents", "reviews"] }
 poorgit-diff.workspace = true
-poorgit-filetree.workspace = true
 poorgit-git.workspace = true
 poorgit-hosting.workspace = true
 poorgit-renderer.workspace = true

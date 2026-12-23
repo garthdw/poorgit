@@ -25,7 +25,7 @@ Of a submodule's conflict, the menu stages the commit checked out in it.
 
 ## Only the conflicted files
 
-When a refresh first finds files with conflicts, the files panel shows only those, saying "(only conflicting)" on its top border, as lazygit's `DisplayConflicted` filter does. A file whose conflicts are resolved stays shown, so that its diff can be checked while the others are worked on, and the filter goes once no file has conflicts. The file tree keeps every file (`FileTree::files`); the filter only leaves some out of its rows.
+When a refresh first finds files with conflicts, the files panel shows only those, saying "(only conflicting)" on its top border, as lazygit's `DisplayConflicted` filter does. A file whose conflicts are resolved stays shown, so that its diff can be checked while the others are worked on, and the filter goes once no file has conflicts. The file tree does this in `FileTree::refresh`. It keeps every file (`FileTree::files`); the filter only leaves some out of its rows.
 
 ## After resolving
 

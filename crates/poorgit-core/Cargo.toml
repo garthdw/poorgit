@@ -21,6 +21,7 @@ anyhow.workspace = true
 poorgit-agents = { workspace = true, optional = true }
 poorgit-config.workspace = true
 poorgit-diff.workspace = true
+poorgit-filetree.workspace = true
 poorgit-git.workspace = true
 poorgit-graph.workspace = true
 poorgit-hosting = { workspace = true, optional = true }

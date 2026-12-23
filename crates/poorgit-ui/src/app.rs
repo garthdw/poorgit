@@ -13,7 +13,7 @@ use poorgit_config::{
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Checkout,
-    Command, CommitOp, CommitsOf, DiffRange, DiscardOp, EntityStaging, Event, FileOrders,
+    Command, CommitLayout, CommitOp, CommitsOf, DiffRange, DiscardOp, EntityStaging, Event,
     GraphedCommits, IntoBranch, LeftWorktrees, MergePlan, PaneFile, RebaseFailure, RebaseOp,
     RemoteOp, SelectedLines, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, WantedOrder,
     stash_label,
@@ -1027,9 +1027,7 @@ pub struct App {
     pub commit_graph: Graph,
     /// The selected commit's files, while the commits panel shows them.
     pub commit_files: Option<CommitFiles>,
-    /// What the user last chose to lay out the files of a commit or a pull request as.
-    pub commit_layout: Option<Layout>,
-    file_orders: FileOrders,
+    pub commit_layout: CommitLayout,
     pub branches: Listed<Branch>,
     pub branches_tab: BranchesTab,
     pub remotes: Listed<Remote>,
@@ -1166,8 +1164,7 @@ impl App {
             commits: Listed::default(),
             commit_graph: Graph::default(),
             commit_files: None,
-            commit_layout: None,
-            file_orders: FileOrders::default(),
+            commit_layout: CommitLayout::default(),
             branches: Listed::default(),
             branches_tab: BranchesTab::Local,
             remotes: Listed::default(),
@@ -1824,11 +1821,7 @@ impl App {
         // A refresh leaves the view where it is, even when the wheel has taken it away
         // from the selection.
         rebuild_tree(&mut self.files, &mut self.files_list, |files| {
-            let shown_only = conflicted_files_shown(files, &snapshot.files);
-            files.set_files(snapshot.files);
-            if files.shown_only() != shown_only.as_ref() {
-                files.show_only(shown_only);
-            }
+            files.refresh(snapshot.files);
         });
         let mut effects = self.show_selected_diff();
         let height = self.panel_height(Panel::Files);
@@ -11037,18 +11030,10 @@ impl App {
         Effect::ExpireStatus { id, after }
     }
 
-    /// What the files of a commit or a pull request are laid out as: as last chosen, or else in the
-    /// order of the renderer that gives one.
     fn commit_tree_options(&self) -> Options {
-        let options = tree_options(&self.config);
-        let by_default = match self.config.git.file_orderer() {
-            Some(_) => Layout::Ordered,
-            None => options.layout,
-        };
-        Options {
-            layout: self.commit_layout.unwrap_or(by_default),
-            ..options
-        }
+        let can_order = self.config.git.file_orderer().is_some();
+        self.commit_layout
+            .options(tree_options(&self.config), can_order)
     }
 
     /// What `ToggleTreeView` lays the focused panel's files out as.
@@ -11071,7 +11056,7 @@ impl App {
         if view == View::Files {
             return effects;
         }
-        self.commit_layout = Some(layout);
+        self.commit_layout.choose(layout);
         let ordering = self.show_in_order(view);
         effects.into_iter().chain(ordering).collect()
     }
@@ -11096,21 +11081,16 @@ impl App {
     fn show_in_order(&mut self, view: View) -> Vec<Effect> {
         let range = self
             .range_of(view)
-            .filter(|_| self.config.git.file_orderer().is_some())
-            .filter(|_| {
-                self.tree(view)
-                    .is_some_and(|(tree, _)| tree.layout() == Layout::Ordered)
-            });
+            .filter(|_| self.config.git.file_orderer().is_some());
+        let layout = self.tree(view).map(|(tree, _)| tree.layout());
+        let wanted = range
+            .zip(layout)
+            .and_then(|(range, layout)| self.commit_layout.want_order(layout, &range));
         let mut ordering = None;
-        if let Some(range) = range {
-            match self.file_orders.want(&range) {
-                WantedOrder::Known(paths) => {
-                    let paths = paths.to_vec();
-                    self.put_in_order(view, paths);
-                }
-                WantedOrder::Ask(command) => ordering = Some(Effect::Core(*command)),
-                WantedOrder::Asked => {}
-            }
+        match wanted {
+            Some(WantedOrder::Known(paths)) => self.put_in_order(view, paths),
+            Some(WantedOrder::Ask(command)) => ordering = Some(Effect::Core(*command)),
+            None => {}
         }
         let shown = self.show_selected_diff();
         shown.into_iter().chain(ordering).collect()
@@ -11142,7 +11122,7 @@ impl App {
         range: DiffRange,
         paths: Result<Vec<String>, String>,
     ) -> Vec<Effect> {
-        let paths = match self.file_orders.answered(range.clone(), paths) {
+        let paths = match self.commit_layout.ordered(range.clone(), paths) {
             Ok(paths) => paths,
             Err(error) => {
                 self.notice = Some(error);
@@ -11289,11 +11269,7 @@ impl App {
         };
         let path = node.path().to_owned();
         let paths: Arc<[BString]> = self.files.diff_paths(node).into();
-        let unstaged = if node.is_file() && node.files().any(File::is_untracked) {
-            DiffSide::Untracked
-        } else {
-            DiffSide::Unstaged
-        };
+        let unstaged = node.unstaged_side();
         let sides = Sides {
             unstaged: node.files().any(File::has_unstaged_changes),
             staged: node.files().any(File::has_staged_changes),
@@ -12009,25 +11985,6 @@ fn first_of(items: &[String], separator: &str) -> String {
         shown.push_str(&format!("{separator}and {} more", items.len() - MOST));
     }
     shown
-}
-
-/// The files the files panel shows once a refresh finds `files`, if not all of them, as lazygit's
-/// `DisplayConflicted` filter: those with conflicts, from when some first appear until none are
-/// left, along with those resolved since, so that their diffs can be checked meanwhile.
-fn conflicted_files_shown(tree: &FileTree, files: &[File]) -> Option<HashSet<BString>> {
-    let conflicted: HashSet<BString> = files
-        .iter()
-        .filter(|file| file.has_merge_conflicts())
-        .map(|file| file.path.clone())
-        .collect();
-    if conflicted.is_empty() {
-        return None;
-    }
-    match tree.shown_only() {
-        Some(shown) => Some(shown.union(&conflicted).cloned().collect()),
-        None if !tree.files().iter().any(File::has_merge_conflicts) => Some(conflicted),
-        None => None,
-    }
 }
 
 /// Where moved commits go, as lazygit's `commitsDestination`: just above the commit at `index`,
