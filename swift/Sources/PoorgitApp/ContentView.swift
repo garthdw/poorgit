@@ -4,12 +4,16 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Bindable var model: PoorgitModel
-    @State private var pullRequestsExpanded = true
-    @State private var changesExpanded = true
+    @State private var workExpanded = true
     @State private var branchesExpanded = true
     @State private var commitsExpanded = true
+    @State private var workTab = WorkTab.changes
     @State private var refTab = RefTab.local
     @State private var collapsedRemotes: Set<String> = []
+
+    private enum WorkTab {
+        case changes, pullRequests
+    }
 
     private enum RefTab {
         case local, remotes, tags
@@ -18,7 +22,7 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 480)
+                .navigationSplitViewColumnWidth(min: 320, ideal: 340, max: 480)
                 .toolbar {
                     ToolbarItem {
                         Button(action: model.refresh) {
@@ -156,35 +160,49 @@ struct ContentView: View {
     private var sidebarList: some View {
         List(selection: sidebarSelection) {
             if let snapshot = model.snapshot {
-                SidebarHeader(title: pullRequestsTitle, isExpanded: $pullRequestsExpanded)
-                if pullRequestsExpanded {
-                    pullRequestRows
-                }
-
                 // Headers are plain rows, as a sidebar `Section` header adds its own collapse
                 // chevron on hover beside the header's always-visible one.
-                SidebarHeader(title: "Changes (\(snapshot.files.fileCount))", isExpanded: $changesExpanded) {
-                    Button(action: model.toggleTreeView) {
-                        Image(systemName: model.showTree ? "list.bullet.indent" : "list.bullet")
+                SidebarHeader(
+                    tabs: [
+                        (WorkTab.changes, tabTitle(
+                            "Changes", count: Int(snapshot.files.fileCount), isSelected: workTab == .changes
+                        )),
+                        (.pullRequests, tabTitle(
+                            "Pull Requests",
+                            count: model.pullRequests?.count,
+                            isSelected: workTab == .pullRequests
+                        )),
+                    ],
+                    selection: $workTab,
+                    isExpanded: $workExpanded
+                ) {
+                    if workTab == .changes {
+                        Button(action: model.toggleTreeView) {
+                            Image(systemName: model.showTree ? "list.bullet.indent" : "list.bullet")
+                        }
+                        .buttonStyle(.borderless)
+                        .help(model.showTree ? "Show as a list" : "Show as a tree")
+                        .accessibilityLabel(model.showTree ? "Show as a list" : "Show as a tree")
+                        Button("Stage All", action: model.stageAll)
+                            .controlSize(.small)
                     }
-                    .buttonStyle(.borderless)
-                    .help(model.showTree ? "Show as a list" : "Show as a tree")
-                    .accessibilityLabel(model.showTree ? "Show as a list" : "Show as a tree")
-                    Button("Stage All", action: model.stageAll)
-                        .controlSize(.small)
                 }
-                .padding(.top, 10)
-                if changesExpanded {
-                    ForEach(snapshot.files.rows, id: \.index) { row in
-                        fileRowView(row)
+                if workExpanded {
+                    switch workTab {
+                    case .changes:
+                        ForEach(snapshot.files.rows, id: \.index) { row in
+                            fileRowView(row)
+                        }
+                    case .pullRequests:
+                        pullRequestRows
                     }
                 }
 
                 SidebarHeader(
                     tabs: [
-                        (RefTab.local, refTabTitle("Local", count: snapshot.branches.count, tab: .local)),
-                        (.remotes, refTabTitle("Remotes", count: snapshot.remotes.count, tab: .remotes)),
-                        (.tags, refTabTitle("Tags", count: snapshot.tags.count, tab: .tags)),
+                        (RefTab.local, tabTitle("Local", count: snapshot.branches.count, isSelected: refTab == .local)),
+                        (.remotes, tabTitle("Remotes", count: snapshot.remotes.count, isSelected: refTab == .remotes)),
+                        (.tags, tabTitle("Tags", count: snapshot.tags.count, isSelected: refTab == .tags)),
                     ],
                     selection: $refTab,
                     isExpanded: $branchesExpanded
@@ -240,10 +258,6 @@ struct ContentView: View {
                 model.checkoutBranch(name: name)
             }
         }
-    }
-
-    private var pullRequestsTitle: String {
-        model.pullRequests.map { "Pull Requests (\($0.count))" } ?? "Pull Requests"
     }
 
     @ViewBuilder
@@ -390,8 +404,9 @@ struct ContentView: View {
     }
 
     /// A ref tab's title, with its count only while it is the one shown.
-    private func refTabTitle(_ title: String, count: Int, tab: RefTab) -> String {
-        refTab == tab ? "\(title) (\(count))" : title
+    private func tabTitle(_ title: String, count: Int?, isSelected: Bool) -> String {
+        guard isSelected, let count else { return title }
+        return "\(title) (\(count))"
     }
 
     @ViewBuilder
@@ -565,6 +580,7 @@ struct SidebarHeader<Tab: Hashable, Accessory: View>: View {
                 } label: {
                     Text(tab.title)
                         .font(.callout)
+                        .fixedSize()
                         .foregroundStyle(isSelected ? .primary : .secondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
