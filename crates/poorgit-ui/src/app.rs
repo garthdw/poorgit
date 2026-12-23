@@ -12,6 +12,7 @@ use poorgit_config::{
 };
 use poorgit_core::choices::{
     self, DeletionChoices, DiscardChoices, LocalDeletion, MergeKind, Nested, PushChoice,
+    UnmarkedConflict,
 };
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
@@ -6424,39 +6425,40 @@ impl App {
         let selects_one = self.view(self.focused) == View::Files
             && !self.main_focused
             && !self.files_list.selects_several();
-        let Some(file) = self
-            .selected_conflict()
-            .filter(|file| selects_one && !file.has_inline_merge_conflicts())
-        else {
+        let Some(file) = self.selected_conflict().filter(|_| selects_one) else {
             return false;
         };
-        let resolve = |resolution| Chosen::ResolveConflict {
-            path: file.path.clone(),
-            resolution,
+        let Some(conflict) = self.nested().unmarked_conflict(file) else {
+            return false;
         };
-        let is_submodule = self.nested().is_submodule(file);
-        let both_have_it = matches!(&file.short_status, b"UU" | b"AA");
-        let (keep, delete) = match (is_submodule, both_have_it) {
-            (true, _) => ("Use the commit checked out", "Remove submodule"),
-            (false, true) => ("Keep file as it is", "Delete file"),
-            (false, false) => ("Keep file", "Delete file"),
+        let UnmarkedConflict {
+            resolutions,
+            is_submodule,
+            both_have_it,
+        } = conflict;
+        let resolve = |&resolution: &Resolution| {
+            let (label, key) = match resolution {
+                Resolution::Ours => ("Use current changes", 'c'),
+                Resolution::Theirs => ("Use incoming changes", 'i'),
+                Resolution::Keep if is_submodule => ("Use the commit checked out", 'k'),
+                Resolution::Keep if both_have_it => ("Keep file as it is", 'k'),
+                Resolution::Keep => ("Keep file", 'k'),
+                Resolution::Delete if is_submodule => ("Remove submodule", 'd'),
+                Resolution::Delete => ("Delete file", 'd'),
+            };
+            let path = file.path.clone();
+            (
+                label,
+                Some(key),
+                Chosen::ResolveConflict { path, resolution },
+            )
         };
-        let keep = (keep, Some('k'), resolve(Resolution::Keep));
-        let delete = (delete, Some('d'), resolve(Resolution::Delete));
         let merge_tool = ("Open external merge tool", Some('m'), Chosen::MergeTool);
-        let ours = ("Use current changes", Some('c'), resolve(Resolution::Ours));
-        let theirs = (
-            "Use incoming changes",
-            Some('i'),
-            resolve(Resolution::Theirs),
-        );
-        let items = match &file.short_status {
-            b"UU" | b"AA" if is_submodule => vec![keep, merge_tool],
-            b"UU" | b"AA" => vec![ours, theirs, keep, delete, merge_tool],
-            b"DD" => vec![delete],
-            b"DU" | b"UD" => vec![delete, keep],
-            _ => vec![keep, delete],
-        };
+        let items: Vec<_> = resolutions
+            .iter()
+            .map(resolve)
+            .chain(both_have_it.then_some(merge_tool))
+            .collect();
         let title = if both_have_it {
             "Resolve merge conflicts"
         } else {

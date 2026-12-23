@@ -9,7 +9,7 @@ use std::path::Path;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Branch, Discards, FastForwardPreference, File, MergeVariant, NewUpstream, Operation,
-    PushTarget, RemoteTip, Submodule, UpstreamStatus, Worktree,
+    PushTarget, RemoteTip, Resolution, Submodule, UpstreamStatus, Worktree,
 };
 
 use crate::{BranchDeletion, BranchOp, DiscardOp, LeftWorktrees, MergePlan, RebaseOp};
@@ -173,6 +173,17 @@ pub enum DiscardChoices<'snapshot> {
     },
 }
 
+/// How to resolve a conflict in a file that git has put no markers in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmarkedConflict {
+    /// The likelier first.
+    pub resolutions: &'static [Resolution],
+    pub is_submodule: bool,
+    /// Whether both sides have the file, for a merge tool to merge, rather than one having deleted
+    /// or moved it.
+    pub both_have_it: bool,
+}
+
 /// The submodules and worktrees of a `Snapshot`, for those in the open worktree, which are among
 /// its files with changes, to be told from the rest.
 #[derive(Debug, Clone, Copy)]
@@ -267,6 +278,29 @@ impl<'snapshot> Nested<'snapshot> {
             all: discard(Discards::All),
             unstaged: refused.map_or_else(|| Ok(discard(Discards::Unstaged)), Err),
         }
+    }
+
+    /// How to resolve `file`, if it has a conflict without markers.
+    pub fn unmarked_conflict(&self, file: &File) -> Option<UnmarkedConflict> {
+        use Resolution::{Delete, Keep, Ours, Theirs};
+
+        if !file.has_merge_conflicts() || file.has_inline_merge_conflicts() {
+            return None;
+        }
+        let is_submodule = self.is_submodule(file);
+        let both_have_it = matches!(&file.short_status, b"UU" | b"AA");
+        let resolutions: &[Resolution] = match &file.short_status {
+            _ if both_have_it && is_submodule => &[Keep],
+            _ if both_have_it => &[Ours, Theirs, Keep, Delete],
+            b"DD" => &[Delete],
+            b"DU" | b"UD" => &[Delete, Keep],
+            _ => &[Keep, Delete],
+        };
+        Some(UnmarkedConflict {
+            resolutions,
+            is_submodule,
+            both_have_it,
+        })
     }
 
     /// Those of `files` whose unstaged changes have to go before git can abort `operation`, as
@@ -575,6 +609,40 @@ mod tests {
             |operation| NOTHING_NESTED.files_to_discard_before_abort(operation, &files);
         assert_eq!(in_the_way(Operation::Merge), [both]);
         assert_eq!(in_the_way(Operation::Rebase), []);
+    }
+
+    #[test]
+    fn resolves_conflicts_without_markers() {
+        use Resolution::{Delete, Keep, Ours, Theirs};
+
+        let nested = Nested {
+            submodules: &[Submodule {
+                name: "module".into(),
+                path: "/open/module".into(),
+            }],
+            worktrees: &[Worktree {
+                current: true,
+                ..worktree("open", "/open")
+            }],
+        };
+        let conflict = |status, path: &str| {
+            nested.unmarked_conflict(&File {
+                conflict_marker_size: 0,
+                ..file(status, path)
+            })
+        };
+        let resolutions = |status, path: &str| conflict(status, path).map(|it| it.resolutions);
+        assert_eq!(
+            resolutions(b"UU", "image"),
+            Some(&[Ours, Theirs, Keep, Delete][..])
+        );
+        assert_eq!(resolutions(b"UU", "module"), Some(&[Keep][..]));
+        assert_eq!(resolutions(b"DD", "a"), Some(&[Delete][..]));
+        assert_eq!(resolutions(b"UD", "a"), Some(&[Delete, Keep][..]));
+        assert_eq!(resolutions(b"AU", "a"), Some(&[Keep, Delete][..]));
+        assert_eq!(conflict(b"UD", "a").map(|it| it.both_have_it), Some(false));
+        assert_eq!(conflict(b" M", "a"), None);
+        assert_eq!(nested.unmarked_conflict(&file(b"UU", "marked")), None);
     }
 
     #[test]
