@@ -7,7 +7,7 @@ weight: 5
 
 # The core
 
-`poorgit-core` is what any frontend of poorgit needs, with no UI in it: the TUI uses it now, and a Swift app or Claude could use it later. It never depends on ratatui or crossterm. [#52](https://github.com/garthdw/poorgit/issues/52) tracks moving the rest of the domain into it.
+`poorgit-core` is what any frontend of poorgit needs, with no UI in it: the TUI uses it, and so does the desktop app, through `poorgit-ffi`. It never depends on ratatui or crossterm. [#52](https://github.com/garthdw/poorgit/issues/52) tracks moving the rest of the domain into it.
 
 ## Sessions
 
