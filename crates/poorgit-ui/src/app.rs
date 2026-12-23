@@ -1214,6 +1214,7 @@ impl App {
     pub fn switched_to(self, repo_name: String) -> Self {
         Self {
             commit_layout: self.commit_layout,
+            command_log: self.command_log.in_another_repository(),
             ..Self::new(repo_name, self.config, self.background)
         }
     }
@@ -23826,6 +23827,31 @@ diff --git a/file1 b/file1
             }]
         );
         assert_eq!(key(&mut app, "<esc>"), [], "nowhere to go back to");
+    }
+
+    #[test]
+    fn keeps_the_command_log_in_another_repository() {
+        let mut app = app_with_worktrees();
+        app.command_log.action("Commit");
+        app.command_log.set_shown(false);
+        app.command_log.hook_started();
+        let entries = app.command_log.entries.clone();
+
+        let mut app = app.switched_to("lib".into());
+        assert_eq!(app.command_log.entries, entries);
+        assert!(
+            !app.command_log.shown(),
+            "the end of a hook in the other repository isn't heard of"
+        );
+        app.command_log.hook_started();
+        app.command_log.hook_finished(false);
+        assert!(!app.command_log.shown());
+
+        app.command_log.set_shown(true);
+        app.command_log.focused = true;
+        let app = app.switched_to("repo".into());
+        assert!(app.command_log.shown());
+        assert!(!app.command_log.focused);
     }
 
     #[test]
