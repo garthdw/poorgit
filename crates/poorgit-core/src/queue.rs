@@ -286,8 +286,8 @@ pub(crate) struct Queue {
 #[derive(Debug)]
 struct Asking {
     question: u64,
-    /// The change that asks, by `Change::action`.
-    action: &'static str,
+    /// The change that asks, by `Change::name`.
+    name: String,
     running: Running,
 }
 
@@ -369,14 +369,14 @@ impl Queue {
 
     /// Holds the changes waiting until the user answers what `running` stopped to ask, giving the
     /// question's number, or `None` with nothing to hold.
-    pub(crate) fn hold(&mut self, running: &Running, action: &'static str) -> Option<u64> {
+    pub(crate) fn hold(&mut self, running: &Running, name: String) -> Option<u64> {
         if self.waiting.is_empty() {
             return None;
         }
         self.asked += 1;
         self.asking.push(Asking {
             question: self.asked,
-            action,
+            name,
             running: running.clone(),
         });
         Some(self.asked)
@@ -398,12 +398,10 @@ impl Queue {
     /// depend on it, which it takes out.
     pub(crate) fn decline(&mut self, question: u64) -> Option<Cancelled> {
         let index = (self.asking.iter()).position(|asking| asking.question == question)?;
-        let Asking {
-            action, running, ..
-        } = self.asking.remove(index);
+        let Asking { name, running, .. } = self.asking.remove(index);
         let changes = self.cancel_after(&running);
         (!changes.is_empty()).then_some(Cancelled {
-            after: action,
+            after: name,
             changes,
         })
     }
@@ -630,7 +628,9 @@ mod tests {
         queue.push(push("main"));
         queue.push(push("other"));
         let running = start(&mut queue).expect("nothing runs");
-        let question = queue.hold(&running, "Checkout branch").expect("some wait");
+        let question = queue
+            .hold(&running, "Checkout branch topic".into())
+            .expect("some wait");
         queue.finish(&running);
         assert!(start(&mut queue).is_none(), "held");
         assert_eq!(waiting(&queue), ["Amend commit", "Push", "Push"]);
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(
             queue.decline(question),
             Some(Cancelled {
-                after: "Checkout branch",
+                after: "Checkout branch topic".into(),
                 changes: vec![Change::Commit(CommitOp::Amend), push("other")],
             })
         );
@@ -665,7 +665,7 @@ mod tests {
     fn holds_nothing_with_nothing_waiting() {
         let mut queue = queue(&[Lane::Local]);
         let running = start(&mut queue).expect("nothing runs");
-        assert_eq!(queue.hold(&running, "Stage all files"), None);
+        assert_eq!(queue.hold(&running, "Stage all files".into()), None);
     }
 
     #[test]

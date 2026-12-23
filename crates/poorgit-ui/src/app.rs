@@ -2070,7 +2070,7 @@ impl App {
     /// Takes in which changes `wait` for those before them, to show it on what they are about.
     fn queue_changed(&mut self, waiting: &[Change]) {
         self.statuses
-            .queue(waiting.iter().map(Change::action).collect());
+            .queue(waiting.iter().map(Change::name).collect());
         if let Some(Popup::Confirm {
             prompt,
             then: Confirmed::Leave(_),
@@ -12334,11 +12334,11 @@ fn losing_popup(then: Confirmed) -> Popup {
 }
 
 /// Asks whether to leave while the changes of `waiting` are queued.
-fn leaving_prompt(waiting: &[&str]) -> String {
+fn leaving_prompt(waiting: &[String]) -> String {
     if waiting.is_empty() {
         return "Nothing is queued any more. Do you still want to leave?".into();
     }
-    let waiting: Vec<_> = waiting.iter().map(|action| format!("- {action}")).collect();
+    let waiting: Vec<_> = waiting.iter().map(|name| format!("- {name}")).collect();
     format!(
         "These changes are queued, and won't be made if you leave now. What is already running \
          will finish. Are you sure?\n\n{}",
@@ -16988,7 +16988,7 @@ diff --git a/file1 b/file1
         app.start_on(DELETING, vec![Item::Tag("v1".into())]);
         app.alert("the checkout failed".into());
         app.update(Message::Core(Event::Cancelled(Cancelled {
-            after: "Checkout branch",
+            after: "Checkout branch topic".into(),
             changes: vec![
                 Change::Commit(CommitOp::Commit {
                     summary: "one".into(),
@@ -17005,8 +17005,8 @@ diff --git a/file1 b/file1
         assert_eq!(
             alert_message(&app),
             Some(
-                "'Checkout branch' didn't succeed. What was queued after it and depends on it \
-                 was cancelled:\n\n- Commit\n- Fetch\n- Delete local tag"
+                "'Checkout branch topic' didn't succeed. What was queued after it and depends on it \
+                 was cancelled:\n\n- Commit \"one\"\n- Fetch\n- Delete local tag v1"
             )
         );
         assert_eq!(app.sync(SyncOp::Fetch).len(), 1, "another may start");
@@ -21832,7 +21832,7 @@ diff --git a/file1 b/file1
         assert_eq!(shown(&app, "topic").as_deref(), Some("Pushing"));
 
         app.update(Message::Core(Event::Cancelled(Cancelled {
-            after: "Push",
+            after: "Push main".into(),
             changes: vec![Change::Sync(push("topic")), Change::Sync(push("topic"))],
         })));
         assert_eq!(shown(&app, "topic"), None);

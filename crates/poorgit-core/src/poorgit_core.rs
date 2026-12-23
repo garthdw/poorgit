@@ -3,6 +3,7 @@
 #[cfg(feature = "agents")]
 mod agents;
 mod branches;
+mod change_names;
 mod commits;
 mod conflict_picker;
 mod files;

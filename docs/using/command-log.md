@@ -13,7 +13,7 @@ poorgit leaves out commands that only read, and the fetches that it makes in the
 
 ## Changes that wait
 
-poorgit makes changes in the order that you ask for them. You can stage, commit and check out branches while a push or fetch runs, but other changes wait for it. The bottom line then names the next one, such as `Queued: Create lightweight tag`.
+poorgit makes changes in the order that you ask for them. You can stage, commit and check out branches while a push or fetch runs, but other changes wait for it. The bottom line then names the next one, such as `Queued: Create lightweight tag v1`.
 
 If a change stops to ask you something, such as whether to stash your changes for a checkout, the waiting changes stay queued until you answer. poorgit then makes the change as you chose, before the others. If you close the question instead, poorgit treats the change as failed.
 
