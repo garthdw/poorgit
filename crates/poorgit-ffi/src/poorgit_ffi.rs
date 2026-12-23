@@ -1110,7 +1110,7 @@ impl CoreSession {
             FfiCommand::LoadCommitLineCounts { hash } => {
                 self.session.send(Command::LoadCommitLineCounts(hash))
             }
-            FfiCommand::DiffFile { path, staged, view } => self.diff_file(path, staged, view)?,
+            FfiCommand::DiffFile { path, staged, view } => self.diff_file(path, staged, view),
             FfiCommand::DiffFiles { staged, view } => {
                 let side = if staged {
                     DiffSide::Staged
@@ -1342,12 +1342,13 @@ impl CoreSession {
         }
     }
 
-    fn diff_file(&self, target: BString, staged: bool, view: FfiDiffView) -> Result<(), String> {
-        let (paths, unstaged) = working_tree_diff(&lock(&self.state).tree, target.as_bstr())
-            .ok_or("file not found in current status")?;
-        let side = if staged { DiffSide::Staged } else { unstaged };
-        self.render(target, paths, Source::Side(side), view);
-        Ok(())
+    fn diff_file(&self, target: BString, staged: bool, view: FfiDiffView) {
+        let diff = working_tree_diff(&lock(&self.state).tree, target.as_bstr());
+        // The frontend is about to hear that one that isn't there has gone.
+        if let Some((paths, unstaged)) = diff {
+            let side = if staged { DiffSide::Staged } else { unstaged };
+            self.render(target, paths, Source::Side(side), view);
+        }
     }
 
     fn diff_commit_file(
@@ -1683,11 +1684,18 @@ fn tree_options() -> TreeOptions {
     }
 }
 
+/// The node at `path`, in a collapsed directory or not: the frontend may not know yet that it is.
 fn node_at<'a>(tree: &'a FileTree, path: &BStr) -> Option<&'a Node> {
-    tree.rows()
-        .into_iter()
-        .find(|row| row.node.path() == path)
-        .map(|row| row.node)
+    fn find<'a>(nodes: &'a [Node], path: &BStr) -> Option<&'a Node> {
+        nodes.iter().find_map(|node| {
+            if node.path() == path {
+                Some(node)
+            } else {
+                find(&node.children, path)
+            }
+        })
+    }
+    find(&tree.root().children, path)
 }
 
 /// The files to stage or unstage for the row at `path`.
@@ -2326,6 +2334,41 @@ mod tests {
         let closing = Instant::now();
         drop(session);
         assert!(closing.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn diffs_a_file_that_the_frontend_has_yet_to_hear_is_hidden_or_gone() -> anyhow::Result<()> {
+        let dir = repository()?;
+        std::fs::create_dir(dir.path().join("dir"))?;
+        for name in ["dir/a", "dir/b"] {
+            std::fs::write(dir.path().join(name), "line\n")?;
+        }
+        let (session, events) = open(dir.path())?;
+        session.send(FfiCommand::Refresh);
+        wait_for(&events, |event| {
+            matches!(event, FfiEvent::Refreshed { .. }).then_some(())
+        })?;
+        session.send(FfiCommand::ToggleDirectory { path: "dir".into() });
+        for (id, path) in [(1, "gone"), (2, "dir/a")] {
+            session.send(FfiCommand::DiffFile {
+                path: path.into(),
+                staged: false,
+                view: FfiDiffView {
+                    id,
+                    renderer: None,
+                    columns: 80,
+                    rows: 40,
+                    rows_wanted: 40,
+                },
+            });
+        }
+        let answer = wait_for(&events, |event| match event {
+            FfiEvent::Rendered { update } => Some(Ok(update.id)),
+            FfiEvent::Failed { message } => Some(Err(message)),
+            _ => None,
+        })?;
+        assert_eq!(answer, Ok(2));
         Ok(())
     }
 
