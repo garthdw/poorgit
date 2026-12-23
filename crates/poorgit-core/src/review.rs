@@ -110,6 +110,12 @@ impl Review {
         next.map(|file| file.path.clone())
     }
 
+    /// Marks `files` as viewed, or if they all are, as not, and says which, or why it can't.
+    pub fn toggle_viewed(&mut self, files: Vec<&File>) -> Result<(Command, bool), String> {
+        let is_viewed = self.viewed(files.iter().copied()) != Some(ViewedState::Viewed);
+        Ok((self.mark(files, is_viewed)?, is_viewed))
+    }
+
     /// Marks `files` at once, and gives the command that marks them on the hosting service, which
     /// marks them as they are at the head: the user must have been shown those.
     pub fn mark<'a>(
