@@ -1610,7 +1610,16 @@ impl App {
             }) => {
                 self.statuses.stop(LOADING_MERGES);
                 match merges {
-                    Ok(MergeOffer::Ways(merges)) => self.offer_merges(&pull_request, merges),
+                    Ok(MergeOffer::Ways(merges)) => {
+                        let has_moved = merges.first().is_some_and(|merge| {
+                            self.lowest_merged(&pull_request, merge)
+                                .is_some_and(|lowest| lowest.base_ref_name != merge.base)
+                        });
+                        self.offer_merges(&pull_request, merges);
+                        if has_moved {
+                            return self.recheck_reviews();
+                        }
+                    }
                     Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
                         self.ask_to_turn_off_auto_merge(*pull_request, auto_merge);
                     }
@@ -5170,16 +5179,27 @@ impl App {
     /// The branch that `merge` brings `pull_request` into, and whose it is if it is that of
     /// another open one.
     fn merged_into(&self, pull_request: &Reviewable, merge: &Merge) -> String {
-        let base = merge.base(pull_request);
-        let lowest = merge.numbers(pull_request).first().copied();
-        let based_on = std::iter::once(pull_request)
-            .chain(&self.reviews.list.items)
-            .find(|it| Some(it.summary.number) == lowest)
-            .and_then(|it| it.based_on);
+        let base = &merge.base;
+        let based_on = self
+            .lowest_merged(pull_request, merge)
+            .filter(|lowest| lowest.base_ref_name == *base)
+            .and_then(|lowest| lowest.based_on);
         match based_on {
             Some(number) => format!("{base} (the branch of #{number})"),
-            None => base.to_owned(),
+            None => base.clone(),
         }
+    }
+
+    /// The first that `merge` merges with `pull_request`, as it was listed, if it is listed.
+    fn lowest_merged<'a>(
+        &'a self,
+        pull_request: &'a Reviewable,
+        merge: &Merge,
+    ) -> Option<&'a Reviewable> {
+        let lowest = merge.numbers(pull_request).first().copied();
+        std::iter::once(pull_request)
+            .chain(&self.reviews.list.items)
+            .find(|it| Some(it.summary.number) == lowest)
     }
 
     /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
@@ -5266,7 +5286,7 @@ impl App {
             },
             ReviewChange::Merge(merge) => {
                 let numbers = listed(&merge.numbers(&request.pull_request));
-                let base = merge.base(&request.pull_request);
+                let base = &merge.base;
                 match (merge.method, merge.when_ready) {
                     (MergeMethod::Queue, true) => {
                         format!("{numbers} will join the merge queue of {base} when ready")
@@ -12146,7 +12166,7 @@ fn merged(pull_request: &Reviewable, merge: &Merge) -> String {
 
 /// What `merge` does to `pull_request` where there is no message to write.
 fn merge_prompt(pull_request: &Reviewable, merge: &Merge) -> String {
-    let base = merge.base(pull_request);
+    let base = &merge.base;
     let is_alone = merge.numbers(pull_request).len() == 1;
     let its = if is_alone { "Its" } else { "Their" };
     let mut prompt = match merge.method {
@@ -20194,7 +20214,6 @@ diff --git a/file1 b/file1
             title: format!("PR {number}"),
         };
         Stack {
-            base: "trunk".into(),
             below: below.iter().copied().map(member).collect(),
             above: vec![member(8)],
         }
@@ -20203,6 +20222,7 @@ diff --git a/file1 b/file1
     fn merge_commit() -> Merge {
         Merge {
             method: MergeMethod::Merge,
+            base: "main".into(),
             message: Some(MergeMessage {
                 headline: "Merge pull request #7 from fork/topic".into(),
                 body: "PR 7".into(),
@@ -20251,6 +20271,31 @@ diff --git a/file1 b/file1
                 .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews(_)))),
             "for it to leave the list"
         );
+    }
+
+    #[test]
+    fn lists_pull_requests_again_where_one_goes_into_another_branch_by_now() {
+        for (base, is_listed_again) in [("main", false), ("trunk", true)] {
+            let mut app = app_reviewing(&[7]);
+            let merge = Merge {
+                base: base.into(),
+                ..merge_commit()
+            };
+            let effects = app.update(Message::Core(Event::MergesLoaded {
+                pull_request: Box::new(reviewable(&app, 7)),
+                merges: Ok(MergeOffer::Ways(vec![merge])),
+            }));
+            assert_eq!(
+                (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews(_)))),
+                is_listed_again,
+                "{effects:?}"
+            );
+            let title = &text_box(&app).title;
+            assert!(
+                title.starts_with(&format!("Merge #7 into {base}")),
+                "{title}"
+            );
+        }
     }
 
     #[test]
@@ -20410,6 +20455,7 @@ diff --git a/file1 b/file1
             let mut app = app_reviewing(&[7]);
             let merge = Merge {
                 method,
+                base: if stack.is_some() { "trunk" } else { "main" }.into(),
                 message: None,
                 stack,
                 when_ready,
@@ -20425,21 +20471,25 @@ diff --git a/file1 b/file1
     fn says_whose_branch_a_pull_request_merges_into() {
         let mut app = app_reviewing(&[5, 7]);
         app.reviews.list.items[0].based_on = Some(4);
+        app.reviews.list.items[0].base_ref_name = "trunk".into();
         let based = Reviewable {
             base_ref_name: "fix".into(),
             based_on: Some(5),
             ..reviewable(&app, 7)
         };
         let waiting = Merge {
+            base: "fix".into(),
             when_ready: true,
             ..merge_commit()
         };
         let stacked = Merge {
+            base: "trunk".into(),
             message: None,
             stack: Some(stack_on(&[5])),
             ..merge_commit()
         };
         for (pull_request, merge, expected) in [
+            (based.clone(), merge_commit(), "Merge #7 into main"),
             (
                 based,
                 waiting,
@@ -20498,6 +20548,7 @@ diff --git a/file1 b/file1
     fn says_which_pull_requests_merge_with_one_in_a_stack() {
         let mut app = app_reviewing(&[7]);
         let merge = Merge {
+            base: "trunk".into(),
             message: None,
             stack: Some(stack_on(&[5, 6])),
             ..merge_commit()
@@ -20531,6 +20582,7 @@ diff --git a/file1 b/file1
         let mut app = app_reviewing(&[7]);
         let rebase = Merge {
             method: MergeMethod::Rebase,
+            base: "main".into(),
             message: None,
             stack: None,
             when_ready: false,
