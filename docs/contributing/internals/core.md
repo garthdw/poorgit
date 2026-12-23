@@ -68,7 +68,7 @@ A change that stops to ask the user something, such as a rejected push, holds ev
 
 `Cancelled` follows the event of the change that failed, or the `Answer` that declined it, and lists the changes, which get no events of their own, so a frontend must let go of whatever it holds for them. The TUI shows an alert once what the failure opened is closed. What a frontend sends after it learns of a failure isn't cancelled by it.
 
-`QueueChanged` lists the changes that can't start yet by `Change::action`, whenever that list changes. The TUI's footer shows the first and how many follow, such as `Queued: Push and 2 more`, once they have waited 300 ms. The desktop app doesn't show it yet.
+`QueueChanged` lists the changes that can't start yet by `Change::action`, whenever that list changes. A change counts as waiting only until the one before it is made, though it starts once that one's event is out. So a change sent in answer to an event isn't listed. The TUI's footer shows the first and how many follow, such as `Queued: Push and 2 more`, once they have waited 300 ms. The desktop app doesn't show it yet.
 
 A pull names the branch it is for, and is refused if another is checked out by the time it runs. The background fetch isn't queued. Quitting waits for every change already sent.
 

@@ -85,6 +85,12 @@ impl Lane {
     }
 }
 
+impl Lane {
+    fn may_join(self, running: &[Self]) -> bool {
+        running.is_empty() || (self == Self::Local && running == [Self::Remote])
+    }
+}
+
 /// Local branches, by their short names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Branches {
@@ -267,6 +273,8 @@ pub(crate) struct Running {
 pub(crate) struct Queue {
     waiting: VecDeque<(Lane, Change)>,
     running: Vec<Lane>,
+    /// Those of `running` that are made, and whose answers are being told.
+    made: Vec<Lane>,
     /// What is to be checked out once those running are done.
     checked_out: Branches,
     /// Changes that stopped to ask the user something. None starts until each is answered.
@@ -338,10 +346,10 @@ impl Queue {
 
     /// The changes that can't start yet, in the order they will, by `Change::action`.
     pub(crate) fn waiting(&self) -> Vec<&'static str> {
-        let starting = self
-            .waiting
-            .front()
-            .is_some_and(|&(lane, _)| self.may_start(lane));
+        let mut running = self.running.clone();
+        running.retain(|lane| !self.made.contains(lane));
+        let starting = (self.waiting.front())
+            .is_some_and(|&(lane, _)| self.asking.is_empty() && lane.may_join(&running));
         self.waiting
             .iter()
             .skip(usize::from(starting))
@@ -350,8 +358,13 @@ impl Queue {
     }
 
     fn may_start(&self, lane: Lane) -> bool {
-        self.asking.is_empty()
-            && (self.running.is_empty() || (lane == Lane::Local && self.running == [Lane::Remote]))
+        self.asking.is_empty() && lane.may_join(&self.running)
+    }
+
+    /// Has nothing count as waiting for `running`, which is made. What a frontend sends as soon as
+    /// it has the answer would otherwise show as queued, until `finish` lets it start.
+    pub(crate) fn made(&mut self, running: &Running) {
+        self.made.push(running.lane);
     }
 
     /// Holds the changes waiting until the user answers what `running` stopped to ask, giving the
@@ -392,6 +405,7 @@ impl Queue {
     /// Forgets `done`, whose lane says which it is: no two of the same lane run at once.
     pub(crate) fn finish(&mut self, done: &Running) {
         self.running.retain(|running| *running != done.lane);
+        self.made.retain(|made| *made != done.lane);
     }
 }
 
@@ -470,6 +484,19 @@ mod tests {
         assert_eq!(queue.waiting(), ["Fast forward branch"]);
         queue.finish(&local);
         assert!(queue.waiting().is_empty());
+    }
+
+    #[test]
+    fn starts_nothing_until_an_answer_is_told_though_nothing_waits_for_it() {
+        use Lane::{Alone, Local};
+        let mut queue = queue(&[Alone, Local]);
+        let running = start(&mut queue).expect("nothing runs");
+        assert_eq!(queue.waiting(), ["Stage all files"]);
+        queue.made(&running);
+        assert!(queue.waiting().is_empty());
+        assert!(start(&mut queue).is_none());
+        queue.finish(&running);
+        assert_eq!(started(&mut queue), [Local]);
     }
 
     fn push(branch: &str) -> Change {
