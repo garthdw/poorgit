@@ -294,11 +294,17 @@ impl FileTree {
     }
 
     /// Has `Layout::Ordered` show the files in the order of `paths`, and any others after them.
-    pub fn set_order(&mut self, paths: Vec<BString>) {
-        self.ranks = (paths.into_iter().enumerate())
+    /// Gives whether that is another order than before.
+    pub fn set_order(&mut self, paths: Vec<BString>) -> bool {
+        let ranks = (paths.into_iter().enumerate())
             .map(|(rank, path)| (path, rank))
             .collect();
-        self.rebuild();
+        let is_new = self.ranks != ranks;
+        if is_new {
+            self.ranks = ranks;
+            self.rebuild();
+        }
+        is_new
     }
 
     /// Every changed file, collapsed or hidden or not.

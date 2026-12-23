@@ -474,16 +474,15 @@ pub struct DiffRenderer {
     pub entity_stage_command: String,
     /// A minijinja template printing, as JSON, what depends on an entity.
     pub consumers_command: String,
-    /// A minijinja template printing, as JSON, the files that a range of commits changes, in the
-    /// order to read them. The files of a commit or a pull request can be listed in that of the
+    /// A minijinja template printing, as JSON, the files that a range of commits changes, or that
+    /// have changed since a commit, in the order to read them. Files can be listed in that of the
     /// first renderer with one.
     pub file_order_command: String,
     pub selected_line_bg_blend: SelectionBlend,
 }
 
 impl Git {
-    /// The renderer whose `fileOrderCommand` orders the files of a commit or a pull request, if one
-    /// has it.
+    /// The renderer whose `fileOrderCommand` orders files, if one has it.
     pub fn file_orderer(&self) -> Option<&DiffRenderer> {
         self.diff_renderers
             .iter()

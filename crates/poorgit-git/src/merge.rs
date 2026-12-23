@@ -153,6 +153,12 @@ impl Repo {
         self.repo.object_hash().empty_tree().to_string()
     }
 
+    /// The commit checked out, or the empty tree if there are no commits yet.
+    pub fn head_or_empty_tree(&self) -> Result<String> {
+        let head = self.head_id()?;
+        Ok(head.map_or_else(|| self.empty_tree(), |id| id.to_string()))
+    }
+
     /// Gives the squash merge under way `message`, which `git commit` takes from `SQUASH_MSG`.
     /// A merge that failed without writing it didn't start, and is left so.
     pub fn set_squash_message(&self, message: &str) -> Result<()> {

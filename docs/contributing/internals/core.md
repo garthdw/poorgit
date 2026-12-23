@@ -49,6 +49,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `LoadImage` | `ImageLoaded`, loading an image in the text of a pull request |
 | `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base |
 | `OrderFiles` | `FilesOrdered`, with the order to read the files that change between two commits in, from the first renderer with a `fileOrderCommand` |
+| `OrderUncommittedFiles` | `UncommittedFilesOrdered`, as `OrderFiles` for the changes since `HEAD`. Only the desktop app asks for it |
 | `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |
 | `MarkViewed` | `MarkedViewed`, marking files as viewed or not, one request at a time |
 | `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |

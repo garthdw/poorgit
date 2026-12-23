@@ -297,7 +297,7 @@
         },
         "fileOrderCommand": {
           "default": "",
-          "description": "A minijinja template printing, as JSON, the files that a range of commits changes, in the\norder to read them. The files of a commit or a pull request can be listed in that of the\nfirst renderer with one.",
+          "description": "A minijinja template printing, as JSON, the files that a range of commits changes, or that\nhave changed since a commit, in the order to read them. Files can be listed in that of the\nfirst renderer with one.",
           "type": "string"
         },
         "name": {
