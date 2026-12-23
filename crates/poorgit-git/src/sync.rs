@@ -304,30 +304,40 @@ impl Repo {
         })
     }
 
-    /// Where to push `branch` by name, as `git push` pushes it when checked out: to its upstream
-    /// if it is fetched from the remote it is pushed to, and otherwise to a branch of the same
-    /// name, by its full name on that remote. The checked-out branch is pushed by name only to
-    /// an upstream that isn't stored here, as `git push` refuses where its name differs.
+    /// Where to push `branch` by name. The checked-out branch is pushed by name only to an upstream
+    /// that isn't stored here, as `git push` refuses where its name differs.
     fn pushed_upstream(&self, branch: &str, checked_out: bool) -> Option<NewUpstream> {
         let name = format!("refs/heads/{branch}");
         let name = name.as_bytes().as_bstr();
-        if checked_out && (self.upstream(name).is_some() || self.pushes_to_current()) {
+        if checked_out && (self.upstream(name).is_some() || !self.pushes_to_upstream(branch)?) {
             return None;
         }
+        self.push_destination(branch)
+    }
+
+    /// Where `git push` pushes `branch` when checked out: to its upstream if it is fetched from the
+    /// remote it is pushed to, and otherwise to a branch of the same name, by its full name on that
+    /// remote.
+    fn push_destination(&self, branch: &str) -> Option<NewUpstream> {
+        let name = format!("refs/heads/{branch}");
+        let direction = gix::remote::Direction::Push;
+        let to = self.repo.branch_remote_name(branch, direction)?;
+        Some(NewUpstream {
+            remote: to.as_bstr().to_string(),
+            branch: if self.pushes_to_upstream(branch)? {
+                self.tracked(name.as_bytes().as_bstr())?.1
+            } else {
+                name
+            },
+        })
+    }
+
+    /// Whether `branch` is pushed to its upstream, or `None` where it has no remote.
+    fn pushes_to_upstream(&self, branch: &str) -> Option<bool> {
         let remote = |direction| self.repo.branch_remote_name(branch, direction);
         let from = remote(gix::remote::Direction::Fetch)?;
         let to = remote(gix::remote::Direction::Push)?;
-        let reference = if from == to && !self.pushes_to_current() {
-            self.tracked(name)?.1
-        } else if checked_out {
-            return None;
-        } else {
-            name.to_string()
-        };
-        Some(NewUpstream {
-            remote: to.as_bstr().to_string(),
-            branch: reference,
-        })
+        Some(from == to && !self.pushes_to_current())
     }
 
     /// Makes `upstream` the upstream of local branch `branch`, or of the checked-out one.
