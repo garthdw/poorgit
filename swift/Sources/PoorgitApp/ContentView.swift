@@ -51,7 +51,7 @@ struct ContentView: View {
                     DiffView(model: model)
                 }
                 Divider()
-                if case .file = model.selection {
+                if model.selection?.isUncommitted == true {
                     CommitBar(model: model)
                 }
                 StatusBar(model: model)

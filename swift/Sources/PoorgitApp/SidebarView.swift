@@ -38,6 +38,8 @@ struct SidebarView: View {
                 switch selection {
                 case .pullRequest(let id):
                     model.selectPullRequest(id: id)
+                case .files(let staged):
+                    model.selectFiles(staged: staged)
                 case .file(let path):
                     guard let row = model.snapshot?.files.rows.first(where: { $0.path == path }) else { return }
                     model.selectFile(row)
@@ -74,6 +76,16 @@ struct SidebarView: View {
                 if workExpanded {
                     switch workTab {
                     case .changes:
+                        ForEach(snapshot.files.sides, id: \.self) { staged in
+                            HStack(spacing: 6) {
+                                TreeDisclosure(depth: 0, isDir: false, isExpanded: false) {}
+                                Image(systemName: "doc.on.doc")
+                                    .foregroundStyle(.secondary)
+                                Text(snapshot.files.title(staged: staged))
+                            }
+                            .padding(.vertical, 3)
+                            .tag(Selection.files(staged: staged))
+                        }
                         ForEach(snapshot.files.rows, id: \.index) { row in
                             fileRowView(row)
                         }

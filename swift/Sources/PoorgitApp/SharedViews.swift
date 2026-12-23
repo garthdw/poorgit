@@ -90,6 +90,18 @@ extension View {
     }
 }
 
+extension FfiFiles {
+    /// Whether changes are staged, for each side that has some.
+    var sides: [Bool] {
+        (hasUnstagedChanges ? [false] : []) + (hasStagedChanges ? [true] : [])
+    }
+
+    func title(staged: Bool) -> String {
+        guard sides.count > 1 else { return "All changes" }
+        return staged ? "All staged changes" : "All unstaged changes"
+    }
+}
+
 extension Layout {
     var name: String {
         switch self {

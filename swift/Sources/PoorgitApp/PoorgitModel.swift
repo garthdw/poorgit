@@ -3,10 +3,20 @@ import Foundation
 import Observation
 
 enum Selection: Hashable {
+    /// Every file's staged changes, or else their unstaged ones.
+    case files(staged: Bool)
     case file(path: Data)
     case commit(hash: String)
     case branch(name: String)
     case pullRequest(id: String)
+
+    /// Whether it is of uncommitted changes.
+    var isUncommitted: Bool {
+        switch self {
+        case .files, .file: true
+        case .commit, .branch, .pullRequest: false
+        }
+    }
 }
 
 struct CommitDetail {
@@ -193,6 +203,28 @@ final class PoorgitModel {
         guard !summary.isEmpty else { return }
         session?.send(command: .commit(op: .commit(summary: summary, description: "", skipHooks: false)))
         commitSummary = ""
+    }
+
+    /// Shows every file's staged changes, or else their unstaged ones.
+    func selectFiles(staged: Bool) {
+        selection = .files(staged: staged)
+        closeDetails()
+        showDiff(title: snapshot?.files.title(staged: staged) ?? "") { .diffFiles(staged: staged, view: $0) }
+    }
+
+    /// Redraws the uncommitted changes shown. Once every change is staged or unstaged, those of all
+    /// files are on the other side.
+    private func refreshUncommitted() {
+        guard case .files(let staged) = selection, let files = snapshot?.files else {
+            redrawDiff()
+            return
+        }
+        if !files.sides.contains(staged), let side = files.sides.first {
+            selectFiles(staged: side)
+        } else {
+            diffTitle = files.title(staged: staged)
+            redrawDiff()
+        }
     }
 
     /// Shows the file's unstaged changes, or its staged ones if they are all it has.
@@ -577,8 +609,8 @@ final class PoorgitModel {
     func apply(_ event: FfiEvent) {
         switch event {
         case .refreshedUnchanged:
-            if case .file = selection {
-                redrawDiff()
+            if selection?.isUncommitted == true {
+                refreshUncommitted()
             }
         case .refreshed(let snapshot):
             self.snapshot = snapshot
@@ -586,8 +618,8 @@ final class PoorgitModel {
             if pullRequests == nil, pullRequestsProblem == nil {
                 loadPullRequests()
             }
-            if case .file = selection {
-                redrawDiff()
+            if selection?.isUncommitted == true {
+                refreshUncommitted()
             }
             let widest = snapshot.commits.lazy
                 .compactMap(\.graph)
