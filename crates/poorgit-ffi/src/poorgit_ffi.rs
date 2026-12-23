@@ -211,6 +211,8 @@ pub struct FfiFiles {
     pub layout: Layout,
     /// How many files have changes, collapsed directories' included.
     pub file_count: u32,
+    /// Whether the rows leave out files without conflicts, until all conflicts are resolved.
+    pub only_conflicted: bool,
     /// Whether any file has staged changes, for `DiffFiles` to have some to show.
     pub has_staged_changes: bool,
     pub has_unstaged_changes: bool,
@@ -1950,6 +1952,7 @@ fn project_files(tree: &FileTree) -> FfiFiles {
     FfiFiles {
         layout: tree.layout(),
         file_count: tree.files().len() as u32,
+        only_conflicted: tree.shown_only().is_some(),
         has_staged_changes: tree.files().iter().any(File::has_staged_changes),
         has_unstaged_changes: tree.files().iter().any(File::has_unstaged_changes),
         rows,
@@ -2390,6 +2393,16 @@ mod tests {
         let names: Vec<_> = files.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["b", "a"]);
         Ok(())
+    }
+
+    #[test]
+    fn says_when_it_shows_only_conflicted_files() {
+        let mut tree = tree(vec![file(b" M", "a")]);
+        assert!(!project_files(&tree).only_conflicted);
+        tree.refresh(vec![file(b" M", "a"), file(b"UU", "b")]);
+        let files = project_files(&tree);
+        assert!(files.only_conflicted);
+        assert_eq!((files.rows.len(), files.file_count), (1, 2));
     }
 
     #[test]

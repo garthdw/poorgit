@@ -106,7 +106,7 @@ impl WorkingTreeFiles {
     /// Takes the files that a refresh found. Gives the command for their order, even if they are
     /// the same files, as what is in them may have changed.
     pub fn refresh(&mut self, files: Vec<File>) -> Option<Command> {
-        self.tree.set_files(files);
+        self.tree.refresh(files);
         self.want_order()
     }
 
