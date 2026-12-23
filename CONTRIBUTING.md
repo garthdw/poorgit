@@ -53,7 +53,7 @@ Where poorgit has a feature of lazygit's, it behaves as lazygit does, unless tha
 
 ```sh
 scripts/check rust      # `just check`: formatting, Clippy and the tests
-scripts/check swift     # `just swift-check`: the desktop app, on a Mac
+scripts/check swift     # `just check mac`: the desktop app, on a Mac
 scripts/docs            # `just docs`, if you changed the docs
 ```
 

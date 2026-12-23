@@ -27,7 +27,7 @@ Check these and stop if any is missing; the user sets them up, not you:
 1. **Confirm the working tree is clean, on `main`, and pushed** (`git status -sb`), then run the
    checks:
    ```sh
-   just check && just swift-check
+   just check && just check mac
    ```
 
 2. **Find the last release tag and the commits since it:**

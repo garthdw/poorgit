@@ -16,7 +16,7 @@ CI runs only on Linux, because GitHub rarely has a Mac free. A pre-push hook run
 | Check | Runs | When a push changes |
 |-------|------|---------------------|
 | `just check` | Formatting, Clippy and the Rust tests | Anything but the docs and `swift/` |
-| `just swift-check`, on a Mac | The desktop app's build and the tests of its bindings | Anything but the docs and the TUI's crates |
+| `just check mac`, on a Mac | The desktop app's build and the tests of its bindings | Anything but the docs and the TUI's crates |
 
 The first `cargo build`, `cargo test` or `cargo clippy` in a clone turns the hook on, by setting `core.hooksPath`. It leaves a `core.hooksPath` of your own alone. To turn the hook off, set `core.hooksPath` to another folder. To skip it once, run `git push --no-verify`.
 

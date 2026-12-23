@@ -4,9 +4,9 @@ set positional-arguments
 default:
     @just --list --unsorted
 
-# Run what CI runs on the code
-check:
-    scripts/check rust
+# Run what CI runs on the code, or build the desktop app and test its bindings with `just check mac`
+check app="":
+    scripts/check {{ if app == "" { "rust" } else if app == "mac" { "swift" } else { error("no app called " + app) } }}
 
 # Format the code
 fmt:
@@ -80,7 +80,3 @@ profile *args:
 # Install poorgit from this checkout
 install:
     cargo install --path crates/poorgit --locked
-
-# Build the SwiftUI app and test its bindings, as the pre-push hook does
-swift-check:
-    scripts/check swift
