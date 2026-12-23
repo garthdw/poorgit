@@ -92,6 +92,7 @@ impl ShownDiff {
     pub fn commits(&self) -> Option<(&str, Option<&str>)> {
         match &self.request.source {
             Source::CommitFile { hash, parent } => Some((hash, parent.as_deref())),
+            Source::CommitRange { last, parent, .. } => Some((last, parent.as_deref())),
             _ => None,
         }
     }
@@ -112,6 +113,9 @@ impl ShownDiff {
         let (hash, parent) = self
             .commits()
             .ok_or("There is nothing to comment on in this diff")?;
+        if self.name.is_none() && matches!(self.request.source, Source::CommitRange { .. }) {
+            return Err("Can't comment on the diff of several commits".into());
+        }
         Ok(match (&self.name, parent) {
             (Some(name), Some(base)) => CommentOn::Range {
                 name: name.clone(),

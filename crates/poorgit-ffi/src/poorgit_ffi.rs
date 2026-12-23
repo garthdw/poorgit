@@ -1626,9 +1626,16 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::ViewedFilesLoaded { id, viewed } => {
             let state = &mut *guard;
             let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
-            match (review, viewed) {
-                (Some(review), Ok(viewed)) => {
-                    let commands = review.viewed_loaded(viewed).into_iter().collect();
+            let Some(review) = review else {
+                return Answer::default();
+            };
+            let (viewed, error) = match viewed {
+                Ok(viewed) => (Some(viewed), None),
+                Err(error) => (None, Some(error)),
+            };
+            let commands = review.viewed_loaded(viewed).into_iter().collect();
+            match error {
+                None => {
                     let is_listed = guard
                         .commit_files
                         .as_ref()
@@ -1638,8 +1645,10 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                         commands,
                     }
                 }
-                (Some(_), Err(error)) => failed(error),
-                (None, _) => Answer::default(),
+                Some(message) => Answer {
+                    event: Some(FfiEvent::Failed { message }),
+                    commands,
+                },
             }
         }
         Event::MarkedViewed { id, result } => {

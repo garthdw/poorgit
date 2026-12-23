@@ -6,18 +6,17 @@ use std::ops::{Range, RangeInclusive};
 
 #[cfg(feature = "agents")]
 use poorgit_diff::FileLines;
+use poorgit_filetree::{FileTree, Node};
 use poorgit_git::File;
-use poorgit_git::bstr::ByteSlice;
-#[cfg(feature = "agents")]
-use poorgit_hosting::pull_request::Thread;
+use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_hosting::pull_request::{
-    ReviewChange, ReviewRequest, Reviewable, Threads, Verdict, ViewedState,
+    ReviewChange, ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
 };
 
 #[cfg(feature = "agents")]
 use crate::reviews::place_name;
 use crate::reviews::{Commits, place_of, rows_of};
-use crate::{Command, ShownDiff};
+use crate::{Command, ShownDiff, Source};
 
 /// A pull request being reviewed: what is known of it, and what may be asked for next.
 #[derive(Debug)]
@@ -26,13 +25,11 @@ pub struct Review {
     pub commits: Commits,
     pub threads: Option<Threads>,
     viewed: Option<BTreeMap<String, ViewedState>>,
-    /// How many marks are being sent.
+    /// How many marks are being sent. What is loaded meanwhile may lack them.
     marking: usize,
-    /// How many marks were ever made, and how many had been as `viewed` was last asked for: one
-    /// made since may be missing from the answer.
-    marks: u64,
-    marks_as_asked: u64,
+    /// Whether `viewed` is to be loaded, as it is out of date, or may be.
     wants_viewed: bool,
+    is_loading_viewed: bool,
     /// The commits whose files are listed, which `commits` move on from before theirs are.
     pub listed: Option<Commits>,
 }
@@ -49,16 +46,17 @@ impl Review {
             threads: None,
             viewed: None,
             marking: 0,
-            marks: 0,
-            marks_as_asked: 0,
-            wants_viewed: false,
+            wants_viewed: true,
+            is_loading_viewed: false,
             listed: None,
         }
     }
 
     /// Takes the same pull request as it is now, keeping what is known until it is loaded again.
+    /// New commits take marks off the files they change.
     pub fn reopen(&mut self, pull_request: Reviewable, remote: String) {
         let now = Self::new(pull_request, remote);
+        self.wants_viewed |= now.commits.head != self.commits.head;
         self.pull_request = now.pull_request;
         self.commits = now.commits;
     }
@@ -79,6 +77,37 @@ impl Review {
             .into_iter()
             .filter_map(|file| viewed.get(file.path.to_str().ok()?).copied())
             .max()
+    }
+
+    /// How many of `files` the user has viewed, and of how many that can be, once that is known.
+    pub fn viewed_count<'a>(
+        &self,
+        files: impl IntoIterator<Item = &'a File>,
+    ) -> Option<(usize, usize)> {
+        self.viewed.as_ref()?;
+        let files = files.into_iter();
+        let states: Vec<_> = files.filter_map(|file| self.viewed([file])).collect();
+        let viewed = states.iter().filter(|&&state| state == ViewedState::Viewed);
+        Some((viewed.count(), states.len()))
+    }
+
+    /// The path of the next file of `tree` that the user has yet to view as it is now, after the
+    /// file `from`, or from the first in the directory `from`, and starting again after the last.
+    pub fn next_to_view(&self, tree: &FileTree, from: Option<&Node>) -> Option<BString> {
+        let files: Vec<_> = tree.root().files().collect();
+        let start = from
+            .and_then(|node| {
+                let first = node.files().next()?;
+                let index = files.iter().position(|file| file.path == first.path)?;
+                Some(index + usize::from(node.is_file()))
+            })
+            .unwrap_or_default();
+        let mut files = files.iter().cycle().skip(start).take(files.len());
+        let next = files.find(|file| {
+            self.viewed([**file])
+                .is_some_and(|state| state != ViewedState::Viewed)
+        });
+        next.map(|file| file.path.clone())
     }
 
     /// Marks `files` at once, and gives the command that marks them on the hosting service, which
@@ -106,11 +135,12 @@ impl Review {
             .filter(|path| viewed.get(path).is_some_and(|known| *known != state))
             .collect();
         if paths.is_empty() {
-            return Err("There are no files to mark here".into());
+            return Err("The pull request doesn't list this file, so it can't be marked".into());
         }
         viewed.extend(paths.iter().map(|path| (path.clone(), state)));
         self.marking += 1;
-        self.marks += 1;
+        // What is being loaded may be from before the mark.
+        self.wants_viewed |= self.is_loading_viewed;
         Ok(Command::MarkViewed {
             pull_request: Box::new(self.pull_request.clone()),
             paths,
@@ -128,27 +158,35 @@ impl Review {
     /// Asks which files are viewed, or has it asked once the marks on their way are made, which the
     /// answer might lack.
     pub fn load_viewed(&mut self) -> Option<Command> {
-        self.wants_viewed = true;
+        self.want_viewed();
         self.load_viewed_if_wanted()
     }
 
-    fn load_viewed_if_wanted(&mut self) -> Option<Command> {
-        if !self.wants_viewed || self.marking > 0 {
+    /// Notes that which files are viewed may have changed, for `load_viewed_if_wanted`.
+    pub fn want_viewed(&mut self) {
+        self.wants_viewed = true;
+    }
+
+    pub fn load_viewed_if_wanted(&mut self) -> Option<Command> {
+        if !self.wants_viewed || self.is_loading_viewed || self.marking > 0 {
             return None;
         }
         self.wants_viewed = false;
-        self.marks_as_asked = self.marks;
+        self.is_loading_viewed = true;
         Some(Command::LoadViewedFiles(Box::new(
             self.pull_request.clone(),
         )))
     }
 
-    /// Takes which files are viewed, or asks again if they may lack a mark made since.
-    pub fn viewed_loaded(&mut self, viewed: BTreeMap<String, ViewedState>) -> Option<Command> {
-        if self.marks == self.marks_as_asked {
-            self.viewed = Some(viewed);
-        } else {
-            self.wants_viewed = true;
+    /// Takes which files are viewed, or asks again if they may lack a mark made since. The last
+    /// ones stay if they couldn't be loaded.
+    pub fn viewed_loaded(
+        &mut self,
+        viewed: Option<BTreeMap<String, ViewedState>>,
+    ) -> Option<Command> {
+        self.is_loading_viewed = false;
+        if !self.wants_viewed && viewed.is_some() {
+            self.viewed = viewed;
         }
         self.load_viewed_if_wanted()
     }
@@ -165,13 +203,10 @@ impl Review {
     /// The rows of `shown` that each thread is on, by its ID, if it is the diff of this pull
     /// request and the threads are of the same commit.
     pub fn thread_rows(&self, shown: &ShownDiff) -> Vec<(&str, Range<usize>)> {
-        let Some(threads) = self.threads.as_ref().filter(|_| self.is_shown(shown)) else {
-            return Vec::new();
-        };
-        if threads.head != self.pull_request.head {
+        if !self.is_shown(shown) {
             return Vec::new();
         }
-        let threads = threads.threads.iter();
+        let threads = self.threads_at_head().iter();
         threads
             .filter_map(|thread| {
                 let rows = rows_of(thread, shown.lines())?;
@@ -180,13 +215,27 @@ impl Review {
             .collect()
     }
 
+    /// The threads on the diff, if those known are of the same commit.
+    pub fn threads_at_head(&self) -> &[Thread] {
+        match &self.threads {
+            Some(threads) if threads.head == self.pull_request.head => &threads.threads,
+            _ => &[],
+        }
+    }
+
+    /// Whether `source` is the diff of this pull request, or of some of its files.
+    pub fn is_diff(&self, source: &Source) -> bool {
+        matches!(source, Source::CommitRange { last, .. } if *last == self.pull_request.head)
+    }
+
     /// Whether `shown` is the diff of this pull request, or of some of its files, rather than of
     /// its last commit.
     fn is_shown(&self, shown: &ShownDiff) -> bool {
-        shown.name.is_some()
-            && shown
-                .commits()
-                .is_some_and(|(hash, _)| hash == self.pull_request.head)
+        let is_named = || {
+            let commits = shown.commits().filter(|_| shown.name.is_some());
+            commits.is_some_and(|(hash, _)| hash == self.pull_request.head)
+        };
+        self.is_diff(&shown.request.source) || is_named()
     }
 
     /// The lines of `shown` that thread `id` is on, and its comments for an agent to address, after
@@ -272,15 +321,15 @@ fn thread_text(thread: &Thread, text: &str) -> String {
 mod tests {
     use std::sync::Arc;
 
+    use poorgit_filetree::Options;
     use poorgit_git::DiffSide;
-    use poorgit_git::bstr::BString;
     use poorgit_hosting::pull_request::{self, Comment, Place, PullRequest, State};
     use poorgit_hosting::{HostedRepo, Provider};
     use poorgit_renderer::Update;
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::{DiffRequest, Source};
+    use crate::DiffRequest;
 
     const DIFF: [&str; 9] = [
         "diff --git a/a.rs b/a.rs",
@@ -405,8 +454,24 @@ mod tests {
             review.thread_rows(&review_rendering()),
             [("deleted", 6..7), ("added", 7..8)]
         );
-        let unstaged = rendering(Source::Side(DiffSide::Unstaged), None);
-        assert_eq!(review.thread_rows(&unstaged), []);
+        let range = |last: &str| Source::CommitRange {
+            first: "base".into(),
+            parent: Some("start".into()),
+            last: last.into(),
+        };
+        let whole = rendering(range("head"), None);
+        assert_eq!(review.thread_rows(&whole).len(), 2);
+        let last_commit = Source::CommitFile {
+            hash: "head".into(),
+            parent: None,
+        };
+        for other in [
+            Source::Side(DiffSide::Unstaged),
+            range("older"),
+            last_commit,
+        ] {
+            assert_eq!(review.thread_rows(&rendering(other, None)), []);
+        }
     }
 
     #[test]
@@ -443,18 +508,18 @@ mod tests {
         let unviewed = || BTreeMap::from([("a.rs".to_owned(), ViewedState::Unviewed)]);
         assert!(review.mark(&files, true).is_err(), "not loaded yet");
         review.load_viewed();
-        assert!(review.viewed_loaded(unviewed()).is_none());
+        assert!(review.viewed_loaded(Some(unviewed())).is_none());
         review.load_viewed();
         review.mark(&files, true)?;
         assert_eq!(review.viewed(&files), Some(ViewedState::Viewed));
-        assert!(review.viewed_loaded(unviewed()).is_none());
+        assert!(review.viewed_loaded(Some(unviewed())).is_none());
         assert_eq!(review.viewed(&files), Some(ViewedState::Viewed));
         assert!(matches!(
             review.marked(true),
             Some(Command::LoadViewedFiles(_))
         ));
 
-        review.viewed_loaded(unviewed());
+        review.viewed_loaded(Some(unviewed()));
         review.mark(&files, true)?;
         assert!(review.load_viewed().is_none(), "a mark is on its way");
         assert!(matches!(
@@ -465,13 +530,62 @@ mod tests {
     }
 
     #[test]
+    fn asks_for_viewed_files_once_at_a_time_and_again_for_new_commits() {
+        let mut review = review();
+        assert!(review.load_viewed().is_some());
+        assert!(review.load_viewed().is_none(), "one is on its way");
+        assert!(review.viewed_loaded(None).is_some(), "asked for since");
+        assert!(review.viewed_loaded(None).is_none(), "it failed");
+
+        let unmoved = review.pull_request.clone();
+        review.reopen(unmoved.clone(), "origin".into());
+        assert!(review.load_viewed_if_wanted().is_none());
+        let newer = Reviewable {
+            head: "newer".into(),
+            ..unmoved
+        };
+        review.reopen(newer, "origin".into());
+        assert!(review.load_viewed_if_wanted().is_some());
+    }
+
+    #[test]
+    fn finds_the_next_file_to_view_round_again_from_the_top() {
+        let mut review = review();
+        let mut tree = FileTree::new(Options::default());
+        tree.set_files(["a/one", "a/two", "b", "unlisted"].map(file).to_vec());
+        let next = |review: &Review, from: Option<&str>| {
+            let from = from.and_then(|path| tree.node_at(path.into()));
+            let next = review.next_to_view(&tree, from);
+            next.map(|path| path.to_string())
+        };
+        assert_eq!(next(&review, None), None, "not loaded yet");
+        let states = [
+            ("a/one", ViewedState::Unviewed),
+            ("a/two", ViewedState::Viewed),
+            ("b", ViewedState::ChangedSince),
+        ];
+        let viewed = states.map(|(path, state)| (path.to_owned(), state));
+        review.load_viewed();
+        review.viewed_loaded(Some(viewed.into()));
+        assert_eq!(review.viewed_count(tree.files()), Some((1, 3)));
+        for (from, expected) in [
+            (None, "a/one"),
+            (Some("a"), "a/one"),
+            (Some("a/one"), "b"),
+            (Some("b"), "a/one"),
+        ] {
+            assert_eq!(next(&review, from).as_deref(), Some(expected), "{from:?}");
+        }
+    }
+
+    #[test]
     fn marks_no_file_viewed_at_a_head_whose_files_arent_listed() -> Result<(), String> {
         let files = [file("a.rs")];
         let mut review = review();
         review.listed = Some(review.commits.clone());
         review.load_viewed();
         let unviewed = BTreeMap::from([("a.rs".to_owned(), ViewedState::Unviewed)]);
-        review.viewed_loaded(unviewed);
+        review.viewed_loaded(Some(unviewed));
         let newer = Reviewable {
             head: "newer".into(),
             ..review.pull_request.clone()
