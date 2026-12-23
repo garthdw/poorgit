@@ -38,14 +38,7 @@ pub struct Rendering {
 impl Rendering {
     pub fn diff_lines(&self) -> Arc<[Vec<DiffLine>]> {
         self.diff_lines
-            .get_or_init(|| {
-                let records: Vec<_> = self.rows.iter().map(|row| &row.records).collect();
-                let text = || {
-                    let rows = self.rows.iter();
-                    rows.map(|row| row.text.trim_end().to_owned()).collect()
-                };
-                poorgit_diff::diff_lines(&records, text).into()
-            })
+            .get_or_init(|| poorgit_core::diff_lines(&self.rows).into())
             .clone()
     }
 

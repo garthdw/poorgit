@@ -21,6 +21,35 @@ pub struct PaneFile {
 }
 
 impl PaneFile {
+    /// The one of `files` at `path` whose diff on `side` is shown, `side` being any for changes
+    /// that aren't staged.
+    pub fn find<'a>(
+        files: impl IntoIterator<Item = &'a File>,
+        side: DiffSide,
+        path: &str,
+    ) -> Result<Self, String> {
+        let is_staged = side == DiffSide::Staged;
+        let mut files = files.into_iter().filter(|file| file.path == path);
+        // An untracked file comes after the deleted one it replaces.
+        let file = if is_staged {
+            files.next()
+        } else {
+            files.last()
+        };
+        let file = file.ok_or_else(|| format!("{path} isn't among the files with changes"))?;
+        Ok(Self {
+            path: file.path.clone(),
+            previous_path: file.previous_path.clone(),
+            side: if is_staged {
+                DiffSide::Staged
+            } else if file.is_untracked() {
+                DiffSide::Untracked
+            } else {
+                DiffSide::Unstaged
+            },
+        })
+    }
+
     /// Its path, and the one it had before a rename, so that git diffs it as one.
     pub fn paths(&self) -> Vec<&BStr> {
         [Some(&self.path), self.previous_path.as_ref()]

@@ -25,6 +25,7 @@ poorgit-git.workspace = true
 poorgit-graph.workspace = true
 poorgit-hosting = { workspace = true, optional = true }
 poorgit-renderer.workspace = true
+poorgit-term.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

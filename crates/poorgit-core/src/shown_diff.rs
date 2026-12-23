@@ -1,0 +1,157 @@
+//! A diff as far as a frontend has read it, and what its rows are to comment on.
+
+use std::ops::RangeInclusive;
+
+use poorgit_diff::DiffLine;
+#[cfg(feature = "agents")]
+use poorgit_diff::FileLines;
+#[cfg(feature = "agents")]
+use poorgit_git::File;
+use poorgit_renderer::Update;
+use poorgit_term::Row;
+
+#[cfg(feature = "agents")]
+use crate::{CommentOn, PaneFile};
+use crate::{DiffRequest, Source};
+
+/// The diff lines that each of `rows`, all those of a rendering so far, shows.
+pub fn diff_lines(rows: &[Row]) -> Vec<Vec<DiffLine>> {
+    let records: Vec<_> = rows.iter().map(|row| &row.records).collect();
+    poorgit_diff::diff_lines(&records, || {
+        rows.iter()
+            .map(|row| row.text.trim_end().to_owned())
+            .collect()
+    })
+}
+
+#[derive(Debug)]
+pub struct ShownDiff {
+    pub request: DiffRequest,
+    /// What it is of to the user, such as `pull request #7`, where it isn't of one commit or the
+    /// working tree.
+    pub name: Option<String>,
+    rows: Vec<Row>,
+    lines: Vec<Vec<DiffLine>>,
+}
+
+impl ShownDiff {
+    pub fn new(request: DiffRequest, name: Option<String>) -> Self {
+        Self {
+            request,
+            name,
+            rows: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// Takes an update's rows, and gives the first row that it changes. A renderer may go back over
+    /// some it has printed, and what an earlier row shows can depend on those after it.
+    pub fn update(&mut self, update: &Update) -> usize {
+        self.rows.truncate(update.from);
+        self.rows.extend(update.rows.iter().cloned());
+        let lines = diff_lines(&self.rows);
+        let before = std::mem::replace(&mut self.lines, lines);
+        let changed = before
+            .iter()
+            .zip(&self.lines)
+            .position(|(old, new)| old != new);
+        changed.map_or(update.from, |row| row.min(update.from))
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// The diff lines each row shows.
+    pub fn lines(&self) -> &[Vec<DiffLine>] {
+        &self.lines
+    }
+
+    pub fn lines_of(&self, rows: RangeInclusive<usize>) -> Vec<&DiffLine> {
+        rows.filter_map(|row| self.lines.get(row))
+            .flatten()
+            .collect()
+    }
+
+    /// The commit it leads to, and the one it starts from, if it is between commits.
+    pub fn commits(&self) -> Option<(&str, Option<&str>)> {
+        match &self.request.source {
+            Source::CommitFile { hash, parent } => Some((hash, parent.as_deref())),
+            _ => None,
+        }
+    }
+
+    /// What a comment for an agent on `lines` of it is on, `files` being the working tree's.
+    #[cfg(feature = "agents")]
+    pub fn comment_on(&self, lines: Vec<FileLines>, files: &[File]) -> Result<CommentOn, String> {
+        if lines.is_empty() {
+            return Err("There are no lines of a file to comment on".into());
+        }
+        if let Source::Side(side) = self.request.source {
+            let changes = lines.into_iter().map(|lines| {
+                let file = PaneFile::find(files, side, &lines.path)?;
+                Ok((file, lines))
+            });
+            return Ok(CommentOn::Changes(changes.collect::<Result<_, String>>()?));
+        }
+        let (hash, parent) = self
+            .commits()
+            .ok_or("There is nothing to comment on in this diff")?;
+        Ok(match (&self.name, parent) {
+            (Some(name), Some(base)) => CommentOn::Range {
+                name: name.clone(),
+                base: base.to_owned(),
+                last: hash.to_owned(),
+                files: lines,
+            },
+            _ => CommentOn::Commit {
+                hash: hash.to_owned(),
+                files: lines,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use poorgit_git::bstr::BString;
+
+    use super::*;
+
+    #[test]
+    fn says_an_earlier_row_changed_once_later_ones_show_what_it_is() {
+        let request = DiffRequest {
+            path: BString::default(),
+            paths: Arc::from([]),
+            source: Source::Side(poorgit_git::DiffSide::Unstaged),
+            renderer: None,
+            columns: 80,
+            rows: 40,
+            context: 3,
+            ignore_whitespace: false,
+        };
+        let mut diff = ShownDiff::new(request, None);
+        let mut read = |from, rows: &[&str], done| {
+            let update = Update {
+                from,
+                rows: rows.iter().map(|&row| row.into()).collect(),
+                images: Vec::new(),
+                done,
+            };
+            diff.update(&update)
+        };
+        let header = [
+            "diff --git a/a b/a",
+            "--- a/a",
+            "+++ b/a",
+            "@@ -1,2 +1,3 @@",
+        ];
+        assert_eq!(read(0, &header, false), 0);
+        // An unchanged line that is blank, which could also be the end of the diff.
+        assert_eq!(read(4, &[" "], false), 4);
+        assert_eq!(read(5, &["+two", " three"], true), 4);
+        assert_eq!(diff.lines_of(4..=4).len(), 1);
+    }
+}

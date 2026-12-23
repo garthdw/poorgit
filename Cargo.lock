@@ -3033,6 +3033,7 @@ dependencies = [
  "poorgit-graph",
  "poorgit-hosting",
  "poorgit-renderer",
+ "poorgit-term",
  "pretty_assertions",
  "tempfile",
  "tokio",
@@ -3052,10 +3053,13 @@ name = "poorgit-ffi"
 version = "0.1.0"
 dependencies = [
  "libghostty-vt",
+ "poorgit-agents",
  "poorgit-config",
  "poorgit-core",
+ "poorgit-diff",
  "poorgit-filetree",
  "poorgit-git",
+ "poorgit-hosting",
  "poorgit-renderer",
  "poorgit-term",
  "tokio",

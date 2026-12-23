@@ -15,6 +15,8 @@ weight: 145
 - **opencode** takes a prompt through its API.
 - **Other agents** are pasted to in their tmux pane, and poorgit never presses enter: they don't say whether they have a question open.
 
+A comment is on changes in the working tree, on one commit, or on a range of commits, such as a branch or a pull request (`CommentOn`). For a range the message names both ends, as the agent may not have the branch checked out. A review comment given to an agent is quoted under its author's name, apart from what the user wrote.
+
 `Comment::message` drops control characters, because an escape sequence in a diff could end a bracketed paste and type the rest.
 
 Antigravity also has an API, `agy agentapi send-message`. It needs an address and a token that Antigravity gives only to the programs it starts, so poorgit can't use it.

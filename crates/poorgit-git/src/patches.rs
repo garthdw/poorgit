@@ -7,7 +7,7 @@ use gix::bstr::{BStr, BString, ByteSlice as _};
 use std::path::PathBuf;
 
 use crate::{
-    DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit,
+    CommitChanges, DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit,
     with_temporary_index,
 };
 
@@ -236,6 +236,29 @@ impl Repo {
         options: &DiffOptions,
     ) -> Result<Vec<String>> {
         let changes = self.commit_files(hash, options.rename_threshold)?;
+        self.plain_diffs_of(&changes, hash, paths, options)
+    }
+
+    /// The diffs of the files at `paths` from commit `base` to commit `hash`, as
+    /// `commit_plain_diffs` gives those of one commit.
+    pub fn range_plain_diffs(
+        &self,
+        base: &str,
+        hash: &str,
+        paths: &[&BStr],
+        options: &DiffOptions,
+    ) -> Result<Vec<String>> {
+        let changes = self.changes_between(base, hash, options.rename_threshold)?;
+        self.plain_diffs_of(&changes, hash, paths, options)
+    }
+
+    fn plain_diffs_of(
+        &self,
+        changes: &CommitChanges,
+        hash: &str,
+        paths: &[&BStr],
+        options: &DiffOptions,
+    ) -> Result<Vec<String>> {
         paths
             .iter()
             .map(|&path| {
@@ -244,10 +267,12 @@ impl Repo {
                     .iter()
                     .find(|file| file.path == path)
                     .with_context(|| {
-                        format!(
-                            "{path} isn't among the files {} changes from its first parent",
-                            crate::short_hash(hash)
-                        )
+                        let from = changes
+                            .parent
+                            .as_deref()
+                            .map_or("nothing", crate::short_hash);
+                        let to = crate::short_hash(hash);
+                        format!("{path} isn't among the files changed from {from} to {to}")
                     })?;
                 let paths: Vec<&BStr> = file.paths().collect();
                 let command = self.commands().commit_diff_command(
@@ -577,6 +602,18 @@ mod tests {
             unchanged.is_err_and(|error| error.to_string().starts_with("c isn't among the files")),
             "a path the commit doesn't change"
         );
+        std::fs::write(dir.path().join("b"), "one\ntwo\nthree\nfour\nfive\nsix\n")?;
+        git(&["commit", "-q", "-am", "three"])?;
+        let first = git(&["rev-parse", "HEAD~2"])?;
+        let range = repo.range_plain_diffs(
+            first.trim(),
+            &repo.head_hash()?,
+            &[b"b".as_bstr()],
+            &options,
+        )?;
+        let range = range.concat();
+        assert!(range.contains("rename from a\nrename to b\n"), "{range}");
+        assert!(range.ends_with(" four\n+five\n+six\n"), "{range}");
         Ok(())
     }
 

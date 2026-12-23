@@ -243,6 +243,9 @@ pub enum Command {
     /// `Event::Rendered` updates and `Event::RenderNotice` if a renderer falls back to git's diff.
     Render {
         slot: usize,
+        /// Comes back in its `Event::Rendered`, to tell them from those of an earlier render of the
+        /// same request that were on their way.
+        id: u32,
         request: DiffRequest,
         rows_wanted: usize,
     },
@@ -494,6 +497,7 @@ pub enum Event {
     /// Rendered rows for `slot` and `request`, or why rendering failed.
     Rendered {
         slot: usize,
+        id: u32,
         request: DiffRequest,
         update: Result<Update, String>,
     },
@@ -1249,6 +1253,7 @@ impl Session {
             }),
             Command::Render {
                 slot,
+                id,
                 request,
                 rows_wanted,
             } => {
@@ -1275,6 +1280,7 @@ impl Session {
                             };
                             (shared.on_event)(Event::Rendered {
                                 slot,
+                                id,
                                 request: request.clone(),
                                 update,
                             });
@@ -1293,6 +1299,7 @@ impl Session {
                         Ok(render) => lock(&shared.renders).install(slot, generation, render),
                         Err(error) => (shared.on_event)(Event::Rendered {
                             slot,
+                            id,
                             request,
                             update: Err(error_text(error)),
                         }),
@@ -3443,6 +3450,7 @@ mod tests {
         };
         session.send(Command::Render {
             slot: 0,
+            id: 0,
             request: request.clone(),
             rows_wanted: usize::MAX,
         });
@@ -3451,6 +3459,7 @@ mod tests {
                 slot: 0,
                 request: of,
                 update,
+                ..
             } = next(&mut events).await?
                 && of == request
             {
@@ -3529,6 +3538,7 @@ mod tests {
         };
         session.send(Command::Render {
             slot: 0,
+            id: 0,
             request: request.clone(),
             rows_wanted: usize::MAX,
         });
@@ -3538,6 +3548,7 @@ mod tests {
                 slot: 0,
                 request: of,
                 update,
+                ..
             } = next(&mut events).await?
                 && of == request
             {
@@ -3560,6 +3571,7 @@ mod tests {
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
         session.send(Command::Render {
             slot: 0,
+            id: 0,
             request: DiffRequest {
                 path: "file1".into(),
                 paths: ["file1".into()].into(),

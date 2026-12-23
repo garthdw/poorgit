@@ -3,16 +3,19 @@
 //! Owns the Tokio runtime and a core-side projection of `Snapshot` + `FileTree`
 //! so the frontend stays a thin view over ready-to-render rows.
 
+mod review;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
+use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Command, DiffRequest, Event, FetchTimes, Pipe, PipeKind, Session, Settings, Snapshot, Source,
-    commit_cell, todo_count,
+    Command, DiffRange, DiffRequest, Event, FetchTimes, FileOrders, Pipe, PipeKind, Review,
+    Session, Settings, ShownDiff, Snapshot, Source, WantedOrder, commit_cell, todo_count,
 };
 use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -20,13 +23,25 @@ use poorgit_git::{
     CommitChanges, DiffSide, File, Head, LineCounts, Repo, UpstreamStatus, short_hash,
     short_ref_name,
 };
-use poorgit_renderer::Update;
+use poorgit_hosting::forge::{Fetched, Forges};
+use poorgit_hosting::pull_request::Reviewable;
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
+
+pub use review::{
+    AgentPlace, Checks, FfiAgent, FfiComment, FfiCommentTarget, FfiPullRequest, FfiRemark,
+    FfiRowKind, FfiRowPlace, FfiThread, FfiThreadRows, RemarkKind, ThreadState, Verdict,
+    ViewedState,
+};
+use review::{
+    Rendering, agent_id, project_agent, project_pull_requests, project_thread_rows,
+    project_threads, write_comment,
+};
 
 uniffi::setup_scaffolding!();
 
 const DIFF_SLOT: usize = 0;
+const NOT_LOADED: &str = "repository has not loaded yet";
 
 #[derive(Debug, uniffi::Error)]
 pub enum FfiError {
@@ -146,6 +161,9 @@ pub struct FfiCommitFileRow {
     pub status: String,
     /// `None` for a directory, a binary file, or until the counts are loaded.
     pub line_counts: Option<FfiLineCounts>,
+    /// Whether the user has viewed it, for a pull request's file, or all the files in a
+    /// directory. `None` until that is loaded.
+    pub viewed: Option<ViewedState>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -154,9 +172,21 @@ pub struct FfiLineCounts {
     pub deleted: u64,
 }
 
+pub type Layout = poorgit_filetree::Layout;
+
+#[uniffi::remote(Enum)]
+pub enum Layout {
+    Tree,
+    Flat,
+    Ordered,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiCommitFiles {
     pub hash: String,
+    pub layout: Layout,
+    /// Whether they are in the order of a renderer, rather than waiting for it.
+    pub is_ordered: bool,
     /// How many files the commit changes, collapsed directories' included.
     pub file_count: u32,
     pub rows: Vec<FfiCommitFileRow>,
@@ -232,17 +262,31 @@ pub struct FfiDiffLine {
 pub struct FfiDiffRow {
     pub index: u32,
     pub lines: Vec<FfiDiffLine>,
-    pub has_records: bool,
+    /// What it shows, or `None` for one that is no line of a file.
+    pub place: Option<FfiRowPlace>,
+}
+
+/// How a diff is to be drawn.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDiffView {
+    /// The frontend's name for the diff, which its updates have, to tell them from those of one
+    /// asked for before.
+    pub id: u32,
+    /// Which of `CoreSession::renderers` draws it, or `None` for git's own.
+    pub renderer: Option<u32>,
+    pub columns: u16,
+    pub rows: u16,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiDiffUpdate {
-    pub slot: u32,
-    pub path: BString,
+    /// That of the `FfiDiffView` it was asked for with.
+    pub id: u32,
     pub from: u32,
     pub rows: Vec<FfiDiffRow>,
     pub done: bool,
-    pub image_count: u32,
+    /// Where the threads of the pull request it is of are in all that was read so far.
+    pub threads: Vec<FfiThreadRows>,
 }
 
 // The core's types that cross as they are. Each is restated for UniFFI, which destructures the
@@ -409,23 +453,20 @@ pub enum FfiCommand {
     DiffFile {
         path: BString,
         staged: bool,
-        columns: u16,
-        rows: u16,
+        view: FfiDiffView,
     },
     /// Diffs every file of commit `hash` against its first parent, `None` for a root commit,
     /// without `git show`'s header, which the frontend shows itself.
     DiffCommit {
         hash: String,
         parent: Option<String>,
-        columns: u16,
-        rows: u16,
+        view: FfiDiffView,
     },
     /// Diffs the file or directory at `path` of the commit whose files were loaded last.
     DiffCommitFile {
         hash: String,
         path: BString,
-        columns: u16,
-        rows: u16,
+        view: FfiDiffView,
     },
     /// Reads the diff being shown through row `rows`, for a frontend scrolled near its end.
     ReadDiff {
@@ -434,12 +475,58 @@ pub enum FfiCommand {
     StopDiff,
     /// Toggles the tree view of the working tree's files and the commit's files together, as
     /// the frontend has one control for both.
+    /// Switches the files with changes between a tree and a flat list.
     ToggleTreeView,
+    /// Lays out the files of a commit, a branch or a pull request, and of those shown next.
+    /// `Layout::Ordered` is only for where `CoreSession::can_order_files`.
+    LayOutCommitFiles {
+        layout: Layout,
+    },
     ToggleDirectory {
         path: BString,
     },
     ToggleCommitDirectory {
         path: BString,
+    },
+    /// Lists the open pull requests, once a refresh has read the remotes.
+    LoadPullRequests,
+    /// Chooses the remote that pull requests go into, of those `BaseRemoteNeeded` gave.
+    SetBaseRemote {
+        name: String,
+    },
+    /// Loads the files, the threads and the viewed marks of a pull request listed, or again of
+    /// the one open. Its files come as a commit's, from the merge base to its head.
+    OpenPullRequest {
+        id: String,
+    },
+    /// Marks the file or directory at `path` of the pull request open.
+    MarkViewed {
+        path: BString,
+        viewed: bool,
+    },
+    /// Adds a comment on rows of the diff shown to the pending review of its pull request.
+    CommentInReview {
+        first_row: u32,
+        last_row: u32,
+        body: String,
+    },
+    ReplyToThread {
+        thread: String,
+        body: String,
+    },
+    DeleteReviewComment {
+        id: String,
+    },
+    SubmitReview {
+        verdict: Verdict,
+        summary: String,
+    },
+    FindAgents,
+    /// Gives a comment to the agent that `AgentsFound` listed by this id.
+    SendToAgent {
+        agent: String,
+        target: FfiCommentTarget,
+        text: String,
     },
 }
 
@@ -450,6 +537,9 @@ pub enum FfiEvent {
     Refreshed {
         snapshot: FfiSnapshot,
     },
+    /// A refresh found nothing changed in the snapshot. The contents of a file that already had
+    /// changes may have, so the diff shown may be out of date.
+    RefreshedUnchanged,
     /// The working tree's files, sent again when their tree changes shape.
     FilesChanged {
         files: FfiFiles,
@@ -490,6 +580,44 @@ pub enum FfiEvent {
         branch: String,
         comparison: Option<FfiBranchComparison>,
     },
+    /// The open pull requests, the last updated first, or why there are none to list.
+    PullRequestsLoaded {
+        pull_requests: Vec<FfiPullRequest>,
+        problem: Option<String>,
+    },
+    /// Which of `remotes` pull requests go into isn't known, for `SetBaseRemote` to say.
+    BaseRemoteNeeded {
+        remotes: Vec<String>,
+    },
+    /// The commits a pull request's diff is between, once both are fetched.
+    PullRequestReady {
+        id: String,
+        head: String,
+        merge_base: String,
+    },
+    ThreadsLoaded {
+        pull_request: String,
+        threads: Vec<FfiThread>,
+        remarks: Vec<FfiRemark>,
+        /// Where they are in the diff shown, if it is the pull request's.
+        rows: Vec<FfiThreadRows>,
+    },
+    /// The pending review was changed or submitted.
+    ReviewChanged {
+        failure: Option<String>,
+    },
+    AgentsFound {
+        agents: Vec<FfiAgent>,
+        /// Why some may be missing.
+        problems: Vec<String>,
+    },
+    /// The comment was given to the agent named `to`, or only typed in its prompt if
+    /// `is_pasted`.
+    SentToAgent {
+        to: String,
+        is_pasted: bool,
+        failure: Option<String>,
+    },
     Failed {
         message: String,
     },
@@ -508,25 +636,128 @@ struct BridgeState {
     commit_files: Option<CommitFiles>,
     /// The latest commit whose line counts were loaded, which may come before or after its files.
     commit_line_counts: Option<CommitLineCounts>,
+    /// How the files of a commit, a branch or a pull request are laid out: as chosen last.
+    commit_layout: Layout,
+    file_orders: FileOrders,
     /// Whose files the frontend asked for last, as commands run at once and can answer out of
     /// order: an older answer would replace the files that `DiffCommitFile` diffs.
     files_wanted: Option<FilesWanted>,
+    rendering: Option<Rendering>,
+    forges: Forges,
+    services: BTreeMap<String, String>,
+    /// The open pull requests listed last, and the remote they go into.
+    pull_requests: Vec<Reviewable>,
+    pull_requests_remote: String,
+    /// The pull request open, which `files_wanted` is then of.
+    review: Option<Review>,
+    agents: Vec<Agent>,
+    /// Who the comment being written is for.
+    writing_to: Option<Agent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FilesWanted {
     Commit(String),
     Branch(String),
+    PullRequest(String),
 }
 
 impl BridgeState {
-    fn new() -> Self {
+    fn new(forges: Forges, services: BTreeMap<String, String>, can_order_files: bool) -> Self {
         Self {
             snapshot: None,
             tree: FileTree::new(tree_options()),
             commit_files: None,
             commit_line_counts: None,
+            commit_layout: if can_order_files {
+                Layout::Ordered
+            } else {
+                Layout::Tree
+            },
+            file_orders: FileOrders::default(),
             files_wanted: None,
+            rendering: None,
+            forges,
+            services,
+            pull_requests: Vec::new(),
+            pull_requests_remote: String::new(),
+            review: None,
+            agents: Vec::new(),
+            writing_to: None,
+        }
+    }
+
+    fn want_files(&mut self, wanted: FilesWanted) {
+        if !matches!(wanted, FilesWanted::PullRequest(_)) {
+            self.review = None;
+        }
+        self.files_wanted = Some(wanted);
+    }
+
+    fn load_pull_requests(&self) -> Result<Command, String> {
+        let snapshot = self.snapshot.as_ref().ok_or(NOT_LOADED)?;
+        let remotes = snapshot.remotes.iter();
+        let remotes = remotes.map(|remote| (remote.name.as_str(), remote.url.as_str()));
+        let hosted = self.forges.remotes(remotes, &self.services);
+        Ok(Command::LoadReviews(hosted))
+    }
+
+    fn open_pull_request(&mut self, id: &str) -> Result<Vec<Command>, String> {
+        let pull_request = self.pull_requests.iter().find(|it| it.id == id);
+        let pull_request = pull_request
+            .ok_or("The pull request is no longer among the open ones")?
+            .clone();
+        let remote = self.pull_requests_remote.clone();
+        self.want_files(FilesWanted::PullRequest(id.to_owned()));
+        match self.review.as_mut().filter(|it| it.pull_request.id == id) {
+            Some(review) => review.reopen(pull_request.clone(), remote),
+            None => self.review = Some(Review::new(pull_request.clone(), remote)),
+        }
+        let review = self.open_review()?;
+        let load = [
+            Command::FetchReviewCommits(review.commits.clone()),
+            Command::LoadReviewThreads(Box::new(pull_request)),
+        ];
+        Ok(load.into_iter().chain(review.load_viewed()).collect())
+    }
+
+    fn open_review(&mut self) -> Result<&mut Review, String> {
+        self.review
+            .as_mut()
+            .ok_or_else(|| "No pull request is open".into())
+    }
+
+    /// Tells of a change to the review, and loads its threads again if it may have changed.
+    fn review_changed(&self, failure: Option<String>, may_have_changed: bool) -> Answer {
+        // The list says how many comments are pending.
+        let commands = match (&self.review, self.load_pull_requests()) {
+            (Some(review), Ok(load)) if may_have_changed => vec![
+                Command::LoadReviewThreads(Box::new(review.pull_request.clone())),
+                load,
+            ],
+            _ => Vec::new(),
+        };
+        Answer {
+            event: Some(FfiEvent::ReviewChanged { failure }),
+            commands,
+        }
+    }
+
+    /// What to call the diff between the commits whose files are shown, unless it is one commit's.
+    fn range_name(&self) -> Option<String> {
+        match self.files_wanted.as_ref()? {
+            FilesWanted::Commit(_) => None,
+            FilesWanted::Branch(name) => Some(format!("branch {name}")),
+            FilesWanted::PullRequest(_) => self.review.as_ref().map(Review::name),
+        }
+    }
+
+    fn thread_rows(&self) -> Vec<FfiThreadRows> {
+        match (&self.review, &self.rendering) {
+            (Some(review), Some(rendering)) => {
+                project_thread_rows(review.thread_rows(&rendering.diff))
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -546,33 +777,93 @@ impl BridgeState {
         let line_counts = self
             .commit_line_counts
             .as_ref()
-            .filter(|line_counts| line_counts.hash == commit_files.hash)
+            .filter(|counts| counts.of == commit_files.of && counts.hash == commit_files.hash)
             .map(|line_counts| &line_counts.counts);
-        Some(project_commit_files(commit_files, line_counts))
+        Some(project_commit_files(
+            commit_files,
+            line_counts,
+            self.review.as_ref(),
+        ))
     }
 
-    fn set_commit_files(&mut self, hash: String, changes: CommitChanges) {
+    /// Whether the files shown are already those wanted, from `parent` to `hash`. Setting them again
+    /// would expand the directories collapsed.
+    fn shows_files_between(&self, parent: &str, hash: &str) -> bool {
+        self.commit_files.as_ref().is_some_and(|commit_files| {
+            commit_files.of == self.files_wanted
+                && commit_files.hash == hash
+                && commit_files.parent.as_deref() == Some(parent)
+        })
+    }
+
+    /// Gives the command for their order, if they are laid out by one that isn't known.
+    fn set_commit_files(&mut self, hash: String, changes: CommitChanges) -> Option<Command> {
         let mut tree = FileTree::new(TreeOptions {
-            layout: self.tree.layout(),
+            layout: self.commit_layout,
             ..tree_options()
         });
         tree.set_files(changes.files);
         self.commit_files = Some(CommitFiles {
+            of: self.files_wanted.clone(),
             hash,
             parent: changes.parent,
             tree,
         });
+        self.order_commit_files()
+    }
+
+    fn order_commit_files(&mut self) -> Option<Command> {
+        let shown = self.commit_files.as_mut()?;
+        if shown.tree.layout() != Layout::Ordered {
+            return None;
+        }
+        match self.file_orders.want(&shown.range()) {
+            WantedOrder::Known(paths) => {
+                shown.tree.set_order(paths.to_vec());
+                None
+            }
+            WantedOrder::Ask(command) => Some(*command),
+            WantedOrder::Asked => None,
+        }
+    }
+
+    fn files_ordered(
+        &mut self,
+        range: DiffRange,
+        paths: Result<Vec<String>, String>,
+    ) -> Option<FfiEvent> {
+        let paths = match self.file_orders.answered(range.clone(), paths) {
+            Ok(paths) => paths,
+            Err(message) => return Some(FfiEvent::RenderNotice { message }),
+        };
+        let shown = self.commit_files.as_mut();
+        let shown = shown.filter(|shown| shown.range() == range)?;
+        shown.tree.set_order(paths);
+        // A pull request's may not be listed yet, and come in this order once they are.
+        if shown.tree.files().is_empty() {
+            return None;
+        }
+        self.commit_files_loaded()
     }
 }
 
 struct CommitFiles {
+    /// Whose they are, as a commit, a branch and a pull request can all end at the same commit.
+    of: Option<FilesWanted>,
     hash: String,
     /// What the files' diffs are against: the first parent, or nothing for a root commit.
     parent: Option<String>,
     tree: FileTree,
 }
 
+impl CommitFiles {
+    fn range(&self) -> DiffRange {
+        (self.parent.clone(), self.hash.clone())
+    }
+}
+
 struct CommitLineCounts {
+    of: Option<FilesWanted>,
     hash: String,
     counts: BTreeMap<BString, Option<LineCounts>>,
 }
@@ -581,17 +872,24 @@ struct CommitLineCounts {
 pub struct CoreSession {
     // Keep the Tokio runtime alive: the session runs its timers and commands on it.
     _runtime: Runtime,
-    session: Session,
+    session: Arc<Session>,
     state: Arc<Mutex<BridgeState>>,
     listener: Arc<dyn SessionListener>,
     diff_context: u32,
+    ignore_whitespace: bool,
+    renderers: Vec<String>,
+    can_order_files: bool,
+    workdir: PathBuf,
 }
 
 #[uniffi::export]
 impl CoreSession {
+    /// Opens the repository at `repo_path` with the user's `config.yml`, drawing diffs for a dark
+    /// or light background.
     #[uniffi::constructor]
     pub fn open(
         repo_path: String,
+        is_dark: bool,
         listener: Box<dyn SessionListener>,
     ) -> Result<Arc<Self>, FfiError> {
         // One worker drives the session's timers; its git work runs on the blocking pool.
@@ -601,35 +899,71 @@ impl CoreSession {
             .build()
             .map_err(|error| FfiError::Message(format!("failed to start runtime: {error}")))?;
 
-        let repo = Repo::open(Path::new(&repo_path))
-            .map_err(|error| FfiError::Message(format!("{error:#}")))?;
-
-        let listener: Arc<dyn SessionListener> = Arc::from(listener);
-        let state = Arc::new(Mutex::new(BridgeState::new()));
+        let message = |error| FfiError::Message(format!("{error:#}"));
+        let config: config::Config = match config::config_path(None) {
+            Some(path) => config::load(&path).map_err(message)?.config,
+            None => config::Config::default(),
+        };
+        if !config.git.path.is_empty() {
+            poorgit_git::use_git(&config.git.path).map_err(message)?;
+        }
+        let repo = Repo::open(Path::new(&repo_path)).map_err(message)?;
+        let workdir = repo.workdir().to_owned();
 
         let settings = Settings {
+            git: config.git,
+            refresher: config.refresher,
             features: config::Features {
                 pull_requests: false,
-                reviews: false,
-                agents: false,
                 consumers: false,
+                ..config.features
             },
+            agents: config.agents,
+            background: if is_dark {
+                config::Background::Dark
+            } else {
+                config::Background::Light
+            },
+            tab_width: config.gui.tab_width,
             wrap_diffs: false,
             ..Settings::default()
         };
 
+        let can_order_files = settings.git.file_orderer().is_some();
+        let listener: Arc<dyn SessionListener> = Arc::from(listener);
+        let state = Arc::new(Mutex::new(BridgeState::new(
+            settings.forges.clone(),
+            config.services,
+            can_order_files,
+        )));
         let diff_context = settings.git.diff_context_size;
+        let ignore_whitespace = settings.git.ignore_whitespace_in_diff_view;
+        let renderers = settings.git.diff_renderers.iter();
+        let renderers = renderers
+            .map(|renderer| renderer.display_name().to_owned())
+            .collect();
 
         let event_state = Arc::clone(&state);
         let event_listener = Arc::clone(&listener);
+        // Weak, as the session owns the callback that answers through it.
+        let answering: Arc<OnceLock<Weak<Session>>> = Arc::default();
         let session = {
             let _guard = runtime.enter();
+            let answering = Arc::clone(&answering);
             Session::open(repo, settings, FetchTimes::default(), move |event| {
-                if let Some(event) = convert_event(event, &event_state) {
+                let Answer { event, commands } = answer_event(event, &event_state);
+                if let Some(event) = event {
                     event_listener.on_event(event);
+                }
+                if let Some(session) = answering.get().and_then(Weak::upgrade) {
+                    for command in commands {
+                        session.send(command);
+                    }
                 }
             })
         };
+        let session = Arc::new(session);
+        answering.get_or_init(|| Arc::downgrade(&session));
 
         Ok(Arc::new(Self {
             _runtime: runtime,
@@ -637,7 +971,21 @@ impl CoreSession {
             state,
             listener,
             diff_context,
+            ignore_whitespace,
+            renderers,
+            can_order_files,
+            workdir,
         }))
+    }
+
+    /// The names of the diff renderers in the user's config, which `FfiDiffView` picks from.
+    pub fn renderers(&self) -> Vec<String> {
+        self.renderers.clone()
+    }
+
+    /// Whether a diff renderer has a `fileOrderCommand`, for `Layout::Ordered`.
+    pub fn can_order_files(&self) -> bool {
+        self.can_order_files
     }
 
     pub fn send(&self, command: FfiCommand) {
@@ -660,49 +1008,163 @@ impl CoreSession {
                 self.session.send(Command::LoadCommitMessage(hash));
             }
             FfiCommand::LoadCommitFiles { hash } => {
-                lock(&self.state).files_wanted = Some(FilesWanted::Commit(hash.clone()));
+                lock(&self.state).want_files(FilesWanted::Commit(hash.clone()));
                 self.session.send(Command::LoadCommitFiles(hash))
             }
             FfiCommand::CompareBranch { name } => {
-                lock(&self.state).files_wanted = Some(FilesWanted::Branch(name.clone()));
+                lock(&self.state).want_files(FilesWanted::Branch(name.clone()));
                 self.session.send(Command::CompareBranch(name))
             }
             FfiCommand::LoadCommitLineCounts { hash } => {
                 self.session.send(Command::LoadCommitLineCounts(hash))
             }
-            FfiCommand::DiffFile {
-                path,
-                staged,
-                columns,
-                rows,
-            } => self.diff_file(path, staged, columns, rows)?,
-            FfiCommand::DiffCommit {
-                hash,
-                parent,
-                columns,
-                rows,
-            } => self.render(
+            FfiCommand::DiffFile { path, staged, view } => self.diff_file(path, staged, view)?,
+            FfiCommand::DiffCommit { hash, parent, view } => self.render(
                 BString::default(),
                 Arc::from([]),
                 Source::CommitFile { hash, parent },
-                columns,
-                rows,
+                view,
             ),
-            FfiCommand::DiffCommitFile {
-                hash,
-                path,
-                columns,
-                rows,
-            } => self.diff_commit_file(hash, path, columns, rows)?,
+            FfiCommand::DiffCommitFile { hash, path, view } => {
+                self.diff_commit_file(hash, path, view)?
+            }
             FfiCommand::ReadDiff { rows } => self.session.send(Command::ReadRender {
                 slot: DIFF_SLOT,
                 rows: rows as usize,
             }),
             FfiCommand::StopDiff => self.session.send(Command::StopRender(DIFF_SLOT)),
             FfiCommand::ToggleTreeView => self.toggle_tree_view(),
+            FfiCommand::LayOutCommitFiles { layout } => self.lay_out_commit_files(layout),
             FfiCommand::ToggleDirectory { path } => self.toggle_directory(path),
             FfiCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
+            FfiCommand::LoadPullRequests => {
+                let load = lock(&self.state).load_pull_requests()?;
+                self.session.send(load);
+            }
+            FfiCommand::SetBaseRemote { name } => {
+                self.session.send(Command::SetGithubBaseRemote(name))
+            }
+            FfiCommand::OpenPullRequest { id } => {
+                let commands = lock(&self.state).open_pull_request(&id)?;
+                for command in commands {
+                    self.session.send(command);
+                }
+            }
+            FfiCommand::MarkViewed { path, viewed } => self.mark_viewed(path, viewed)?,
+            FfiCommand::CommentInReview {
+                first_row,
+                last_row,
+                body,
+            } => {
+                let comment = {
+                    let mut guard = lock(&self.state);
+                    let state = &mut *guard;
+                    let review = state.review.as_ref().ok_or("No pull request is open")?;
+                    let rendering = state.rendering.as_ref().ok_or("No diff is shown")?;
+                    review.comment(
+                        &rendering.diff,
+                        first_row as usize..=last_row as usize,
+                        body,
+                    )?
+                };
+                self.session.send(comment);
+            }
+            FfiCommand::ReplyToThread { thread, body } => {
+                let reply = lock(&self.state).open_review()?.reply(thread, body);
+                self.session.send(reply);
+            }
+            FfiCommand::DeleteReviewComment { id } => {
+                let pull_request = lock(&self.state).open_review()?.pull_request.clone();
+                self.session.send(Command::DeleteComment {
+                    pull_request: Box::new(pull_request),
+                    id,
+                });
+            }
+            FfiCommand::SubmitReview { verdict, summary } => {
+                let submit = lock(&self.state).open_review()?.submit(verdict, summary);
+                self.session.send(submit);
+            }
+            FfiCommand::FindAgents => {
+                // Unlocked before the command is sent, as one for a feature that is off is answered
+                // at once.
+                let worktrees = {
+                    let guard = lock(&self.state);
+                    let snapshot = guard.snapshot.iter();
+                    let worktrees = snapshot.flat_map(|snapshot| &snapshot.worktrees);
+                    worktrees.map(|worktree| worktree.path.clone()).collect()
+                };
+                // The command gives back the comment to send, which isn't written yet.
+                let comment = Comment {
+                    text: String::new(),
+                    workdir: self.workdir.clone(),
+                    of: String::new(),
+                    files: Vec::new(),
+                };
+                self.session
+                    .send(Command::FindAgents { comment, worktrees });
+            }
+            FfiCommand::SendToAgent {
+                agent,
+                target,
+                text,
+            } => {
+                let write = self.write_to_agent(&agent, target, text);
+                match write {
+                    Ok(write) => self.session.send(write),
+                    Err(failure) => self.listener.on_event(FfiEvent::SentToAgent {
+                        to: String::new(),
+                        is_pasted: false,
+                        failure: Some(failure),
+                    }),
+                }
+            }
         }
+        Ok(())
+    }
+
+    fn write_to_agent(
+        &self,
+        agent: &str,
+        target: FfiCommentTarget,
+        text: String,
+    ) -> Result<Command, String> {
+        let mut guard = lock(&self.state);
+        let state = &mut *guard;
+        if state.writing_to.is_some() {
+            return Err("The last comment is still being sent".into());
+        }
+        let agent = state.agents.iter().find(|it| agent_id(it) == agent);
+        let agent = agent.ok_or("The agent is no longer running")?.clone();
+        let rendering = state.rendering.as_ref().ok_or("No diff is shown")?;
+        let write = write_comment(
+            target,
+            text,
+            &rendering.diff,
+            state.review.as_ref(),
+            state.tree.files(),
+        )?;
+        state.writing_to = Some(agent);
+        Ok(write)
+    }
+
+    fn mark_viewed(&self, path: BString, viewed: bool) -> Result<(), String> {
+        let (mark, files) = {
+            let mut guard = lock(&self.state);
+            let state = &mut *guard;
+            let commit_files = state.commit_files.as_ref();
+            let node = commit_files
+                .and_then(|commit_files| node_at(&commit_files.tree, path.as_bstr()))
+                .ok_or("file not found in pull request")?;
+            let review = state.review.as_mut().ok_or("No pull request is open")?;
+            (
+                review.mark(node.files(), viewed)?,
+                state.commit_files_loaded(),
+            )
+        };
+        if let Some(files) = files {
+            self.listener.on_event(files);
+        }
+        self.session.send(mark);
         Ok(())
     }
 
@@ -710,7 +1172,7 @@ impl CoreSession {
         let files = {
             let guard = lock(&self.state);
             if guard.snapshot.is_none() {
-                return Err("repository has not loaded yet".into());
+                return Err(NOT_LOADED.into());
             }
             files_to_stage(&guard.tree, target.as_bstr())
         };
@@ -722,17 +1184,32 @@ impl CoreSession {
     }
 
     fn toggle_tree_view(&self) {
-        let events = {
+        let event = {
             let mut guard = lock(&self.state);
             let layout = guard.tree.layout().toggled();
             guard.tree.set_layout(layout);
-            if let Some(commit_files) = &mut guard.commit_files {
-                commit_files.tree.set_layout(layout);
-            }
-            [guard.files_changed(), guard.commit_files_loaded()]
+            guard.files_changed()
         };
-        for event in events.into_iter().flatten() {
+        if let Some(event) = event {
             self.listener.on_event(event);
+        }
+    }
+
+    fn lay_out_commit_files(&self, layout: Layout) {
+        let (event, command) = {
+            let mut guard = lock(&self.state);
+            guard.commit_layout = layout;
+            if let Some(shown) = &mut guard.commit_files {
+                shown.tree.set_layout(layout);
+            }
+            let command = guard.order_commit_files();
+            (guard.commit_files_loaded(), command)
+        };
+        if let Some(event) = event {
+            self.listener.on_event(event);
+        }
+        if let Some(command) = command {
+            self.session.send(command);
         }
     }
 
@@ -760,17 +1237,11 @@ impl CoreSession {
         }
     }
 
-    fn diff_file(
-        &self,
-        target: BString,
-        staged: bool,
-        columns: u16,
-        rows: u16,
-    ) -> Result<(), String> {
+    fn diff_file(&self, target: BString, staged: bool, view: FfiDiffView) -> Result<(), String> {
         let (paths, unstaged) = working_tree_diff(&lock(&self.state).tree, target.as_bstr())
             .ok_or("file not found in current status")?;
         let side = if staged { DiffSide::Staged } else { unstaged };
-        self.render(target, paths, Source::Side(side), columns, rows);
+        self.render(target, paths, Source::Side(side), view);
         Ok(())
     }
 
@@ -778,8 +1249,7 @@ impl CoreSession {
         &self,
         hash: String,
         target: BString,
-        columns: u16,
-        rows: u16,
+        view: FfiDiffView,
     ) -> Result<(), String> {
         let (parent, paths) = {
             let guard = lock(&self.state);
@@ -794,34 +1264,302 @@ impl CoreSession {
             (commit_files.parent.clone(), paths)
         };
         let source = Source::CommitFile { hash, parent };
-        self.render(target, paths, source, columns, rows);
+        self.render(target, paths, source, view);
         Ok(())
     }
 
-    fn render(
-        &self,
-        path: BString,
-        paths: Arc<[BString]>,
-        source: Source,
-        columns: u16,
-        rows: u16,
-    ) {
-        let rows = rows.max(10);
+    fn render(&self, path: BString, paths: Arc<[BString]>, source: Source, view: FfiDiffView) {
+        let rows = view.rows.max(10);
         let request = DiffRequest {
             path,
             paths,
             source,
-            renderer: None,
-            columns: columns.max(20),
+            renderer: view.renderer.map(|renderer| renderer as usize),
+            columns: view.columns.max(20),
             rows,
             context: self.diff_context,
-            ignore_whitespace: false,
+            ignore_whitespace: self.ignore_whitespace,
         };
+        {
+            let mut guard = lock(&self.state);
+            let range_name = guard.range_name();
+            guard.rendering = Some(Rendering {
+                id: view.id,
+                diff: ShownDiff::new(request.clone(), range_name),
+            });
+        }
         self.session.send(Command::Render {
             slot: DIFF_SLOT,
+            id: view.id,
             request,
             rows_wanted: usize::from(rows) * 4,
         });
+    }
+}
+
+/// What an event of the session's leads to.
+#[derive(Default)]
+struct Answer {
+    event: Option<FfiEvent>,
+    commands: Vec<Command>,
+}
+
+impl From<FfiEvent> for Answer {
+    fn from(event: FfiEvent) -> Self {
+        Self {
+            event: Some(event),
+            commands: Vec::new(),
+        }
+    }
+}
+
+impl From<Command> for Answer {
+    fn from(command: Command) -> Self {
+        Self {
+            event: None,
+            commands: vec![command],
+        }
+    }
+}
+
+/// What to tell the frontend of `event`, and what to do next for it, so that no frontend has to
+/// take a review or a comment for an agent through its steps itself.
+fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
+    let failed = |message| Answer::from(FfiEvent::Failed { message });
+    let mut guard = lock(state);
+    match event {
+        // There is nothing to ask the user with, and git waits for an answer. It fails without.
+        Event::CredentialRequested(_) => Command::AnswerCredential(String::new()).into(),
+        Event::ReviewsLoaded(loaded) => match loaded {
+            Ok(Fetched::Found(loaded)) => {
+                let pull_requests = project_pull_requests(&loaded);
+                guard.pull_requests = loaded.pull_requests;
+                guard.pull_requests_remote = loaded.remote;
+                Answer::from(FfiEvent::PullRequestsLoaded {
+                    pull_requests,
+                    problem: None,
+                })
+            }
+            Ok(Fetched::AskBase(remotes)) => Answer::from(FfiEvent::BaseRemoteNeeded {
+                remotes: remotes.into_iter().map(|remote| remote.name).collect(),
+            }),
+            Ok(Fetched::NoRemotes) => Answer::from(FfiEvent::PullRequestsLoaded {
+                pull_requests: Vec::new(),
+                problem: Some(guard.forges.no_remotes()),
+            }),
+            Err(error) => Answer::from(FfiEvent::PullRequestsLoaded {
+                pull_requests: Vec::new(),
+                problem: Some(error),
+            }),
+        },
+        Event::GithubBaseRemoteSet(Ok(())) => {
+            guard.load_pull_requests().map_or_else(failed, Answer::from)
+        }
+        Event::ReviewCommitsFetched {
+            commits,
+            merge_base,
+        } => {
+            let review = guard.review.as_ref().filter(|it| it.commits == commits);
+            let Some(review) = review else {
+                return Answer::default();
+            };
+            match merge_base {
+                Ok(merge_base) => {
+                    let id = review.pull_request.id.clone();
+                    let load = Command::LoadReviewFiles {
+                        commits: commits.clone(),
+                        merge_base: merge_base.clone(),
+                    };
+                    // Kept for the files, which come without it.
+                    let files = CommitChanges {
+                        parent: Some(merge_base.clone()),
+                        files: Vec::new(),
+                        versions: BTreeMap::new(),
+                    };
+                    let order = if guard.shows_files_between(&merge_base, &commits.head) {
+                        None
+                    } else {
+                        guard.set_commit_files(commits.head.clone(), files)
+                    };
+                    Answer {
+                        event: Some(FfiEvent::PullRequestReady {
+                            id,
+                            head: commits.head,
+                            merge_base,
+                        }),
+                        commands: [Some(load), order].into_iter().flatten().collect(),
+                    }
+                }
+                Err(error) => failed(error),
+            }
+        }
+        Event::ReviewFilesLoaded { commits, files } => {
+            let state = &mut *guard;
+            let review = state.review.as_mut().filter(|it| it.commits == commits);
+            let (Some(review), Some(commit_files)) = (review, &mut state.commit_files) else {
+                return Answer::default();
+            };
+            match files {
+                Ok(files) => {
+                    commit_files.tree.set_files(files);
+                    review.listed = Some(commits);
+                    Answer {
+                        event: guard.commit_files_loaded(),
+                        ..Answer::default()
+                    }
+                }
+                Err(error) => failed(error),
+            }
+        }
+        Event::CommitFilesLoaded {
+            hash,
+            result: Ok(changes),
+        } => {
+            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
+                return Answer::default();
+            }
+            let order = guard.set_commit_files(hash, changes);
+            Answer {
+                event: guard.commit_files_loaded(),
+                commands: order.into_iter().collect(),
+            }
+        }
+        Event::BranchCompared {
+            branch,
+            result: Ok(compared),
+        } => {
+            if guard.files_wanted != Some(FilesWanted::Branch(branch.clone())) {
+                return Answer::default();
+            }
+            let Some(compared) = compared else {
+                guard.commit_files = None;
+                return Answer::from(FfiEvent::BranchCompared {
+                    branch,
+                    comparison: None,
+                });
+            };
+            let comparison = compared.comparison;
+            // A refresh compares again, and keeps the directories collapsed unless an end moved.
+            let is_shown = guard.shows_files_between(&comparison.merge_base, &comparison.tip);
+            let order = if is_shown {
+                None
+            } else {
+                guard.set_commit_files(comparison.tip.clone(), compared.changes)
+            };
+            guard.commit_line_counts = Some(CommitLineCounts {
+                of: guard.files_wanted.clone(),
+                hash: comparison.tip.clone(),
+                counts: compared.line_counts,
+            });
+            let event = guard
+                .projected_commit_files()
+                .map(|files| FfiEvent::BranchCompared {
+                    branch,
+                    comparison: Some(FfiBranchComparison {
+                        main: short_ref_name(&comparison.main).to_owned(),
+                        merge_base: comparison.merge_base,
+                        tip: comparison.tip,
+                        ahead: comparison.ahead as u32,
+                        behind: comparison.behind as u32,
+                        files,
+                    }),
+                });
+            Answer {
+                event,
+                commands: order.into_iter().collect(),
+            }
+        }
+        Event::FilesOrdered { from, to, paths } => Answer {
+            event: guard.files_ordered((from, to), paths),
+            commands: Vec::new(),
+        },
+        Event::ReviewThreadsLoaded { id, threads } => {
+            let state = &mut *guard;
+            let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
+            let Some(review) = review else {
+                return Answer::default();
+            };
+            match threads {
+                Ok(loaded) => {
+                    let (threads, remarks) = project_threads(&loaded);
+                    review.threads = Some(loaded);
+                    FfiEvent::ThreadsLoaded {
+                        pull_request: id,
+                        threads,
+                        remarks,
+                        rows: guard.thread_rows(),
+                    }
+                    .into()
+                }
+                Err(error) => failed(error),
+            }
+        }
+        Event::ViewedFilesLoaded { id, viewed } => {
+            let state = &mut *guard;
+            let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
+            match (review, viewed) {
+                (Some(review), Ok(viewed)) => {
+                    let commands = review.viewed_loaded(viewed).into_iter().collect();
+                    let is_listed = guard
+                        .commit_files
+                        .as_ref()
+                        .is_some_and(|it| !it.tree.files().is_empty());
+                    Answer {
+                        event: is_listed.then(|| guard.commit_files_loaded()).flatten(),
+                        commands,
+                    }
+                }
+                (Some(_), Err(error)) => failed(error),
+                (None, _) => Answer::default(),
+            }
+        }
+        Event::MarkedViewed { id, result } => {
+            let review = guard.review.as_mut().filter(|it| it.pull_request.id == id);
+            let reload = review.and_then(|review| review.marked(result.is_ok()));
+            Answer {
+                event: result.err().map(|message| FfiEvent::Failed { message }),
+                commands: reload.into_iter().collect(),
+            }
+        }
+        // It may be gone already, or submitted.
+        Event::CommentDeleted(result) => guard.review_changed(result.err(), true),
+        Event::Reviewed { result, .. } => {
+            let has_changed = result.is_ok();
+            guard.review_changed(result.err(), has_changed)
+        }
+        Event::AgentsFound { found, .. } => {
+            let agents = found.agents.iter().map(project_agent).collect();
+            guard.agents = found.agents;
+            FfiEvent::AgentsFound {
+                agents,
+                problems: found.problems,
+            }
+            .into()
+        }
+        Event::CommentWritten(written) => match (guard.writing_to.take(), written) {
+            (Some(agent), Ok(comment)) => Command::SendComment { agent, comment }.into(),
+            (agent, Err(failure)) => FfiEvent::SentToAgent {
+                to: agent.map(|agent| agent.name).unwrap_or_default(),
+                is_pasted: false,
+                failure: Some(failure),
+            }
+            .into(),
+            (None, Ok(_)) => Answer::default(),
+        },
+        Event::CommentSent { to, result, .. } => FfiEvent::SentToAgent {
+            to,
+            is_pasted: result == Ok(Delivery::Pasted),
+            failure: result.err(),
+        }
+        .into(),
+        Event::GithubBaseRemoteSet(Err(error)) => failed(error),
+        event => {
+            drop(guard);
+            Answer {
+                event: convert_event(event, state),
+                ..Answer::default()
+            }
+        }
     }
 }
 
@@ -877,11 +1615,15 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                     .as_ref()
                     .is_some_and(|shown| shows_the_same(shown, &snapshot));
             guard.tree.set_files(files);
-            let event = (!unchanged).then(|| FfiEvent::Refreshed {
-                snapshot: project_snapshot(&snapshot, &guard.tree),
-            });
+            let event = if unchanged {
+                FfiEvent::RefreshedUnchanged
+            } else {
+                FfiEvent::Refreshed {
+                    snapshot: project_snapshot(&snapshot, &guard.tree),
+                }
+            };
             guard.snapshot = Some(*snapshot);
-            event
+            Some(event)
         }
         Event::Started(action) => Some(FfiEvent::Started {
             action: action.to_owned(),
@@ -898,29 +1640,26 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             op,
             failure: result.err(),
         }),
-        Event::Rendered {
-            slot,
-            request,
-            update: Ok(update),
-        } => Some(FfiEvent::Rendered {
-            update: convert_update(slot, request.path, update),
-        }),
+        Event::Rendered { id, update, .. } => {
+            let mut guard = lock(state);
+            let rendering = guard.rendering.as_mut();
+            let rendering = rendering.filter(|rendering| rendering.id == id)?;
+            let update = match update {
+                Ok(update) => update,
+                Err(message) => return Some(FfiEvent::Failed { message }),
+            };
+            let from = rendering.diff.update(&update);
+            let threads = guard.thread_rows();
+            let rendering = guard.rendering.as_ref()?;
+            Some(FfiEvent::Rendered {
+                update: convert_update(rendering, from, update.done, threads),
+            })
+        }
         Event::RenderNotice(message) => Some(FfiEvent::RenderNotice { message }),
         Event::CommitMessageLoaded {
             hash,
             result: Ok(message),
         } => Some(FfiEvent::CommitMessageLoaded { hash, message }),
-        Event::CommitFilesLoaded {
-            hash,
-            result: Ok(changes),
-        } => {
-            let mut guard = lock(state);
-            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
-                return None;
-            }
-            guard.set_commit_files(hash, changes);
-            guard.commit_files_loaded()
-        }
         Event::CommitLineCountsLoaded {
             hash,
             result: Ok(counts),
@@ -933,59 +1672,19 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                 .commit_files
                 .as_ref()
                 .is_some_and(|commit_files| commit_files.hash == hash);
-            guard.commit_line_counts = Some(CommitLineCounts { hash, counts });
+            guard.commit_line_counts = Some(CommitLineCounts {
+                of: guard.files_wanted.clone(),
+                hash,
+                counts,
+            });
             if shown {
                 guard.commit_files_loaded()
             } else {
                 None
             }
         }
-        Event::BranchCompared {
-            branch,
-            result: Ok(compared),
-        } => {
-            let mut guard = lock(state);
-            if guard.files_wanted != Some(FilesWanted::Branch(branch.clone())) {
-                return None;
-            }
-            let Some(compared) = compared else {
-                guard.commit_files = None;
-                return Some(FfiEvent::BranchCompared {
-                    branch,
-                    comparison: None,
-                });
-            };
-            let comparison = compared.comparison;
-            // A refresh compares again, and keeps the directories collapsed unless an end moved.
-            let unmoved = guard.commit_files.as_ref().is_some_and(|commit_files| {
-                commit_files.hash == comparison.tip
-                    && commit_files.parent.as_ref() == Some(&comparison.merge_base)
-            });
-            if !unmoved {
-                guard.set_commit_files(comparison.tip.clone(), compared.changes);
-            }
-            guard.commit_line_counts = Some(CommitLineCounts {
-                hash: comparison.tip.clone(),
-                counts: compared.line_counts,
-            });
-            let files = guard.projected_commit_files()?;
-            Some(FfiEvent::BranchCompared {
-                branch,
-                comparison: Some(FfiBranchComparison {
-                    main: short_ref_name(&comparison.main).to_owned(),
-                    merge_base: comparison.merge_base,
-                    tip: comparison.tip,
-                    ahead: comparison.ahead as u32,
-                    behind: comparison.behind as u32,
-                    files,
-                }),
-            })
-        }
         Event::Refreshed(Err(error))
         | Event::Staged(Err(error))
-        | Event::Rendered {
-            update: Err(error), ..
-        }
         | Event::CommitMessageLoaded {
             result: Err(error), ..
         }
@@ -1014,7 +1713,6 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::ConflictResolved(_)
         | Event::HookStarted
         | Event::HookFinished { .. }
-        | Event::CredentialRequested(_)
         | Event::Synced { .. }
         | Event::StashDone { .. }
         | Event::TagDone { .. }
@@ -1023,9 +1721,8 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::Undone { .. }
         | Event::PatchBuilt(_)
         | Event::RendererProbed { .. } => None,
-        // The events of the core's optional features, which it has when another crate in the
-        // same build turns them on, though this one doesn't.
-        #[allow(unreachable_patterns)]
+        // `answer_event`'s own, and the events of the core's optional features, which it has when
+        // another crate in the same build turns them on, though this one doesn't.
         _ => None,
     }
 }
@@ -1205,6 +1902,7 @@ fn project_files(tree: &FileTree) -> FfiFiles {
 fn project_commit_files(
     commit_files: &CommitFiles,
     line_counts: Option<&BTreeMap<BString, Option<LineCounts>>>,
+    review: Option<&Review>,
 ) -> FfiCommitFiles {
     let tree = &commit_files.tree;
     let rows = tree
@@ -1234,34 +1932,39 @@ fn project_commit_files(
                         added: counts.added,
                         deleted: counts.deleted,
                     }),
+                viewed: review.and_then(|review| review.viewed(node.files())),
             }
         })
         .collect();
     FfiCommitFiles {
         hash: commit_files.hash.clone(),
+        layout: tree.layout(),
+        is_ordered: tree.is_ordered(),
         file_count: tree.files().len() as u32,
         rows,
     }
 }
 
-fn convert_update(slot: usize, path: BString, update: Update) -> FfiDiffUpdate {
-    let rows = update
-        .rows
-        .into_iter()
-        .enumerate()
-        .map(|(offset, row)| convert_row((update.from + offset) as u32, &row))
+fn convert_update(
+    rendering: &Rendering,
+    from: usize,
+    done: bool,
+    threads: Vec<FfiThreadRows>,
+) -> FfiDiffUpdate {
+    let rows = rendering.diff.rows().iter().enumerate().skip(from);
+    let rows = rows
+        .map(|(index, row)| convert_row(index as u32, row, rendering.place_at(index)))
         .collect();
     FfiDiffUpdate {
-        slot: slot as u32,
-        path,
-        from: update.from as u32,
+        id: rendering.id,
+        from: from as u32,
         rows,
-        done: update.done,
-        image_count: update.images.len() as u32,
+        done,
+        threads,
     }
 }
 
-fn convert_row(index: u32, row: &TermRow) -> FfiDiffRow {
+fn convert_row(index: u32, row: &TermRow, place: Option<FfiRowPlace>) -> FfiDiffRow {
     let line_count = row.height().max(1);
     let lines = (0..line_count)
         .map(|line_index| {
@@ -1280,7 +1983,7 @@ fn convert_row(index: u32, row: &TermRow) -> FfiDiffRow {
     FfiDiffRow {
         index,
         lines,
-        has_records: !row.records.is_empty(),
+        place,
     }
 }
 
@@ -1340,7 +2043,11 @@ mod tests {
         tree
     }
 
-    fn refreshed(head: &str, files: Vec<File>) -> Event {
+    fn state() -> Mutex<BridgeState> {
+        Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), false))
+    }
+
+    pub(crate) fn refreshed(head: &str, files: Vec<File>) -> Event {
         Event::Refreshed(Ok(Box::new(Snapshot {
             head: Head::Branch(head.into()),
             files,
@@ -1362,9 +2069,12 @@ mod tests {
     }
 
     #[test]
-    fn sends_a_refresh_only_when_what_it_shows_changed() {
-        let state = Mutex::new(BridgeState::new());
-        let sent = |event| convert_event(event, &state).is_some();
+    fn sends_a_snapshot_only_when_what_it_shows_changed() {
+        let state = state();
+        let sent = |event| {
+            let event = convert_event(event, &state);
+            matches!(event, Some(FfiEvent::Refreshed { .. }))
+        };
         assert!(sent(refreshed("main", vec![file(b" M", "a")])));
         assert!(!sent(refreshed("main", vec![file(b" M", "a")])));
         assert!(sent(refreshed("main", vec![file(b"M ", "a")])));
@@ -1373,7 +2083,7 @@ mod tests {
 
     #[test]
     fn keeps_the_files_asked_for_last_when_an_earlier_ask_answers_after_it() {
-        let state = Mutex::new(BridgeState::new());
+        let state = state();
         let loaded = |hash: &str, path: &str| Event::CommitFilesLoaded {
             hash: hash.into(),
             result: Ok(CommitChanges {
@@ -1383,8 +2093,8 @@ mod tests {
             }),
         };
         lock(&state).files_wanted = Some(FilesWanted::Commit("second".into()));
-        assert!(convert_event(loaded("second", "b"), &state).is_some());
-        assert!(convert_event(loaded("first", "a"), &state).is_none());
+        assert!(answer_event(loaded("second", "b"), &state).event.is_some());
+        assert!(answer_event(loaded("first", "a"), &state).event.is_none());
         let guard = lock(&state);
         let commit_files = guard.commit_files.as_ref();
         assert_eq!(
