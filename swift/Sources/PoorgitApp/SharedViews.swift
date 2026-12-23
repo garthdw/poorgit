@@ -1,0 +1,72 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The icon Finder shows for a file of this name's type.
+struct FileIcon: View {
+    let name: String
+
+    var body: some View {
+        let type = UTType(filenameExtension: (name as NSString).pathExtension) ?? .data
+        Image(nsImage: NSWorkspace.shared.icon(for: type))
+            .resizable()
+            .frame(width: 16, height: 16)
+    }
+}
+
+/// A file's status letter in an outlined box, coloured by what happened to it.
+struct StatusBadge: View {
+    let status: String
+
+    var body: some View {
+        Text(status)
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .foregroundStyle(color)
+            .frame(width: 16, height: 16)
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(color.opacity(0.7))
+            )
+    }
+
+    private var color: Color {
+        switch status {
+        case "A": .green
+        case "D", "U": .red
+        case "R", "C": .blue
+        case "?": .secondary
+        default: .orange
+        }
+    }
+}
+
+/// A file tree row's indent, and its directory's chevron. Files keep the chevron's slot empty so
+/// their icon lines up under the directory's.
+struct TreeDisclosure: View {
+    let depth: UInt32
+    let isDir: Bool
+    let isExpanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        Spacer()
+            .frame(width: CGFloat(depth) * 16)
+
+        if isDir {
+            Button(action: onToggle) {
+                // The glyph alone is too small to hit, and a near miss lands on the row instead.
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12, height: 20)
+                    .padding(.horizontal, 4)
+                    .contentShape(Rectangle())
+                    .padding(.horizontal, -4)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Color.clear
+                .frame(width: 12, height: 1)
+        }
+    }
+}

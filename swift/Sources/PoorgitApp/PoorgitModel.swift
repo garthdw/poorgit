@@ -3,7 +3,7 @@ import Foundation
 import Observation
 
 enum Selection: Hashable {
-    case file(path: Data, staged: Bool)
+    case file(path: Data)
     case commit(hash: String)
     case branch(name: String)
     case pullRequest(id: String)
@@ -224,8 +224,10 @@ final class PoorgitModel {
         commitDescription = ""
     }
 
-    func selectFile(_ row: FfiFileRow, staged: Bool) {
-        selection = .file(path: row.path, staged: staged)
+    /// Shows the file's unstaged changes, or its staged ones if they are all it has.
+    func selectFile(_ row: FfiFileRow) {
+        let staged = row.hasStagedChanges && !row.hasUnstagedChanges
+        selection = .file(path: row.path)
         closeDetails()
         showDiff(title: staged ? "\(row.displayPath) (staged)" : row.displayPath) { .diffFile(path: row.path, staged: staged, view: $0) }
     }
