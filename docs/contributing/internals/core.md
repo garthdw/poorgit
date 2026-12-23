@@ -45,6 +45,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `LoadReviewThreads` | `ReviewThreadsLoaded`, reading the threads and remarks on a pull request |
 | `DeleteComment` | `CommentDeleted`, deleting a pending review comment one at a time |
 | `Review` | `Reviewed`, sending a comment, reply or review one at a time |
+| `LoadImage` | `ImageLoaded`, loading an image in the text of a pull request |
 | `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base |
 | `OrderFiles` | `FilesOrdered`, with the order to read the files that change between two commits in, from the first renderer with a `fileOrderCommand` |
 | `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |

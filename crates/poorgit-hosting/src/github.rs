@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use regex::Regex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -108,6 +110,42 @@ impl Gh {
             command.arg("-f").arg(format!("{name}={value}"));
         }
         parse_response(&output_within(command, self.timeout)?)
+    }
+
+    /// The image at `url` as GitHub's pages show it: one attached to a private repository is only
+    /// at an address made for whoever asks, and any other site's comes through GitHub, so that the
+    /// site doesn't learn who reads the text.
+    fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
+        static SOURCE: LazyLock<Option<Regex>> =
+            LazyLock::new(|| Regex::new(r#"<img src="(https://([^"/]+)/[^"]*)""#).ok());
+        ensure!(
+            !url.contains(['<', '>', '\\', '\n']),
+            "{url} isn't the address of an image"
+        );
+        let host = &repo.web_domain;
+        let mut command = Command::new(&self.program);
+        command
+            .args(["api", "markdown", "--hostname", host, "-f", "mode=gfm"])
+            .arg("-f")
+            .arg(format!("context={}/{}", repo.owner, repo.name))
+            .arg("-f")
+            .arg(format!("text=![](<{url}>)"));
+        let html = String::from_utf8(output_within(command, self.timeout)?)?;
+        let source = SOURCE.as_ref().and_then(|source| source.captures(&html));
+        let (_, [source, served_by]) = source
+            .with_context(|| format!("GitHub shows no image for {url}"))?
+            .extract();
+        let is_github = [host.as_str(), "githubusercontent.com"]
+            .iter()
+            .any(|domain| {
+                served_by
+                    .strip_suffix(domain)
+                    .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+            });
+        ensure!(is_github, "{url} isn't served by GitHub");
+        let mut command = Command::new(&self.program);
+        command.args(["api", &source.replace("&amp;", "&")]);
+        output_within(command, self.timeout)
     }
 }
 
@@ -338,6 +376,10 @@ impl Forge for Gh {
         Gh::mark_viewed(self, pull_request, paths, viewed)
     }
 
+    fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
+        Gh::image(self, repo, url)
+    }
+
     /// lazygit's `githubPullRequestLineURL`.
     ///
     /// GitHub names the file by the SHA-256 of its path. It documents none of this; the form was
@@ -383,6 +425,42 @@ mod tests {
     use crate::forge::{Fetched, Forges, HostedRemote};
     use pretty_assertions::assert_eq;
     use std::sync::Arc;
+
+    #[test]
+    fn loads_an_image_from_where_github_serves_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(
+            dir.path(),
+            r#"case "$*" in
+  "api markdown --hostname github.com -f mode=gfm -f context=me/repo -f text=![](<https://a.dev/cat>)")
+    echo '<p><a href="x"><img src="https://camo.githubusercontent.com/cat?a=1&amp;b=2" alt=""></a></p>' ;;
+  *text=*relative*) echo '<p><img src="/me/repo/cat"></p>' ;;
+  *text=*elsewhere*) echo '<p><img src="https://notgithubusercontent.com/cat"></p>' ;;
+  "api https://camo.githubusercontent.com/cat?a=1&b=2") printf 'an image' ;;
+  *) exit 1 ;;
+esac"#,
+        )?;
+        let repo = HostedRepo::of_remote("git@github.com:me/repo.git", &BTreeMap::new())?;
+        assert_eq!(gh.image(&repo, "https://a.dev/cat")?, b"an image");
+        for (url, refused) in [
+            (
+                "https://relative.dev",
+                "GitHub shows no image for https://relative.dev",
+            ),
+            (
+                "https://elsewhere.dev",
+                "https://elsewhere.dev isn't served by GitHub",
+            ),
+            (
+                "https://a.dev/>)",
+                "https://a.dev/>) isn't the address of an image",
+            ),
+        ] {
+            let error = gh.image(&repo, url).map_err(|error| error.to_string());
+            assert_eq!(error, Err(refused.into()));
+        }
+        Ok(())
+    }
 
     /// lazygit's `TestGithubPullRequestLineURL`.
     #[test]

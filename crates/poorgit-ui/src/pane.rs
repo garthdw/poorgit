@@ -584,6 +584,49 @@ impl DiffPane {
         }
     }
 
+    /// The rows of the screen that the selected block takes, up to the next block, if they are more
+    /// than a view `page` rows tall shows.
+    fn tall_block(&self, page: usize) -> Option<Range<usize>> {
+        let shown = self.shown.as_ref()?;
+        let rows = selection::rows_to_read(self.selection?, &shown.select_rows())?;
+        Some(shown.screen_rows(rows)).filter(|rows| rows.len() > page)
+    }
+
+    /// The `tall_block`, if a view `page` rows tall shows some of it.
+    fn tall_block_in_view(&self, page: usize) -> Option<Range<usize>> {
+        self.tall_block(page)
+            .filter(|block| block.start < self.offset + page && block.end > self.offset)
+    }
+
+    /// Scrolls half a view on through the selected block, if it goes on that way past a view `page`
+    /// rows tall that shows some of it, and says whether it did.
+    pub fn read_through_block(&mut self, page: usize, down: bool) -> bool {
+        let Some(block) = self.tall_block_in_view(page) else {
+            return false;
+        };
+        let half = (page / 2).max(1);
+        let offset = if down {
+            (self.offset + half).min(block.end - page).max(self.offset)
+        } else {
+            (self.offset.saturating_sub(half))
+                .max(block.start)
+                .min(self.offset)
+        };
+        if offset == self.offset {
+            return false;
+        }
+        self.offset = offset;
+        true
+    }
+
+    /// Shows the end of the selected block, to read up from, if a view `page` rows tall can't show
+    /// all of it.
+    pub fn show_end_of_tall_block(&mut self, page: usize) {
+        if let Some(block) = self.tall_block(page) {
+            self.offset = block.end - page;
+        }
+    }
+
     /// Selects `selection`, a step from the one before, in a view `page` rows tall, keeping
     /// `scroll_off` rows beyond it in view.
     pub fn step(
@@ -595,6 +638,10 @@ impl DiffPane {
         let (Some(shown), Some(before)) = (&self.shown, self.selection) else {
             return self.select(selection, page);
         };
+        // Fitting a tall block in view goes to its start, away from the end that was read to.
+        if selection == before && self.tall_block_in_view(page).is_some() {
+            return self.read_more(page);
+        }
         if let Some(after) = selection.rows_moved(Some(before)) {
             let before = if selection.selects_blocks() {
                 before.rows()

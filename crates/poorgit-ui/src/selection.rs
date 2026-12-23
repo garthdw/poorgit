@@ -823,6 +823,18 @@ pub fn take_in_rest(selection: Selection, rows: &[Row], complete: bool) -> Selec
     }
 }
 
+/// The rows of the block selected in hunk mode to read before the next is stepped to: up to where
+/// that starts, which is inside a unit whose rows are apart.
+pub fn rows_to_read(selection: Selection, rows: &[Row]) -> Option<Range<usize>> {
+    let Mode::Hunk { blocks, .. } = selection.mode else {
+        return None;
+    };
+    let selected = selection.rows();
+    let next = adjacent_block(rows, selected.start, true, blocks);
+    let end = next.map_or(selected.end, |next| next.start.min(selected.end));
+    Some(selected.start..end)
+}
+
 /// Keeps the selection within `rows` after they change under it.
 pub fn clamp_to(selection: Selection, len: usize) -> Selection {
     let last = len.saturating_sub(1);
@@ -1376,6 +1388,15 @@ mod tests {
         assert_eq!(step(second, &rows, -1), first);
         assert_eq!(click(None, &rows, 7, true), first, "a row of either run");
         assert_eq!(click(None, &rows, 4, true), second);
+    }
+
+    #[test]
+    fn a_unit_is_read_only_as_far_as_the_next_one() {
+        let rows = unit_apart();
+        assert_eq!(rows_to_read(unit(1..8, false), &rows), Some(1..4));
+        assert_eq!(rows_to_read(unit(4..5, false), &rows), Some(4..5));
+        assert_eq!(rows_to_read(entity(0..9), &rows), Some(0..9));
+        assert_eq!(rows_to_read(line(1), &rows), None);
     }
 
     #[test]
