@@ -4349,23 +4349,27 @@ impl App {
     /// Marks the selected files of the pull request as viewed, or as not. That shows at once, and
     /// is taken back if it can't be sent.
     fn toggle_viewed(&mut self) -> Vec<Effect> {
-        let (Some(selected), Some(files)) = (
-            self.reviews.list.selected().cloned(),
-            self.reviews.files_mut(),
-        ) else {
+        let Some(files) = self.reviews.files_mut() else {
             return vec![];
         };
         match files.toggle_viewed() {
-            Ok(marked) => vec![Effect::Core(Command::MarkViewed {
-                pull_request: Box::new(Reviewable {
-                    head: marked.head,
-                    ..selected
-                }),
-                paths: marked.paths,
-                viewed: marked.viewed,
-            })],
+            Ok(marked) => self.send_marked(marked),
             Err(refused) => self.refuse(refused),
         }
+    }
+
+    fn send_marked(&self, marked: reviews::Marked) -> Vec<Effect> {
+        let Some(selected) = self.reviews.list.selected().cloned() else {
+            return vec![];
+        };
+        vec![Effect::Core(Command::MarkViewed {
+            pull_request: Box::new(Reviewable {
+                head: marked.head,
+                ..selected
+            }),
+            paths: marked.paths,
+            viewed: marked.viewed,
+        })]
     }
 
     fn select_next_unviewed(&mut self) -> Vec<Effect> {

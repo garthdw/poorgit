@@ -55,6 +55,8 @@ pub struct Files {
     marking: usize,
 }
 
+const LOADING: &str = "Which files you have viewed is still being loaded";
+
 /// The files to mark as viewed, or as not `viewed`, in the diff to `head`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Marked {
@@ -107,9 +109,7 @@ impl Files {
     /// Marks the selected files as viewed, or if they all are, as not, and gives those to mark on
     /// the hosting service too, or why there are none.
     pub fn toggle_viewed(&mut self) -> Result<Marked, &'static str> {
-        const LOADING: &str = "Which files you have viewed is still being loaded";
-        let head = self.listed.as_ref().ok_or(LOADING)?.head.clone();
-        let states = self.viewed.as_mut().ok_or(LOADING)?;
+        let states = self.viewed.as_ref().ok_or(LOADING)?;
         let nodes = self.tree.nodes(self.list.selected_range());
         let (already, yet): (Vec<_>, Vec<_>) = nodes
             .into_iter()
@@ -117,15 +117,24 @@ impl Files {
             .map(|file| file.path.to_string())
             .filter(|path| states.contains_key(path))
             .partition(|path| states[path] == ViewedState::Viewed);
-        let viewed = !yet.is_empty();
-        let (paths, state) = if viewed {
-            (yet, ViewedState::Viewed)
+        if yet.is_empty() {
+            self.mark(already, false)
         } else {
-            (already, ViewedState::Unviewed)
-        };
+            self.mark(yet, true)
+        }
+    }
+
+    fn mark(&mut self, paths: Vec<String>, viewed: bool) -> Result<Marked, &'static str> {
         if paths.is_empty() {
             return Err("The pull request doesn't list this file, so it can't be marked");
         }
+        let head = self.listed.as_ref().ok_or(LOADING)?.head.clone();
+        let states = self.viewed.as_mut().ok_or(LOADING)?;
+        let state = if viewed {
+            ViewedState::Viewed
+        } else {
+            ViewedState::Unviewed
+        };
         states.extend(paths.iter().map(|path| (path.clone(), state)));
         self.marking += 1;
         // What is being loaded may be from before the mark.
