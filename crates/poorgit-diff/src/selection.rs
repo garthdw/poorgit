@@ -1,9 +1,9 @@
-//! Selecting lines of a diff pane: a line, a range, or a hunk, which is a run of change lines.
+//! Selecting rows of a rendered diff: a line, a range, or a hunk, which is a run of change lines.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
-use poorgit_diff::{DiffLine, Kind};
+use crate::{DiffLine, Kind};
 
 /// What a row of a diff stands for, as far as selecting goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +188,20 @@ impl Selection {
         vec![selected]
     }
 
+    /// Those of a rendering's diff `lines`, by row, that the selection covers, `rows` being what
+    /// its rows stand for.
+    pub fn lines<'a>(
+        &self,
+        rows: &[Row],
+        lines: &'a [Vec<DiffLine>],
+    ) -> impl Iterator<Item = &'a DiffLine> + use<'a> {
+        self.runs(rows)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| lines.get(row))
+            .flatten()
+    }
+
     /// The rows to bring on screen having moved from `before`: the end of a range that moved, or
     /// else all of them.
     pub fn rows_moved(&self, before: Option<Self>) -> Option<Range<usize>> {
@@ -218,6 +232,12 @@ impl Selection {
                     ..
                 }
         )
+    }
+
+    /// Whether a block is selected that may go on past the last of the `read` rows, so that acting
+    /// on it now would act on a part of it, `complete` being whether that is the whole rendering.
+    pub fn may_go_on(&self, read: usize, complete: bool) -> bool {
+        !complete && self.selects_blocks() && self.rows().end >= read
     }
 
     /// The mode the selection carries on in once what it selects is acted on: hunk mode stays,
@@ -747,9 +767,13 @@ pub fn change_ordinal(rows: &[Row], row: usize, mode: Mode) -> usize {
     steps(rows, mode).partition_point(|&step| step < row)
 }
 
-/// How many rows a selection in `mode` steps over.
-pub fn change_count(rows: &[Row], mode: Mode) -> usize {
-    steps(rows, mode).len()
+/// Whether enough of the rendering is read into `rows` for `at_change` to find the change with
+/// `ordinal`, rather than the last of those read so far.
+pub fn is_change_read(rows: &[Row], ordinal: usize, mode: Mode, complete: bool) -> bool {
+    // Whether a row starts a unit or an entity can hang on rows further down, such as those
+    // between an entity's header and its first unit, so blocks wait for the whole rendering.
+    let by_block = matches!(mode, Mode::Hunk { .. }) && has_entities(rows);
+    complete || !by_block && ordinal < steps(rows, mode).len()
 }
 
 /// The first row of what staging by entity from `row` acts on: its change unit `by_unit`, or its
@@ -868,60 +892,6 @@ fn adjacent_block(rows: &[Row], row: usize, forward: bool, by: Blocks) -> Option
 
 fn clamp(rows: &[Row], row: usize) -> usize {
     row.min(rows.len().saturating_sub(1))
-}
-
-/// The offset that brings `rows` of a view `page` tall into it from `offset`, its start first.
-pub fn scroll_into_view(offset: usize, page: usize, rows: Range<usize>) -> usize {
-    if rows.start < offset {
-        rows.start
-    } else if rows.end > offset + page {
-        (rows.end - page).min(rows.start)
-    } else {
-        offset
-    }
-}
-
-/// The offset that puts the start of `rows` halfway down a view `page` tall of `len` rows, or as
-/// near as the last of them allows, as gocui's `calculateNewOrigin`, unless they are on screen
-/// already.
-pub fn centre_into_view(offset: usize, page: usize, len: usize, rows: Range<usize>) -> usize {
-    if rows.start >= offset && rows.end <= offset + page {
-        offset
-    } else {
-        let above = (page / 2).min(page.saturating_sub(rows.len()));
-        let last = len.saturating_sub(page);
-        rows.start.saturating_sub(above).min(last)
-    }
-}
-
-/// The offset that a view `page` tall of `len` rows scrolls to as the selection steps from the
-/// rows `before` to `after`, as lazygit's `checkScrollUp` and `checkScrollDown`: with
-/// `scroll_off` rows beyond it on screen, or without, once it leaves the view, in the middle.
-pub fn step_into_view(
-    offset: usize,
-    page: usize,
-    len: usize,
-    before: Range<usize>,
-    after: Range<usize>,
-    scroll_off: Option<usize>,
-) -> usize {
-    let was_visible = before.start < offset + page && before.end > offset;
-    let Some(margin) = scroll_off.filter(|_| was_visible) else {
-        return centre_into_view(offset, page, len, after);
-    };
-    let spare = page.saturating_sub(after.len());
-    // At most half the view, so that a large margin keeps the selection in the middle, and no
-    // more than fits beside `after` so a tall block isn't pushed off screen.
-    let rows = if after.start < before.start {
-        let margin = margin.min(page / 2).min(spare);
-        after.start.saturating_sub(margin)..after.end
-    } else if after.start > before.start {
-        let margin = margin.min(page.saturating_sub(1) / 2).min(spare);
-        after.start..(after.end + margin).min(len.max(after.end))
-    } else {
-        after
-    };
-    scroll_into_view(offset, page, rows)
 }
 
 #[cfg(test)]
@@ -1129,6 +1099,23 @@ mod tests {
     }
 
     #[test]
+    fn waits_for_what_it_acts_on_to_be_read() {
+        assert!(is_change_read(&rows(&KINDS), 2, LINE_MODE, false));
+        assert!(!is_change_read(&rows(&KINDS), 3, LINE_MODE, false));
+        assert!(is_change_read(&rows(&KINDS), 3, LINE_MODE, true));
+        assert!(is_change_read(&rows(&KINDS), 0, HUNK_MODE, false));
+        assert!(
+            !is_change_read(&units(), 0, HUNK_MODE, false),
+            "units may yet turn out otherwise"
+        );
+
+        assert!(hunk(3..5).may_go_on(5, false));
+        assert!(!hunk(3..5).may_go_on(5, true));
+        assert!(!hunk(3..5).may_go_on(6, false));
+        assert!(!line(4).may_go_on(5, false));
+    }
+
+    #[test]
     fn brings_the_end_of_a_range_that_moved_into_view() {
         let range = |cursor, anchor, blocks| Selection {
             cursor,
@@ -1145,52 +1132,6 @@ mod tests {
         assert_eq!(grown(3, 9), Some(9..10));
         assert_eq!(grown(1, 6), Some(1..2));
         assert_eq!(grown(3, 6), None, "with no more to grow by");
-    }
-
-    #[test]
-    fn scrolls_a_selection_into_view() {
-        assert_eq!(scroll_into_view(5, 10, 2..3), 2);
-        assert_eq!(scroll_into_view(0, 10, 12..14), 4);
-        assert_eq!(scroll_into_view(0, 10, 3..5), 0);
-        assert_eq!(
-            scroll_into_view(0, 3, 2..12),
-            2,
-            "a hunk taller than the view shows its start"
-        );
-    }
-
-    #[test]
-    fn steps_blocks_into_view_with_scroll_off() {
-        assert_eq!(
-            step_into_view(0, 10, 40, 6..8, 8..10, Some(3)),
-            3,
-            "stepping down near the bottom keeps margin below the block"
-        );
-        assert_eq!(
-            step_into_view(10, 10, 40, 12..14, 10..12, Some(3)),
-            7,
-            "stepping up near the top keeps margin above the block"
-        );
-        assert_eq!(
-            step_into_view(20, 10, 40, 22..24, 10..19, Some(3)),
-            9,
-            "stepping up to a tall block trims the margin so the whole block fits"
-        );
-        assert_eq!(
-            step_into_view(0, 10, 40, 2..4, 10..19, Some(3)),
-            10,
-            "stepping down to a tall block trims the margin so the whole block fits"
-        );
-        assert_eq!(
-            step_into_view(20, 10, 40, 22..24, 10..25, Some(3)),
-            10,
-            "a block taller than the view shows its start"
-        );
-        assert_eq!(
-            step_into_view(0, 10, 40, 2..4, 12..15, None),
-            12 - 5,
-            "jump mode centres a block that left the view"
-        );
     }
 
     fn row(kind: RowKind, entity: Option<usize>, unit: Option<u32>) -> Row {
@@ -1376,6 +1317,21 @@ mod tests {
         let first = unit(1..8, false);
         assert_eq!(establish(&rows, 0..rows.len(), true), Some(first));
         assert_eq!(first.runs(&rows), [1..3, 6..8], "not the rows between");
+        let lines: Vec<Vec<DiffLine>> = (0..7)
+            .map(|new_line| {
+                vec![DiffLine {
+                    path: "file".into(),
+                    kind: Kind::Added { new_line },
+                    entity: None,
+                }]
+            })
+            .collect();
+        let covered: Vec<&DiffLine> = first.lines(&rows, &lines).collect();
+        assert_eq!(
+            covered,
+            [&lines[1][0], &lines[2][0], &lines[6][0]],
+            "as far as they are read"
+        );
         let second = step(first, &rows, 1);
         assert_eq!(second, unit(4..5, false));
         assert_eq!(second.runs(&rows), vec![second.rows()]);

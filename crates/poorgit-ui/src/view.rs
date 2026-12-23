@@ -673,7 +673,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
         let pane = app.pane(app.focused_pane);
         let staging = app.diffs_files();
         let reviewing = app.is_reviewing() && pane.selection.is_some();
-        let has_entities = crate::selection::has_entities(&pane.select_rows());
+        let has_entities = poorgit_diff::selection::has_entities(&pane.select_rows());
         let entities = staging && has_entities;
         let consumers = has_entities
             && pane
@@ -1064,7 +1064,13 @@ fn draw_scrollbar(frame: &mut Frame, area: Rect, content: usize, offset: usize, 
 fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     let border = pane_border(app, id);
     if let Some(merge) = app.shown_merge().filter(|_| id == PaneId::Main) {
-        draw_scrollbar(frame, area, merge.lines().len(), merge.offset, border);
+        draw_scrollbar(
+            frame,
+            area,
+            merge.picker.lines().len(),
+            merge.offset,
+            border,
+        );
         return;
     }
     if app.review_page().is_some() {
@@ -2032,6 +2038,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
     let inner = inner(area);
     let markers = Style::new().fg(app.theme.palette.red);
     let lines: Vec<Line> = merge
+        .picker
         .lines()
         .into_iter()
         .enumerate()
@@ -2039,6 +2046,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         .take(usize::from(inner.height))
         .map(|(index, line)| {
             let style = if merge
+                .picker
                 .conflicts()
                 .iter()
                 .any(|conflict| conflict.is_marker(index))
@@ -2052,7 +2060,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
-    let Some(selected) = merge.selected_lines().filter(|_| app.main_focused) else {
+    let Some(selected) = merge.picker.selected_lines().filter(|_| app.main_focused) else {
         return;
     };
     for row in selected {
@@ -4671,11 +4679,11 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b"UU", 120, 40);
         app.config.gui.tab_width = 2;
-        app.merge = Some(MergeView::new(
+        app.merge = Some(MergeView::new(poorgit_core::ConflictPicker::new(
             "file".into(),
             "<<<<<<< HEAD\n\tours\n=======\na\ttheirs\n>>>>>>> b\n".into(),
             poorgit_git::MARKER_SIZE,
-        ));
+        )));
         let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
         for (left, ours, theirs) in [(0, "  ours", "a theirs"), (3, "urs", "heirs")] {
             if let Some(merge) = &mut app.merge {

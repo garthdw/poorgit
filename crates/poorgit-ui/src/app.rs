@@ -13,12 +13,13 @@ use poorgit_config::{
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Checkout,
-    Command, CommitLayout, CommitOp, CommitsOf, DiffRange, DiscardOp, EntityStaging, Event,
-    GraphedCommits, IntoBranch, LeftWorktrees, MergePlan, PaneFile, RebaseFailure, RebaseOp,
-    RemoteOp, SelectedLines, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, WantedOrder,
-    stash_label,
+    Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, DiffRange, DiscardOp,
+    EntityStaging, Event, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan, PaneFile, Pick,
+    RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp, SyncFailure, SyncOp,
+    TagOp, WantedOrder, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
+use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
@@ -55,7 +56,7 @@ use crate::list::{
     FilterOn, List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view,
 };
 use crate::markdown::Look;
-use crate::merge_conflicts::{MergeView, Pick};
+use crate::merge_conflicts::MergeView;
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{
@@ -63,8 +64,8 @@ use crate::popup::{
     Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
 use crate::reviews::{self, Reviews};
+use crate::scrolling;
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
-use crate::selection::{self, Blocks, Row as SelectRow, Selection};
 use crate::status::{self, Item, Statuses};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
@@ -4613,12 +4614,7 @@ impl App {
         if self.main.selects_unread() {
             return self.refuse(STILL_READING);
         }
-        let lines = shown.diff_lines();
-        let selected: Vec<_> = shown
-            .selected_rows(selection)
-            .filter_map(|row| lines.get(row))
-            .flatten()
-            .collect();
+        let selected: Vec<_> = shown.selected_lines(selection).collect();
         let place = match reviews::place_of(&selected, selection.selects_blocks()) {
             Ok(place) => place,
             Err(refused) => return self.refuse(refused),
@@ -4765,7 +4761,7 @@ impl App {
         self.reviews.select_item(index);
         let rows = view::review_item_rows(self, self.reviews.item_index());
         let page = self.page(PaneId::Main);
-        self.reviews.offset = selection::scroll_into_view(self.reviews.offset, page, rows);
+        self.reviews.offset = scrolling::scroll_into_view(self.reviews.offset, page, rows);
     }
 
     /// The thread selected in the comments tab.
@@ -6213,10 +6209,13 @@ impl App {
             (Err(error), _) => return self.refuse(&error),
         };
         match &mut self.merge {
-            Some(merge) if merge.path == path => merge.reload(content),
-            _ => self.merge = Some(MergeView::new(path.clone(), content, marker_size)),
+            Some(merge) if merge.picker.path == path => merge.picker.reload(content),
+            _ => {
+                let picker = ConflictPicker::new(path.clone(), content, marker_size);
+                self.merge = Some(MergeView::new(picker));
+            }
         }
-        if self.merge.as_ref().is_some_and(MergeView::has_conflicts) {
+        if (self.merge.as_ref()).is_some_and(|merge| merge.picker.has_conflicts()) {
             self.unmarked = None;
             let page = self.page(PaneId::Main);
             if let Some(merge) = &mut self.merge {
@@ -6236,23 +6235,23 @@ impl App {
         let Some(merge) = self.merge.as_mut().filter(|_| diffs_files) else {
             return vec![];
         };
-        let path = merge.path.clone();
+        let path = merge.picker.path.clone();
         let written = match key {
-            MergeKey::PickHunk => merge.resolve(merge.pick()),
-            MergeKey::PickBoth => merge.resolve(Pick::Both),
-            MergeKey::Undo => merge.undo(),
+            MergeKey::PickHunk => merge.picker.resolve(merge.picker.pick()),
+            MergeKey::PickBoth => merge.picker.resolve(Pick::Both),
+            MergeKey::Undo => merge.picker.undo(),
             MergeKey::PrevHunk | MergeKey::NextHunk => {
-                merge.step_hunk(key == MergeKey::NextHunk);
+                merge.picker.step_hunk(key == MergeKey::NextHunk);
                 merge.scroll_to_selection(page);
                 return vec![];
             }
             MergeKey::PrevConflict | MergeKey::NextConflict => {
-                merge.step_conflict(key == MergeKey::NextConflict);
+                merge.picker.step_conflict(key == MergeKey::NextConflict);
                 merge.scroll_to_selection(page);
                 return vec![];
             }
             MergeKey::Edit => {
-                let line = Some(merge.selected_line());
+                let line = Some(merge.picker.selected_line());
                 return vec![Effect::Edit {
                     paths: vec![path],
                     line,
@@ -6269,7 +6268,7 @@ impl App {
             return vec![];
         };
         merge.scroll_to_selection(page);
-        let resolved = !merge.has_conflicts();
+        let resolved = !merge.picker.has_conflicts();
         let mut effects = vec![Effect::Core(Command::WriteFile { path, content })];
         // As lazygit, the last conflict resolved goes back to the files.
         if resolved {
@@ -6605,11 +6604,11 @@ impl App {
             self.notice = Some(STILL_READING.into());
             return;
         }
-        let mut lines = CustomPatch::new(source.commit, source.can_rebase);
-        for (path, changes) in shown.changes_by_file(selection) {
-            lines.set_lines(&path, &changes, true);
+        let mut patch = CustomPatch::new(source.commit, source.can_rebase);
+        for file in FileLines::of_changes(shown.selected_lines(selection)) {
+            patch.set_lines(&file.path, &file.changes, true);
         }
-        if lines.is_empty() {
+        if patch.is_empty() {
             return;
         }
         let mut prompt =
@@ -6620,7 +6619,7 @@ impl App {
         self.confirm(
             "Discard lines from commit",
             prompt,
-            Confirmed::DiscardLinesFromCommit(lines),
+            Confirmed::DiscardLinesFromCommit(patch),
         );
     }
 
@@ -6777,12 +6776,11 @@ impl App {
         if pane.selects_unread() {
             return self.refuse(STILL_READING);
         }
-        let files: Vec<PatchFile> = shown
-            .changes_by_file(selection)
+        let files: Vec<PatchFile> = FileLines::of_changes(shown.selected_lines(selection))
             .into_iter()
-            .map(|(path, lines)| PatchFile {
-                path,
-                lines: Some(lines),
+            .map(|file| PatchFile {
+                path: file.path,
+                lines: Some(file.changes),
             })
             .collect();
         if files.is_empty() {
@@ -8689,13 +8687,7 @@ impl App {
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return Err(NOTHING.into());
         };
-        let lines = shown.diff_lines();
-        let files = FileLines::of(
-            shown
-                .selected_rows(selection)
-                .filter_map(|row| lines.get(row))
-                .flatten(),
-        );
+        let files = FileLines::of(shown.selected_lines(selection));
         if files.is_empty() {
             return Err(NOTHING.into());
         }
@@ -8711,7 +8703,7 @@ impl App {
         };
         let files = files
             .into_iter()
-            .map(|lines| Ok((pane_file(node, id, &lines.path)?, lines)))
+            .map(|lines| Ok((PaneFile::find(node.files(), id.side(), &lines.path)?, lines)))
             .collect::<Result<_, String>>()?;
         Ok(CommentOn::Changes(files))
     }
@@ -9508,16 +9500,7 @@ impl App {
         if pane.selects_unread() {
             return Err(STILL_READING.into());
         }
-        shown
-            .changes_by_file(selection)
-            .into_iter()
-            .map(|(path, lines)| {
-                Ok(SelectedLines {
-                    file: pane_file(node, id, &path)?,
-                    lines,
-                })
-            })
-            .collect()
+        SelectedLines::of(shown.selected_lines(selection), node.files(), id.side())
     }
 
     /// The entities, or `by_unit` the change units, of the focused pane's selected rows, as the
@@ -9533,30 +9516,16 @@ impl App {
         else {
             return Err(NO_ENTITY.into());
         };
-        let lines = shown.diff_lines();
-        let selected = shown
-            .selected_rows(selection)
-            .filter_map(|row| lines.get(row))
-            .flatten();
-        let targets = poorgit_diff::entity_targets(selected, by_unit);
-        if targets.is_empty() {
+        let selected = shown.selected_lines(selection);
+        let stagings = EntityStaging::of(selected, by_unit, node.files(), id.side())?;
+        if stagings.is_empty() {
             return Err(NO_ENTITY.into());
         }
-        let stagings = targets
-            .into_iter()
-            .map(|target| {
-                Ok(EntityStaging {
-                    file: pane_file(node, id, &target.path)?,
-                    entity: target.entity,
-                    units: target.units,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
         Ok(EntityStage {
             effect: Effect::Core(Command::StageEntities { renderer, stagings }),
             // The rows of the unit or entity above the selection go with it.
             from: selection::entity_target_start(
-                &pane.select_rows(),
+                &shown.select_rows(),
                 selection.rows().start,
                 by_unit,
             ),
@@ -9609,11 +9578,7 @@ impl App {
             return vec![];
         };
         let rows = current.select_rows();
-        // Whether a row starts a unit or an entity can hang on rows further down, such as those
-        // between an entity's header and its first unit, so blocks wait for the whole rendering.
-        let by_block =
-            matches!(mode, selection::Mode::Hunk { .. }) && selection::has_entities(&rows);
-        if (by_block || selection::change_count(&rows, mode) <= ordinal) && !rendering.done {
+        if !selection::is_change_read(&rows, ordinal, mode, rendering.done) {
             let rows = 2 * rendering.height().max(page);
             return vec![Effect::ReadRender { pane, rows }];
         }
@@ -10032,7 +9997,7 @@ impl App {
             && self.diffs_files()
             && let Some(merge) = &mut self.merge
         {
-            let last = merge.lines().len().saturating_sub(page);
+            let last = merge.picker.lines().len().saturating_sub(page);
             merge.offset = match scroll {
                 Scroll::Up(rows) => merge.offset.saturating_sub(rows),
                 Scroll::Down(rows) => (merge.offset + rows).min(last),
@@ -11308,7 +11273,11 @@ impl App {
             .map(|file| file.path.to_string())
             .filter(|path| self.unmarked.as_ref() != Some(path));
         if let Some(path) = conflicted {
-            if self.merge.as_ref().is_none_or(|merge| merge.path != path) {
+            if self
+                .merge
+                .as_ref()
+                .is_none_or(|merge| merge.picker.path != path)
+            {
                 self.merge = None;
             }
             self.sides = Sides {
@@ -12359,15 +12328,6 @@ fn universal_jumps(keys: &[Keybinding]) -> impl Iterator<Item = (&Keybinding, Ac
         .map(|(binding, panel)| (binding, Action::JumpToBlock(panel)))
 }
 
-/// The file at `path` in `node`, on the side of its diff that `pane` shows.
-fn pane_file(node: &Node, pane: PaneId, path: &str) -> Result<PaneFile, String> {
-    let side = match pane {
-        PaneId::Main => DiffSide::Unstaged,
-        PaneId::Secondary => DiffSide::Staged,
-    };
-    PaneFile::find(node.files(), side, path)
-}
-
 /// Offers to give `agent` the comment.
 fn agent_item(agent: Agent, comment: AgentComment) -> MenuItem {
     const NAME_WIDTH: usize = 40;
@@ -12404,7 +12364,6 @@ pub mod tests {
 
     use super::*;
     use crate::consumers::ConsumersRequest;
-    use crate::selection::Blocks;
     use poorgit_config::EnlargedSideViewLocation;
     use poorgit_git::RemoteTip;
     use poorgit_hosting::pull_request::{Remark, RemarkKind, ThreadState};
@@ -25023,7 +24982,7 @@ diff --git a/file1 b/file1
             path: "a".into(),
             result: Ok("<<<<<<<<<< HEAD\nours\n==========\ntheirs\n>>>>>>>>>> topic\n".into()),
         }));
-        assert!(app.merge.as_ref().is_some_and(MergeView::has_conflicts));
+        assert!((app.merge.as_ref()).is_some_and(|merge| merge.picker.has_conflicts()));
         app.update(Message::Core(Event::ConflictsLoaded {
             path: "a".into(),
             result: Ok(CONFLICTED.into()),
@@ -25043,7 +25002,8 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert!(app.main_focused, "enter goes into the conflicts");
         key(&mut app, "<down>");
-        assert_eq!(app.merge.as_ref().map(MergeView::pick), Some(Pick::Bottom));
+        let pick = app.merge.as_ref().map(|merge| merge.picker.pick());
+        assert_eq!(pick, Some(Pick::Bottom));
         let effects = key(&mut app, "<space>");
         assert_eq!(
             effects[0],

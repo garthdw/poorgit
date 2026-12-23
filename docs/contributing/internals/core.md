@@ -86,6 +86,17 @@ Two types hold what a frontend needs to comment on a diff, so that it only draws
 - `ShownDiff` is a rendering as far as it has been read, with the diff lines that each row shows. `update` gives the first row that changed, which can be before the update's own: whether a blank row at the end is a line of the file shows only once more is read. `comment_on` says what a comment for an agent is on.
 - `Review` is an open pull request: its files' viewed states, its threads and the rows they are on. It makes the commands for comments, replies, viewed marks and the review itself, and refuses those that [the head has moved on from](pull-requests.md#a-pull-requests-files).
 
+## Selecting changes
+
+`poorgit_diff::selection` works out what a selection covers and how it moves, for any frontend:
+
+- `Row::of_rendering` says what each row of a rendering stands for. The functions that move, extend or toggle a `Selection` take those rows and give the new one.
+- `Selection::lines` gives the diff lines selected. `SelectedLines::of` and `EntityStaging::of` turn them into what `Command::Stage`, `Command::StageEntities` and `DiscardOp::Lines` take.
+- After staging, the selected lines are gone from the diff. `change_ordinal` gives their place among the changes beforehand, and `at_change` selects the change that has taken it, once `is_change_read` says that enough of the new diff is read.
+- While a diff is still being read, `Selection::may_go_on` says whether the rest of a selected block may be missing. Don't act on the selection until it isn't.
+
+Each frontend scrolls to the selection itself. [Resolving conflicts](conflicts.md#the-merge-conflicts-view) has a shared `ConflictPicker` in the same way.
+
 ## Trees of files
 
 Each frontend keeps the trees of files that it shows and gives them what the events bring, rather than have the session send rows. The TUI changes a tree on a key press, such as when it filters as the user types, and the next key acts on the rows that leaves. What a tree does is written once:

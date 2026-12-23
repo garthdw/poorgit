@@ -2,6 +2,7 @@
 
 mod custom_patch;
 mod patch;
+pub mod selection;
 mod unified;
 
 use std::ops::RangeInclusive;
@@ -251,6 +252,13 @@ impl FileLines {
                 files[index].context.push(new_line);
             }
         }
+        files
+    }
+
+    /// The files among those of `lines` that they change.
+    pub fn of_changes<'a>(lines: impl IntoIterator<Item = &'a DiffLine>) -> Vec<Self> {
+        let mut files = Self::of(lines);
+        files.retain(|file| !file.changes.is_empty());
         files
     }
 

@@ -4,6 +4,7 @@
 mod agents;
 mod branches;
 mod commits;
+mod conflict_picker;
 mod files;
 #[cfg(feature = "pull-requests")]
 pub mod pull_requests;
@@ -25,6 +26,7 @@ pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
 };
 pub use commits::CommitOp;
+pub use conflict_picker::{ConflictPicker, Pick};
 pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
 pub use poorgit_filetree::{FileTree, Layout, Node, Options as TreeOptions};
 pub use poorgit_graph::{Pipe, PipeKind, commit_cell};

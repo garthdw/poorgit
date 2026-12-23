@@ -5,7 +5,9 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Arc;
 
-use poorgit_diff::{ChangeLine, DiffLine};
+use poorgit_diff::DiffLine;
+use poorgit_diff::selection::{self, Row as SelectRow, Selection};
+use poorgit_git::DiffSide;
 use poorgit_renderer::Update;
 use poorgit_term::{Image, Row};
 use unicode_width::UnicodeWidthStr;
@@ -13,8 +15,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{DiffRequest, Effect, Move, Source};
 use crate::diffstat;
 use crate::restore::Restore;
+use crate::scrolling;
 use crate::search::{Match, Search};
-use crate::selection::{self, Row as SelectRow, Selection};
 
 /// A diff as its renderer has printed it so far.
 #[derive(Debug)]
@@ -36,15 +38,18 @@ pub struct Rendering {
 }
 
 impl Rendering {
-    pub fn diff_lines(&self) -> Arc<[Vec<DiffLine>]> {
+    fn lines(&self) -> &Arc<[Vec<DiffLine>]> {
         self.diff_lines
             .get_or_init(|| poorgit_core::diff_lines(&self.rows).into())
-            .clone()
+    }
+
+    pub fn diff_lines(&self) -> Arc<[Vec<DiffLine>]> {
+        self.lines().clone()
     }
 
     pub fn select_rows(&self) -> Arc<[SelectRow]> {
         self.select_rows
-            .get_or_init(|| SelectRow::of_rendering(&self.diff_lines()).into())
+            .get_or_init(|| SelectRow::of_rendering(self.lines()).into())
             .clone()
     }
 
@@ -53,30 +58,9 @@ impl Rendering {
         selection.runs(&self.select_rows())
     }
 
-    pub fn selected_rows(&self, selection: Selection) -> impl Iterator<Item = usize> {
-        self.selected_runs(selection).into_iter().flatten()
-    }
-
-    /// The change lines `selection` covers, by the path of their file: a directory's diff is of
-    /// several files, and a patch of one.
-    pub fn changes_by_file(&self, selection: Selection) -> Vec<(String, Vec<ChangeLine>)> {
-        let lines = self.diff_lines();
-        let mut by_path: Vec<(String, Vec<ChangeLine>)> = Vec::new();
-        for line in self
-            .selected_rows(selection)
-            .filter_map(|row| lines.get(row))
-            .flatten()
-        {
-            let changes = line.change_lines();
-            if changes.is_empty() {
-                continue;
-            }
-            match by_path.iter_mut().find(|(path, _)| *path == line.path) {
-                Some((_, lines)) => lines.extend(changes),
-                None => by_path.push((line.path.clone(), changes)),
-            }
-        }
-        by_path
+    /// The diff lines `selection` covers.
+    pub fn selected_lines(&self, selection: Selection) -> impl Iterator<Item = &DiffLine> {
+        selection.lines(&self.select_rows(), self.lines())
     }
 
     /// The rows of the screen the rendering takes.
@@ -133,6 +117,14 @@ impl PaneId {
         match self {
             Self::Main => Self::Secondary,
             Self::Secondary => Self::Main,
+        }
+    }
+
+    /// The side of the working tree's diff that it shows.
+    pub fn side(self) -> DiffSide {
+        match self {
+            Self::Main => DiffSide::Unstaged,
+            Self::Secondary => DiffSide::Staged,
         }
     }
 }
@@ -433,7 +425,7 @@ impl DiffPane {
         let (Some(selection), Some(shown)) = (self.selection, &self.shown) else {
             return false;
         };
-        !shown.done && selection.selects_blocks() && selection.rows().end >= shown.rows.len()
+        selection.may_go_on(shown.rows.len(), shown.done)
     }
 
     /// Searches for `text`, or ends the search.
@@ -491,7 +483,7 @@ impl DiffPane {
         let top = shown.top(row);
         let first = top + lines.partition_point(|line| line.end <= found.start);
         let end = top + lines.partition_point(|line| line.start < found.end);
-        self.offset = selection::centre_into_view(
+        self.offset = scrolling::centre_into_view(
             self.offset,
             page,
             shown.height(),
@@ -676,7 +668,7 @@ impl DiffPane {
             } else {
                 before.cursor..before.cursor + 1
             };
-            self.offset = selection::step_into_view(
+            self.offset = scrolling::step_into_view(
                 self.offset,
                 page,
                 shown.height(),
@@ -696,7 +688,7 @@ impl DiffPane {
             && let Some(rows) = selection.rows_moved(before)
         {
             let rows = shown.screen_rows(rows);
-            self.offset = selection::scroll_into_view(self.offset, page, rows);
+            self.offset = scrolling::scroll_into_view(self.offset, page, rows);
         }
         self.read_more(page)
     }

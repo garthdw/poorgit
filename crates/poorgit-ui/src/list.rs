@@ -11,8 +11,8 @@ use poorgit_hosting::pull_request::Reviewable;
 use poorgit_search::Filter;
 
 use crate::popup::MenuItem;
+use crate::scrolling;
 use crate::search::{Match, Search};
-use crate::selection;
 
 /// A side panel's list: its items, and which is selected and which are shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,7 +359,7 @@ impl ListState {
             before.saturating_sub(1)
         };
         self.move_to(to, len);
-        self.offset = selection::step_into_view(
+        self.offset = scrolling::step_into_view(
             self.offset,
             height,
             len,
@@ -464,7 +464,7 @@ impl ListState {
 
     /// Brings the selection to the middle of the view unless it is on screen.
     pub fn scroll_to_selection(&mut self, len: usize, height: usize) {
-        self.offset = selection::centre_into_view(
+        self.offset = scrolling::centre_into_view(
             self.offset,
             height.max(1),
             len,
@@ -475,7 +475,7 @@ impl ListState {
 
     /// Brings the selection to the edge of the view unless it is on screen.
     pub fn scroll_as_little(&mut self, len: usize, height: usize) {
-        self.offset = selection::scroll_into_view(
+        self.offset = scrolling::scroll_into_view(
             self.offset,
             height.max(1),
             self.selected..self.selected + 1,

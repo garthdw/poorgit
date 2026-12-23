@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use poorgit_config as config;
-use poorgit_diff::{ChangeLine, Staging};
+use poorgit_diff::{ChangeLine, DiffLine, FileLines, Staging};
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::{DiffSide, DiscardLoss, Discards, File, Repo, Reset, ResetMode, loses_more};
 use poorgit_renderer::{
@@ -67,6 +67,26 @@ pub struct SelectedLines {
     pub lines: Vec<ChangeLine>,
 }
 
+impl SelectedLines {
+    /// The changes among the diff lines `selected`, by file, of the diff of `files` on `side`.
+    pub fn of<'a>(
+        selected: impl IntoIterator<Item = &'a DiffLine>,
+        files: impl IntoIterator<Item = &'a File>,
+        side: DiffSide,
+    ) -> Result<Vec<Self>, String> {
+        let files: Vec<&File> = files.into_iter().collect();
+        FileLines::of_changes(selected)
+            .into_iter()
+            .map(|FileLines { path, changes, .. }| {
+                Ok(Self {
+                    file: PaneFile::find(files.iter().copied(), side, &path)?,
+                    lines: changes,
+                })
+            })
+            .collect()
+    }
+}
+
 /// An entity of a file to stage, or to unstage when it is on the staged side: the change
 /// `units` of it, or none for all of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +94,29 @@ pub struct EntityStaging {
     pub file: PaneFile,
     pub entity: String,
     pub units: Vec<u32>,
+}
+
+impl EntityStaging {
+    /// The entities, or `by_unit` the change units, that the diff lines `selected` belong to, of
+    /// the diff of `files` on `side`. None where the renderer states no entities.
+    pub fn of<'a>(
+        selected: impl IntoIterator<Item = &'a DiffLine>,
+        by_unit: bool,
+        files: impl IntoIterator<Item = &'a File>,
+        side: DiffSide,
+    ) -> Result<Vec<Self>, String> {
+        let files: Vec<&File> = files.into_iter().collect();
+        poorgit_diff::entity_targets(selected, by_unit)
+            .into_iter()
+            .map(|target| {
+                Ok(Self {
+                    file: PaneFile::find(files.iter().copied(), side, &target.path)?,
+                    entity: target.entity,
+                    units: target.units,
+                })
+            })
+            .collect()
+    }
 }
 
 /// What may lose something in the working tree for good, as lazygit's discard menu does.
@@ -411,6 +454,7 @@ pub fn discard(
 
 #[cfg(test)]
 mod tests {
+    use poorgit_diff::Kind;
     use poorgit_git::test_support::{git, repo_with};
     use pretty_assertions::assert_eq;
 
@@ -439,6 +483,62 @@ mod tests {
             },
             lines,
         }
+    }
+
+    #[test]
+    fn stages_the_files_that_the_selected_lines_change_on_the_side_shown() {
+        let status = |short_status: &[u8; 2], path: &str, previous_path: Option<&str>| File {
+            short_status: *short_status,
+            path: path.into(),
+            previous_path: previous_path.map(Into::into),
+            conflict_marker_size: 0,
+        };
+        let line = |path: &str, kind, unit| DiffLine {
+            path: path.into(),
+            kind,
+            entity: Some(poorgit_diff::Entity {
+                id: format!("{path}::fn"),
+                unit,
+            }),
+        };
+        let files = [
+            status(b"??", "new", None),
+            status(b"R ", "renamed", Some("old")),
+        ];
+        let context = Kind::Context { new_line: Some(1) };
+        let selected = [
+            line("renamed", context, None),
+            line("new", Kind::Added { new_line: 2 }, Some(1)),
+        ];
+        let new = PaneFile {
+            path: "new".into(),
+            previous_path: None,
+            side: DiffSide::Untracked,
+        };
+        assert_eq!(
+            SelectedLines::of(&selected, &files, DiffSide::Unstaged),
+            Ok(vec![SelectedLines {
+                file: new.clone(),
+                lines: vec![added(2)]
+            }]),
+            "not the file only context is selected of"
+        );
+        assert_eq!(
+            EntityStaging::of(&selected, true, &files, DiffSide::Unstaged),
+            Ok(vec![entity(new, "new::fn", &[1])])
+        );
+
+        let renamed = [line("renamed", Kind::Added { new_line: 1 }, None)];
+        let staged = EntityStaging::of(&renamed, false, &files, DiffSide::Staged);
+        let file = PaneFile {
+            path: "renamed".into(),
+            previous_path: Some("old".into()),
+            side: DiffSide::Staged,
+        };
+        assert_eq!(staged, Ok(vec![entity(file, "renamed::fn", &[])]));
+
+        let gone = [line("gone", Kind::Added { new_line: 1 }, None)];
+        assert!(SelectedLines::of(&gone, &files, DiffSide::Unstaged).is_err());
     }
 
     const TEN: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
