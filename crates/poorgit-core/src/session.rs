@@ -405,9 +405,9 @@ pub enum Event {
     /// The background fetch finished, whether or not it succeeded, and its refresh follows.
     Fetched,
     /// Which changes wait for those before them is different: these now do, in the order they will
-    /// start, by `Change::action`. Told while the queue is locked, so that the latest comes last:
+    /// start. Told while the queue is locked, so that the latest comes last:
     /// a listener that sends a `Change` before it returns would wait forever.
-    QueueChanged(Vec<&'static str>),
+    QueueChanged(Vec<Change>),
     /// `event` says that a change stopped to ask the user something, and those waiting are held
     /// until `Command::Answer` answers `question`. With none waiting, `event` comes on its own, and
     /// is answered with a new change, if at all.
@@ -3218,7 +3218,9 @@ mod tests {
         let mut told = Vec::new();
         loop {
             match next(&mut events).await? {
-                Event::QueueChanged(waiting) => told.push(waiting),
+                Event::QueueChanged(waiting) => {
+                    told.push(waiting.iter().map(Change::action).collect::<Vec<_>>());
+                }
                 Event::StagedAll(result) => {
                     assert_eq!(result, Ok(()));
                     break;

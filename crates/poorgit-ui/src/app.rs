@@ -1522,7 +1522,10 @@ impl App {
             Message::CheckConflicts => return self.check_conflicts(),
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
-            Message::Core(Event::QueueChanged(waiting)) => self.statuses.queue(waiting),
+            Message::Core(Event::QueueChanged(waiting)) => {
+                self.statuses
+                    .queue(waiting.iter().map(Change::action).collect());
+            }
             Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
             Message::Core(Event::PullRequestsCached(cached)) => {
                 let matched = cached.and_then(|cached| {
