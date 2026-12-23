@@ -11,10 +11,12 @@ path = "src/poorgit_ui.rs"
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 crossterm.workspace = true
 emojis.workspace = true
 futures.workspace = true
 hsluv.workspace = true
+image.workspace = true
 libghostty-vt.workspace = true
 md-5.workspace = true
 osc1717e.workspace = true
@@ -29,6 +31,7 @@ poorgit-hosting.workspace = true
 poorgit-renderer.workspace = true
 poorgit-search.workspace = true
 poorgit-term.workspace = true
+pulldown-cmark.workspace = true
 ratatui.workspace = true
 regex.workspace = true
 schemars.workspace = true

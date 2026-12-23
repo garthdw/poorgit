@@ -59,6 +59,9 @@ pub trait Forge: Send + Sync {
     /// Marks the files of `pull_request` at `paths` as viewed, or as not `viewed`.
     fn mark_viewed(&self, pull_request: &Reviewable, paths: &[String], viewed: bool) -> Result<()>;
 
+    /// The file of the image at `url` in the text of a pull request into `repo`.
+    fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>>;
+
     /// The page of `pull_request` that shows the diff of `commits`, at `line` of the file at
     /// `path`, relative to the repository, or at the file.
     fn line_url(

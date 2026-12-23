@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 
 pub use poorgit_core::reviews::{
     Commits, Item, Loaded, Mark, code_of, items, place_name, place_of, rows_of,
-    without_html_comments,
 };
 use poorgit_filetree::{FileTree, Node, Options};
 use poorgit_git::File;

@@ -18,6 +18,8 @@ use poorgit_git::{
     MergeStrategy, Operation, OperationStep, PatchStep, Repo, Resolution, undo,
 };
 #[cfg(feature = "reviews")]
+use poorgit_hosting::HostedRepo;
+#[cfg(feature = "reviews")]
 use poorgit_hosting::forge::HostedRemote;
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
 use poorgit_hosting::forge::{Fetched, Forges};
@@ -190,6 +192,10 @@ pub enum Command {
     /// `Event::ViewedFilesLoaded`.
     #[cfg(feature = "reviews")]
     LoadViewedFiles(Box<Reviewable>),
+    /// Loads the image at `url` in the text of a pull request into `repo`, answered by
+    /// `Event::ImageLoaded`.
+    #[cfg(feature = "reviews")]
+    LoadImage { repo: HostedRepo, url: String },
     /// Marks files of a pull request as viewed, or as not `viewed`, answered by
     /// `Event::MarkedViewed`.
     #[cfg(feature = "reviews")]
@@ -404,6 +410,12 @@ pub enum Event {
     ViewedFilesLoaded {
         id: String,
         viewed: Result<BTreeMap<String, ViewedState>, String>,
+    },
+    /// The file of the image at `url`, or why it couldn't be loaded.
+    #[cfg(feature = "reviews")]
+    ImageLoaded {
+        url: String,
+        image: Result<Vec<u8>, String>,
     },
     /// Files of pull request `id` were marked, or why they couldn't be.
     #[cfg(feature = "reviews")]
@@ -1120,6 +1132,13 @@ impl Session {
                 });
             }
             #[cfg(feature = "reviews")]
+            Command::LoadImage { repo, url } => {
+                self.shared.spawn_detached(move |shared| {
+                    let image = reviews::image(&shared.forges, &repo, &url).map_err(error_text);
+                    Event::ImageLoaded { url, image }
+                });
+            }
+            #[cfg(feature = "reviews")]
             Command::MarkViewed {
                 pull_request,
                 paths,
@@ -1365,6 +1384,13 @@ impl Session {
                 Err(Event::ViewedFilesLoaded {
                     id: pull_request.id,
                     viewed: Err("Reviews are disabled".into()),
+                })
+            }
+            #[cfg(feature = "reviews")]
+            Command::LoadImage { url, .. } if !self.shared.capabilities.reviews => {
+                Err(Event::ImageLoaded {
+                    url,
+                    image: Err("Reviews are disabled".into()),
                 })
             }
             #[cfg(feature = "reviews")]
@@ -2830,6 +2856,10 @@ mod tests {
             Ok(())
         }
 
+        fn image(&self, _repo: &poorgit_hosting::HostedRepo, url: &str) -> Result<Vec<u8>> {
+            Ok(url.into())
+        }
+
         fn line_url(
             &self,
             _pull_request: &poorgit_hosting::pull_request::PullRequest,
@@ -3009,6 +3039,16 @@ mod tests {
             next(&mut events).await?,
             Event::ViewedFilesLoaded { id, viewed: Ok(viewed) }
                 if id == "PR_1" && viewed == BTreeMap::from([("file1".into(), ViewedState::Viewed)])
+        ));
+
+        session.send(Command::LoadImage {
+            repo: pr.repo.clone(),
+            url: "https://a.dev/cat".into(),
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ImageLoaded { url, image: Ok(image) }
+                if url == "https://a.dev/cat" && image == url.as_bytes()
         ));
 
         session.send(Command::DeleteComment {

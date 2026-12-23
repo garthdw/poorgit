@@ -49,6 +49,8 @@ With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 
 
 Select a pull request to see its description. Press `<enter>` to open its files, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
 
+poorgit formats descriptions and comments as GitHub does. Click a link to open it. Ghostty and kitty also show images, but not inside tmux, Zellij or screen. Other terminals show an image's description, as do videos and SVG images in any terminal. Click an image or its description to open it in the browser.
+
 In the list, the main panel has tabs for the description, the whole diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them. The diff is the one that GitHub shows.
 
 The marks are those of [your branches' pull requests](#see-your-pull-requests). Press `R` to load the list again, or `/` to filter it by title, author or number.
@@ -98,7 +100,7 @@ A mark beside the diff shows each comment: `●` on the line that it ends on, wh
 | Blue | Submitted, and not resolved. |
 | Grey | Resolved. |
 
-To read the comments, press `<enter>` in the diff. It starts with the one at the selection, or the next one below it, and `<left>` and `<right>` go through all of those in the diff. Each shows who wrote it and how long ago, with the replies below it. poorgit shows the Markdown source, and highlights the lines that the comment is on. A resolved comment has a grey border.
+To read the comments, press `<enter>` in the diff. It starts with the one at the selection, or the next one below it, and `<left>` and `<right>` go through all of those in the diff. Each shows who wrote it and how long ago, with the replies below it. poorgit highlights the lines that the comment is on. A resolved comment has a grey border.
 
 | Key | Action |
 |-----|--------|
