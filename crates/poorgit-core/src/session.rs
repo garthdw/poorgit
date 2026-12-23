@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 #[cfg(feature = "agents")]
@@ -16,7 +16,7 @@ use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     Commands, CommitChanges, Credential, DiscardLoss, Discards, File, GitCommand, Head, LineCounts,
-    MergeStrategy, Operation, OperationStep, PatchStep, Repo, Resolution, undo,
+    MergeStrategy, Operation, OperationStep, PatchStep, Repo, Resolution, Stopper, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::HostedRepo;
@@ -967,6 +967,10 @@ struct Shared {
     tab_width: u16,
     wrap_diffs: bool,
     changes: Mutex<Queue>,
+    /// What stops the background fetch under way, if any.
+    fetching: Mutex<Option<Arc<Stopper>>>,
+    /// Told once `fetching` is none.
+    fetch_ended: Condvar,
     /// To read what is checked out as a change starts, since `repo` is held across commands.
     head_repo: Mutex<Repo>,
     renders: Mutex<Renders>,
@@ -1042,6 +1046,8 @@ impl Session {
             tab_width,
             wrap_diffs,
             changes: Mutex::default(),
+            fetching: Mutex::default(),
+            fetch_ended: Condvar::new(),
             renders: Mutex::default(),
             orders: Mutex::default(),
             uncommitted_order: Mutex::default(),
@@ -1805,6 +1811,7 @@ impl Shared {
                 Event::ConflictResolved(result)
             }
             Change::Sync(op) => {
+                self.stop_background_fetch();
                 let hooked = op.runs_pre_push_hook() && has_hook(&lock(&self.repo), "pre-push");
                 let fetch_all = lock(&self.git).fetch_all;
                 let result = self.with_hook(hooked, || {
@@ -2060,8 +2067,13 @@ impl Shared {
     }
 
     /// Fetches without asking for credentials, then refreshes, as lazygit's background fetch
-    /// does: a fetch that would need them is stopped.
+    /// does: a fetch that would need them is stopped. Does nothing if the last is still under way.
     fn fetch_in_background(self: &Arc<Self>) {
+        let stopper = Arc::new(Stopper::default());
+        match &mut *lock(&self.fetching) {
+            Some(_) => return,
+            fetching => *fetching = Some(stopper.clone()),
+        }
         let shared = self.clone();
         // A thread of its own, unlike tokio's blocking pool, which quitting would wait for.
         std::thread::spawn(move || {
@@ -2070,13 +2082,36 @@ impl Shared {
                 logged: false,
                 ..lock(&shared.repo).fetch_command(lock(&shared.git).fetch_all)
             };
-            if command.run_with_credentials(|_| None).is_err() {
+            if command.run_stoppable(&stopper, |_| None).is_err() {
                 // As lazygit, a background fetch that fails, offline say, says nothing: the
                 // next one may succeed, and the user can fetch to see why.
             }
-            (shared.on_event)(Event::Fetched);
-            shared.refresh_now();
+            *lock(&shared.fetching) = None;
+            shared.fetch_ended.notify_all();
+            // The sync that stopped it says how it went, and refreshes.
+            if !stopper.is_stopped() {
+                (shared.on_event)(Event::Fetched);
+                shared.refresh_now();
+            }
         });
+    }
+
+    /// Stops the background fetch, if one is under way, so that what the user asked for has the
+    /// remote and the refs to itself.
+    fn stop_background_fetch(&self) {
+        let fetching = lock(&self.fetching);
+        let Some(stopper) = &*fetching else {
+            return;
+        };
+        stopper.stop();
+        // git lets go of its locks as it ends. Something that it left behind, such as ssh sharing
+        // its connection, may keep the terminal open for longer, and isn't worth waiting for.
+        let ended =
+            self.fetch_ended
+                .wait_timeout_while(fetching, Duration::from_secs(1), |fetching| {
+                    fetching.is_some()
+                });
+        drop(ended.unwrap_or_else(PoisonError::into_inner));
     }
 }
 
@@ -2337,6 +2372,37 @@ mod tests {
             now,
             "at once, the interval is up"
         );
+    }
+
+    #[tokio::test]
+    async fn stops_the_background_fetch_for_a_sync_but_not_for_another_change() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        hold_fetches(dir.path())?;
+        let (session, mut events) = open(dir.path(), auto_fetching(), FetchTimes::default())?;
+        let is_fetching = || lock(&session.shared.fetching).is_some();
+        until_exists(&dir.path().join("fetching")).await?;
+
+        session.send(create_tag("v1"));
+        let tagged = made(&mut events).await?;
+        assert!(!tagged.is_failure(), "{tagged:?}");
+        assert!(is_fetching());
+
+        session.send(Command::Change(Change::Sync(SyncOp::PushTag {
+            remote: "origin".into(),
+            tag: "v1".into(),
+        })));
+        loop {
+            match next(&mut events).await? {
+                Event::Started(_) | Event::Refreshed(_) => {}
+                Event::Synced { result, .. } => {
+                    assert_eq!(result, Ok(()));
+                    break;
+                }
+                event => anyhow::bail!("{event:?} rather than the push"),
+            }
+        }
+        assert!(!is_fetching(), "nothing let it finish");
+        Ok(())
     }
 
     #[test]

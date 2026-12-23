@@ -4,11 +4,11 @@
 use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gix::bstr::ByteSlice as _;
-use poorgit_platform::pty::{CommandBuilder, Pty};
+use poorgit_platform::pty::{CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
 
 use crate::history::RefMap;
@@ -30,6 +30,58 @@ impl Credential {
     /// Whether what is typed for it is hidden.
     pub fn is_secret(self) -> bool {
         self != Credential::Username
+    }
+}
+
+/// Stops a command that another thread runs with `GitCommand::run_stoppable`.
+#[derive(Debug, Default)]
+pub struct Stopper(Mutex<Stoppable>);
+
+#[derive(Debug, Default)]
+enum Stoppable {
+    #[default]
+    NotRunning,
+    Running(ProcessGroup),
+    Stopped,
+}
+
+impl Stopper {
+    /// Stops the command, at once if it has yet to start. git removes its lock files as it goes.
+    pub fn stop(&self) {
+        let mut state = self.state();
+        if let Stoppable::Running(group) = &*state {
+            group.hang_up();
+        }
+        *state = Stoppable::Stopped;
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        matches!(*self.state(), Stoppable::Stopped)
+    }
+
+    /// Has `stop` stop `group`, until what this gives is dropped.
+    fn started(&self, group: ProcessGroup) -> Running<'_> {
+        let mut state = self.state();
+        match *state {
+            Stoppable::Stopped => group.hang_up(),
+            _ => *state = Stoppable::Running(group),
+        }
+        Running(self)
+    }
+
+    fn state(&self) -> MutexGuard<'_, Stoppable> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Running<'stopper>(&'stopper Stopper);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        if let Stoppable::Running(_) = *state {
+            *state = Stoppable::NotRunning;
+        }
     }
 }
 
@@ -699,6 +751,15 @@ impl GitCommand {
     /// command printed, or fails with it.
     pub fn run_with_credentials(
         &self,
+        ask: impl FnMut(Credential) -> Option<String>,
+    ) -> Result<String> {
+        self.run_stoppable(&Stopper::default(), ask)
+    }
+
+    /// As `run_with_credentials`, failing if `stopper` stops it.
+    pub fn run_stoppable(
+        &self,
+        stopper: &Stopper,
         mut ask: impl FnMut(Credential) -> Option<String>,
     ) -> Result<String> {
         self.log();
@@ -709,6 +770,7 @@ impl GitCommand {
         }
         let mut pty = Pty::spawn(command, 24, 200)
             .with_context(|| format!("couldn't run {}", self.display()))?;
+        let running = stopper.started(pty.process_group());
         let mut writer = pty.take_writer()?;
         let mut watcher = PromptWatcher::default();
         let mut output = Vec::new();
@@ -741,6 +803,8 @@ impl GitCommand {
             }
         }
         log.finish(&secrets);
+        // Once it has been waited for, another process may be given its id.
+        drop(running);
         let status = pty.wait()?;
         let output = command_log::plain(&String::from_utf8_lossy(&output));
         let output = command_log::masked(&shown_output(&output), &secrets);

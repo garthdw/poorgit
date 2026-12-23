@@ -103,7 +103,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 |---------|---------|-------------|
 | `git.autoRefresh` | `true` | Reads the repository again at an interval. |
 | `refresher.refreshInterval` | `10` | That interval, in seconds. |
-| `git.autoFetch` | `true` | Fetches when a repository opens, then at an interval. |
+| `git.autoFetch` | `true` | Fetches when a repository opens, then at an interval. Stops when you start a fetch, pull or push of your own. |
 | `refresher.fetchInterval` | `60` | That interval, in seconds. `0` turns these fetches off. |
 | `git.fetchAll` | `true` | Fetches every remote instead of the default one. |
 
