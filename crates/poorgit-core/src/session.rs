@@ -1593,25 +1593,23 @@ impl Shared {
     fn make(self: &Arc<Self>, running: &Running, change: Change) {
         let after = change.action();
         let made = catch_unwind(AssertUnwindSafe(|| self.change(change)));
-        if let Ok(event) = &made
-            && event.is_question()
-            && let Some(question) = self.update_queue(|queue| queue.hold(running, after))
-        {
-            if let Ok(event) = made {
-                self.tell_as(event, |event| Event::Asked {
+        let asks = made.as_ref().is_ok_and(Event::is_question);
+        let failed = made.as_ref().map_or(true, Event::is_failure);
+        let (question, changes) = self.update_queue(|queue| {
+            queue.made(running);
+            let question = asks.then(|| queue.hold(running, after)).flatten();
+            let cancels = failed && question.is_none();
+            let changes = cancels.then(|| queue.cancel_after(running));
+            (question, changes.unwrap_or_default())
+        });
+        if let Ok(event) = made {
+            self.tell_as(event, |event| match question {
+                Some(question) => Event::Asked {
                     question,
                     event: Box::new(event),
-                });
-            }
-            return;
-        }
-        let changes = if made.as_ref().map_or(true, Event::is_failure) {
-            self.update_queue(|queue| queue.cancel_after(running))
-        } else {
-            Vec::new()
-        };
-        if let Ok(event) = made {
-            self.tell(event);
+                },
+                None => event,
+            });
         }
         if !changes.is_empty() {
             self.tell(Event::Cancelled(Cancelled { after, changes }));
@@ -3435,6 +3433,35 @@ mod tests {
         drop(runtime);
         assert_eq!(git(dir.path(), &["tag"])?, "first\n");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn queues_nothing_sent_in_answer_to_the_last_change() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        isolate();
+        let (told, mut events) = mpsc::unbounded_channel();
+        let repo = Repo::open(dir.path())?;
+        let session = Session::open(repo, quiet(), FetchTimes::default(), move |event| {
+            let answers = matches!(event, Event::TagDone { .. });
+            told.send(event).ok();
+            if answers {
+                // Long enough for the next change to be sent before this returns.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        session.send(create_tag("v1"));
+        while !matches!(next(&mut events).await?, Event::TagDone { .. }) {}
+        session.send(Command::Change(Change::StageAll));
+        loop {
+            match next(&mut events).await? {
+                Event::QueueChanged(waiting) => anyhow::bail!("{waiting:?} waits for nothing"),
+                Event::StagedAll(result) => {
+                    assert_eq!(result, Ok(()));
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
     }
 
     #[tokio::test]
