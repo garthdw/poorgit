@@ -350,7 +350,9 @@ impl Change {
             },
             Self::Stash { op, .. } => op.action(),
             Self::Tag(op) => match op {
-                TagOp::Create { message, .. } if message.is_empty() => "Create lightweight tag",
+                TagOp::Create { message, .. } if message.trim().is_empty() => {
+                    "Create lightweight tag"
+                }
                 TagOp::Create { .. } => "Create annotated tag",
                 TagOp::Delete(_) => "Delete local tag",
             },
@@ -1863,7 +1865,7 @@ impl Shared {
             Change::Tag(op) => {
                 let repo = &lock(&self.repo);
                 let in_terminal = match &op {
-                    TagOp::Create { .. } => {
+                    TagOp::Create { message, .. } if !message.trim().is_empty() => {
                         rebase::signs_in_terminal(&self.git(), || repo.signs_tags())
                     }
                     _ => Ok(false),
@@ -4567,10 +4569,22 @@ mod tests {
         refreshed(&mut events).await?;
 
         git(dir.path(), &["config", "tag.gpgSign", "true"])?;
+        let lightweight = TagOp::Create {
+            name: "light".into(),
+            at: None,
+            message: String::new(),
+        };
+        session.send(Command::Change(Change::Tag(lightweight.clone())));
+        assert!(matches!(
+            made(&mut events).await?,
+            Event::TagDone { op, result: Ok(()) } if op == lightweight
+        ));
+        refreshed(&mut events).await?;
+
         let tag = TagOp::Create {
             name: "v1".into(),
             at: None,
-            message: String::new(),
+            message: "notes".into(),
         };
         session.send(Command::Change(Change::Tag(tag.clone())));
         assert!(matches!(
