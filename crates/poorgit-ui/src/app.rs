@@ -4614,8 +4614,7 @@ impl App {
         if self.main.selects_unread() {
             return self.refuse(STILL_READING);
         }
-        let lines = shown.diff_lines();
-        let selected: Vec<_> = selection.lines(&shown.select_rows(), &lines).collect();
+        let selected: Vec<_> = shown.selected_lines(selection).collect();
         let place = match reviews::place_of(&selected, selection.selects_blocks()) {
             Ok(place) => place,
             Err(refused) => return self.refuse(refused),
@@ -6587,9 +6586,8 @@ impl App {
             self.notice = Some(STILL_READING.into());
             return;
         }
-        let lines = shown.diff_lines();
         let mut patch = CustomPatch::new(source.commit, source.can_rebase);
-        for file in FileLines::of_changes(selection.lines(&shown.select_rows(), &lines)) {
+        for file in FileLines::of_changes(shown.selected_lines(selection)) {
             patch.set_lines(&file.path, &file.changes, true);
         }
         if patch.is_empty() {
@@ -6760,9 +6758,7 @@ impl App {
         if pane.selects_unread() {
             return self.refuse(STILL_READING);
         }
-        let lines = shown.diff_lines();
-        let selected = selection.lines(&shown.select_rows(), &lines);
-        let files: Vec<PatchFile> = FileLines::of_changes(selected)
+        let files: Vec<PatchFile> = FileLines::of_changes(shown.selected_lines(selection))
             .into_iter()
             .map(|file| PatchFile {
                 path: file.path,
@@ -8673,8 +8669,7 @@ impl App {
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return Err(NOTHING.into());
         };
-        let lines = shown.diff_lines();
-        let files = FileLines::of(selection.lines(&shown.select_rows(), &lines));
+        let files = FileLines::of(shown.selected_lines(selection));
         if files.is_empty() {
             return Err(NOTHING.into());
         }
@@ -9490,9 +9485,7 @@ impl App {
         if pane.selects_unread() {
             return Err(STILL_READING.into());
         }
-        let lines = shown.diff_lines();
-        let selected = selection.lines(&shown.select_rows(), &lines);
-        SelectedLines::of(selected, &node.files().collect::<Vec<_>>(), id.side())
+        SelectedLines::of(shown.selected_lines(selection), node.files(), id.side())
     }
 
     /// The entities, or `by_unit` the change units, of the focused pane's selected rows, as the
@@ -9508,18 +9501,19 @@ impl App {
         else {
             return Err(NO_ENTITY.into());
         };
-        let lines = shown.diff_lines();
-        let rows = shown.select_rows();
-        let files: Vec<&File> = node.files().collect();
-        let selected = selection.lines(&rows, &lines);
-        let stagings = EntityStaging::of(selected, by_unit, &files, id.side())?;
+        let selected = shown.selected_lines(selection);
+        let stagings = EntityStaging::of(selected, by_unit, node.files(), id.side())?;
         if stagings.is_empty() {
             return Err(NO_ENTITY.into());
         }
         Ok(EntityStage {
             effect: Effect::Core(Command::StageEntities { renderer, stagings }),
             // The rows of the unit or entity above the selection go with it.
-            from: selection::entity_target_start(&rows, selection.rows().start, by_unit),
+            from: selection::entity_target_start(
+                &shown.select_rows(),
+                selection.rows().start,
+                by_unit,
+            ),
         })
     }
 

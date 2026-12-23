@@ -38,21 +38,29 @@ pub struct Rendering {
 }
 
 impl Rendering {
-    pub fn diff_lines(&self) -> Arc<[Vec<DiffLine>]> {
+    fn lines(&self) -> &Arc<[Vec<DiffLine>]> {
         self.diff_lines
             .get_or_init(|| poorgit_core::diff_lines(&self.rows).into())
-            .clone()
+    }
+
+    pub fn diff_lines(&self) -> Arc<[Vec<DiffLine>]> {
+        self.lines().clone()
     }
 
     pub fn select_rows(&self) -> Arc<[SelectRow]> {
         self.select_rows
-            .get_or_init(|| SelectRow::of_rendering(&self.diff_lines()).into())
+            .get_or_init(|| SelectRow::of_rendering(self.lines()).into())
             .clone()
     }
 
     /// The runs of rows `selection` covers: a unit's rows can lie apart, around another's.
     pub fn selected_runs(&self, selection: Selection) -> Vec<Range<usize>> {
         selection.runs(&self.select_rows())
+    }
+
+    /// The diff lines `selection` covers.
+    pub fn selected_lines(&self, selection: Selection) -> impl Iterator<Item = &DiffLine> {
+        selection.lines(&self.select_rows(), self.lines())
     }
 
     /// The rows of the screen the rendering takes.

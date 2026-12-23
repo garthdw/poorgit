@@ -54,7 +54,7 @@ impl ConflictPicker {
         }
     }
 
-    pub fn content(&self) -> &str {
+    fn content(&self) -> &str {
         self.contents.last().map_or("", String::as_str)
     }
 

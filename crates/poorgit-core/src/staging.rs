@@ -71,9 +71,10 @@ impl SelectedLines {
     /// The changes among the diff lines `selected`, by file, of the diff of `files` on `side`.
     pub fn of<'a>(
         selected: impl IntoIterator<Item = &'a DiffLine>,
-        files: &[&File],
+        files: impl IntoIterator<Item = &'a File>,
         side: DiffSide,
     ) -> Result<Vec<Self>, String> {
+        let files: Vec<&File> = files.into_iter().collect();
         FileLines::of_changes(selected)
             .into_iter()
             .map(|FileLines { path, changes, .. }| {
@@ -101,9 +102,10 @@ impl EntityStaging {
     pub fn of<'a>(
         selected: impl IntoIterator<Item = &'a DiffLine>,
         by_unit: bool,
-        files: &[&File],
+        files: impl IntoIterator<Item = &'a File>,
         side: DiffSide,
     ) -> Result<Vec<Self>, String> {
+        let files: Vec<&File> = files.into_iter().collect();
         poorgit_diff::entity_targets(selected, by_unit)
             .into_iter()
             .map(|target| {
@@ -503,7 +505,6 @@ mod tests {
             status(b"??", "new", None),
             status(b"R ", "renamed", Some("old")),
         ];
-        let files: Vec<&File> = files.iter().collect();
         let context = Kind::Context { new_line: Some(1) };
         let selected = [
             line("renamed", context, None),
