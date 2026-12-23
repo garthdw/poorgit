@@ -11,6 +11,7 @@ mod icons;
 mod images;
 mod keybindings;
 mod list;
+mod markdown;
 mod merge_conflicts;
 mod pane;
 mod popup;

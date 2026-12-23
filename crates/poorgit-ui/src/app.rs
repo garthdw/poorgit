@@ -49,6 +49,7 @@ use crate::diffstat;
 use crate::icons::Icons;
 use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
 use crate::list::{FilterOn, List, ListState, Listed, StashEntry, rebuild_tree};
+use crate::markdown::Look;
 use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::popup::{
@@ -2276,6 +2277,13 @@ impl App {
         match pane {
             PaneId::Main => &self.main,
             PaneId::Secondary => &self.secondary,
+        }
+    }
+
+    pub fn look(&self) -> Look<'_> {
+        Look {
+            theme: &self.theme,
+            tab_width: self.config.gui.tab_width,
         }
     }
 
@@ -8849,8 +8857,11 @@ impl App {
             self.reply(reader);
             return vec![];
         }
-        let tab_width = self.config.gui.tab_width;
-        let (page, limit) = view::thread_page_and_limit(body, thread, &self.theme, tab_width);
+        let look = Look {
+            theme: &self.theme,
+            tab_width: self.config.gui.tab_width,
+        };
+        let (page, limit) = view::thread_page_and_limit(body, thread, look);
         // It may be past the end of a popup that has grown since.
         let offset = reader.offset.min(limit);
         let scrolled = if keys.prev_item.contains(key) {
@@ -10090,6 +10101,11 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if kind == Mouse::Click
+            && let Some(link) = view::link_at(self, position)
+        {
+            return vec![Effect::OpenLink(link)];
         }
         // What is behind a popup only scrolls.
         if self.popup.is_some() && kind == Mouse::Click {

@@ -43,7 +43,9 @@ GitHub's diff is from the merge base of the base and head branches to the head, 
 
 The diff is a `Source::CommitRange`, drawn as the diff of a range of commits is. The commits needn't be on any local branch, so discarding lines from them and opening the branch's pull request at a line aren't offered there.
 
-The main pane has tabs over a pull request, `reviews::Tab`. The diff is rendered whichever is shown, so that it is ready to switch to. `App::review_page` is the tab shown in its place, if one is, and then the pane takes none of the diff's keys. Selecting another pull request goes back to the description. HTML comments in the description are left out, as GitHub leaves them out.
+The main pane has tabs over a pull request, `reviews::Tab`. The diff is rendered whichever is shown, so that it is ready to switch to. `App::review_page` is the tab shown in its place, if one is, and then the pane takes none of the diff's keys. Selecting another pull request goes back to the description.
+
+`markdown.rs` lays the description and the comments out from `pulldown-cmark`'s events, as rows that know where their links are. As on GitHub, a line break in the source breaks the line, HTML comments are left out, and a URL is a link. HTML elements aren't drawn, but their text is, broken into lines where the elements are. Only a link to a web page opens, as a `lazygit-edit://` one written by someone else would open any file in the editor.
 
 The comments tab lists `reviews::items`: the remarks on the pull request as a whole, then the threads by path and line. Unlike the diff's marks, these include threads whose lines have changed since (`Thread::is_outdated`), and they show whatever commit the diff is of. Each thread is under the end of the hunk that GitHub keeps from when it was written. Going from one to its lines reads the diff as far as it has to. A remark can't be replied to: GitHub publishes it at once, and everything else here waits for the review to be submitted.
 

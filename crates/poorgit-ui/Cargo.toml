@@ -29,6 +29,7 @@ poorgit-hosting.workspace = true
 poorgit-renderer.workspace = true
 poorgit-search.workspace = true
 poorgit-term.workspace = true
+pulldown-cmark.workspace = true
 ratatui.workspace = true
 regex.workspace = true
 schemars.workspace = true

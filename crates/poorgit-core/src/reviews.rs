@@ -120,20 +120,6 @@ pub fn items(threads: &Threads) -> Vec<Item<'_>> {
         .collect()
 }
 
-/// `text` without its HTML comments, which GitHub doesn't show either: templates are full of them.
-pub fn without_html_comments(text: &str) -> String {
-    let mut shown = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((before, (_, after))) = rest
-        .split_once("<!--")
-        .and_then(|(before, comment)| Some((before, comment.split_once("-->")?)))
-    {
-        shown.push_str(before);
-        rest = after;
-    }
-    shown + rest
-}
-
 /// Where a comment on the rows showing `lines` goes. One on a selection `of_blocks`, of change
 /// units or entities, is on their new lines, or where they only delete, their old ones: starting
 /// from a deletion would take in its neighbours' changes too, as git groups the deletions first.
@@ -340,16 +326,6 @@ mod tests {
         assert_eq!(first(Some((New(13), New(20)))).as_deref(), Some("+13"));
         assert_eq!(first(Some((New(1), New(20)))).as_deref(), Some("+9"));
         assert_eq!(first(Some((Old(1), New(20)))).as_deref(), Some("+17"));
-    }
-
-    #[test]
-    fn leaves_out_html_comments() {
-        for (text, shown) in [
-            ("a <!-- b\n --> c<!---->d", "a  cd"),
-            ("a --> b <!-- c", "a --> b <!-- c"),
-        ] {
-            assert_eq!(without_html_comments(text), shown);
-        }
     }
 
     #[test]
