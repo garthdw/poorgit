@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::Write as _;
-use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -209,7 +208,8 @@ impl Repo {
     /// Whether git has the accents of the names it finds on disk composed.
     pub(crate) fn composes_accents(&self) -> bool {
         let config = self.repo.config_snapshot();
-        cfg!(target_os = "macos") && config.boolean("core.precomposeUnicode") == Some(true)
+        poorgit_platform::git::CAN_COMPOSE_ACCENTS
+            && config.boolean("core.precomposeUnicode") == Some(true)
     }
 
     /// Fails if git, or the file system, takes one of `files` for another for how its accents are
@@ -555,8 +555,8 @@ impl Repo {
         {
             return self.on_disk(file).join(rest);
         }
-        let found = path.symlink_metadata();
-        if found.as_ref().is_ok_and(|found| !found.is_symlink())
+        // Making a link canonical would follow it.
+        if !path.is_symlink()
             && let Ok(path) = path.canonicalize()
         {
             return path;
@@ -565,15 +565,7 @@ impl Repo {
             return path.to_owned();
         };
         let parent = self.on_disk(parent);
-        // Making a link canonical would follow it.
-        let spelled = found.ok().and_then(|found| {
-            let entries = std::fs::read_dir(&parent).ok()?.filter_map(Result::ok);
-            // Hard links are the same file too.
-            let same = entries.filter(|entry| entry.ino() == found.ino());
-            same.max_by_key(|entry| entry.file_name() == name)
-                .map(|entry| entry.path())
-        });
-        spelled.unwrap_or_else(|| parent.join(name))
+        poorgit_platform::spelled_on_disk(&parent, name).unwrap_or_else(|| parent.join(name))
     }
 
     /// Stashes the uncommitted changes in submodule `path`, untracked ones too, and checks out
@@ -1252,7 +1244,7 @@ mod tests {
 
     #[test]
     fn refuses_names_with_decomposed_accents() -> Result<()> {
-        if !cfg!(target_os = "macos") {
+        if !poorgit_platform::git::CAN_COMPOSE_ACCENTS {
             return Ok(());
         }
         let conflict = "git checkout -qb theirs; echo 1 >> $N; git commit -qam 1; \
@@ -1295,7 +1287,7 @@ mod tests {
 
     #[test]
     fn discards_a_repository_in_place_of_an_accented_file() -> Result<()> {
-        if !cfg!(target_os = "macos") {
+        if !poorgit_platform::git::CAN_COMPOSE_ACCENTS {
             return Ok(());
         }
         for committed in [

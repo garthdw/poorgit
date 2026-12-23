@@ -23,6 +23,7 @@ use poorgit_git::bstr::ByteSlice;
 use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
+use poorgit_platform::shell::{shell_command, user_shell};
 use ratatui::DefaultTerminal;
 use ratatui::layout::{Position, Size};
 use ratatui::widgets::Clear;
@@ -615,7 +616,7 @@ fn edit_command(
         _ => line,
     };
     let editor = config::guess_default_editor(commands.core_editor().as_deref());
-    Ok(os.edit(&config::user_shell(), &editor, &paths, line))
+    Ok(os.edit(&user_shell(), &editor, &paths, line))
 }
 
 /// Runs `job` on a thread that quitting doesn't wait for, as it does for tokio's blocking ones: for
@@ -643,7 +644,7 @@ fn run_in_background(sender: &Sender, command: String) {
 /// Runs `command` in the user's shell, as lazygit does, and waits for it. It has the terminal, or
 /// if `printed` is given, prints there, which says why it failed.
 fn run_in_shell(command: &str, mut printed: Option<File>) -> Result<()> {
-    let mut shell = config::shell_command(command);
+    let mut shell = shell_command(command);
     if let Some(printed) = &printed {
         shell
             .stdin(std::process::Stdio::null())
@@ -676,7 +677,7 @@ async fn run_in_terminal(command: String) -> Result<()> {
 fn copy_to_clipboard(os: &config::Os, text: &str) -> Result<()> {
     use std::io::Write as _;
     let (mut command, input) = match os.copy_to_clipboard(text)? {
-        config::Clipboard::Shell(command) => (config::shell_command(&command), ""),
+        config::Clipboard::Shell(command) => (shell_command(&command), ""),
         config::Clipboard::Tool(tool) => {
             let (program, args) = tool.split_first().context("no clipboard tool")?;
             let mut command = std::process::Command::new(program);

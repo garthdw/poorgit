@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use poorgit_platform::{desktop, shell::quote};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -33,15 +34,6 @@ pub enum Clipboard {
     /// A clipboard tool and its arguments, to give the text on its stdin.
     Tool(&'static [&'static str]),
 }
-
-/// The clipboard tools lazygit's clipboard library tries away from macOS, in its order; the
-/// first, Wayland's, only under Wayland.
-const CLIPBOARD_TOOLS: [&[&str]; 4] = [
-    &["wl-copy"],
-    &["xclip", "-in", "-selection", "clipboard"],
-    &["xsel", "--input", "--clipboard"],
-    &["termux-clipboard-set"],
-];
 
 /// A command to run in the user's shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,23 +75,19 @@ impl Os {
     /// The command that opens the file or directory at `path` in its default program, as
     /// lazygit's `OpenFile` builds it.
     pub fn open(&self, path: &Path) -> String {
-        let platform = if cfg!(target_os = "macos") {
-            "open -- {{filename}}"
-        } else {
-            "xdg-open {{filename}} >/dev/null"
-        };
         let filename = quote(&path.to_string_lossy());
-        resolve(pick(&self.open, platform), &[("filename", &filename)])
+        resolve(
+            pick(&self.open, desktop::OPEN_FILE),
+            &[("filename", &filename)],
+        )
     }
 
     /// The command that opens `link`, as lazygit's `OpenLink` builds it.
     pub fn open_link(&self, link: &str) -> String {
-        let platform = if cfg!(target_os = "macos") {
-            "open {{link}}"
-        } else {
-            "xdg-open {{link}} >/dev/null"
-        };
-        resolve(pick(&self.open_link, platform), &[("link", &quote(link))])
+        resolve(
+            pick(&self.open_link, desktop::OPEN_LINK),
+            &[("link", &quote(link))],
+        )
     }
 
     /// How to copy `text` to the clipboard, as lazygit's `CopyToClipboard`.
@@ -108,52 +96,8 @@ impl Os {
             let command = resolve(&self.copy_to_clipboard_cmd, &[("text", &quote(text))]);
             return Ok(Clipboard::Shell(command));
         }
-        let wayland =
-            std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
-        let on_path = |program: &str| {
-            std::env::var_os("PATH").is_some_and(|paths| {
-                std::env::split_paths(&paths).any(|dir| dir.join(program).is_file())
-            })
-        };
-        clipboard_tool(wayland, on_path)
-            .map(Clipboard::Tool)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "No clipboard utilities available. Please install xsel, xclip, wl-clipboard or \
-                 Termux:API add-on for termux-clipboard-get/set."
-                )
-            })
+        desktop::clipboard_tool().map(Clipboard::Tool)
     }
-}
-
-/// The clipboard tool to use: `pbcopy` on macOS, else the first of [`CLIPBOARD_TOOLS`] that is
-/// `installed`, Wayland's only if `wayland`.
-fn clipboard_tool(
-    wayland: bool,
-    installed: impl Fn(&str) -> bool,
-) -> Option<&'static [&'static str]> {
-    if cfg!(target_os = "macos") {
-        return Some(&["pbcopy"]);
-    }
-    CLIPBOARD_TOOLS
-        .into_iter()
-        .filter(|tool| wayland || tool[0] != "wl-copy")
-        .find(|tool| installed(tool[0]))
-}
-
-/// The shell poorgit runs commands in, as lazygit picks it.
-pub fn user_shell() -> String {
-    std::env::var("SHELL")
-        .ok()
-        .filter(|shell| !shell.is_empty())
-        .unwrap_or_else(|| "bash".to_owned())
-}
-
-/// `command` run by the user's shell.
-pub fn shell_command(command: &str) -> std::process::Command {
-    let mut shell = std::process::Command::new(user_shell());
-    shell.arg("-c").arg(command);
-    shell
 }
 
 /// The editor git would use, by name: `core.editor`, else `$GIT_EDITOR`, `$VISUAL` or `$EDITOR`.
@@ -176,19 +120,6 @@ pub fn guess_default_editor(core_editor: Option<&str>) -> String {
     Path::new(command)
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-}
-
-/// Quotes `value` for the shell, as lazygit's `Quote` does.
-pub fn quote(value: &str) -> String {
-    let mut quoted = String::from("\"");
-    for character in value.chars() {
-        if matches!(character, '\\' | '"' | '$' | '`') {
-            quoted.push('\\');
-        }
-        quoted.push(character);
-    }
-    quoted.push('"');
-    quoted
 }
 
 fn pick<'a>(set: &'a str, default: &'a str) -> &'a str {
@@ -421,11 +352,6 @@ mod tests {
     }
 
     #[test]
-    fn quotes_as_lazygit_does() {
-        assert_eq!(quote(r#"a "b" $c `d` \e"#), r#""a \"b\" \$c \`d\` \\e""#);
-    }
-
-    #[test]
     fn opens_files_with_the_configured_command() {
         let os = Os {
             open: "xv {{filename}}".into(),
@@ -460,25 +386,5 @@ mod tests {
             Clipboard::Shell(r#"printf %s "a \"b\"" | clip"#.into())
         );
         Ok(())
-    }
-
-    #[test]
-    fn picks_the_clipboard_tool_as_lazygit_does() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(clipboard_tool(false, |_| false), Some(&["pbcopy"][..]));
-            return;
-        }
-        let all = |_: &str| true;
-        assert_eq!(clipboard_tool(true, all), Some(&["wl-copy"][..]));
-        assert_eq!(
-            clipboard_tool(false, all),
-            Some(&["xclip", "-in", "-selection", "clipboard"][..]),
-            "Wayland's only under Wayland"
-        );
-        assert_eq!(
-            clipboard_tool(false, |tool| tool == "xsel"),
-            Some(&["xsel", "--input", "--clipboard"][..])
-        );
-        assert_eq!(clipboard_tool(false, |_| false), None);
     }
 }

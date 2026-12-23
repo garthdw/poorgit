@@ -11,13 +11,12 @@ path = "src/poorgit_renderer.rs"
 
 [dependencies]
 anyhow.workspace = true
-libc.workspace = true
 minijinja.workspace = true
 osc1717e.workspace = true
 poorgit-config.workspace = true
 poorgit-git.workspace = true
+poorgit-platform.workspace = true
 poorgit-term.workspace = true
-portable-pty.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

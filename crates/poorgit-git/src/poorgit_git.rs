@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
@@ -216,7 +215,7 @@ pub fn use_git(program: &str) -> Result<()> {
         // git runs in the repository, which a relative path would be looked for in.
         Path::new(program).is_absolute() && Path::new(program).is_file()
     } else {
-        on_path(program).is_some()
+        poorgit_platform::on_path(program).is_some()
     };
     anyhow::ensure!(
         found,
@@ -231,45 +230,9 @@ pub fn use_git(program: &str) -> Result<()> {
     Ok(())
 }
 
-/// The git to run: the one `use_git` chose, or the one on `PATH` or `in_place_of` it.
+/// The git to run: the one `use_git` chose, or the one found.
 pub fn git_program() -> &'static OsStr {
-    PROGRAM.get_or_init(|| {
-        let prefixes = ["/opt/homebrew", "/usr/local"];
-        in_place_of(on_path("git").as_deref(), prefixes.map(Path::new))
-            .unwrap_or_else(|| "git".into())
-    })
-}
-
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join(program))
-        .find(|path| path.is_file())
-}
-
-/// The git to run in place of the one at `on_path` where that is macOS's `/usr/bin/git`, which
-/// takes longer to find the real git than most commands take to run: Homebrew's, under one of
-/// `prefixes`, or the real one.
-fn in_place_of<'a>(
-    on_path: Option<&Path>,
-    prefixes: impl IntoIterator<Item = &'a Path>,
-) -> Option<OsString> {
-    if !cfg!(target_os = "macos") || on_path != Some(Path::new("/usr/bin/git")) {
-        return None;
-    }
-    let homebrew = prefixes
-        .into_iter()
-        .map(|prefix| prefix.join("opt/git/bin/git"))
-        .find(|git| git.is_file());
-    homebrew.map(Into::into).or_else(git_behind_shim)
-}
-
-fn git_behind_shim() -> Option<OsString> {
-    let found = Command::new("xcrun")
-        .args(["--find", "git"])
-        .output()
-        .ok()?;
-    let git = found.stdout.trim_end().to_os_str().ok()?;
-    (found.status.success() && Path::new(git).is_file()).then(|| git.to_owned())
+    PROGRAM.get_or_init(poorgit_platform::git::find)
 }
 
 /// A copy of a repository's index, for a command that mustn't change the real one, deleted when
@@ -666,9 +629,7 @@ impl Repo {
                 let path = format!("hooks/{event}");
                 let path = self.git_stdout(&["rev-parse", "--git-path", &path])?;
                 let path = self.workdir.join(path.trim().to_path()?);
-                Ok(std::fs::metadata(path).is_ok_and(|metadata| {
-                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-                }))
+                Ok(poorgit_platform::is_executable(&path))
             }
         }
     }
@@ -2207,35 +2168,6 @@ mod tests {
         std::fs::remove_dir_all(nested.join(".git"))?;
         std::os::unix::fs::symlink("nowhere", nested.join(".git"))?;
         assert!(repository_in(&nested).is_err(), "nor the one around it");
-        Ok(())
-    }
-
-    #[test]
-    fn runs_a_git_on_path_that_isnt_macos_shim() -> Result<()> {
-        let homebrew = tempfile::tempdir()?;
-        let git = homebrew.path().join("opt/git/bin/git");
-        std::fs::create_dir_all(git.parent().context("no directory")?)?;
-        std::fs::write(&git, "")?;
-        for on_path in [Some(Path::new("/nix/bin/git")), None] {
-            assert_eq!(in_place_of(on_path, [homebrew.path()]), None);
-        }
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn runs_homebrews_git_or_the_real_one_in_place_of_macos_shim() -> Result<()> {
-        let shim = Some(Path::new("/usr/bin/git"));
-        let homebrew = tempfile::tempdir()?;
-        let real = in_place_of(shim, [homebrew.path()]).context("no git")?;
-        assert_ne!(real, "/usr/bin/git");
-        assert!(Command::new(&real).arg("version").status()?.success());
-
-        let git = homebrew.path().join("opt/git/bin/git");
-        std::fs::create_dir_all(git.parent().context("no directory")?)?;
-        std::fs::write(&git, "")?;
-        let found = in_place_of(shim, [Path::new("/nowhere"), homebrew.path()]);
-        assert_eq!(found, Some(git.into()));
         Ok(())
     }
 

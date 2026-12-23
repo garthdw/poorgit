@@ -12,7 +12,7 @@ path = "src/poorgit_agents.rs"
 [dependencies]
 anyhow.workspace = true
 poorgit-claude.workspace = true
-poorgit-config.workspace = true
+poorgit-platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

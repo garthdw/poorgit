@@ -17,16 +17,10 @@ impl AppState {
     /// `state.yml` in `config_dir`, or without one in poorgit's directory under `$XDG_STATE_HOME`
     /// or the platform's state directory, as lazygit finds its own.
     pub fn path(config_dir: Option<&Path>) -> Option<PathBuf> {
-        if let Some(dir) = config_dir {
-            return Some(dir.join("state.yml"));
-        }
-        let state_home = std::env::var_os("XDG_STATE_HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
-            .or_else(dirs::state_dir)
-            // macOS and Windows have no state directory; lazygit's xdg library uses this one.
-            .or_else(dirs::data_local_dir)?;
-        Some(state_home.join("poorgit").join("state.yml"))
+        let dir = config_dir
+            .map(Path::to_path_buf)
+            .or_else(poorgit_platform::state_dir)?;
+        Some(dir.join("state.yml"))
     }
 
     /// Reads `path`, falling back to the defaults where it is missing or says nothing.
