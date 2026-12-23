@@ -12,8 +12,8 @@ use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
     AutoMerge, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer, Place, Remark,
-    RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, Thread, Threads, Verdict,
-    ViewedState,
+    RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, Thread, Threads,
+    Verdict, ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
@@ -57,8 +57,23 @@ struct Node {
     mergeable: MergeableState,
     auto_merge_request: Option<AutoMergeRequest>,
     stack_auto_merge_request: Option<AutoMergeRequest>,
+    stack: Option<ListedStack>,
+    stack_entry: Option<Position>,
     author: Option<Login>,
     reviews: Nodes<PendingReview>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedStack {
+    number: u64,
+    base_ref_name: String,
+    size: usize,
+}
+
+#[derive(Deserialize)]
+struct Position {
+    position: usize,
 }
 
 #[derive(Deserialize)]
@@ -307,7 +322,8 @@ impl Gh {
             &repo.web_domain,
             "stackAutoMergeRequest: autoMergeRequest(includeStack: true) {
           pullRequest { number }
-        }",
+        }
+        stack { number baseRefName size } stackEntry { position }",
             |stack_fields| {
                 format!(
                     "query($owner: String!, $repo: String!) {{
@@ -337,7 +353,16 @@ impl Gh {
                 author: login(node.author),
                 body: node.body,
                 base_ref_name: node.base_ref_name,
-                stacked_on: None,
+                based_on: None,
+                stack: node
+                    .stack
+                    .zip(node.stack_entry)
+                    .map(|(stack, own)| StackEntry {
+                        number: stack.number,
+                        base: stack.base_ref_name,
+                        position: own.position,
+                        size: stack.size,
+                    }),
                 base: node.base_ref_oid,
                 head: node.head_ref_oid,
                 conflicts: match node.mergeable {
@@ -363,13 +388,17 @@ impl Gh {
             .map(|it| (it.head_ref_name.clone(), it.number))
             .collect();
         for pull_request in &mut pull_requests {
-            pull_request.stacked_on = branches.get(&pull_request.base_ref_name).copied();
+            let base = &pull_request.base_ref_name;
+            // Only the lowest open one of a stack goes into the branch that the stack does.
+            if (pull_request.stack.as_ref()).is_none_or(|stack| stack.base == *base) {
+                pull_request.based_on = branches.get(base).copied();
+            }
         }
         Ok(pull_requests)
     }
 
-    /// The answer to the query that `query` makes with `stack_fields`, which ask about the
-    /// auto-merge of a stack, or without them on an older GitHub Enterprise Server, which has none.
+    /// The answer to the query that `query` makes with `stack_fields`, which ask about stacks, or
+    /// without them on an older GitHub Enterprise Server, which has none.
     fn graphql_of_stacks<T: DeserializeOwned>(
         &self,
         host: &str,
@@ -378,13 +407,7 @@ impl Gh {
         variables: &[(&str, &str)],
     ) -> Result<T> {
         match self.graphql(host, &query(stack_fields), variables) {
-            Err(error)
-                if error
-                    .to_string()
-                    .contains("doesn't accept argument 'includeStack'") =>
-            {
-                self.graphql(host, &query(""), variables)
-            }
+            Err(error) if has_no_stacks(&error) => self.graphql(host, &query(""), variables),
             answer => answer,
         }
     }
@@ -780,10 +803,6 @@ impl Gh {
             base_ref_name: String,
             entries: Nodes<Entry>,
         }
-        #[derive(Deserialize)]
-        struct Position {
-            position: usize,
-        }
         let found = self.graphql(
             &pull_request.repo.web_domain,
             "query($id: ID!) {
@@ -797,10 +816,7 @@ impl Gh {
             &[("id", &pull_request.id)],
         );
         let Data { node } = match found {
-            // An older GitHub Enterprise Server, where nothing is in a stack.
-            Err(error) if error.to_string().contains("Field 'stack' doesn't exist") => {
-                return Ok(None);
-            }
+            Err(error) if has_no_stacks(&error) => return Ok(None),
             found => found?,
         };
         let (Some(stack), Some(own)) = (node.stack, node.stack_entry) else {
@@ -1166,6 +1182,17 @@ fn has_become_ready(error: &anyhow::Error) -> bool {
     .any(|refusal| error.contains(refusal))
 }
 
+/// Whether `error` is that of an older GitHub Enterprise Server asked about stacks.
+fn has_no_stacks(error: &anyhow::Error) -> bool {
+    let error = error.to_string();
+    [
+        "Field 'stack' doesn't exist",
+        "doesn't accept argument 'includeStack'",
+    ]
+    .iter()
+    .any(|refusal| error.contains(refusal))
+}
+
 fn cant_turn_off(number: u64) -> String {
     format!("GitHub merges #{number} once it is ready, and doesn't let you turn that off")
 }
@@ -1252,7 +1279,8 @@ JSON"#,
             author: "contributor".into(),
             body: "Adds it.".into(),
             base_ref_name: "main".into(),
-            stacked_on: None,
+            based_on: None,
+            stack: None,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(true),
@@ -1274,7 +1302,8 @@ JSON"#,
             author: String::new(),
             body: String::new(),
             base_ref_name: "feature".into(),
-            stacked_on: None,
+            based_on: None,
+            stack: None,
             head: "other".into(),
             conflicts: None,
             auto_merge: false,
@@ -1286,22 +1315,31 @@ JSON"#,
     }
 
     #[test]
-    fn finds_which_pull_request_each_is_stacked_on() -> Result<()> {
-        let node = |number: u64, owner: &str, head: &str, base: &str| {
+    fn finds_which_pull_request_each_is_based_on() -> Result<()> {
+        let node = |number: u64, owner: &str, head: &str, base: &str, stack: &str| {
             format!(
                 r#"{{"id": "PR", "number": {number}, "title": "", "headRefName": "{head}",
                     "state": "OPEN", "isDraft": false, "url": "", "headRef": null,
                     "headRepositoryOwner": {{"login": "{owner}"}}, "body": "",
                     "baseRefName": "{base}", "baseRefOid": "", "headRefOid": "", "author": null,
-                    "mergeable": "MERGEABLE", "autoMergeRequest": null, "reviews": {{"nodes": []}}}}"#
+                    "mergeable": "MERGEABLE", "autoMergeRequest": null, {stack}
+                    "reviews": {{"nodes": []}}}}"#
+            )
+        };
+        let stacked = |position: usize| {
+            format!(
+                r#""stack": {{"number": 9, "baseRefName": "top", "size": 2}},
+                    "stackEntry": {{"position": {position}}},"#
             )
         };
         let nodes = [
-            node(5, "me", "main", "release"),
-            node(4, "me", "top", "bottom"),
-            node(3, "fork", "bottom", "main"),
-            node(2, "me", "bottom", "main"),
-            node(1, "me", "other", "merged"),
+            node(7, "me", "second", "first", &stacked(2)),
+            node(6, "me", "first", "top", &stacked(1)),
+            node(5, "me", "main", "release", ""),
+            node(4, "me", "top", "bottom", ""),
+            node(3, "fork", "bottom", "main", ""),
+            node(2, "me", "bottom", "main", ""),
+            node(1, "me", "other", "merged", ""),
         ];
         let dir = tempfile::tempdir()?;
         let gh = fake_gh(
@@ -1317,11 +1355,19 @@ JSON"#,
         )?;
         let repo = HostedRepo::of_remote("git@github.com:me/repo.git", &BTreeMap::new())?;
         let found = gh.reviewable(&repo)?;
-        let stacked: Vec<_> = found
+        let based: Vec<_> = found
             .iter()
-            .filter_map(|it| Some((it.summary.number, it.stacked_on?)))
+            .filter_map(|it| Some((it.summary.number, it.based_on?)))
             .collect();
-        assert_eq!(stacked, [(4, 2)]);
+        assert_eq!(based, [(6, 4), (4, 2)], "but not #7, in a stack with #6");
+        let entry = |position| StackEntry {
+            number: 9,
+            base: "top".into(),
+            position,
+            size: 2,
+        };
+        let stacks: Vec<_> = found.into_iter().filter_map(|it| it.stack).collect();
+        assert_eq!(stacks, [entry(2), entry(1)]);
         Ok(())
     }
 
@@ -1342,7 +1388,8 @@ JSON"#,
             author: "contributor".into(),
             body: String::new(),
             base_ref_name: "main".into(),
-            stacked_on: None,
+            based_on: None,
+            stack: None,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(false),
@@ -1738,17 +1785,19 @@ esac"#,
     }
 
     #[test]
-    fn asks_an_older_server_nothing_of_a_stacks_auto_merge() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let gh = fake_gh(
-            dir.path(),
-            r#"case "$*" in
-  *includeStack*)
-    echo "gh: Field 'autoMergeRequest' doesn't accept argument 'includeStack'" >&2; exit 1 ;;
+    fn asks_an_older_server_nothing_of_stacks() -> Result<()> {
+        for error in [
+            "Field 'autoMergeRequest' doesn't accept argument 'includeStack'",
+            "Field 'stack' doesn't exist on type 'PullRequest'",
+        ] {
+            let dir = tempfile::tempdir()?;
+            let script = r#"case "$*" in
+  *includeStack*|*stackEntry*) echo "gh: ERROR" >&2; exit 1 ;;
   *) echo '{"data": {"repository": {"defaultBranchRef": null, "pullRequests": {"nodes": []}}}}' ;;
-esac"#,
-        )?;
-        assert_eq!(gh.reviewable(&reviewed()?.repo)?, []);
+esac"#;
+            let gh = fake_gh(dir.path(), &script.replace("ERROR", error))?;
+            assert_eq!(gh.reviewable(&reviewed()?.repo)?, [], "{error}");
+        }
         Ok(())
     }
 

@@ -47,7 +47,7 @@ In the diff of a pushed commit, `G` opens the pull request at the selected line.
 
 With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 50 most recently updated open pull requests. Press `3` to focus the branches panel, then `[` to switch to the tab.
 
-Select a pull request to see its description, and the branch it goes into, such as `my-fix → main`. Press `<enter>` to open its files, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
+Select a pull request to see its description, and the branch it goes into, such as `my-fix → main`. For one in a stack, it also gives its position there and the branch that the stack goes into. Press `<enter>` to open its files, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
 
 poorgit formats descriptions and comments as GitHub does. Click a link to open it. Ghostty and kitty also show images, but not inside tmux, Zellij or screen. Other terminals show an image's description, as do videos and SVG images in any terminal. Click an image or its description to open it in the browser.
 
@@ -55,7 +55,21 @@ In the list, the main panel has tabs for the description, the whole diff and the
 
 The marks are those of [your branches' pull requests](#see-your-pull-requests). A pull request that has conflicts with the branch it goes into says `conflicts` in red before its title. After a push or a merge, GitHub needs a few seconds to find them. One set to [merge when it is ready](#merge-it-when-it-is-ready) says `auto-merge` before its title.
 
-A pull request that goes into the branch of another open one is listed under it, with a `└`. Review and merge such a stack from its first row down.
+The list groups pull requests that build on each other:
+
+```text
+┌✓ #7 Add parser
+│✓ #8 Use parser
+└✓ #9 Remove old parser
+ ↳✓ #10 on #7 Tidy up
+✓ #11 Fix crash
+↳✓ #12 Test the crash
+```
+
+- **A line joins a GitHub [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs)**, from the lowest pull request to the highest. When you merge one, the open ones above it in the list merge too, all into the branch that the stack goes into.
+- **`↳` marks a pull request based on another's branch** that isn't in a stack with it. It merges alone, into that branch. Where the rest of a stack comes between the two, it names the other one, such as `on #7`.
+
+Review either from its first row down. The list shows neither mark while you filter it.
 
 Press `R` to load the list again, or `/` to filter it by title, author or number.
 
@@ -164,7 +178,9 @@ If the repository allows several ways to merge, choose one:
 
 Then edit the commit's message, which starts as the one that GitHub suggests. The first line is the summary, and the rest is the description. The box's title shows the checks if they haven't all passed. Press `<cmd+enter>` or `<ctrl+s>` to merge, or `<esc>` to close the box without merging.
 
-A pull request in a [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) merges together with the open ones under it, into the branch that the stack goes into. poorgit names them all and asks you to confirm. GitHub writes the messages of their commits.
+A pull request in a [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) merges together with the open ones that it builds on, into the branch that the stack goes into. poorgit names them all and asks you to confirm. GitHub writes the messages of their commits.
+
+A pull request that is only based on another's branch merges into that branch, and not the default one. The title says so, such as `Merge #12 into fix-crash (the branch of #11)`. To get it into the default branch, merge the other one first.
 
 poorgit only merges the commits that you have loaded. If there are newer ones, press `R` to see them first. Whether the pull request's branch is deleted afterwards is up to the repository's settings on GitHub.
 
