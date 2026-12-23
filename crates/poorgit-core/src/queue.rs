@@ -1,5 +1,5 @@
-//! The order in which changes to a repository start, which may run at once, and which are cancelled
-//! when one fails.
+//! The order in which changes to a repository start, which may run at once, which are cancelled when
+//! one fails, and how all wait while one asks the user something.
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -7,7 +7,7 @@ use poorgit_git::{Reset, undo};
 
 use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
-use crate::session::Change;
+use crate::session::{Cancelled, Change};
 use crate::staging::DiscardOp;
 use crate::sync::SyncOp;
 
@@ -254,7 +254,7 @@ impl Touched {
 }
 
 /// A change that `Queue::start` gave.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Running {
     lane: Lane,
     touched: Touched,
@@ -269,6 +269,18 @@ pub(crate) struct Queue {
     running: Vec<Lane>,
     /// What is to be checked out once those running are done.
     checked_out: Branches,
+    /// Changes that stopped to ask the user something. None starts until each is answered.
+    asking: Vec<Asking>,
+    /// How many have asked, to number the next.
+    asked: u64,
+}
+
+#[derive(Debug)]
+struct Asking {
+    question: u64,
+    /// The change that asks, by `Change::action`.
+    action: &'static str,
+    running: Running,
 }
 
 impl Queue {
@@ -338,7 +350,43 @@ impl Queue {
     }
 
     fn may_start(&self, lane: Lane) -> bool {
-        self.running.is_empty() || (lane == Lane::Local && self.running == [Lane::Remote])
+        self.asking.is_empty()
+            && (self.running.is_empty() || (lane == Lane::Local && self.running == [Lane::Remote]))
+    }
+
+    /// Holds the changes waiting until the user answers what `running` stopped to ask, giving the
+    /// question's number, or `None` with nothing to hold.
+    pub(crate) fn hold(&mut self, running: &Running, action: &'static str) -> Option<u64> {
+        if self.waiting.is_empty() {
+            return None;
+        }
+        self.asked += 1;
+        self.asking.push(Asking {
+            question: self.asked,
+            action,
+            running: running.clone(),
+        });
+        Some(self.asked)
+    }
+
+    /// Has `change` start first, as the answer to `question`.
+    pub(crate) fn answer(&mut self, question: u64, change: Change) {
+        self.asking.retain(|asking| asking.question != question);
+        self.waiting.push_front((Lane::of(&change), change));
+    }
+
+    /// Lets those waiting go on without the change that asked `question`, but for those that
+    /// depend on it, which it takes out.
+    pub(crate) fn decline(&mut self, question: u64) -> Option<Cancelled> {
+        let index = (self.asking.iter()).position(|asking| asking.question == question)?;
+        let Asking {
+            action, running, ..
+        } = self.asking.remove(index);
+        let changes = self.cancel_after(&running);
+        (!changes.is_empty()).then_some(Cancelled {
+            after: action,
+            changes,
+        })
     }
 
     /// Forgets `done`, whose lane says which it is: no two of the same lane run at once.
@@ -535,6 +583,52 @@ mod tests {
             op: op("hash".into()),
             accepted: Vec::new(),
         }
+    }
+
+    /// A queue where checking out `other` asks something, with a commit and pushes waiting.
+    fn asking() -> (Queue, u64) {
+        let mut queue = Queue::default();
+        queue.push(checkout("other"));
+        queue.push(Change::Commit(CommitOp::Amend));
+        queue.push(push("main"));
+        queue.push(push("other"));
+        let running = start(&mut queue).expect("nothing runs");
+        let question = queue.hold(&running, "Checkout branch").expect("some wait");
+        queue.finish(&running);
+        assert!(start(&mut queue).is_none(), "held");
+        assert_eq!(queue.waiting(), ["Amend commit", "Push", "Push"]);
+        (queue, question)
+    }
+
+    #[test]
+    fn starts_an_answer_before_what_waited_for_it() {
+        let (mut queue, question) = asking();
+        queue.answer(question, checkout("other"));
+        let next = queue.start(Branches::default).map(|(_, change)| change);
+        assert_eq!(next, Some(checkout("other")));
+        assert_eq!(queue.waiting(), ["Amend commit", "Push", "Push"]);
+    }
+
+    #[test]
+    fn goes_on_without_what_depends_on_a_question_declined() {
+        let (mut queue, question) = asking();
+        assert_eq!(
+            queue.decline(question),
+            Some(Cancelled {
+                after: "Checkout branch",
+                changes: vec![Change::Commit(CommitOp::Amend), push("other")],
+            })
+        );
+        assert_eq!(queue.decline(question), None, "it is no longer asked");
+        let next = queue.start(Branches::default).map(|(_, change)| change);
+        assert_eq!(next, Some(push("main")));
+    }
+
+    #[test]
+    fn holds_nothing_with_nothing_waiting() {
+        let mut queue = queue(&[Lane::Local]);
+        let running = start(&mut queue).expect("nothing runs");
+        assert_eq!(queue.hold(&running, "Stage all files"), None);
     }
 
     #[test]

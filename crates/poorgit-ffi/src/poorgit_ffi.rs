@@ -1444,6 +1444,15 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
     if matches!(event, Event::QueueChanged(_)) {
         return Answer::default();
     }
+    // Nor can it ask the user this yet.
+    if let Event::Asked { question, event } = event {
+        let mut answer = answer_event(*event, state);
+        answer.commands.push(Command::Answer {
+            question,
+            change: None,
+        });
+        return answer;
+    }
     let mut guard = lock(state);
     match event {
         // There is nothing to ask the user with, and git waits for an answer. It fails without.
@@ -2461,6 +2470,26 @@ mod tests {
 
     fn state() -> Mutex<BridgeState> {
         Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), false))
+    }
+
+    #[test]
+    fn declines_what_it_cannot_ask() {
+        let asked = Event::Asked {
+            question: 7,
+            event: Box::new(Event::BranchDone {
+                op: BranchOp::Checkout("gone".into()),
+                result: Err(BranchFailure::NotFound),
+            }),
+        };
+        let answer = answer_event(asked, &state());
+        assert!(matches!(answer.event, Some(FfiEvent::BranchDone { .. })));
+        assert!(matches!(
+            answer.commands[..],
+            [Command::Answer {
+                question: 7,
+                change: None
+            }]
+        ));
     }
 
     pub(crate) fn refreshed(head: &str, files: Vec<File>) -> Event {
