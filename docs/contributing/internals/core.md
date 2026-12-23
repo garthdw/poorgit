@@ -62,6 +62,8 @@ Whatever changes the repository is a `Change`, sent as `Command::Change`. No oth
 
 Changes start in the order they are sent, each once the event of the one before is out (`poorgit_core::queue`). Only one kind runs beside another: a change to the working tree, the index, the stash or what is checked out may start while a fetch, a push or a deletion on a remote is running, as a push can take minutes in its `pre-push` hook. Nothing overtakes a change that waits, or a commit could end up in a push queued before it. `Lane::of` says which kind each change is. A change that fails doesn't stop those after it.
 
+`QueueChanged` lists the changes that can't start yet by `Change::action`, whenever that list changes. The TUI's footer shows the first and how many follow, such as `Queued: Push and 2 more`, once they have waited 300 ms. The desktop app doesn't show it yet.
+
 A pull names the branch it is for, and is refused if another is checked out by the time it runs. The background fetch isn't queued. Quitting waits for every change already sent.
 
 | Change | Event |

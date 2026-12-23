@@ -111,8 +111,8 @@ impl CommandLog {
         }
     }
 
-    pub fn action(&mut self, action: String) {
-        self.entries.push(Entry::Action(action));
+    pub fn action(&mut self, action: &str) {
+        self.entries.push(Entry::Action(action.to_owned()));
     }
 
     pub fn log(&mut self, logged: Logged) {

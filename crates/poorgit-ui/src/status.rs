@@ -2,8 +2,9 @@
 //! spinner, and toasts that pass after a few seconds. What is under way on items of a list shows
 //! on them instead, as lazygit's inline statuses.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
@@ -44,10 +45,17 @@ pub enum Kind {
     ErrorToast,
 }
 
+/// How long changes wait before the footer says so, as most start sooner than it could be read.
+const QUEUED_DELAY: Duration = Duration::from_millis(300);
+
 #[derive(Debug, Default)]
 pub struct Statuses {
     list: Vec<Status>,
     next_id: u64,
+    /// The changes that wait for those before them, the next first.
+    queued: Vec<&'static str>,
+    /// When changes last began to wait.
+    queued_at: Option<Instant>,
 }
 
 impl Statuses {
@@ -93,10 +101,41 @@ impl Statuses {
         self.list.retain(|status| status.id != id);
     }
 
-    /// The one shown: the newest. lazygit shows the oldest of its queue, which leaves the
-    /// first of a quick run of toasts, such as cycling through renderers, naming the wrong one.
-    pub fn shown(&self) -> Option<&Status> {
-        self.list.iter().rev().find(|status| !status.inline)
+    /// What shows in the footer at `now`: the newest. lazygit shows the oldest of its queue, which
+    /// leaves the first of a quick run of toasts, such as cycling through renderers, naming the
+    /// wrong one. What is queued shows over what is under way, which may be one of those queued,
+    /// but not over a toast, which soon passes.
+    pub fn shown(&self, now: Instant) -> Option<(Cow<'_, str>, Kind)> {
+        let newest = self.list.iter().rev().find(|status| !status.inline);
+        let toast = newest.filter(|status| status.kind != Kind::Waiting);
+        if toast.is_none()
+            && let Some(queued) = self.queued(now)
+        {
+            return Some((queued.into(), Kind::Waiting));
+        }
+        newest.map(|status| (status.message.as_str().into(), status.kind))
+    }
+
+    /// Takes in which changes `wait` for those before them, the next first.
+    pub fn queue(&mut self, waiting: Vec<&'static str>) {
+        if waiting.is_empty() {
+            self.queued_at = None;
+        } else {
+            self.queued_at.get_or_insert_with(Instant::now);
+        }
+        self.queued = waiting;
+    }
+
+    /// What has waited long enough by `now` to say so.
+    fn queued(&self, now: Instant) -> Option<String> {
+        if now.saturating_duration_since(self.queued_at?) < QUEUED_DELAY {
+            return None;
+        }
+        let (next, more) = self.queued.split_first()?;
+        Some(match more.len() {
+            0 => format!("Queued: {next}"),
+            more => format!("Queued: {next} and {more} more"),
+        })
     }
 
     /// What is under way, shown on `item`.
@@ -109,7 +148,7 @@ impl Statuses {
 
     /// Whether something is under way, for the spinner to turn.
     pub fn waiting(&self) -> bool {
-        self.list.iter().any(|status| status.kind == Kind::Waiting)
+        !self.queued.is_empty() || self.list.iter().any(|status| status.kind == Kind::Waiting)
     }
 
     fn add(&mut self, message: String, kind: Kind, items: Vec<Item>, inline: bool) -> u64 {
@@ -131,8 +170,12 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    fn shown(statuses: &Statuses) -> Option<&str> {
-        statuses.shown().map(|status| status.message.as_str())
+    fn shown(statuses: &Statuses) -> Option<Cow<'_, str>> {
+        shown_at(statuses, Instant::now())
+    }
+
+    fn shown_at(statuses: &Statuses, now: Instant) -> Option<Cow<'_, str>> {
+        statuses.shown(now).map(|(message, _)| message)
     }
 
     #[test]
@@ -141,9 +184,9 @@ mod tests {
         statuses.start("Pushing");
         let (toast, after) = statuses.toast("Diff renderer: delta".into(), Kind::Toast);
         assert_eq!(after, Duration::from_secs(2));
-        assert_eq!(shown(&statuses), Some("Diff renderer: delta"));
+        assert_eq!(shown(&statuses).as_deref(), Some("Diff renderer: delta"));
         statuses.expire(toast);
-        assert_eq!(shown(&statuses), Some("Pushing"));
+        assert_eq!(shown(&statuses).as_deref(), Some("Pushing"));
         assert!(statuses.waiting());
         statuses.stop("Pushing");
         assert_eq!(shown(&statuses), None);
@@ -153,12 +196,34 @@ mod tests {
     }
 
     #[test]
+    fn says_what_is_queued_once_it_has_waited() {
+        let mut statuses = Statuses::default();
+        let later = |statuses: &Statuses| {
+            shown_at(statuses, Instant::now() + QUEUED_DELAY).map(Cow::into_owned)
+        };
+        statuses.queue(vec!["Push"]);
+        assert_eq!(shown(&statuses), None, "not at once");
+        assert!(statuses.waiting(), "for it to be drawn in a moment");
+        assert_eq!(later(&statuses).as_deref(), Some("Queued: Push"));
+        statuses.queue(vec!["Push", "Commit", "Fetch"]);
+        statuses.start("Committing");
+        assert_eq!(later(&statuses).as_deref(), Some("Queued: Push and 2 more"));
+        statuses.toast("Copied".into(), Kind::Toast);
+        assert_eq!(later(&statuses).as_deref(), Some("Copied"));
+
+        statuses.queue(Vec::new());
+        statuses.stop("Committing");
+        assert_eq!(later(&statuses).as_deref(), Some("Copied"));
+        assert!(!statuses.waiting());
+    }
+
+    #[test]
     fn shows_on_its_items_in_place_of_the_footer() {
         let mut statuses = Statuses::default();
         let main = Item::Branch("main".into());
         statuses.start("Fetching");
         statuses.start_on("Pushing", vec![main.clone()], true);
-        assert_eq!(shown(&statuses), Some("Fetching"));
+        assert_eq!(shown(&statuses).as_deref(), Some("Fetching"));
         assert_eq!(statuses.on(&main), Some("Pushing"));
         assert_eq!(statuses.on(&Item::Branch("topic".into())), None);
         statuses.stop("Fetching");
@@ -177,7 +242,11 @@ mod tests {
         statuses.start_on("Deleting", vec![v1.clone()], true);
         statuses.stop_on("Deleting", std::slice::from_ref(&v1));
         assert_eq!(statuses.on(&v1), None);
-        assert_eq!(shown(&statuses), Some("Deleting"), "main's, in the footer");
+        assert_eq!(
+            shown(&statuses).as_deref(),
+            Some("Deleting"),
+            "main's, in the footer"
+        );
         statuses.stop_on("Deleting", &[main]);
         assert!(!statuses.waiting());
     }

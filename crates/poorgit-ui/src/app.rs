@@ -1331,7 +1331,7 @@ impl App {
             if let Effect::Core(command) = effect
                 && let Some(action) = command_log::action(command)
             {
-                self.command_log.action(action.into());
+                self.command_log.action(action);
             }
         }
         effects
@@ -1457,7 +1457,8 @@ impl App {
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
             Message::CheckConflicts => return self.check_conflicts(),
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
-            Message::Core(Event::Started(action)) => self.command_log.action(action.into()),
+            Message::Core(Event::Started(action)) => self.command_log.action(action),
+            Message::Core(Event::QueueChanged(waiting)) => self.statuses.queue(waiting),
             Message::Core(Event::PullRequestsCached(cached)) => {
                 let matched = cached.and_then(|cached| {
                     let (branches, remotes) = (&self.branches.items, &self.remotes.items);
@@ -12523,7 +12524,8 @@ pub mod tests {
 
     /// The status shown before the key hints.
     fn shown_status(app: &App) -> Option<String> {
-        app.statuses.shown().map(|status| status.message.clone())
+        let shown = app.statuses.shown(std::time::Instant::now());
+        shown.map(|(message, _)| message.into_owned())
     }
 
     fn rows(count: usize, text: &str) -> Vec<Row> {
@@ -15087,7 +15089,7 @@ diff --git a/file1 b/file1
                 effects = key(&mut app, label);
             }
             assert_eq!(
-                app.statuses.shown().map(|status| status.message.clone()),
+                shown_status(&app),
                 Some(format!("Changed diff context size to {context}"))
             );
             assert!(
@@ -18204,7 +18206,7 @@ diff --git a/file1 b/file1
             result: Ok(()),
         });
         assert_eq!(
-            app.statuses.shown().map(|status| status.message.as_str()),
+            shown_status(&app).as_deref(),
             Some("Pull request URL copied to clipboard")
         );
         assert!(matches!(effects[..], [Effect::ExpireStatus { .. }]));
@@ -18734,10 +18736,12 @@ diff --git a/file1 b/file1
     }
 
     fn assert_all_viewed(app: &App) {
-        let shown = app.statuses.shown();
         assert_eq!(
-            shown.map(|status| (status.message.as_str(), status.kind)),
-            Some(("You have viewed every file", status::Kind::SuccessToast))
+            app.statuses.shown(std::time::Instant::now()),
+            Some((
+                "You have viewed every file".into(),
+                status::Kind::SuccessToast
+            ))
         );
         assert_eq!(app.notice, None);
     }
@@ -26694,7 +26698,7 @@ index 1111111..2222222 100644
             result: Ok(()),
         });
         assert_eq!(
-            app.statuses.shown().map(|status| status.message.as_str()),
+            shown_status(&app).as_deref(),
             Some("Patch copied to clipboard")
         );
         assert!(matches!(effects[..], [Effect::ExpireStatus { .. }]));
