@@ -4493,6 +4493,56 @@ mod tests {
     }
 
     #[test]
+    fn pushes_to_an_upstream_of_another_name_only_as_git_would() -> Result<()> {
+        let (upstream, local) = pushed_feature(|_| Ok(()))?;
+        local.git(&["branch", "-q", "--no-track", "topic"])?;
+        local.git(&["branch", "-q", "--set-upstream-to=origin/main", "topic"])?;
+        let main = || git(upstream.path(), &["log", "-1", "--format=%s", "main"]);
+        let push = |setting: Option<&str>| {
+            if let Some(setting) = setting {
+                local.git(&["config", "push.default", setting])?;
+            }
+            Repo::open(local.path())?
+                .push("topic", None, &PushTarget::Upstream)?
+                .run(|_| None)
+        };
+        for setting in [None, Some("simple"), Some("matching"), Some("nothing")] {
+            let refused = push(setting).map_err(|error| error.to_string());
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| error.starts_with("Cannot push 'topic' to 'origin/main'")),
+                "{setting:?}: {refused:?}"
+            );
+            assert_eq!(main()?.trim(), "one", "{setting:?}");
+        }
+        assert_eq!(push(Some("upstream"))?, None);
+        assert_eq!(main()?.trim(), "three");
+        Ok(())
+    }
+
+    #[test]
+    fn offers_to_force_no_push_that_git_would_refuse() -> Result<()> {
+        let (_upstream, local) = pushed_feature(|_| Ok(()))?;
+        local.git(&["branch", "-q", "--no-track", "topic", "main"])?;
+        local.git(&["branch", "-q", "--set-upstream-to=origin/feature", "topic"])?;
+        let replaces = || -> Result<Option<String>> {
+            let repo = Repo::open(local.path())?;
+            let topic = repo
+                .branches(&repo.refs()?)?
+                .into_iter()
+                .find(|branch| branch.name == "topic");
+            let upstream = topic.and_then(|topic| topic.upstream);
+            let upstream = upstream.context("no upstream")?;
+            Ok(upstream.push_replaces.map(|tip| tip.of.branch))
+        };
+        assert_eq!(replaces()?, None);
+        local.git(&["config", "push.default", "upstream"])?;
+        assert_eq!(replaces()?.as_deref(), Some("refs/heads/feature"));
+        Ok(())
+    }
+
+    #[test]
     fn reads_config_changed_since_opening_once_reopened() -> Result<()> {
         let scratch = Scratch::new(&[])?;
         scratch.write("dir/a", "a")?;
