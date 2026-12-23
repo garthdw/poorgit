@@ -974,6 +974,14 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), terminal_requests.recv()).await
         });
         assert!(matches!(asked, Ok(Some(_))), "{asked:?}");
+        let started = receiver.try_recv();
+        assert!(
+            matches!(
+                started,
+                Ok((_, Message::Core(CoreEvent::Started("Commit"))))
+            ),
+            "{started:?}"
+        );
         runner.run(Effect::Edit {
             paths: vec!["file1".into()],
             line: None,
@@ -1255,7 +1263,7 @@ mod tests {
             let message = loop {
                 let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
                 match message.await?.context("the runner went away")? {
-                    (_, Message::Core(CoreEvent::Refreshed(_))) => {}
+                    (_, Message::Core(CoreEvent::Refreshed(_) | CoreEvent::Started(_))) => {}
                     (_, message) => break message,
                 }
             };

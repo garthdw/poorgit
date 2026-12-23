@@ -47,7 +47,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::Config;
 use crate::autoscroll::{Autoscroll, Tick};
 use crate::branches::{self, BranchColors, BranchLook};
-use crate::command_log::{self, CommandLog};
+use crate::command_log::CommandLog;
 use crate::commits;
 use crate::consumers::{ConsumersPopup, ConsumersRequest, Outcome};
 use crate::diffstat;
@@ -1326,13 +1326,6 @@ impl App {
         }
         if self.pictures.cell.is_some() {
             effects.extend(self.load_pictures());
-        }
-        for effect in &effects {
-            if let Effect::Core(command) = effect
-                && let Some(action) = command_log::action(command)
-            {
-                self.command_log.action(action);
-            }
         }
         effects
     }
@@ -6936,7 +6929,10 @@ impl App {
                 self.patch = None;
                 return self.show_selected_diff();
             }
-            PatchAction::Copy => return vec![Effect::Core(Command::BuildPatch(patch.clone()))],
+            PatchAction::Copy => {
+                self.command_log.action("Copy patch to clipboard");
+                return vec![Effect::Core(Command::BuildPatch(patch.clone()))];
+            }
             PatchAction::Apply { reverse } => {
                 let stage: Vec<String> = self
                     .files
@@ -18244,7 +18240,7 @@ diff --git a/file1 b/file1
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                command_log::Entry::Command(command) => Some(command.as_str()),
+                crate::command_log::Entry::Command(command) => Some(command.as_str()),
                 _ => None,
             })
             .collect()
@@ -22197,16 +22193,9 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b"M ", "a")]);
         key(&mut app, "A");
         key(&mut app, "<enter>");
+        assert_eq!(last_action(&app), None, "it may wait before it starts");
+        app.update(Message::Core(Event::Started("Amend commit")));
         assert_eq!(last_action(&app).as_deref(), Some("Amend commit"));
-        let mut app = commits_panel(4);
-        let effects = key(&mut app, "<c-j>");
-        assert!(matches!(
-            effects[..],
-            [Effect::Core(Command::Change(Change::Rebase { .. }))]
-        ));
-        assert_eq!(last_action(&app), None, "it may ask before it starts");
-        app.update(Message::Core(Event::Started("Move commit down")));
-        assert_eq!(last_action(&app).as_deref(), Some("Move commit down"));
     }
 
     #[test]
@@ -24803,7 +24792,7 @@ diff --git a/file1 b/file1
             !app.command_log
                 .entries
                 .iter()
-                .any(|entry| matches!(entry, command_log::Entry::Action(_))),
+                .any(|entry| matches!(entry, crate::command_log::Entry::Action(_))),
             "only once it starts discarding"
         );
     }

@@ -54,7 +54,7 @@ A callback, rather than a channel, lets each frontend choose where events go. Th
 
 The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its panels.
 
-`Started` carries the action as lazygit's command log words it, such as `Apply patch`, for the TUI to show in its command log above the git commands that follow.
+`Started` says that a change is being made, by `Change::action`, which words it as lazygit's command log does, such as `Apply patch`. The TUI shows it in its command log above the git commands that follow, and the desktop app in its status until the change's own event.
 
 ## Changes
 
@@ -65,6 +65,8 @@ Changes start in the order they are sent, each once the event of the one before 
 `QueueChanged` lists the changes that can't start yet by `Change::action`, whenever that list changes. The TUI's footer shows the first and how many follow, such as `Queued: Push and 2 more`, once they have waited 300 ms. The desktop app doesn't show it yet.
 
 A pull names the branch it is for, and is refused if another is checked out by the time it runs. The background fetch isn't queued. Quitting waits for every change already sent.
+
+Every change starts with `Started`, but for a `Commit` with `RewordInEditor`, whose rebase has said so already. One that may stop to ask, or says which of two things it does, sends it only once it knows, as the table says.
 
 | Change | Event |
 | --- | --- |

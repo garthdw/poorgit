@@ -17,7 +17,7 @@ Reads aren't logged, as lazygit runs its reads `DontLog`: a refresh would bury t
 
 What a fetch, pull or push prints goes under its command as it prints it, after a magenta `Git output:`, as lazygit's `getCmdWriter` streams it; so does a commit's, as lazygit's `StreamOutput` has it (`GitCommand::streams_output`). It is logged a line at a time, so that an answer to a question for credentials is masked whole, and each line shows as last overwritten after a carriage return, as git's progress lines are.
 
-Above the commands of each action goes its label in yellow, worded as lazygit's `Actions` word it, such as `Commit` or `Move commit down`, as lazygit's `LogAction` writes it. `App::update` labels each effect it gives that runs git (`command_log::action`), so that the label comes before the commands the effect runs. Staging lines of a diff is lazygit's `Apply patch`, and a step of what is under way its `Merge/Rebase: continue`.
+Above the commands of each action goes its label in yellow, worded as lazygit's `Actions` word it, such as `Commit` or `Move commit down`, as lazygit's `LogAction` writes it. The core gives the label with `Started` as it starts each change, just before the commands that make it, so a change that waits in [the queue](core.md#changes) is labelled only once its turn comes. What a fetch or push prints can still end up under the label of a commit or checkout made while it runs. Staging lines of a diff is lazygit's `Apply patch`, and a step of what is under way its `Merge/Rebase: continue`.
 
 ## The window
 
