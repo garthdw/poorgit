@@ -17907,6 +17907,7 @@ diff --git a/file1 b/file1
             summary: fetched_pull_request("topic", "fork", number),
             author: "contributor".into(),
             body: String::new(),
+            base_ref_name: "main".into(),
             base: "base".into(),
             head: format!("head{number}"),
             pending: 0,

@@ -2974,6 +2974,7 @@ mod tests {
             },
             author: "me".into(),
             body: String::new(),
+            base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
             pending: 1,

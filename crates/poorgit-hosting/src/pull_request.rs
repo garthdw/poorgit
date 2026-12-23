@@ -74,7 +74,9 @@ pub struct Reviewable {
     pub author: String,
     /// Its description, as Markdown.
     pub body: String,
-    /// The tip of the branch it goes into.
+    /// The branch it goes into.
+    pub base_ref_name: String,
+    /// That branch's tip.
     pub base: String,
     pub head: String,
     /// How many comments the user's pending review of it has.

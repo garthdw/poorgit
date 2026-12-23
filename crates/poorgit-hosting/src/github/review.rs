@@ -39,6 +39,7 @@ struct Node {
     pull_request: github::Node,
     id: String,
     body: String,
+    base_ref_name: String,
     base_ref_oid: String,
     head_ref_oid: String,
     author: Option<Login>,
@@ -204,7 +205,7 @@ impl Gh {
   repository(owner: $owner, name: $repo) {{
     pullRequests(first: 50, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{
-        {NODE_FIELDS} id body baseRefOid headRefOid author {{ login }}
+        {NODE_FIELDS} id body baseRefName baseRefOid headRefOid author {{ login }}
         reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}
       }}
     }}
@@ -221,6 +222,7 @@ impl Gh {
                 summary: node.pull_request.into(),
                 author: login(node.author),
                 body: node.body,
+                base_ref_name: node.base_ref_name,
                 base: node.base_ref_oid,
                 head: node.head_ref_oid,
                 pending: node
@@ -683,13 +685,13 @@ mod tests {
    "state": "OPEN", "isDraft": false, "url": "https://github.com/me/repo/pull/2",
    "headRef": {"target": {"statusCheckRollup": {"state": "SUCCESS"}}},
    "headRepositoryOwner": {"login": "contributor"},
-   "body": "Adds it.", "baseRefOid": "base", "headRefOid": "head",
+   "body": "Adds it.", "baseRefName": "main", "baseRefOid": "base", "headRefOid": "head",
    "author": {"login": "contributor"},
    "reviews": {"nodes": [{"comments": {"totalCount": 3}}]}},
   {"id": "PR_1", "number": 1, "title": "Draft", "headRefName": "draft",
    "state": "OPEN", "isDraft": true, "url": "https://github.com/me/repo/pull/1",
    "headRef": null, "headRepositoryOwner": null,
-   "body": "", "baseRefOid": "base", "headRefOid": "other", "author": null,
+   "body": "", "baseRefName": "feature", "baseRefOid": "base", "headRefOid": "other", "author": null,
    "reviews": {"nodes": []}}
 ]}}}}
 JSON"#,
@@ -710,6 +712,7 @@ JSON"#,
             },
             author: "contributor".into(),
             body: "Adds it.".into(),
+            base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
             pending: 3,
@@ -728,6 +731,7 @@ JSON"#,
             },
             author: String::new(),
             body: String::new(),
+            base_ref_name: "feature".into(),
             head: "other".into(),
             pending: 0,
             ..add_feature.clone()
@@ -752,6 +756,7 @@ JSON"#,
             },
             author: "contributor".into(),
             body: String::new(),
+            base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
             pending: 0,

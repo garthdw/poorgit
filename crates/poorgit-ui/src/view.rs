@@ -2558,7 +2558,10 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
     let mut by = vec![
         author_span(&selected.author, &app.theme),
         Span::styled(
-            format!(" · {}", pull_request.head_ref_name),
+            format!(
+                " · {} → {}",
+                pull_request.head_ref_name, selected.base_ref_name
+            ),
             app.theme.inactive_border,
         ),
     ];
@@ -3194,6 +3197,7 @@ mod tests {
             },
             author: "contributor".into(),
             body: "Adds <!-- a hint -->it.".into(),
+            base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
             pending: 2,
@@ -3315,7 +3319,7 @@ mod tests {
             rows[1..5],
             [
                 "Add feature",
-                "contributor · topic · ✓ Passing",
+                "contributor · topic → main · ✓ Passing",
                 "",
                 "Adds it."
             ]
