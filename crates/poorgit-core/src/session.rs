@@ -712,6 +712,8 @@ impl Event {
             | Self::RemoteDone { .. }
             | Self::Committed { .. }
             | Self::Undone { .. } => true,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Self::GithubBaseRemoteSet(_) => true,
             Self::Discarded { .. } | Self::StashDone { .. } | Self::Rebased { .. } => {
                 !self.is_question()
             }
@@ -1937,6 +1939,7 @@ impl Shared {
             }
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             Change::SetGithubBaseRemote(remote) => {
+                self.wants_pull_requests();
                 let repo = &lock(&self.repo);
                 let result = repo.set_github_base_remote(&remote).map_err(error_text);
                 Event::GithubBaseRemoteSet(result)
@@ -4531,9 +4534,6 @@ mod tests {
         ));
 
         let found: PullRequests = [("main".into(), pr)].into_iter().collect();
-        session.send(Command::Refresh);
-        refreshed(&mut events).await?;
-        session.send(Command::RefreshAll);
         refreshed(&mut events).await?;
         assert!(matches!(
             next(&mut events).await?,

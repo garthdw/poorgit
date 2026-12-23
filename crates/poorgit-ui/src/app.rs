@@ -1604,7 +1604,7 @@ impl App {
                 if let Err(error) = result {
                     self.alert(error);
                 }
-                return self.refresh_asked_for();
+                return self.reload_reviews_shown();
             }
             Message::Copied { what, result } => match result {
                 Ok(()) => {
@@ -4481,10 +4481,15 @@ impl App {
     /// Reads everything again, what is on GitHub included.
     fn refresh_asked_for(&mut self) -> Vec<Effect> {
         let mut effects = vec![Effect::Core(Command::RefreshAll)];
-        if self.view(Panel::Branches).is_of_reviews() {
-            self.reviews.want_viewed();
-            effects.extend(self.load_reviews());
+        effects.extend(self.reload_reviews_shown());
+    fn reload_reviews_shown(&mut self) -> Vec<Effect> {
+        if !self.view(Panel::Branches).is_of_reviews() {
+            return vec![];
         }
+        self.reviews.want_viewed();
+        self.load_reviews()
+    }
+
         effects
     }
 
@@ -18008,7 +18013,8 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(())))),
-            [Effect::Core(Command::RefreshAll)]
+            [],
+            "the session refreshes by itself"
         );
     }
 
@@ -18248,10 +18254,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert!(matches!(
             &app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(()))))[..],
-            [
-                Effect::Core(Command::RefreshAll),
-                Effect::Core(Command::LoadReviews)
-            ]
+            [Effect::Core(Command::LoadReviews)]
         ));
     }
 
