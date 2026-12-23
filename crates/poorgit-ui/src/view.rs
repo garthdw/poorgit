@@ -716,7 +716,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 first(&universal.go_into),
             ),
             (
-                (app.view(app.focused) == View::ReviewFiles).then_some("Mark viewed"),
+                (app.view(app.focused) == View::ReviewFiles).then_some("Toggle viewed"),
                 first(&universal.select),
             ),
             (reviewing.then_some("Comment"), first(&keys.main.comment)),

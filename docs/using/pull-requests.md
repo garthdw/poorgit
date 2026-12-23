@@ -89,14 +89,14 @@ A directory has the mark `✓` once you have viewed all its files, and `●` if 
 
 | Key | Action |
 |-----|--------|
-| `<space>` | Mark the selected files as viewed. If they all are, take the marks off. |
+| `<space>` | Mark the selected files as viewed, and go to the next file to view. If you have viewed them all, take the marks off. |
 | `u` | Go to the next file to view, including those that changed since. |
 | `<enter>` | Focus the file's diff, or collapse or expand the directory. |
 | `v` | Select a range of files. |
 | `` ` `` | Switch between a tree, a flat list and, with a `fileOrderCommand`, dependency order. |
 | `/` | Filter the files. |
 
-In a file's diff, press `<space>` once you have read it. poorgit marks it as viewed and opens the next file to view, so you can go through them all without leaving the diff. In the diff of a directory, it marks the file that the selection is in. To take a mark off, go back to the list.
+In a file's diff, press `<space>` once you have read it. poorgit marks it as viewed and opens the next file to view, so you can go through them all without leaving the diff. In the diff of a directory, it marks the file that the selection is in. Press `<space>` in the diff of a file you have viewed to take the mark off.
 
 Press `R` to load the marks and any new commits. poorgit doesn't mark files while the pull request has commits that you haven't loaded, as you would mark changes you haven't seen.
 
