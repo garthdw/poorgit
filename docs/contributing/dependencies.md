@@ -23,7 +23,7 @@ A dependency is added with `cargo add` at its latest version with the first code
 | Theme | `terminal-colorsaurus` | `poorgit-ui` | Picks the dark or light [cyberdream](https://github.com/scottmckendry/cyberdream.nvim) palette and fills `colorScheme` |
 | Width | `unicode-width` | `poorgit-ui` | |
 | Errors | `anyhow` | all | |
-| JSON | `serde_json` | `poorgit-renderer`, `poorgit-hosting` | `consumersCommand` output; GitHub's pull requests and their cache |
+| JSON | `serde_json` | `poorgit-renderer`, `poorgit-hosting` | `consumersCommand` and `fileOrderCommand` output; GitHub's pull requests and their cache |
 | SHA-256 | `sha2` | `poorgit-hosting` | GitHub names a file of a pull request's diff by the SHA-256 of its path, in the URL of one of its lines |
 | GitHub | none: the `gh` CLI, as `gh api graphql` | `poorgit-hosting` | gh holds the logins, Enterprise hosts and proxies, so no HTTP or TLS crate is needed. Without gh, or logged out, there are no pull requests. `dirs` finds the cache directory. |
 | Patterns | `regex` | `poorgit-diff` | Hunk headers and the line a submodule's section of a diff opens with, as lazygit matches them |

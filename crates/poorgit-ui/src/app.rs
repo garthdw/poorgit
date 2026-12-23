@@ -50,7 +50,9 @@ use crate::consumers::{ConsumersPopup, ConsumersRequest, Outcome};
 use crate::diffstat;
 use crate::icons::Icons;
 use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
-use crate::list::{FilterOn, List, ListState, Listed, StashEntry, rebuild_tree};
+use crate::list::{
+    FilterOn, List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view,
+};
 use crate::markdown::Look;
 use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
@@ -436,7 +438,7 @@ impl Action {
             Action::ToggleDirectory => "Toggle directory",
             Action::CollapseAll => "Collapse all files",
             Action::ExpandAll => "Expand all files",
-            Action::ToggleTreeView => "Toggle file tree view",
+            Action::ToggleTreeView => "Switch between file tree and flat list",
             Action::Refresh => "Refresh",
             Action::FocusMainView => "Focus main view",
             Action::Return
@@ -1504,6 +1506,13 @@ impl App {
             }
             Message::Core(Event::ReviewFilesLoaded { commits, files }) => {
                 return self.review_files_loaded(commits, files);
+            }
+            Message::Core(Event::ReviewFilesOrdered { commits, paths }) => {
+                let height = self.panel_height(Panel::Branches);
+                match paths {
+                    Ok(paths) => self.reviews.files_ordered(&commits, paths, height),
+                    Err(error) => self.notice = Some(error),
+                }
             }
             Message::Core(Event::ViewedFilesLoaded { id, viewed }) => {
                 if let Err(error) = &viewed {
@@ -2787,6 +2796,11 @@ impl App {
             Action::DiscardLines if !self.diffs_files() => Some("Remove lines from commit"),
             Action::StageEntity if staged => Some("Unstage entity"),
             Action::StageChangeUnit if staged => Some("Unstage change unit"),
+            Action::ToggleTreeView => match self.tree(self.view(self.focused)) {
+                Some((files, _)) if files.show_tree() => Some("Show flat list"),
+                Some(_) => Some("Show file tree"),
+                None => action.description(),
+            },
             Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
                 Some("Filter the current view by text")
             }
@@ -3137,6 +3151,11 @@ impl App {
                     Some("Next unviewed"),
                 ),
                 (
+                    &keys.files.toggle_tree_view,
+                    Action::ToggleTreeView,
+                    self.describe(Action::ToggleTreeView),
+                ),
+                (
                     &keys.branches.submit_review,
                     Action::SubmitReview,
                     Some("Submit review"),
@@ -3152,7 +3171,6 @@ impl App {
                     Some("Open in browser"),
                 ),
                 (&universal.return_, Action::CloseFiles, None),
-                (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
                 (&keys.files.collapse_all, Action::CollapseAll, None),
                 (&keys.files.expand_all, Action::ExpandAll, None),
                 (&universal.go_into, Action::ToggleDirectory, None),
@@ -11008,8 +11026,7 @@ impl App {
         let Some((tree, list)) = self.tree_mut(self.view(self.focused)) else {
             return vec![];
         };
-        rebuild_tree(tree, list, change);
-        list.scroll_to_selection(tree.rows().len(), height);
+        rebuild_tree_in_view(tree, list, height, change);
         self.show_selected_diff()
     }
 
@@ -18477,12 +18494,16 @@ diff --git a/file1 b/file1
             [
                 "Toggle viewed",
                 "Next unviewed",
+                "Show flat list",
                 "Submit review",
                 "Merge",
                 "Open in browser",
                 "Exit subview"
             ]
         );
+        key(&mut app, "`");
+        assert!(hint_names(&app).contains(&"Show file tree"));
+        key(&mut app, "`");
         key(&mut app, "j");
         rendered(
             &mut app,
@@ -18696,6 +18717,41 @@ diff --git a/file1 b/file1
             files: Ok(vec![file(b"A ", "new.rs"), file(b"M ", "src/a.rs")]),
         }));
         assert_eq!(selected_review_path(&app), "src/a.rs", "stays selected");
+    }
+
+    #[test]
+    fn lists_the_files_in_the_order_a_renderer_gives() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let mut ordered = |number, paths: Result<Vec<String>, String>| {
+            app.update(Message::Core(Event::ReviewFilesOrdered {
+                commits: review_commits(number),
+                paths,
+            }));
+            let files = app.reviews.files().into_iter();
+            let files = files.flat_map(|files| files.tree.root().files());
+            let files: Vec<_> = files.map(|file| file.path.to_string()).collect();
+            (files, selected_review_path(&app), app.notice.take())
+        };
+        let by_path = ["README.md", "src/a.rs", "src/b.rs", "test.rs"].map(String::from);
+        let selected = || "src/a.rs".to_owned();
+        let failed = Some("no order".to_owned());
+        assert_eq!(
+            ordered(7, Err("no order".into())),
+            (by_path.to_vec(), selected(), failed)
+        );
+        let paths = ["src/b.rs", "test.rs", "src/a.rs", "README.md"].map(String::from);
+        assert_eq!(
+            ordered(6, Ok(paths.to_vec())),
+            (by_path.to_vec(), selected(), None),
+            "of another pull request"
+        );
+        let in_order = ["src/b.rs", "src/a.rs", "test.rs", "README.md"].map(String::from);
+        assert_eq!(
+            ordered(7, Ok(paths.to_vec())),
+            (in_order.to_vec(), selected(), None)
+        );
+        key(&mut app, "u");
+        assert_eq!(selected_review_path(&app), "test.rs");
     }
 
     #[test]

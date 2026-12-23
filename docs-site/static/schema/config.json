@@ -295,6 +295,11 @@
           "description": "A minijinja template that stages an entity, or some of its units, itself. Used in place of\n`entityPatchCommand` when set.",
           "type": "string"
         },
+        "fileOrderCommand": {
+          "default": "",
+          "description": "A minijinja template printing, as JSON, the files that a range of commits changes, in the\norder to read them. A pull request's files are listed in that of the first renderer with one.",
+          "type": "string"
+        },
         "name": {
           "default": "",
           "type": "string"

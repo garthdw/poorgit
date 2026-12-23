@@ -82,6 +82,8 @@ In a file's diff, press `<space>` once you have read it. poorgit marks it as vie
 
 Press `R` to load the marks and any new commits. poorgit doesn't mark files while the pull request has commits that you haven't loaded, as you would mark changes you haven't seen.
 
+The files are in path order. With [semdiff](../semdiff.md) and its `fileOrderCommand`, the code that the rest of the pull request builds on comes first, then what uses it, then the tests. A directory is where the first of its files belongs, so for the exact order, press `` ` `` for a flat list. The files move to their places once semdiff has read the code. The diff of a directory stays in path order.
+
 ### Comment on it
 
 In the diff, select some lines, a change unit or an entity, then press `t`. Type the comment, and press `<cmd+enter>` or `<ctrl+s>` to send it. `<enter>` starts a new line.

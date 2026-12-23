@@ -30,7 +30,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-filetree` | The tree or flat list of changed files: building, sorting and compressing it, and its collapsed directories. Shared by the files panel and a commit's files. |
 | `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state, refreshes and fetches it on timers, stages and discards changes, changes branches, runs rebases, merges and patches, syncs, stashes, manages tags and remotes, and reads and writes pull requests and reviews ([notes](internals/core.md)). |
 | `poorgit-ui` | The ratatui app: state, `update(Message) -> Vec<Effect>`, the view, and the tokio/crossterm run loop. |
-| `poorgit-renderer` | Running diff renderers in a pty, the protocol probe, and `entityStageCommand`/`entityPatchCommand`/`consumersCommand` ([notes](internals/diff-renderers.md)). |
+| `poorgit-renderer` | Running diff renderers in a pty, the protocol probe, and `entityStageCommand`/`entityPatchCommand`/`consumersCommand`/`fileOrderCommand` ([notes](internals/diff-renderers.md)). |
 | `poorgit-diff` | What a row of a diff stands for (from records, or by parsing a unified diff) and building the patches that stage it. |
 | `poorgit-search` | Matching text as filters and searches do ([notes](internals/search.md)). Pure. |
 | `poorgit-graph` | The commit graph beside each commit, as lazygit draws it. Pure, generic over the style it draws in. |

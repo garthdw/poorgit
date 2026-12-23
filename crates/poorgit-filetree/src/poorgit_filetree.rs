@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
 
 use poorgit_git::File;
@@ -93,6 +93,20 @@ impl Node {
         self.children.sort_by(cmp);
         for child in &mut self.children {
             child.sort(cmp);
+        }
+    }
+
+    /// Puts what is in this node in the order of `ranks`, by path, with a directory where the first
+    /// of its files is, and what has no rank after, as it was.
+    fn put_in_order(&mut self, ranks: &HashMap<BString, usize>) {
+        self.children.sort_by_cached_key(|child| {
+            let ranks = child
+                .files_within()
+                .filter_map(|file| ranks.get(&file.path));
+            ranks.min().copied().unwrap_or(usize::MAX)
+        });
+        for child in &mut self.children {
+            child.put_in_order(ranks);
         }
     }
 
@@ -219,6 +233,8 @@ pub struct FileTree {
     shown_only: Option<HashSet<BString>>,
     /// What the paths of the files shown match.
     filter: Option<Filter>,
+    /// The place of each file in the order to show them in, in place of that of `options`.
+    ranks: HashMap<BString, usize>,
     root: Node,
     collapsed: HashSet<BString>,
 }
@@ -230,6 +246,7 @@ impl FileTree {
             files: Vec::new(),
             shown_only: None,
             filter: None,
+            ranks: HashMap::new(),
             root: Node::directory(BString::default()),
             collapsed: HashSet::new(),
         }
@@ -269,6 +286,14 @@ impl FileTree {
         }
     }
 
+    /// Shows the files in the order of `paths`, as far as their directories keep them together.
+    pub fn set_order(&mut self, paths: Vec<BString>) {
+        self.ranks = (paths.into_iter().enumerate())
+            .map(|(rank, path)| (path, rank))
+            .collect();
+        self.rebuild();
+    }
+
     /// Every changed file, collapsed or hidden or not.
     pub fn files(&self) -> &[File] {
         &self.files
@@ -301,6 +326,9 @@ impl FileTree {
         } else {
             build_flat_tree(&files, &self.options)
         };
+        if !self.ranks.is_empty() {
+            self.root.put_in_order(&self.ranks);
+        }
     }
 
     /// The directory every file shown is in, whether or not it has a row.
@@ -989,6 +1017,38 @@ mod tests {
             ..Options::default()
         };
         assert_eq!(names(&tree(options, &["dir/a", "b"])), ["b", "dir/a"]);
+    }
+
+    #[test]
+    fn shows_files_in_the_order_given() {
+        let paths = [
+            "app/main",
+            "app/new",
+            "lib/deep/zone",
+            "lib/money",
+            "readme",
+        ];
+        let order = ["lib/deep/zone", "app/main", "lib/money", "readme"];
+        let mut shown = tree(without_root_item(), &paths);
+        shown.set_order(order.map(BString::from).to_vec());
+        assert_eq!(
+            names(&shown),
+            [
+                "lib", "deep", "zone", "money", "app", "main", "new", "readme"
+            ],
+            "a directory is where its first file is, and a file without a place is last in it"
+        );
+        shown.toggle_show_tree();
+        assert_eq!(
+            names(&shown),
+            [
+                "lib/deep/zone",
+                "app/main",
+                "lib/money",
+                "readme",
+                "app/new"
+            ]
+        );
     }
 
     #[test]

@@ -495,6 +495,17 @@ impl ListState {
     }
 }
 
+/// As `rebuild_tree`, keeping the selection in view in a panel `height` rows tall.
+pub fn rebuild_tree_in_view(
+    tree: &mut FileTree,
+    list: &mut ListState,
+    height: usize,
+    rebuild: impl FnOnce(&mut FileTree),
+) {
+    rebuild_tree(tree, list, rebuild);
+    list.scroll_to_selection(tree.rows().len(), height);
+}
+
 /// Rebuilds `tree` with `rebuild`, keeping the selected path where it is still shown. A range
 /// lasts only while it selects the same paths, so that what is done to it is done to no others.
 pub fn rebuild_tree(

@@ -21,6 +21,7 @@ git:
         {% if staged %}--staged --reverse{% endif %}
         -- {{ path }} {{ oldPath }}
       consumersCommand: semdiff impact --entity {{ entity }} --depth {{ depth }} --json
+      fileOrderCommand: semdiff --order=dependency --json {{ from }}..{{ to }}
     - type: extDiff
       command: difft --color=always --background={{ colorScheme }} --context={{ diffContext }}
     - command: delta --{{ colorScheme }} --paging=never
@@ -39,6 +40,7 @@ git:
 | `entityStageCommand` | none | Stages an [entity](#entity-staging). |
 | `entityPatchCommand` | none | Prints the patch that stages an entity, for a renderer without `entityStageCommand`. |
 | `consumersCommand` | none | Lists what uses an entity. See [Consumers](#consumers). |
+| `fileOrderCommand` | none | Orders the files of a pull request. See [File order](#file-order). |
 | `selectedLineBgBlend` | `50` | How far, in percent, a background the renderer sets moves towards the selection's colour on a selected row. See [The selection](#the-selection). |
 
 | Type | What the command does |
@@ -114,6 +116,12 @@ poorgit asks each renderer once, by running it on empty input. If it says nothin
 `consumersCommand` lists what depends on an entity. It gets `entity`, `path` and `depth`: `1` for direct users, `2` for their users as well, and `0` for all.
 
 It prints JSON with `schemaVersion: 1`. [semdiff's JSON output](https://github.com/garthdw/semdiff/blob/main/docs/json.md) shows the format.
+
+## File order
+
+`fileOrderCommand` gives the order to read the [files of a pull request](using/pull-requests.md#go-through-its-files) in. It gets `from` and `to`, the hashes of the commits that the diff is between.
+
+It prints JSON with the files in order, by their new path: `{"files": [{"path": "src/lib.rs"}]}`. poorgit ignores anything else in it. It uses the command of the first renderer that has one, whichever renderer draws the diff. If the command fails, poorgit shows the first line of standard error, and the files stay in path order.
 
 ## Links
 

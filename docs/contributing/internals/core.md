@@ -47,7 +47,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `LoadMerges` | `MergesLoaded`, reading the ways to merge a pull request, or why it can't be merged |
 | `Review` | `Reviewed`, sending a comment, reply, review or merge one at a time |
 | `LoadImage` | `ImageLoaded`, loading an image in the text of a pull request |
-| `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base |
+| `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base, and `ReviewFilesOrdered`, with the order to read them in, if a renderer has a `fileOrderCommand` |
 | `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |
 | `MarkViewed` | `MarkedViewed`, marking files as viewed or not, one request at a time |
 | `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
