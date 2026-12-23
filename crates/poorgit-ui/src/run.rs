@@ -30,7 +30,7 @@ use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-use crate::app::{App, Effect, Message, Mouse, OfDiff, Panel, Version};
+use crate::app::{App, Effect, Going, Message, Mouse, OfDiff, Opening, Panel, Version};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pictures::Pixels;
@@ -214,15 +214,19 @@ async fn event_loop(
                     resumed = true;
                     runner.run(Effect::Core(Command::Refresh));
                 }
-                Effect::OpenRepo {
+                Effect::OpenRepo(Opening {
                     path,
-                    return_here,
+                    going,
                     open_on,
-                } => match Repo::open(&path) {
+                }) => match Repo::open(&path) {
                     Ok(opened) => {
                         let mut parents = app.parent_repos.clone();
-                        if return_here {
-                            parents.push(runner.commands.workdir().to_owned());
+                        match going {
+                            Going::Into => parents.push(runner.commands.workdir().to_owned()),
+                            Going::Back => {
+                                parents.pop();
+                            }
+                            Going::Across => {}
                         }
                         let name = repo_name(&opened);
                         runner.open(opened, &app.config.git);
@@ -570,7 +574,7 @@ impl Runner {
                 });
             }
             // Run by the event loop, which can hand them the terminal or replace the repository.
-            Effect::RunEditor(_) | Effect::OpenRepo { .. } => {}
+            Effect::RunEditor(_) | Effect::OpenRepo(_) => {}
         }
     }
 }
