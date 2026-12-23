@@ -7,7 +7,7 @@ description: Open, update or stack pull requests in poorgit. Covers what the des
 
 ## Before opening it
 
-1. Run the checks in `AGENTS.md`, and `scripts/docs` if the docs changed.
+1. Run the checks in `AGENTS.md`, and `scripts/docs` if the docs changed. `git push` runs any that haven't passed on the same files, so give it a long timeout.
 2. Read `git diff <base>...HEAD`. Look for a doc page that is now wrong, and names or code from a private project.
 3. For a change to what poorgit draws, use the `verify-tui` skill, and take the screenshots below.
 

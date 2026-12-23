@@ -10,6 +10,7 @@ members = [
     "crates/poorgit-filetree",
     "crates/poorgit-graph",
     "crates/poorgit-git",
+    "crates/poorgit-git-hooks",
     "crates/poorgit-hosting",
     "crates/poorgit-renderer",
     "crates/poorgit-search",

@@ -13,18 +13,14 @@ let package = Package(
     platforms: [
         .macOS(.v14),
     ],
-    products: [
-        .executable(name: "PoorgitApp", targets: ["PoorgitApp"]),
-    ],
     targets: [
         .systemLibrary(
             name: "poorgit_ffiFFI",
             path: "Sources/PoorgitFFI"
         ),
-        .executableTarget(
-            name: "PoorgitApp",
+        .target(
+            name: "PoorgitBindings",
             dependencies: ["poorgit_ffiFFI"],
-            path: "Sources/PoorgitApp",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
             ],
@@ -34,11 +30,29 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "PoorgitAppTests",
-            dependencies: ["PoorgitApp"],
-            swiftSettings: [
-                .swiftLanguageMode(.v5),
-            ]
+            name: "PoorgitBindingsTests",
+            dependencies: ["PoorgitBindings"]
         ),
     ]
 )
+
+// Linux has no SwiftUI. CI builds and tests the bindings there, as it has no Mac.
+#if os(macOS)
+package.products.append(.executable(name: "PoorgitApp", targets: ["PoorgitApp"]))
+package.targets += [
+    .executableTarget(
+        name: "PoorgitApp",
+        dependencies: ["PoorgitBindings"],
+        swiftSettings: [
+            .swiftLanguageMode(.v5),
+        ]
+    ),
+    .testTarget(
+        name: "PoorgitAppTests",
+        dependencies: ["PoorgitApp"],
+        swiftSettings: [
+            .swiftLanguageMode(.v5),
+        ]
+    ),
+]
+#endif

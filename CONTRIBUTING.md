@@ -52,11 +52,12 @@ Where poorgit has a feature of lazygit's, it behaves as lazygit does, unless tha
 ## Check it
 
 ```sh
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-scripts/docs            # if you changed the docs
+scripts/check rust      # `just check`: formatting, Clippy and the tests
+scripts/check swift     # `just check mac`: the desktop app, on a Mac
+scripts/docs            # `just docs`, if you changed the docs
 ```
 
-With [just](https://just.systems) installed, `just check` runs the first line as CI does, and `just docs` the second. `just` lists the other recipes.
+`git push` runs the first two when the change needs them and they haven't passed yet, through [a hook that Cargo turns on](docs/contributing/testing.md#checks-before-a-push). With [just](https://just.systems) installed, `just` lists the other recipes.
 
 ## Send it
 

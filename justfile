@@ -4,11 +4,9 @@ set positional-arguments
 default:
     @just --list --unsorted
 
-# Run what CI runs on the code
-check:
-    cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    cargo test --no-fail-fast
+# Run what CI runs on the code, or build the desktop app and test its bindings with `just check mac`
+check app="":
+    scripts/check {{ if app == "" { "rust" } else if app == "mac" { "swift" } else { error("no app called " + app) } }}
 
 # Format the code
 fmt:
