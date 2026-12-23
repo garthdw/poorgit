@@ -846,11 +846,12 @@ impl Repo {
     }
 
     /// Tags `at`, or `HEAD`, as `name`: annotated with `message` unless it is blank, else
-    /// lightweight, as lazygit's tag commands.
+    /// lightweight, as lazygit's tag commands. A lightweight tag can't be signed, so
+    /// `tag.gpgSign`, with which git would demand a message, is overridden for it.
     pub fn create_tag_command(&self, name: &str, at: Option<&str>, message: &str) -> GitCommand {
         let mut args = vec!["tag"];
         if message.trim().is_empty() {
-            args.extend(["--", name]);
+            args.extend(["--no-sign", "--", name]);
             args.extend(at);
         } else {
             args.push(name);
@@ -4640,9 +4641,10 @@ mod tests {
             let (upstream, clone) = cloned_with_a_feature_branch(init_args)?;
             clone.git(&["config", "user.name", "poorgit"])?;
             clone.git(&["config", "user.email", "poorgit@example.com"])?;
-            clone.git(&["config", "tag.gpgSign", "false"])?;
+            clone.git(&["config", "tag.gpgSign", "true"])?;
             let repo = Repo::open(clone.path())?;
             repo.create_tag_command("light", Some("main"), "").run()?;
+            clone.git(&["config", "tag.gpgSign", "false"])?;
             repo.create_tag_command("annotated", None, "Release notes\n\nmore")
                 .run()?;
             let tags = repo.tags()?;
