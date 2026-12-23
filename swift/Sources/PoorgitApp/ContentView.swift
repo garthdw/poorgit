@@ -22,7 +22,7 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 320, ideal: 340, max: 480)
+                .navigationSplitViewColumnWidth(min: 380, ideal: 390, max: 500)
                 .toolbar {
                     ToolbarItem {
                         Button(action: model.refresh) {
@@ -164,14 +164,8 @@ struct ContentView: View {
                 // chevron on hover beside the header's always-visible one.
                 SidebarHeader(
                     tabs: [
-                        (WorkTab.changes, tabTitle(
-                            "Changes", count: Int(snapshot.files.fileCount), isSelected: workTab == .changes
-                        )),
-                        (.pullRequests, tabTitle(
-                            "Pull Requests",
-                            count: model.pullRequests?.count,
-                            isSelected: workTab == .pullRequests
-                        )),
+                        (WorkTab.changes, "Changes (\(snapshot.files.fileCount))"),
+                        (.pullRequests, pullRequestsTitle),
                     ],
                     selection: $workTab,
                     isExpanded: $workExpanded
@@ -200,9 +194,9 @@ struct ContentView: View {
 
                 SidebarHeader(
                     tabs: [
-                        (RefTab.local, tabTitle("Local", count: snapshot.branches.count, isSelected: refTab == .local)),
-                        (.remotes, tabTitle("Remotes", count: snapshot.remotes.count, isSelected: refTab == .remotes)),
-                        (.tags, tabTitle("Tags", count: snapshot.tags.count, isSelected: refTab == .tags)),
+                        (RefTab.local, refTabTitle("Local", count: snapshot.branches.count, tab: .local)),
+                        (.remotes, refTabTitle("Remotes", count: snapshot.remotes.count, tab: .remotes)),
+                        (.tags, refTabTitle("Tags", count: snapshot.tags.count, tab: .tags)),
                     ],
                     selection: $refTab,
                     isExpanded: $branchesExpanded
@@ -258,6 +252,10 @@ struct ContentView: View {
                 model.checkoutBranch(name: name)
             }
         }
+    }
+
+    private var pullRequestsTitle: String {
+        model.pullRequests.map { "Pull Requests (\($0.count))" } ?? "Pull Requests"
     }
 
     @ViewBuilder
@@ -404,9 +402,8 @@ struct ContentView: View {
     }
 
     /// A ref tab's title, with its count only while it is the one shown.
-    private func tabTitle(_ title: String, count: Int?, isSelected: Bool) -> String {
-        guard isSelected, let count else { return title }
-        return "\(title) (\(count))"
+    private func refTabTitle(_ title: String, count: Int, tab: RefTab) -> String {
+        refTab == tab ? "\(title) (\(count))" : title
     }
 
     @ViewBuilder
