@@ -1638,16 +1638,14 @@ impl App {
                 };
             }
             Message::Core(Event::Undone { redo, result }) => {
-                self.statuses.stop(if redo { REDOING } else { UNDOING });
+                self.statuses.stop(undo_status(redo));
                 if let Err(error) = result {
                     self.alert(error);
                 }
             }
             Message::Core(Event::Discarded { op, result }) => return self.discarded(op, result),
             Message::Core(Event::TagDone { op, result }) => {
-                if let TagOp::Delete(name) = &op {
-                    self.statuses.stop_on(DELETING, &[Item::Tag(name.clone())]);
-                }
+                self.stop_tag_status(&op);
                 if let Err(error) = result {
                     self.alert(error);
                 }
@@ -1744,9 +1742,7 @@ impl App {
                 | Event::UncommittedFilesOrdered(_),
             ) => {}
             Message::Core(Event::Committed { op, result }) => {
-                if let Some(status) = commit_status(&op) {
-                    self.statuses.stop(status);
-                }
+                self.stop_commit_status(&op);
                 match result {
                     Ok(()) => self.preserved_message = (String::new(), String::new()),
                     Err(error) => {
@@ -1893,10 +1889,56 @@ impl App {
         vec![]
     }
 
-    fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
+    fn stop_branch_status(&mut self, op: &BranchOp) {
+        match op {
+            BranchOp::Checkout(_)
+            | BranchOp::CheckoutPrevious
+            | BranchOp::CheckoutRemote(_)
+            | BranchOp::Create { .. } => self.statuses.stop(CHECKING_OUT),
+            BranchOp::Delete(deletion) => {
+                self.statuses.stop_on(DELETING, &deletion_items(deletion));
+            }
+            BranchOp::Rename { .. } | BranchOp::SetUpstream { .. } | BranchOp::UnsetUpstream(_) => {
+            }
+        }
+    }
+
+    fn stop_commit_status(&mut self, op: &CommitOp) {
+        if let Some(status) = commit_status(op) {
+            self.statuses.stop(status);
+        }
+    }
+
+    fn stop_discard_status(&mut self, op: &DiscardOp) {
+        match op {
+            DiscardOp::Reset(_) => self.statuses.stop(RESETTING),
+            DiscardOp::Worktree(path) => self
+                .statuses
+                .stop_on(DELETING, &[Item::Worktree(path.clone())]),
+            _ => {}
+        }
+    }
+
+    fn stop_rebase_status(&mut self, op: &RebaseOp) {
+        if let Some(status) = rebase_status(op) {
+            self.statuses.stop(status);
+        }
+    }
+
+    fn stop_sync_status(&mut self) {
         if let Some(status) = self.syncing.take() {
             self.statuses.expire(status);
         }
+    }
+
+    fn stop_tag_status(&mut self, op: &TagOp) {
+        if let TagOp::Delete(name) = op {
+            self.statuses.stop_on(DELETING, &[Item::Tag(name.clone())]);
+        }
+    }
+
+    fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
+        self.stop_sync_status();
         // As lazygit's `PostFetchRefresh`, whatever the sync did.
         self.pull_requests.want();
         self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
@@ -1932,13 +1974,7 @@ impl App {
         op: DiscardOp,
         result: Result<Vec<DiscardLoss>, String>,
     ) -> Vec<Effect> {
-        match &op {
-            DiscardOp::Reset(_) => self.statuses.stop(RESETTING),
-            DiscardOp::Worktree(path) => self
-                .statuses
-                .stop_on(DELETING, &[Item::Worktree(path.clone())]),
-            _ => {}
-        }
+        self.stop_discard_status(&op);
         match result {
             Ok(losses) if losses.is_empty() => {
                 if let DiscardOp::Files { files, .. } = &op {
@@ -2058,18 +2094,7 @@ impl App {
     }
 
     fn branch_done(&mut self, op: BranchOp, result: Result<(), BranchFailure>) -> Vec<Effect> {
-        if matches!(
-            op,
-            BranchOp::Checkout(_)
-                | BranchOp::CheckoutPrevious
-                | BranchOp::CheckoutRemote(_)
-                | BranchOp::Create { .. }
-        ) {
-            self.statuses.stop(CHECKING_OUT);
-        }
-        if let BranchOp::Delete(deletion) = &op {
-            self.statuses.stop_on(DELETING, &deletion_items(deletion));
-        }
+        self.stop_branch_status(&op);
         match (result, op) {
             (
                 Ok(()),
@@ -2166,9 +2191,7 @@ impl App {
     }
 
     fn rebased(&mut self, op: RebaseOp, result: Result<(), RebaseFailure>) -> Vec<Effect> {
-        if let Some(status) = rebase_status(&op) {
-            self.statuses.stop(status);
-        }
+        self.stop_rebase_status(&op);
         if let Err(RebaseFailure::WouldLose(accepted)) = result {
             self.confirm_losing(Confirmed::LosingRebase {
                 op,
@@ -8924,7 +8947,7 @@ impl App {
                 ))))]
             }
             Confirmed::Undo { step, redo } => {
-                self.statuses.start(if redo { REDOING } else { UNDOING });
+                self.statuses.start(undo_status(redo));
                 vec![Effect::Core(Command::Change(Change::Undo { step, redo }))]
             }
             Confirmed::RemoveRemote(name) => {
@@ -11717,6 +11740,10 @@ fn stash_status(op: &StashOp) -> &'static str {
         // lazygit has no status for these; the stashing one fits as well as any.
         StashOp::Push { .. } | StashOp::Drop(_) | StashOp::Rename { .. } => STASHING,
     }
+}
+
+fn undo_status(redo: bool) -> &'static str {
+    if redo { REDOING } else { UNDOING }
 }
 
 /// The waiting status a commit or amend run by `effect` shows until its `Committed`.
