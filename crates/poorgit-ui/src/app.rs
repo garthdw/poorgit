@@ -11,7 +11,7 @@ use poorgit_config::{
     ScreenMode, SplitDiff,
 };
 use poorgit_core::choices::{
-    self, DeletionChoices, DiscardChoices, LocalDeletion, Nested, PushChoice,
+    self, DeletionChoices, DiscardChoices, LocalDeletion, MergeKind, Nested, PushChoice,
 };
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
@@ -30,10 +30,10 @@ use poorgit_git::bstr::{BStr, BString};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
-    FastForwardPreference, File, Head, MergeStrategy, MergeVariant, NewUpstream, Operation,
-    OperationStep, PushTarget, RebaseOnto, Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip,
-    Reset, ResetMode, Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand, TodoTarget,
-    Worktree, short_hash, short_ref_name,
+    File, Head, MergeStrategy, NewUpstream, Operation, OperationStep, PushTarget, RebaseOnto,
+    Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution,
+    StashKind, Submodule, Tag, TodoChange, TodoCommand, TodoTarget, Worktree, short_hash,
+    short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -7787,89 +7787,29 @@ impl App {
     /// lazygit's merge menu: a regular merge as git prefers it first, the other kind second, and
     /// squash merges, each refused where it can't be done.
     fn open_merge_menu(&mut self, branch: &str, plan: MergePlan) {
-        let current = self.branch_worked_on().unwrap_or("HEAD").to_owned();
-        let merge = |variant| {
-            Chosen::Rebase(RebaseOp::Merge {
-                branch: branch.to_owned(),
-                variant,
-            })
-        };
-        let cannot_fast_forward =
-            Chosen::Refused(format!("Cannot fast-forward '{current}' to '{branch}'"));
-        let fast_forward = |chosen| {
-            if plan.can_fast_forward {
-                chosen
-            } else {
-                cannot_fast_forward.clone()
-            }
-        };
-        let fast_forward_first = plan.preference != FastForwardPreference::NonFastForward
-            && (plan.preference == FastForwardPreference::FastForward || plan.can_fast_forward);
-        let (first, second) = if fast_forward_first {
-            (
-                (
-                    "Regular merge (fast-forward)",
-                    'm',
-                    fast_forward(merge(MergeVariant::Regular)),
-                ),
-                (
-                    "Regular merge (with merge commit)",
-                    'n',
-                    merge(MergeVariant::NonFastForward),
-                ),
-            )
-        } else {
-            (
-                (
-                    "Regular merge (with merge commit)",
-                    'm',
-                    merge(MergeVariant::Regular),
-                ),
-                (
-                    "Regular merge (fast-forward)",
-                    'f',
-                    fast_forward(merge(MergeVariant::FastForward)),
-                ),
-            )
-        };
-        // git won't merge over staged changes, but a squash merge it can fast-forward would add
-        // the branch's changes to them, and they couldn't be told apart.
-        let staged = self
-            .files
-            .files()
-            .iter()
-            .any(|file| file.has_staged_changes());
-        let squash = |commit| {
-            if staged {
-                return Chosen::Refused(
-                    "Cannot squash merge while there are staged changes".into(),
-                );
-            }
-            let message = self
-                .config
-                .git
-                .merging
-                .squash_merge_message
-                .replace("{{selectedRef}}", branch)
-                .replace("{{currentBranch}}", &current);
-            Chosen::Rebase(RebaseOp::SquashMerge {
-                branch: branch.to_owned(),
-                message,
-                commit,
-            })
-        };
-        let items = vec![
-            first,
-            second,
-            ("Squash merge and leave uncommitted", 's', squash(false)),
-            ("Squash merge and commit", 'S', squash(true)),
-        ];
-        self.open_menu(
-            "Merge",
-            items
-                .into_iter()
-                .map(|(label, key, chosen)| (label, Some(key), chosen)),
+        let merges = choices::merges(
+            plan,
+            branch,
+            self.branch_worked_on().unwrap_or("HEAD"),
+            self.files.files(),
+            &self.config.git.merging.squash_merge_message,
         );
+        let items = merges
+            .into_iter()
+            .enumerate()
+            .map(|(index, (kind, merge))| {
+                let (label, key) = match kind {
+                    MergeKind::FastForward => ("Regular merge (fast-forward)", 'f'),
+                    MergeKind::Commit => ("Regular merge (with merge commit)", 'n'),
+                    MergeKind::SquashUncommitted => ("Squash merge and leave uncommitted", 's'),
+                    MergeKind::Squash => ("Squash merge and commit", 'S'),
+                };
+                let key = if index == 0 { 'm' } else { key };
+                let chosen = merge.map_or_else(Chosen::Refused, Chosen::Rebase);
+                (label, Some(key), chosen)
+            });
+        let items: Vec<_> = items.collect();
+        self.open_menu("Merge", items);
     }
 
     /// Deletes branches, with their remote ones as a sync, since that can ask for credentials.
@@ -12064,7 +12004,7 @@ pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::MoveTo;
     use poorgit_core::pull_requests::Fetch;
-    use poorgit_git::{Credential, Discards, UpstreamStatus};
+    use poorgit_git::{Credential, Discards, FastForwardPreference, MergeVariant, UpstreamStatus};
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
 

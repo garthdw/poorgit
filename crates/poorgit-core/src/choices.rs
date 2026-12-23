@@ -8,11 +8,11 @@ use std::path::Path;
 
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    Branch, Discards, File, NewUpstream, Operation, PushTarget, RemoteTip, Submodule,
-    UpstreamStatus, Worktree,
+    Branch, Discards, FastForwardPreference, File, MergeVariant, NewUpstream, Operation,
+    PushTarget, RemoteTip, Submodule, UpstreamStatus, Worktree,
 };
 
-use crate::{BranchDeletion, BranchOp, DiscardOp, LeftWorktrees};
+use crate::{BranchDeletion, BranchOp, DiscardOp, LeftWorktrees, MergePlan, RebaseOp};
 
 /// How a branch is pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,6 +291,80 @@ impl<'snapshot> Nested<'snapshot> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeKind {
+    FastForward,
+    /// With a merge commit.
+    Commit,
+    /// The branch's changes as one, left staged.
+    SquashUncommitted,
+    /// The branch's changes as one commit.
+    Squash,
+}
+
+/// The ways to merge `branch` into `current`, the one git would take first, as lazygit's merge
+/// menu has them. `message` is the `git.merging.squashMergeMessage`.
+pub fn merges(
+    plan: MergePlan,
+    branch: &str,
+    current: &str,
+    files: &[File],
+    message: &str,
+) -> [(MergeKind, Result<RebaseOp, String>); 4] {
+    let MergePlan {
+        can_fast_forward,
+        preference,
+    } = plan;
+    let fast_forwards = match preference {
+        FastForwardPreference::FastForward => true,
+        FastForwardPreference::NonFastForward => false,
+        FastForwardPreference::Either => can_fast_forward,
+    };
+    let kinds = if fast_forwards {
+        [
+            (MergeKind::FastForward, MergeVariant::Regular),
+            (MergeKind::Commit, MergeVariant::NonFastForward),
+        ]
+    } else {
+        [
+            (MergeKind::Commit, MergeVariant::Regular),
+            (MergeKind::FastForward, MergeVariant::FastForward),
+        ]
+    };
+    let [first, second] = kinds.map(|(kind, variant)| {
+        let merge = if kind == MergeKind::FastForward && !can_fast_forward {
+            Err(format!("Cannot fast-forward '{current}' to '{branch}'"))
+        } else {
+            Ok(RebaseOp::Merge {
+                branch: branch.to_owned(),
+                variant,
+            })
+        };
+        (kind, merge)
+    });
+    // git won't merge over staged changes, but a squash merge it can fast-forward would add the
+    // branch's changes to them, and they couldn't be told apart.
+    let staged = files.iter().any(File::has_staged_changes);
+    let squash = |commit| {
+        if staged {
+            return Err("Cannot squash merge while there are staged changes".into());
+        }
+        Ok(RebaseOp::SquashMerge {
+            branch: branch.to_owned(),
+            message: message
+                .replace("{{selectedRef}}", branch)
+                .replace("{{currentBranch}}", current),
+            commit,
+        })
+    };
+    [
+        first,
+        second,
+        (MergeKind::SquashUncommitted, squash(false)),
+        (MergeKind::Squash, squash(true)),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use poorgit_git::Upstream;
@@ -501,6 +575,70 @@ mod tests {
             |operation| NOTHING_NESTED.files_to_discard_before_abort(operation, &files);
         assert_eq!(in_the_way(Operation::Merge), [both]);
         assert_eq!(in_the_way(Operation::Rebase), []);
+    }
+
+    #[test]
+    fn merges_as_git_prefers_first() {
+        use FastForwardPreference::{Either, FastForward, NonFastForward};
+        use MergeKind::{Commit, FastForward as Forward};
+
+        let regular = |can_fast_forward, preference| {
+            let plan = MergePlan {
+                can_fast_forward,
+                preference,
+            };
+            let [first, second, ..] = merges(plan, "topic", "main", &[], "");
+            [first, second].map(|(kind, merge)| match merge {
+                Ok(RebaseOp::Merge { variant, .. }) => (kind, Some(variant)),
+                Ok(other) => panic!("{other:?}"),
+                Err(why) => {
+                    assert_eq!(why, "Cannot fast-forward 'main' to 'topic'");
+                    (kind, None)
+                }
+            })
+        };
+        let plain = Some(MergeVariant::Regular);
+        let forward = Some(MergeVariant::FastForward);
+        let commit = Some(MergeVariant::NonFastForward);
+        for (can_fast_forward, preference, expected) in [
+            (true, Either, [(Forward, plain), (Commit, commit)]),
+            (true, FastForward, [(Forward, plain), (Commit, commit)]),
+            (true, NonFastForward, [(Commit, plain), (Forward, forward)]),
+            (false, Either, [(Commit, plain), (Forward, None)]),
+            (false, FastForward, [(Forward, None), (Commit, commit)]),
+            (false, NonFastForward, [(Commit, plain), (Forward, None)]),
+        ] {
+            assert_eq!(regular(can_fast_forward, preference), expected);
+        }
+    }
+
+    #[test]
+    fn squashes_only_with_nothing_staged() {
+        let plan = MergePlan {
+            can_fast_forward: true,
+            preference: FastForwardPreference::Either,
+        };
+        let squashes = |files: &[File]| {
+            let message = "{{selectedRef}} into {{currentBranch}}";
+            let [.., uncommitted, committed] = merges(plan, "topic", "main", files, message);
+            [uncommitted, committed]
+        };
+        let squash = |commit| {
+            Ok(RebaseOp::SquashMerge {
+                branch: "topic".into(),
+                message: "topic into main".into(),
+                commit,
+            })
+        };
+        assert_eq!(
+            squashes(&[file(b" M", "a")]),
+            [
+                (MergeKind::SquashUncommitted, squash(false)),
+                (MergeKind::Squash, squash(true)),
+            ]
+        );
+        let refused = squashes(&[file(b"M ", "a")]);
+        assert!(refused.iter().all(|(_, squash)| squash.is_err()));
     }
 
     #[test]
