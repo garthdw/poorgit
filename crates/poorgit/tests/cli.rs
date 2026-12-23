@@ -10,7 +10,13 @@ fn a_build_that_isnt_a_release_says_so() -> Result<()> {
         .arg("--version")
         .output()?;
     assert!(output.status.success());
-    assert_eq!(String::from_utf8(output.stdout)?, "poorgit dev\n");
+    let commit = Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()?;
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("poorgit dev-{}", String::from_utf8(commit.stdout)?)
+    );
     Ok(())
 }
 

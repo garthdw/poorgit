@@ -45,4 +45,4 @@ Cargo also builds for systems without a prebuilt binary, such as Intel Macs.
 
 ## Check the installation
 
-Run `poorgit --version`, which prints `poorgit dev` if you built it with Cargo. Then run `poorgit` in a git repository, and press `q` to quit.
+Run `poorgit --version`, which prints `poorgit dev-` and a commit's hash if you built it with Cargo. Then run `poorgit` in a git repository, and press `q` to quit.

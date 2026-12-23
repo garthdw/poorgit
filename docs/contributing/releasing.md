@@ -17,7 +17,7 @@ Publishing a GitHub release starts the `release` workflow. It builds the binarie
 ## Publish a version
 
 1. Check that `main` passes its checks.
-2. Create a GitHub release with the tag `v<version>`. The workflow takes the version from the tag, so `Cargo.toml` doesn't need to change. Any other build calls itself `dev`.
+2. Create a GitHub release with the tag `v<version>`. The workflow takes the version from the tag, so `Cargo.toml` doesn't need to change. Any other build calls itself `dev` and the short hash of the commit it is from, such as `dev-1a2b3c4`.
 3. Approve the workflow's `release` environment when it asks.
 4. When the workflow finishes, run `brew install garthdw/tap/poorgit` and `poorgit --version`.
 

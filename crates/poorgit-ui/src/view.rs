@@ -4668,7 +4668,8 @@ mod tests {
     #[test]
     fn cuts_the_hints_after_the_last_that_fits_and_shows_the_version()
     -> Result<(), Box<dyn std::error::Error>> {
-        let text = footer_text(60, &[])?;
+        let width = 57 + u16::try_from(crate::VERSION.len())?;
+        let text = footer_text(width, &[])?;
         assert!(
             text.starts_with("Stage: <space> | Commit: c | Edit: e | Stash: s | … "),
             "{text}"
