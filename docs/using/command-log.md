@@ -21,6 +21,10 @@ If a change fails, poorgit cancels the waiting changes that use the same branch 
 
 Some changes depend on the commits that you saw when you asked for them: undo, reset, rebase, merge, cherry-pick, revert, and edits to a commit such as a reword. If the branch has moved by the time their turn comes, such as after a queued commit, poorgit doesn't make them. It tells you, so that you can look at the commits and try again.
 
+Press `&` for a list of the running and queued changes. To cancel a change, choose it and press `<enter>`. poorgit also cancels the queued changes that depend on it, as it does when a change fails, and lists them.
+
+Of the changes that are already running, you can stop only a fetch or a push. poorgit finishes any other, such as a commit or a pull, as stopping it could leave it half done. If you stop a push after the commits reach the remote, they stay there.
+
 If you quit while changes wait, or switch to another worktree or submodule, poorgit lists them and asks first. If you go on, poorgit drops them, but finishes the change that is running.
 
 ## Show, hide and scroll it

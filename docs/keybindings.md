@@ -45,6 +45,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `0` | Focus main view |
 | `m` | View merge/rebase options |
 | `@` | View command log options |
+| `&` | Cancel a running or queued change |
 | `/` | Search the current view by text |
 | `<ctrl+p>` | View custom patch options |
 | `<esc>` | Cancel |

@@ -41,7 +41,7 @@ use crate::branches::{self, BranchComparison, BranchFailure, BranchOp, Checkout,
 use crate::commits::{self, CommitOp};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests;
-use crate::queue::{Branches, Queue, Running};
+use crate::queue::{Branches, Queue, Running, Unfinished};
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
@@ -69,6 +69,10 @@ pub enum Command {
         question: u64,
         change: Option<Change>,
     },
+    /// Cancels the change with this `SentChange::id` and those waiting that depend on it, answered
+    /// by `Event::Cancelled`. One that is running is stopped if it `can_be_stopped`, and its own
+    /// event says how it went, as it may have been done already.
+    Cancel(u64),
     /// Drops the changes that haven't started, as the user leaves the repository. They get no
     /// events.
     DropWaiting,
@@ -368,6 +372,11 @@ impl Change {
         }
     }
 
+    /// Whether `Command::Cancel` can stop it once it is running.
+    pub fn can_be_stopped(&self) -> bool {
+        matches!(self, Self::Sync(op) if op.can_be_stopped())
+    }
+
     /// Whether `Event::Started` says at once that it is being made.
     fn starts_at_once(&self) -> bool {
         !matches!(
@@ -380,26 +389,37 @@ impl Change {
     }
 }
 
-/// Changes that will not be made, as one before them failed or was declined.
+/// Changes that will not be made, as one before them failed, was declined or was cancelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cancelled {
-    /// The one that failed, by `Change::name`.
+    /// The one that failed, by `Change::name`, or that the user cancelled.
     pub after: String,
+    /// Whether the user cancelled it, which makes it the first of `changes`.
+    pub by_user: bool,
     pub changes: Vec<Change>,
 }
 
 impl Cancelled {
-    /// What to tell the user.
-    pub fn message(&self) -> String {
+    /// What to tell the user, unless they know, having cancelled only the one.
+    pub fn message(&self) -> Option<String> {
+        let others = self.changes.get(usize::from(self.by_user)..)?;
+        if others.is_empty() {
+            return None;
+        }
+        let (what, too) = if self.by_user {
+            ("was cancelled", " too")
+        } else {
+            ("didn't succeed", "")
+        };
         let mut message = format!(
-            "'{}' didn't succeed. What was queued after it and depends on it was cancelled:\n",
+            "'{}' {what}. What was queued after it and depends on it was cancelled{too}:\n",
             self.after
         );
-        for change in &self.changes {
+        for change in others {
             message.push_str("\n- ");
             message.push_str(&change.name());
         }
-        message
+        Some(message)
     }
 }
 
@@ -414,16 +434,16 @@ pub enum Event {
     ConflictsResolved(Operation),
     /// The background fetch finished, whether or not it succeeded, and its refresh follows.
     Fetched,
-    /// Which changes wait for those before them is different: these now do, in the order they will
-    /// start. Told while the queue is locked, so that the latest comes last:
-    /// a listener that sends a `Change` before it returns would wait forever.
-    QueueChanged(Vec<Change>),
+    /// Which changes are running, or wait for those before them, is different. Told while the queue
+    /// is locked, so that the latest comes last: a listener that sends a `Change` before it returns
+    /// would wait forever.
+    QueueChanged(Unfinished),
     /// `event` says that a change stopped to ask the user something, and those waiting are held
     /// until `Command::Answer` answers `question`. With none waiting, `event` comes on its own, and
     /// is answered with a new change, if at all.
     Asked { question: u64, event: Box<Event> },
     /// Changes that waited will not be made, nor answered by their own events. Follows the event
-    /// of the change that failed, or the answer that declined it.
+    /// of the change that failed, the answer that declined it, or `Command::Cancel`.
     Cancelled(Cancelled),
     /// A change is being made, by `Change::action`, before the git commands that make it. One
     /// that would lose something says so only once it goes ahead.
@@ -708,7 +728,7 @@ impl Event {
             Self::Synced { result, .. } => match result {
                 Err(SyncFailure::Rejected(_) | SyncFailure::Diverged) => true,
                 Err(SyncFailure::Deleting(failure)) => failure.is_question(),
-                Ok(()) | Err(SyncFailure::Failed(_)) => false,
+                Ok(()) | Err(SyncFailure::Failed(_) | SyncFailure::Stopped) => false,
             },
             Self::Rebased { result, .. } => matches!(result, Err(RebaseFailure::WouldLose(_))),
             _ => false,
@@ -1109,6 +1129,7 @@ impl Session {
             }
             Command::Change(change) => self.shared.enqueue(change),
             Command::Answer { question, change } => self.shared.answer(question, change),
+            Command::Cancel(id) => self.shared.cancel(id),
             Command::DropWaiting => self.shared.update_queue(Queue::drop_waiting),
             Command::LoadBranchCommits { of, limit, reload } => {
                 self.shared.run(move |shared, repo| {
@@ -1583,6 +1604,19 @@ impl Shared {
         self.make_changes();
     }
 
+    fn cancel(self: &Arc<Self>, id: u64) {
+        let changes = self.update_queue(|queue| queue.cancel(id));
+        if let Some(chosen) = changes.first() {
+            self.tell(Event::Cancelled(Cancelled {
+                after: chosen.name(),
+                by_user: true,
+                changes,
+            }));
+            // Those left may have waited for it alone.
+            self.make_changes();
+        }
+    }
+
     /// Makes the changes waiting, off the runtime's threads, until none may start. The thread that
     /// made one goes on to the next, as quitting waits for threads that run but starts no more.
     fn make_changes(self: &Arc<Self>) {
@@ -1590,12 +1624,12 @@ impl Shared {
         self.runtime.spawn_blocking(move || {
             loop {
                 let started = shared.update_queue(|queue| queue.start(|| shared.checked_out()));
-                let Some((running, change)) = started else {
+                let Some(running) = started else {
                     return;
                 };
                 // Another may be able to run beside it.
                 shared.make_changes();
-                let told = catch_unwind(AssertUnwindSafe(|| shared.make(&running, change)));
+                let told = catch_unwind(AssertUnwindSafe(|| shared.make(&running)));
                 shared.update_queue(|queue| queue.finish(&running));
                 if told.is_err() {
                     // The panic hook has said why, and those waiting can still be made.
@@ -1604,17 +1638,19 @@ impl Shared {
         });
     }
 
-    /// Makes `change`, and tells the frontend how it went. If it failed, those waiting that depend
+    /// Makes `running`, and tells the frontend how it went. If it failed, those waiting that depend
     /// on it are cancelled first, as what the frontend sends once it knows doesn't. If it asks
     /// something, those waiting are held instead.
-    fn make(self: &Arc<Self>, running: &Running, change: Change) {
-        let after = change.name();
-        let made = catch_unwind(AssertUnwindSafe(|| self.change(change)));
+    fn make(self: &Arc<Self>, running: &Running) {
+        let change = &running.sent.change;
+        let made = catch_unwind(AssertUnwindSafe(|| {
+            self.change(Change::clone(change), &running.stopper)
+        }));
         let asks = made.as_ref().is_ok_and(Event::is_question);
         let failed = made.as_ref().map_or(true, Event::is_failure);
         let (question, changes) = self.update_queue(|queue| {
             queue.made(running);
-            let question = asks.then(|| queue.hold(running, after.clone())).flatten();
+            let question = asks.then(|| queue.hold(running)).flatten();
             let cancels = failed && question.is_none();
             let changes = cancels.then(|| queue.cancel_after(running));
             (question, changes.unwrap_or_default())
@@ -1629,7 +1665,11 @@ impl Shared {
             });
         }
         if !changes.is_empty() {
-            self.tell(Event::Cancelled(Cancelled { after, changes }));
+            self.tell(Event::Cancelled(Cancelled {
+                after: change.name(),
+                by_user: false,
+                changes,
+            }));
         }
     }
 
@@ -1645,14 +1685,14 @@ impl Shared {
         }
     }
 
-    /// Does `update` to the queue, and tells the frontend if other changes wait after it.
+    /// Does `update` to the queue, and tells the frontend if other changes run or wait after it.
     fn update_queue<T>(&self, update: impl FnOnce(&mut Queue) -> T) -> T {
         let mut queue = lock(&self.changes);
-        let before = queue.waiting();
+        let before = queue.unfinished();
         let updated = update(&mut queue);
-        let waiting = queue.waiting();
-        if waiting != before {
-            (self.on_event)(Event::QueueChanged(waiting));
+        let unfinished = queue.unfinished();
+        if unfinished != before {
+            (self.on_event)(Event::QueueChanged(unfinished));
         }
         updated
     }
@@ -1690,8 +1730,9 @@ impl Shared {
         answered.recv().ok()
     }
 
-    /// Makes `change`, and gives the event that answers it.
-    fn change(&self, change: Change) -> Event {
+    /// Makes `change`, and gives the event that answers it. `stopper` stops one that
+    /// `can_be_stopped`.
+    fn change(&self, change: Change, stopper: &Stopper) -> Event {
         if change.starts_at_once() {
             (self.on_event)(Event::Started(change.action()));
         }
@@ -1815,9 +1856,14 @@ impl Shared {
                 let hooked = op.runs_pre_push_hook() && has_hook(&lock(&self.repo), "pre-push");
                 let fetch_all = lock(&self.git).fetch_all;
                 let result = self.with_hook(hooked, || {
-                    sync::sync(&self.repo, &op, fetch_all, |credential| {
+                    sync::sync(&self.repo, &op, fetch_all, stopper, |credential| {
                         self.ask_for_credential(credential)
                     })
+                });
+                // However git put it.
+                let result = result.map_err(|failure| match stopper.is_stopped() {
+                    true => SyncFailure::Stopped,
+                    false => failure,
                 });
                 Event::Synced { op, result }
             }
@@ -2122,7 +2168,7 @@ mod tests {
     use std::process::Stdio;
     use std::time::Duration;
 
-    use crate::PaneFile;
+    use crate::{PaneFile, SentChange};
     use anyhow::{Context as _, Result};
     use poorgit_diff::ChangeLine;
     use poorgit_git::test_support::{git, git_command, isolate};
@@ -2218,7 +2264,17 @@ mod tests {
         Ok((session, received))
     }
 
+    /// The next event, but for `Event::QueueChanged`, which comes with every change.
     async fn next(events: &mut UnboundedReceiver<Event>) -> Result<Event> {
+        loop {
+            let event = next_of_all(events).await?;
+            if !matches!(event, Event::QueueChanged(_)) {
+                return Ok(event);
+            }
+        }
+    }
+
+    async fn next_of_all(events: &mut UnboundedReceiver<Event>) -> Result<Event> {
         tokio::time::timeout(Duration::from_secs(60), events.recv())
             .await?
             .context("the session went away")
@@ -3414,9 +3470,14 @@ mod tests {
 
         let mut told = Vec::new();
         loop {
-            match next(&mut events).await? {
-                Event::QueueChanged(waiting) => {
-                    told.push(waiting.iter().map(Change::action).collect::<Vec<_>>());
+            match next_of_all(&mut events).await? {
+                Event::QueueChanged(Unfinished { running, waiting }) => {
+                    let actions = |changes: Vec<SentChange>| {
+                        let actions: Vec<_> =
+                            (changes.iter()).map(|sent| sent.change.action()).collect();
+                        actions.join(", ")
+                    };
+                    told.push(format!("{} | {}", actions(running), actions(waiting)));
                 }
                 Event::StagedAll(result) => {
                     assert_eq!(result, Ok(()));
@@ -3425,8 +3486,17 @@ mod tests {
                 _ => {}
             }
         }
-        let (tag, stage) = ("Create lightweight tag", "Stage all files");
-        assert_eq!(told, [vec![tag], vec![tag, stage], vec![stage], vec![]]);
+        assert_eq!(
+            told,
+            [
+                "Pull | ",
+                "Pull | Create lightweight tag",
+                "Pull | Create lightweight tag, Stage all files",
+                "Create lightweight tag | Stage all files",
+                "Stage all files | ",
+                " | ",
+            ]
+        );
         Ok(())
     }
 
@@ -3485,7 +3555,7 @@ mod tests {
         let mut seen = 0;
         while seen < count {
             let event = next(events).await?;
-            if let Event::Cancelled(Cancelled { after, changes }) = &event {
+            if let Event::Cancelled(Cancelled { after, changes, .. }) = &event {
                 seen += changes.len();
                 let names: Vec<_> = changes.iter().map(Change::name).collect();
                 outcomes.push(format!("{after} cancelled {}", names.join(", ")));
@@ -3550,6 +3620,74 @@ mod tests {
         );
         let subject = git(dir.path(), &["log", "-1", "--format=%s"])?;
         assert_eq!(subject.trim(), "new");
+        Ok(())
+    }
+
+    /// The ids of the changes that run or wait, once `count` do.
+    async fn unfinished(events: &mut UnboundedReceiver<Event>, count: usize) -> Result<Vec<u64>> {
+        loop {
+            if let Event::QueueChanged(Unfinished { running, waiting }) =
+                next_of_all(events).await?
+                && running.len() + waiting.len() == count
+            {
+                return Ok(running.iter().chain(&waiting).map(|sent| sent.id).collect());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stops_a_fetch_and_goes_on_to_what_waited() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        hold_fetches(dir.path())?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(create_tag("v1"));
+        let [fetch, _] = unfinished(&mut events, 2).await?[..] else {
+            anyhow::bail!("two were sent");
+        };
+        session.send(Command::Cancel(fetch));
+
+        let done = answers(&mut events, 2).await?;
+        assert!(
+            matches!(
+                done[..],
+                [
+                    Event::Synced {
+                        result: Err(SyncFailure::Stopped),
+                        ..
+                    },
+                    Event::TagDone { result: Ok(()), .. }
+                ]
+            ),
+            "{done:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn starts_what_waited_only_for_a_change_cancelled() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        hold_fetches(dir.path())?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(create_tag("v1"));
+        session.send(Command::Change(Change::StageAll));
+        let [_, tag, _] = unfinished(&mut events, 3).await?[..] else {
+            anyhow::bail!("three were sent");
+        };
+        session.send(Command::Cancel(tag));
+
+        let tag = "Create lightweight tag v1";
+        assert_eq!(
+            outcomes(&mut events, 2).await?,
+            [format!("{tag} cancelled {tag}"), "done".into()],
+            "while the fetch is held"
+        );
+        std::fs::write(dir.path().join("go"), "")?;
+        assert_eq!(outcomes(&mut events, 1).await?, ["done"]);
+        assert_eq!(git(dir.path(), &["tag"])?, "");
         Ok(())
     }
 
@@ -3664,8 +3802,10 @@ mod tests {
         while !matches!(next(&mut events).await?, Event::TagDone { .. }) {}
         session.send(Command::Change(Change::StageAll));
         loop {
-            match next(&mut events).await? {
-                Event::QueueChanged(waiting) => anyhow::bail!("{waiting:?} waits for nothing"),
+            match next_of_all(&mut events).await? {
+                Event::QueueChanged(Unfinished { waiting, .. }) if !waiting.is_empty() => {
+                    anyhow::bail!("{waiting:?} waits for nothing")
+                }
                 Event::StagedAll(result) => {
                     assert_eq!(result, Ok(()));
                     return Ok(());

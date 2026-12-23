@@ -4154,7 +4154,7 @@ mod tests {
         let repo = Repo::open(clone.path())?;
         let no_credentials = |_| None;
         repo.push("feature", None, &PushTarget::Upstream)?
-            .run(no_credentials)?;
+            .run(&Stopper::default(), no_credentials)?;
         clone.git(&["switch", "-q", "-c", "topic"])?;
         repo.push(
             "topic",
@@ -4164,7 +4164,7 @@ mod tests {
                 branch: "remote-topic".into(),
             }),
         )?
-        .run(no_credentials)?;
+        .run(&Stopper::default(), no_credentials)?;
         let upstream_of_topic = |repo: &Repo| -> Result<Option<Upstream>> {
             Ok(repo
                 .branches(&repo.refs()?)?
@@ -4254,7 +4254,7 @@ mod tests {
         let repo = Repo::open(clone.path())?;
         let push = |lease: Option<RemoteTip>| {
             repo.push("topic", lease.as_ref(), &PushTarget::Upstream)?
-                .run(|_| None)
+                .run(&Stopper::default(), |_| None)
         };
         let theirs = || git(upstream.path(), &["log", "-1", "--format=%s", "theirs"]);
         assert_eq!(push(None)?, None);
@@ -4296,13 +4296,15 @@ mod tests {
         clone.git(&["config", "push.default", "current"])?;
         for target in [new, PushTarget::Current] {
             let repo = Repo::open(clone.path())?;
-            let replaced = repo.push("topic", None, &target)?.run(|_| None)?;
+            let replaced = repo
+                .push("topic", None, &target)?
+                .run(&Stopper::default(), |_| None)?;
             let replaced = replaced.context("not rejected")?;
             assert_eq!(replaced.of.remote, "origin");
             assert_eq!(replaced.of.branch, "refs/heads/topic");
             assert_eq!(
                 repo.push("topic", Some(&replaced), &target)?
-                    .run(|_| None)?,
+                    .run(&Stopper::default(), |_| None)?,
                 None
             );
             clone.git(&["push", "-q", "--force", "origin", "feature:topic"])?;
@@ -4340,7 +4342,7 @@ mod tests {
         let (repo, shown) = rewritten_feature(&clone)?;
         let push = |lease| {
             repo.push("feature", Some(lease), &PushTarget::Upstream)?
-                .run(|_| None)
+                .run(&Stopper::default(), |_| None)
         };
         let theirs = || git(upstream.path(), &["rev-parse", "feature"]);
         let ours = git(clone.path(), &["rev-parse", "feature"])?;
@@ -4383,7 +4385,7 @@ mod tests {
         assert_eq!(shown, RemoteTip { of, hash });
 
         let push = repo.push("feature", Some(&shown), &PushTarget::Upstream)?;
-        assert_eq!(push.run(|_| None)?, None);
+        assert_eq!(push.run(&Stopper::default(), |_| None)?, None);
         assert_eq!(
             git(fork.path(), &["rev-parse", "feature"])?,
             git(clone.path(), &["rev-parse", "feature"])?
@@ -4403,7 +4405,7 @@ mod tests {
         let repo = Repo::open(local.path())?;
         assert_eq!(
             repo.push("feature", None, &PushTarget::Upstream)?
-                .run(|_| None)?,
+                .run(&Stopper::default(), |_| None)?,
             None
         );
         assert_eq!(subject("feature")?.trim(), "four");
@@ -4413,7 +4415,7 @@ mod tests {
         let repo = Repo::open(local.path())?;
         assert_eq!(
             repo.push("topic", None, &PushTarget::Current)?
-                .run(|_| None)?,
+                .run(&Stopper::default(), |_| None)?,
             None
         );
         assert_eq!(subject("topic")?.trim(), "four");
@@ -4437,7 +4439,7 @@ mod tests {
             }
             Repo::open(local.path())?
                 .push("topic", None, &PushTarget::Upstream)?
-                .run(|_| None)
+                .run(&Stopper::default(), |_| None)
         };
         for setting in [None, Some("simple"), Some("matching"), Some("nothing")] {
             let refused = push(setting).map_err(|error| error.to_string());

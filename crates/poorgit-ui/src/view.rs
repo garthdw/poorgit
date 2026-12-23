@@ -4398,7 +4398,7 @@ mod tests {
     #[test]
     fn types_the_keybindings_filter_under_the_menu() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 100, 60);
-        for label in ["?", "q", "u"] {
+        for label in ["?", "q", "u", "i"] {
             app.update(Message::Key(Key::parse(label).ok_or("a key")?));
         }
         let rows = screen(&app, 100, 60)?;
@@ -4411,7 +4411,7 @@ mod tests {
             "{rows:#?}"
         );
         assert!(
-            rows[menu_bottom + 1].contains("│ Filter ('@' for keybindings): qu"),
+            rows[menu_bottom + 1].contains("│ Filter ('@' for keybindings): qui"),
             "{rows:#?}"
         );
         assert!(rows[menu_bottom + 2].contains('╰'), "{rows:#?}");

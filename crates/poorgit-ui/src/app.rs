@@ -15,8 +15,8 @@ use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities,
     Change, Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, DiffRange,
     DiscardOp, EntityStaging, Event, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
-    PaneFile, Pick, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp,
-    SyncFailure, SyncOp, TagOp, WantedOrder, stash_label,
+    PaneFile, Pick, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, SentChange, Snapshot,
+    StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -296,6 +296,8 @@ pub enum Action {
     RebaseOptions,
     /// lazygit's extras menu, of the command log.
     CommandLogMenu,
+    /// The changes that are running and queued, to cancel one.
+    QueueMenu,
     /// A move through the focused command log.
     ScrollCommandLog(LogMove),
     LeaveCommandLog,
@@ -514,6 +516,7 @@ impl Action {
             Action::PickCommit => "Pick",
             Action::RebaseOptions => "View merge/rebase options",
             Action::CommandLogMenu => "View command log options",
+            Action::QueueMenu => "Cancel a running or queued change",
             Action::Reword => "Reword",
             Action::RewordInEditor => "Reword with editor",
             Action::SetFixupMessage => "Set fixup message",
@@ -1174,6 +1177,8 @@ pub struct App {
     pub notice: Option<String>,
     /// What is under way, and toasts, before the key hints.
     pub statuses: Statuses,
+    /// The changes sent that aren't done.
+    unfinished: Unfinished,
     pub popup: Option<Popup>,
     /// The prompt for what to filter or search for, which takes the keys before `popup`, whose
     /// menu it may filter.
@@ -1274,6 +1279,7 @@ impl App {
             sides: Sides::default(),
             notice: None,
             statuses: Statuses::default(),
+            unfinished: Unfinished::default(),
             popup: None,
             prompt: None,
             awaited_match: None,
@@ -1547,9 +1553,7 @@ impl App {
             Message::RecheckReviews => return self.recheck_reviews(),
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
-            Message::Core(Event::QueueChanged(waiting)) => {
-                self.queue_changed(&waiting);
-            }
+            Message::Core(Event::QueueChanged(unfinished)) => self.queue_changed(unfinished),
             Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
             Message::Core(Event::PullRequestsCached(cached)) => {
                 let matched = cached.and_then(|cached| {
@@ -2026,11 +2030,13 @@ impl App {
                 | Change::SetGithubBaseRemote(_) => {}
             }
         }
-        self.open(Popup::Alert {
-            title: "Cancelled".into(),
-            message: cancelled.message(),
-            offset: 0,
-        });
+        if let Some(message) = cancelled.message() {
+            self.open(Popup::Alert {
+                title: "Cancelled".into(),
+                message,
+                offset: 0,
+            });
+        }
     }
 
     fn stop_branch_status(&mut self, op: &BranchOp) {
@@ -2076,10 +2082,12 @@ impl App {
         }
     }
 
-    /// Takes in which changes `wait` for those before them, to show it on what they are about.
-    fn queue_changed(&mut self, waiting: &[Change]) {
+    /// Takes in which changes run or wait, to show it on what they are about.
+    fn queue_changed(&mut self, unfinished: Unfinished) {
+        self.unfinished = unfinished;
+        let waiting = &self.unfinished.waiting;
         self.statuses
-            .queue(waiting.iter().map(Change::name).collect());
+            .queue(waiting.iter().map(|sent| sent.change.name()).collect());
         if let Some(Popup::Confirm {
             prompt,
             then: Confirmed::Leave(_),
@@ -2088,9 +2096,16 @@ impl App {
         {
             *prompt = leaving_prompt(self.statuses.queued_changes());
         }
+        let height = popup_height(self.body_area());
+        if let Some(Popup::Menu(menu)) = &mut self.popup
+            && menu.title == QUEUE_MENU
+        {
+            let shown = std::mem::take(&mut menu.items.items);
+            menu.items.set(queue_items(&self.unfinished, shown), height);
+        }
         let mut syncing: Vec<_> = self.syncing.iter().collect();
-        for change in waiting.iter().rev() {
-            match change {
+        for sent in waiting.iter().rev() {
+            match &*sent.change {
                 Change::Sync(op) => {
                     // Newest first, as an older one just like it may be under way.
                     if let Some(index) = syncing.iter().rposition(|(syncing, _)| syncing == op) {
@@ -2149,6 +2164,35 @@ impl App {
         }
     }
 
+    /// Offers to cancel each change that runs or waits.
+    fn open_queue_menu(&mut self) -> Vec<Effect> {
+        let items = queue_items(&self.unfinished, Vec::new());
+        if items.is_empty() {
+            return self.refuse("Nothing is running or queued");
+        }
+        self.open(Popup::Menu(Menu {
+            title: QUEUE_MENU.into(),
+            items: items.into(),
+            left: 0,
+            filters_as_typed: false,
+        }));
+        vec![]
+    }
+
+    fn cancel_change(&mut self, id: u64, name: &str) -> Vec<Effect> {
+        let Unfinished { running, waiting } = &self.unfinished;
+        let is_it = |sent: &&SentChange| sent.id == id;
+        match running.iter().find(is_it) {
+            Some(sent) if !sent.change.can_be_stopped() => self.refuse(format!(
+                "'{name}' is already running, and stopping it could leave it half done"
+            )),
+            None if !waiting.iter().any(|sent| sent.id == id) => {
+                self.refuse(format!("'{name}' has already finished"))
+            }
+            _ => vec![Effect::Core(Command::Cancel(id))],
+        }
+    }
+
     fn stop_tag_status(&mut self, op: &TagOp) {
         if let TagOp::Delete(name) = op {
             self.statuses.stop_on(DELETING, &[Item::Tag(name.clone())]);
@@ -2183,6 +2227,10 @@ impl App {
                 _,
             ) => {}
             (Err(SyncFailure::Failed(error)), _) => self.alert(error),
+            (Err(SyncFailure::Stopped), op) => {
+                let toast = format!("Stopped: {}", Change::Sync(op).name());
+                return vec![self.toast(toast, status::Kind::Toast)];
+            }
         }
         vec![]
     }
@@ -3000,6 +3048,7 @@ impl App {
             (&universal.focus_main_view, Action::FocusMainView),
             (&universal.create_rebase_options_menu, Action::RebaseOptions),
             (&universal.extras_menu, Action::CommandLogMenu),
+            (&universal.queue_menu, Action::QueueMenu),
             (&universal.start_search, Action::StartSearch),
             (&universal.create_patch_options_menu, Action::PatchOptions),
             (&universal.return_, Action::Return),
@@ -4245,6 +4294,7 @@ impl App {
                 );
             }
             Action::QuickStartRebase => return self.quick_start_rebase(),
+            Action::QueueMenu => return self.open_queue_menu(),
             Action::CommandLogMenu => {
                 self.open_menu(
                     "Command log",
@@ -9273,6 +9323,7 @@ impl App {
             Chosen::Commit(commit) => self.commit(commit),
             Chosen::EditMessage { hash, then } => vec![Effect::LoadCommitMessage { hash, then }],
             Chosen::Refused(why) => self.refuse(why),
+            Chosen::CancelChange { id, name } => self.cancel_change(id, &name),
             Chosen::MergeFile(path, strategy) => {
                 let mut effects = self.leave_main();
                 effects.push(Effect::Core(Command::Change(Change::MergeFile {
@@ -12363,6 +12414,43 @@ fn losing_popup(then: Confirmed) -> Popup {
 }
 
 /// Asks whether to leave while the changes of `waiting` are queued.
+const QUEUE_MENU: &str = "Cancel a change";
+
+/// The queue menu's items: those already `shown`, so that none moves from under the key about to
+/// pick it, then the changes sent since.
+fn queue_items(unfinished: &Unfinished, shown: Vec<MenuItem>) -> Vec<MenuItem> {
+    let Unfinished { running, waiting } = unfinished;
+    let mut changes: Vec<_> = (shown.into_iter())
+        .filter_map(|item| match item.then {
+            Chosen::CancelChange { id, name } => Some((id, name)),
+            _ => None,
+        })
+        .collect();
+    for sent in running.iter().chain(waiting) {
+        if !changes.iter().any(|(id, _)| *id == sent.id) {
+            changes.push((sent.id, sent.change.name()));
+        }
+    }
+    let among = |changes: &[SentChange], id| changes.iter().any(|sent| sent.id == id);
+    (changes.into_iter())
+        .map(|(id, name)| {
+            let state = if among(running, id) {
+                "running"
+            } else if among(waiting, id) {
+                "queued"
+            } else {
+                "finished"
+            };
+            MenuItem {
+                label: format!("{name} ({state})"),
+                keys: Vec::new(),
+                then: Chosen::CancelChange { id, name },
+                section: None,
+            }
+        })
+        .collect()
+}
+
 fn leaving_prompt(waiting: &[String]) -> String {
     if waiting.is_empty() {
         return "Nothing is queued any more. Do you still want to leave?".into();
@@ -17018,6 +17106,7 @@ diff --git a/file1 b/file1
         app.alert("the checkout failed".into());
         app.update(Message::Core(Event::Cancelled(Cancelled {
             after: "Checkout branch topic".into(),
+            by_user: false,
             changes: vec![
                 Change::Commit(CommitOp::Commit {
                     summary: "one".into(),
@@ -21906,7 +21995,7 @@ diff --git a/file1 b/file1
         assert_eq!(app.branch_operation("topic"), Some("Pushing"));
         assert_eq!(shown_status(&app), None, "shown on the branch instead");
         assert_eq!(key(&mut app, "P"), [], "nothing has changed since");
-        app.update(Message::Core(Event::QueueChanged(vec![Change::StageAll])));
+        app.update(queued(vec![Change::StageAll]));
         assert_eq!(app.branch_operation("topic"), Some("Pushing"));
         let push = SyncOp::Push {
             branch: "topic".into(),
@@ -21932,6 +22021,145 @@ diff --git a/file1 b/file1
         assert_eq!(app.branch_operation("topic"), Some("Pulling"));
     }
 
+    /// That these changes wait, and none runs.
+    fn queued(waiting: Vec<Change>) -> Message {
+        queue_changed(Vec::new(), waiting)
+    }
+
+    /// That these changes run and wait, numbered from 1.
+    fn queue_changed(running: Vec<Change>, waiting: Vec<Change>) -> Message {
+        let running_count = running.len();
+        let mut sent = (1..)
+            .zip(running.into_iter().chain(waiting))
+            .map(|(id, change)| {
+                let change = change.into();
+                SentChange { id, change }
+            });
+        Message::Core(Event::QueueChanged(Unfinished {
+            running: sent.by_ref().take(running_count).collect(),
+            waiting: sent.collect(),
+        }))
+    }
+
+    #[test]
+    fn cancels_a_change_from_the_queue_menu() {
+        let labels = |app: &App| -> Vec<_> {
+            (menu_labels(app).into_iter())
+                .map(|(_, label)| label)
+                .collect()
+        };
+        let fetch = || Change::Sync(SyncOp::Fetch);
+        let commit = || Change::Commit(CommitOp::Amend);
+        let mut app = app_with_branches();
+        assert_eq!(key(&mut app, "&"), []);
+        assert_eq!(app.notice.as_deref(), Some("Nothing is running or queued"));
+        assert_eq!(app.popup, None);
+
+        app.update(queue_changed(
+            vec![fetch(), commit()],
+            vec![Change::StageAll],
+        ));
+        for (item, effects, notice) in [
+            (0, vec![Effect::Core(Command::Cancel(1))], None),
+            (
+                1,
+                vec![],
+                Some("'Amend commit' is already running, and stopping it could leave it half done"),
+            ),
+            (2, vec![Effect::Core(Command::Cancel(3))], None),
+        ] {
+            key(&mut app, "&");
+            assert_eq!(
+                labels(&app),
+                [
+                    "Fetch (running)",
+                    "Amend commit (running)",
+                    "Stage all files (queued)"
+                ]
+            );
+            for _ in 0..item {
+                key(&mut app, "j");
+            }
+            assert_eq!(key(&mut app, "<enter>"), effects, "{item}");
+            assert_eq!(app.notice.as_deref(), notice);
+            assert_eq!(app.popup, None);
+        }
+    }
+
+    #[test]
+    fn keeps_the_queue_menu_in_place_as_changes_finish() {
+        let mut app = app_with_branches();
+        app.update(queue_changed(
+            vec![Change::StageAll],
+            vec![Change::Sync(SyncOp::Fetch)],
+        ));
+        key(&mut app, "&");
+        app.update(Message::Core(Event::QueueChanged(Unfinished {
+            running: vec![SentChange {
+                id: 2,
+                change: Change::Sync(SyncOp::Fetch).into(),
+            }],
+            waiting: vec![SentChange {
+                id: 3,
+                change: Change::Commit(CommitOp::Amend).into(),
+            }],
+        })));
+        let labels: Vec<_> = menu_labels(&app)
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Stage all files (finished)",
+                "Fetch (running)",
+                "Amend commit (queued)"
+            ]
+        );
+        assert_eq!(key(&mut app, "<enter>"), []);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("'Stage all files' has already finished")
+        );
+    }
+
+    #[test]
+    fn says_only_what_else_was_cancelled_with_a_change() {
+        let fetch = || Change::Sync(SyncOp::Fetch);
+        let mut app = app_with_branches();
+        app.sync(SyncOp::Fetch);
+        let cancelled = |changes| {
+            Message::Core(Event::Cancelled(Cancelled {
+                after: "Fetch".into(),
+                by_user: true,
+                changes,
+            }))
+        };
+        app.update(cancelled(vec![fetch()]));
+        assert_eq!(app.popup, None);
+        assert_eq!(app.sync(SyncOp::Fetch).len(), 1, "it is no longer queued");
+        app.update(cancelled(vec![fetch(), Change::StageAll]));
+        assert_eq!(
+            alert_message(&app),
+            Some(
+                "'Fetch' was cancelled. What was queued after it and depends on it was \
+                 cancelled too:\n\n- Stage all files"
+            )
+        );
+    }
+
+    #[test]
+    fn says_that_a_sync_was_stopped_without_an_alert() {
+        let mut app = app_with_branches();
+        app.sync(SyncOp::Fetch);
+        app.update(Message::Core(Event::Synced {
+            op: SyncOp::Fetch,
+            result: Err(SyncFailure::Stopped),
+        }));
+        assert_eq!(app.popup, None);
+        assert_eq!(shown_status(&app).as_deref(), Some("Stopped: Fetch"));
+    }
+
     #[test]
     fn queues_syncs_behind_one_another() {
         let shown = |app: &App, name: &str| {
@@ -21954,13 +22182,11 @@ diff --git a/file1 b/file1
         assert_eq!(app.sync(push("topic")).len(), 1, "it may have more to push");
 
         let waiting = vec![Change::Sync(push("topic")), Change::Sync(push("topic"))];
-        app.update(Message::Core(Event::QueueChanged(waiting)));
+        app.update(queued(waiting));
         assert_eq!(shown(&app, "main").as_deref(), Some("Pushing"));
         assert_eq!(shown(&app, "topic").as_deref(), Some("Queued"));
 
-        app.update(Message::Core(Event::QueueChanged(vec![Change::Sync(
-            push("topic"),
-        )])));
+        app.update(queued(vec![Change::Sync(push("topic"))]));
         app.update(Message::Core(Event::Synced {
             op: push("main"),
             result: Ok(()),
@@ -21970,6 +22196,7 @@ diff --git a/file1 b/file1
 
         app.update(Message::Core(Event::Cancelled(Cancelled {
             after: "Push main".into(),
+            by_user: false,
             changes: vec![Change::Sync(push("topic")), Change::Sync(push("topic"))],
         })));
         assert_eq!(shown(&app, "topic"), None);
@@ -21991,7 +22218,7 @@ diff --git a/file1 b/file1
             (vec![Change::Branch(BranchOp::Delete(deletion))], "Queued"),
             (vec![], "Deleting"),
         ] {
-            app.update(Message::Core(Event::QueueChanged(waiting)));
+            app.update(queued(waiting));
             let later = std::time::Instant::now() + std::time::Duration::from_secs(1);
             assert_eq!(app.statuses.shown_on(&feature, later), Some(expected));
         }
@@ -23404,7 +23631,7 @@ diff --git a/file1 b/file1
             _ => None,
         };
         let queue = |app: &mut App, waiting| {
-            app.update(Message::Core(Event::QueueChanged(waiting)));
+            app.update(queued(waiting));
         };
         let mut app = app_with_worktrees();
         app.parent_repos = vec!["/code/parent".into()];
