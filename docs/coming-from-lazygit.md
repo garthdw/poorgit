@@ -65,7 +65,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 - **Conflicts.** A binary file or link in conflict stays in conflict until you choose a side. lazygit stages your side.
 - **Diverged pulls.** When git's config doesn't say how to pull a diverged branch, poorgit offers to merge or rebase. lazygit shows git's error.
 - **Pushing and pulling.** In the branches panel, `P` and `p` act on the selected branch rather than the checked-out one. Pulling a branch that isn't checked out fast-forwards it, as `f` does.
-- **Forced pushes.** To an upstream that isn't stored locally, poorgit pushes with a lease on the commit that is there now.
+- **Forced pushes.** poorgit replaces only the commit that was there when it asked you. If someone pushes meanwhile, it asks again, even if a background fetch has already brought in their commits.
 - **Deleting branches.** A range with branches checked out in other worktrees gets one menu for all of them.
 - **Pull requests.** A tab of the branches panel lists the repository's open pull requests, which you can [review](using/pull-requests.md#review-a-pull-request).
 - **Undo.** Undoing a hard reset doesn't leave the commits it dropped behind as staged changes.

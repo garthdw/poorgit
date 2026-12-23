@@ -26,10 +26,11 @@ use poorgit_git::bstr::{BStr, BString};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
-    Discards, FastForwardPreference, File, Head, Lease, MergeStrategy, MergeVariant, NewUpstream,
+    Discards, FastForwardPreference, File, Head, MergeStrategy, MergeVariant, NewUpstream,
     Operation, OperationStep, PatchOp, PushTarget, RebaseOnto, RebaseStop, Reconcile, ReflogEntry,
-    Remote, RemoteBranch, Reset, ResetMode, Resolution, StashKind, Submodule, Tag, TodoChange,
-    TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree, short_hash, short_ref_name,
+    Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution, StashKind, Submodule, Tag,
+    TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree, short_hash,
+    short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -1918,7 +1919,7 @@ impl App {
                     short_ref_name(&tip.of.branch),
                     tip.of.remote
                 );
-                self.open(self.force_push_popup(&replaced, branch, Lease::Tip(tip), target));
+                self.open(self.force_push_popup(&replaced, branch, tip, target));
             }
             (Err(SyncFailure::Diverged), SyncOp::Pull { .. }) => self.offer_to_reconcile(),
             (
@@ -5743,17 +5744,17 @@ impl App {
                 && (upstream.status != UpstreamStatus::NotStored
                     || upstream.reference.starts_with("refs/heads/"))
         });
-        match upstream.map(|upstream| upstream.status) {
-            Some(UpstreamStatus::Tracking { behind, .. }) if behind > 0 => {
+        match upstream.map(|upstream| upstream.push_replaces.clone()) {
+            Some(Some(replaced)) => {
                 self.popup = Some(self.force_push_popup(
                     "Your branch has diverged from the remote branch.",
                     name,
-                    Lease::Fetched,
+                    replaced,
                     PushTarget::Upstream,
                 ));
                 vec![]
             }
-            Some(_) => self.sync(SyncOp::Push {
+            Some(None) => self.sync(SyncOp::Push {
                 branch: name,
                 lease: None,
                 target: PushTarget::Upstream,
@@ -5774,12 +5775,12 @@ impl App {
         }
     }
 
-    /// Asks whether to force push `branch`, as it has `diverged`.
+    /// Asks whether to force push `branch` over `replaced`, as it has `diverged`.
     fn force_push_popup(
         &self,
         diverged: &str,
         branch: String,
-        lease: Lease,
+        replaced: RemoteTip,
         target: PushTarget,
     ) -> Popup {
         let keys = &self.config.keybinding.universal;
@@ -5793,7 +5794,7 @@ impl App {
             ),
             then: Confirmed::Sync(SyncOp::Push {
                 branch,
-                lease: Some(lease),
+                lease: Some(replaced),
                 target,
             }),
         }
@@ -12365,7 +12366,6 @@ pub mod tests {
     use super::*;
     use crate::consumers::ConsumersRequest;
     use poorgit_config::EnlargedSideViewLocation;
-    use poorgit_git::RemoteTip;
     use poorgit_hosting::pull_request::{Remark, RemarkKind, ThreadState};
     use poorgit_term::Row;
     use pretty_assertions::assert_eq;
@@ -17147,6 +17147,7 @@ diff --git a/file1 b/file1
                 remote: remote.into(),
                 branch: format!("{name}-there"),
                 status,
+                push_replaces: None,
             }),
             ..branch(name, head)
         }
@@ -17718,7 +17719,18 @@ diff --git a/file1 b/file1
             remote: "fork".into(),
             branch: "topic".into(),
             status: UpstreamStatus::Tracking { ahead, behind },
+            push_replaces: (behind > 0).then(|| topic_on_fork("shown")),
         })
+    }
+
+    fn topic_on_fork(hash: &str) -> RemoteTip {
+        RemoteTip {
+            of: NewUpstream {
+                remote: "fork".into(),
+                branch: "refs/heads/topic".into(),
+            },
+            hash: hash.into(),
+        }
     }
 
     fn tracking_local() -> Option<poorgit_git::Upstream> {
@@ -17730,10 +17742,11 @@ diff --git a/file1 b/file1
                 ahead: 0,
                 behind: 1,
             },
+            push_replaces: None,
         })
     }
 
-    fn push_effect(lease: Option<Lease>, target: PushTarget) -> Vec<Effect> {
+    fn push_effect(lease: Option<RemoteTip>, target: PushTarget) -> Vec<Effect> {
         vec![Effect::Core(Command::Sync(SyncOp::Push {
             branch: "topic".into(),
             lease,
@@ -17800,6 +17813,7 @@ diff --git a/file1 b/file1
                     ahead: 0,
                     behind: 0,
                 },
+                push_replaces: None,
             })
         };
         let mut app = app_with_branches();
@@ -18034,6 +18048,7 @@ diff --git a/file1 b/file1
                     ahead: 0,
                     behind: 0,
                 },
+                push_replaces: None,
             }),
         }];
         app.remotes.items = vec![Remote {
@@ -21177,6 +21192,7 @@ diff --git a/file1 b/file1
             remote: "fork".into(),
             branch: "topic".into(),
             status: UpstreamStatus::Gone,
+            push_replaces: None,
         });
         for (upstream, message) in [
             (None, "Cannot fast-forward a branch with no upstream"),
@@ -21212,6 +21228,7 @@ diff --git a/file1 b/file1
             remote: "https://example.com/fork".into(),
             branch: "theirs".into(),
             status: UpstreamStatus::NotStored,
+            push_replaces: None,
         };
         let mut app = app_on_branch(Some(upstream.clone()), false);
         let pull = SyncOp::Pull {
@@ -21562,9 +21579,22 @@ diff --git a/file1 b/file1
         let mut app = app_on_branch(tracking(1, 2), false);
         assert_eq!(key(&mut app, "P"), []);
         assert!(matches!(&app.popup, Some(Popup::Confirm { title, .. }) if title == "Force push"));
+        // A fetch in the background finds more before the answer.
+        let mut fetched = tracking(1, 3);
+        if let Some(upstream) = &mut fetched {
+            upstream.push_replaces = Some(topic_on_fork("fetched since"));
+        }
+        let topic = Branch {
+            upstream: fetched,
+            ..branch("topic", true)
+        };
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
+            branches: vec![topic],
+            ..empty_snapshot(vec![file(b" M", "a")])
+        })))));
         assert_eq!(
             key(&mut app, "<enter>"),
-            push_effect(Some(Lease::Fetched), PushTarget::Upstream)
+            push_effect(Some(topic_on_fork("shown")), PushTarget::Upstream)
         );
     }
 
@@ -21600,7 +21630,7 @@ diff --git a/file1 b/file1
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            push_effect(Some(Lease::Tip(tip.clone())), target.clone())
+            push_effect(Some(tip.clone()), target.clone())
         );
 
         app.update(Message::Core(Event::Synced {
@@ -23145,6 +23175,7 @@ diff --git a/file1 b/file1
                     ahead: 0,
                     behind: 0,
                 },
+                push_replaces: None,
             }),
             ..branch("main", true)
         }];
@@ -24717,6 +24748,7 @@ diff --git a/file1 b/file1
             remote: "fork".into(),
             branch: "topic".into(),
             status: UpstreamStatus::Gone,
+            push_replaces: None,
         };
         for upstream in [None, Some(gone)] {
             let mut app = app_on_branch(upstream, false);

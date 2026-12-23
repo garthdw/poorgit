@@ -131,7 +131,7 @@ pub use rebase::{
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use sync::{
-    Credential, Diverged, FastForward, Lease, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
+    Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
 };
 pub use worktrees::{Submodule, Worktree};
 
@@ -3849,6 +3849,7 @@ mod tests {
                 .iter()
                 .map(|branch| (branch.name.clone(), branch.head, branch.upstream.clone()))
                 .collect();
+            let main_there = git(clone.path(), &["rev-parse", "origin/main"])?;
             let tracking = |reference: &str, ahead, behind| {
                 let (remote, branch) = match reference.strip_prefix("refs/heads/") {
                     Some(branch) => (".", branch),
@@ -3862,6 +3863,13 @@ mod tests {
                     remote: remote.into(),
                     branch: branch.into(),
                     status: UpstreamStatus::Tracking { ahead, behind },
+                    push_replaces: (behind > 0).then(|| RemoteTip {
+                        of: NewUpstream {
+                            remote: remote.into(),
+                            branch: format!("refs/heads/{branch}"),
+                        },
+                        hash: main_there.trim().into(),
+                    }),
                 })
             };
             assert_eq!(
@@ -3885,6 +3893,7 @@ mod tests {
                         remote: "origin".into(),
                         branch: "gone".into(),
                         status: UpstreamStatus::Gone,
+                        push_replaces: None,
                     }),
                 ),
                 ("plain", None),
@@ -3895,6 +3904,7 @@ mod tests {
                         remote: "https://example.com/fork".into(),
                         branch: "theirs".into(),
                         status: UpstreamStatus::NotStored,
+                        push_replaces: None,
                     }),
                 ),
                 ("stacked", tracking("refs/heads/feature", 0, 0)),
@@ -4309,7 +4319,7 @@ mod tests {
     fn pushes_to_an_upstream_of_another_name_that_isnt_stored_here() -> Result<()> {
         let (upstream, clone) = tracking_by_url("refs/heads/theirs")?;
         let repo = Repo::open(clone.path())?;
-        let push = |lease: Option<Lease>| {
+        let push = |lease: Option<RemoteTip>| {
             repo.push("topic", lease.as_ref(), &PushTarget::Upstream)?
                 .run(|_| None)
         };
@@ -4333,9 +4343,9 @@ mod tests {
 
         // Someone else pushes before the answer.
         clone.git(&["push", "-q", "--force", "origin", "main:theirs"])?;
-        let replaced = push(Some(Lease::Tip(replaced)))?.context("not rejected")?;
+        let replaced = push(Some(replaced))?.context("not rejected")?;
         assert_eq!(replaced, tip()?);
-        assert_eq!(push(Some(Lease::Tip(replaced)))?, None);
+        assert_eq!(push(Some(replaced))?, None);
         assert_eq!(theirs()?.trim(), "again");
         Ok(())
     }
@@ -4357,14 +4367,94 @@ mod tests {
             let replaced = replaced.context("not rejected")?;
             assert_eq!(replaced.of.remote, "origin");
             assert_eq!(replaced.of.branch, "refs/heads/topic");
-            let lease = Lease::Tip(replaced);
             assert_eq!(
-                repo.push("topic", Some(&lease), &target)?.run(|_| None)?,
+                repo.push("topic", Some(&replaced), &target)?
+                    .run(|_| None)?,
                 None
             );
             clone.git(&["push", "-q", "--force", "origin", "feature:topic"])?;
             clone.git(&["config", "--remove-section", "branch.topic"])?;
         }
+        Ok(())
+    }
+
+    /// Rewrites `feature` in `clone`, and gives the commit that its push then has to replace.
+    fn rewritten_feature(clone: &Scratch) -> Result<(Repo, RemoteTip)> {
+        clone.git(&["switch", "-q", "feature"])?;
+        clone.git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--amend",
+            "-m",
+            "rewritten",
+        ])?;
+        let repo = Repo::open(clone.path())?;
+        let feature = repo
+            .branches(&repo.refs()?)?
+            .into_iter()
+            .find(|branch| branch.name == "feature");
+        let replaces = feature
+            .and_then(|feature| feature.upstream)
+            .and_then(|upstream| upstream.push_replaces);
+        Ok((repo, replaces.context("nothing to force it over")?))
+    }
+
+    #[test]
+    fn forces_a_push_only_over_what_was_there_when_asked() -> Result<()> {
+        let (upstream, clone) = cloned_with_a_feature_branch(&[])?;
+        clone.git(&["push", "-q", "-u", "origin", "feature"])?;
+        let (repo, shown) = rewritten_feature(&clone)?;
+        let push = |lease| {
+            repo.push("feature", Some(lease), &PushTarget::Upstream)?
+                .run(|_| None)
+        };
+        let theirs = || git(upstream.path(), &["rev-parse", "feature"]);
+        let ours = git(clone.path(), &["rev-parse", "feature"])?;
+        assert_eq!(shown.hash, theirs()?.trim());
+
+        // Someone else pushes, and it is fetched before the answer.
+        let tree = git(upstream.path(), &["rev-parse", "feature^{tree}"])?;
+        let commit = ["commit-tree", "-p", &shown.hash, "-m", "new", tree.trim()];
+        let new = git(upstream.path(), &commit)?;
+        git(
+            upstream.path(),
+            &["update-ref", "refs/heads/feature", new.trim()],
+        )?;
+        clone.git(&["fetch", "-q"])?;
+
+        let replaced = push(&shown)?.context("not rejected")?;
+        assert_eq!(theirs()?, new, "not replaced unseen");
+        assert_eq!(replaced.hash, new.trim());
+        assert_eq!(push(&replaced)?, None);
+        assert_eq!(theirs()?, ours);
+        Ok(())
+    }
+
+    #[test]
+    fn forces_a_push_over_the_branch_it_goes_to_rather_than_its_upstream() -> Result<()> {
+        let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
+        let fork = Scratch::new(&["--bare"])?;
+        let url = fork.path().display().to_string();
+        clone.git(&["push", "-q", "-u", "origin", "feature:theirs"])?;
+        clone.git(&["remote", "add", "fork", &url])?;
+        clone.git(&["config", "branch.feature.pushRemote", "fork"])?;
+        clone.git(&["push", "-q", "fork", "feature"])?;
+        let pushed = git(clone.path(), &["rev-parse", "feature"])?;
+        let (repo, shown) = rewritten_feature(&clone)?;
+        let of = NewUpstream {
+            remote: "fork".into(),
+            branch: "refs/heads/feature".into(),
+        };
+        let hash = pushed.trim().to_owned();
+        assert_eq!(shown, RemoteTip { of, hash });
+
+        let push = repo.push("feature", Some(&shown), &PushTarget::Upstream)?;
+        assert_eq!(push.run(|_| None)?, None);
+        assert_eq!(
+            git(fork.path(), &["rev-parse", "feature"])?,
+            git(clone.path(), &["rev-parse", "feature"])?
+        );
         Ok(())
     }
 

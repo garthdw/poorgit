@@ -355,6 +355,7 @@ mod tests {
                 remote: "origin".into(),
                 branch: name.into(),
                 status,
+                push_replaces: None,
             }),
         }
     }

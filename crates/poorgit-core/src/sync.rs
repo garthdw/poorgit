@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use anyhow::Result;
-use poorgit_git::{Diverged, Lease, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo};
+use poorgit_git::{Diverged, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo};
 
 use crate::branches::{BranchDeletion, BranchFailure, check_deletion, delete_branches};
 use crate::{error_text, lock};
@@ -71,7 +71,7 @@ pub enum SyncOp {
     Push {
         branch: String,
         /// What to replace, if it is forced.
-        lease: Option<Lease>,
+        lease: Option<RemoteTip>,
         target: PushTarget,
     },
     PushTag {
