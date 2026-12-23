@@ -48,7 +48,9 @@ use crate::consumers::{ConsumersPopup, ConsumersRequest, Outcome};
 use crate::diffstat;
 use crate::icons::Icons;
 use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
-use crate::list::{FilterOn, List, ListState, Listed, StashEntry, rebuild_tree};
+use crate::list::{
+    FilterOn, List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view,
+};
 use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::popup::{
@@ -10684,8 +10686,7 @@ impl App {
         let Some((tree, list)) = self.tree_mut(self.view(self.focused)) else {
             return vec![];
         };
-        rebuild_tree(tree, list, change);
-        list.scroll_to_selection(tree.rows().len(), height);
+        rebuild_tree_in_view(tree, list, height, change);
         self.show_selected_diff()
     }
 

@@ -65,6 +65,11 @@ pub struct Marked {
 }
 
 impl Files {
+    /// Whether they are those that change between `commits`, or will be once listed.
+    fn are_between(&self, commits: &Commits) -> bool {
+        self.listed.as_ref() == Some(commits) || self.listing.as_ref() == Some(commits)
+    }
+
     fn new(of: String, options: Options) -> Self {
         Self {
             of,
@@ -381,7 +386,7 @@ impl Reviews {
         let commits = self.selected_commits()?;
         let merge_base = self.selected_merge_base()?.as_ref().ok()?.clone();
         let files = self.files_mut()?;
-        if files.listed.as_ref() == Some(&commits) || files.listing.as_ref() == Some(&commits) {
+        if files.are_between(&commits) {
             return None;
         }
         files.listing = Some(commits.clone());
