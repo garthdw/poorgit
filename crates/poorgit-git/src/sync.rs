@@ -6,13 +6,15 @@ use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use gix::bstr::ByteSlice as _;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use regex::Regex;
 
 use crate::history::RefMap;
-use crate::{Commands, ENGLISH, GitCommand, Head, Refs, Repo, command_log, git_program};
+use crate::{
+    Commands, ENGLISH, GitCommand, Head, Refs, Repo, command_log, git_program, short_ref_name,
+};
 
 /// What git, or ssh under it, asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,8 +258,20 @@ impl Repo {
         args.extend(lease.map(|tip| format!("--force-with-lease={}:{}", tip.of.branch, tip.hash)));
         let (to, named) = match target {
             PushTarget::Upstream => {
+                if !checked_out && let Some(upstream) = self.refused_upstream(branch) {
+                    bail!(
+                        "Cannot push '{branch}' to '{upstream}', as their names differ. Unset its \
+                         upstream to push it to another branch, or set push.default to 'upstream' \
+                         in git's config to allow this."
+                    );
+                }
                 let to = self.pushed_upstream(branch, checked_out);
                 let named = to.is_some();
+                // git would push the checked-out branch.
+                ensure!(
+                    checked_out || named,
+                    "'{branch}' has no upstream to push to"
+                );
                 (to, named)
             }
             PushTarget::Current => {
@@ -338,8 +352,29 @@ impl Repo {
         Some(from == to && !self.pushes_to_current())
     }
 
-    /// The commit that pushing `branch` would replace, as `refs` has it stored.
+    /// The upstream of `branch`, by its short name, if `git push` would refuse to push there for
+    /// having another name, as it does unless `push.default` is `upstream`: a branch made from
+    /// `origin/main` tracks it, and isn't meant to be pushed to it.
+    fn refused_upstream(&self, branch: &str) -> Option<String> {
+        let name = format!("refs/heads/{branch}");
+        let upstream = self.upstream(name.as_bytes().as_bstr())?.to_string();
+        let (_, there) = self.tracked(name.as_bytes().as_bstr())?;
+        // `tracking` is git's old name for it.
+        let allowed = self
+            .repo
+            .config_snapshot()
+            .string("push.default")
+            .is_some_and(|default| default == "upstream" || default == "tracking");
+        (there != name && !allowed && self.pushes_to_upstream(branch)?)
+            .then(|| short_ref_name(&upstream).to_owned())
+    }
+
+    /// The commit that pushing `branch` would replace, as `refs` has it stored, unless git would
+    /// refuse to push it.
     pub(crate) fn stored_push_tip(&self, branch: &str, refs: &RefMap) -> Option<RemoteTip> {
+        if self.refused_upstream(branch).is_some() {
+            return None;
+        }
         let of = self.push_destination(branch)?;
         let stored = if self.pushes_to_upstream(branch)? {
             self.upstream(format!("refs/heads/{branch}").as_bytes().as_bstr())?
