@@ -4,11 +4,9 @@ set positional-arguments
 default:
     @just --list --unsorted
 
-# Run what CI runs on the code
-check:
-    cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    cargo test --no-fail-fast
+# Run what CI runs on the code, or build the desktop app and test its bindings with `just check mac`
+check app="":
+    scripts/check {{ if app == "" { "rust" } else if app == "mac" { "swift" } else { error("no app called " + app) } }}
 
 # Format the code
 fmt:
@@ -18,9 +16,27 @@ fmt:
 test *args:
     cargo test "$@"
 
-# Run poorgit, such as `just run <repository>`
+# Build poorgit, or the desktop app and its bindings with `just build mac`
+build *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "${1:-}" = mac ]; then
+        swift/build.sh
+    else
+        cargo build "$@"
+    fi
+
+# Run poorgit, or the desktop app with `mac` first, such as `just run <repository>` or `just run mac <repository>`
 run *args:
-    cargo run -- "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "${1:-}" = mac ]; then
+        shift
+        swift/build.sh
+        swift run --package-path swift PoorgitApp "$@"
+    else
+        cargo run -- "$@"
+    fi
 
 # Lint the docs, check their links and build the site
 docs:

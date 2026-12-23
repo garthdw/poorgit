@@ -3094,6 +3094,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "poorgit-git-hooks"
+version = "0.1.0"
+
+[[package]]
 name = "poorgit-graph"
 version = "0.1.0"
 dependencies = [

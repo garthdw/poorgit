@@ -1,0 +1,226 @@
+import Foundation
+import Testing
+@testable import PoorgitApp
+
+@MainActor
+struct PoorgitModelTests {
+    @Test func aFailureShowsOnlyWhereItBelongs() throws {
+        let model = try PoorgitModel(repoPath: repository())
+        model.startReply(to: "first")
+        model.startReply(to: "second")
+        model.replies["first"] = "Agreed"
+        model.reply(to: "first")
+        model.apply(.reviewChanged(failure: "Refused"))
+        #expect(model.failure(of: .reply(thread: "first")) == "Refused")
+        #expect(model.failure(of: .reply(thread: "second")) == nil)
+        #expect(model.failure(of: .comment) == nil)
+        #expect(model.replies["first"] == "Agreed")
+
+        model.startReply(to: "second")
+        #expect(model.failure(of: .reply(thread: "first")) == "Refused")
+        model.cancelReply(to: "first")
+        #expect(model.failure(of: .reply(thread: "first")) == nil)
+    }
+
+    @Test func aFailedDeletionIsOfItsComment() throws {
+        let model = try PoorgitModel(repoPath: repository())
+        model.deleteComment(id: "comment")
+        model.apply(.reviewChanged(failure: "Refused"))
+        #expect(model.failure(of: .deletion(comment: "comment")) == "Refused")
+        #expect(model.failure(of: .deletion(comment: "another")) == nil)
+        #expect(model.sending == nil)
+    }
+
+    @Test func aFailedCommitKeepsItsSummary() throws {
+        let model = try PoorgitModel(repoPath: repository())
+        model.commitSummary = "Add a"
+        model.commit()
+        let op = CommitOp.commit(summary: "Add a", description: "", skipHooks: false)
+        model.apply(.committed(op: op, failure: "The hook refused"))
+        #expect(model.commitSummary == "Add a")
+        model.commit()
+        model.apply(.committed(op: op, failure: nil))
+        #expect(model.commitSummary.isEmpty)
+    }
+
+    @Test func aFileStaysShownAsItIsStagedAndGoesOnceCommitted() async throws {
+        let folder = try repository(files: ["a": "one\n"])
+        let model = try await opened(folder)
+        model.selectFile(try #require(model.snapshot?.files.rows.first))
+        try await wait { model.diffDone && model.text.contains("one") }
+
+        model.toggleStaged(path: Data("a".utf8))
+        try await wait { model.diffTitle == "a (staged)" && model.diffDone }
+        #expect(model.text.contains("one"))
+
+        try git(["commit", "--quiet", "--message", "Add a"], in: folder)
+        model.refresh()
+        try await wait { model.selection == nil }
+        #expect(model.errorMessage == nil)
+        #expect(model.diffSections.isEmpty)
+    }
+
+    @Test func aFolderOutsideGitIsNotOpened() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "poorgit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(throws: FfiError.self) { try PoorgitModel(repoPath: folder.path) }
+    }
+
+    @Test func aRefusedCheckoutSaysWhy() throws {
+        let model = try PoorgitModel(repoPath: repository())
+        model.apply(.branchDone(op: .checkout("topic"), failure: .losing([.overwritten(["a", "b"])])))
+        #expect(model.errorMessage == "It would lose what git has no copy of:\na\nb")
+    }
+
+    @Test func collapsingAFolderSelectsItInPlaceOfItsFile() async throws {
+        let model = try await opened(repository(files: ["src/a": "one\n", "src/b": "two\n"]))
+        let file = try #require(model.snapshot?.files.rows.first { !$0.isDir })
+        model.selectFile(file)
+        model.toggleDirectory(path: Data("src".utf8))
+        try await wait { model.selection == .file(path: Data("src".utf8)) }
+        try await wait { model.diffDone }
+        #expect(model.text.contains("two"))
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test func aStagedFolderShowsItsStagedChanges() async throws {
+        let folder = try repository(files: ["src/a": "one\n", "src/b": "two\n"])
+        try git(["add", "."], in: folder)
+        let model = try await opened(folder)
+        model.selectFile(try #require(model.snapshot?.files.rows.first { $0.isDir }))
+        try await wait { model.diffDone }
+        #expect(model.text.contains("two"))
+    }
+
+    @Test func aCommentBeingWrittenOutlastsARefresh() async throws {
+        let folder = try repository(files: ["a": "one\n"])
+        let model = try await opened(folder)
+        model.selectFiles(staged: false)
+        try await wait { model.diffDone && model.text.contains("one") }
+        model.startComment(on: 2...2)
+        model.commentText = "Why?"
+        try git(["add", "."], in: folder)
+        model.refresh()
+        try await wait { model.snapshot?.files.sides == [true] }
+        #expect(model.commentRows == 2...2)
+        #expect(model.commentText == "Why?")
+
+        model.cancelComment()
+        #expect(model.selection == .files(staged: true), "caught up once it is closed")
+    }
+
+    @Test func aCommentWhoseDiffIsReplacedIsThereForTheNextLines() async throws {
+        let model = try await opened(repository(files: ["a": "one\n"]))
+        model.selectFiles(staged: false)
+        try await wait { model.diffDone }
+        model.startComment(on: 2...2)
+        model.commentText = "Why?"
+        model.useRenderer(model.renderer == nil ? 0 : nil)
+        #expect(model.commentRows == nil)
+        model.startComment(on: 1...1)
+        #expect(model.commentText == "Why?")
+        model.cancelComment()
+        model.startComment(on: 1...1)
+        #expect(model.commentText.isEmpty)
+    }
+
+    @Test func aCommentStartsOnTheLinesClickedThoughTheyAreBeingRedrawn() async throws {
+        let folder = try repository(files: ["a": "one\ntwo\n"])
+        let model = try await opened(folder)
+        model.useRenderer(nil)
+        model.selectFiles(staged: false)
+        try await wait { model.diffDone && model.text.contains("two") }
+        let row = try #require(model.rows.first { $0.text.contains("two") }).id
+
+        try "new\none\ntwo\n".write(toFile: folder + "/a", atomically: true, encoding: .utf8)
+        model.apply(.refreshedUnchanged)
+        model.startComment(on: row...row)
+        try await wait { model.text.contains("new") }
+        #expect(model.commentRows == nil, "the row is another line now")
+
+        model.apply(.refreshedUnchanged)
+        model.startComment(on: row...row)
+        try await wait { model.commentRows == row...row }
+    }
+
+    @Test func aRefusedCommentCanBeSentAgain() async throws {
+        let model = try await opened(repository(files: ["a": "one\n"]))
+        model.selectFiles(staged: false)
+        try await wait { model.diffDone }
+        model.startComment(on: 2...2)
+        model.commentText = "Why?"
+        model.addToReview()
+        try await wait { model.sending == nil }
+        #expect(model.failure(of: .comment) != nil)
+        #expect(model.commentRows == 2...2)
+    }
+
+    @Test func aLongDiffIsRedrawnAsFarAsItWasRead() async throws {
+        let lines = String(repeating: "line\n", count: 1000)
+        let folder = try repository(files: ["a": lines])
+        let model = try await opened(folder)
+        model.useRenderer(nil)
+        model.selectFiles(staged: false)
+        while !model.diffDone {
+            let read = model.rows.count
+            model.readMoreDiff()
+            try await wait { model.diffDone || model.rows.count > read }
+        }
+        try ("changed\n" + lines).write(toFile: folder + "/a", atomically: true, encoding: .utf8)
+        model.apply(.refreshedUnchanged)
+        try await wait { model.text.contains("changed") }
+    }
+}
+
+private extension PoorgitModel {
+    var rows: [DiffRow] { diffSections.flatMap(\.rows) }
+    var text: String { rows.map(\.text).joined(separator: "\n") }
+}
+
+private extension DiffRow {
+    var text: String { lines.map { String($0.text.characters) }.joined() }
+}
+
+@MainActor
+private func opened(_ folder: String) async throws -> PoorgitModel {
+    let model = try PoorgitModel(repoPath: folder)
+    try await wait { model.snapshot != nil }
+    return model
+}
+
+@MainActor
+private func wait(until condition: () -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(5)
+    while !condition(), ContinuousClock.now < end {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(condition())
+}
+
+@Test func htmlCommentsAreLeftOut() {
+    #expect("<!-- What changes,\nand why. -->\n\n<!-- Checks -->\n".withoutHTMLComments.isBlank)
+    #expect("a <!-- b --> c".withoutHTMLComments == "a  c")
+    #expect("a <!-- b".withoutHTMLComments == "a <!-- b")
+}
+
+private func repository(files: [String: String] = [:]) throws -> String {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "poorgit-\(UUID().uuidString)").path
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    try git(["init", "--quiet"], in: folder)
+    for (path, text) in files {
+        let file = URL(fileURLWithPath: folder).appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+    }
+    return folder
+}
+
+private func git(_ arguments: [String], in folder: String) throws {
+    let isolated = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgSign=false"]
+    let git = try Process.run(
+        URL(fileURLWithPath: "/usr/bin/env"),
+        arguments: ["git", "-C", folder] + isolated + arguments
+    )
+    git.waitUntilExit()
+    try #require(git.terminationStatus == 0)
+}

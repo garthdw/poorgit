@@ -47,10 +47,14 @@ poorgit is a ratatui TUI for git, ported in part from a [lazygit fork](https://g
 ## Commands
 
 ```sh
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+just check                                          # fmt, clippy and tests; the pre-push hook skips what this has passed
+just check mac                                      # build the SwiftUI app and test its bindings, after changing what poorgit-ffi uses
 scripts/capture-renderer-fixtures.sh                # recapture renderer output after upgrading one, then `cargo insta review`
 scripts/lazygit-settings.sh                         # relist lazygit's settings after updating the fork
 scripts/lazygit-icons.sh                            # regenerate lazygit's file icons after updating the fork
+swift/build.sh                                      # build the desktop app
+swift test --package-path swift                     # the desktop app's unit tests, after building it
+swift/test-in-background.swift <repository> <command>  # the only way to start it for a test: never take the user's focus
 scripts/docs                                        # lint the docs, check their links and build the site
 scripts/bench.sh                                    # benchmarks on a large repository, against their budgets
 cargo build --profile profiling                     # release with symbols

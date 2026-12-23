@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Succeeds when a file that a check reads differs between two commits or trees:
+#
+#     scripts/changed rust|swift <from> <to>
+#
+# CI and the pre-push hook skip a check by it. Both lists name what to leave out, so that a new kind
+# of file is checked until it is listed here.
+set -euo pipefail
+
+check=$1 from=$2 to=$3
+paths=(. ':!docs' ':!docs-site' ':!.claude' ':!.vale' ':!.vale.ini' ':(exclude,glob)*.md')
+extra=()
+case $check in
+  rust)
+    paths+=(':!swift')
+    # A test reads it.
+    extra=(docs/keybindings.md)
+    ;;
+  # The TUI's crates, which poorgit-ffi never depends on.
+  swift) paths+=(':!crates/poorgit' ':!crates/poorgit-ui') ;;
+  *)
+    echo "changed: no check called $check" >&2
+    exit 2
+    ;;
+esac
+
+cd "$(dirname "$0")/.."
+# An unknown commit fails too, and counts as a change.
+! git diff --quiet "$from" "$to" -- "${paths[@]}" ||
+  { [ ${#extra[@]} -gt 0 ] && ! git diff --quiet "$from" "$to" -- "${extra[@]}"; }

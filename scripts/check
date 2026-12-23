@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Runs a check, and records the files that passed it so that the pre-push hook doesn't repeat it:
+#
+#     scripts/check rust|swift
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+# Writes the files on disk, committed or not, as a git tree, leaving the real index alone.
+tree_on_disk() {
+  cp "$(git rev-parse --git-path index)" "$scratch/index"
+  GIT_INDEX_FILE=$scratch/index git add --all
+  GIT_INDEX_FILE=$scratch/index git write-tree
+}
+
+tree=$(tree_on_disk)
+case $1 in
+  rust)
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test --no-fail-fast
+    ;;
+  swift) swift/build.sh test ;;
+  *)
+    echo "check: no check called $1" >&2
+    exit 2
+    ;;
+esac
+
+# Files edited meanwhile may not be what was checked.
+[ "$tree" != "$(tree_on_disk)" ] || echo "$tree" >"$(git rev-parse --git-path "checked-$1")"
