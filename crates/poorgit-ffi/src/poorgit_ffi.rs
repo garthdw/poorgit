@@ -210,6 +210,9 @@ pub struct FfiFiles {
     pub layout: Layout,
     /// How many files have changes, collapsed directories' included.
     pub file_count: u32,
+    /// Whether any file has staged changes, for `DiffFiles` to have some to show.
+    pub has_staged_changes: bool,
+    pub has_unstaged_changes: bool,
     pub rows: Vec<FfiFileRow>,
 }
 
@@ -453,6 +456,11 @@ pub enum FfiCommand {
     },
     DiffFile {
         path: BString,
+        staged: bool,
+        view: FfiDiffView,
+    },
+    /// Diffs the staged changes of every file, or else the unstaged ones, untracked files' included.
+    DiffFiles {
         staged: bool,
         view: FfiDiffView,
     },
@@ -1041,6 +1049,16 @@ impl CoreSession {
                 self.session.send(Command::LoadCommitLineCounts(hash))
             }
             FfiCommand::DiffFile { path, staged, view } => self.diff_file(path, staged, view)?,
+            FfiCommand::DiffFiles { staged, view } => {
+                let side = if staged {
+                    DiffSide::Staged
+                } else {
+                    DiffSide::Unstaged
+                };
+                // Untracked files are shown only for a directory given.
+                let root = BString::from(".");
+                self.render(root.clone(), Arc::from([root]), Source::Side(side), view)
+            }
             FfiCommand::DiffCommit { hash, parent, view } => self.render(
                 BString::default(),
                 Arc::from([]),
@@ -1930,6 +1948,8 @@ fn project_files(tree: &FileTree) -> FfiFiles {
     FfiFiles {
         layout: tree.layout(),
         file_count: tree.files().len() as u32,
+        has_staged_changes: tree.files().iter().any(File::has_staged_changes),
+        has_unstaged_changes: tree.files().iter().any(File::has_unstaged_changes),
         rows,
     }
 }
@@ -2168,6 +2188,21 @@ mod tests {
         assert_eq!(
             commit_files.map(|files| files.hash.as_str()),
             Some("second")
+        );
+    }
+
+    #[test]
+    fn says_which_sides_have_changes() {
+        let sides = |files| {
+            let files = project_files(&tree(files));
+            (files.has_staged_changes, files.has_unstaged_changes)
+        };
+        assert_eq!(sides(vec![]), (false, false));
+        assert_eq!(sides(vec![file(b"M ", "a")]), (true, false));
+        assert_eq!(sides(vec![file(b"??", "a")]), (false, true));
+        assert_eq!(
+            sides(vec![file(b"M ", "a"), file(b" M", "b")]),
+            (true, true)
         );
     }
 
