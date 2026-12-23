@@ -22,7 +22,7 @@ poorgit keeps what you typed until an agent has it. If you close the box or the 
 
 ## Which agents the menu lists
 
-The menu groups agents by the folder that they work in. It starts with those in the current worktree, then those in the repository's other worktrees. Agents that may have nothing to do with the repository come after "Copy to clipboard", so `<enter>` doesn't pick one by accident. Press `o` to list those in other folders.
+The menu groups agents by the folder that they work in. It starts with those in the repository, the current worktree's before its other worktrees'. Agents that may have nothing to do with the repository come after "Copy to clipboard", so `<enter>` doesn't pick one by accident. Press `o` to list those in other folders.
 
 | Agent | Found | What poorgit does |
 |-------|-------|-------------------|

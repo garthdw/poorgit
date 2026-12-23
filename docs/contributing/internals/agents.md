@@ -29,3 +29,4 @@ Each kind is looked for at the same time, with a limit of 5 seconds. A program t
 - `opencode service status` runs before any call to `opencode api`, which would start the server.
 - A pane that runs opencode is left out when a session in the same folder is listed.
 - `Place::of` compares an agent's folder with the repository's worktrees. The innermost counts, because a worktree can be inside another.
+- `poorgit_core::Agents` groups them for both apps: in the repository, nearby and elsewhere. `Agents::likeliest` is the one to offer first, and is never one outside the repository.

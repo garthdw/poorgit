@@ -28,7 +28,7 @@ mod stash;
 mod sync;
 
 #[cfg(feature = "agents")]
-pub use agents::CommentOn;
+pub use agents::{Agents, CommentOn};
 pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
 };

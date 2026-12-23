@@ -3,7 +3,8 @@
 
 use std::ops::Range;
 
-use poorgit_agents::{Agent, Via};
+use poorgit_agents::{Agent, Place, Via};
+use poorgit_core::Agents;
 use poorgit_core::reviews::{Item, Loaded, code_of, items, place_name};
 use poorgit_core::{Command, Review, ShownDiff};
 use poorgit_diff::{FileLines, Kind};
@@ -57,16 +58,6 @@ pub enum Verdict {
     Comment,
     Approve,
     RequestChanges,
-}
-
-pub type AgentPlace = poorgit_agents::Place;
-
-#[uniffi::remote(Enum)]
-pub enum AgentPlace {
-    Worktree,
-    OtherWorktree,
-    Nearby,
-    Elsewhere,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -132,14 +123,26 @@ pub struct FfiThreadRows {
     pub last_row: u32,
 }
 
+/// The coding agents found, by how likely they are to know about the repository's changes.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiAgents {
+    /// Those in the repository's worktrees.
+    pub in_repository: Vec<FfiAgent>,
+    pub nearby: Vec<FfiAgent>,
+    pub elsewhere: Vec<FfiAgent>,
+    /// The id of the one to offer first, if any can be assumed.
+    pub likeliest: Option<String>,
+    /// Why some may be missing.
+    pub problems: Vec<String>,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiAgent {
     /// What to send to it by, the same each time agents are looked for.
     pub id: String,
     pub name: String,
-    /// The name of the folder it works in.
-    pub folder: String,
-    pub place: AgentPlace,
+    /// The name of the folder it works in, unless that is the worktree open.
+    pub folder: Option<String>,
     /// What it is doing, if it says, such as `busy`.
     pub status: Option<String>,
     /// Whether a comment is only typed in its prompt, for the user to send.
@@ -323,13 +326,23 @@ pub(crate) fn agent_id(agent: &Agent) -> String {
     }
 }
 
-pub(crate) fn project_agent(agent: &Agent) -> FfiAgent {
+pub(crate) fn project_agents(found: &Agents) -> FfiAgents {
+    let project = |agents: &[Agent]| agents.iter().map(project_agent).collect();
+    FfiAgents {
+        in_repository: project(&found.in_repository),
+        nearby: project(&found.nearby),
+        elsewhere: project(&found.elsewhere),
+        likeliest: found.likeliest().map(agent_id),
+        problems: found.problems.clone(),
+    }
+}
+
+fn project_agent(agent: &Agent) -> FfiAgent {
     let folder = agent.cwd.file_name().unwrap_or(agent.cwd.as_os_str());
     FfiAgent {
         id: agent_id(agent),
         name: agent.name.clone(),
-        folder: folder.to_string_lossy().into_owned(),
-        place: agent.place,
+        folder: (agent.place != Place::Worktree).then(|| folder.to_string_lossy().into_owned()),
         status: agent.status.clone(),
         is_pasted_to: matches!(agent.via, Via::Tmux { .. }),
     }

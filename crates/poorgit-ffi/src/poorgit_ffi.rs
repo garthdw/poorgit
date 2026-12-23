@@ -14,9 +14,9 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Change, Command, CommitLayout, DiffRange, DiffRequest, Event, FetchTimes, FileTree, Pipe,
-    PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions, WantedOrder,
-    WorkingTreeFiles, commit_cell, todo_count,
+    Agents, Change, Command, CommitLayout, DiffRange, DiffRequest, Event, FetchTimes, FileTree,
+    Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions,
+    WantedOrder, WorkingTreeFiles, commit_cell, todo_count,
 };
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
@@ -29,12 +29,11 @@ use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
 
 pub use review::{
-    AgentPlace, Checks, FfiAgent, FfiComment, FfiCommentTarget, FfiPullRequest, FfiRemark,
-    FfiRowKind, FfiRowPlace, FfiThread, FfiThreadRows, RemarkKind, ThreadState, Verdict,
-    ViewedState,
+    Checks, FfiAgents, FfiComment, FfiCommentTarget, FfiPullRequest, FfiRemark, FfiRowKind,
+    FfiRowPlace, FfiThread, FfiThreadRows, RemarkKind, ThreadState, Verdict, ViewedState,
 };
 use review::{
-    Rendering, agent_id, project_agent, project_pull_requests, project_thread_rows,
+    Rendering, agent_id, project_agents, project_pull_requests, project_thread_rows,
     project_threads, write_comment,
 };
 
@@ -628,9 +627,7 @@ pub enum FfiEvent {
         failure: Option<String>,
     },
     AgentsFound {
-        agents: Vec<FfiAgent>,
-        /// Why some may be missing.
-        problems: Vec<String>,
+        agents: FfiAgents,
     },
     /// The comment was given to the agent named `to`, or only typed in its prompt if
     /// `is_pasted`.
@@ -669,7 +666,7 @@ struct BridgeState {
     pull_requests_remote: String,
     /// The pull request open, which `files_wanted` is then of.
     review: Option<Review>,
-    agents: Vec<Agent>,
+    agents: Agents,
     /// Who the comment being written is for.
     writing_to: Option<Agent>,
 }
@@ -696,7 +693,7 @@ impl BridgeState {
             pull_requests: Vec::new(),
             pull_requests_remote: String::new(),
             review: None,
-            agents: Vec::new(),
+            agents: Agents::default(),
             writing_to: None,
         }
     }
@@ -1629,13 +1626,9 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             guard.review_changed(result.err(), has_changed)
         }
         Event::AgentsFound(found) => {
-            let agents = found.agents.iter().map(project_agent).collect();
-            guard.agents = found.agents;
-            FfiEvent::AgentsFound {
-                agents,
-                problems: found.problems,
-            }
-            .into()
+            let agents = project_agents(&found);
+            guard.agents = found;
+            FfiEvent::AgentsFound { agents }.into()
         }
         Event::CommentWritten(written) => match (guard.writing_to.take(), written) {
             (Some(agent), Ok(comment)) => Command::SendComment { agent, comment }.into(),

@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 #[cfg(feature = "agents")]
-use poorgit_agents::{Agent, Comment, Delivery, Found};
+use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_config as config;
 use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BString, ByteSlice};
@@ -36,7 +36,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 #[cfg(feature = "agents")]
-use crate::agents::{self, CommentOn};
+use crate::agents::{self, Agents, CommentOn};
 use crate::branches::{self, BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::{self, CommitOp};
 #[cfg(feature = "pull-requests")]
@@ -682,9 +682,8 @@ pub enum Event {
     /// A diff comment was built, or why it couldn't be.
     #[cfg(feature = "agents")]
     CommentWritten(Result<Comment, String>),
-    /// The coding agents found, those in this repository's worktrees first.
     #[cfg(feature = "agents")]
-    AgentsFound(Found),
+    AgentsFound(Agents),
     /// `comment` was sent to agent `to`, or why it couldn't be.
     #[cfg(feature = "agents")]
     CommentSent {
@@ -1520,7 +1519,7 @@ impl Session {
             }
             #[cfg(feature = "agents")]
             Command::FindAgents if !self.shared.capabilities.agents => {
-                Err(Event::AgentsFound(Found::default()))
+                Err(Event::AgentsFound(Agents::default()))
             }
             #[cfg(feature = "agents")]
             Command::SendComment { agent, comment } if !self.shared.capabilities.agents => {
@@ -4908,7 +4907,7 @@ mod tests {
             assert!(matches!(
                 next(&mut events).await?,
                 Event::AgentsFound(found)
-                    if found.agents.iter().any(|agent| agent.name == "custom")
+                    if found.in_repository.iter().any(|agent| agent.name == "custom")
             ));
         }
         Ok(())
