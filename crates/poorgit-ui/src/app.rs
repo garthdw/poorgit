@@ -5975,8 +5975,8 @@ impl App {
             .find(|branch| branch.head && !branch.detached)
     }
 
-    /// The branch that pushing and pulling act on: the selected one in the local branches,
-    /// unlike lazygit, which acts on the checked-out one everywhere.
+    /// The branch that pulling acts on: the selected one in the local branches, unlike lazygit,
+    /// which acts on the checked-out one everywhere. `push` does too, or on all of those selected.
     fn synced_branch(&self) -> Option<&Branch> {
         if self.view(self.focused) == View::LocalBranches {
             self.branches.selected().filter(|branch| !branch.detached)
@@ -5998,8 +5998,16 @@ impl App {
 
     /// Asks for an upstream for `then`, offering `branch` of the remote lazygit suggests.
     fn ask_for_upstream(&mut self, branch: &str, then: Prompted) {
+        self.popup = Some(self.upstream_prompt("Enter upstream", branch, then));
+    }
+
+    fn upstream_prompt(&self, title: &str, branch: &str, then: Prompted) -> Popup {
         let suggested = format!("{} {branch}", self.suggested_remote());
-        self.ask("Enter upstream as '<remote> <branchname>'", suggested, then);
+        Popup::Prompt {
+            title: format!("{title} as '<remote> <branchname>'"),
+            input: TextInput::new(&suggested, false),
+            then,
+        }
     }
 
     /// `origin`, or the first remote there is.
@@ -6009,16 +6017,35 @@ impl App {
             .map_or("origin", |remote| &remote.name)
     }
 
-    /// Pushes the `synced_branch` as lazygit pushes the checked-out one: asking before forcing
-    /// it over an upstream that has moved on, and for an upstream if it has none and
-    /// `push.default` isn't `current`.
+    /// Pushes the branches selected in the local branches, or else the checked-out one, each on
+    /// its own, so that one that asks something or fails doesn't keep the others from their push.
     fn push(&mut self) -> Vec<Effect> {
-        let Some(branch) = self.synced_branch() else {
-            return self.refuse(NO_BRANCH_CHECKED_OUT);
+        let selected = if self.view(self.focused) == View::LocalBranches {
+            self.branches.selected_items()
+        } else {
+            self.checked_out_branch().into_iter().collect()
         };
-        if !branch.is_real() {
+        let branches: Vec<_> = selected.into_iter().cloned().collect();
+        let several = branches.len() > 1;
+        if branches.is_empty() || branches.iter().any(|branch| branch.detached) {
+            return self.refuse(if several {
+                "Selected item is not a branch"
+            } else {
+                NO_BRANCH_CHECKED_OUT
+            });
+        }
+        if !branches.iter().all(Branch::is_real) {
             return self.refuse("There is nothing to push yet");
         }
+        (branches.iter())
+            .flat_map(|branch| self.push_branch(branch, several))
+            .collect()
+    }
+
+    /// Pushes `branch` as lazygit pushes the checked-out one: asking before forcing it over an
+    /// upstream that has moved on, and for an upstream if it has none and `push.default` isn't
+    /// `current`. One of `several` is named as it asks, once the questions before are answered.
+    fn push_branch(&mut self, branch: &Branch, several: bool) -> Vec<Effect> {
         let name = branch.name.clone();
         // `git push` would push to a local upstream, or refuse to, and a pull request's ref takes
         // none.
@@ -6029,8 +6056,13 @@ impl App {
         });
         match upstream.map(|upstream| upstream.push_replaces.clone()) {
             Some(Some(replaced)) => {
-                self.popup = Some(self.force_push_popup(
-                    "Your branch has diverged from the remote branch.",
+                let whose = if several {
+                    format!("'{name}'")
+                } else {
+                    "Your branch".into()
+                };
+                self.open(self.force_push_popup(
+                    &format!("{whose} has diverged from the remote branch."),
                     name,
                     replaced,
                     PushTarget::Upstream,
@@ -6052,7 +6084,15 @@ impl App {
                 })
             }
             None => {
-                self.ask_for_upstream(&name.clone(), Prompted::PushUpstream { branch: name });
+                let title = if several {
+                    format!("Enter upstream of '{name}'")
+                } else {
+                    "Enter upstream".into()
+                };
+                let then = Prompted::PushUpstream {
+                    branch: name.clone(),
+                };
+                self.open(self.upstream_prompt(&title, &name, then));
                 vec![]
             }
         }
@@ -22041,6 +22081,75 @@ diff --git a/file1 b/file1
         }));
         assert_eq!(app.popup, None);
         assert_eq!(shown_status(&app).as_deref(), Some("Stopped: Fetch"));
+    }
+
+    #[test]
+    fn pushes_each_selected_branch_and_asks_about_each_in_turn() {
+        let stored = |ahead, behind| UpstreamStatus::Tracking { ahead, behind };
+        let diverged = |name: &str| {
+            let mut branch = tracking_on(name, false, "origin", stored(1, 1));
+            if let Some(upstream) = &mut branch.upstream {
+                upstream.push_replaces = Some(topic_on_fork(name));
+            }
+            branch
+        };
+        let push = |name: &str, lease, target| {
+            Effect::Core(Command::Change(Change::Sync(SyncOp::Push {
+                branch: name.into(),
+                lease,
+                target,
+            })))
+        };
+        let mut app = app_with_local_branches(vec![
+            tracking_on("main", true, "origin", stored(1, 0)),
+            diverged("old"),
+            diverged("older"),
+            branch("new", false),
+            tracking_on("topic", false, "origin", stored(1, 0)),
+        ]);
+        for _ in 0..4 {
+            key(&mut app, "<shift+down>");
+        }
+        let plain = |name| push(name, None, PushTarget::Upstream);
+        assert_eq!(key(&mut app, "P"), [plain("main"), plain("topic")]);
+
+        let asked = |app: &App| match &app.popup {
+            Some(Popup::Confirm { prompt, .. }) => prompt.clone(),
+            Some(Popup::Prompt { title, input, .. }) => format!("{title}: {}", input.text()),
+            popup => format!("{popup:?}"),
+        };
+        assert!(
+            asked(&app).starts_with("'old' has diverged"),
+            "{}",
+            asked(&app)
+        );
+        key(&mut app, "<esc>");
+        assert!(
+            asked(&app).starts_with("'older' has diverged"),
+            "{}",
+            asked(&app)
+        );
+        assert_eq!(
+            key_at_once(&mut app, "<enter>"),
+            [],
+            "it can't have been read yet"
+        );
+        let forced = push("older", Some(topic_on_fork("older")), PushTarget::Upstream);
+        let effects = key(&mut app, "<enter>");
+        assert!(effects.contains(&forced), "{effects:?}");
+        assert_eq!(
+            asked(&app),
+            "Enter upstream of 'new' as '<remote> <branchname>': origin new"
+        );
+        let upstream = NewUpstream {
+            remote: "origin".into(),
+            branch: "new".into(),
+        };
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [push("new", None, PushTarget::New(upstream))]
+        );
+        assert_eq!(app.popup, None);
     }
 
     #[test]
