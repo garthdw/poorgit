@@ -370,7 +370,7 @@ pub enum Confirmed {
     DeleteTag(String),
     /// Deletes comment `id` of the pending review of `pull_request`.
     DeleteComment {
-        pull_request: Reviewable,
+        pull_request: Box<Reviewable>,
         id: String,
     },
     RemoveRemote(String),

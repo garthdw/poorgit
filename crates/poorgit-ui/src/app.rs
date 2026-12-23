@@ -4886,7 +4886,7 @@ impl App {
             "Delete pending comment?",
             comment.body,
             Confirmed::DeleteComment {
-                pull_request,
+                pull_request: Box::new(pull_request),
                 id: comment.id,
             },
         );
@@ -4930,7 +4930,10 @@ impl App {
         let title = merges.first().map(|merge| {
             let numbers = listed(&merge.numbers(pull_request));
             let when = when_ready(merge);
-            format!("Merge {numbers} into {}{when}", merge.base(pull_request))
+            format!(
+                "Merge {numbers} into {}{when}",
+                self.merged_into(pull_request, merge)
+            )
         });
         let items = merges.into_iter().map(|merge| {
             let (label, key) = match merge.method {
@@ -4945,10 +4948,25 @@ impl App {
         self.open_menu(title.unwrap_or_default(), items.collect::<Vec<_>>());
     }
 
+    /// The branch that `merge` brings `pull_request` into, and whose it is if it is that of
+    /// another open one.
+    fn merged_into(&self, pull_request: &Reviewable, merge: &Merge) -> String {
+        let base = merge.base(pull_request);
+        let lowest = merge.numbers(pull_request).first().copied();
+        let based_on = std::iter::once(pull_request)
+            .chain(&self.reviews.list.items)
+            .find(|it| Some(it.summary.number) == lowest)
+            .and_then(|it| it.based_on);
+        match based_on {
+            Some(number) => format!("{base} (the branch of #{number})"),
+            None => base.to_owned(),
+        }
+    }
+
     /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
     fn ask_to_merge(&mut self, pull_request: Reviewable, merge: Merge) {
         let numbers = listed(&merge.numbers(&pull_request));
-        let base = merge.base(&pull_request);
+        let base = self.merged_into(&pull_request, &merge);
         let what = match merge.method {
             MergeMethod::Merge => format!("Merge {numbers} into {base}"),
             MergeMethod::Squash => format!("Squash {numbers} into {base}"),
@@ -8884,10 +8902,7 @@ impl App {
             }
             Confirmed::DeleteComment { pull_request, id } => {
                 self.statuses.start(DELETING);
-                vec![Effect::Core(Command::DeleteComment {
-                    pull_request: Box::new(pull_request),
-                    id,
-                })]
+                vec![Effect::Core(Command::DeleteComment { pull_request, id })]
             }
             Confirmed::SendReview(request) => self.send_review(*request),
             Confirmed::DeleteTag(name) => {
@@ -18357,7 +18372,8 @@ diff --git a/file1 b/file1
             author: "contributor".into(),
             body: String::new(),
             base_ref_name: "main".into(),
-            stacked_on: None,
+            based_on: None,
+            stack: None,
             base: "base".into(),
             head: format!("head{number}"),
             conflicts: Some(false),
@@ -19849,6 +19865,53 @@ diff --git a/file1 b/file1
             let change = confirm_merge(&mut app, title, prompt);
             assert_eq!(change, ReviewChange::Merge(merge));
             assert_eq!(shown_status(&app).as_deref(), Some(toast));
+        }
+    }
+
+    #[test]
+    fn says_whose_branch_a_pull_request_merges_into() {
+        let mut app = app_reviewing(&[5, 7]);
+        app.reviews.list.items[0].based_on = Some(4);
+        let based = Reviewable {
+            base_ref_name: "fix".into(),
+            based_on: Some(5),
+            ..reviewable(&app, 7)
+        };
+        let waiting = Merge {
+            when_ready: true,
+            ..merge_commit()
+        };
+        let stacked = Merge {
+            message: None,
+            stack: Some(Stack {
+                base: "trunk".into(),
+                below: vec![5],
+            }),
+            ..merge_commit()
+        };
+        for (pull_request, merge, expected) in [
+            (
+                based,
+                waiting,
+                "Merge #7 into fix (the branch of #5) when ready",
+            ),
+            (
+                reviewable(&app, 7),
+                stacked,
+                "Merge #5 and #7 into trunk (the branch of #4)",
+            ),
+        ] {
+            app.offer_merges(&pull_request, vec![merge.clone(), merge.clone()]);
+            assert_eq!(menu_title(&app), Some(expected));
+            app.popup = None;
+            app.offer_merges(&pull_request, vec![merge]);
+            let title = match &app.popup {
+                Some(Popup::TextBox(text_box)) => &text_box.title,
+                Some(Popup::Confirm { title, .. }) => title,
+                popup => panic!("{popup:?}"),
+            };
+            assert!(title.starts_with(expected), "{title}");
+            app.popup = None;
         }
     }
 

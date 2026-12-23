@@ -76,8 +76,10 @@ pub struct Reviewable {
     pub body: String,
     /// The branch it goes into.
     pub base_ref_name: String,
-    /// The number of the open pull request whose branch that is, if it is stacked on one.
-    pub stacked_on: Option<u64>,
+    /// The number of the open pull request whose branch that is, unless they are in a stack
+    /// together.
+    pub based_on: Option<u64>,
+    pub stack: Option<StackEntry>,
     /// That branch's tip.
     pub base: String,
     pub head: String,
@@ -88,6 +90,18 @@ pub struct Reviewable {
     pub auto_merge: bool,
     /// How many comments the user's pending review of it has.
     pub pending: usize,
+}
+
+/// The place of a pull request in the stack that its hosting service keeps it in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackEntry {
+    /// The stack's own number in its repository.
+    pub number: u64,
+    /// The branch that the stack goes into.
+    pub base: String,
+    /// From 1, the lowest, counting those merged already, as `size` does.
+    pub position: usize,
+    pub size: usize,
 }
 
 /// Where in a pull request's diff a comment goes.

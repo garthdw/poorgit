@@ -40,7 +40,7 @@ use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
 use crate::text_input::TextInput;
-use poorgit_core::reviews::stack_depth;
+use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
 
 /// lazygit's thresholds for squashing the side panels, at its default five.
 const MIN_HEIGHT_FOR_NORMAL_LAYOUT: u16 = 28;
@@ -1306,8 +1306,9 @@ fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
         .unwrap_or_default()
 }
 
-/// An open pull request: how far up its stack it is, the branches' mark for one, and its number in the colour of its state,
-/// whether it conflicts or merges by itself once it is ready, its title and its author, then how many comments the user has yet to submit.
+/// An open pull request: what joins it to its stack or the one it is based on, the branches' mark
+/// for one, and its number in the colour of its state, whether it conflicts or merges by itself once
+/// it is ready, its title and its author, then how many comments the user has yet to submit.
 fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
     let pull_request = &review.summary;
     let pending = (review.pending > 0).then(|| {
@@ -1317,17 +1318,22 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
         )
     });
     let list = &app.reviews.list;
-    // A filter may hide those that it is on.
-    let depth = match list.filter() {
-        Some(_) => 0,
-        None => stack_depth(&list.items, review),
+    // A filter may hide those that it goes with.
+    let place = match list.filter() {
+        Some(_) => ListPlace::default(),
+        None => place_in_list(&list.items, review),
     };
-    let stacked = (depth > 0).then(|| {
-        Span::styled(
-            format!("{}└", " ".repeat(depth - 1)),
-            app.theme.inactive_border,
-        )
+    let grey = app.theme.inactive_border;
+    let rail = place.rail.map(|rail| match rail {
+        Rail::Lowest => "┌",
+        Rail::Middle => "│",
+        Rail::Highest => "└",
     });
+    let joined = [
+        Some(Span::raw(" ".repeat(place.indent))),
+        place.is_based.then(|| Span::styled("↳", grey)),
+        rail.map(|rail| Span::styled(rail, grey)),
+    ];
     let mark = [
         branches::pull_request_icon(pull_request, &app.theme, app.icons()),
         Span::styled(
@@ -1335,6 +1341,9 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
             Style::new().fg(branches::state_color(pull_request.state)),
         ),
     ];
+    let on = place
+        .on
+        .map(|number| Span::styled(format!("on #{number} "), grey));
     // Before the title, which often leaves no room in the panel for what is after it.
     let conflicts = (review.conflicts == Some(true))
         .then(|| Span::styled("conflicts ", Style::new().fg(app.theme.palette.red)));
@@ -1347,9 +1356,11 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
             Style::new().fg(app.theme.palette.blue),
         ),
     ];
-    stacked
+    joined
         .into_iter()
+        .flatten()
         .chain(mark)
+        .chain(on)
         .chain(conflicts)
         .chain(auto_merge)
         .chain(about)
@@ -2692,12 +2703,22 @@ fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<TextRow> {
 fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextRow> {
     let pull_request = &selected.summary;
     let title = markdown::title_rows(&pull_request.title, width, &app.theme);
+    let based_on = selected.based_on.map(|number| format!(" (#{number})"));
+    let stack = selected.stack.as_ref().map(|stack| {
+        format!(
+            " · {} of {} in a stack into {}",
+            stack.position, stack.size, stack.base
+        )
+    });
     let mut by = vec![
         author_span(&selected.author, &app.theme),
         Span::styled(
             format!(
-                " · {} → {}",
-                pull_request.head_ref_name, selected.base_ref_name
+                " · {} → {}{}{}",
+                pull_request.head_ref_name,
+                selected.base_ref_name,
+                based_on.unwrap_or_default(),
+                stack.unwrap_or_default()
             ),
             app.theme.inactive_border,
         ),
@@ -3083,7 +3104,7 @@ mod tests {
     use poorgit_core::{Command, Event, GraphedCommits, Snapshot};
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{
-        Checks, Comment, Place, PullRequest, Remark, State, Threads,
+        Checks, Comment, Place, PullRequest, Remark, StackEntry, State, Threads,
     };
     use poorgit_renderer::Update;
     use ratatui::Terminal;
@@ -3349,7 +3370,8 @@ mod tests {
             author: "contributor".into(),
             body: "Adds <!-- a hint -->it.".into(),
             base_ref_name: "main".into(),
-            stacked_on: None,
+            based_on: None,
+            stack: None,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(false),
@@ -3494,13 +3516,19 @@ mod tests {
     }
 
     #[test]
-    fn indents_the_pull_requests_of_a_stack() -> Result<(), Box<dyn std::error::Error>> {
+    fn joins_the_pull_requests_of_a_stack() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_reviewing()?;
-        let mut pull_requests = vec![reviewable()?, reviewable()?, reviewable()?];
-        for (number, pull_request) in (7..).zip(&mut pull_requests) {
+        let mut pull_requests = vec![reviewable()?; 4];
+        for (position, (number, pull_request)) in (1..).zip((6..).zip(&mut pull_requests)) {
             pull_request.summary.number = number;
-            pull_request.stacked_on = (number > 7).then(|| number - 1);
+            pull_request.stack = (number < 9).then(|| StackEntry {
+                number: 1,
+                base: "main".into(),
+                position,
+                size: 3,
+            });
         }
+        pull_requests[3].based_on = Some(6);
         app.reviews.loaded(
             Some(Loaded {
                 remote: "origin".into(),
@@ -3510,20 +3538,75 @@ mod tests {
         );
         let panel = inner(app.areas().panel(Panel::Branches));
         let starts = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-            Ok(screen(app, 120, 40)?[usize::from(panel.y)..][..3]
+            Ok(screen(app, 120, 40)?[usize::from(panel.y)..][..4]
                 .iter()
-                .map(|row| row.chars().skip(panel.x.into()).take(6).collect())
+                .map(|row| row.chars().skip(panel.x.into()).take(12).collect())
                 .collect())
         };
-        assert_eq!(starts(&app)?, ["✓ #7 A", "└✓ #8 ", " └✓ #9"]);
+        assert_eq!(
+            starts(&app)?,
+            [
+                "┌✓ #6 Add fe",
+                "│✓ #7 Add fe",
+                "└✓ #8 Add fe",
+                " ↳✓ #9 on #6"
+            ]
+        );
         for key in ["/", "A", "d", "d", "<enter>"] {
             app.update(Message::Key(Key::parse(key).ok_or("a key")?));
         }
         assert_eq!(
             starts(&app)?,
-            ["✓ #7 A", "✓ #8 A", "✓ #9 A"],
-            "those that they are on may be hidden"
+            [
+                "✓ #6 Add fea",
+                "✓ #7 Add fea",
+                "✓ #8 Add fea",
+                "✓ #9 Add fea"
+            ],
+            "those that they go with may be hidden"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn says_what_a_pull_request_goes_into() -> Result<(), Box<dyn std::error::Error>> {
+        let entry = |base: &str, position| StackEntry {
+            number: 1,
+            base: base.into(),
+            position,
+            size: 3,
+        };
+        for (base, based_on, stack, expected) in [
+            ("main", None, None, "topic → main"),
+            ("fix", Some(5), None, "topic → fix (#5)"),
+            (
+                "parser",
+                None,
+                Some(entry("main", 2)),
+                "topic → parser · 2 of 3 in a stack into main",
+            ),
+            (
+                "fix",
+                Some(5),
+                Some(entry("fix", 1)),
+                "topic → fix (#5) · 1 of 3 in a stack into fix",
+            ),
+        ] {
+            let app = app_reviewing()?;
+            let selected = Reviewable {
+                base_ref_name: base.into(),
+                based_on,
+                stack,
+                ..reviewable()?
+            };
+            let rows = description_rows(&app, &selected, 100);
+            let expected = format!("{expected} · ✓");
+            assert!(
+                rows.iter()
+                    .any(|row| row.line.to_string().contains(&expected)),
+                "{expected}"
+            );
+        }
         Ok(())
     }
 
