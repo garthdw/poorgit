@@ -84,9 +84,7 @@ impl Lane {
             Change::SetGithubBaseRemote(_) => Self::Alone,
         }
     }
-}
 
-impl Lane {
     fn may_join(self, running: &[Self]) -> bool {
         running.is_empty() || (self == Self::Local && running == [Self::Remote])
     }
@@ -290,6 +288,8 @@ pub(crate) struct Running {
     touched: Touched,
     /// What was checked out as it started.
     checked_out: Branches,
+    /// Whether it is made, and its answer is being told.
+    made: bool,
 }
 
 /// Changes that start in the order they were pushed, once those running allow it.
@@ -297,22 +297,12 @@ pub(crate) struct Running {
 pub(crate) struct Queue {
     waiting: VecDeque<SentChange>,
     running: Vec<Running>,
-    /// The ids of those of `running` that are made, and whose answers are being told.
-    made: Vec<u64>,
     /// How many were sent, to number the next.
     sent: u64,
     /// What is to be checked out once those running are done.
     checked_out: Branches,
     /// Changes that stopped to ask the user something. None starts until each is answered.
-    asking: Vec<Asking>,
-    /// How many have asked, to number the next.
-    asked: u64,
-}
-
-#[derive(Debug)]
-struct Asking {
-    question: u64,
-    running: Running,
+    asking: Vec<Running>,
 }
 
 impl Queue {
@@ -348,6 +338,7 @@ impl Queue {
             stopper: Arc::default(),
             touched,
             checked_out,
+            made: false,
         };
         self.running.push(running.clone());
         Some(running)
@@ -356,26 +347,35 @@ impl Queue {
     /// Takes out the changes waiting that share the working tree or a branch with `failed`, or
     /// with one taken out before them: a push is to go with its commit, even if it was the stage
     /// before both that failed.
-    pub(crate) fn cancel_after(&mut self, failed: &Running) -> Vec<Change> {
-        let cancelled = self.take_out(None, failed.touched.clone());
+    pub(crate) fn cancel_after(&mut self, failed: &Running) -> Option<Cancelled> {
+        let changes = self.take_out(None, failed.touched.clone());
         // One beside a remote's may have checked out another branch since it started.
         if failed.sent.lane() != Lane::Remote {
             self.checked_out.clone_from(&failed.checked_out);
         }
-        cancelled
+        (!changes.is_empty()).then(|| Cancelled {
+            after: failed.sent.change.name(),
+            by_user: false,
+            changes,
+        })
     }
 
     /// Takes out the change numbered `id`, if it waits, then those waiting that `cancel_after`
     /// would had it failed. One that is running is stopped instead, if it can be, and its own event
     /// says so.
-    pub(crate) fn cancel(&mut self, id: u64) -> Vec<Change> {
+    pub(crate) fn cancel(&mut self, id: u64) -> Option<Cancelled> {
         let running = self.running.iter().find(|running| running.sent.id == id);
         if let Some(Running { sent, stopper, .. }) = running
             && sent.change.can_be_stopped()
         {
             stopper.stop();
         }
-        self.take_out(Some(id), Touched::default())
+        let changes = self.take_out(Some(id), Touched::default());
+        Some(Cancelled {
+            after: changes.first()?.name(),
+            by_user: true,
+            changes,
+        })
     }
 
     /// Takes out the change waiting that `id` numbers, if any, and those that share the working
@@ -399,8 +399,8 @@ impl Queue {
     /// The changes that aren't made yet, one about to start being as good as running.
     pub(crate) fn unfinished(&self) -> Unfinished {
         let mut running: Vec<_> = (self.running.iter())
+            .filter(|running| !running.made)
             .map(|running| running.sent.clone())
-            .filter(|sent| !self.made.contains(&sent.id))
             .collect();
         let mut waiting: Vec<_> = self.waiting.iter().cloned().collect();
         if (waiting.first()).is_some_and(|first| self.may_start(first, &running)) {
@@ -420,27 +420,25 @@ impl Queue {
 
     /// Has nothing count as waiting for `running`, which is made. What a frontend sends as soon as
     /// it has the answer would otherwise show as queued, until `finish` lets it start.
-    pub(crate) fn made(&mut self, running: &Running) {
-        self.made.push(running.sent.id);
+    pub(crate) fn made(&mut self, made: &Running) {
+        for running in &mut self.running {
+            running.made |= running.sent.id == made.sent.id;
+        }
     }
 
     /// Holds the changes waiting until the user answers what `running` stopped to ask, giving the
-    /// question's number, or `None` with nothing to hold.
+    /// question's number, which is the change's own, or `None` with nothing to hold.
     pub(crate) fn hold(&mut self, running: &Running) -> Option<u64> {
         if self.waiting.is_empty() {
             return None;
         }
-        self.asked += 1;
-        self.asking.push(Asking {
-            question: self.asked,
-            running: running.clone(),
-        });
-        Some(self.asked)
+        self.asking.push(running.clone());
+        Some(running.sent.id)
     }
 
     /// Has `change` start first, as the answer to `question`.
     pub(crate) fn answer(&mut self, question: u64, change: Change) {
-        self.asking.retain(|asking| asking.question != question);
+        self.asking.retain(|asking| asking.sent.id != question);
         let sent = self.number(change);
         self.waiting.push_front(sent);
     }
@@ -454,20 +452,14 @@ impl Queue {
     /// Lets those waiting go on without the change that asked `question`, but for those that
     /// depend on it, which it takes out.
     pub(crate) fn decline(&mut self, question: u64) -> Option<Cancelled> {
-        let index = (self.asking.iter()).position(|asking| asking.question == question)?;
-        let Asking { running, .. } = self.asking.remove(index);
-        let changes = self.cancel_after(&running);
-        (!changes.is_empty()).then(|| Cancelled {
-            after: running.sent.change.name(),
-            by_user: false,
-            changes,
-        })
+        let index = (self.asking.iter()).position(|asking| asking.sent.id == question)?;
+        let asking = self.asking.remove(index);
+        self.cancel_after(&asking)
     }
 
     pub(crate) fn finish(&mut self, done: &Running) {
         self.running
             .retain(|running| running.sent.id != done.sent.id);
-        self.made.retain(|made| *made != done.sent.id);
     }
 }
 
@@ -597,6 +589,10 @@ mod tests {
         Change::Sync(SyncOp::FastForward(vec![branch.into()]))
     }
 
+    fn changes(cancelled: Option<Cancelled>) -> Vec<Change> {
+        cancelled.map_or_else(Vec::new, |cancelled| cancelled.changes)
+    }
+
     /// Which of `waiting` are cancelled as `failed`, made on `main`, fails, by index.
     fn cancelled(failed: Change, waiting: &[Change]) -> Vec<usize> {
         let mut queue = Queue::default();
@@ -605,7 +601,7 @@ mod tests {
             queue.push(change.clone());
         }
         let running = start(&mut queue).expect("nothing runs");
-        let cancelled = queue.cancel_after(&running);
+        let cancelled = changes(queue.cancel_after(&running));
         let kept: Vec<_> = queue.waiting.iter().map(|sent| &*sent.change).collect();
         let (gone, left): (Vec<_>, Vec<_>) =
             (waiting.iter().enumerate()).partition(|(_, change)| cancelled.contains(change));
@@ -680,7 +676,7 @@ mod tests {
     #[test]
     fn cancels_one_chosen_with_what_depends_on_it() {
         let mut queue = Queue::default();
-        let changes = [
+        let sent = [
             Change::Sync(SyncOp::Fetch),
             push("main"),
             checkout("other"),
@@ -688,21 +684,28 @@ mod tests {
             push("other"),
             push("main"),
         ];
-        for change in changes.clone() {
+        for change in sent.clone() {
             queue.push(change);
         }
         let fetching = start(&mut queue).expect("nothing runs");
         let id = |queue: &Queue, index: usize| queue.waiting[index].id;
         let checkout = id(&queue, 1);
-        assert_eq!(queue.cancel(checkout), changes[2..5]);
-        assert_eq!(queue.cancel(checkout), [], "no longer there");
+        assert_eq!(
+            queue.cancel(checkout),
+            Some(Cancelled {
+                after: "Checkout branch other".into(),
+                by_user: true,
+                changes: sent[2..5].to_vec(),
+            })
+        );
+        assert_eq!(queue.cancel(checkout), None, "no longer there");
         assert_eq!(waiting(&queue), ["Push", "Push"]);
         let last = id(&queue, 1);
-        assert_eq!(queue.cancel(last), changes[5..]);
+        assert_eq!(changes(queue.cancel(last)), sent[5..]);
         assert_eq!(waiting(&queue), ["Push"]);
 
         assert!(!fetching.stopper.is_stopped());
-        assert_eq!(queue.cancel(fetching.sent.id), []);
+        assert_eq!(queue.cancel(fetching.sent.id), None);
         assert!(fetching.stopper.is_stopped());
     }
 
@@ -711,7 +714,7 @@ mod tests {
         let mut queue = Queue::default();
         queue.push(Change::Commit(CommitOp::Amend));
         let committing = start(&mut queue).expect("nothing runs");
-        assert_eq!(queue.cancel(committing.sent.id), []);
+        assert_eq!(queue.cancel(committing.sent.id), None);
         assert!(!committing.stopper.is_stopped());
     }
 
@@ -774,12 +777,12 @@ mod tests {
         queue.push(checkout("other"));
         let pushing = start(&mut queue).expect("nothing runs");
         let checking_out = start(&mut queue).expect("only a remote one runs");
-        assert_eq!(queue.cancel_after(&checking_out), []);
+        assert_eq!(queue.cancel_after(&checking_out), None);
         queue.finish(&checking_out);
         queue.push(fast_forward("other"));
         queue.push(Change::Commit(CommitOp::Amend));
         assert_eq!(
-            queue.cancel_after(&pushing),
+            changes(queue.cancel_after(&pushing)),
             [Change::Commit(CommitOp::Amend)]
         );
     }

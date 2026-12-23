@@ -708,10 +708,9 @@ impl Event {
             | Self::RemoteDone { .. }
             | Self::Committed { .. }
             | Self::Undone { .. } => true,
-            Self::Discarded { result, .. } | Self::StashDone { result, .. } => {
-                !matches!(result, Ok(losses) if !losses.is_empty())
+            Self::Discarded { .. } | Self::StashDone { .. } | Self::Rebased { .. } => {
+                !self.is_question()
             }
-            Self::Rebased { result, .. } => !matches!(result, Err(RebaseFailure::WouldLose(_))),
             _ => false,
         }
     }
@@ -1605,13 +1604,8 @@ impl Shared {
     }
 
     fn cancel(self: &Arc<Self>, id: u64) {
-        let changes = self.update_queue(|queue| queue.cancel(id));
-        if let Some(chosen) = changes.first() {
-            self.tell(Event::Cancelled(Cancelled {
-                after: chosen.name(),
-                by_user: true,
-                changes,
-            }));
+        if let Some(cancelled) = self.update_queue(|queue| queue.cancel(id)) {
+            self.tell(Event::Cancelled(cancelled));
             // Those left may have waited for it alone.
             self.make_changes();
         }
@@ -1642,21 +1636,20 @@ impl Shared {
     /// on it are cancelled first, as what the frontend sends once it knows doesn't. If it asks
     /// something, those waiting are held instead.
     fn make(self: &Arc<Self>, running: &Running) {
-        let change = &running.sent.change;
         let made = catch_unwind(AssertUnwindSafe(|| {
-            self.change(Change::clone(change), &running.stopper)
+            self.change(Change::clone(&running.sent.change), &running.stopper)
         }));
         let asks = made.as_ref().is_ok_and(Event::is_question);
         let failed = made.as_ref().map_or(true, Event::is_failure);
-        let (question, changes) = self.update_queue(|queue| {
+        let (question, cancelled) = self.update_queue(|queue| {
             queue.made(running);
             let question = asks.then(|| queue.hold(running)).flatten();
             let cancels = failed && question.is_none();
-            let changes = cancels.then(|| queue.cancel_after(running));
-            (question, changes.unwrap_or_default())
+            let cancelled = cancels.then(|| queue.cancel_after(running)).flatten();
+            (question, cancelled)
         });
         if let Ok(event) = made {
-            self.tell_as(event, |event| match question {
+            self.tell(match question {
                 Some(question) => Event::Asked {
                     question,
                     event: Box::new(event),
@@ -1664,24 +1657,18 @@ impl Shared {
                 None => event,
             });
         }
-        if !changes.is_empty() {
-            self.tell(Event::Cancelled(Cancelled {
-                after: change.name(),
-                by_user: false,
-                changes,
-            }));
+        if let Some(cancelled) = cancelled {
+            self.tell(Event::Cancelled(cancelled));
         }
     }
 
     /// The branch checked out, or being rebased, if any.
     fn checked_out(&self) -> Branches {
         let repo = lock(&self.head_repo);
-        match (repo.head(), repo.rebased_branch()) {
-            (Ok(Head::Branch(name)), _) | (Ok(Head::Detached(_)), Some(name)) => {
-                Branches::only([&name])
-            }
-            (Ok(Head::Detached(_)), None) => Branches::default(),
-            (Err(_), _) => Branches::Any,
+        match repo.head() {
+            Ok(Head::Branch(name)) => Branches::only([&name]),
+            Ok(Head::Detached(_)) => Branches::only(&repo.rebased_branch()),
+            Err(_) => Branches::Any,
         }
     }
 
@@ -2049,14 +2036,13 @@ impl Shared {
 
     /// Tells the frontend `event`, then what the repository has become if it changed.
     fn tell(self: &Arc<Self>, event: Event) {
-        self.tell_as(event, |event| event);
-    }
-
-    /// As `tell`, with `event` told as `wrap` gives it.
-    fn tell_as(self: &Arc<Self>, event: Event, wrap: impl FnOnce(Event) -> Event) {
-        lock(&self.workflow).saw(&event);
-        let changed = event.changed_repository();
-        (self.on_event)(wrap(event));
+        let answer = match &event {
+            Event::Asked { event, .. } => event,
+            event => event,
+        };
+        lock(&self.workflow).saw(answer);
+        let changed = answer.changed_repository();
+        (self.on_event)(event);
         if changed {
             self.refresh();
         }
