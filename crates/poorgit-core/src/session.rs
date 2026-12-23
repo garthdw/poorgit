@@ -708,10 +708,9 @@ impl Event {
             | Self::RemoteDone { .. }
             | Self::Committed { .. }
             | Self::Undone { .. } => true,
-            Self::Discarded { result, .. } | Self::StashDone { result, .. } => {
-                !matches!(result, Ok(losses) if !losses.is_empty())
+            Self::Discarded { .. } | Self::StashDone { .. } | Self::Rebased { .. } => {
+                !self.is_question()
             }
-            Self::Rebased { result, .. } => !matches!(result, Err(RebaseFailure::WouldLose(_))),
             _ => false,
         }
     }
@@ -1605,13 +1604,8 @@ impl Shared {
     }
 
     fn cancel(self: &Arc<Self>, id: u64) {
-        let changes = self.update_queue(|queue| queue.cancel(id));
-        if let Some(chosen) = changes.first() {
-            self.tell(Event::Cancelled(Cancelled {
-                after: chosen.name(),
-                by_user: true,
-                changes,
-            }));
+        if let Some(cancelled) = self.update_queue(|queue| queue.cancel(id)) {
+            self.tell(Event::Cancelled(cancelled));
             // Those left may have waited for it alone.
             self.make_changes();
         }
@@ -1642,21 +1636,20 @@ impl Shared {
     /// on it are cancelled first, as what the frontend sends once it knows doesn't. If it asks
     /// something, those waiting are held instead.
     fn make(self: &Arc<Self>, running: &Running) {
-        let change = &running.sent.change;
         let made = catch_unwind(AssertUnwindSafe(|| {
-            self.change(Change::clone(change), &running.stopper)
+            self.change(Change::clone(&running.sent.change), &running.stopper)
         }));
         let asks = made.as_ref().is_ok_and(Event::is_question);
         let failed = made.as_ref().map_or(true, Event::is_failure);
-        let (question, changes) = self.update_queue(|queue| {
+        let (question, cancelled) = self.update_queue(|queue| {
             queue.made(running);
             let question = asks.then(|| queue.hold(running)).flatten();
             let cancels = failed && question.is_none();
-            let changes = cancels.then(|| queue.cancel_after(running));
-            (question, changes.unwrap_or_default())
+            let cancelled = cancels.then(|| queue.cancel_after(running)).flatten();
+            (question, cancelled)
         });
         if let Ok(event) = made {
-            self.tell_as(event, |event| match question {
+            self.tell(match question {
                 Some(question) => Event::Asked {
                     question,
                     event: Box::new(event),
@@ -1664,24 +1657,18 @@ impl Shared {
                 None => event,
             });
         }
-        if !changes.is_empty() {
-            self.tell(Event::Cancelled(Cancelled {
-                after: change.name(),
-                by_user: false,
-                changes,
-            }));
+        if let Some(cancelled) = cancelled {
+            self.tell(Event::Cancelled(cancelled));
         }
     }
 
     /// The branch checked out, or being rebased, if any.
     fn checked_out(&self) -> Branches {
         let repo = lock(&self.head_repo);
-        match (repo.head(), repo.rebased_branch()) {
-            (Ok(Head::Branch(name)), _) | (Ok(Head::Detached(_)), Some(name)) => {
-                Branches::only([&name])
-            }
-            (Ok(Head::Detached(_)), None) => Branches::default(),
-            (Err(_), _) => Branches::Any,
+        match repo.head() {
+            Ok(Head::Branch(name)) => Branches::only([&name]),
+            Ok(Head::Detached(_)) => Branches::only(&repo.rebased_branch()),
+            Err(_) => Branches::Any,
         }
     }
 
@@ -2049,14 +2036,13 @@ impl Shared {
 
     /// Tells the frontend `event`, then what the repository has become if it changed.
     fn tell(self: &Arc<Self>, event: Event) {
-        self.tell_as(event, |event| event);
-    }
-
-    /// As `tell`, with `event` told as `wrap` gives it.
-    fn tell_as(self: &Arc<Self>, event: Event, wrap: impl FnOnce(Event) -> Event) {
-        lock(&self.workflow).saw(&event);
-        let changed = event.changed_repository();
-        (self.on_event)(wrap(event));
+        let answer = match &event {
+            Event::Asked { event, .. } => event,
+            event => event,
+        };
+        lock(&self.workflow).saw(answer);
+        let changed = answer.changed_repository();
+        (self.on_event)(event);
         if changed {
             self.refresh();
         }
@@ -2447,16 +2433,11 @@ mod tests {
             remote: "origin".into(),
             tag: "v1".into(),
         })));
-        loop {
-            match next(&mut events).await? {
-                Event::Started(_) | Event::Refreshed(_) => {}
-                Event::Synced { result, .. } => {
-                    assert_eq!(result, Ok(()));
-                    break;
-                }
-                event => anyhow::bail!("{event:?} rather than the push"),
-            }
-        }
+        let pushed = done(&mut events).await?;
+        assert!(
+            matches!(pushed, Event::Synced { result: Ok(()), .. }),
+            "{pushed:?}"
+        );
         assert!(!is_fetching(), "nothing let it finish");
         Ok(())
     }
@@ -3410,12 +3391,28 @@ mod tests {
         Ok((remote, dir))
     }
 
-    /// Has fetches in `dir` make the file `fetching`, then wait for one called `go`.
+    /// Has fetches in `dir` make the file `fetching`, then wait for `let_go`.
     fn hold_fetches(dir: &Path) -> Result<()> {
         // Stops too once a failing test has removed the repository.
         let slow = "touch fetching; while [ -e fetching -a ! -e go ]; do sleep 0.02; done; git-upload-pack";
         git(dir, &["config", "remote.origin.uploadpack", slow])?;
         Ok(())
+    }
+
+    fn let_go(dir: &Path) -> Result<()> {
+        Ok(std::fs::write(dir.join("go"), "")?)
+    }
+
+    /// A session of `dir` where `fetching` runs until `let_go`.
+    async fn open_held(
+        dir: &Path,
+        fetching: Command,
+    ) -> Result<(Session, UnboundedReceiver<Event>)> {
+        hold_fetches(dir)?;
+        let (session, events) = open(dir, quiet(), FetchTimes::default())?;
+        session.send(fetching);
+        until_exists(&dir.join("fetching")).await?;
+        Ok((session, events))
     }
 
     fn pull(branch: &str) -> Command {
@@ -3460,13 +3457,10 @@ mod tests {
     #[tokio::test]
     async fn tells_which_changes_wait_for_a_pull() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(create_tag("v1"));
         session.send(Command::Change(Change::StageAll));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         let mut told = Vec::new();
         loop {
@@ -3503,12 +3497,9 @@ mod tests {
     #[tokio::test]
     async fn says_that_a_change_started_once_those_before_it_are_done() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(create_tag("v1"));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         let mut told = Vec::new();
         loop {
@@ -3571,14 +3562,11 @@ mod tests {
     #[tokio::test]
     async fn cancels_the_push_of_a_commit_that_fails_but_not_of_another_branch() -> Result<()> {
         let (remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(commit("with nothing staged"));
         session.send(push_to_origin("main"));
         session.send(push_to_origin("other"));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         assert_eq!(
             outcomes(&mut events, 4).await?,
@@ -3597,18 +3585,15 @@ mod tests {
     #[tokio::test]
     async fn commits_nothing_on_the_branch_that_a_checkout_failed_to_leave() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
         std::fs::write(dir.path().join("new"), "new\n")?;
         git(dir.path(), &["add", "new"])?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(Command::Change(Change::Branch(BranchOp::Create {
             name: "other".into(),
             base: None,
         })));
         session.send(commit("on the other branch"));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         assert_eq!(
             outcomes(&mut events, 3).await?,
@@ -3638,10 +3623,8 @@ mod tests {
     #[tokio::test]
     async fn stops_a_fetch_and_goes_on_to_what_waited() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) =
+            open_held(dir.path(), Command::Change(Change::Sync(SyncOp::Fetch))).await?;
         session.send(create_tag("v1"));
         let [fetch, _] = unfinished(&mut events, 2).await?[..] else {
             anyhow::bail!("two were sent");
@@ -3668,10 +3651,8 @@ mod tests {
     #[tokio::test]
     async fn starts_what_waited_only_for_a_change_cancelled() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) =
+            open_held(dir.path(), Command::Change(Change::Sync(SyncOp::Fetch))).await?;
         session.send(create_tag("v1"));
         session.send(Command::Change(Change::StageAll));
         let [_, tag, _] = unfinished(&mut events, 3).await?[..] else {
@@ -3685,7 +3666,7 @@ mod tests {
             [format!("{tag} cancelled {tag}"), "done".into()],
             "while the fetch is held"
         );
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
         assert_eq!(outcomes(&mut events, 1).await?, ["done"]);
         assert_eq!(git(dir.path(), &["tag"])?, "");
         Ok(())
@@ -3708,17 +3689,15 @@ mod tests {
         write("changed\n")?;
         std::fs::write(dir.path().join("staged"), "staged\n")?;
         git(dir.path(), &["add", "staged"])?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) =
+            open_held(dir.path(), Command::Change(Change::Sync(SyncOp::Fetch))).await?;
         session.send(create_tag("first"));
         session.send(Command::Change(Change::Branch(BranchOp::Checkout(
             "other".into(),
         ))));
         session.send(commit("meant for the other branch"));
         session.send(create_tag("v1"));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
         loop {
             if let Event::Asked { question, event } = next(&mut events).await? {
                 assert!(
@@ -3877,19 +3856,15 @@ mod tests {
     #[tokio::test]
     async fn checks_out_only_once_a_pull_is_done() -> Result<()> {
         let (remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
         let before = git(dir.path(), &["rev-parse", "other"])?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(Command::Change(Change::Branch(BranchOp::Checkout(
             "other".into(),
         ))));
         // Long enough for a checkout that doesn't wait.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(head(&dir)?, "main");
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         let done = answers(&mut events, 2).await?;
         assert!(
@@ -3943,21 +3918,10 @@ mod tests {
         std::fs::write(dir.path().join("new"), "new\n")?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-        session.send(Command::Change(Change::Sync(SyncOp::Push {
-            branch: "other".into(),
-            lease: None,
-            target: poorgit_git::PushTarget::New(poorgit_git::NewUpstream {
-                remote: "origin".into(),
-                branch: "other".into(),
-            }),
-        })));
+        session.send(push_to_origin("other"));
         until_exists(&dir.path().join("pushing")).await?;
         session.send(Command::Change(Change::StageAll));
-        session.send(Command::Change(Change::Commit(CommitOp::Commit {
-            summary: "meanwhile".into(),
-            description: String::new(),
-            skip_hooks: false,
-        })));
+        session.send(commit("meanwhile"));
         let local = answers(&mut events, 2).await?;
         assert!(
             matches!(
@@ -3969,7 +3933,7 @@ mod tests {
             ),
             "{local:?}"
         );
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
         let pushed = answers(&mut events, 1).await?;
         assert!(
             matches!(&pushed[..], [Event::Synced { result: Ok(()), .. }]),
