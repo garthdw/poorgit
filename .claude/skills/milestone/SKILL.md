@@ -11,7 +11,7 @@ A milestone is a deliverable: something that ships, such as a release or a new p
 gh api 'repos/{owner}/{repo}/milestones?state=all' --jq '.[] | "\(.number)\t\(.state)\t\(.title)\topen=\(.open_issues) closed=\(.closed_issues)"'
 ```
 
-Ongoing concerns, such as performance, accessibility or an area of the code, are labels (`perf`, `area:*`), never milestones. An issue with such a label joins a milestone only when that deliverable needs it; the rest stay unscheduled.
+Ongoing concerns, such as performance, accessibility or an area of the code, are labels (`perf`, `accessibility`, `core`, `tui`, `mac`), never milestones. An issue with such a label joins a milestone only when that deliverable needs it; the rest stay unscheduled.
 
 Each milestone is driven by a tracker: an issue labelled `tracker`, in the milestone, titled `<Milestone>: decisions and order`. Its body says what ships and when it's done, then has three sections: **To decide** (open questions, with the options), **Decisions** (settled answers, each dated) and **Order** (the issues, in the order they'll be worked). Find it with `gh issue list --milestone "<title>" --label tracker`.
 
