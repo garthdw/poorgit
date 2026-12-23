@@ -998,11 +998,9 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     }
     let pane = app.pane(id);
     let rows = pane.shown.as_ref().map_or(0, |shown| shown.height());
-    // A diff scrolls until its last row is at the top, as lazygit's default
-    // `gui.scrollPastBottom` lets it, so there is a page more to scroll through than its rows.
-    let page = usize::from(inner(area).height);
-    let content = (rows + page).saturating_sub(1);
-    draw_scrollbar(frame, area, content, pane.offset, border);
+    // The thumb is at the end once the last row is in view, though a diff scrolls on until that
+    // row is at the top, which lazygit's thumb allows for.
+    draw_scrollbar(frame, area, rows, pane.offset, border);
 }
 
 /// lazygit's `[key]─` before a title, naming the key that focuses it.
@@ -4043,6 +4041,16 @@ mod tests {
         let border = right_border(&rows, main);
         assert!(border.starts_with('▐'), "{border}");
         assert!(border.ends_with('│'), "{border}");
+
+        let page = usize::from(inner(main).height);
+        app.main.offset = 100 - page - 1;
+        let border = right_border(&screen(&app, 120, 40)?, main);
+        assert!(border.ends_with('│'), "a row is left: {border}");
+        for offset in [100 - page, 99] {
+            app.main.offset = offset;
+            let border = right_border(&screen(&app, 120, 40)?, main);
+            assert!(border.ends_with('▐'), "the last row is in view: {border}");
+        }
         Ok(())
     }
 
