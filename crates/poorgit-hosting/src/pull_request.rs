@@ -76,6 +76,8 @@ pub struct Reviewable {
     pub body: String,
     /// The branch it goes into.
     pub base_ref_name: String,
+    /// The number of the open pull request whose branch that is, if it is stacked on one.
+    pub stacked_on: Option<u64>,
     /// That branch's tip.
     pub base: String,
     pub head: String,

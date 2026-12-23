@@ -998,7 +998,7 @@ enum Waiting {
     Popup(Box<Popup>),
     /// Asks before `then` loses what it does, if `head` is still what is checked out.
     Losing {
-        then: Confirmed,
+        then: Box<Confirmed>,
         head: Option<Head>,
     },
     /// Works a menu out again, as what it offers may have changed while it waited.
@@ -5976,14 +5976,14 @@ impl App {
             match waiting {
                 Waiting::Popup(popup) => self.show(*popup),
                 Waiting::Losing { then, head } if head == self.head => {
-                    self.popup = Some(losing_popup(then));
+                    self.popup = Some(losing_popup(*then));
                 }
                 Waiting::Losing { then, .. } => {
                     self.notice = Some(
                         "Nothing was discarded, as something else has been checked out since"
                             .into(),
                     );
-                    if let Confirmed::LosingRebase { op, .. } = then {
+                    if let Confirmed::LosingRebase { op, .. } = *then {
                         self.reopen_message(op);
                     }
                 }
@@ -7685,6 +7685,7 @@ impl App {
     fn confirm_losing(&mut self, then: Confirmed) {
         if self.in_use() {
             let head = self.head.clone();
+            let then = Box::new(then);
             self.wait(Waiting::Losing { then, head });
         } else {
             self.open(losing_popup(then));
@@ -18356,6 +18357,7 @@ diff --git a/file1 b/file1
             author: "contributor".into(),
             body: String::new(),
             base_ref_name: "main".into(),
+            stacked_on: None,
             base: "base".into(),
             head: format!("head{number}"),
             conflicts: Some(false),

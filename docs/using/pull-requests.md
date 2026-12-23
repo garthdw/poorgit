@@ -55,6 +55,8 @@ In the list, the main panel has tabs for the description, the whole diff and the
 
 The marks are those of [your branches' pull requests](#see-your-pull-requests). A pull request that has conflicts with the branch it goes into says `conflicts` in red before its title. After a push or a merge, GitHub needs a few seconds to find them.
 
+A pull request that goes into the branch of another open one is listed under it, with a `└`. Review and merge such a stack from its first row down.
+
 Press `R` to load the list again, or `/` to filter it by title, author or number.
 
 ### Go through its files

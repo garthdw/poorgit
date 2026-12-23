@@ -40,6 +40,7 @@ use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
 use crate::text_input::TextInput;
+use poorgit_core::reviews::stack_depth;
 
 /// lazygit's thresholds for squashing the side panels, at its default five.
 const MIN_HEIGHT_FOR_NORMAL_LAYOUT: u16 = 28;
@@ -1305,7 +1306,7 @@ fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
         .unwrap_or_default()
 }
 
-/// An open pull request: the branches' mark for one, and its number in the colour of its state,
+/// An open pull request: how far up its stack it is, the branches' mark for one, and its number in the colour of its state,
 /// whether it conflicts, its title and its author, then how many comments the user has yet to submit.
 fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
     let pull_request = &review.summary;
@@ -1313,6 +1314,18 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
         Span::styled(
             format!(" {} pending", review.pending),
             Style::new().fg(app.theme.palette.yellow),
+        )
+    });
+    let list = &app.reviews.list;
+    // A filter may hide those that it is on.
+    let depth = match list.filter() {
+        Some(_) => 0,
+        None => stack_depth(&list.items, review),
+    };
+    let stacked = (depth > 0).then(|| {
+        Span::styled(
+            format!("{}└", " ".repeat(depth - 1)),
+            app.theme.inactive_border,
         )
     });
     let mark = [
@@ -1332,7 +1345,9 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
             Style::new().fg(app.theme.palette.blue),
         ),
     ];
-    mark.into_iter()
+    stacked
+        .into_iter()
+        .chain(mark)
         .chain(conflicts)
         .chain(about)
         .chain(pending)
@@ -3328,6 +3343,7 @@ mod tests {
             author: "contributor".into(),
             body: "Adds <!-- a hint -->it.".into(),
             base_ref_name: "main".into(),
+            stacked_on: None,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(false),
@@ -3464,6 +3480,40 @@ mod tests {
         assert_eq!(screen(&app, 120, 40)?, before, "it fits its panel");
         assert!(app.hover(Position::new(panel.right() + 5, panel.y)));
         assert_eq!(app.hovered, None);
+        Ok(())
+    }
+
+    #[test]
+    fn indents_the_pull_requests_of_a_stack() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        let mut pull_requests = vec![reviewable()?, reviewable()?, reviewable()?];
+        for (number, pull_request) in (7..).zip(&mut pull_requests) {
+            pull_request.summary.number = number;
+            pull_request.stacked_on = (number > 7).then(|| number - 1);
+        }
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests,
+            }),
+            10,
+        );
+        let panel = inner(app.areas().panel(Panel::Branches));
+        let starts = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+            Ok(screen(app, 120, 40)?[usize::from(panel.y)..][..3]
+                .iter()
+                .map(|row| row.chars().skip(panel.x.into()).take(6).collect())
+                .collect())
+        };
+        assert_eq!(starts(&app)?, ["✓ #7 A", "└✓ #8 ", " └✓ #9"]);
+        for key in ["/", "A", "d", "d", "<enter>"] {
+            app.update(Message::Key(Key::parse(key).ok_or("a key")?));
+        }
+        assert_eq!(
+            starts(&app)?,
+            ["✓ #7 A", "✓ #8 A", "✓ #9 A"],
+            "those that they are on may be hidden"
+        );
         Ok(())
     }
 
