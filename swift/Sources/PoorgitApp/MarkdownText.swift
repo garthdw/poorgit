@@ -85,6 +85,9 @@ private struct MarkdownBlock {
             let html = String(text.characters)
             return contents(ofHTML: intent.contains(.blockHTML) ? html.trimmingCharacters(in: .newlines) : html)
         }
+        if intent.contains(.code) {
+            text.swiftUI.backgroundColor = .primary.opacity(0.15)
+        }
         return [.text(text)]
     }
 
