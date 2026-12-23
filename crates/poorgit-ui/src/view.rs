@@ -266,10 +266,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_popup(frame, app, app.body_area());
 }
 
-fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
-    let border = panel_border(app, panel);
+/// The rows of `panel` in view, however wide they are.
+fn panel_lines<'a>(app: &'a App, panel: Panel, area: Rect) -> Vec<Line<'a>> {
     let height = usize::from(inner(area).height);
-    let lines = match app.view(panel) {
+    match app.view(panel) {
         View::Status => vec![status_line(app)],
         View::Files => file_lines(app, height),
         View::Worktrees => worktree_lines(app, height),
@@ -296,7 +296,12 @@ fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
             .map(|files| review_file_lines(app, files, height))
             .unwrap_or_default(),
         View::Stash => stash_lines(app, height),
-    };
+    }
+}
+
+fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
+    let border = panel_border(app, panel);
+    let lines = panel_lines(app, panel, area);
     let left = if app.focused == panel {
         app.side_left
     } else {
