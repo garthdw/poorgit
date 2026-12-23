@@ -8430,12 +8430,17 @@ impl App {
 
     /// Starts the selection of `pane` on what it shows, as it takes focus.
     fn establish_selection(&mut self, pane: PaneId) {
-        let page = self.page(pane);
-        let rows = self.pane(pane).select_rows();
-        let hunks = self.hunk_mode(pane, &rows);
+        let selection = self.initial_selection(pane);
         let pane = self.pane_mut(pane);
         pane.once_read = None;
-        pane.selection = selection::establish(&rows, pane.visible_rows(page), hunks);
+        pane.selection = selection;
+    }
+
+    fn initial_selection(&self, pane: PaneId) -> Option<Selection> {
+        let rows = self.pane(pane).select_rows();
+        let hunks = self.hunk_mode(pane, &rows);
+        let visible = self.pane(pane).visible_rows(self.page(pane));
+        selection::establish(&rows, visible, hunks)
     }
 
     /// Changes the focused pane's selection, if it has one, and brings it into view.

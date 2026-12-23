@@ -242,7 +242,16 @@ impl DiffPane {
             .as_ref()
             .filter(|shown| shown.request.same_content(&request));
         let offset = if shown.is_some() { self.offset } else { 0 };
-        let rows_wanted = offset + 2 * page;
+        let restore = shown.and_then(|shown| Restore::new(shown, offset, page, self.selection));
+        self.start(request, restore, offset + 2 * page)
+    }
+
+    fn start(
+        &mut self,
+        request: DiffRequest,
+        restore: Option<Restore>,
+        rows_wanted: usize,
+    ) -> Vec<Effect> {
         self.pending = Some(Pending {
             rendering: Rendering {
                 request: request.clone(),
@@ -254,7 +263,7 @@ impl DiffPane {
                 diff_lines: OnceCell::new(),
                 select_rows: OnceCell::new(),
             },
-            restore: shown.and_then(|shown| Restore::new(shown, offset, page, self.selection)),
+            restore,
         });
         vec![Effect::Render {
             pane: self.id,

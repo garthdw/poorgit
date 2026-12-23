@@ -753,6 +753,15 @@ pub struct Session {
     terminal_answer: Answer<Result<(), String>>,
 }
 
+/// A `Command::Render`, and which of its slot's it is.
+struct RenderJob {
+    slot: usize,
+    generation: u64,
+    id: u32,
+    request: DiffRequest,
+    rows_wanted: usize,
+}
+
 struct Shared {
     repo: Mutex<Repo>,
     commands: Commands,
@@ -1262,54 +1271,15 @@ impl Session {
                 request,
                 rows_wanted,
             } => {
-                let generation = lock(&self.shared.renders).begin(slot);
+                let job = RenderJob {
+                    slot,
+                    generation: lock(&self.shared.renders).begin(slot),
+                    id,
+                    request,
+                    rows_wanted,
+                };
                 let shared = self.shared.clone();
-                self.shared.runtime.spawn_blocking(move || {
-                    let git = shared.git();
-                    let values = Values {
-                        width: request.columns,
-                        height: request.rows,
-                        tab_width: shared.tab_width,
-                        wrap: request.wraps(shared.wrap_diffs),
-                        background: shared.background,
-                        diff_context: request.context,
-                    };
-                    let on_update = {
-                        // Weak, since `shared.renders` owns the render that keeps this: dropping
-                        // the session drops the render, which stops it.
-                        let shared = Arc::downgrade(&shared);
-                        let request = request.clone();
-                        move |update| {
-                            let Some(shared) = shared.upgrade() else {
-                                return;
-                            };
-                            (shared.on_event)(Event::Rendered {
-                                slot,
-                                id,
-                                request: request.clone(),
-                                update,
-                            });
-                        }
-                    };
-                    let on_notice = |notice| (shared.on_event)(Event::RenderNotice(notice));
-                    match render::start_render(
-                        &shared.commands,
-                        &git,
-                        &values,
-                        &request,
-                        rows_wanted,
-                        on_update,
-                        on_notice,
-                    ) {
-                        Ok(render) => lock(&shared.renders).install(slot, generation, render),
-                        Err(error) => (shared.on_event)(Event::Rendered {
-                            slot,
-                            id,
-                            request,
-                            update: Err(error_text(error)),
-                        }),
-                    }
-                });
+                (self.shared.runtime).spawn_blocking(move || shared.render(&job));
             }
             Command::ReadRender { slot, rows } => {
                 lock(&self.shared.renders).read_until(slot, rows);
@@ -1560,6 +1530,63 @@ impl Shared {
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
         std::thread::spawn(move || shared.tell(job(&shared)));
+    }
+
+    /// Starts `job`, unless a newer one took its place.
+    fn render(self: &Arc<Self>, job: &RenderJob) {
+        let &RenderJob {
+            slot,
+            generation,
+            id,
+            ref request,
+            rows_wanted,
+        } = job;
+        if !lock(&self.renders).is_current(slot, generation) {
+            return;
+        }
+        let values = Values {
+            width: request.columns,
+            height: request.rows,
+            tab_width: self.tab_width,
+            wrap: request.wraps(self.wrap_diffs),
+            background: self.background,
+            diff_context: request.context,
+        };
+        let on_update = {
+            // Weak, since `self.renders` owns the render that keeps this: dropping the session drops
+            // the render, which stops it.
+            let shared = Arc::downgrade(self);
+            let request = request.clone();
+            move |update| {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                (shared.on_event)(Event::Rendered {
+                    slot,
+                    id,
+                    request: request.clone(),
+                    update,
+                });
+            }
+        };
+        let on_notice = |notice| (self.on_event)(Event::RenderNotice(notice));
+        match render::start_render(
+            &self.commands,
+            &self.git(),
+            &values,
+            request,
+            rows_wanted,
+            on_update,
+            on_notice,
+        ) {
+            Ok(render) => lock(&self.renders).install(slot, generation, render),
+            Err(error) => (self.on_event)(Event::Rendered {
+                slot,
+                id,
+                request: request.clone(),
+                update: Err(error_text(error)),
+            }),
+        }
     }
 
     fn order_files(&self, from: &str, to: Option<&str>) -> anyhow::Result<Vec<String>> {

@@ -146,6 +146,11 @@ impl Renders {
         entry.generation
     }
 
+    /// Whether no newer render has started in `slot` since `generation`, nor was it stopped.
+    pub(crate) fn is_current(&self, slot: usize, generation: u64) -> bool {
+        (self.slots.get(&slot)).is_some_and(|entry| entry.generation == generation)
+    }
+
     /// Stores `render` in `slot` if no newer render has started since `generation`.
     pub(crate) fn install(&mut self, slot: usize, generation: u64, render: Running) {
         let entry = self.slots.entry(slot).or_default();
