@@ -3,14 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
-    Comment, DiffLine, Place, Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Thread,
-    Threads, Verdict, ViewedState,
+    Comment, DiffLine, Merge, MergeMessage, MergeMethod, Place, Remark, RemarkKind, ReviewChange,
+    ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
@@ -445,7 +445,128 @@ impl Gh {
             ReviewChange::Submit { verdict, summary } => {
                 self.submit_review(pull_request, *verdict, summary)
             }
+            ReviewChange::Merge(merge) => self.merge(pull_request, merge),
         }
+    }
+
+    /// The ways its repository allows to merge `pull_request`, the user's usual one first. Fails
+    /// if it can't be merged. GitHub lets administrators merge a blocked one through its API, so
+    /// it wouldn't refuse them that.
+    pub(super) fn merges(&self, pull_request: &Reviewable) -> Result<Vec<Merge>> {
+        #[derive(Deserialize)]
+        struct Data {
+            node: Node,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Node {
+            state: String,
+            is_draft: bool,
+            head_ref_oid: String,
+            merge_state_status: String,
+            merge_headline: String,
+            merge_body: String,
+            squash_headline: String,
+            squash_body: String,
+            repository: Allowed,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Allowed {
+            merge_commit_allowed: bool,
+            squash_merge_allowed: bool,
+            rebase_merge_allowed: bool,
+            viewer_default_merge_method: MergeMethod,
+        }
+        let Data { node } = self.graphql(
+            &pull_request.repo.web_domain,
+            "query($id: ID!) {
+  node(id: $id) { ... on PullRequest {
+    state isDraft headRefOid mergeStateStatus
+    mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
+    mergeBody: viewerMergeBodyText(mergeType: MERGE)
+    squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
+    squashBody: viewerMergeBodyText(mergeType: SQUASH)
+    repository {
+      mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
+    }
+  } }
+}",
+            &[("id", &pull_request.id)],
+        )?;
+        let number = pull_request.summary.number;
+        let base = &pull_request.base_ref_name;
+        ensure!(node.state != "MERGED", "#{number} is already merged");
+        ensure!(node.state != "CLOSED", "#{number} is closed");
+        ensure_head(pull_request, &node.head_ref_oid)?;
+        ensure!(!node.is_draft, "#{number} is a draft");
+        match node.merge_state_status.as_str() {
+            "DIRTY" => bail!("#{number} has conflicts with {base}"),
+            "BEHIND" => bail!("#{number} has to be brought up to date with {base} first"),
+            "BLOCKED" => bail!(
+                "GitHub blocks merging #{number} until it has the checks and reviews that {base} requires"
+            ),
+            _ => {}
+        }
+        let allowed = node.repository;
+        let message = |headline, body| Some(MergeMessage { headline, body });
+        let mut merges: Vec<_> = [
+            (
+                allowed.merge_commit_allowed,
+                MergeMethod::Merge,
+                message(node.merge_headline, node.merge_body),
+            ),
+            (
+                allowed.squash_merge_allowed,
+                MergeMethod::Squash,
+                message(node.squash_headline, node.squash_body),
+            ),
+            (allowed.rebase_merge_allowed, MergeMethod::Rebase, None),
+        ]
+        .into_iter()
+        .filter(|(is_allowed, ..)| *is_allowed)
+        .map(|(_, method, message)| Merge { method, message })
+        .collect();
+        merges.sort_by_key(|merge| merge.method != allowed.viewer_default_merge_method);
+        Ok(merges)
+    }
+
+    /// Merges `pull_request`, unless it isn't at the commit whose diff the user sees.
+    fn merge(&self, pull_request: &Reviewable, merge: &Merge) -> Result<()> {
+        let method = match merge.method {
+            MergeMethod::Merge => "MERGE",
+            MergeMethod::Squash => "SQUASH",
+            MergeMethod::Rebase => "REBASE",
+        };
+        let mut variables = vec![
+            ("id", pull_request.id.as_str()),
+            ("head", &pull_request.head),
+        ];
+        let (declarations, message) = match &merge.message {
+            None => ("", ""),
+            Some(message) => {
+                variables.extend([
+                    ("headline", message.headline.as_str()),
+                    ("body", &message.body),
+                ]);
+                (
+                    ", $headline: String!, $body: String!",
+                    ", commitHeadline: $headline, commitBody: $body",
+                )
+            }
+        };
+        self.graphql::<serde_json::Value>(
+            &pull_request.repo.web_domain,
+            &format!(
+                "mutation($id: ID!, $head: GitObjectID!{declarations}) {{
+  mergePullRequest(input: {{
+    pullRequestId: $id, expectedHeadOid: $head, mergeMethod: {method}{message}
+  }}) {{ clientMutationId }}
+}}"
+            ),
+            &variables,
+        )?;
+        Ok(())
     }
 
     /// Adds a comment at `place` to the user's pending review of `pull_request`.
@@ -865,6 +986,96 @@ esac"#;
                 )
             );
             assert_eq!(changes(dir.path())?, expected, "{thread} {comments}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn offers_the_ways_to_merge_that_the_repository_allows() -> Result<()> {
+        let merges = |state: &str, head: &str, status: &str| -> Result<Vec<Merge>> {
+            let dir = tempfile::tempdir()?;
+            let gh = fake_gh(
+                dir.path(),
+                &format!(
+                    r#"cat <<'JSON'
+{{"data": {{"node": {{
+  "state": "{state}", "isDraft": false, "headRefOid": "{head}", "mergeStateStatus": "{status}",
+  "mergeHeadline": "Merge pull request #2 from contributor/feature", "mergeBody": "Add feature",
+  "squashHeadline": "Add feature (#2)", "squashBody": "",
+  "repository": {{"mergeCommitAllowed": true, "squashMergeAllowed": false,
+    "rebaseMergeAllowed": true, "viewerDefaultMergeMethod": "REBASE"}}
+}}}}}}
+JSON"#
+                ),
+            )?;
+            gh.merges(&reviewed()?)
+        };
+        assert_eq!(
+            merges("OPEN", "head", "UNSTABLE")?,
+            [
+                Merge {
+                    method: MergeMethod::Rebase,
+                    message: None,
+                },
+                Merge {
+                    method: MergeMethod::Merge,
+                    message: Some(MergeMessage {
+                        headline: "Merge pull request #2 from contributor/feature".into(),
+                        body: "Add feature".into(),
+                    }),
+                },
+            ]
+        );
+        for (state, head, status, refused) in [
+            ("MERGED", "head", "UNKNOWN", "#2 is already merged"),
+            (
+                "OPEN",
+                "newer",
+                "CLEAN",
+                "#2 has new commits. Refresh to see them",
+            ),
+            ("OPEN", "head", "DIRTY", "#2 has conflicts with main"),
+            (
+                "OPEN",
+                "head",
+                "BLOCKED",
+                "GitHub blocks merging #2 until it has the checks and reviews that main requires",
+            ),
+        ] {
+            let result = merges(state, head, status).map_err(|error| error.to_string());
+            assert_eq!(result, Err(refused.into()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn merges_only_the_commit_that_was_seen() -> Result<()> {
+        let message = MergeMessage {
+            headline: "Merge it".into(),
+            body: "Why".into(),
+        };
+        for (method, message, expected) in [
+            (
+                MergeMethod::Squash,
+                Some(message),
+                "mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, \
+                 mergeMethod: SQUASH, commitHeadline: $headline, commitBody: $body }) id=PR_2 -f \
+                 head=head -f headline=Merge it -f body=Why",
+            ),
+            (
+                MergeMethod::Rebase,
+                None,
+                "mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, \
+                 mergeMethod: REBASE }) id=PR_2 -f head=head",
+            ),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let gh = reviewing_gh(dir.path(), "head", PENDING, THREAD, 1)?;
+            gh.review(&ReviewRequest {
+                pull_request: reviewed()?,
+                change: ReviewChange::Merge(Merge { method, message }),
+            })?;
+            assert_eq!(changes(dir.path())?, [expected]);
         }
         Ok(())
     }

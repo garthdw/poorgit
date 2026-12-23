@@ -609,6 +609,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             let on_page = [
                 ("Next tab", first(&universal.next_tab)),
                 ("Submit review", first(&keys.branches.submit_review)),
+                ("Merge", first(&keys.branches.merge_pull_request)),
                 (
                     "Open in browser",
                     first(&keys.branches.open_pull_request_in_browser),
@@ -2744,7 +2745,10 @@ fn text_box_layout<'a>(
     let height = 12.min(area.height);
     let replied_to = match &text_box.then {
         Written::Reply(reader) => reader.thread(),
-        Written::AgentComment(_) | Written::ReviewComment { .. } | Written::Review { .. } => None,
+        Written::AgentComment(_)
+        | Written::ReviewComment { .. }
+        | Written::Review { .. }
+        | Written::Merge { .. } => None,
     };
     let replied_to = replied_to
         .map(|thread| {

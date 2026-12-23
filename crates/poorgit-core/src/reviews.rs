@@ -11,7 +11,8 @@ use poorgit_git::Repo;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    DiffLine, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState, Threads, ViewedState,
+    DiffLine, Merge, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState, Threads,
+    ViewedState,
 };
 
 use crate::lock;
@@ -72,6 +73,11 @@ pub fn delete_comment(
 pub fn review(reviewing: &Mutex<()>, forges: &Forges, request: &ReviewRequest) -> Result<()> {
     let _one_at_a_time = lock(reviewing);
     forges.for_repo(&request.pull_request.repo)?.review(request)
+}
+
+/// The ways to merge `pull_request`, or why it can't be merged as it is.
+pub fn merges(forges: &Forges, pull_request: &Reviewable) -> Result<Vec<Merge>> {
+    forges.for_repo(&pull_request.repo)?.merges(pull_request)
 }
 
 /// Which files of `pull_request` the user has viewed, by path.

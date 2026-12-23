@@ -193,7 +193,32 @@ pub enum Verdict {
     RequestChanges,
 }
 
-/// A change to the user's pending review of a pull request, which is started if there is none.
+/// How a pull request's commits get into the branch it goes into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+/// A way to merge a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merge {
+    pub method: MergeMethod,
+    /// That of the commit it makes: none for a rebase, whose commits keep theirs.
+    pub message: Option<MergeMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeMessage {
+    pub headline: String,
+    /// Perhaps empty.
+    pub body: String,
+}
+
+/// A change to a pull request: to the user's pending review of it, which is started if there is
+/// none, or merging it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewRequest {
     pub pull_request: Reviewable,
@@ -216,6 +241,7 @@ pub enum ReviewChange {
         /// Perhaps empty.
         summary: String,
     },
+    Merge(Merge),
 }
 
 /// A local branch's upstream, as its config names it.

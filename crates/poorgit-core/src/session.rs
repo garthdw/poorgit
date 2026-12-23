@@ -26,7 +26,7 @@ use poorgit_hosting::forge::{Fetched, Forges};
 #[cfg(feature = "pull-requests")]
 use poorgit_hosting::pull_request::{Cache, PullRequest};
 #[cfg(feature = "reviews")]
-use poorgit_hosting::pull_request::{ReviewRequest, Reviewable, Threads, ViewedState};
+use poorgit_hosting::pull_request::{Merge, ReviewRequest, Reviewable, Threads, ViewedState};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::Consumers;
 use poorgit_renderer::{Update, Values, speaks_osc1717};
@@ -178,7 +178,10 @@ pub enum Command {
         pull_request: Box<Reviewable>,
         id: String,
     },
-    /// Sends a comment, reply or review to its forge, answered by `Event::Reviewed`.
+    /// Reads the ways to merge a pull request, answered by `Event::MergesLoaded`.
+    #[cfg(feature = "reviews")]
+    LoadMerges(Box<Reviewable>),
+    /// Sends a comment, reply, review or merge to its forge, answered by `Event::Reviewed`.
     #[cfg(feature = "reviews")]
     Review(Box<ReviewRequest>),
     /// Lists the files that a pull request changes from `merge_base` to its head, once
@@ -426,6 +429,12 @@ pub enum Event {
     /// A comment of the pending review was deleted, or why it couldn't be.
     #[cfg(feature = "reviews")]
     CommentDeleted(Result<(), String>),
+    /// The ways to merge `pull_request`, or why it can't be merged as it is.
+    #[cfg(feature = "reviews")]
+    MergesLoaded {
+        pull_request: Box<Reviewable>,
+        merges: Result<Vec<Merge>, String>,
+    },
     /// `request` was sent to its forge, or why it couldn't be.
     #[cfg(feature = "reviews")]
     Reviewed {
@@ -1105,6 +1114,14 @@ impl Session {
                 Event::CommentDeleted(result)
             }),
             #[cfg(feature = "reviews")]
+            Command::LoadMerges(pull_request) => self.shared.spawn_detached(move |shared| {
+                let merges = reviews::merges(&shared.forges, &pull_request).map_err(error_text);
+                Event::MergesLoaded {
+                    pull_request,
+                    merges,
+                }
+            }),
+            #[cfg(feature = "reviews")]
             Command::Review(request) => self.shared.spawn(move |shared| {
                 let result = reviews::review(&shared.reviewing, &shared.forges, &request)
                     .map_err(error_text);
@@ -1366,6 +1383,13 @@ impl Session {
             #[cfg(feature = "reviews")]
             Command::DeleteComment { .. } if !self.shared.capabilities.reviews => {
                 Err(Event::CommentDeleted(Err("Reviews are disabled".into())))
+            }
+            #[cfg(feature = "reviews")]
+            Command::LoadMerges(pull_request) if !self.shared.capabilities.reviews => {
+                Err(Event::MergesLoaded {
+                    pull_request,
+                    merges: Err("Reviews are disabled".into()),
+                })
             }
             #[cfg(feature = "reviews")]
             Command::Review(request) if !self.shared.capabilities.reviews => Err(Event::Reviewed {
@@ -2833,6 +2857,16 @@ mod tests {
             Ok(())
         }
 
+        fn merges(
+            &self,
+            _pull_request: &poorgit_hosting::pull_request::Reviewable,
+        ) -> Result<Vec<poorgit_hosting::pull_request::Merge>> {
+            Ok(vec![poorgit_hosting::pull_request::Merge {
+                method: poorgit_hosting::pull_request::MergeMethod::Rebase,
+                message: None,
+            }])
+        }
+
         fn viewed_files(
             &self,
             _pull_request: &poorgit_hosting::pull_request::Reviewable,
@@ -3025,6 +3059,13 @@ mod tests {
             Event::Reviewed { request: sent, result: Ok(()) } if *sent == request
         ));
         assert_eq!(*lock(&forge.reviewed), [request]);
+
+        session.send(Command::LoadMerges(Box::new(pr.clone())));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::MergesLoaded { pull_request, merges: Ok(merges) }
+                if *pull_request == pr && merges.len() == 1
+        ));
 
         session.send(Command::MarkViewed {
             pull_request: Box::new(pr.clone()),
