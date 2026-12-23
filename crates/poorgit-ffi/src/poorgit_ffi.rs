@@ -581,6 +581,11 @@ pub enum FfiEvent {
     RenderNotice {
         message: String,
     },
+    /// The order of the files of diff `id`, which went ahead without it, is known, for the same
+    /// diff to be in it.
+    DiffOrderReady {
+        id: u32,
+    },
     CommitMessageLoaded {
         hash: String,
         message: String,
@@ -1105,14 +1110,15 @@ impl CoreSession {
                 };
                 // Untracked files are shown only for a directory given.
                 let root = BString::from(".");
-                self.render(root.clone(), Arc::from([root]), Source::Side(side), view)
+                let in_order = lock(&self.state).tree.layout() == Layout::Ordered;
+                let paths = Arc::from([root.clone()]);
+                self.render(root, paths, Source::Side(side), in_order, view)
             }
-            FfiCommand::DiffCommit { hash, parent, view } => self.render(
-                BString::default(),
-                Arc::from([]),
-                Source::CommitFile { hash, parent },
-                view,
-            ),
+            FfiCommand::DiffCommit { hash, parent, view } => {
+                let in_order = lock(&self.state).commit_layout == Layout::Ordered;
+                let source = Source::CommitFile { hash, parent };
+                self.render(BString::default(), Arc::from([]), source, in_order, view)
+            }
             FfiCommand::DiffCommitFile { hash, path, view } => {
                 self.diff_commit_file(hash, path, view)?
             }
@@ -1332,7 +1338,7 @@ impl CoreSession {
         // The frontend is about to hear that one that isn't there has gone.
         if let Some((paths, unstaged)) = diff {
             let side = if staged { DiffSide::Staged } else { unstaged };
-            self.render(target, paths, Source::Side(side), view);
+            self.render(target, paths, Source::Side(side), false, view);
         }
     }
 
@@ -1355,11 +1361,18 @@ impl CoreSession {
             (commit_files.parent.clone(), paths)
         };
         let source = Source::CommitFile { hash, parent };
-        self.render(target, paths, source, view);
+        self.render(target, paths, source, false, view);
         Ok(())
     }
 
-    fn render(&self, path: BString, paths: Arc<[BString]>, source: Source, view: FfiDiffView) {
+    fn render(
+        &self,
+        path: BString,
+        paths: Arc<[BString]>,
+        source: Source,
+        in_order: bool,
+        view: FfiDiffView,
+    ) {
         let rows = view.rows.max(10);
         let request = DiffRequest {
             path,
@@ -1370,6 +1383,7 @@ impl CoreSession {
             rows,
             context: self.diff_context,
             ignore_whitespace: self.ignore_whitespace,
+            in_order,
         };
         {
             let mut guard = lock(&self.state);
@@ -1713,6 +1727,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             })
         }
         Event::RenderNotice(message) => Some(FfiEvent::RenderNotice { message }),
+        Event::OrderReady { id, .. } => Some(FfiEvent::DiffOrderReady { id }),
         Event::CommitMessageLoaded {
             hash,
             result: Ok(message),
@@ -2110,11 +2125,18 @@ mod tests {
     }
 
     fn open(dir: &Path) -> anyhow::Result<(Arc<CoreSession>, Receiver<FfiEvent>)> {
+        open_with(config::Config::default(), dir)
+    }
+
+    fn open_with(
+        config: config::Config,
+        dir: &Path,
+    ) -> anyhow::Result<(Arc<CoreSession>, Receiver<FfiEvent>)> {
         isolate();
         let (sender, events) = channel();
         let listener = Box::new(Recorder(Mutex::new(sender)));
         let path = dir.to_string_lossy().into_owned();
-        let session = CoreSession::open_with(config::Config::default(), path, true, listener)
+        let session = CoreSession::open_with(config, path, true, listener)
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok((session, events))
     }
@@ -2147,6 +2169,87 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::write(path, format!("#!/bin/sh\n{script}\n"))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    #[test]
+    fn diffs_every_file_in_the_order_they_are_listed() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let write = |text: &str| {
+            ["a", "b"]
+                .map(|name| std::fs::write(dir.path().join(name), text))
+                .into_iter()
+                .collect::<Result<(), _>>()
+        };
+        write("one\n")?;
+        git(dir.path(), &["add", "."])?;
+        git(dir.path(), &["commit", "-qm", "files"])?;
+        write("two\n")?;
+        let hash = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let mut config = config::Config::default();
+        config.git.diff_renderers = vec![config::DiffRenderer {
+            file_order_command: r#"echo '{"files": [{"path": "b"}, {"path": "a"}]}'"#.into(),
+            ..config::DiffRenderer::default()
+        }];
+        let (session, events) = open_with(config, dir.path())?;
+        let diffed = |id, command: fn(FfiDiffView, String) -> FfiCommand| {
+            let view = FfiDiffView {
+                id,
+                renderer: None,
+                columns: 80,
+                rows: 40,
+                rows_wanted: 400,
+            };
+            session.send(command(view, hash.clone()));
+            let mut rows: Vec<String> = Vec::new();
+            loop {
+                let update = wait_for(&events, |event| match event {
+                    FfiEvent::Rendered { update } if update.id == id => Some(update),
+                    _ => None,
+                })?;
+                rows.truncate(update.from as usize);
+                rows.extend(update.rows.iter().map(|row| {
+                    let spans = row.lines.iter().flat_map(|line| &line.spans);
+                    spans.map(|span| span.text.as_str()).collect()
+                }));
+                if update.done {
+                    break;
+                }
+            }
+            let names = rows.iter().filter_map(|row| row.strip_prefix("+++ b/"));
+            anyhow::Ok(names.map(str::to_owned).collect::<Vec<_>>())
+        };
+        let of_commit = |view, hash| FfiCommand::DiffCommit {
+            hash,
+            parent: None,
+            view,
+        };
+        let uncommitted = |view, _| FfiCommand::DiffFiles {
+            staged: false,
+            view,
+        };
+
+        assert_eq!(diffed(1, of_commit)?, ["b", "a"], "ordered by default");
+        let layout = Layout::Tree;
+        session.send(FfiCommand::LayOutCommitFiles { layout });
+        assert_eq!(diffed(2, of_commit)?, ["a", "b"]);
+
+        assert_eq!(diffed(3, uncommitted)?, ["a", "b"]);
+        session.send(FfiCommand::Refresh);
+        wait_for(&events, |event| {
+            let refreshed = matches!(
+                event,
+                FfiEvent::Refreshed { .. } | FfiEvent::RefreshedUnchanged
+            );
+            refreshed.then_some(())
+        })?;
+        let layout = Layout::Ordered;
+        session.send(FfiCommand::LayOutFiles { layout });
+        wait_for(&events, |event| match event {
+            FfiEvent::FilesChanged { files } => (files.rows.first()?.name == "b").then_some(()),
+            _ => None,
+        })?;
+        assert_eq!(diffed(4, uncommitted)?, ["b", "a"]);
         Ok(())
     }
 

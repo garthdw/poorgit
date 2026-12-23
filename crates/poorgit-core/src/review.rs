@@ -313,6 +313,7 @@ mod tests {
             rows: 40,
             context: 3,
             ignore_whitespace: false,
+            in_order: false,
         };
         let mut rendering = ShownDiff::new(request, range_name.map(str::to_owned));
         // As a renderer gives them, a part at a time.

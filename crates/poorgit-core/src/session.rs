@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 #[cfg(feature = "agents")]
@@ -43,13 +43,13 @@ use crate::pull_requests;
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
-use crate::render::{self, DiffRequest, Renders};
+use crate::render::{self, DiffRequest, Renders, Wanted};
 #[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
 use crate::stash::{self, StashOp};
 use crate::sync::{self, RemoteOp, SyncFailure, SyncOp, TagOp};
-use crate::{COMMIT_LIMIT, GraphedCommits, Snapshot, error_text, lock, read_snapshot};
+use crate::{COMMIT_LIMIT, DiffRange, GraphedCommits, Snapshot, error_text, lock, read_snapshot};
 
 /// What a frontend asks of its session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +244,9 @@ pub enum Command {
     BuildPatch(CustomPatch),
     /// Starts rendering `request` in `slot`, reading at least `rows_wanted` rows, answered by
     /// `Event::Rendered` updates and `Event::RenderNotice` if a renderer falls back to git's diff.
+    /// One that is `in_order` waits a moment for the order, then goes ahead by path, with
+    /// `Event::OrderReady` to come. Uncommitted changes are in the order that
+    /// `OrderUncommittedFiles` found last.
     Render {
         slot: usize,
         /// Comes back in its `Event::Rendered`, to tell them from those of an earlier render of the
@@ -506,8 +509,12 @@ pub enum Event {
         request: DiffRequest,
         update: Result<Update, String>,
     },
-    /// A configured diff renderer couldn't be used and fell back to git's own diff.
+    /// A configured diff renderer couldn't be used and fell back to git's own diff, or couldn't give
+    /// the order of its files.
     RenderNotice(String),
+    /// The order that render `id` in `slot` went ahead without is known, for the same request to be
+    /// in it.
+    OrderReady { slot: usize, id: u32 },
     /// Whether diff renderer `renderer` speaks OSC 1717.
     RendererProbed { renderer: usize, speaks: bool },
     /// What depends on the entity `request` named, or why it couldn't be found.
@@ -753,6 +760,21 @@ pub struct Session {
     terminal_answer: Answer<Result<(), String>>,
 }
 
+/// The order to read files in, or why there is none, once whoever asked for it first has found it.
+type Order = Arc<OnceLock<Result<Vec<String>, String>>>;
+
+/// How long a diff waits for the order of its files, so that most show in it from the start.
+const ORDER_WAIT: Duration = Duration::from_millis(300);
+
+/// A `Command::Render`, and which of its slot's it is.
+struct RenderJob {
+    slot: usize,
+    generation: u64,
+    id: u32,
+    request: DiffRequest,
+    rows_wanted: usize,
+}
+
 struct Shared {
     repo: Mutex<Repo>,
     commands: Commands,
@@ -769,6 +791,9 @@ struct Shared {
     tab_width: u16,
     wrap_diffs: bool,
     renders: Mutex<Renders>,
+    orders: Mutex<HashMap<DiffRange, Order>>,
+    /// The latest order of the uncommitted changes.
+    uncommitted_order: Mutex<Option<Vec<String>>>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     #[cfg(feature = "reviews")]
@@ -832,6 +857,8 @@ impl Session {
             tab_width,
             wrap_diffs,
             renders: Mutex::default(),
+            orders: Mutex::default(),
+            uncommitted_order: Mutex::default(),
             #[cfg(feature = "reviews")]
             reviewing: Mutex::new(()),
             on_event: Box::new(on_event),
@@ -1224,15 +1251,15 @@ impl Session {
                 Event::CommitMessageLoaded { hash, result }
             }),
             Command::OrderFiles { from, to } => self.shared.spawn_detached(move |shared| {
-                let start = from
-                    .clone()
-                    .unwrap_or_else(|| lock(&shared.repo).empty_tree());
-                let paths = shared.order_files(&start, Some(&to)).map_err(error_text);
+                let paths = shared.order_between(&(from.clone(), to.clone()));
                 Event::FilesOrdered { from, to, paths }
             }),
             Command::OrderUncommittedFiles => self.shared.spawn_detached(|shared| {
                 let head = lock(&shared.repo).head_or_empty_tree();
                 let paths = head.and_then(|head| shared.order_files(&head, None));
+                if let Ok(paths) = &paths {
+                    *lock(&shared.uncommitted_order) = Some(paths.clone());
+                }
                 Event::UncommittedFilesOrdered(paths.map_err(error_text))
             }),
             Command::LoadCommitFiles(hash) => self.shared.run(move |shared, repo| {
@@ -1262,54 +1289,28 @@ impl Session {
                 request,
                 rows_wanted,
             } => {
-                let generation = lock(&self.shared.renders).begin(slot);
+                let job = RenderJob {
+                    slot,
+                    generation: lock(&self.shared.renders).begin(slot),
+                    id,
+                    request,
+                    rows_wanted,
+                };
                 let shared = self.shared.clone();
-                self.shared.runtime.spawn_blocking(move || {
-                    let git = shared.git();
-                    let values = Values {
-                        width: request.columns,
-                        height: request.rows,
-                        tab_width: shared.tab_width,
-                        wrap: request.wraps(shared.wrap_diffs),
-                        background: shared.background,
-                        diff_context: request.context,
-                    };
-                    let on_update = {
-                        // Weak, since `shared.renders` owns the render that keeps this: dropping
-                        // the session drops the render, which stops it.
-                        let shared = Arc::downgrade(&shared);
-                        let request = request.clone();
-                        move |update| {
-                            let Some(shared) = shared.upgrade() else {
-                                return;
-                            };
-                            (shared.on_event)(Event::Rendered {
-                                slot,
-                                id,
-                                request: request.clone(),
-                                update,
-                            });
-                        }
-                    };
-                    let on_notice = |notice| (shared.on_event)(Event::RenderNotice(notice));
-                    match render::start_render(
-                        &shared.commands,
-                        &git,
-                        &values,
-                        &request,
-                        rows_wanted,
-                        on_update,
-                        on_notice,
-                    ) {
-                        Ok(render) => lock(&shared.renders).install(slot, generation, render),
-                        Err(error) => (shared.on_event)(Event::Rendered {
-                            slot,
-                            id,
-                            request,
-                            update: Err(error_text(error)),
-                        }),
+                match job.request.source.range().filter(|_| job.request.in_order) {
+                    // Off the blocking pool, as in `spawn_detached`: the order can take long.
+                    Some(range) => {
+                        std::thread::spawn(move || shared.render_in_order(&job, range));
                     }
-                });
+                    None => {
+                        self.shared.runtime.spawn_blocking(move || {
+                            let order = (job.request.in_order)
+                                .then(|| lock(&shared.uncommitted_order).clone())
+                                .flatten();
+                            shared.render(&job, order.as_deref());
+                        });
+                    }
+                }
             }
             Command::ReadRender { slot, rows } => {
                 lock(&self.shared.renders).read_until(slot, rows);
@@ -1560,6 +1561,121 @@ impl Shared {
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
         std::thread::spawn(move || shared.tell(job(&shared)));
+    }
+
+    /// Starts `job`, with its files in `order` or else by path, unless a newer one took its place.
+    fn render(self: &Arc<Self>, job: &RenderJob, order: Option<&[String]>) {
+        let &RenderJob {
+            slot,
+            generation,
+            id,
+            ref request,
+            rows_wanted,
+        } = job;
+        if !lock(&self.renders).is_current(slot, generation) {
+            return;
+        }
+        let values = Values {
+            width: request.columns,
+            height: request.rows,
+            tab_width: self.tab_width,
+            wrap: request.wraps(self.wrap_diffs),
+            background: self.background,
+            diff_context: request.context,
+        };
+        let on_update = {
+            // Weak, since `self.renders` owns the render that keeps this: dropping the session drops
+            // the render, which stops it.
+            let shared = Arc::downgrade(self);
+            let request = request.clone();
+            move |update| {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                (shared.on_event)(Event::Rendered {
+                    slot,
+                    id,
+                    request: request.clone(),
+                    update,
+                });
+            }
+        };
+        let wanted = Wanted {
+            request,
+            order,
+            rows: rows_wanted,
+        };
+        let on_notice = |notice| (self.on_event)(Event::RenderNotice(notice));
+        match render::start_render(
+            &self.commands,
+            &self.git(),
+            &values,
+            &wanted,
+            on_update,
+            on_notice,
+        ) {
+            Ok(render) => lock(&self.renders).install(slot, generation, render),
+            Err(error) => (self.on_event)(Event::Rendered {
+                slot,
+                id,
+                request: request.clone(),
+                update: Err(error_text(error)),
+            }),
+        }
+    }
+
+    /// Starts `job` with its files in the order of `range`, or by path if that takes longer than
+    /// `ORDER_WAIT`, and then tells the frontend once it is known.
+    fn render_in_order(self: &Arc<Self>, job: &RenderJob, range: DiffRange) {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn({
+            let shared = self.clone();
+            // The receiver waits for it, however long it takes.
+            move || sender.send(shared.order_between(&range)).ok()
+        });
+        let in_time = receiver.recv_timeout(ORDER_WAIT).ok();
+        let is_late = in_time.is_none();
+        if is_late {
+            self.render(job, None);
+        }
+        let Some(order) = in_time.or_else(|| receiver.recv().ok()) else {
+            return;
+        };
+        if !lock(&self.renders).is_current(job.slot, job.generation) {
+            return;
+        }
+        match order {
+            Ok(_) if is_late => (self.on_event)(Event::OrderReady {
+                slot: job.slot,
+                id: job.id,
+            }),
+            Ok(order) => self.render(job, Some(&order)),
+            Err(error) => {
+                (self.on_event)(Event::RenderNotice(error));
+                if !is_late {
+                    self.render(job, None);
+                }
+            }
+        }
+    }
+
+    /// The order to read the files that change over `range` in. The list of them and their diff can
+    /// both ask for it at once, and share an answer. One that failed is worked out again when it is
+    /// next asked for.
+    fn order_between(&self, range: &DiffRange) -> Result<Vec<String>, String> {
+        let order = lock(&self.orders).entry(range.clone()).or_default().clone();
+        let paths = order.get_or_init(|| {
+            let (from, to) = range;
+            let start = (from.clone()).unwrap_or_else(|| lock(&self.repo).empty_tree());
+            self.order_files(&start, Some(to)).map_err(error_text)
+        });
+        if paths.is_err() {
+            let mut orders = lock(&self.orders);
+            if (orders.get(range)).is_some_and(|known| Arc::ptr_eq(known, &order)) {
+                orders.remove(range);
+            }
+        }
+        paths.clone()
     }
 
     fn order_files(&self, from: &str, to: Option<&str>) -> anyhow::Result<Vec<String>> {
@@ -3486,6 +3602,7 @@ mod tests {
             rows: 20,
             context: 1,
             ignore_whitespace: false,
+            in_order: false,
         };
         session.send(Command::Render {
             slot: 0,
@@ -3574,6 +3691,7 @@ mod tests {
             rows: 20,
             context: 3,
             ignore_whitespace: false,
+            in_order: false,
         };
         session.send(Command::Render {
             slot: 0,
@@ -3602,6 +3720,106 @@ mod tests {
         Ok(())
     }
 
+    /// The files of the diff rendered next, in its order.
+    async fn next_diff(events: &mut UnboundedReceiver<Event>) -> Result<Vec<String>> {
+        let mut text = String::new();
+        loop {
+            if let Event::Rendered { update, .. } = next(events).await? {
+                let update = update.map_err(anyhow::Error::msg)?;
+                text.extend(update.rows.iter().map(|row| format!("{}\n", row.text)));
+                if update.done {
+                    let files = text.lines().filter_map(|line| line.strip_prefix("+++ b/"));
+                    return Ok(files.map(str::to_owned).collect());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn renders_files_in_order_once_it_is_known() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.path().join(name), "new\n")?;
+        }
+        git(dir.path(), &["add", "."])?;
+        git(dir.path(), &["commit", "-qm", "files"])?;
+        let head = Repo::open(dir.path())?.head_hash()?;
+        let parent = git(dir.path(), &["rev-parse", "HEAD~"])?.trim().to_owned();
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.path().join(name), "changed\n")?;
+        }
+        let open_ordered = |delay: &str| {
+            let mut settings = quiet();
+            settings.git.diff_renderers = vec![config::DiffRenderer {
+                file_order_command: format!(
+                    r#"{delay} echo '{{"files": [{{"path": "c"}}, {{"path": "a"}}]}}'"#
+                ),
+                ..config::DiffRenderer::default()
+            }];
+            open(dir.path(), settings, FetchTimes::default())
+        };
+        let render = |source, in_order| Command::Render {
+            slot: 0,
+            id: 7,
+            request: DiffRequest {
+                path: BString::default(),
+                paths: [].into(),
+                source,
+                renderer: None,
+                columns: 80,
+                rows: 20,
+                context: 3,
+                ignore_whitespace: false,
+                in_order,
+            },
+            rows_wanted: usize::MAX,
+        };
+        let commit = render::Source::CommitFile {
+            hash: head,
+            parent: Some(parent),
+        };
+
+        let (session, mut events) = open_ordered("")?;
+        session.send(render(commit.clone(), true));
+        assert_eq!(next_diff(&mut events).await?, ["c", "a", "b"]);
+        session.send(render(commit.clone(), false));
+        assert_eq!(next_diff(&mut events).await?, ["a", "b", "c"]);
+
+        let unstaged = render::Source::Side(DiffSide::Unstaged);
+        session.send(render(unstaged.clone(), true));
+        assert_eq!(
+            next_diff(&mut events).await?,
+            ["a", "b", "c"],
+            "not asked for"
+        );
+        session.send(Command::OrderUncommittedFiles);
+        while !matches!(
+            next(&mut events).await?,
+            Event::UncommittedFilesOrdered(Ok(_))
+        ) {}
+        session.send(render(unstaged, true));
+        assert_eq!(next_diff(&mut events).await?, ["c", "a", "b"]);
+
+        let (session, mut events) = open_ordered("sleep 1;")?;
+        session.send(render(commit.clone(), true));
+        assert_eq!(next_diff(&mut events).await?, ["a", "b", "c"], "goes ahead");
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::OrderReady { slot: 0, id: 7 }
+        ));
+        session.send(render(commit.clone(), true));
+        assert_eq!(next_diff(&mut events).await?, ["c", "a", "b"]);
+
+        let (session, mut events) = open_ordered("echo broken >&2; exit 1;")?;
+        session.send(render(commit, true));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::RenderNotice(error) if error == "The fileOrderCommand failed: broken"
+        ));
+        assert_eq!(next_diff(&mut events).await?, ["a", "b", "c"]);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn dropping_the_session_stops_a_paused_render() -> Result<()> {
         let old: String = (1..=500).map(|line| format!("{line}\n")).collect();
@@ -3620,6 +3838,7 @@ mod tests {
                 rows: 20,
                 context: 3,
                 ignore_whitespace: false,
+                in_order: false,
             },
             rows_wanted: 1,
         });

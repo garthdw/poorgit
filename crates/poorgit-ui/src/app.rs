@@ -621,6 +621,8 @@ pub enum Message {
         fit: Fit,
         image: Result<Image, String>,
     },
+    /// The order of the files of the diff in this pane, which went ahead without it, is known.
+    OrderReady(PaneId),
     Notice(String),
     /// The command of an editor that needs the terminal.
     EditorFound(String),
@@ -1380,6 +1382,11 @@ impl App {
                 update,
             } => return self.rendered(pane, &request, update),
             Message::RenderSlow { pane, request } => self.pane_mut(pane).render_slow(&request),
+            Message::OrderReady(pane) => {
+                let page = self.page(pane);
+                let initial = self.initial_selection(pane);
+                return self.pane_mut(pane).order_ready(initial, page);
+            }
             Message::Core(Event::RendererProbed { renderer, speaks }) => {
                 self.speaks_osc1717.insert(renderer, speaks);
                 if self.main_focused {
@@ -1727,7 +1734,8 @@ impl App {
                 | Event::CommitFilesLoaded { .. }
                 | Event::PatchBuilt(_)
                 | Event::Rendered { .. }
-                | Event::RenderNotice(_),
+                | Event::RenderNotice(_)
+                | Event::OrderReady { .. },
             ) => {}
             // It shows a branch's log rather than its changes, its commit files no line counts and
             // uncommitted changes by path, so it never asks for any of them.
@@ -8423,12 +8431,17 @@ impl App {
 
     /// Starts the selection of `pane` on what it shows, as it takes focus.
     fn establish_selection(&mut self, pane: PaneId) {
-        let page = self.page(pane);
-        let rows = self.pane(pane).select_rows();
-        let hunks = self.hunk_mode(pane, &rows);
+        let selection = self.initial_selection(pane);
         let pane = self.pane_mut(pane);
         pane.once_read = None;
-        pane.selection = selection::establish(&rows, pane.visible_rows(page), hunks);
+        pane.selection = selection;
+    }
+
+    fn initial_selection(&self, pane: PaneId) -> Option<Selection> {
+        let rows = self.pane(pane).select_rows();
+        let hunks = self.hunk_mode(pane, &rows);
+        let visible = self.pane(pane).visible_rows(self.page(pane));
+        selection::establish(&rows, visible, hunks)
     }
 
     /// Changes the focused pane's selection, if it has one, and brings it into view.
@@ -11291,6 +11304,7 @@ impl App {
             rows: section.height.max(1),
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
+            in_order: false,
         };
         let requests = [
             request(unstaged, PaneId::Main),
@@ -11547,6 +11561,12 @@ impl App {
             return effects;
         };
         let gutter = self.gutter_width(&source);
+        // Not a commit's in its panel, where moving through them would ask for the order of each.
+        let is_whole_review = paths.is_empty()
+            && matches!(
+                self.view(self.focused),
+                View::PullRequests | View::ReviewFiles
+            );
         let request = DiffRequest {
             path,
             paths: paths.into(),
@@ -11556,6 +11576,7 @@ impl App {
             rows: section.height.max(1),
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
+            in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
         };
         let page = self.page(PaneId::Main);
         effects.extend(self.main.render(request, page));
@@ -18933,6 +18954,53 @@ diff --git a/file1 b/file1
         key(&mut app, "<esc>");
         assert!(!key(&mut app, "<enter>").contains(&asks), "it is known");
         assert_eq!(listed_paths(&app).0, in_order);
+    }
+
+    #[test]
+    fn shows_a_pull_requests_whole_diff_in_order_unless_it_is_being_read() {
+        let mut app = app_reviewing(&[7, 6]);
+        assert!(!app.main.shown.as_ref().unwrap().request.in_order);
+        order_files(&mut app);
+        key(&mut app, "j");
+        let request = render_into(&key(&mut app, "k"), PaneId::Main);
+        assert_eq!(
+            (&request.source, request.in_order),
+            (&review_source(7), true)
+        );
+        let show = |app: &mut App, request: &DiffRequest| {
+            let rows = plain_rows(&forty_hunks(&[]), 0);
+            rendered(app, request, 0, rows, true);
+        };
+        show(&mut app, &request);
+
+        let ready = |app: &mut App| app.update(Message::OrderReady(PaneId::Main));
+        assert_eq!(render_into(&ready(&mut app), PaneId::Main), request);
+        show(&mut app, &request);
+        assert_eq!(app.main.offset, 0, "still at the top");
+        app.main.offset = 5;
+        assert_eq!(ready(&mut app), [], "it is being read");
+        app.main.offset = 0;
+
+        review_diff(&mut app);
+        let request = pending_request(&app);
+        assert!(request.in_order, "by the focused renderer too");
+        show(&mut app, &request);
+        let initial = app.main.selection;
+        assert!(initial.is_some());
+        assert_eq!(render_into(&ready(&mut app), PaneId::Main), request);
+        show(&mut app, &request);
+        assert_eq!(app.main.selection, initial, "selects its first change");
+        app.main.offset = 0;
+        key(&mut app, "j");
+        app.main.offset = 0;
+        assert_eq!(ready(&mut app), [], "another line is selected");
+        key(&mut app, "<esc>");
+
+        key(&mut app, "<enter>");
+        review_files_loaded(&mut app, 7);
+        key(&mut app, "`");
+        let by_path = render_into(&key(&mut app, "<esc>"), PaneId::Main);
+        assert!(!by_path.in_order, "the list is a tree");
     }
 
     #[test]

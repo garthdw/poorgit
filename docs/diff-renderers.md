@@ -119,11 +119,13 @@ It prints JSON with `schemaVersion: 1`. [semdiff's JSON output](https://github.c
 
 ## File order
 
-`fileOrderCommand` gives the order to read the files of a commit or a [pull request](using/pull-requests.md#go-through-its-files) in. It gets `from` and `to`, the hashes of the commits that the diff is between. For a commit without a parent, `from` is git's empty tree. It runs only once you list the files in its order.
+`fileOrderCommand` gives the order to read the files of a commit or a [pull request](using/pull-requests.md#go-through-its-files) in. It gets `from` and `to`, the hashes of the commits that the diff is between. For a commit without a parent, `from` is git's empty tree. It runs only once you list the files in its order, or select a pull request while that is the view you chose last.
 
 The desktop app can list uncommitted changes in its order too. `from` is then the commit checked out, and there is no `to`, so leave out what depends on it with `{% if to %}`. As the order changes while you edit, the command runs again on every refresh. Files that it leaves out are last: semdiff leaves out untracked files.
 
 It prints JSON with the files in order, by their new path: `{"files": [{"path": "src/lib.rs"}]}`. poorgit ignores anything else in it. It uses the command of the first renderer that has one, whichever renderer draws the diff. If the command fails, poorgit shows the first line of standard error, and the files stay in path order.
+
+The diff of a whole pull request is in this order too, as is every diff of all files in the desktop app. poorgit waits up to 0.3 seconds for the command, then shows the diff in path order. Once the command finishes, poorgit draws the diff again in the new order, unless you have scrolled or moved the selection.
 
 ## Links
 

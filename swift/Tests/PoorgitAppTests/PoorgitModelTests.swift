@@ -155,6 +155,26 @@ struct PoorgitModelTests {
         #expect(model.commentRows == 2...2)
     }
 
+    @Test func aDiffIsPutInOrderUnlessItIsBeingRead() async throws {
+        let model = try await opened(repository(files: ["a": "one\n"]))
+        model.selectFiles(staged: false)
+        try await wait { model.diffDone }
+        let shown = model.diffID
+        model.apply(.diffOrderReady(id: shown - 1))
+        #expect(model.diffID == shown, "of an earlier diff")
+        model.isDiffAtTop = false
+        model.apply(.diffOrderReady(id: shown))
+        #expect(model.diffID == shown, "scrolled")
+        model.isDiffAtTop = true
+        model.startComment(on: 2...2)
+        model.apply(.diffOrderReady(id: shown))
+        #expect(model.diffID == shown, "commented on")
+        model.cancelComment()
+        model.apply(.diffOrderReady(id: shown))
+        #expect(model.diffID == shown + 1)
+        try await wait { model.diffDone && model.text.contains("one") }
+    }
+
     @Test func aLongDiffIsRedrawnAsFarAsItWasRead() async throws {
         let lines = String(repeating: "line\n", count: 1000)
         let folder = try repository(files: ["a": lines])

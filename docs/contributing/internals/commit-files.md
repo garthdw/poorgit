@@ -19,6 +19,14 @@ The files of a commit or a pull request have a third layout, `Layout::Ordered`, 
 
 The desktop app also has this layout for uncommitted changes. No hashes fix their order, so `WorkingTreeFiles` in the core has it asked for on every refresh, and once more if a refresh comes while it waits. The TUI leaves it out, as rows would move while files are edited.
 
+### The diff of every file
+
+A `DiffRequest` that is `in_order` has its files in that order too, which git's `-O` gives it. `OrderFile` escapes the paths, as each line of git's order file is a pattern. The desktop app asks for it whenever it lists the files by dependency, and the TUI for the whole diff of a pull request. The TUI's commits panel doesn't: moving through commits would run the command for each. Its ordered list has no row for every file, so no whole diff is ever beside it.
+
+The diff and the list ask for the order at the same time, and the session runs the command once for both (`Shared::order_between`). `render_in_order` waits for it for `ORDER_WAIT`, which is long enough for semdiff to order most changes. After that the diff goes ahead by path, as the command has no time limit, and `OrderReady` tells the frontend once the order is known. The frontend renders the same request again only if the diff is still at its top with nothing selected, as anything else would move what is being read. The TUI's diff pane selects its first change as it takes focus, which doesn't count.
+
+Uncommitted changes don't wait: they are in the order that `OrderUncommittedFiles` found last, and the desktop app draws them again when a new one changes its list.
+
 ## Checking out
 
 `c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `Repo::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.
