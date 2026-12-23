@@ -9,7 +9,20 @@ weight: 40
 
 Run everything with `cargo test`. The tests make their own repositories in temporary folders, and need only git.
 
-CI runs the tests only on Linux, so run them on macOS yourself before you merge. It skips them when a change touches only the docs. A change to [Keybindings](../keybindings.md) still runs them, as a test reads that page.
+## Checks before a push
+
+CI runs only on Linux, because GitHub rarely has a Mac free. A pre-push hook runs the checks on your machine instead, and stops the push if one fails:
+
+| Check | Runs | When a push changes |
+|-------|------|---------------------|
+| `just check` | Formatting, Clippy and the Rust tests | Anything but the docs and `swift/` |
+| `just swift-check`, on a Mac | The desktop app's build and the tests of its bindings | Anything but the docs and the TUI's crates |
+
+The first `cargo build`, `cargo test` or `cargo clippy` in a clone turns the hook on, by setting `core.hooksPath`. It leaves a `core.hooksPath` of your own alone. To turn the hook off, set `core.hooksPath` to another folder. To skip it once, run `git push --no-verify`.
+
+The hook doesn't repeat a check that already passed on the same files, so run the two commands before you commit and the push is immediate. A plain `cargo test` doesn't count, because only the two commands record what passed.
+
+`scripts/changed` lists the paths that each check skips. CI's two jobs use the same lists. Its `swift-bindings` job builds and tests the bindings on Linux, but not the app, because Linux has no SwiftUI.
 
 ## Choose a test
 
@@ -19,6 +32,7 @@ CI runs the tests only on Linux, so run them on macOS yourself before you merge.
 | What a panel draws | A unit test in `poorgit-ui`'s `view.rs`, which draws into a buffer. |
 | What a git command does | A test in `poorgit-git`, on a scratch repository. |
 | A rebase | A test in `crates/poorgit/tests/rebase.rs`, as git runs the built binary as its editor. |
+| A call from Swift into the core | A test in `swift/Tests/PoorgitBindingsTests`, for what crosses the bridge. Test the bridge's logic in `poorgit-ffi`. |
 | A renderer's real output | A recorded fixture in `crates/poorgit-term/tests/fixtures`, with a snapshot. |
 
 For a bug, write the failing test first. For a lazygit feature, port the scenario of its [integration test](porting.md#where-to-look).

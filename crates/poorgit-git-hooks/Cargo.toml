@@ -1,0 +1,12 @@
+[package]
+name = "poorgit-git-hooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Turns on this repository's git hooks when the workspace is built"
+
+[lib]
+path = "src/poorgit_git_hooks.rs"
+doctest = false
+test = false
