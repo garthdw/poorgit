@@ -36,15 +36,6 @@ struct PullRequestDetail {
     var remarks: [FfiRemark] = []
 }
 
-/// A comment being written on rows of the diff.
-struct CommentDraft: Equatable {
-    var firstRow: Int
-    var lastRow: Int
-    var text = ""
-
-    var rows: ClosedRange<Int> { min(firstRow, lastRow)...max(firstRow, lastRow) }
-}
-
 /// What is on its way to a review or an agent, one at a time.
 enum Sending: Equatable {
     case comment
@@ -90,7 +81,10 @@ final class PoorgitModel {
     /// The remotes to choose from, if which one pull requests go into isn't known.
     var baseRemotes: [String] = []
     var pullRequestDetail: PullRequestDetail?
-    var draft: CommentDraft?
+    /// The rows of the diff that a comment is being written on. Apart from its text, for typing not
+    /// to draw the diff again.
+    private(set) var commentRows: ClosedRange<Int>?
+    var commentText = ""
     /// The replies being written, by their threads.
     var replies: [String: String] = [:]
     private(set) var sending: Sending?
@@ -115,6 +109,7 @@ final class PoorgitModel {
     private var pendingCommitHash: String?
     private var session: CoreSession?
     private var diffRows: [FfiDiffRow] = []
+    private var styledRows: [DiffRow] = []
     /// The rows of a diff drawn again, until there are enough to put in place of those shown.
     private var redrawnRows: [FfiDiffRow]?
     private var diffID: UInt32 = 0
@@ -345,7 +340,7 @@ final class PoorgitModel {
     /// Draws the diff shown again, keeping its rows until the new ones are read, so that it
     /// doesn't flash or scroll away. A comment being written holds on to the rows it is on.
     private func redrawDiff() {
-        guard diffCommand != nil, draft == nil, sending == nil else { return }
+        guard diffCommand != nil, commentRows == nil, sending == nil else { return }
         redrawnRows = []
         requestDiff()
         session?.send(command: .readDiff(rows: UInt32(diffRowsWanted)))
@@ -356,11 +351,12 @@ final class PoorgitModel {
         diffID += 1
         diffCommand = nil
         diffRows = []
+        styledRows = []
         redrawnRows = nil
         diffSections = []
         threadRows = []
         scrollTarget = nil
-        draft = nil
+        commentRows = nil
         diffDone = true
         diffTitle = ""
         session?.send(command: .stopDiff)
@@ -376,16 +372,17 @@ final class PoorgitModel {
             redrawnRows = nil
         }
         diffDone = update.done
-        if rows != diffRows {
+        let unchanged = rows.indices.first { $0 >= diffRows.count || rows[$0] != diffRows[$0] } ?? rows.count
+        if unchanged < max(rows.count, diffRows.count) {
             diffRows = rows
-            styleRows()
+            // Styling every row again with each update would take ever longer as a diff is read.
+            styledRows.replaceSubrange(
+                unchanged...,
+                with: rows[unchanged...].map { DiffRow($0, isNative: isNativeDiff) }
+            )
+            diffSections = DiffSection.sections(of: styledRows, isNative: isNativeDiff)
         }
         placeThreads(update.threads)
-    }
-
-    private func styleRows() {
-        let styled = diffRows.map { DiffRow($0, isNative: isNativeDiff) }
-        diffSections = DiffSection.sections(of: styled, isNative: isNativeDiff)
     }
 
     func place(ofRow row: Int) -> FfiRowPlace? {
@@ -396,7 +393,7 @@ final class PoorgitModel {
     func useRenderer(_ index: Int?) {
         guard renderer != index else { return }
         renderer = index
-        draft = nil
+        commentRows = nil
         if let diffCommand {
             showDiff(title: diffTitle, diffCommand)
         }
@@ -463,21 +460,28 @@ final class PoorgitModel {
 
     // MARK: Comments
 
-    /// Starts a comment on the rows from `first` to `last`, or moves the one being written there.
-    func startComment(first: Int, last: Int) {
-        draft = CommentDraft(firstRow: first, lastRow: last, text: draft?.text ?? "")
+    /// Starts a comment on `rows`, or moves the one being written there.
+    func startComment(on rows: ClosedRange<Int>) {
+        if commentRows == nil {
+            commentText = ""
+        }
+        commentRows = rows
         sendingFailure = nil
         if agents == nil {
             findAgents()
         }
     }
 
+    func cancelComment() {
+        commentRows = nil
+    }
+
     func addToReview() {
-        guard let draft, sending == nil, !draft.text.isBlank else { return }
+        guard let commentRows, sending == nil, !commentText.isBlank else { return }
         send(.comment, .commentInReview(
-            firstRow: UInt32(draft.rows.lowerBound),
-            lastRow: UInt32(draft.rows.upperBound),
-            body: draft.text
+            firstRow: UInt32(commentRows.lowerBound),
+            lastRow: UInt32(commentRows.upperBound),
+            body: commentText
         ))
     }
 
@@ -508,7 +512,7 @@ final class PoorgitModel {
         sendingFailure = failure
         guard failure == nil else { return }
         switch sent {
-        case .comment: draft = nil
+        case .comment: commentRows = nil
         case .reply(let thread): replies[thread] = nil
         case .deletion, .submission, nil: break
         }
@@ -524,12 +528,12 @@ final class PoorgitModel {
         agentID = agent.id
     }
 
-    func sendDraftToAgent() {
-        guard let draft, let agent, sending == nil, !draft.text.isBlank else { return }
+    func sendCommentToAgent() {
+        guard let commentRows, let agent, sending == nil, !commentText.isBlank else { return }
         send(.comment, .sendToAgent(
             agent: agent.id,
-            target: .rows(first: UInt32(draft.rows.lowerBound), last: UInt32(draft.rows.upperBound)),
-            text: draft.text
+            target: .rows(first: UInt32(commentRows.lowerBound), last: UInt32(commentRows.upperBound)),
+            text: commentText
         ))
     }
 

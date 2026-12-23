@@ -6,7 +6,6 @@ struct DiffView: View {
     let model: PoorgitModel
     /// The rows being dragged over, before they are commented on.
     @State private var dragged: ClosedRange<Int>?
-    @State private var hovered: Int?
     @State private var frames = RowFrames()
 
     private static let space = "diff"
@@ -80,7 +79,7 @@ struct DiffView: View {
                                         ThreadCard(model: model, thread: thread)
                                             .padding(8)
                                     }
-                                    if model.draft?.rows.upperBound == row.id {
+                                    if model.commentRows?.upperBound == row.id {
                                         CommentComposer(model: model)
                                             .padding(8)
                                     }
@@ -115,19 +114,11 @@ struct DiffView: View {
         DiffRowView(
             row: row,
             isNative: model.isNativeDiff,
-            isSelected: (dragged ?? model.draft?.rows)?.contains(row.id) == true,
-            isHovered: hovered == row.id,
+            isSelected: (dragged ?? model.commentRows)?.contains(row.id) == true,
             mark: mark,
-            onComment: { model.startComment(first: row.id, last: row.id) }
+            onComment: { model.startComment(on: row.id...row.id) }
         ) {
             gutterDrag(from: row)
-        }
-        .onHover { isInside in
-            if isInside {
-                hovered = row.id
-            } else if hovered == row.id {
-                hovered = nil
-            }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
             frames.byRow[row.id] = $0
@@ -145,13 +136,12 @@ struct DiffView: View {
             .onEnded { _ in
                 guard let rows = dragged else { return }
                 dragged = nil
-                if NSEvent.modifierFlags.contains(.shift), let draft = model.draft {
+                if NSEvent.modifierFlags.contains(.shift), let commented = model.commentRows {
                     model.startComment(
-                        first: min(draft.rows.lowerBound, rows.lowerBound),
-                        last: max(draft.rows.upperBound, rows.upperBound)
+                        on: min(commented.lowerBound, rows.lowerBound)...max(commented.upperBound, rows.upperBound)
                     )
                 } else {
-                    model.startComment(first: rows.lowerBound, last: rows.upperBound)
+                    model.startComment(on: rows)
                 }
             }
     }
@@ -198,11 +188,12 @@ private struct DiffRowView<Drag: Gesture>: View {
     let row: DiffRow
     let isNative: Bool
     let isSelected: Bool
-    let isHovered: Bool
     let mark: ThreadState?
     /// Comments on this row alone, for assistive technology, which can't drag.
     let onComment: () -> Void
     @ViewBuilder var drag: () -> Drag
+    /// Its own, for the pointer not to draw the whole diff again as it moves over the rows.
+    @State private var isHovered = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -230,6 +221,7 @@ private struct DiffRowView<Drag: Gesture>: View {
             .foregroundStyle(isNative && row.place?.kind == .hunkHeader ? .secondary : .primary)
         }
         .background(isSelected ? Color.accentColor.opacity(0.22) : background)
+        .onHover { isHovered = $0 }
     }
 
     private var gutter: some View {

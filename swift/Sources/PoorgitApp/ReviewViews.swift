@@ -326,7 +326,7 @@ struct ThreadCard: View {
 
 /// Where a comment on the rows selected is written, for the review or an agent.
 struct CommentComposer: View {
-    let model: PoorgitModel
+    @Bindable var model: PoorgitModel
 
     private var isReview: Bool { model.pullRequestDetail != nil }
 
@@ -336,39 +336,34 @@ struct CommentComposer: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             CommentEditor(
-                text: Binding(
-                    get: { model.draft?.text ?? "" },
-                    set: { model.draft?.text = $0 }
-                ),
+                text: $model.commentText,
                 placeholder: isReview ? "Comment for the review, or for an agent" : "Comment for an agent",
                 failure: model.sendingFailure
             )
             HStack {
-                Button("Cancel") { model.draft = nil }
+                Button("Cancel", action: model.cancelComment)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 if isReview {
-                    AgentButton(model: model, action: model.sendDraftToAgent)
-                        .disabled(isBlank)
+                    AgentButton(model: model, action: model.sendCommentToAgent)
+                        .disabled(model.commentText.isBlank)
                     Button("Add to Review", action: model.addToReview)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(model.sending != nil || isBlank)
+                        .disabled(model.sending != nil || model.commentText.isBlank)
                 } else {
-                    AgentButton(model: model, action: model.sendDraftToAgent)
+                    AgentButton(model: model, action: model.sendCommentToAgent)
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(isBlank)
+                        .disabled(model.commentText.isBlank)
                 }
             }
         }
         .card(border: .accentColor)
     }
 
-    private var isBlank: Bool { model.draft?.text.isBlank != false }
-
     /// The lines it is on, such as `a.rs, lines 3–5`.
     private var place: String {
-        guard let rows = model.draft?.rows else { return "" }
+        guard let rows = model.commentRows else { return "" }
         let places = rows.compactMap(model.place(ofRow:))
         guard let path = places.first?.path else { return "" }
         guard places.allSatisfy({ $0.path == path }) else { return "Several files" }
