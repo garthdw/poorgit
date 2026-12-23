@@ -2158,14 +2158,13 @@ mod tests {
         git(dir.path(), &["config", "remote.origin.uploadpack", slow])?;
         let runtime = tokio::runtime::Runtime::new()?;
         let _session = runtime.block_on(async {
-            let opened = open(dir.path(), auto_fetching(), FetchTimes::default());
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            opened
+            let opened = open(dir.path(), auto_fetching(), FetchTimes::default())?;
+            until_exists(&dir.path().join("fetching")).await?;
+            anyhow::Ok(opened)
         })?;
         let quitting = std::time::Instant::now();
         drop(runtime);
         assert!(quitting.elapsed() < Duration::from_secs(2));
-        assert!(dir.path().join("fetching").exists());
         Ok(())
     }
 
