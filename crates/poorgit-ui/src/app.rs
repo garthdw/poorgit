@@ -1088,6 +1088,8 @@ pub struct App {
     pub secondary: DiffPane,
     /// How many columns the focused side panel's list is scrolled sideways.
     pub side_left: usize,
+    /// The side panel and the row of its view that the pointer rests on.
+    pub hovered: Option<(Panel, usize)>,
     /// Which sides of the selected node have changes.
     sides: Sides,
     /// An error, shown in place of the key hints until the next key press.
@@ -1186,6 +1188,7 @@ impl App {
             main: DiffPane::new(PaneId::Main),
             secondary: DiffPane::new(PaneId::Secondary),
             side_left: 0,
+            hovered: None,
             sides: Sides::default(),
             notice: None,
             statuses: Statuses::default(),
@@ -1237,6 +1240,16 @@ impl App {
         let focused_pane = self.main_focused.then_some(self.focused_pane);
         let side_view = (self.focused, self.view(self.focused));
         let typed = matches!(message, Message::Key(_) | Message::Mouse { .. });
+        if matches!(
+            message,
+            Message::Key(_)
+                | Message::Mouse {
+                    kind: Mouse::Click | Mouse::Drag,
+                    ..
+                }
+        ) {
+            self.hovered = None;
+        }
         let mut effects = self.handle(message);
         if typed {
             self.asked_for_popup = effects.iter().any(Effect::answers_with_popup);
@@ -10243,6 +10256,20 @@ impl App {
             }
             Mouse::Drag | Mouse::Release => vec![],
         }
+    }
+
+    /// Moves the pointer to `position`, and says whether it is on another row than before.
+    pub fn hover(&mut self, position: Position) -> bool {
+        let areas = self.areas();
+        let hovered = Panel::ALL.into_iter().find_map(|panel| {
+            let inner = view::inner(areas.panel(panel));
+            inner
+                .contains(position)
+                .then(|| (panel, usize::from(position.y - inner.y)))
+        });
+        let moved = hovered != self.hovered;
+        self.hovered = hovered;
+        moved
     }
 
     /// Which item of `panel`'s list is shown `row` rows down.

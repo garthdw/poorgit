@@ -266,13 +266,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_command_log(frame, app, area);
     }
     draw_footer(frame, app, areas.footer);
+    draw_hovered_row(frame, app);
     draw_popup(frame, app, app.body_area());
 }
 
-fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
-    let border = panel_border(app, panel);
+/// The rows of `panel` in view, however wide they are.
+fn panel_lines<'a>(app: &'a App, panel: Panel, area: Rect) -> Vec<Line<'a>> {
     let height = usize::from(inner(area).height);
-    let lines = match app.view(panel) {
+    match app.view(panel) {
         View::Status => vec![status_line(app)],
         View::Files => file_lines(app, height),
         View::Worktrees => worktree_lines(app, height),
@@ -299,7 +300,39 @@ fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
             .map(|files| review_file_lines(app, files, height))
             .unwrap_or_default(),
         View::Stash => stash_lines(app, height),
+    }
+}
+
+/// The row the pointer rests on, over what is beside its panel, if the panel is too narrow for it.
+fn draw_hovered_row(frame: &mut Frame, app: &App) {
+    let Some((panel, row)) = app.hovered.filter(|_| app.popup.is_none()) else {
+        return;
     };
+    let area = app.areas().panel(panel);
+    let Some(line) = panel_lines(app, panel, area).into_iter().nth(row) else {
+        return;
+    };
+    let shown = inner(area);
+    let width = u16::try_from(line.width()).unwrap_or(u16::MAX);
+    if width <= shown.width {
+        return;
+    }
+    // A column is left empty after it, to set it off from the text it covers.
+    let covered = Rect {
+        y: shown.y + u16::try_from(row).unwrap_or(u16::MAX),
+        width: width.saturating_add(1),
+        height: 1,
+        ..shown
+    }
+    .intersection(frame.area());
+    frame.render_widget(Clear, covered);
+    let style = app.theme.default_text.patch(app.theme.selected_line);
+    frame.render_widget(Paragraph::new(line).style(style), covered);
+}
+
+fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
+    let border = panel_border(app, panel);
+    let lines = panel_lines(app, panel, area);
     let left = if app.focused == panel {
         app.side_left
     } else {
@@ -2935,6 +2968,7 @@ mod tests {
     use poorgit_renderer::Update;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::layout::Position;
 
     #[test]
     fn highlights_the_whole_selected_row() -> Result<(), Box<dyn std::error::Error>> {
@@ -3293,6 +3327,40 @@ mod tests {
                 "✓     M viewed",
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn shows_a_row_too_wide_for_its_panel_in_full_under_the_pointer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        let (mut long, short) = (reviewable()?, reviewable()?);
+        long.summary.number = 8;
+        long.summary.title = "Name a build that isn't a release by its commit".into();
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![long, short],
+            }),
+            10,
+        );
+        let full = "#8 Name a build that isn't a release by its commit contributor 2 pending ";
+        let panel = inner(app.areas().panel(Panel::Branches));
+        let shows_it = |app: &App| -> Result<bool, Box<dyn std::error::Error>> {
+            Ok(screen(app, 120, 40)?[usize::from(panel.y)].contains(full))
+        };
+        assert!(!shows_it(&app)?);
+        assert!(app.hover(Position::new(panel.x + 3, panel.y)));
+        assert!(shows_it(&app)?);
+        assert!(!app.hover(Position::new(panel.x + 4, panel.y)));
+        app.update(Message::Key(Key::parse("j").ok_or("a key")?));
+        assert!(!shows_it(&app)?);
+
+        let before = screen(&app, 120, 40)?;
+        assert!(app.hover(Position::new(panel.x, panel.y + 1)));
+        assert_eq!(screen(&app, 120, 40)?, before, "it fits its panel");
+        assert!(app.hover(Position::new(panel.right() + 5, panel.y)));
+        assert_eq!(app.hovered, None);
         Ok(())
     }
 
