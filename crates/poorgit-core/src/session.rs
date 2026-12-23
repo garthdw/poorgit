@@ -2497,7 +2497,7 @@ mod tests {
     #[test]
     fn keeps_what_a_patchs_move_has_left_as_continuing_fails() {
         let mut workflow = Workflow::default();
-        let left = vec![PatchStep::Continue, PatchStep::StashPop];
+        let left = vec![PatchStep::Continue, PatchStep::StashPop(None)];
         workflow.saw(&Event::Rebased {
             op: CONTINUE,
             result: Err(RebaseFailure::StepFailed {
@@ -2512,7 +2512,7 @@ mod tests {
     #[test]
     fn keeps_what_a_patchs_move_has_left_through_another_operation() {
         let mut workflow = Workflow::default();
-        let left = vec![PatchStep::Continue, PatchStep::StashPop];
+        let left = vec![PatchStep::Continue, PatchStep::StashPop(None)];
         workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
         let merge = RebaseOp::Merge {
             branch: "feature".into(),
@@ -2529,11 +2529,14 @@ mod tests {
         workflow.saw(&stopped(
             CONTINUE,
             Operation::Rebase,
-            vec![PatchStep::Continue, PatchStep::StashPop],
+            vec![PatchStep::Continue, PatchStep::StashPop(None)],
         ));
         assert_eq!(
             workflow.resume(&SKIP),
-            Ok(resume(&[], vec![PatchStep::Skip, PatchStep::StashPop]))
+            Ok(resume(
+                &[],
+                vec![PatchStep::Skip, PatchStep::StashPop(None)]
+            ))
         );
 
         let left = vec![PatchStep::AmendHead, PatchStep::Continue];

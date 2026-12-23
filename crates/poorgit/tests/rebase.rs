@@ -400,6 +400,57 @@ fn moves_a_patch_into_the_index() -> Result<()> {
 }
 
 #[test]
+fn moves_a_patch_into_the_index_popping_only_what_it_stashed() -> Result<()> {
+    for (changed, status) in [(false, "A  b\n"), (true, " M a\nA  b\n")] {
+        let (dir, repo, hashes) = independent_commits()?;
+        let path = dir.path();
+        write(path, &[("c", "stashed earlier\n")])?;
+        git(path, &["stash", "push", "-q", "-m", "earlier"])?;
+        if changed {
+            write(path, &[("a", "changed\n")])?;
+        }
+        let patch = patch_of(path, &hashes[2])?;
+        let steps = PatchOp::IntoIndex(stop_at(&hashes[2])).steps(&hashes[2], patch.clone(), patch);
+        assert_eq!(run_steps(&repo, &steps)?, []);
+        assert_eq!(git(path, &["status", "--short"])?, status);
+        assert_eq!(
+            git(path, &["stash", "list", "--format=%gs"])?,
+            "On main: earlier\n"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pops_what_a_patchs_move_stashed_though_more_was_stashed_at_its_conflicts() -> Result<()> {
+    let (dir, repo, hashes) = four_commits()?;
+    let path = dir.path();
+    let changed = "one\ntwo\nthree\nfour\nchanged\n";
+    write(path, &[("file", changed)])?;
+    let conflicting = PatchStep::Apply {
+        patch: PatchText::Text(patch_of(path, &hashes[1])?),
+        reverse: true,
+    };
+    let steps = [
+        PatchStep::Stash("stash".into()),
+        conflicting,
+        PatchStep::StashPop(None),
+    ];
+    let left = run_steps(&repo, &steps)?;
+    assert_eq!(left.len(), 1, "stopped for conflicts");
+    git(path, &["reset", "-q", "--hard"])?;
+    write(path, &[("file", "stashed since\n")])?;
+    git(path, &["stash", "push", "-q", "-m", "since"])?;
+    assert_eq!(run_steps(&repo, &left)?, []);
+    assert_eq!(std::fs::read_to_string(path.join("file"))?, changed);
+    assert_eq!(
+        git(path, &["stash", "list", "--format=%gs"])?,
+        "On main: since\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn moves_a_patch_into_a_commit_before_its_own_through_a_copy() -> Result<()> {
     let (dir, repo, hashes) = independent_commits()?;
     let patch = patch_of(dir.path(), &hashes[1])?;

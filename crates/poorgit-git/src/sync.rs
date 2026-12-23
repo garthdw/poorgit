@@ -599,7 +599,7 @@ impl Repo {
 
     /// Whether tracked files, in the working tree or the index, differ from `HEAD`, leaving out
     /// submodules, as lazygit's `HasChangesToTrackedFiles`.
-    pub(crate) fn has_changes_to_tracked_files(&self) -> Result<bool> {
+    pub fn has_changes_to_tracked_files(&self) -> Result<bool> {
         let status = self.git_stdout(&[
             "status",
             "--porcelain",

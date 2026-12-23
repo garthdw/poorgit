@@ -2250,7 +2250,7 @@ impl App {
                 }
                 // As lazygit, pasted commits are no longer marked once the paste lands;
                 // one that stopped for conflicts leaves them, to paste again if aborted.
-                if matches!(op, RebaseOp::CherryPick { .. }) {
+                if matches!(op, RebaseOp::CherryPick(_)) {
                     self.copied.pasted = true;
                 }
                 // As lazygit's `CheckMergeOrRebaseAndSelectHeadCommit`.
@@ -6956,8 +6956,7 @@ impl App {
                     PatchAction::MoveTo(_) if to > Some(index) => PatchOp::MoveDown(stop),
                     PatchAction::MoveTo(target) => PatchOp::MoveUp { stop, target },
                     _ => {
-                        let dirty = self.has_changes_to_stash(StashKind::Tracked);
-                        if dirty && !confirmed {
+                        if self.has_changes_to_stash(StashKind::Tracked) && !confirmed {
                             self.confirm(
                                 "Must stash",
                                 "Pulling a patch out into the index requires stashing \
@@ -6968,16 +6967,7 @@ impl App {
                             );
                             return vec![];
                         }
-                        let short = short_hash(&patch.commit);
-                        PatchOp::IntoIndex {
-                            stop,
-                            stash: dirty.then(|| {
-                                format!(
-                                    "Auto-stashing changes for moving custom patch to index \
-                                     from {short}"
-                                )
-                            }),
-                        }
+                        PatchOp::IntoIndex(stop)
                     }
                 }
             }
@@ -7467,17 +7457,15 @@ impl App {
             self.notice = Some("No copied commits".into());
             return;
         }
-        let dirty = self.has_changes_to_stash(StashKind::Tracked);
         self.confirm(
             "Cherry-pick",
             format!(
                 "Are you sure you want to cherry-pick the {} copied commit(s) onto this branch?",
                 self.copied.hashes.len()
             ),
-            Confirmed::Rebase(RebaseOp::CherryPick {
-                hashes: self.copied.hashes.iter().rev().cloned().collect(),
-                stash: dirty.then(|| "Auto-stashing changes for cherry-picking commits".into()),
-            }),
+            Confirmed::Rebase(RebaseOp::CherryPick(
+                self.copied.hashes.iter().rev().cloned().collect(),
+            )),
         );
     }
 
@@ -7499,14 +7487,10 @@ impl App {
             _ => "Are you sure you want to revert the selected commits?".to_owned(),
         };
         let hashes = commits.iter().map(|commit| commit.hash.clone()).collect();
-        let dirty = self.has_changes_to_stash(StashKind::Tracked);
         self.confirm(
             "Revert commit",
             prompt,
-            Confirmed::Rebase(RebaseOp::Revert {
-                hashes,
-                stash: dirty.then(|| "Auto-stashing changes for reverting commits".into()),
-            }),
+            Confirmed::Rebase(RebaseOp::Revert(hashes)),
         );
     }
 
@@ -7692,8 +7676,8 @@ impl App {
         }
     }
 
-    /// Whether git would stash anything, as lazygit's `IsWorkingTreeDirtyExceptSubmodules`. Popping
-    /// where it didn't would apply another stash entry.
+    /// Whether git would stash anything, as lazygit's `IsWorkingTreeDirtyExceptSubmodules`, going by
+    /// the last refresh.
     fn has_changes_to_stash(&self, kind: StashKind) -> bool {
         let takes_untracked = matches!(kind, StashKind::IncludeUntracked | StashKind::Snapshot);
         let mut files = self.files.files().iter();
@@ -11947,8 +11931,8 @@ fn losing_popup(then: Confirmed) -> Popup {
             op:
                 op @ (RebaseOp::Merge { .. }
                 | RebaseOp::SquashMerge { .. }
-                | RebaseOp::CherryPick { .. }
-                | RebaseOp::Revert { .. }),
+                | RebaseOp::CherryPick(_)
+                | RebaseOp::Revert(_)),
             ..
         } => (op.action(), "This discards the following for good."),
         Confirmed::LosingRebase { op, .. } if !matches!(op, RebaseOp::DiscardFromCommit { .. }) => {
@@ -12244,8 +12228,8 @@ fn rebase_status(op: &RebaseOp) -> Option<&'static str> {
         RebaseOp::Start { .. } | RebaseOp::Onto(_) => REBASING,
         RebaseOp::RewordHead { .. } | RebaseOp::Reword { .. } => REWORDING,
         RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. } => MERGING,
-        RebaseOp::CherryPick { .. } => CHERRY_PICKING,
-        RebaseOp::Revert { .. } => REVERTING,
+        RebaseOp::CherryPick(_) => CHERRY_PICKING,
+        RebaseOp::Revert(_) => REVERTING,
         RebaseOp::AmendTo { .. } | RebaseOp::AmendAttribute { .. } => AMENDING,
         RebaseOp::DiscardFromCommit { .. } => REBASING,
         RebaseOp::Autosquash(_) => SQUASHING,
@@ -19994,10 +19978,7 @@ diff --git a/file1 b/file1
         key(&mut app, "C");
         key(&mut app, "V");
         assert_eq!(confirm_title(&app), Some("Cherry-pick"));
-        let paste = RebaseOp::CherryPick {
-            hashes: vec!["c1".into(), "c0".into()],
-            stash: Some("Auto-stashing changes for cherry-picking commits".into()),
-        };
+        let paste = RebaseOp::CherryPick(vec!["c1".into(), "c0".into()]);
         assert_eq!(key(&mut app, "<enter>"), rebase_effect(paste.clone()));
         assert_eq!(shown_status(&app).as_deref(), Some("Cherry-picking"));
         app.update(Message::Core(Event::Rebased {
@@ -20081,22 +20062,14 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn stashes_only_what_git_does_around_a_revert() {
-        for (status, stashes) in [(b"??", false), (b" M", true), (b"A ", true)] {
-            let mut app = commits_panel(3);
+    fn asks_to_move_a_patch_into_the_index_only_over_what_git_stashes() {
+        for (status, asks) in [(b"??", false), (b" M", true), (b"A ", true)] {
+            let mut app = patched_app();
             app.files.set_files(vec![file(status, "file")]);
-            key(&mut app, "t");
-            let effects = key(&mut app, "<enter>");
-            let [
-                Effect::Core(Command::Rebase {
-                    op: RebaseOp::Revert { stash, .. },
-                    ..
-                }),
-            ] = &effects[..]
-            else {
-                panic!("no revert");
-            };
-            assert_eq!(stash.is_some(), stashes, "{status:?}");
+            key(&mut app, "<c-p>");
+            key(&mut app, "i");
+            let title = asks.then_some("Must stash");
+            assert_eq!(confirm_title(&app), title, "{status:?}");
         }
     }
 
@@ -20120,10 +20093,7 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::Revert {
-                hashes: vec!["c0".into(), "c1".into()],
-                stash: Some("Auto-stashing changes for reverting commits".into()),
-            })
+            rebase_effect(RebaseOp::Revert(vec!["c0".into(), "c1".into()]))
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Reverting"));
     }
@@ -26369,15 +26339,7 @@ index 1111111..2222222 100644
         key(&mut app, "<c-p>");
         key(&mut app, "i");
         assert_eq!(confirm_title(&app), Some("Must stash"));
-        let expected = patch_effect(
-            &app,
-            PatchOp::IntoIndex {
-                stop: stop_at(Some("c2"), &["c1"]),
-                stash: Some(
-                    "Auto-stashing changes for moving custom patch to index from c1".into(),
-                ),
-            },
-        );
+        let expected = patch_effect(&app, PatchOp::IntoIndex(stop_at(Some("c2"), &["c1"])));
         assert_eq!(key(&mut app, "<enter>"), expected);
     }
 

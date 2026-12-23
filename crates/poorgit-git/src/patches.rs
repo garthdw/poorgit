@@ -8,15 +8,17 @@ use std::path::PathBuf;
 
 use crate::{
     CommitChanges, DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit,
-    with_temporary_index,
+    short_hash, with_temporary_index,
 };
 
 /// A step of moving a custom patch between commits, as lazygit's `PatchCommands` take them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchStep {
-    /// Stashes every change with this message.
+    /// Stashes the changes to tracked files, if there are any, with this message, for a later
+    /// `StashPop`.
     Stash(String),
-    StashPop,
+    /// Pops the stash entry of this commit, which the `Stash` before fills in if it makes one.
+    StashPop(Option<String>),
     /// Starts an interactive rebase that stops at `stop`, keeping commits that become empty if
     /// `keep_emptied`.
     Rebase {
@@ -25,15 +27,9 @@ pub enum PatchStep {
     },
     /// Makes the stopped rebase pick, in place of commit `hash`, a copy of it whose parent has
     /// `patch` applied.
-    PickCopyWithPatch {
-        hash: String,
-        patch: String,
-    },
+    PickCopyWithPatch { hash: String, patch: String },
     /// Applies a patch to the index and working tree, three-way, reversed if `reverse`.
-    Apply {
-        patch: PatchText,
-        reverse: bool,
-    },
+    Apply { patch: PatchText, reverse: bool },
     /// Amends `HEAD` with the index.
     AmendHead,
     Commit {
@@ -49,15 +45,9 @@ pub enum PatchStep {
     /// Has `HEAD` be commit `hash`, which the step before continued the rebase to, for the steps
     /// after to change. Where it conflicted, it is first committed `onto` what was `HEAD` then,
     /// even if nothing is left of it: git would go on past it, or drop it.
-    ChangeCommit {
-        hash: String,
-        onto: Option<String>,
-    },
+    ChangeCommit { hash: String, onto: Option<String> },
     /// Has the files at `paths` be as they were before commit `hash`, which the rebase stopped at.
-    TakeBack {
-        hash: String,
-        paths: Vec<BString>,
-    },
+    TakeBack { hash: String, paths: Vec<BString> },
 }
 
 /// Where a rebase stops to change the commits: onto `base`, or from the root, with its todos
@@ -75,12 +65,9 @@ pub enum PatchOp {
     Apply { reverse: bool, stage: Vec<String> },
     /// Takes it out of its commit, stopped at.
     Remove(RebaseStop),
-    /// Takes it out of its commit, stopped at, into the index, stashing the changes there
-    /// around it with this message if any.
-    IntoIndex {
-        stop: RebaseStop,
-        stash: Option<String>,
-    },
+    /// Takes it out of its commit, stopped at, into the index, stashing any changes to tracked
+    /// files around it.
+    IntoIndex(RebaseStop),
     /// Takes it out of its commit, stopped at, into a new commit after it.
     NewCommit {
         stop: RebaseStop,
@@ -105,7 +92,7 @@ impl PatchOp {
         match self {
             PatchOp::Apply { .. } => None,
             PatchOp::Remove(stop)
-            | PatchOp::IntoIndex { stop, .. }
+            | PatchOp::IntoIndex(stop)
             | PatchOp::NewCommit { stop, .. }
             | PatchOp::NewCommitBefore { stop, .. }
             | PatchOp::MoveDown(stop)
@@ -164,11 +151,18 @@ impl PatchOp {
                 steps = take_out(stop, false);
                 steps.push(PatchStep::Continue);
             }
-            PatchOp::IntoIndex { stop, stash } => {
-                steps.extend(stash.clone().map(PatchStep::Stash));
+            PatchOp::IntoIndex(stop) => {
+                steps.push(PatchStep::Stash(format!(
+                    "Auto-stashing changes for moving custom patch to index from {}",
+                    short_hash(hash)
+                )));
                 steps.extend(take_out(stop, false));
-                steps.extend([take, PatchStep::Continue, apply_taken]);
-                steps.extend(stash.as_ref().map(|_| PatchStep::StashPop));
+                steps.extend([
+                    take,
+                    PatchStep::Continue,
+                    apply_taken,
+                    PatchStep::StashPop(None),
+                ]);
             }
             PatchOp::NewCommit {
                 stop,
@@ -406,8 +400,20 @@ impl Repo {
         later: &mut [PatchStep],
     ) -> Result<Ran> {
         match step {
-            PatchStep::Stash(message) => self.stash_push(StashKind::Tracked, message)?,
-            PatchStep::StashPop => self.stash_pop(0)?,
+            PatchStep::Stash(message) => {
+                if self.has_changes_to_tracked_files()? {
+                    self.stash_push(StashKind::Tracked, message)?;
+                    let stashed = self.git_stdout(&["rev-parse", "--verify", "refs/stash"])?;
+                    let stashed = stashed.to_str()?.trim();
+                    for step in later {
+                        if let PatchStep::StashPop(entry) = step {
+                            *entry = Some(stashed.to_owned());
+                        }
+                    }
+                }
+            }
+            PatchStep::StashPop(None) => {}
+            PatchStep::StashPop(Some(entry)) => self.stash_pop(self.stash_index(entry)?)?,
             PatchStep::Rebase {
                 stop: RebaseStop { base, edit },
                 keep_emptied,
@@ -652,18 +658,17 @@ mod tests {
             [&take_out[..], &[PatchStep::Continue]].concat()
         );
         assert_eq!(
-            steps(PatchOp::IntoIndex {
-                stop: stop(),
-                stash: Some("stashed".into())
-            }),
+            steps(PatchOp::IntoIndex(stop())),
             [
-                &[PatchStep::Stash("stashed".into())][..],
+                &[PatchStep::Stash(
+                    "Auto-stashing changes for moving custom patch to index from c1".into()
+                )][..],
                 &take_out,
                 &[
                     PatchStep::TakeDiffTo("c1".into()),
                     PatchStep::Continue,
                     TAKEN,
-                    PatchStep::StashPop
+                    PatchStep::StashPop(None)
                 ]
             ]
             .concat()
