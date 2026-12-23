@@ -45,28 +45,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct PoorgitApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var model = PoorgitModel()
+    @State private var model: PoorgitModel?
 
     var body: some Scene {
         WindowGroup("poorgit") {
-            ContentView(model: model)
-                .frame(minWidth: 960, minHeight: 620)
-                .onAppear {
-                    model.open(repoPath: Arguments.repoPath ?? FileManager.default.currentDirectoryPath)
+            Group {
+                if let model {
+                    ContentView(model: model, onOpenRepository: pickRepository)
+                } else {
+                    Color.clear
                 }
+            }
+            .frame(minWidth: 960, minHeight: 620)
+            .onAppear {
+                if model == nil {
+                    model = PoorgitModel(
+                        repoPath: Arguments.repoPath ?? FileManager.default.currentDirectoryPath
+                    )
+                }
+            }
         }
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Open Repository...") {
-                    model.pickRepository()
-                }
+                Button("Open Repository...", action: pickRepository)
                 .keyboardShortcut("o", modifiers: [.command])
 
                 Button("Refresh") {
-                    model.refresh()
+                    model?.refresh()
                 }
                 .keyboardShortcut("r", modifiers: [.command])
             }
+        }
+    }
+
+    private func pickRepository() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a Git repository"
+        if panel.runModal() == .OK, let url = panel.url {
+            model = PoorgitModel(repoPath: url.path)
         }
     }
 }

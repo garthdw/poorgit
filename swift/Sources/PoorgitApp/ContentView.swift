@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     let model: PoorgitModel
+    let onOpenRepository: () -> Void
 
     var body: some View {
         NavigationSplitView {
@@ -60,7 +61,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Menu {
-                    Button("Open Repository…", action: model.pickRepository)
+                    Button("Open Repository…", action: onOpenRepository)
                 } label: {
                     Label(repoName, systemImage: "chevron.down")
                         .labelStyle(.titleAndIcon)

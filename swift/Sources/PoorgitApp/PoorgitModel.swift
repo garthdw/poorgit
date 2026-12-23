@@ -44,10 +44,11 @@ enum Sending: Equatable {
     case submission
 }
 
+/// One repository, as opening another starts afresh with a model of its own.
 @Observable
 @MainActor
 final class PoorgitModel {
-    var repoPath: String = ""
+    let repoPath: String
     /// Shown while nothing is selected.
     private(set) var readme: Readme?
     var snapshot: FfiSnapshot?
@@ -122,43 +123,25 @@ final class PoorgitModel {
     /// Whether git's own diff is shown, which the app styles itself.
     var isNativeDiff: Bool { renderer == nil }
 
-    func open(repoPath: String) {
+    init(repoPath: String) {
         self.repoPath = repoPath
-        self.readme = Readme(repositoryAt: repoPath)
-        self.errorMessage = nil
-        self.statusMessage = "Opening \(repoPath)…"
-        clearDiff()
-        self.snapshot = nil
-        self.selection = nil
-        closeDetails()
-        self.pullRequests = nil
-        self.pullRequestsProblem = nil
-        self.agents = nil
-        self.agentID = nil
-
-        let bridge = ListenerBridge(model: self)
+        readme = Readme(repositoryAt: repoPath)
+        statusMessage = "Opening \(repoPath)…"
         do {
-            let isDark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let newSession = try CoreSession.open(repoPath: repoPath, isDark: isDark, listener: bridge)
-            self.session = newSession
-            renderers = newSession.renderers()
-            canOrderFiles = newSession.canOrderFiles()
+            let isDark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let session = try CoreSession.open(
+                repoPath: repoPath,
+                isDark: isDark,
+                listener: ListenerBridge(model: self)
+            )
+            self.session = session
+            renderers = session.renderers()
+            canOrderFiles = session.canOrderFiles()
             renderer = renderers.isEmpty ? nil : 0
-            newSession.send(command: .refresh)
+            session.send(command: .refresh)
         } catch {
-            self.errorMessage = error.localizedDescription
-            self.statusMessage = nil
-        }
-    }
-
-    func pickRepository() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.message = "Choose a Git repository"
-        if panel.runModal() == .OK, let url = panel.url {
-            open(repoPath: url.path)
+            errorMessage = error.localizedDescription
+            statusMessage = nil
         }
     }
 
