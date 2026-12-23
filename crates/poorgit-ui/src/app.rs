@@ -19,6 +19,7 @@ use poorgit_core::{
     StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, refs_at, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
+use poorgit_core::{CommitRules, rules};
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -716,16 +717,12 @@ const BRANCH_GONE: &str = "The branch is gone";
 const COMMIT_CHANGED: &str = "The commit has changed since";
 const RESETS_PATCH: &str = "\n\nNote: This will reset the active custom patch!";
 const CONFLICTS: &str = "Conflicts!";
-const ALREADY_REBASING: &str = "Can't perform this action during a rebase";
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
 const NO_BRANCH_CHECKED_OUT: &str = "No branch is checked out";
 const NO_COMMITS_YET: &str = "The checked-out branch has no commits yet";
-const CANNOT_REBASE_NOW: &str = "Cannot rebase while rebasing or merging";
 const REWORDING: &str = "Rewording";
 const MOVING: &str = "Moving";
 const CREATING_FIXUP_COMMIT: &str = "Creating fixup commit";
-const MUST_SELECT_TODOS: &str =
-    "When rebasing, this action only works on a selection of TODO commits.";
 const SQUASHING: &str = "Squashing";
 const FIXING_UP: &str = "Fixing up";
 const DROPPING: &str = "Dropping";
@@ -3635,23 +3632,17 @@ impl App {
         {
             return Some("A directory can't be checked out while its files are filtered");
         }
-        let rebasing_below_head =
-            self.operation.is_some() && !self.is_head(self.commits.list.selected);
         match action {
             Action::SquashDown
             | Action::Fixup
             | Action::EditCommit
             | Action::DropCommit
-            | Action::PickCommit => self.rebase_refusal(rebase_command(action)),
+            | Action::PickCommit => (self.commit_rules())
+                .edit(&self.commits.list.selected_range(), rebase_command(action)),
             Action::Reword | Action::RewordInEditor => {
-                if self.commits.selected()?.is_todo() {
-                    return Some(
-                        "Rewording commits while interactively rebasing is not currently supported",
-                    );
-                }
-                rebasing_below_head.then_some(ALREADY_REBASING)
+                self.commit_rules().reword(self.commits.list.selected)
             }
-            Action::AmendTo => rebasing_below_head.then_some(ALREADY_REBASING),
+            Action::AmendTo => self.commit_rules().amend(self.commits.list.selected),
             Action::CopyCommits if self.view(self.focused) == View::Commits => {
                 let range = self.commits.list.selected_range();
                 (self.commits.items.get(range)?)
@@ -3665,27 +3656,16 @@ impl App {
                 .selected_commit()
                 .is_none()
                 .then_some("Cannot reset to this kind of todo item"),
-            Action::ResetToUpstream => {
-                let branch = self.checked_out_branch();
-                let upstream = branch.and_then(|branch| branch.upstream.as_ref());
-                upstream
-                    .is_none_or(|upstream| !upstream.is_stored())
-                    .then_some(
-                        "The checked-out branch has no upstream (or the upstream is not stored \
-                         locally)",
-                    )
-            }
+            Action::ResetToUpstream => rules::reset_to_upstream_refusal(self.checked_out_branch()),
             Action::DeleteBranch | Action::FastForward
                 if self.view(self.focused) == View::LocalBranches =>
             {
-                let branches = self.branches.selected_items();
-                (!branches.iter().all(|branch| branch.is_real()))
-                    .then_some("Selected item is not a branch")
+                (self.branches.selected_items().into_iter()).find_map(rules::branch_refusal)
             }
             Action::ResetToSelected | Action::RenameBranch | Action::UpstreamOptions
                 if self.view(self.focused) == View::LocalBranches =>
             {
-                (!self.branches.selected()?.is_real()).then_some("Selected item is not a branch")
+                rules::branch_refusal(self.branches.selected()?)
             }
             Action::SetAsUpstream => match self.checked_out_branch() {
                 None => Some(NO_BRANCH_CHECKED_OUT),
@@ -3735,10 +3715,10 @@ impl App {
                 .selected_conflict()
                 .is_none()
                 .then_some("The selected file has no merge conflicts"),
-            Action::RebaseOntoBranch if self.operation.is_some() => Some(CANNOT_REBASE_NOW),
-            Action::RebaseOntoBranch if self.view(self.focused) == View::LocalBranches => {
-                (self.branches.selected()?.revision().is_none())
-                    .then_some("Selected item is not a branch")
+            Action::RebaseOntoBranch => {
+                let is_local = self.view(self.focused) == View::LocalBranches;
+                let branch = self.branches.selected().filter(|_| is_local);
+                rules::rebase_onto_refusal(self.operation, branch)
             }
             Action::ReadComments => self
                 .threads_under_review()
@@ -3788,36 +3768,7 @@ impl App {
                 }
             }
             Action::MergeIntoCurrentBranch if self.view(self.focused) != View::RemoteBranches => {
-                (self.branches.selected()?.head).then_some("You cannot merge a branch into itself")
-            }
-            _ => None,
-        }
-    }
-
-    /// Why the selected commits can't be given `command`, as lazygit's `midRebaseCommandEnabled`,
-    /// `canSquashOrFixup` and `canDropCommits`.
-    fn rebase_refusal(&self, command: TodoCommand) -> Option<&'static str> {
-        let range = self.commits.list.selected_range();
-        let end = *range.end();
-        let commits = self.commits.items.get(range)?;
-        if self.operation.is_some() {
-            return self.todos_refused().or_else(|| {
-                commits
-                    .iter()
-                    .filter(|commit| command != TodoCommand::Drop || !commit.is_update_ref())
-                    .find_map(|commit| self.todo_refused(commit, false))
-            });
-        }
-        let has_merge = commits.iter().any(GitCommit::is_merge);
-        match command {
-            TodoCommand::Squash | TodoCommand::Fixup if end + 1 >= self.commits.items.len() => {
-                Some("There's no commit below to squash into")
-            }
-            TodoCommand::Squash | TodoCommand::Fixup if has_merge => {
-                Some("Cannot squash or fixup a merge commit")
-            }
-            TodoCommand::Drop if commits.len() > 1 && has_merge => {
-                Some("Dropping a merge commit requires a single selected item")
+                rules::merge_refusal(self.branches.selected()?)
             }
             _ => None,
         }
@@ -5328,8 +5279,8 @@ impl App {
     }
 
     fn quick_start_rebase(&mut self) -> Vec<Effect> {
-        if self.operation.is_some() {
-            return self.refuse(ALREADY_REBASING);
+        if let Some(refused) = self.commit_rules().rebase() {
+            return self.refuse(refused);
         }
         let edit_key = self
             .config
@@ -5338,14 +5289,15 @@ impl App {
             .edit
             .first()
             .map_or_else(String::new, ToString::to_string);
-        match self.first_commit_off_branch() {
-            Some(index) if index > 0 => self.start_rebase(RebaseOp::EditBranch),
-            _ => self.refuse(format!(
+        if self.commit_rules().has_own_commits() {
+            self.start_rebase(RebaseOp::EditBranch)
+        } else {
+            self.refuse(format!(
                 "Cannot start interactive rebase: the HEAD commit is a merge commit or is \
                  present on the main branch, so there is no appropriate base commit to \
                  start the rebase from. You can start an interactive rebase from a \
                  specific commit by selecting the commit and pressing `{edit_key}`."
-            )),
+            ))
         }
     }
 
@@ -6157,34 +6109,6 @@ impl App {
         vec![]
     }
 
-    /// Why the todos can't be changed at all while `self.operation` is under way, as lazygit's
-    /// `todosNotEditableReason`: git can't change a cherry-pick's, revert's or `git am`'s.
-    fn todos_refused(&self) -> Option<&'static str> {
-        match self.operation? {
-            Operation::CherryPick | Operation::Revert => {
-                Some("This action is not allowed while cherry-picking or reverting")
-            }
-            Operation::ApplyPatches => Some("This action is not allowed while applying patches"),
-            Operation::Rebase | Operation::Merge | Operation::SquashMerge => None,
-        }
-    }
-
-    /// Why `commit`'s todo can't be changed, or with `moving`, moved, mid-rebase, as lazygit's
-    /// `midRebaseCommandEnabled` and `midRebaseMoveCommandEnabled`.
-    fn todo_refused(&self, commit: &GitCommit, moving: bool) -> Option<&'static str> {
-        self.todos_refused().or(match &commit.action {
-            Some(_) if commit.status == CommitStatus::Conflicted => Some(MUST_SELECT_TODOS),
-            Some(todo)
-                if todo.command.is_changeable()
-                    || (moving && todo.command == TodoCommand::UpdateRef) =>
-            {
-                None
-            }
-            Some(_) => Some("Changing this kind of rebase todo entry is not allowed"),
-            None => Some(MUST_SELECT_TODOS),
-        })
-    }
-
     /// Asks for a yes before `then`, in place of any popup open.
     fn confirm(&mut self, title: impl Into<String>, prompt: impl Into<String>, then: Confirmed) {
         self.popup = Some(Popup::Confirm {
@@ -6815,13 +6739,10 @@ impl App {
 
     /// Why changes can't be discarded from commit `hash`, which may be rebased if `can_rebase`.
     fn discard_from_commit_refusal(&self, hash: &str, can_rebase: bool) -> Option<&'static str> {
-        if !can_rebase || self.position_of(hash).is_none() {
-            Some("Changes can only be discarded from local commits")
+        if can_rebase {
+            self.commit_rules().discard_from(hash)
         } else {
-            (self.operation.is_some()).then_some(
-                "You cannot build a patch or run patch commands while in a merging or rebasing \
-                 state",
-            )
+            Some(rules::NOT_LOCAL)
         }
     }
 
@@ -7260,38 +7181,16 @@ impl App {
     /// `moveUp` do: mid-rebase by moving their todos, otherwise by rebasing.
     fn move_commit(&mut self, down: bool) -> Vec<Effect> {
         let range = self.commits.list.selected_range();
-        let (start, end) = (*range.start(), *range.end());
-        let Some(commits) = self.commits.items.get(range) else {
-            return vec![];
-        };
-        let further = "Cannot move any further";
-        let neighbour = if down {
-            Some(end + 1)
-        } else {
-            start.checked_sub(1)
-        };
-        let Some(next) = neighbour.and_then(|neighbour| self.commits.items.get(neighbour)) else {
-            return self.refuse(further);
-        };
-        let by = if down { 1 } else { -1 };
-        if self.operation.is_some() {
-            if let Some(refused) = commits
-                .iter()
-                .find_map(|commit| self.todo_refused(commit, true))
-            {
-                return self.refuse(refused);
-            }
-            if !next.is_todo() || next.status == CommitStatus::Conflicted {
-                return self.refuse(further);
-            }
-            return self.move_todos(start, end, by);
+        if let Some(refused) = self.commit_rules().move_past(&range, down) {
+            return self.refuse(refused);
         }
-        if commits.iter().any(GitCommit::is_merge) {
-            return self.refuse("Cannot move a merge commit");
+        let (start, end) = (*range.start(), *range.end());
+        if self.operation.is_some() {
+            return self.move_todos(start, end, if down { 1 } else { -1 });
         }
         let stack = self.update_ref_branches();
         let Some(destination) = Destination::next(&stack, start, end, down) else {
-            return self.refuse(further);
+            return vec![];
         };
         self.move_commits_to(start, end, destination, &stack)
     }
@@ -7403,21 +7302,22 @@ impl App {
     /// lazygit's apply-fixup-commits menu: melding the `fixup!` commits of the current branch,
     /// or above the selected commit, into theirs.
     fn squash_above(&mut self) -> Vec<Effect> {
-        if self.operation.is_some() {
-            return self.refuse(ALREADY_REBASING);
+        if let Some(refused) = self.commit_rules().rebase() {
+            return self.refuse(refused);
         }
         let Some(selected) = self.selected_commit() else {
             return vec![];
         };
         let above_selected =
             Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Above(selected.hash.clone())));
-        let in_branch = match self.first_commit_off_branch() {
-            Some(index) if index > 0 => Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Branch)),
-            _ => Chosen::Refused(
+        let in_branch = if self.commit_rules().has_own_commits() {
+            Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Branch))
+        } else {
+            Chosen::Refused(
                 "Cannot squash commits in current branch: the HEAD commit is a merge commit or \
                  is present on the main branch."
                     .into(),
-            ),
+            )
         };
         self.open_menu(
             "Apply fixup commits",
@@ -7429,29 +7329,15 @@ impl App {
         vec![]
     }
 
-    /// The commit that `HEAD` is at: the first that isn't a todo.
+    fn commit_rules(&self) -> CommitRules<'_> {
+        CommitRules {
+            commits: &self.commits.items,
+            operation: self.operation,
+        }
+    }
+
     fn head_commit(&self) -> Option<String> {
-        let mut commits = self.commits.items.iter();
-        commits
-            .find(|commit| !commit.is_todo())
-            .map(|commit| commit.hash.clone())
-    }
-
-    /// Whether the commit at `index` is `HEAD`: the first that isn't a todo.
-    fn is_head(&self, index: usize) -> bool {
-        self.commits
-            .items
-            .iter()
-            .position(|commit| !commit.is_todo())
-            == Some(index)
-    }
-
-    /// The first commit that isn't the current branch's own: a merge, or one on a main branch.
-    fn first_commit_off_branch(&self) -> Option<usize> {
-        self.commits
-            .items
-            .iter()
-            .position(|commit| commit.is_merge() || commit.status == CommitStatus::Merged)
+        self.commit_rules().head().map(|commit| commit.hash.clone())
     }
 
     fn start_rebase(&mut self, op: RebaseOp) -> Vec<Effect> {
@@ -7813,17 +7699,12 @@ impl App {
     /// at each in turn, as its `GenericAmend`.
     fn amend_attribute(&mut self) -> Vec<Effect> {
         let range = self.commits.list.selected_range();
-        let (start, end) = (*range.start(), *range.end());
+        if let Some(refused) = self.commit_rules().amend_attribute(&range) {
+            return self.refuse(refused);
+        }
         let Some(commits) = self.commits.items.get(range) else {
             return vec![];
         };
-        let head_alone = start == end && self.is_head(start);
-        if self.operation.is_some() && !head_alone {
-            return self.refuse(ALREADY_REBASING);
-        }
-        if !head_alone && commits.iter().any(GitCommit::is_merge) {
-            return self.refuse("Cannot amend the attributes of a merge commit");
-        }
         let oldest_first = commits.iter().rev();
         let hashes: Vec<String> = oldest_first.map(|commit| commit.hash.clone()).collect();
         let keys = &self.config.keybinding.amend_attribute;
@@ -7992,8 +7873,8 @@ impl App {
             (
                 format!("Rebase '{current}' onto {upstream_name}"),
                 Some('r'),
-                match self.operation {
-                    Some(_) => Chosen::Refused(CANNOT_REBASE_NOW.into()),
+                match rules::rebase_onto_refusal(self.operation, None) {
+                    Some(refused) => Chosen::Refused(refused.into()),
                     None => {
                         with_upstream(&|name, reference| Chosen::RebaseOnto { name, reference })
                     }
@@ -8322,7 +8203,7 @@ impl App {
     fn fast_forward(&mut self, branches: &[Branch]) -> Option<Vec<Effect>> {
         if let Some(refused) = branches
             .iter()
-            .find_map(|branch| fast_forward_refusal(branch))
+            .find_map(|branch| rules::fast_forward_refusal(branch))
         {
             self.alert(refused.into());
             return None;
@@ -10548,9 +10429,7 @@ impl App {
             return false;
         };
         let movable = if self.operation.is_some() {
-            commits
-                .iter()
-                .all(|commit| commit.is_todo() && self.todo_refused(commit, true).is_none())
+            self.commit_rules().move_commits(&range).is_none()
         } else {
             commits.iter().all(|commit| !commit.hash.is_empty())
         };
@@ -10589,9 +10468,7 @@ impl App {
         if self.operation.is_none() {
             return (at(0), at(items.len()));
         }
-        let movable = |index: &usize| {
-            items[*index].is_todo() && items[*index].status != CommitStatus::Conflicted
-        };
+        let movable = |index: &usize| rules::is_movable_todo(&items[*index]);
         let min = (0..start).rev().take_while(movable).last().unwrap_or(start);
         let max = (end + 1..items.len())
             .take_while(movable)
@@ -10808,11 +10685,8 @@ impl App {
         if self.operation.is_some() {
             return self.move_todos(start, end, destination.offset(start, end));
         }
-        if self.commits.items[start..=end]
-            .iter()
-            .any(GitCommit::is_merge)
-        {
-            return self.refuse("Cannot move a merge commit");
+        if let Some(refused) = self.commit_rules().move_commits(&(start..=end)) {
+            return self.refuse(refused);
         }
         let stack = self.update_ref_branches();
         self.move_commits_to(start, end, destination, &stack)
@@ -11965,24 +11839,6 @@ fn menu_key(binding: &Keybinding) -> Option<char> {
 
 fn is_conflicts_menu(popup: &Popup) -> bool {
     matches!(popup, Popup::Menu(menu) if menu.title == CONFLICTS)
-}
-
-/// Why `branch` can't be brought to its upstream, as its upstream status says.
-fn fast_forward_refusal(branch: &Branch) -> Option<&'static str> {
-    let Some(upstream) = &branch.upstream else {
-        return Some("Cannot fast-forward a branch with no upstream");
-    };
-    match upstream.status {
-        _ if upstream.is_local() => Some("Cannot fast-forward a branch tracking a local branch"),
-        UpstreamStatus::Gone | UpstreamStatus::NotStored => {
-            Some("Cannot fast-forward a branch whose remote is not registered locally")
-        }
-        // One that has diverged may yet be reset to its upstream.
-        UpstreamStatus::Tracking { ahead, behind: 0 } if ahead > 0 => {
-            Some("Cannot fast-forward a branch with commits to push")
-        }
-        UpstreamStatus::Tracking { .. } => None,
-    }
 }
 
 /// Asks before `then` loses what it does, as lazygit's `confirmDiscardingNestedRepositories`.
@@ -20801,7 +20657,10 @@ diff --git a/file1 b/file1
         assert_eq!(shown_status(&app).as_deref(), Some("Amending"));
         app.operation = Some(Operation::Rebase);
         assert_eq!(key(&mut app, "a"), []);
-        assert_eq!(app.notice.as_deref(), Some(ALREADY_REBASING));
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("Can't perform this action during a rebase")
+        );
     }
 
     #[test]
@@ -21119,7 +20978,10 @@ diff --git a/file1 b/file1
             app.branches.items[1].upstream = tracking(0, 0);
             app.operation = Some(Operation::Merge);
             assert_eq!(pick_upstream_option(&mut app, "r"), []);
-            assert_eq!(app.notice.as_deref(), Some(CANNOT_REBASE_NOW));
+            assert_eq!(
+                app.notice.as_deref(),
+                Some("Cannot rebase while rebasing or merging")
+            );
 
             app.branches.items.truncate(1);
             pick_upstream_option(&mut app, "<f1>");
@@ -24873,7 +24735,10 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "<s-down>");
         assert_eq!(key(&mut app, "s"), [], "c1 and c2, which isn't a todo");
-        assert_eq!(app.notice.as_deref(), Some(MUST_SELECT_TODOS));
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("When rebasing, this action only works on a selection of TODO commits.")
+        );
     }
 
     #[test]

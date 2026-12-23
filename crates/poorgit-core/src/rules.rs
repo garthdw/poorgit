@@ -1,0 +1,411 @@
+//! Why something can't be done to a commit or a branch, for a frontend to leave it out or to say.
+//!
+//! These only look at what a `Snapshot` has, so that they can be asked for every frame drawn.
+
+use std::ops::RangeInclusive;
+
+use poorgit_git::{Branch, Commit, CommitStatus, Operation, TodoCommand, UpstreamStatus};
+
+const ALREADY_REBASING: &str = "Can't perform this action during a rebase";
+const CANNOT_REBASE_NOW: &str = "Cannot rebase while rebasing or merging";
+const MUST_SELECT_TODOS: &str =
+    "When rebasing, this action only works on a selection of TODO commits.";
+const NOT_A_BRANCH: &str = "Selected item is not a branch";
+/// Why changes can't be taken out of a commit that isn't one of `HEAD`'s.
+pub const NOT_LOCAL: &str = "Changes can only be discarded from local commits";
+const CANNOT_MOVE_FURTHER: &str = "Cannot move any further";
+
+/// The commits of `HEAD`, as a `Snapshot` lists them, and what is under way. Those acted on are by
+/// their places in the list.
+#[derive(Debug, Clone, Copy)]
+pub struct CommitRules<'snapshot> {
+    pub commits: &'snapshot [Commit],
+    pub operation: Option<Operation>,
+}
+
+impl<'snapshot> CommitRules<'snapshot> {
+    /// The commit that `HEAD` is at: the first that isn't a todo.
+    pub fn head(&self) -> Option<&'snapshot Commit> {
+        self.commits.iter().find(|commit| !commit.is_todo())
+    }
+
+    fn is_head(&self, commit: &Commit) -> bool {
+        self.head().is_some_and(|head| std::ptr::eq(head, commit))
+    }
+
+    /// Whether the checked-out branch has commits of its own, for a rebase to start from the first.
+    pub fn has_own_commits(&self) -> bool {
+        let first_off_branch = self.commits.iter().position(is_off_branch);
+        first_off_branch.is_some_and(|index| index > 0)
+    }
+
+    fn selected(&self, range: &RangeInclusive<usize>) -> &'snapshot [Commit] {
+        self.commits.get(range.clone()).unwrap_or_default()
+    }
+
+    /// Why no rebase can start.
+    pub fn rebase(&self) -> Option<&'static str> {
+        self.operation.map(|_| ALREADY_REBASING)
+    }
+
+    /// Why the commits at `range` can't be given `command`, as lazygit's `midRebaseCommandEnabled`,
+    /// `canSquashOrFixup` and `canDropCommits`.
+    pub fn edit(
+        &self,
+        range: &RangeInclusive<usize>,
+        command: TodoCommand,
+    ) -> Option<&'static str> {
+        let commits = self.selected(range);
+        if self.operation.is_some() {
+            return self.todos().or_else(|| {
+                commits
+                    .iter()
+                    .filter(|commit| command != TodoCommand::Drop || !commit.is_update_ref())
+                    .find_map(|commit| self.todo(commit, false))
+            });
+        }
+        let has_merge = commits.iter().any(Commit::is_merge);
+        match command {
+            TodoCommand::Squash | TodoCommand::Fixup if range.end() + 1 >= self.commits.len() => {
+                Some("There's no commit below to squash into")
+            }
+            TodoCommand::Squash | TodoCommand::Fixup if has_merge => {
+                Some("Cannot squash or fixup a merge commit")
+            }
+            TodoCommand::Drop if commits.len() > 1 && has_merge => {
+                Some("Dropping a merge commit requires a single selected item")
+            }
+            _ => None,
+        }
+    }
+
+    /// Why the todos can't be changed at all, as lazygit's `todosNotEditableReason`: git can't
+    /// change a cherry-pick's, revert's or `git am`'s.
+    fn todos(&self) -> Option<&'static str> {
+        match self.operation? {
+            Operation::CherryPick | Operation::Revert => {
+                Some("This action is not allowed while cherry-picking or reverting")
+            }
+            Operation::ApplyPatches => Some("This action is not allowed while applying patches"),
+            Operation::Rebase | Operation::Merge | Operation::SquashMerge => None,
+        }
+    }
+
+    /// Why `commit`'s todo can't be changed, or with `moving`, moved, mid-rebase, as lazygit's
+    /// `midRebaseCommandEnabled` and `midRebaseMoveCommandEnabled`.
+    fn todo(&self, commit: &Commit, moving: bool) -> Option<&'static str> {
+        self.todos().or(match &commit.action {
+            Some(_) if commit.status == CommitStatus::Conflicted => Some(MUST_SELECT_TODOS),
+            Some(todo)
+                if todo.command.is_changeable()
+                    || (moving && todo.command == TodoCommand::UpdateRef) =>
+            {
+                None
+            }
+            Some(_) => Some("Changing this kind of rebase todo entry is not allowed"),
+            None => Some(MUST_SELECT_TODOS),
+        })
+    }
+
+    /// Why the commits at `range`, or mid-rebase their todos, can't be moved anywhere.
+    pub fn move_commits(&self, range: &RangeInclusive<usize>) -> Option<&'static str> {
+        let commits = self.selected(range);
+        if self.operation.is_some() {
+            commits.iter().find_map(|commit| self.todo(commit, true))
+        } else {
+            (commits.iter().any(Commit::is_merge)).then_some("Cannot move a merge commit")
+        }
+    }
+
+    /// Why the commits at `range` can't be moved past the one below them, if `down`, or above.
+    pub fn move_past(&self, range: &RangeInclusive<usize>, down: bool) -> Option<&'static str> {
+        let neighbour = if down {
+            Some(range.end() + 1)
+        } else {
+            range.start().checked_sub(1)
+        };
+        let Some(next) = neighbour.and_then(|neighbour| self.commits.get(neighbour)) else {
+            return Some(CANNOT_MOVE_FURTHER);
+        };
+        self.move_commits(range).or_else(|| {
+            (self.operation.is_some() && !is_movable_todo(next)).then_some(CANNOT_MOVE_FURTHER)
+        })
+    }
+
+    /// Why the commit at `index` can't be reworded.
+    pub fn reword(&self, index: usize) -> Option<&'static str> {
+        if self.commits.get(index)?.is_todo() {
+            return Some(
+                "Rewording commits while interactively rebasing is not currently supported",
+            );
+        }
+        self.amend(index)
+    }
+
+    /// Why what is staged can't be amended into the commit at `index`.
+    pub fn amend(&self, index: usize) -> Option<&'static str> {
+        let commit = self.commits.get(index)?;
+        self.rebase().filter(|_| !self.is_head(commit))
+    }
+
+    /// Why the author of the commits at `range` can't be changed.
+    pub fn amend_attribute(&self, range: &RangeInclusive<usize>) -> Option<&'static str> {
+        let commits = self.selected(range);
+        if let [commit] = commits
+            && self.is_head(commit)
+        {
+            return None;
+        }
+        self.rebase().or_else(|| {
+            (commits.iter().any(Commit::is_merge))
+                .then_some("Cannot amend the attributes of a merge commit")
+        })
+    }
+
+    /// Why changes can't be taken out of commit `hash`.
+    pub fn discard_from(&self, hash: &str) -> Option<&'static str> {
+        if !self.commits.iter().any(|commit| commit.hash == hash) {
+            return Some(NOT_LOCAL);
+        }
+        self.operation.map(|_| {
+            "You cannot build a patch or run patch commands while in a merging or rebasing state"
+        })
+    }
+}
+
+/// Whether other todos can be moved past this one.
+pub fn is_movable_todo(commit: &Commit) -> bool {
+    commit.is_todo() && commit.status != CommitStatus::Conflicted
+}
+
+/// Whether `commit` isn't the checked-out branch's own: it is a merge, or on a main branch.
+pub(crate) fn is_off_branch(commit: &Commit) -> bool {
+    commit.is_merge() || commit.status == CommitStatus::Merged
+}
+
+/// Why `branch` can't be renamed, deleted, reset to or given an upstream: it isn't a ref.
+pub fn branch_refusal(branch: &Branch) -> Option<&'static str> {
+    (!branch.is_real()).then_some(NOT_A_BRANCH)
+}
+
+/// Why the checked-out branch can't be rebased onto `branch`, with `operation` under way.
+pub fn rebase_onto_refusal(
+    operation: Option<Operation>,
+    branch: Option<&Branch>,
+) -> Option<&'static str> {
+    if operation.is_some() {
+        return Some(CANNOT_REBASE_NOW);
+    }
+    (branch?.revision().is_none()).then_some(NOT_A_BRANCH)
+}
+
+/// Why `branch` can't be merged into the checked-out one.
+pub fn merge_refusal(branch: &Branch) -> Option<&'static str> {
+    branch
+        .head
+        .then_some("You cannot merge a branch into itself")
+}
+
+/// Why the branch checked out, if one is, can't be reset to its upstream.
+pub fn reset_to_upstream_refusal(checked_out: Option<&Branch>) -> Option<&'static str> {
+    let upstream = checked_out.and_then(|branch| branch.upstream.as_ref());
+    upstream
+        .is_none_or(|upstream| !upstream.is_stored())
+        .then_some("The checked-out branch has no upstream (or the upstream is not stored locally)")
+}
+
+/// Why `branch` can't be brought to its upstream, as its upstream status says.
+pub fn fast_forward_refusal(branch: &Branch) -> Option<&'static str> {
+    let Some(upstream) = &branch.upstream else {
+        return Some("Cannot fast-forward a branch with no upstream");
+    };
+    match upstream.status {
+        _ if upstream.is_local() => Some("Cannot fast-forward a branch tracking a local branch"),
+        UpstreamStatus::Gone | UpstreamStatus::NotStored => {
+            Some("Cannot fast-forward a branch whose remote is not registered locally")
+        }
+        // One that has diverged may yet be reset to its upstream.
+        UpstreamStatus::Tracking { ahead, behind: 0 } if ahead > 0 => {
+            Some("Cannot fast-forward a branch with commits to push")
+        }
+        UpstreamStatus::Tracking { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poorgit_git::{TodoAction, Upstream};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn commit(hash: &str, parents: &[&str]) -> Commit {
+        Commit {
+            hash: hash.into(),
+            subject: String::new(),
+            author_name: String::new(),
+            author_email: String::new(),
+            timestamp: 0,
+            parents: parents.iter().map(|&parent| parent.into()).collect(),
+            tags: Vec::new(),
+            status: CommitStatus::Unpushed,
+            action: None,
+        }
+    }
+
+    fn todo(hash: &str, command: TodoCommand) -> Commit {
+        Commit {
+            status: CommitStatus::Rebasing,
+            action: Some(TodoAction {
+                command,
+                flag: String::new(),
+            }),
+            ..commit(hash, &[])
+        }
+    }
+
+    #[test]
+    fn says_which_commits_cant_be_rebased() {
+        let commits = [
+            commit("top", &["merge"]),
+            commit("merge", &["root", "other"]),
+            commit("root", &[]),
+        ];
+        let rules = CommitRules {
+            commits: &commits,
+            operation: None,
+        };
+        let squash = |range| rules.edit(&range, TodoCommand::Squash);
+        assert_eq!(squash(0..=0), None);
+        assert_eq!(squash(0..=1), Some("Cannot squash or fixup a merge commit"));
+        let below_root = Some("There's no commit below to squash into");
+        assert_eq!(squash(2..=2), below_root);
+        let drop = |range| rules.edit(&range, TodoCommand::Drop);
+        assert_eq!(drop(1..=1), None, "a merge alone");
+        assert!(drop(0..=1).is_some());
+
+        assert_eq!(rules.move_past(&(0..=0), true), None);
+        assert_eq!(rules.move_past(&(0..=0), false), Some(CANNOT_MOVE_FURTHER));
+        assert_eq!(rules.move_past(&(2..=2), true), Some(CANNOT_MOVE_FURTHER));
+        assert!(rules.move_commits(&(0..=1)).is_some(), "with a merge");
+        assert!(rules.amend_attribute(&(0..=1)).is_some());
+        assert_eq!(rules.amend_attribute(&(0..=0)), None);
+        assert_eq!(rules.discard_from("root"), None);
+        assert_eq!(rules.discard_from("gone"), Some(NOT_LOCAL));
+        assert!(rules.has_own_commits());
+        let from_merge = CommitRules {
+            commits: &commits[1..],
+            ..rules
+        };
+        assert!(!from_merge.has_own_commits());
+    }
+
+    #[test]
+    fn says_what_cant_be_done_while_rebasing() {
+        let commits = [
+            todo("branch", TodoCommand::UpdateRef),
+            todo("pick", TodoCommand::Pick),
+            Commit {
+                status: CommitStatus::Conflicted,
+                ..todo("stopped", TodoCommand::Pick)
+            },
+            commit("head", &["below"]),
+            commit("below", &[]),
+        ];
+        let during = |operation| CommitRules {
+            commits: &commits,
+            operation: Some(operation),
+        };
+        let rules = during(Operation::Rebase);
+        let drop = |range| rules.edit(&range, TodoCommand::Drop);
+        assert_eq!(drop(0..=1), None);
+        assert!(rules.edit(&(0..=0), TodoCommand::Edit).is_some());
+        assert_eq!(drop(2..=2), Some(MUST_SELECT_TODOS), "stopped at");
+        assert_eq!(drop(3..=3), Some(MUST_SELECT_TODOS), "made already");
+        let reverting = during(Operation::Revert).edit(&(1..=1), TodoCommand::Drop);
+        assert!(reverting.is_some_and(|refused| refused.contains("reverting")));
+
+        assert_eq!(rules.move_past(&(0..=0), true), None);
+        assert_eq!(rules.move_past(&(1..=1), true), Some(CANNOT_MOVE_FURTHER));
+
+        // Only `HEAD` can be changed in place.
+        assert_eq!(rules.head().map(|head| head.hash.as_str()), Some("head"));
+        assert_eq!(rules.reword(3), None);
+        assert_eq!(rules.reword(4), Some(ALREADY_REBASING));
+        assert!(rules.reword(1).is_some());
+        assert_eq!(rules.amend(4), Some(ALREADY_REBASING));
+        assert_eq!(rules.amend_attribute(&(3..=3)), None);
+        assert_eq!(rules.amend_attribute(&(3..=4)), Some(ALREADY_REBASING));
+        assert!(rules.discard_from("head").is_some());
+    }
+
+    #[test]
+    fn says_what_cant_be_done_to_a_branch() {
+        let branch = |hash: &str, status: Option<UpstreamStatus>| Branch {
+            name: "topic".into(),
+            hash: hash.into(),
+            head: false,
+            detached: false,
+            timestamp: 0,
+            upstream: status.map(|status| Upstream {
+                reference: "refs/remotes/origin/topic".into(),
+                remote: "origin".into(),
+                branch: "topic".into(),
+                status,
+                push_replaces: None,
+            }),
+        };
+        let unborn = branch("", None);
+        assert_eq!(branch_refusal(&unborn), Some(NOT_A_BRANCH));
+        assert_eq!(rebase_onto_refusal(None, Some(&unborn)), Some(NOT_A_BRANCH));
+        let topic = branch("a", None);
+        assert_eq!(branch_refusal(&topic), None);
+        assert_eq!(rebase_onto_refusal(None, Some(&topic)), None);
+        assert!(rebase_onto_refusal(Some(Operation::Merge), Some(&topic)).is_some());
+        assert_eq!(merge_refusal(&topic), None);
+        assert!(
+            merge_refusal(&Branch {
+                head: true,
+                ..topic
+            })
+            .is_some()
+        );
+
+        for (status, can_fast_forward, can_reset) in [
+            (None, false, false),
+            (Some(UpstreamStatus::Gone), false, false),
+            (Some(UpstreamStatus::NotStored), false, false),
+            (
+                Some(UpstreamStatus::Tracking {
+                    ahead: 0,
+                    behind: 1,
+                }),
+                true,
+                true,
+            ),
+            (
+                Some(UpstreamStatus::Tracking {
+                    ahead: 1,
+                    behind: 0,
+                }),
+                false,
+                true,
+            ),
+            (
+                Some(UpstreamStatus::Tracking {
+                    ahead: 1,
+                    behind: 1,
+                }),
+                true,
+                true,
+            ),
+        ] {
+            let branch = branch("a", status);
+            let refused = fast_forward_refusal(&branch);
+            assert_eq!(refused.is_none(), can_fast_forward, "{branch:?}");
+            let refused = reset_to_upstream_refusal(Some(&branch));
+            assert_eq!(refused.is_none(), can_reset, "{branch:?}");
+        }
+        assert!(reset_to_upstream_refusal(None).is_some());
+    }
+}
