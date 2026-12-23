@@ -1055,6 +1055,16 @@ enum Waiting {
     Plan(Box<Effect>),
 }
 
+/// A fetch, pull or push under way or queued.
+#[derive(Debug)]
+struct Syncing {
+    op: SyncOp,
+    /// The id of its status.
+    status: u64,
+    /// Whether another change was sent since, so that it could do more if it were sent again.
+    changed_since: bool,
+}
+
 /// Which sides of a diff have changes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Sides {
@@ -1134,10 +1144,7 @@ pub struct App {
     /// The repositories a submodule was entered from, to return to, the nearest last.
     pub parent_repos: Vec<PathBuf>,
     /// The fetches, pulls and pushes under way or queued, oldest first, with their statuses.
-    syncing: Vec<(SyncOp, u64)>,
-    /// Whether another change was sent since the last of `syncing`, which could then do more if
-    /// it were sent again.
-    changed_since_sync: bool,
+    syncing: Vec<Syncing>,
     /// The question of the event being handled, until a popup is to ask it.
     asked: Option<u64>,
     questions: Vec<Question>,
@@ -1259,7 +1266,6 @@ impl App {
             submodules: Listed::default(),
             parent_repos: Vec::new(),
             syncing: Vec::new(),
-            changed_since_sync: false,
             asked: None,
             questions: Vec::new(),
             commit_limit: None,
@@ -1349,10 +1355,12 @@ impl App {
         let unexpected = std::mem::take(&mut self.popup_arrived) && !typed && !self.is_expected();
         let free = self.popup.is_none();
         effects.extend(self.open_waiting());
-        self.changed_since_sync |= effects.iter().any(|effect| {
+        if effects.iter().any(|effect| {
             matches!(effect, Effect::Core(Command::Change(change))
                 if !matches!(change, Change::Sync(_)))
-        });
+        }) {
+            self.changed_since_syncs();
+        }
         self.answer_questions(&mut effects, typed);
         if unexpected || (free && self.popup.is_some()) {
             self.popups_opened += 1;
@@ -2067,8 +2075,8 @@ impl App {
     }
 
     fn stop_sync_status(&mut self, op: &SyncOp) {
-        if let Some(index) = self.syncing.iter().position(|(syncing, _)| syncing == op) {
-            let (_, status) = self.syncing.remove(index);
+        if let Some(index) = self.syncing.iter().position(|syncing| syncing.op == *op) {
+            let Syncing { status, .. } = self.syncing.remove(index);
             self.statuses.expire(status);
         }
     }
@@ -2099,9 +2107,9 @@ impl App {
             match &*sent.change {
                 Change::Sync(op) => {
                     // Newest first, as an older one just like it may be under way.
-                    if let Some(index) = syncing.iter().rposition(|(syncing, _)| syncing == op) {
-                        let (_, status) = syncing.remove(index);
-                        self.statuses.mark_queued(*status);
+                    if let Some(index) = syncing.iter().rposition(|syncing| syncing.op == *op) {
+                        let syncing = syncing.remove(index);
+                        self.statuses.mark_queued(syncing.status);
                     }
                 }
                 Change::Branch(BranchOp::Delete(deletion)) => self
@@ -8615,8 +8623,7 @@ impl App {
     /// Sends `op`, unless it was the last change sent and isn't done, as if a key was pressed
     /// twice.
     fn sync(&mut self, op: SyncOp) -> Vec<Effect> {
-        let repeats = (self.syncing.last()).is_some_and(|(last, _)| *last == op);
-        if repeats && !self.changed_since_sync {
+        if (self.syncing.iter()).any(|syncing| syncing.op == op && !syncing.changed_since) {
             return self.refuse("That is already under way or queued");
         }
         let items = match &op {
@@ -8636,9 +8643,22 @@ impl App {
             _ => Vec::new(),
         };
         let status = self.start_on(sync_status(&op), items);
-        self.syncing.push((op.clone(), status));
-        self.changed_since_sync = false;
+        // Only a fetch or a push leaves the others with nothing more to do.
+        if !op.can_be_stopped() {
+            self.changed_since_syncs();
+        }
+        self.syncing.push(Syncing {
+            op: op.clone(),
+            status,
+            changed_since: false,
+        });
         vec![Effect::Core(Command::Change(Change::Sync(op)))]
+    }
+
+    fn changed_since_syncs(&mut self) {
+        for syncing in &mut self.syncing {
+            syncing.changed_since = true;
+        }
     }
 
     /// Shows `status` on `items` while it is under way, as lazygit's `WithInlineStatus`: if the
@@ -22040,8 +22060,10 @@ diff --git a/file1 b/file1
         for name in ["main", "topic"] {
             assert_eq!(app.sync(push(name)).len(), 1);
         }
-        assert_eq!(app.sync(push("topic")), [], "a key pressed twice");
-        app.changed_since_sync = true;
+        for name in ["main", "topic"] {
+            assert_eq!(app.sync(push(name)), [], "a key pressed twice");
+        }
+        app.changed_since_syncs();
         assert_eq!(app.sync(push("topic")).len(), 1, "it may have more to push");
 
         let waiting = vec![Change::Sync(push("topic")), Change::Sync(push("topic"))];
