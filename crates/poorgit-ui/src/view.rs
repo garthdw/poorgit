@@ -646,6 +646,10 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                     .then_some("Read comments"),
                 first(&universal.go_into),
             ),
+            (
+                (app.view(app.focused) == View::ReviewFiles).then_some("Mark viewed"),
+                first(&universal.select),
+            ),
             (reviewing.then_some("Comment"), first(&keys.main.comment)),
             (
                 (reviewing && app.refusal(Action::DeleteComment).is_none())

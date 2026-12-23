@@ -70,6 +70,8 @@ GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DI
 
 `branches.nextUnviewedFile` (`u`) goes through the files in the order they are shown, from the selected one and round again. The order doesn't change as files are viewed.
 
+`universal.select` in the diff of a file marks that file and does the same from there. The file is the one that the diff on screen has at the selection, not the one selected in the list, whose diff may still be rendering: pressing the key again before that shows doesn't mark a file unseen.
+
 ## Reviewing
 
 `main.comment` (`t`) comments on the selected rows of a pull request's diff, and `branches.submitReview` (`S`) submits the review. `main.comment` is meant to be the one key for commenting on any diff, whoever the comment is for. The box it opens, `Popup::TextBox`, is generic too: what its text is for is its `Written`.

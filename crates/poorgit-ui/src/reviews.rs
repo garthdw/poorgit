@@ -8,7 +8,7 @@ pub use poorgit_core::reviews::{
 };
 use poorgit_filetree::{FileTree, Node, Options};
 use poorgit_git::File;
-use poorgit_git::bstr::{BString, ByteSlice};
+use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_hosting::pull_request::{Reviewable, Thread, Threads, ViewedState};
 
 use crate::list::{ListState, Listed, rebuild_tree};
@@ -56,6 +56,7 @@ pub struct Files {
 }
 
 const LOADING: &str = "Which files you have viewed is still being loaded";
+const UNLISTED: &str = "The pull request doesn't list this file, so it can't be marked";
 
 /// The files to mark as viewed, or as not `viewed`, in the diff to `head`.
 #[derive(Debug, PartialEq, Eq)]
@@ -124,9 +125,19 @@ impl Files {
         }
     }
 
+    /// Marks the file at `path` as viewed, and gives it to mark on the hosting service too, unless
+    /// it is already, or says why it can't be.
+    pub fn mark_viewed(&mut self, path: &str) -> Result<Option<Marked>, &'static str> {
+        match self.viewed.as_ref().ok_or(LOADING)?.get(path) {
+            None => Err(UNLISTED),
+            Some(ViewedState::Viewed) => Ok(None),
+            Some(_) => self.mark(vec![path.to_owned()], true).map(Some),
+        }
+    }
+
     fn mark(&mut self, paths: Vec<String>, viewed: bool) -> Result<Marked, &'static str> {
         if paths.is_empty() {
-            return Err("The pull request doesn't list this file, so it can't be marked");
+            return Err(UNLISTED);
         }
         let head = self.listed.as_ref().ok_or(LOADING)?.head.clone();
         let states = self.viewed.as_mut().ok_or(LOADING)?;
@@ -146,20 +157,36 @@ impl Files {
         })
     }
 
-    /// Selects the next file that the user has yet to view as it is now, starting again from the
-    /// top after the last, in a view `height` rows tall. Says so if there is none.
+    /// Selects the next file that the user has yet to view as it is now, from what is selected.
+    /// Says so if there is none.
     pub fn select_next_unviewed(&mut self, height: usize) -> Result<(), &'static str> {
-        const NONE: &str = "You have viewed every file";
-        let files: Vec<_> = self.tree.root().files().map(|file| &file.path).collect();
         let rows = self.tree.rows();
         let selected = rows.get(self.list.selected).map(|row| row.node);
         let start = selected
             .and_then(|node| {
-                let first = &node.files().next()?.path;
-                let index = files.iter().position(|path| *path == first)?;
+                let index = self.position(node.files().next()?.path.as_ref())?;
                 Some(if node.is_file() { index + 1 } else { index })
             })
             .unwrap_or_default();
+        self.select_unviewed_from(start, height)
+    }
+
+    /// Selects the next file after `path` that the user has yet to view as it is now. Says so if
+    /// there is none.
+    pub fn select_unviewed_after(&mut self, path: &str, height: usize) -> Result<(), &'static str> {
+        let start = self.position(path.into()).map_or(0, |index| index + 1);
+        self.select_unviewed_from(start, height)
+    }
+
+    fn position(&self, path: &BStr) -> Option<usize> {
+        self.tree.root().files().position(|file| file.path == path)
+    }
+
+    /// Goes through the files from the one at `start`, starting again from the top after the last,
+    /// in a view `height` rows tall.
+    fn select_unviewed_from(&mut self, start: usize, height: usize) -> Result<(), &'static str> {
+        const NONE: &str = "You have viewed every file";
+        let files: Vec<_> = self.tree.root().files().map(|file| &file.path).collect();
         let next = (files.iter().cycle().skip(start).take(files.len()))
             .find(|path| {
                 self.state_at(path)
