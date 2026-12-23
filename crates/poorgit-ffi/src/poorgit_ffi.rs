@@ -42,6 +42,7 @@ uniffi::setup_scaffolding!();
 
 const DIFF_SLOT: usize = 0;
 const NOT_LOADED: &str = "repository has not loaded yet";
+const NO_TERMINAL: &str = "This needs a terminal, which the app doesn't have";
 
 #[derive(Debug, uniffi::Error)]
 pub enum FfiError {
@@ -926,8 +927,8 @@ fn ffi_error(error: anyhow::Error) -> FfiError {
 
 #[derive(uniffi::Object)]
 pub struct CoreSession {
-    // Keep the Tokio runtime alive: the session runs its timers and commands on it.
-    _runtime: Runtime,
+    /// The session runs its timers and commands on it. Only `drop` takes it.
+    runtime: Option<Runtime>,
     session: Arc<Session>,
     state: Arc<Mutex<BridgeState>>,
     listener: Arc<dyn SessionListener>,
@@ -936,6 +937,15 @@ pub struct CoreSession {
     renderers: Vec<String>,
     can_order_files: bool,
     workdir: PathBuf,
+}
+
+impl Drop for CoreSession {
+    fn drop(&mut self) {
+        // Dropping a runtime waits for its commands, such as a commit whose hooks are running.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 #[uniffi::export]
@@ -966,8 +976,21 @@ impl CoreSession {
     }
 
     pub fn send(&self, command: FfiCommand) {
+        let changes_review = matches!(
+            command,
+            FfiCommand::CommentInReview { .. }
+                | FfiCommand::ReplyToThread { .. }
+                | FfiCommand::DeleteReviewComment { .. }
+                | FfiCommand::SubmitReview { .. }
+        );
         if let Err(message) = self.dispatch(command) {
-            self.listener.on_event(FfiEvent::Failed { message });
+            self.listener.on_event(if changes_review {
+                FfiEvent::ReviewChanged {
+                    failure: Some(message),
+                }
+            } else {
+                FfiEvent::Failed { message }
+            });
         }
     }
 }
@@ -992,7 +1015,11 @@ impl CoreSession {
         let workdir = repo.workdir().to_owned();
 
         let settings = Settings {
-            git: config.git,
+            git: config::Git {
+                // There is no terminal for gpg to ask in, so an agent has to have the passphrase.
+                override_gpg: true,
+                ..config.git
+            },
             refresher: config.refresher,
             features: config::Features {
                 pull_requests: false,
@@ -1047,7 +1074,7 @@ impl CoreSession {
         answering.get_or_init(|| Arc::downgrade(&session));
 
         Ok(Arc::new(Self {
-            _runtime: runtime,
+            runtime: Some(runtime),
             session,
             state,
             listener,
@@ -1406,6 +1433,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
     match event {
         // There is nothing to ask the user with, and git waits for an answer. It fails without.
         Event::CredentialRequested(_) => Command::AnswerCredential(String::new()).into(),
+        Event::TerminalRequested(_) => Command::TerminalFinished(Err(NO_TERMINAL.into())).into(),
         Event::ReviewsLoaded(loaded) => match loaded {
             Ok(Fetched::Found(loaded)) => {
                 let pull_requests = project_pull_requests(&loaded);
@@ -1800,7 +1828,6 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::StashDone { .. }
         | Event::TagDone { .. }
         | Event::RemoteDone { .. }
-        | Event::TerminalRequested(_)
         | Event::Undone { .. }
         | Event::PatchBuilt(_)
         | Event::RendererProbed { .. } => None,
@@ -2112,7 +2139,167 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::{Duration, Instant};
+
+    use poorgit_git::test_support::{git, isolate};
+
     use super::*;
+
+    struct Recorder(Mutex<Sender<FfiEvent>>);
+
+    impl SessionListener for Recorder {
+        fn on_event(&self, event: FfiEvent) {
+            if lock(&self.0).send(event).is_err() {
+                // The test has what it waited for.
+            }
+        }
+    }
+
+    fn repository() -> anyhow::Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir()?;
+        git(dir.path(), &["init", "-q", "-b", "main"])?;
+        Ok(dir)
+    }
+
+    fn open(dir: &Path) -> anyhow::Result<(Arc<CoreSession>, Receiver<FfiEvent>)> {
+        isolate();
+        let (sender, events) = channel();
+        let listener = Box::new(Recorder(Mutex::new(sender)));
+        let path = dir.to_string_lossy().into_owned();
+        let session = CoreSession::open_with(config::Config::default(), path, true, listener)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        Ok((session, events))
+    }
+
+    /// What `pick` takes from the first event that it does from.
+    fn wait_for<T>(
+        events: &Receiver<FfiEvent>,
+        pick: impl Fn(FfiEvent) -> Option<T>,
+    ) -> anyhow::Result<T> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Some(picked) = pick(events.recv_timeout(left)?) {
+                return Ok(picked);
+            }
+        }
+    }
+
+    fn commit(summary: &str) -> FfiCommand {
+        FfiCommand::Commit {
+            op: CommitOp::Commit {
+                summary: summary.into(),
+                description: String::new(),
+                skip_hooks: false,
+            },
+        }
+    }
+
+    fn write_script(path: &Path, script: &str) -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(path, format!("#!/bin/sh\n{script}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    #[test]
+    fn signs_a_commit_without_a_terminal() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let gpg = dir.path().join(".git/gpg");
+        write_script(
+            &gpg,
+            "cat >/dev/null; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2; echo signature",
+        )?;
+        git(dir.path(), &["config", "commit.gpgSign", "true"])?;
+        git(
+            dir.path(),
+            &["config", "gpg.program", &gpg.to_string_lossy()],
+        )?;
+        std::fs::write(dir.path().join("a"), "a")?;
+        git(dir.path(), &["add", "a"])?;
+
+        let (session, events) = open(dir.path())?;
+        session.send(commit("signed"));
+        let failure = wait_for(&events, |event| match event {
+            FfiEvent::Committed { failure, .. } => Some(failure),
+            _ => None,
+        })?;
+        assert_eq!(failure, None);
+        let commit = git(dir.path(), &["cat-file", "commit", "HEAD"])?;
+        assert!(commit.contains("gpgsig signature"), "{commit}");
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_what_needs_a_terminal() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let (session, events) = open(dir.path())?;
+        session.send(FfiCommand::Commit {
+            op: CommitOp::InEditor,
+        });
+        let failure = wait_for(&events, |event| match event {
+            FfiEvent::Committed { failure, .. } => Some(failure),
+            _ => None,
+        })?;
+        assert_eq!(failure.as_deref(), Some(NO_TERMINAL));
+        Ok(())
+    }
+
+    #[test]
+    fn answers_a_review_it_refuses_as_one_that_failed() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let (session, events) = open(dir.path())?;
+        for command in [
+            FfiCommand::CommentInReview {
+                first_row: 0,
+                last_row: 0,
+                body: "Why?".into(),
+            },
+            FfiCommand::ReplyToThread {
+                thread: "thread".into(),
+                body: "Because".into(),
+            },
+            FfiCommand::DeleteReviewComment {
+                id: "comment".into(),
+            },
+            FfiCommand::SubmitReview {
+                verdict: Verdict::Comment,
+                summary: String::new(),
+            },
+        ] {
+            session.send(command);
+            let failure = wait_for(&events, |event| match event {
+                FfiEvent::ReviewChanged { failure } => Some(failure),
+                _ => None,
+            })?;
+            assert_eq!(failure.as_deref(), Some("No pull request is open"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn closes_without_waiting_for_a_commit() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let started = dir.path().join(".git/started");
+        write_script(
+            &dir.path().join(".git/hooks/pre-commit"),
+            "touch .git/started; sleep 5",
+        )?;
+        std::fs::write(dir.path().join("a"), "a")?;
+        git(dir.path(), &["add", "a"])?;
+        let (session, _events) = open(dir.path())?;
+        session.send(commit("slow"));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !started.exists() {
+            anyhow::ensure!(Instant::now() < deadline, "the hook didn't start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let closing = Instant::now();
+        drop(session);
+        assert!(closing.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
 
     fn file(status: &[u8; 2], path: &str) -> File {
         File {
