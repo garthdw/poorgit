@@ -67,6 +67,18 @@ impl CommandLog {
         }
     }
 
+    /// The log once another repository is open, which hears no more of the hooks running in this
+    /// one.
+    pub fn in_another_repository(self) -> Self {
+        Self {
+            shown: self.shown && !self.shown_for_hooks,
+            focused: false,
+            hooks_running: 0,
+            shown_for_hooks: false,
+            ..self
+        }
+    }
+
     pub fn shown(&self) -> bool {
         self.shown
     }
