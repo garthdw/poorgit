@@ -23,4 +23,6 @@ tokio.workspace = true
 poorgit-git = { workspace = true, features = ["test-support"] }
 portable-pty.workspace = true
 pretty_assertions.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true

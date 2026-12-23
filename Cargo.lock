@@ -2975,6 +2975,8 @@ dependencies = [
  "poorgit-ui",
  "portable-pty",
  "pretty_assertions",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
