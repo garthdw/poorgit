@@ -2966,6 +2966,8 @@ mod tests {
             };
             assert!(error.starts_with("HEAD has moved"), "{action}: {error}");
             assert_eq!(rev("HEAD")?, moved_to, "{action}");
+            // Which may hold the index's lock.
+            refreshed(&mut events).await?;
         }
 
         for change in changes(moved_to.trim()) {
@@ -2975,6 +2977,7 @@ mod tests {
             let event = done(&mut events).await?;
             assert!(!event.is_failure(), "{action}: {event:?}");
             assert_ne!(rev("HEAD")?, moved_to, "{action}");
+            refreshed(&mut events).await?;
         }
         Ok(())
     }
