@@ -1,8 +1,7 @@
-use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, stdout};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::keybindings::{self, Key};
@@ -30,11 +29,10 @@ use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-use crate::app::{App, Effect, Going, Message, Mouse, OfDiff, Opening, Panel, Version};
+use crate::app::{App, Effect, Going, Message, Mouse, OfDiff, Opening, Version};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pictures::Pixels;
-use crate::popup::MessageFor;
 use crate::view;
 
 /// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.
@@ -359,26 +357,8 @@ struct Runner {
     commands: Commands,
     sender: Sender,
     os: Arc<config::Os>,
-    /// UI-only context for in-flight core reads that carry none in `poorgit-core`.
-    pending: Arc<Mutex<Pending>>,
     /// `state.yml`, or `None` to remember nothing.
     state_path: Option<PathBuf>,
-}
-
-#[derive(Default)]
-struct Pending {
-    commit_messages: HashMap<String, VecDeque<MessageFor>>,
-    commit_files: HashMap<String, VecDeque<(Panel, bool)>>,
-}
-
-/// The context of the oldest read of `hash` still waiting, forgetting `hash` once none is.
-fn take_pending<T>(waiting: &mut HashMap<String, VecDeque<T>>, hash: &str) -> Option<T> {
-    let queue = waiting.get_mut(hash)?;
-    let context = queue.pop_front();
-    if queue.is_empty() {
-        waiting.remove(hash);
-    }
-    context
 }
 
 fn pane_slot(pane: PaneId) -> usize {
@@ -418,22 +398,13 @@ impl Runner {
         };
         let fetched = FetchTimes::default();
         let os = Arc::new(config.os.clone());
-        let pending = Arc::default();
         Self {
             commands: repo.commands(),
-            session: open_session(
-                repo,
-                settings.clone(),
-                fetched.clone(),
-                &sender,
-                os.clone(),
-                Arc::clone(&pending),
-            ),
+            session: open_session(repo, settings.clone(), fetched.clone(), &sender, os.clone()),
             settings,
             fetched,
             sender,
             os,
-            pending,
             state_path,
         }
     }
@@ -443,7 +414,6 @@ impl Runner {
     fn open(&mut self, repo: Repo, git: &config::Git) {
         self.commands = repo.commands();
         self.sender = self.sender.next();
-        self.pending = Arc::default();
         self.session = open_session(
             repo,
             Settings {
@@ -453,7 +423,6 @@ impl Runner {
             self.fetched.clone(),
             &self.sender,
             self.os.clone(),
-            Arc::clone(&self.pending),
         );
     }
 
@@ -478,26 +447,6 @@ impl Runner {
                 self.send_after(TIME_TO_READ, Message::PopupRead(popup))
             }
             Effect::WaitForService => self.send_after(TIME_TO_RECHECK, Message::RecheckReviews),
-            Effect::LoadCommitMessage { hash, then } => {
-                lock(&self.pending)
-                    .commit_messages
-                    .entry(hash.clone())
-                    .or_default()
-                    .push_back(then);
-                self.session.send(Command::LoadCommitMessage(hash));
-            }
-            Effect::LoadCommitFiles {
-                panel,
-                hash,
-                reload,
-            } => {
-                lock(&self.pending)
-                    .commit_files
-                    .entry(hash.clone())
-                    .or_default()
-                    .push_back((panel, reload));
-                self.session.send(Command::LoadCommitFiles(hash));
-            }
             Effect::Render {
                 pane,
                 request,
@@ -728,7 +677,6 @@ fn open_session(
     fetched: FetchTimes,
     sender: &Sender,
     os: Arc<config::Os>,
-    pending: Arc<Mutex<Pending>>,
 ) -> Session {
     let sender = sender.clone();
     Session::open(repo, settings, fetched, move |event| {
@@ -738,24 +686,6 @@ fn open_session(
                     // UI already exited.
                 }
                 return;
-            }
-            CoreEvent::CommitMessageLoaded { hash, result } => {
-                let Some(then) = take_pending(&mut lock(&pending).commit_messages, &hash) else {
-                    return;
-                };
-                Message::CommitMessageLoaded { hash, then, result }
-            }
-            CoreEvent::CommitFilesLoaded { hash, result } => {
-                let Some((panel, reload)) = take_pending(&mut lock(&pending).commit_files, &hash)
-                else {
-                    return;
-                };
-                Message::CommitFilesLoaded {
-                    panel,
-                    hash,
-                    reload,
-                    result,
-                }
             }
             CoreEvent::PatchBuilt(result) => {
                 let result =
@@ -781,10 +711,6 @@ fn open_session(
         };
         send(&sender, message);
     })
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Sends the event loop messages about the repository open when it was made, so that those
@@ -1126,7 +1052,6 @@ mod tests {
         settings.git.auto_refresh = false;
         settings.git.auto_fetch = false;
         let os = Arc::default();
-        let pending = Arc::default();
         Runner {
             commands: repo.commands(),
             session: open_session(
@@ -1135,13 +1060,11 @@ mod tests {
                 FetchTimes::default(),
                 &sender,
                 Arc::clone(&os),
-                Arc::clone(&pending),
             ),
             settings,
             fetched: FetchTimes::default(),
             sender,
             os,
-            pending,
             state_path: None,
         }
     }

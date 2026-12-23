@@ -1078,12 +1078,14 @@ impl CoreSession {
             FfiCommand::StageAll => self.session.send(Command::Change(Change::StageAll)),
             FfiCommand::Branch { op } => self.session.send(Command::Change(Change::Branch(op))),
             FfiCommand::Commit { op } => self.session.send(Command::Change(Change::Commit(op))),
+            // The frontend tells the answers to these two apart by their hash.
             FfiCommand::LoadCommitMessage { hash } => {
-                self.session.send(Command::LoadCommitMessage(hash));
+                self.session
+                    .send(Command::LoadCommitMessage { id: 0, hash });
             }
             FfiCommand::LoadCommitFiles { hash } => {
                 lock(&self.state).want_files(FilesWanted::Commit(hash.clone()));
-                self.session.send(Command::LoadCommitFiles(hash))
+                self.session.send(Command::LoadCommitFiles { id: 0, hash })
             }
             FfiCommand::CompareBranch { name } => {
                 lock(&self.state).want_files(FilesWanted::Branch(name.clone()));
@@ -1502,6 +1504,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::CommitFilesLoaded {
             hash,
             result: Ok(changes),
+            ..
         } => {
             if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
                 return Answer::default();
@@ -1727,6 +1730,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         Event::CommitMessageLoaded {
             hash,
             result: Ok(message),
+            ..
         } => Some(FfiEvent::CommitMessageLoaded { hash, message }),
         Event::CommitLineCountsLoaded {
             hash,
@@ -2528,6 +2532,7 @@ mod tests {
     fn keeps_the_files_asked_for_last_when_an_earlier_ask_answers_after_it() {
         let state = state();
         let loaded = |hash: &str, path: &str| Event::CommitFilesLoaded {
+            id: 0,
             hash: hash.into(),
             result: Ok(CommitChanges {
                 parent: None,

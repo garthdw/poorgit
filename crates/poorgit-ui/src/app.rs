@@ -653,20 +653,6 @@ pub enum Message {
     Autoscroll(u64),
     /// Text the terminal pasted.
     Paste(String),
-    /// The files commit `hash`, opened from `panel`, changes, or why they couldn't be read. If
-    /// `reload`, it is what the commit whose files are shown has become.
-    CommitFilesLoaded {
-        panel: Panel,
-        hash: String,
-        reload: bool,
-        result: Result<CommitChanges, String>,
-    },
-    /// Commit `hash`'s message, opened for `then`, or why it couldn't be read.
-    CommitMessageLoaded {
-        hash: String,
-        then: MessageFor,
-        result: Result<String, String>,
-    },
 }
 
 /// Staging of entities to start, and the row it goes from, whose place among the changes the
@@ -938,13 +924,6 @@ pub enum Effect {
     },
     /// Sends `Message::Autoscroll` once the tick is due.
     Autoscroll(Tick),
-    /// Reads the files commit `hash`, opened from `panel`, changes, or if `reload`, what the commit
-    /// whose files are shown has become.
-    LoadCommitFiles {
-        panel: Panel,
-        hash: String,
-        reload: bool,
-    },
     /// Starts rendering into `pane`, stopping any render into it before.
     Render {
         pane: PaneId,
@@ -983,11 +962,6 @@ pub enum Effect {
     RememberCommandLog {
         hidden: bool,
     },
-    /// Reads commit `hash`'s message for `then`.
-    LoadCommitMessage {
-        hash: String,
-        then: MessageFor,
-    },
     /// Sends `PopupRead` in a moment.
     GiveTimeToRead(u64),
     /// Sends `RecheckReviews` in a few seconds.
@@ -1008,9 +982,48 @@ impl Effect {
                     | Command::Change(Change::StageAll)
                     | Command::FindConsumers(_)
                     | Command::LoadMerges(_)
-            ) | Self::LoadCommitMessage { .. }
+                    | Command::LoadCommitMessage { .. }
+            )
         )
     }
+}
+
+/// What the core was asked for, by the id its answer comes back with, and what to do with that.
+#[derive(Debug)]
+struct Asked<T> {
+    last_id: u32,
+    waiting: HashMap<u32, T>,
+}
+
+impl<T> Default for Asked<T> {
+    fn default() -> Self {
+        Self {
+            last_id: 0,
+            waiting: HashMap::new(),
+        }
+    }
+}
+
+impl<T> Asked<T> {
+    /// The id to ask with.
+    fn ask(&mut self, then: T) -> u32 {
+        self.last_id = self.last_id.wrapping_add(1);
+        self.waiting.insert(self.last_id, then);
+        self.last_id
+    }
+
+    fn answered(&mut self, id: u32) -> Option<T> {
+        self.waiting.remove(&id)
+    }
+}
+
+/// What to do with the files of a commit once they are read.
+#[derive(Debug)]
+enum FilesFor {
+    /// Show them in this panel.
+    Open(Panel),
+    /// Show them in place of those of the commit that has become this one.
+    Reload,
 }
 
 /// What the changes waiting are held for.
@@ -1106,6 +1119,8 @@ pub struct App {
     pub pull_requests: PullRequests,
     /// The commit that the next rebase onto a branch leaves behind, with those below it.
     pub marked_base: Option<String>,
+    asked_messages: Asked<MessageFor>,
+    asked_files: Asked<FilesFor>,
     pub command_log: CommandLog,
     /// The selected commits being dragged, to move them where they are dropped.
     commit_drag: Option<CommitDrag>,
@@ -1251,6 +1266,8 @@ impl App {
             copied: Copied::default(),
             pull_requests: PullRequests::default(),
             marked_base: None,
+            asked_messages: Asked::default(),
+            asked_files: Asked::default(),
             commit_drag: None,
             stack_branch_heads: HashSet::new(),
             stash: Listed::default(),
@@ -1790,12 +1807,9 @@ impl App {
             },
             Message::Core(Event::StashDone { op, result }) => return self.stash_done(op, result),
             Message::Core(Event::BranchDone { op, result }) => return self.branch_done(op, result),
-            Message::CommitFilesLoaded {
-                panel,
-                hash,
-                reload,
-                result,
-            } => return self.commit_files_loaded(panel, hash, reload, result),
+            Message::Core(Event::CommitFilesLoaded { id, hash, result }) => {
+                return self.commit_files_loaded(id, hash, result);
+            }
             Message::Core(Event::Rebased { op, result }) => return self.rebased(op, result),
             Message::Core(Event::MarkedBaseChecked { hash, in_branch }) => match in_branch {
                 Ok(true) => {}
@@ -1807,34 +1821,12 @@ impl App {
             Message::Core(Event::ConflictsLoaded { path, result }) => {
                 return self.conflicts_loaded(path, result);
             }
-            Message::CommitMessageLoaded { hash, then, result } => match result {
-                Ok(message) => {
-                    let (summary, description) = message
-                        .split_once('\n')
-                        .map_or((message.as_str(), ""), |(summary, rest)| {
-                            (summary, rest.trim_start_matches('\n'))
-                        });
-                    let purpose = match then {
-                        MessageFor::Reword => Purpose::Reword { hash },
-                        MessageFor::Amend { with_changes } => Purpose::AmendCommit {
-                            hash,
-                            original_subject: summary.to_owned(),
-                            with_changes,
-                        },
-                    };
-                    self.open(Popup::CommitMessage(CommitMessage::new(
-                        summary,
-                        description,
-                        purpose,
-                    )));
-                }
-                Err(error) => self.notice = Some(error),
-            },
+            Message::Core(Event::CommitMessageLoaded { id, hash, result }) => {
+                self.commit_message_loaded(id, hash, result);
+            }
             // The event loop answers these itself, as messages of its own.
             Message::Core(
                 Event::TerminalRequested(_)
-                | Event::CommitMessageLoaded { .. }
-                | Event::CommitFilesLoaded { .. }
                 | Event::PatchBuilt(_)
                 | Event::Rendered { .. }
                 | Event::RenderNotice(_)
@@ -2332,16 +2324,57 @@ impl App {
         vec![]
     }
 
+    fn load_message(&mut self, hash: String, then: MessageFor) -> Effect {
+        let id = self.asked_messages.ask(then);
+        Effect::Core(Command::LoadCommitMessage { id, hash })
+    }
+
+    /// Opens the popup that message `id`, commit `hash`'s, was asked for.
+    fn commit_message_loaded(&mut self, id: u32, hash: String, result: Result<String, String>) {
+        let Some(then) = self.asked_messages.answered(id) else {
+            return;
+        };
+        match result {
+            Ok(message) => {
+                let (summary, description) = message
+                    .split_once('\n')
+                    .map_or((message.as_str(), ""), |(summary, rest)| {
+                        (summary, rest.trim_start_matches('\n'))
+                    });
+                let purpose = match then {
+                    MessageFor::Reword => Purpose::Reword { hash },
+                    MessageFor::Amend { with_changes } => Purpose::AmendCommit {
+                        hash,
+                        original_subject: summary.to_owned(),
+                        with_changes,
+                    },
+                };
+                self.open(Popup::CommitMessage(CommitMessage::new(
+                    summary,
+                    description,
+                    purpose,
+                )));
+            }
+            Err(error) => self.notice = Some(error),
+        }
+    }
+
+    fn load_files(&mut self, hash: String, then: FilesFor) -> Effect {
+        let id = self.asked_files.ask(then);
+        Effect::Core(Command::LoadCommitFiles { id, hash })
+    }
+
     fn commit_files_loaded(
         &mut self,
-        panel: Panel,
+        id: u32,
         hash: String,
-        reload: bool,
         result: Result<CommitChanges, String>,
     ) -> Vec<Effect> {
-        if reload {
-            return self.commit_files_reloaded(hash, result);
-        }
+        let panel = match self.asked_files.answered(id) {
+            Some(FilesFor::Open(panel)) => panel,
+            Some(FilesFor::Reload) => return self.commit_files_reloaded(hash, result),
+            None => return vec![],
+        };
         let view = self.view(panel);
         if self.selected_hash(view) != Some(&hash) {
             return vec![];
@@ -3999,11 +4032,7 @@ impl App {
                 let panel = self.focused;
                 if let Some(hash) = self.selected_hash(self.view(panel)) {
                     let hash = hash.to_owned();
-                    return vec![Effect::LoadCommitFiles {
-                        panel,
-                        hash,
-                        reload: false,
-                    }];
+                    return vec![self.load_files(hash, FilesFor::Open(panel))];
                 }
             }
             Action::CloseFiles => {
@@ -6526,11 +6555,7 @@ impl App {
             .filter(|hash| is_followed && *hash != shown.hash);
         let shown = self.commit_files.as_mut()?;
         shown.becomes.clone_from(&becomes);
-        Some(Effect::LoadCommitFiles {
-            panel: shown.panel,
-            hash: becomes?,
-            reload: true,
-        })
+        Some(self.load_files(becomes?, FilesFor::Reload))
     }
 
     /// Shows the files of commit `hash`, which the one whose files are shown has become, unless
@@ -7063,10 +7088,7 @@ impl App {
         };
         let hash = commit.hash.clone();
         if !in_editor {
-            return vec![Effect::LoadCommitMessage {
-                hash,
-                then: MessageFor::Reword,
-            }];
+            return vec![self.load_message(hash, MessageFor::Reword)];
         }
         if self.config.gui.skip_reword_in_editor_warning {
             return self.reword_in_editor(hash);
@@ -8066,10 +8088,9 @@ impl App {
                 self.start_rebase(RebaseOp::AmendTo(hash))
             }
             Commit::Fixup(hash) => self.start_rebase(RebaseOp::CreateFixup(hash)),
-            Commit::AmendOf(hash) => vec![Effect::LoadCommitMessage {
-                hash,
-                then: MessageFor::Amend { with_changes: true },
-            }],
+            Commit::AmendOf(hash) => {
+                vec![self.load_message(hash, MessageFor::Amend { with_changes: true })]
+            }
         }
     }
 
@@ -8561,7 +8582,7 @@ impl App {
             Chosen::Act(action) => self.act(action),
             Chosen::Rebase(op) => self.start_rebase(op),
             Chosen::Commit(commit) => self.commit(commit),
-            Chosen::EditMessage { hash, then } => vec![Effect::LoadCommitMessage { hash, then }],
+            Chosen::EditMessage { hash, then } => vec![self.load_message(hash, then)],
             Chosen::Refused(why) => self.refuse(why),
             Chosen::CancelChange { id, name } => self.cancel_change(id, &name),
             Chosen::MergeFile(path, strategy) => {
@@ -16650,21 +16671,19 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::LoadCommitFiles {
-                panel: Panel::Commits,
-                hash: "c1".into(),
-                reload: false,
-            }]
+            [Effect::Core(Command::LoadCommitFiles {
+                id: 1,
+                hash: "c1".into()
+            })]
         );
-        let effects = app.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "c1".into(),
-            reload: false,
-            result: Ok(changes(
+        let effects = files_read(
+            &mut app,
+            "c1",
+            Ok(changes(
                 "c2",
                 vec![file(b"M ", "dir/changed"), file(b"A ", "added")],
             )),
-        });
+        );
         assert_eq!(app.panel_title(Panel::Commits), "Commit files");
         let in_c1 = Source::CommitFile {
             hash: "c1".into(),
@@ -16705,13 +16724,17 @@ diff --git a/file1 b/file1
         key(&mut app, "4");
         key(&mut app, "<enter>");
         key(&mut app, "j");
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "c0".into(),
-            reload: false,
-            result: Ok(changes("c1", vec![file(b"M ", "a")])),
-        });
+        files_read(&mut app, "c0", Ok(changes("c1", vec![file(b"M ", "a")])));
         assert!(app.commit_files.is_none());
+    }
+
+    /// Answers the last request for a commit's files, those of `hash`.
+    fn files_read(app: &mut App, hash: &str, result: Result<CommitChanges, String>) -> Vec<Effect> {
+        app.update(Message::Core(Event::CommitFilesLoaded {
+            id: app.asked_files.last_id,
+            hash: hash.into(),
+            result,
+        }))
     }
 
     /// The files of a commit with first parent `parent`.
@@ -18857,15 +18880,14 @@ diff --git a/file1 b/file1
         key(&mut app, "4");
         let open = |app: &mut App, hash: &str, parent: &str| {
             key(app, "<enter>");
-            app.update(Message::CommitFilesLoaded {
-                panel: Panel::Commits,
-                hash: hash.into(),
-                reload: false,
-                result: Ok(changes(
+            files_read(
+                app,
+                hash,
+                Ok(changes(
                     parent,
                     vec![file(b"M ", "app/a"), file(b"M ", "lib/b")],
                 )),
-            })
+            )
         };
         assert!(open(&mut app, "c0", "c1").contains(&asks_for_order(Some("c1"), "c0")));
         key(&mut app, "j");
@@ -20038,11 +20060,8 @@ diff --git a/file1 b/file1
             op: RebaseOp::Step(Operation::Merge, OperationStep::Continue),
             result: conflicts(Operation::Merge),
         }));
-        app.update(Message::CommitMessageLoaded {
-            hash: "gone".into(),
-            then: MessageFor::Reword,
-            result: Ok("message".into()),
-        });
+        app.asked_messages.ask(MessageFor::Reword);
+        message_read(&mut app, "gone", "message");
         app.update(Message::Core(Event::CredentialRequested(credential)));
         assert_eq!(app.popup, opened);
 
@@ -20946,18 +20965,16 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::LoadCommitFiles {
-                panel: Panel::Branches,
-                hash: "f0".into(),
-                reload: false,
-            }]
+            [Effect::Core(Command::LoadCommitFiles {
+                id: 1,
+                hash: "f0".into()
+            })]
         );
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Branches,
-            hash: "f0".into(),
-            reload: false,
-            result: Ok(changes("f1", vec![file(b"A ", "added")])),
-        });
+        files_read(
+            &mut app,
+            "f0",
+            Ok(changes("f1", vec![file(b"A ", "added")])),
+        );
         assert_eq!(app.view(Panel::Branches), View::CommitFiles);
         assert_eq!(app.view(Panel::Commits), View::Commits, "the commits stay");
         assert_eq!(app.pane_title(PaneId::Main), "Patch");
@@ -21046,12 +21063,12 @@ diff --git a/file1 b/file1
             Some((50, 51 - height)),
             "what is selected stays in view"
         );
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Branches,
-            hash: "l0".into(),
-            reload: false,
-            result: Ok(changes("base", vec![file(b"A ", "added")])),
-        });
+        key(&mut app, "<enter>");
+        files_read(
+            &mut app,
+            "l0",
+            Ok(changes("base", vec![file(b"A ", "added")])),
+        );
         assert_eq!(app.view(Panel::Branches), View::CommitFiles);
         load(&mut app, true, &long, &["l0"]);
         assert_eq!(offset(&app), Some((50, 51 - height)), "below its files");
@@ -23691,12 +23708,37 @@ diff --git a/file1 b/file1
         vec![rebasing(op)]
     }
 
-    fn load_message(app: &mut App, hash: &str, then: MessageFor, message: &str) {
-        app.update(Message::CommitMessageLoaded {
+    /// Answers the last request for a commit's message, that of `hash`.
+    fn message_read(app: &mut App, hash: &str, message: &str) {
+        app.update(Message::Core(Event::CommitMessageLoaded {
+            id: app.asked_messages.last_id,
             hash: hash.into(),
-            then,
             result: Ok(message.into()),
-        });
+        }));
+    }
+
+    #[test]
+    fn opens_the_popup_each_message_was_asked_for_whichever_is_read_first() {
+        let mut app = commits_panel(3);
+        let reword = key(&mut app, "r");
+        key(&mut app, "F");
+        let amend = key(&mut app, "r");
+        let mut read = |effects: &[Effect]| {
+            let [Effect::Core(Command::LoadCommitMessage { id, hash })] = effects else {
+                panic!("expected a message to be read: {effects:?}");
+            };
+            app.update(Message::Core(Event::CommitMessageLoaded {
+                id: *id,
+                hash: hash.clone(),
+                result: Ok("subject".into()),
+            }));
+            let (title, _) = commit_popup(&app).map(CommitMessage::titles)?;
+            key(&mut app, "<esc>");
+            Some(title)
+        };
+        assert_eq!(read(&amend), Some("Create \"amend!\" commit"));
+        assert_eq!(read(&reword), Some("Reword commit"));
+        assert_eq!(read(&reword), None, "answered already");
     }
 
     #[test]
@@ -23705,12 +23747,12 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "r"),
-            [Effect::LoadCommitMessage {
-                hash: "c1".into(),
-                then: MessageFor::Reword
-            }]
+            [Effect::Core(Command::LoadCommitMessage {
+                id: 1,
+                hash: "c1".into()
+            })]
         );
-        load_message(&mut app, "c1", MessageFor::Reword, "subject\n\nbody\nmore");
+        message_read(&mut app, "c1", "subject\n\nbody\nmore");
         let Some(popup) = commit_popup(&app) else {
             panic!("expected the message to edit");
         };
@@ -23726,7 +23768,8 @@ diff --git a/file1 b/file1
             })
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Rewording"));
-        load_message(&mut app, "c0", MessageFor::Reword, "head");
+        app.asked_messages.ask(MessageFor::Reword);
+        message_read(&mut app, "c0", "head");
         assert_eq!(
             key(&mut app, "<enter>"),
             rebase_effect(RebaseOp::Reword {
@@ -23906,7 +23949,7 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert!(matches!(
             &key(&mut app, "r")[..],
-            [Effect::LoadCommitMessage { .. }]
+            [Effect::Core(Command::LoadCommitMessage { .. })]
         ));
         key(&mut app, "j");
         assert_eq!(key(&mut app, "r"), []);
@@ -24417,21 +24460,12 @@ diff --git a/file1 b/file1
         key(&mut app, "F");
         assert_eq!(
             key(&mut app, "r"),
-            [Effect::LoadCommitMessage {
-                hash: "c1".into(),
-                then: MessageFor::Amend {
-                    with_changes: false
-                }
-            }]
+            [Effect::Core(Command::LoadCommitMessage {
+                id: 1,
+                hash: "c1".into()
+            })]
         );
-        load_message(
-            &mut app,
-            "c1",
-            MessageFor::Amend {
-                with_changes: false,
-            },
-            "old subject",
-        );
+        message_read(&mut app, "c1", "old subject");
         assert_eq!(
             commit_popup(&app).map(CommitMessage::titles),
             Some(("Create \"amend!\" commit", "Commit description"))
@@ -25498,15 +25532,14 @@ index 1111111..2222222 100644
         let mut app = commits_panel(3);
         key(&mut app, "j");
         key(&mut app, "<enter>");
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "c1".into(),
-            reload: false,
-            result: Ok(changes(
+        files_read(
+            &mut app,
+            "c1",
+            Ok(changes(
                 "c2",
                 vec![file(b"M ", "file1"), file(b"M ", "file2")],
             )),
-        });
+        );
         key(&mut app, "j");
         app
     }
@@ -25540,19 +25573,13 @@ index 1111111..2222222 100644
         let mut app = commit_files_app();
         let amended = [("c1", "new1")];
         let effects = refresh_commits(&mut app, &["new0", "moved", "new1", "c2"], &amended);
-        let reload = Effect::LoadCommitFiles {
-            panel: Panel::Commits,
+        let reload = Effect::Core(Command::LoadCommitFiles {
+            id: 2,
             hash: "new1".into(),
-            reload: true,
-        };
+        });
         assert!(effects.contains(&reload), "{effects:?}");
-        let loaded = || Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "new1".into(),
-            reload: true,
-            result: Ok(changes("c2", vec![file(b"M ", "file2")])),
-        };
-        app.update(loaded());
+        let files = || Ok(changes("c2", vec![file(b"M ", "file2")]));
+        files_read(&mut app, "new1", files());
         let shown = |app: &App| {
             app.commit_files
                 .as_ref()
@@ -25563,15 +25590,17 @@ index 1111111..2222222 100644
 
         refresh_commits(&mut app, &["unrelated"], &amended);
         assert_eq!(shown(&app), Some(("new1".into(), 1)), "dropped");
+        refresh_commits(&mut app, &["newer1"], &[("new1", "newer1")]);
         key(&mut app, "<esc>");
-        app.update(loaded());
+        files_read(&mut app, "newer1", files());
         assert_eq!(shown(&app), None, "closed meanwhile");
     }
 
     #[test]
     fn takes_no_other_commit_for_the_one_whose_files_are_shown() {
         let refused = |app: &mut App, effects: &[Effect]| {
-            let loads = |effect: &Effect| matches!(effect, Effect::LoadCommitFiles { .. });
+            let loads =
+                |effect: &Effect| matches!(effect, Effect::Core(Command::LoadCommitFiles { .. }));
             assert!(!effects.iter().any(loads), "{effects:?}");
             assert_eq!(key(app, "d"), []);
             assert_eq!(app.popup, None);
@@ -25606,33 +25635,26 @@ index 1111111..2222222 100644
         let mut app = commit_files_app();
         let amended = [("new1", "newer1"), ("c1", "new1")];
         let become_ = |app: &mut App, hash: &str| refresh_commits(app, &[hash], &amended);
-        let reloads = |hash: &str| Effect::LoadCommitFiles {
-            panel: Panel::Commits,
-            hash: hash.into(),
-            reload: true,
+        let reloads = |id, hash: &str| {
+            let hash = hash.into();
+            Effect::Core(Command::LoadCommitFiles { id, hash })
         };
-        assert!(become_(&mut app, "new1").contains(&reloads("new1")));
-        assert!(become_(&mut app, "newer1").contains(&reloads("newer1")));
-        let mut read = |hash: &str, result| {
-            app.update(Message::CommitFilesLoaded {
-                panel: Panel::Commits,
-                hash: hash.into(),
-                reload: true,
-                result,
-            });
+        assert!(become_(&mut app, "new1").contains(&reloads(2, "new1")));
+        assert!(become_(&mut app, "newer1").contains(&reloads(3, "newer1")));
+        let mut read = |id, hash: &str, result| {
+            let hash = hash.into();
+            app.update(Message::Core(Event::CommitFilesLoaded { id, hash, result }));
             app.commit_files.as_ref().map(|shown| shown.hash.clone())
         };
         let files = || Ok(changes("c2", vec![file(b"M ", "file1")]));
-        assert_eq!(read("new1", files()), Some("c1".into()), "out of date");
-        assert_eq!(read("newer1", Err("failed".into())), Some("c1".into()));
-        assert!(become_(&mut app, "newer1").contains(&reloads("newer1")));
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "newer1".into(),
-            reload: true,
-            result: files(),
-        });
-        assert!(become_(&mut app, "c1").contains(&reloads("c1")), "undone");
+        assert_eq!(read(2, "new1", files()), Some("c1".into()), "out of date");
+        assert_eq!(read(3, "newer1", Err("failed".into())), Some("c1".into()));
+        assert!(become_(&mut app, "newer1").contains(&reloads(4, "newer1")));
+        files_read(&mut app, "newer1", files());
+        assert!(
+            become_(&mut app, "c1").contains(&reloads(5, "c1")),
+            "undone"
+        );
     }
 
     #[test]
@@ -25643,12 +25665,7 @@ index 1111111..2222222 100644
             refresh_commits(&mut app, &["new1"], &[("c1", "new1")]);
             let mut rewritten = changes("c2", vec![file(b"M ", "file1")]);
             rewritten.versions.insert("file1".into(), version.into());
-            app.update(Message::CommitFilesLoaded {
-                panel: Panel::Commits,
-                hash: "new1".into(),
-                reload: true,
-                result: Ok(rewritten),
-            });
+            files_read(&mut app, "new1", Ok(rewritten));
             let patch = app.patch.as_ref().map(|patch| patch.commit.as_str());
             assert_eq!(patch, commit, "{version}");
             assert_eq!(app.notice.is_some(), commit.is_none());
@@ -25781,12 +25798,7 @@ index 1111111..2222222 100644
             previous_path: Some("from".into()),
             ..file(b"R ", "to")
         };
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "c1".into(),
-            reload: false,
-            result: Ok(changes("c2", vec![renamed])),
-        });
+        files_read(&mut app, "c1", Ok(changes("c2", vec![renamed])));
         key(&mut app, "d");
         assert_eq!(
             key(&mut app, "<enter>"),
@@ -25852,12 +25864,11 @@ index 1111111..2222222 100644
         let mut app = app_with_stash();
         key(&mut app, "5");
         key(&mut app, "<enter>");
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Stash,
-            hash: "On main: newest-hash".into(),
-            reload: false,
-            result: Ok(changes("c0", vec![file(b"M ", "file1")])),
-        });
+        files_read(
+            &mut app,
+            "On main: newest-hash",
+            Ok(changes("c0", vec![file(b"M ", "file1")])),
+        );
         assert_eq!(refused(&mut app), local);
     }
 
@@ -25985,12 +25996,7 @@ index 1111111..2222222 100644
             result: Ok(vec![git_commit("f1", &[])].into()),
         }));
         key(&mut app, "<enter>");
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Branches,
-            hash: "f1".into(),
-            reload: false,
-            result: Ok(changes("f0", vec![file(b"M ", "a")])),
-        });
+        files_read(&mut app, "f1", Ok(changes("f0", vec![file(b"M ", "a")])));
         assert_eq!(
             key(&mut app, "e"),
             [Effect::Edit {
@@ -26179,21 +26185,19 @@ index 1111111..2222222 100644
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::LoadCommitFiles {
-                panel: Panel::Commits,
-                hash: "c1".into(),
-                reload: false,
-            }]
+            [Effect::Core(Command::LoadCommitFiles {
+                id: 1,
+                hash: "c1".into()
+            })]
         );
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "c1".into(),
-            reload: false,
-            result: Ok(CommitChanges {
+        files_read(
+            &mut app,
+            "c1",
+            Ok(CommitChanges {
                 parent: None,
                 ..changes("", vec![file(b"A ", "file1")])
             }),
-        });
+        );
         assert_eq!(app.view(Panel::Commits), View::CommitFiles);
         key(&mut app, "j");
         key(&mut app, "<space>");
@@ -26212,18 +26216,16 @@ index 1111111..2222222 100644
         let stash = "On main: newest-hash".to_owned();
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::LoadCommitFiles {
-                panel: Panel::Stash,
-                hash: stash.clone(),
-                reload: false,
-            }]
+            [Effect::Core(Command::LoadCommitFiles {
+                id: 1,
+                hash: stash.clone()
+            })]
         );
-        let effects = app.update(Message::CommitFilesLoaded {
-            panel: Panel::Stash,
-            hash: stash.clone(),
-            reload: false,
-            result: Ok(changes("c0", vec![file(b"M ", "file1")])),
-        });
+        let effects = files_read(
+            &mut app,
+            &stash,
+            Ok(changes("c0", vec![file(b"M ", "file1")])),
+        );
         assert_eq!(app.view(Panel::Stash), View::CommitFiles);
         assert_eq!(
             commit_file_render(&effects),
@@ -26295,12 +26297,7 @@ index 1111111..2222222 100644
         );
         key(&mut app, "<esc>");
         key(&mut app, "<enter>");
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "c1".into(),
-            reload: false,
-            result: Ok(changes("c2", Vec::new())),
-        });
+        files_read(&mut app, "c1", Ok(changes("c2", Vec::new())));
         assert_eq!(hint_names(&app), ["Exit subview"]);
         assert_eq!(key(&mut app, "e"), []);
         assert_eq!(app.notice, None, "there is no directory to refuse to edit");
@@ -26918,12 +26915,8 @@ index 1111111..2222222 100644
         let (mut app, _) = app_with(files.clone());
         let mut commit = app_with_commits(3, None);
         key(&mut commit, "4");
-        commit.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "c0".into(),
-            reload: false,
-            result: Ok(changes("c1", files)),
-        });
+        key(&mut commit, "<enter>");
+        files_read(&mut commit, "c0", Ok(changes("c1", files)));
         for app in [&mut app, &mut commit] {
             let selected = |app: &App| {
                 let (tree, list) = app.tree(app.view(app.focused))?;
@@ -27063,17 +27056,16 @@ index 1111111..2222222 100644
     fn acts_only_on_the_files_of_a_commit_a_filter_shows() {
         let mut app = commits_panel(3);
         key(&mut app, "<enter>");
-        app.update(Message::CommitFilesLoaded {
-            panel: Panel::Commits,
-            hash: "c0".into(),
-            reload: false,
-            result: Ok(changes(
+        files_read(
+            &mut app,
+            "c0",
+            Ok(changes(
                 "c1",
                 ["dir/apple", "dir/banana", "orange"]
                     .map(|path| file(b"M ", path))
                     .to_vec(),
             )),
-        });
+        );
         search_for(&mut app, "apple");
         assert_eq!(file_rows(&app), ["dir", "dir/apple"]);
         assert_eq!(key(&mut app, "c"), []);

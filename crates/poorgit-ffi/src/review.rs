@@ -581,6 +581,7 @@ mod tests {
         let state = Mutex::new(BridgeState::new(Forges::none(), true));
         lock(&state).files_wanted = Some(FilesWanted::Commit("b".into()));
         let loaded = Event::CommitFilesLoaded {
+            id: 0,
             hash: "b".into(),
             result: Ok(CommitChanges {
                 parent: None,
@@ -690,6 +691,7 @@ mod tests {
             _ => Err("no files".to_owned()),
         };
         assert!(has_counts(Event::CommitFilesLoaded {
+            id: 0,
             hash: "head".into(),
             result: Ok(CommitChanges {
                 parent: Some("start".into()),
