@@ -1033,10 +1033,7 @@ impl Question {
 
     fn waits_as(&self, waiting: &Waiting) -> bool {
         match waiting {
-            Waiting::Popup(popup) => self.is_asked_by(popup),
-            Waiting::Losing { then, .. } => {
-                matches!(&self.popup, Popup::Confirm { then: asking, .. } if asking == &**then)
-            }
+            Waiting::Popup(popup) | Waiting::Losing { popup, .. } => self.is_asked_by(popup),
             Waiting::Plan(_) => false,
         }
     }
@@ -1046,9 +1043,9 @@ impl Question {
 #[derive(Debug, PartialEq, Eq)]
 enum Waiting {
     Popup(Box<Popup>),
-    /// Asks before `then` loses what it does, if `head` is still what is checked out.
+    /// Asks before losing something, if `head` is still what is checked out.
     Losing {
-        then: Box<Confirmed>,
+        popup: Box<Popup>,
         head: Option<Head>,
     },
     /// Works a menu out again, as what it offers may have changed while it waited.
@@ -1059,8 +1056,6 @@ enum Waiting {
 #[derive(Debug)]
 struct Syncing {
     op: SyncOp,
-    /// The id of its status.
-    status: u64,
     /// Whether another change was sent since, so that it could do more if it were sent again.
     changed_since: bool,
 }
@@ -1423,25 +1418,15 @@ impl App {
                 && !waiting.iter().any(|waiting| question.waits_as(waiting))
         });
         for question in closed.map(|question| question.id).chain(self.asked.take()) {
-            let answer = effects.iter_mut().find_map(|effect| match effect {
-                Effect::Core(command @ Command::Change(_)) if typed => Some(command),
+            let position = effects
+                .iter()
+                .position(|effect| typed && matches!(effect, Effect::Core(Command::Change(_))));
+            let index = position.unwrap_or(effects.len());
+            let change = match position.map(|index| effects.remove(index)) {
+                Some(Effect::Core(Command::Change(change))) => Some(change),
                 _ => None,
-            });
-            match answer {
-                Some(command) => {
-                    let sent = std::mem::replace(command, Command::Refresh);
-                    if let Command::Change(change) = sent {
-                        *command = Command::Answer {
-                            question,
-                            change: Some(change),
-                        };
-                    }
-                }
-                None => effects.push(Effect::Core(Command::Answer {
-                    question,
-                    change: None,
-                })),
-            }
+            };
+            effects.insert(index, Effect::Core(Command::Answer { question, change }));
         }
     }
 
@@ -1765,7 +1750,7 @@ impl App {
             }
             Message::Core(Event::Discarded { op, result }) => return self.discarded(op, result),
             Message::Core(Event::TagDone { op, result }) => {
-                self.stop_tag_status(&op);
+                self.stop_status(tag_status(&op));
                 if let Err(error) = result {
                     self.alert(error);
                 }
@@ -1862,7 +1847,7 @@ impl App {
                 | Event::UncommittedFilesOrdered(_),
             ) => {}
             Message::Core(Event::Committed { op, result }) => {
-                self.stop_commit_status(&op);
+                self.stop_status(commit_status(&op).map(in_footer));
                 match result {
                     Ok(()) => self.preserved_message = (String::new(), String::new()),
                     Err(error) => {
@@ -2012,27 +1997,24 @@ impl App {
     /// Lets go of what waits for changes that will not be made, and says which they were.
     fn cancelled(&mut self, cancelled: &Cancelled) {
         for change in &cancelled.changes {
+            self.stop_status(change_status(change));
             match change {
                 Change::Stage(_)
                 | Change::StageEntities { .. }
                 | Change::ToggleStaged(_)
                 | Change::MergeFile { .. }
-                | Change::ResolveConflict { .. } => self.carry_on = None,
+                | Change::ResolveConflict { .. }
+                | Change::Discard { .. } => self.carry_on = None,
                 Change::StageAll => self.commit_once_staged = None,
-                Change::Discard { op, .. } => {
-                    self.stop_discard_status(op);
-                    self.carry_on = None;
-                }
-                Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => {
-                    self.stop_branch_status(op);
-                }
-                Change::Rebase { op, .. } => self.stop_rebase_status(op),
-                Change::Sync(op) => self.stop_sync_status(op),
-                Change::Stash { op, .. } => self.statuses.stop(stash_status(op)),
-                Change::Tag(op) => self.stop_tag_status(op),
-                Change::Commit(op) => self.stop_commit_status(op),
-                Change::Undo { redo, .. } => self.statuses.stop(undo_status(*redo)),
-                Change::AddWorktree { .. }
+                Change::Sync(op) => self.forget_sync(op),
+                Change::Branch(_)
+                | Change::Checkout(_)
+                | Change::Rebase { .. }
+                | Change::Stash { .. }
+                | Change::Tag(_)
+                | Change::Commit(_)
+                | Change::Undo { .. }
+                | Change::AddWorktree { .. }
                 | Change::WriteFile { .. }
                 | Change::Remote(_)
                 | Change::SetGithubBaseRemote(_) => {}
@@ -2047,46 +2029,23 @@ impl App {
         }
     }
 
-    fn stop_branch_status(&mut self, op: &BranchOp) {
-        match op {
-            BranchOp::Checkout(_)
-            | BranchOp::CheckoutPrevious
-            | BranchOp::CheckoutRemote(_)
-            | BranchOp::Create { .. } => self.statuses.stop(CHECKING_OUT),
-            BranchOp::Delete(deletion) => {
-                self.statuses.stop_on(DELETING, &deletion_items(deletion));
-            }
-            BranchOp::Rename { .. } | BranchOp::SetUpstream { .. } | BranchOp::UnsetUpstream(_) => {
-            }
+    /// Sends `change`, showing its status until `stop_status` is called with it.
+    fn send_change(&mut self, change: Change) -> Vec<Effect> {
+        if let Some((status, items)) = change_status(&change) {
+            self.start_on(status, items);
+        }
+        vec![Effect::Core(Command::Change(change))]
+    }
+
+    fn stop_status(&mut self, status: Option<(&str, Vec<Item>)>) {
+        if let Some((status, items)) = status {
+            self.statuses.stop_on(status, &items);
         }
     }
 
-    fn stop_commit_status(&mut self, op: &CommitOp) {
-        if let Some(status) = commit_status(op) {
-            self.statuses.stop(status);
-        }
-    }
-
-    fn stop_discard_status(&mut self, op: &DiscardOp) {
-        match op {
-            DiscardOp::Reset(_) => self.statuses.stop(RESETTING),
-            DiscardOp::Worktree(path) => self
-                .statuses
-                .stop_on(DELETING, &[Item::Worktree(path.clone())]),
-            _ => {}
-        }
-    }
-
-    fn stop_rebase_status(&mut self, op: &RebaseOp) {
-        if let Some(status) = rebase_status(op) {
-            self.statuses.stop(status);
-        }
-    }
-
-    fn stop_sync_status(&mut self, op: &SyncOp) {
+    fn forget_sync(&mut self, op: &SyncOp) {
         if let Some(index) = self.syncing.iter().position(|syncing| syncing.op == *op) {
-            let Syncing { status, .. } = self.syncing.remove(index);
-            self.statuses.expire(status);
+            self.syncing.remove(index);
         }
     }
 
@@ -2102,7 +2061,7 @@ impl App {
             ..
         }) = &mut self.popup
         {
-            *prompt = leaving_prompt(self.statuses.queued_changes());
+            *prompt = leaving_prompt(waiting);
         }
         let height = popup_height(self.body_area());
         if let Some(Popup::Menu(menu)) = &mut self.popup
@@ -2111,43 +2070,16 @@ impl App {
             let shown = std::mem::take(&mut menu.items.items);
             menu.items.set(queue_items(&self.unfinished, shown), height);
         }
-        let mut syncing: Vec<_> = self.syncing.iter().collect();
-        for sent in waiting.iter().rev() {
-            match &*sent.change {
-                Change::Sync(op) => {
-                    // Newest first, as an older one just like it may be under way.
-                    if let Some(index) = syncing.iter().rposition(|syncing| syncing.op == *op) {
-                        let syncing = syncing.remove(index);
-                        self.statuses.mark_queued(syncing.status);
-                    }
-                }
-                Change::Branch(BranchOp::Delete(deletion)) => self
-                    .statuses
-                    .mark_queued_on(DELETING, &deletion_items(deletion)),
-                Change::Branch(BranchOp::Checkout(name))
-                | Change::Checkout(Checkout {
-                    op: BranchOp::Checkout(name),
-                    ..
-                }) => self
-                    .statuses
-                    .mark_queued_on(CHECKING_OUT, &[Item::Branch(name.clone())]),
-                Change::Tag(TagOp::Delete(name)) => self
-                    .statuses
-                    .mark_queued_on(DELETING, &[Item::Tag(name.clone())]),
-                Change::Discard {
-                    op: DiscardOp::Worktree(path),
-                    ..
-                } => self
-                    .statuses
-                    .mark_queued_on(DELETING, &[Item::Worktree(path.clone())]),
-                _ => {}
+        for sent in waiting {
+            if let Some((status, items)) = change_status(&sent.change) {
+                self.statuses.mark_queued_on(status, &items);
             }
         }
     }
 
     /// Leaves the repository, asking first if that would drop changes that wait.
     fn leave(&mut self, leaving: Leaving) -> Vec<Effect> {
-        let waiting = self.statuses.queued_changes();
+        let waiting = &self.unfinished.waiting;
         if !waiting.is_empty() {
             let title = match leaving {
                 Leaving::Quit => "Quit",
@@ -2178,12 +2110,7 @@ impl App {
         if items.is_empty() {
             return self.refuse("Nothing is running or queued");
         }
-        self.open(Popup::Menu(Menu {
-            title: QUEUE_MENU.into(),
-            items: items.into(),
-            left: 0,
-            filters_as_typed: false,
-        }));
+        self.open_items_menu(QUEUE_MENU, items);
         vec![]
     }
 
@@ -2201,14 +2128,9 @@ impl App {
         }
     }
 
-    fn stop_tag_status(&mut self, op: &TagOp) {
-        if let TagOp::Delete(name) = op {
-            self.statuses.stop_on(DELETING, &[Item::Tag(name.clone())]);
-        }
-    }
-
     fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
-        self.stop_sync_status(&op);
+        self.stop_status(Some(sync_status(&op)));
+        self.forget_sync(&op);
         // As lazygit's `PostFetchRefresh`, whatever the sync did.
         self.pull_requests.want();
         self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
@@ -2248,7 +2170,7 @@ impl App {
         op: DiscardOp,
         result: Result<Vec<DiscardLoss>, String>,
     ) -> Vec<Effect> {
-        self.stop_discard_status(&op);
+        self.stop_status(discard_status(&op));
         match result {
             Ok(losses) if losses.is_empty() => {
                 if let DiscardOp::Files { files, .. } = &op {
@@ -2368,7 +2290,7 @@ impl App {
     }
 
     fn branch_done(&mut self, op: BranchOp, result: Result<(), BranchFailure>) -> Vec<Effect> {
-        self.stop_branch_status(&op);
+        self.stop_status(branch_status(&op));
         match (result, op) {
             (
                 Ok(()),
@@ -2465,7 +2387,7 @@ impl App {
     }
 
     fn rebased(&mut self, op: RebaseOp, result: Result<(), RebaseFailure>) -> Vec<Effect> {
-        self.stop_rebase_status(&op);
+        self.stop_status(rebase_status(&op).map(in_footer));
         if let Err(RebaseFailure::WouldLose(accepted)) = result {
             self.confirm_losing(Confirmed::LosingRebase {
                 op,
@@ -2514,9 +2436,8 @@ impl App {
         match result {
             Ok(()) => {
                 if let RebaseOp::RewordInEditor { base, hash } = op {
-                    return vec![Effect::Core(Command::Change(Change::Commit(
-                        CommitOp::RewordInEditor { base, hash },
-                    )))];
+                    return self
+                        .send_change(Change::Commit(CommitOp::RewordInEditor { base, hash }));
                 }
                 // Its todos are there to be changed.
                 if let RebaseOp::Onto(rebase) = &op
@@ -4109,13 +4030,13 @@ impl App {
                 if let Some(commit_files) = &self.commit_files
                     && let Some(row) = commit_files.files.rows().get(commit_files.list.selected)
                 {
-                    return vec![Effect::Core(Command::Change(Change::Discard {
+                    return self.send_change(Change::Discard {
                         op: DiscardOp::Checkout {
                             hash: commit_files.hash.clone(),
                             path: row.node.path().to_owned(),
                         },
                         accepted: Vec::new(),
-                    }))];
+                    });
                 }
             }
             Action::DiscardCommitFiles => self.confirm_discarding_commit_files(),
@@ -5568,9 +5489,9 @@ impl App {
         // As lazygit's `SanitizedBranchName`.
         let name = text.trim().replace(' ', "-");
         match then {
-            Prompted::NewBranch { base } => vec![Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Create { name, base },
-            )))],
+            Prompted::NewBranch { base } => {
+                self.send_change(Change::Branch(BranchOp::Create { name, base }))
+            }
             Prompted::CheckoutByName => {
                 let name = text.trim();
                 let op = match name.split_once('/') {
@@ -5593,9 +5514,7 @@ impl App {
                 self.start_rebase(RebaseOp::AmendAttribute { target, attribute })
             }
             Prompted::RenameBranch { from } => {
-                vec![Effect::Core(Command::Change(Change::Branch(
-                    BranchOp::Rename { from, to: name },
-                )))]
+                self.send_change(Change::Branch(BranchOp::Rename { from, to: name }))
             }
             Prompted::PushUpstream { branch } => match parse_upstream(text) {
                 Some(upstream) => self.sync(SyncOp::Push {
@@ -5606,9 +5525,9 @@ impl App {
                 None => self.invalid_upstream(),
             },
             Prompted::SetUpstream { branch } => match parse_upstream(text) {
-                Some(upstream) => vec![Effect::Core(Command::Change(Change::Branch(
-                    BranchOp::SetUpstream { branch, upstream },
-                )))],
+                Some(upstream) => {
+                    self.send_change(Change::Branch(BranchOp::SetUpstream { branch, upstream }))
+                }
                 None => self.invalid_upstream(),
             },
             Prompted::PushTag { tag } => match text.trim() {
@@ -5673,13 +5592,11 @@ impl App {
                 self.ask(prompt, &path, Prompted::NewWorktreePath { base, branch });
                 vec![]
             }
-            Prompted::NewWorktreePath { base, branch } => {
-                vec![Effect::Core(Command::Change(Change::AddWorktree {
-                    path: text.trim().to_owned(),
-                    base,
-                    branch,
-                }))]
-            }
+            Prompted::NewWorktreePath { base, branch } => self.send_change(Change::AddWorktree {
+                path: text.trim().to_owned(),
+                base,
+                branch,
+            }),
             Prompted::Stash(kind) => self.change_stash(StashOp::Push {
                 kind,
                 message: text.to_owned(),
@@ -5694,12 +5611,10 @@ impl App {
                 );
                 vec![]
             }
-            Prompted::NewRemoteUrl { name } => vec![Effect::Core(Command::Change(Change::Remote(
-                RemoteOp::Add {
-                    name,
-                    url: text.trim().to_owned(),
-                },
-            )))],
+            Prompted::NewRemoteUrl { name } => self.send_change(Change::Remote(RemoteOp::Add {
+                name,
+                url: text.trim().to_owned(),
+            })),
             Prompted::EditRemoteName { name } => {
                 let url = self
                     .remote(&name)
@@ -5716,13 +5631,11 @@ impl App {
                 vec![]
             }
             Prompted::EditRemoteUrl { name, new_name } => {
-                vec![Effect::Core(Command::Change(Change::Remote(
-                    RemoteOp::Edit {
-                        name,
-                        new_name,
-                        url: text.trim().to_owned(),
-                    },
-                )))]
+                self.send_change(Change::Remote(RemoteOp::Edit {
+                    name,
+                    new_name,
+                    url: text.trim().to_owned(),
+                }))
             }
             Prompted::RenameStash { hash } => self.change_stash(StashOp::Rename {
                 hash,
@@ -6395,15 +6308,19 @@ impl App {
         {
             match waiting {
                 Waiting::Popup(popup) => self.show(*popup),
-                Waiting::Losing { then, head } if head == self.head => {
-                    self.popup = Some(losing_popup(*then));
+                Waiting::Losing { popup, head } if head == self.head => {
+                    self.popup = Some(*popup);
                 }
-                Waiting::Losing { then, .. } => {
+                Waiting::Losing { popup, .. } => {
                     self.notice = Some(
                         "Nothing was discarded, as something else has been checked out since"
                             .into(),
                     );
-                    if let Confirmed::LosingRebase { op, .. } = *then {
+                    if let Popup::Confirm {
+                        then: Confirmed::LosingRebase { op, .. },
+                        ..
+                    } = *popup
+                    {
                         self.reopen_message(op);
                     }
                 }
@@ -6543,21 +6460,22 @@ impl App {
         title: impl Into<String>,
         items: impl IntoIterator<Item = (impl Into<String>, Option<char>, Chosen)>,
     ) {
+        let items = items.into_iter().map(|(label, key, then)| MenuItem {
+            label: label.into(),
+            keys: key
+                .map(|char| Key::new(KeyCode::Char(char)))
+                .into_iter()
+                .collect(),
+            then,
+            section: None,
+        });
+        self.open_items_menu(title, items.collect());
+    }
+
+    fn open_items_menu(&mut self, title: impl Into<String>, items: Vec<MenuItem>) {
         self.open(Popup::Menu(Menu {
             title: title.into(),
-            items: items
-                .into_iter()
-                .map(|(label, key, then)| MenuItem {
-                    label: label.into(),
-                    keys: key
-                        .map(|char| Key::new(KeyCode::Char(char)))
-                        .into_iter()
-                        .collect(),
-                    then,
-                    section: None,
-                })
-                .collect::<Vec<_>>()
-                .into(),
+            items: items.into(),
             left: 0,
             filters_as_typed: false,
         }));
@@ -6642,10 +6560,7 @@ impl App {
         };
         merge.scroll_to_selection(page);
         let resolved = !merge.picker.has_conflicts();
-        let mut effects = vec![Effect::Core(Command::Change(Change::WriteFile {
-            path,
-            content,
-        }))];
+        let mut effects = self.send_change(Change::WriteFile { path, content });
         // As lazygit, the last conflict resolved goes back to the files.
         if resolved {
             effects.extend(self.leave_main());
@@ -7468,9 +7383,7 @@ impl App {
             return self.refuse(COMMIT_GONE);
         };
         if self.is_head(index) {
-            return vec![Effect::Core(Command::Change(Change::Commit(
-                CommitOp::RewordHeadInEditor,
-            )))];
+            return self.send_change(Change::Commit(CommitOp::RewordHeadInEditor));
         }
         match self.rebase_base(index + 1) {
             Ok(base) => self.start_rebase(RebaseOp::RewordInEditor { base, hash }),
@@ -7799,14 +7712,7 @@ impl App {
         accepted: Vec<DiscardLoss>,
         head: Option<String>,
     ) -> Vec<Effect> {
-        if let Some(status) = rebase_status(&op) {
-            self.statuses.start(status);
-        }
-        vec![Effect::Core(Command::Change(Change::Rebase {
-            op,
-            accepted,
-            head,
-        }))]
+        self.send_change(Change::Rebase { op, accepted, head })
     }
 
     /// lazygit's tag prompt: the commit message panel naming a tag of `at`, or of `HEAD`.
@@ -7824,11 +7730,7 @@ impl App {
 
     /// Does `op`, which asks first if it would lose more than is `accepted`.
     fn change_stash_losing(&mut self, op: StashOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
-        self.statuses.start(stash_status(&op));
-        vec![Effect::Core(Command::Change(Change::Stash {
-            op,
-            accepted,
-        }))]
+        self.send_change(Change::Stash { op, accepted })
     }
 
     /// The mode under way, or the one to reset first, as lazygit's `GetActiveMode`.
@@ -8097,31 +7999,24 @@ impl App {
 
     /// Starts `op`, which asks first if it would lose more than is `accepted`.
     fn discard(&mut self, op: DiscardOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
-        match &op {
-            DiscardOp::Reset(_) => self.statuses.start(RESETTING),
-            DiscardOp::Worktree(path) => {
-                self.start_on(DELETING, vec![Item::Worktree(path.clone())]);
-            }
-            DiscardOp::Lines { ask, .. } if !ask || !accepted.is_empty() => {
-                self.carry_on_from(None);
-            }
-            _ => {}
+        if let DiscardOp::Lines { ask, .. } = &op
+            && (!ask || !accepted.is_empty())
+        {
+            self.carry_on_from(None);
         }
-        vec![Effect::Core(Command::Change(Change::Discard {
-            op,
-            accepted,
-        }))]
+        self.send_change(Change::Discard { op, accepted })
     }
 
     /// Asks before `then` loses what it does.
     fn confirm_losing(&mut self, then: Confirmed) {
+        let popup = losing_popup(then);
         if self.in_use() {
-            self.asks_with(&losing_popup(then.clone()));
+            self.asks_with(&popup);
             let head = self.head.clone();
-            let then = Box::new(then);
-            self.wait(Waiting::Losing { then, head });
+            let popup = Box::new(popup);
+            self.wait(Waiting::Losing { popup, head });
         } else {
-            self.open(losing_popup(then));
+            self.open(popup);
         }
     }
 
@@ -8456,10 +8351,7 @@ impl App {
     /// Deletes branches, with their remote ones as a sync, since that can ask for credentials.
     fn delete(&mut self, deletion: BranchDeletion) -> Vec<Effect> {
         if deletion.upstreams.is_empty() {
-            self.start_on(DELETING, deletion_items(&deletion));
-            vec![Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Delete(deletion),
-            )))]
+            self.send_change(Change::Branch(BranchOp::Delete(deletion)))
         } else {
             self.sync(SyncOp::DeleteBranches(deletion))
         }
@@ -8706,33 +8598,15 @@ impl App {
         if (self.syncing.iter()).any(|syncing| syncing.op == op && !syncing.changed_since) {
             return self.refuse("That is already under way or queued");
         }
-        let items = match &op {
-            SyncOp::Pull { .. } => self
-                .checked_out_branch()
-                .map(|branch| vec![Item::Branch(branch.name.clone())])
-                .unwrap_or_default(),
-            SyncOp::Push { branch, .. } => vec![Item::Branch(branch.clone())],
-            SyncOp::FastForward(branches) => branches.iter().cloned().map(Item::Branch).collect(),
-            SyncOp::FetchRemote(remote) => vec![Item::Remote(remote.clone())],
-            SyncOp::PushTag { tag, .. } => vec![Item::Tag(tag.clone())],
-            SyncOp::DeleteBranches(deletion) => deletion_items(deletion),
-            SyncOp::DeleteRemoteBranches(branches) => branches
-                .iter()
-                .map(|branch| Item::remote_branch(&branch.remote, &branch.branch))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let status = self.start_on(sync_status(&op), items);
         // Only a fetch or a push leaves the others with nothing more to do.
         if !op.can_be_stopped() {
             self.changed_since_syncs();
         }
         self.syncing.push(Syncing {
             op: op.clone(),
-            status,
             changed_since: false,
         });
-        vec![Effect::Core(Command::Change(Change::Sync(op)))]
+        self.send_change(Change::Sync(op))
     }
 
     fn changed_since_syncs(&mut self) {
@@ -8742,8 +8616,8 @@ impl App {
     }
 
     /// Shows `status` on `items` while it is under way, as lazygit's `WithInlineStatus`: if the
-    /// first is in sight as it starts, else in the footer. Returns its id.
-    fn start_on(&mut self, status: &str, items: Vec<Item>) -> u64 {
+    /// first is in sight as it starts, else in the footer.
+    fn start_on(&mut self, status: &str, items: Vec<Item>) {
         let height = self.panel_height(Panel::Branches);
         let in_sight = items.first().is_some_and(|item| match item {
             Item::Branch(name) => {
@@ -8780,18 +8654,12 @@ impl App {
                         .any(|worktree| &worktree.path == path)
             }
         });
-        self.statuses.start_on(status, items, in_sight)
-    }
-
-    /// The status of what is under way on the local branch called `name`.
-    #[cfg(test)]
-    fn branch_operation(&self, name: &str) -> Option<&str> {
-        self.statuses.on(&Item::Branch(name.to_owned()))
+        self.statuses.start_on(status, items, in_sight);
     }
 
     fn stage_all_then(&mut self, commit: Commit) -> Vec<Effect> {
         self.commit_once_staged = Some(commit);
-        vec![Effect::Core(Command::Change(Change::StageAll))]
+        self.send_change(Change::StageAll)
     }
 
     /// Commits as `commit` says, as lazygit's `WithEnsureCommittableFiles` does: with nothing
@@ -8833,18 +8701,11 @@ impl App {
                 )));
                 vec![]
             }
-            Commit::Amend => {
-                self.statuses.start(AMENDING);
-                vec![Effect::Core(Command::Change(Change::Commit(
-                    CommitOp::Amend,
-                )))]
-            }
+            Commit::Amend => self.send_change(Change::Commit(CommitOp::Amend)),
             Commit::InEditor => {
                 // What is written in the editor can't be told apart from what was preserved.
                 self.preserved_message = (String::new(), String::new());
-                vec![Effect::Core(Command::Change(Change::Commit(
-                    CommitOp::InEditor,
-                )))]
+                self.send_change(Change::Commit(CommitOp::InEditor))
             }
             Commit::AmendTo(hash) => {
                 let Some(index) = self.position_of(&hash) else {
@@ -9009,7 +8870,7 @@ impl App {
             Ok(files) if files.is_empty() => vec![],
             Ok(files) => {
                 self.carry_on_from(None);
-                vec![Effect::Core(Command::Change(Change::Stage(files)))]
+                self.send_change(Change::Stage(files))
             }
             Err(error) => {
                 self.notice = Some(error);
@@ -9174,16 +9035,7 @@ impl App {
                 },
             });
         }
-        self.open_comment_menu(items);
-    }
-
-    fn open_comment_menu(&mut self, items: Vec<MenuItem>) {
-        self.open(Popup::Menu(Menu {
-            title: "Send comment to".into(),
-            items: items.into(),
-            left: 0,
-            filters_as_typed: false,
-        }));
+        self.open_items_menu("Send comment to", items);
     }
 
     /// The renderer that drew the focused pane, if `can` says it can act.
@@ -9309,33 +9161,19 @@ impl App {
             Confirmed::DeleteBranches(deletion) => self.delete(deletion),
             Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
             Confirmed::Checkout(checkout) => {
-                let mut effects = self.show_checking_out(&checkout.op);
-                effects.push(Effect::Core(Command::Change(Change::Checkout(checkout))));
-                effects
+                self.show_local_branches_and_send(Change::Checkout(checkout))
             }
             Confirmed::DeleteComment { pull_request, id } => {
                 self.statuses.start(DELETING);
                 vec![Effect::Core(Command::DeleteComment { pull_request, id })]
             }
             Confirmed::SendReview(request) => self.send_review(*request),
-            Confirmed::DeleteTag(name) => {
-                self.start_on(DELETING, vec![Item::Tag(name.clone())]);
-                vec![Effect::Core(Command::Change(Change::Tag(TagOp::Delete(
-                    name,
-                ))))]
-            }
+            Confirmed::DeleteTag(name) => self.send_change(Change::Tag(TagOp::Delete(name))),
             Confirmed::Undo { step, redo, head } => {
-                self.statuses.start(undo_status(redo));
-                vec![Effect::Core(Command::Change(Change::Undo {
-                    step,
-                    redo,
-                    head,
-                }))]
+                self.send_change(Change::Undo { step, redo, head })
             }
             Confirmed::RemoveRemote(name) => {
-                vec![Effect::Core(Command::Change(Change::Remote(
-                    RemoteOp::Remove(name),
-                )))]
+                self.send_change(Change::Remote(RemoteOp::Remove(name)))
             }
             Confirmed::Sync(op) => self.sync(op),
             Confirmed::Leave(Leaving::Quit) => {
@@ -9346,7 +9184,7 @@ impl App {
                 opening,
                 drop_waiting: true,
             }],
-            Confirmed::Branch(op) => vec![Effect::Core(Command::Change(Change::Branch(op)))],
+            Confirmed::Branch(op) => self.send_change(Change::Branch(op)),
             Confirmed::SwitchWorktree(path) => self.leave(Leaving::Open(Opening {
                 path,
                 going: Going::Across,
@@ -9397,17 +9235,11 @@ impl App {
             Chosen::CancelChange { id, name } => self.cancel_change(id, &name),
             Chosen::MergeFile(path, strategy) => {
                 let mut effects = self.leave_main();
-                effects.push(Effect::Core(Command::Change(Change::MergeFile {
-                    path,
-                    strategy,
-                })));
+                effects.extend(self.send_change(Change::MergeFile { path, strategy }));
                 effects
             }
             Chosen::ResolveConflict { path, resolution } => {
-                vec![Effect::Core(Command::Change(Change::ResolveConflict {
-                    path,
-                    resolution,
-                }))]
+                self.send_change(Change::ResolveConflict { path, resolution })
             }
             Chosen::SendComment { agent, comment } => {
                 self.statuses.start(SENDING_COMMENT);
@@ -9425,15 +9257,13 @@ impl App {
                     .into_iter()
                     .map(|agent| agent_item(agent, comment.clone()))
                     .collect();
-                self.open_comment_menu(items);
+                self.open_items_menu("Send comment to", items);
                 vec![]
             }
-            Chosen::MergeTool => vec![Effect::Core(Command::Change(Change::Commit(
-                CommitOp::MergeTool,
-            )))],
+            Chosen::MergeTool => self.send_change(Change::Commit(CommitOp::MergeTool)),
             Chosen::ViewCommits(of) => vec![open_commits(of)],
             Chosen::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
-            Chosen::Branch(op) => vec![Effect::Core(Command::Change(Change::Branch(op)))],
+            Chosen::Branch(op) => self.send_change(Change::Branch(op)),
             Chosen::Sync(op) => self.sync(op),
             Chosen::DeleteBranches(upstreams) => self.delete_branches(upstreams),
             Chosen::DeleteRemoteBranches(branches) => {
@@ -9446,9 +9276,7 @@ impl App {
             }
             Chosen::CreatePullRequest { from, into } => self.create_pull_request(&from, &into),
             Chosen::SetGithubBaseRemote(remote) => {
-                vec![Effect::Core(Command::Change(Change::SetGithubBaseRemote(
-                    remote,
-                )))]
+                self.send_change(Change::SetGithubBaseRemote(remote))
             }
             Chosen::DeleteComment {
                 pull_request,
@@ -9826,7 +9654,7 @@ impl App {
                 message,
             };
             self.popup = None;
-            return vec![Effect::Core(Command::Change(Change::Tag(op)))];
+            return self.send_change(Change::Tag(op));
         } else if confirm {
             if popup.summary.text().trim().is_empty() {
                 return self.refuse("You cannot commit without a commit message");
@@ -9859,14 +9687,11 @@ impl App {
                     self.popup = None;
                     // Kept until the commit succeeds, so that a failing hook doesn't lose it.
                     self.preserved_message = (summary.clone(), description.clone());
-                    self.statuses.start(COMMITTING);
-                    return vec![Effect::Core(Command::Change(Change::Commit(
-                        CommitOp::Commit {
-                            summary,
-                            description,
-                            skip_hooks,
-                        },
-                    )))];
+                    return self.send_change(Change::Commit(CommitOp::Commit {
+                        summary,
+                        description,
+                        skip_hooks,
+                    }));
                 }
             };
             return match op {
@@ -10638,17 +10463,14 @@ impl App {
         self.selected_as_upstream().map(|branch| branch.name())
     }
 
-    /// Checks out as `op` says, showing that it is under way: on the local branch it names, if
-    /// there is one, as lazygit's `CheckoutRef`, which first focuses the local branches for the
-    /// status to show there.
+    /// Checks out as `op` says.
     fn checkout(&mut self, op: BranchOp) -> Vec<Effect> {
-        let mut effects = self.show_checking_out(&op);
-        effects.push(Effect::Core(Command::Change(Change::Branch(op))));
-        effects
+        self.show_local_branches_and_send(Change::Branch(op))
     }
 
-    /// Shows that checking out as `op` says is under way.
-    fn show_checking_out(&mut self, op: &BranchOp) -> Vec<Effect> {
+    /// Sends `checkout`, a change that checks out, once the local branches are focused for its
+    /// status to show there, as lazygit's `CheckoutRef`.
+    fn show_local_branches_and_send(&mut self, checkout: Change) -> Vec<Effect> {
         self.branches_tab = BranchesTab::Local;
         self.remote_branches = None;
         self.branch_commits = None;
@@ -10658,19 +10480,7 @@ impl App {
         let mut effects = self.focus_side_panel(Panel::Branches);
         // Focusing renders only a changed selection, not what the tab shows in place of another.
         effects.extend(self.show_selected_diff());
-        let local = match op {
-            BranchOp::Checkout(name)
-                if self
-                    .branches
-                    .items
-                    .iter()
-                    .any(|branch| &branch.name == name) =>
-            {
-                vec![Item::Branch(name.clone())]
-            }
-            _ => Vec::new(),
-        };
-        self.start_on(CHECKING_OUT, local);
+        effects.extend(self.send_change(checkout));
         effects
     }
 
@@ -12123,6 +11933,61 @@ impl App {
     }
 }
 
+/// The status that `change` shows until it is made, and the items it is about.
+fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
+    match change {
+        Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => branch_status(op),
+        Change::Discard { op, .. } => discard_status(op),
+        Change::Sync(op) => Some(sync_status(op)),
+        Change::Tag(op) => tag_status(op),
+        Change::Rebase { op, .. } => rebase_status(op).map(in_footer),
+        Change::Commit(op) => commit_status(op).map(in_footer),
+        Change::Stash { op, .. } => Some(in_footer(stash_status(op))),
+        Change::Undo { redo, .. } => Some(in_footer(undo_status(*redo))),
+        Change::Stage(_)
+        | Change::StageEntities { .. }
+        | Change::ToggleStaged(_)
+        | Change::StageAll
+        | Change::AddWorktree { .. }
+        | Change::WriteFile { .. }
+        | Change::MergeFile { .. }
+        | Change::ResolveConflict { .. }
+        | Change::Remote(_)
+        | Change::SetGithubBaseRemote(_) => None,
+    }
+}
+
+/// `status`, about no item that could show it.
+fn in_footer(status: &'static str) -> (&'static str, Vec<Item>) {
+    (status, Vec::new())
+}
+
+fn branch_status(op: &BranchOp) -> Option<(&'static str, Vec<Item>)> {
+    match op {
+        BranchOp::Checkout(name) => Some((CHECKING_OUT, vec![Item::Branch(name.clone())])),
+        BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) | BranchOp::Create { .. } => {
+            Some(in_footer(CHECKING_OUT))
+        }
+        BranchOp::Delete(deletion) => Some((DELETING, deletion_items(deletion))),
+        BranchOp::Rename { .. } | BranchOp::SetUpstream { .. } | BranchOp::UnsetUpstream(_) => None,
+    }
+}
+
+fn discard_status(op: &DiscardOp) -> Option<(&'static str, Vec<Item>)> {
+    match op {
+        DiscardOp::Reset(_) => Some(in_footer(RESETTING)),
+        DiscardOp::Worktree(path) => Some((DELETING, vec![Item::Worktree(path.clone())])),
+        _ => None,
+    }
+}
+
+fn tag_status(op: &TagOp) -> Option<(&'static str, Vec<Item>)> {
+    match op {
+        TagOp::Create { .. } => None,
+        TagOp::Delete(name) => Some((DELETING, vec![Item::Tag(name.clone())])),
+    }
+}
+
 fn stash_status(op: &StashOp) -> &'static str {
     match op {
         StashOp::Apply(_) => APPLYING_STASH,
@@ -12488,7 +12353,6 @@ fn losing_popup(then: Confirmed) -> Popup {
     }
 }
 
-/// Asks whether to leave while the changes of `waiting` are queued.
 const QUEUE_MENU: &str = "Cancel a change";
 
 /// The queue menu's items: those already `shown`, so that none moves from under the key about to
@@ -12526,11 +12390,14 @@ fn queue_items(unfinished: &Unfinished, shown: Vec<MenuItem>) -> Vec<MenuItem> {
         .collect()
 }
 
-fn leaving_prompt(waiting: &[String]) -> String {
+/// Asks whether to leave while the changes of `waiting` are queued.
+fn leaving_prompt(waiting: &[SentChange]) -> String {
     if waiting.is_empty() {
         return "Nothing is queued any more. Do you still want to leave?".into();
     }
-    let waiting: Vec<_> = waiting.iter().map(|name| format!("- {name}")).collect();
+    let waiting: Vec<_> = (waiting.iter())
+        .map(|sent| format!("- {}", sent.change.name()))
+        .collect();
     format!(
         "These changes are queued, and won't be made if you leave now. What is already running \
          will finish. Are you sure?\n\n{}",
@@ -12767,13 +12634,24 @@ fn rebase_status(op: &RebaseOp) -> Option<&'static str> {
     })
 }
 
-fn sync_status(op: &SyncOp) -> &'static str {
+fn sync_status(op: &SyncOp) -> (&'static str, Vec<Item>) {
     match op {
-        SyncOp::Fetch | SyncOp::FetchRemote(_) => FETCHING,
-        SyncOp::Pull { .. } => PULLING,
-        SyncOp::Push { .. } | SyncOp::PushTag { .. } => PUSHING,
-        SyncOp::FastForward(_) => FAST_FORWARDING,
-        SyncOp::DeleteRemoteBranches(_) | SyncOp::DeleteBranches(_) => DELETING,
+        SyncOp::Fetch => in_footer(FETCHING),
+        SyncOp::FetchRemote(remote) => (FETCHING, vec![Item::Remote(remote.clone())]),
+        SyncOp::Pull { branch, .. } => (PULLING, vec![Item::Branch(branch.clone())]),
+        SyncOp::Push { branch, .. } => (PUSHING, vec![Item::Branch(branch.clone())]),
+        SyncOp::PushTag { tag, .. } => (PUSHING, vec![Item::Tag(tag.clone())]),
+        SyncOp::FastForward(names) => (
+            FAST_FORWARDING,
+            names.iter().cloned().map(Item::Branch).collect(),
+        ),
+        SyncOp::DeleteBranches(deletion) => (DELETING, deletion_items(deletion)),
+        SyncOp::DeleteRemoteBranches(branches) => (
+            DELETING,
+            (branches.iter())
+                .map(|branch| Item::remote_branch(&branch.remote, &branch.branch))
+                .collect(),
+        ),
     }
 }
 
@@ -13009,6 +12887,24 @@ pub mod tests {
     }
 
     /// The status shown before the key hints.
+    impl App {
+        /// The status shown on `item`.
+        fn operation_on(&self, item: &Item) -> Option<&str> {
+            self.statuses.shown_on(item, std::time::Instant::now())
+        }
+
+        fn branch_operation(&self, name: &str) -> Option<&str> {
+            self.operation_on(&Item::Branch(name.to_owned()))
+        }
+
+        /// The status shown on the branch called `name` once what waits has waited for long.
+        fn branch_operation_later(&self, name: &str) -> Option<&str> {
+            let later = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let branch = Item::Branch(name.to_owned());
+            self.statuses.shown_on(&branch, later)
+        }
+    }
+
     fn shown_status(app: &App) -> Option<String> {
         let shown = app.statuses.shown(std::time::Instant::now());
         shown.map(|(message, _)| message.into_owned())
@@ -22168,11 +22064,6 @@ diff --git a/file1 b/file1
 
     #[test]
     fn cancels_a_change_from_the_queue_menu() {
-        let labels = |app: &App| -> Vec<_> {
-            (menu_labels(app).into_iter())
-                .map(|(_, label)| label)
-                .collect()
-        };
         let fetch = || Change::Sync(SyncOp::Fetch);
         let commit = || Change::Commit(CommitOp::Amend);
         let mut app = app_with_branches();
@@ -22195,7 +22086,7 @@ diff --git a/file1 b/file1
         ] {
             key(&mut app, "&");
             assert_eq!(
-                labels(&app),
+                labels_shown(&app),
                 [
                     "Fetch (running)",
                     "Amend commit (running)",
@@ -22229,12 +22120,8 @@ diff --git a/file1 b/file1
                 change: Change::Commit(CommitOp::Amend).into(),
             }],
         })));
-        let labels: Vec<_> = menu_labels(&app)
-            .into_iter()
-            .map(|(_, label)| label)
-            .collect();
         assert_eq!(
-            labels,
+            labels_shown(&app),
             [
                 "Stage all files (finished)",
                 "Fetch (running)",
@@ -22356,11 +22243,6 @@ diff --git a/file1 b/file1
 
     #[test]
     fn queues_syncs_behind_one_another() {
-        let shown = |app: &App, name: &str| {
-            let later = std::time::Instant::now() + std::time::Duration::from_secs(1);
-            let item = Item::Branch(name.into());
-            app.statuses.shown_on(&item, later).map(str::to_owned)
-        };
         let push = |name: &str| SyncOp::Push {
             branch: name.into(),
             lease: None,
@@ -22379,30 +22261,29 @@ diff --git a/file1 b/file1
 
         let waiting = vec![Change::Sync(push("topic")), Change::Sync(push("topic"))];
         app.update(queued(waiting));
-        assert_eq!(shown(&app, "main").as_deref(), Some("Pushing"));
-        assert_eq!(shown(&app, "topic").as_deref(), Some("Queued"));
+        assert_eq!(app.branch_operation_later("main"), Some("Pushing"));
+        assert_eq!(app.branch_operation_later("topic"), Some("Queued"));
 
         app.update(queued(vec![Change::Sync(push("topic"))]));
         app.update(Message::Core(Event::Synced {
             op: push("main"),
             result: Ok(()),
         }));
-        assert_eq!(shown(&app, "main"), None);
-        assert_eq!(shown(&app, "topic").as_deref(), Some("Pushing"));
+        assert_eq!(app.branch_operation_later("main"), None);
+        assert_eq!(app.branch_operation_later("topic"), Some("Pushing"));
 
         app.update(Message::Core(Event::Cancelled(Cancelled {
             after: "Push main".into(),
             by_user: false,
             changes: vec![Change::Sync(push("topic")), Change::Sync(push("topic"))],
         })));
-        assert_eq!(shown(&app, "topic"), None);
+        assert_eq!(app.branch_operation_later("topic"), None);
     }
 
     #[test]
     fn shows_that_deletions_and_checkouts_wait() {
         let mut app = app_with_branches();
         app.focus_side_panel(Panel::Branches);
-        let feature = Item::Branch("feature".into());
         let deletion = BranchDeletion {
             names: vec!["feature".into()],
             force: false,
@@ -22415,8 +22296,7 @@ diff --git a/file1 b/file1
             (vec![], "Deleting"),
         ] {
             app.update(queued(waiting));
-            let later = std::time::Instant::now() + std::time::Duration::from_secs(1);
-            assert_eq!(app.statuses.shown_on(&feature, later), Some(expected));
+            assert_eq!(app.branch_operation_later("feature"), Some(expected));
         }
     }
 
@@ -22557,6 +22437,36 @@ diff --git a/file1 b/file1
             Some("Checking out"),
             "in the footer, as no branch is named"
         );
+    }
+
+    #[test]
+    fn keeps_showing_a_checkout_that_waits_as_a_branch_is_created() {
+        let mut app = app_with_local_branches(vec![branch("main", true), branch("topic", false)]);
+        key(&mut app, "3");
+        let create = BranchOp::Create {
+            name: "new".into(),
+            base: None,
+        };
+        app.confirmed(Confirmed::Branch(create.clone()));
+        key(&mut app, "j");
+        key(&mut app, "<space>");
+        app.update(Message::Core(Event::BranchDone {
+            op: create,
+            result: Ok(()),
+        }));
+        assert_eq!(app.branch_operation("topic"), Some("Checking out"));
+        assert_eq!(shown_status(&app), None);
+    }
+
+    #[test]
+    fn keeps_showing_a_branch_deletion_as_a_comment_is_deleted() {
+        let mut app = app_with_local_branches(vec![branch("main", true), branch("topic", false)]);
+        key(&mut app, "3");
+        app.start_on(DELETING, vec![Item::Branch("topic".into())]);
+        app.statuses.start(DELETING);
+        app.update(Message::Core(Event::CommentDeleted(Ok(()))));
+        assert_eq!(app.branch_operation("topic"), Some("Deleting"));
+        assert_ne!(shown_status(&app).as_deref(), Some("Deleting"));
     }
 
     #[test]
@@ -23396,12 +23306,12 @@ diff --git a/file1 b/file1
             ))))]
         );
         let v1 = Item::Tag("v1".into());
-        assert_eq!(app.statuses.on(&v1), Some("Deleting"));
+        assert_eq!(app.operation_on(&v1), Some("Deleting"));
         app.update(Message::Core(Event::TagDone {
             op: TagOp::Delete("v1".into()),
             result: Err("failed".into()),
         }));
-        assert_eq!(app.statuses.on(&v1), None);
+        assert_eq!(app.operation_on(&v1), None);
         app.popup = None;
         key(&mut app, "P");
         assert!(matches!(
@@ -23417,7 +23327,7 @@ diff --git a/file1 b/file1
                 }
             )))]
         );
-        assert_eq!(app.statuses.on(&v1), Some("Pushing"));
+        assert_eq!(app.operation_on(&v1), Some("Pushing"));
     }
 
     #[test]
@@ -23485,13 +23395,13 @@ diff --git a/file1 b/file1
             )))]
         );
         let origin = Item::Remote("origin".into());
-        assert_eq!(app.statuses.on(&origin), Some("Fetching"));
+        assert_eq!(app.operation_on(&origin), Some("Fetching"));
         assert_eq!(shown_status(&app), None, "shown on the remote instead");
         app.update(Message::Core(Event::Synced {
             op: SyncOp::FetchRemote("origin".into()),
             result: Ok(()),
         }));
-        assert_eq!(app.statuses.on(&origin), None);
+        assert_eq!(app.operation_on(&origin), None);
     }
 
     #[test]
@@ -23519,13 +23429,13 @@ diff --git a/file1 b/file1
             )))]
         );
         let item = Item::RemoteBranch("origin/topic".into());
-        assert_eq!(app.statuses.on(&item), Some("Deleting"));
+        assert_eq!(app.operation_on(&item), Some("Deleting"));
         assert_eq!(shown_status(&app), None, "shown on the branch instead");
         app.update(Message::Core(Event::Synced {
             op: SyncOp::DeleteRemoteBranches(topic),
             result: Ok(()),
         }));
-        assert_eq!(app.statuses.on(&item), None);
+        assert_eq!(app.operation_on(&item), None);
     }
 
     #[test]
@@ -23536,7 +23446,7 @@ diff --git a/file1 b/file1
         key(&mut app, "d");
         key(&mut app, "<enter>");
         let topic = Item::RemoteBranch("origin/topic".into());
-        assert_eq!(app.statuses.on(&topic), Some("Deleting"));
+        assert_eq!(app.operation_on(&topic), Some("Deleting"));
         key(&mut app, "<esc>");
         key(&mut app, "[");
         assert_eq!(app.view(Panel::Branches), View::LocalBranches);
@@ -23554,7 +23464,11 @@ diff --git a/file1 b/file1
             result: Ok(()),
         }));
         assert_eq!(app.branch_operation("feature"), None);
-        assert_eq!(app.statuses.on(&topic), Some("Deleting"), "still under way");
+        assert_eq!(
+            app.operation_on(&topic),
+            Some("Deleting"),
+            "still under way"
+        );
     }
 
     #[test]
@@ -23683,13 +23597,13 @@ diff --git a/file1 b/file1
         let remove = DiscardOp::Worktree("/code/linked".into());
         assert_eq!(key(&mut app, "d"), [discard(remove.clone())]);
         let linked = Item::Worktree("/code/linked".into());
-        assert_eq!(app.statuses.on(&linked), Some("Deleting"));
+        assert_eq!(app.operation_on(&linked), Some("Deleting"));
         assert_eq!(shown_status(&app), None, "shown on the worktree instead");
         app.update(Message::Core(Event::Discarded {
             op: remove,
             result: Ok(Vec::new()),
         }));
-        assert_eq!(app.statuses.on(&linked), None);
+        assert_eq!(app.operation_on(&linked), None);
     }
 
     #[test]
@@ -24142,6 +24056,11 @@ diff --git a/file1 b/file1
             Some(Popup::Confirm { title, .. }) => Some(title),
             _ => None,
         }
+    }
+
+    fn labels_shown(app: &App) -> Vec<String> {
+        let labels = menu_labels(app).into_iter();
+        labels.map(|(_, label)| label).collect()
     }
 
     fn menu_labels(app: &App) -> Vec<(Option<char>, String)> {

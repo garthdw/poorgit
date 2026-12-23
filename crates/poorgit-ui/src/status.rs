@@ -70,26 +70,21 @@ impl Statuses {
     }
 
     /// Shows `message` about `items`, on them if `inline`, else in the footer, until `stop_on`
-    /// is called with both or `expire` with the id it returns.
-    pub fn start_on(&mut self, message: &str, items: Vec<Item>, inline: bool) -> u64 {
-        self.add(message.to_owned(), Kind::Waiting, items, inline)
+    /// is called with both.
+    pub fn start_on(&mut self, message: &str, items: Vec<Item>, inline: bool) {
+        self.add(message.to_owned(), Kind::Waiting, items, inline);
     }
 
-    /// Stops the oldest status under way with `message`, whatever it is about.
+    /// Stops the oldest status under way with `message` that is about no items.
     pub fn stop(&mut self, message: &str) {
-        self.stop_where(|status| status.message == message);
+        self.stop_on(message, &[]);
     }
 
+    /// Stops the oldest status under way with `message` about `items`.
     pub fn stop_on(&mut self, message: &str, items: &[Item]) {
-        self.stop_where(|status| status.message == message && status.items == items);
-    }
-
-    fn stop_where(&mut self, matches: impl Fn(&Status) -> bool) {
-        if let Some(index) = self
-            .list
-            .iter()
-            .position(|status| status.kind == Kind::Waiting && matches(status))
-        {
+        if let Some(index) = self.list.iter().position(|status| {
+            status.kind == Kind::Waiting && status.message == message && status.items == items
+        }) {
             self.list.remove(index);
         }
     }
@@ -134,19 +129,8 @@ impl Statuses {
         }
     }
 
-    /// The changes that `queue` was last given.
-    pub fn queued_changes(&self) -> &[String] {
-        &self.queued
-    }
-
-    /// Marks the status with `id` as queued, until the next `queue`.
-    pub fn mark_queued(&mut self, id: u64) {
-        if let Some(status) = self.list.iter_mut().find(|status| status.id == id) {
-            status.queued = true;
-        }
-    }
-
-    /// Marks the newest status with `message` about `items` as queued, until the next `queue`.
+    /// Marks the newest status with `message` about `items` as queued, until the next `queue`: an
+    /// older one just like it may be under way.
     pub fn mark_queued_on(&mut self, message: &str, items: &[Item]) {
         let newest = (self.list.iter_mut().rev())
             .find(|status| !status.queued && status.message == message && status.items == items);
@@ -171,15 +155,6 @@ impl Statuses {
             0 => format!("Queued: {next}"),
             more => format!("Queued: {next} and {more} more"),
         })
-    }
-
-    /// What is under way or queued, shown on `item`.
-    #[cfg(test)]
-    pub fn on(&self, item: &Item) -> Option<&str> {
-        self.list
-            .iter()
-            .find(|status| status.inline && status.items.contains(item))
-            .map(|status| status.message.as_str())
     }
 
     /// What to show on `item` at `now`: what is under way, or `QUEUED` if it all waits.
@@ -225,6 +200,10 @@ mod tests {
 
     fn shown_at(statuses: &Statuses, now: Instant) -> Option<Cow<'_, str>> {
         statuses.shown(now).map(|(message, _)| message)
+    }
+
+    fn on<'a>(statuses: &'a Statuses, item: &Item) -> Option<&'a str> {
+        statuses.shown_on(item, Instant::now())
     }
 
     #[test]
@@ -276,13 +255,15 @@ mod tests {
         statuses.start("Fetching");
         statuses.start_on("Pushing", vec![main.clone()], true);
         assert_eq!(shown(&statuses).as_deref(), Some("Fetching"));
-        assert_eq!(statuses.on(&main), Some("Pushing"));
-        assert_eq!(statuses.on(&Item::Branch("topic".into())), None);
+        assert_eq!(on(&statuses, &main), Some("Pushing"));
+        assert_eq!(on(&statuses, &Item::Branch("topic".into())), None);
         statuses.stop("Fetching");
         assert_eq!(shown(&statuses), None);
         assert!(statuses.waiting(), "for the spinner on the branch");
         statuses.stop("Pushing");
-        assert_eq!(statuses.on(&main), None);
+        assert_eq!(on(&statuses, &main), Some("Pushing"), "that is about main");
+        statuses.stop_on("Pushing", std::slice::from_ref(&main));
+        assert_eq!(on(&statuses, &main), None);
     }
 
     #[test]
@@ -290,7 +271,7 @@ mod tests {
         let mut statuses = Statuses::default();
         let main = Item::Branch("main".into());
         let items = || vec![main.clone()];
-        let pushing = statuses.start_on("Pushing", items(), true);
+        statuses.start_on("Pushing", items(), true);
         statuses.start_on("Deleting", items(), true);
         statuses.queue(
             ["Push main", "Delete local branch topic"]
@@ -301,7 +282,7 @@ mod tests {
         let later = now + QUEUED_DELAY;
         statuses.mark_queued_on("Deleting", &items());
         assert_eq!(statuses.shown_on(&main, later), Some("Pushing"));
-        statuses.mark_queued(pushing);
+        statuses.mark_queued_on("Pushing", &items());
         assert_eq!(statuses.shown_on(&main, later), Some(QUEUED));
         assert_eq!(statuses.shown_on(&main, now), Some("Pushing"), "not yet");
         statuses.queue(Vec::new());
@@ -316,7 +297,7 @@ mod tests {
         statuses.start_on("Deleting", vec![main.clone()], false);
         statuses.start_on("Deleting", vec![v1.clone()], true);
         statuses.stop_on("Deleting", std::slice::from_ref(&v1));
-        assert_eq!(statuses.on(&v1), None);
+        assert_eq!(on(&statuses, &v1), None);
         assert_eq!(
             shown(&statuses).as_deref(),
             Some("Deleting"),
