@@ -178,7 +178,19 @@ If the repository allows several ways to merge, choose one:
 
 Then edit the commit's message, which starts as the one that GitHub suggests. The first line is the summary, and the rest is the description. The box's title shows the checks if they haven't all passed. Press `<cmd+enter>` or `<ctrl+s>` to merge, or `<esc>` to close the box without merging.
 
-A pull request in a [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) merges together with the open ones that it builds on, into the branch that the stack goes into. poorgit names them all and asks you to confirm. GitHub writes the messages of their commits.
+A pull request in a [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) merges together with the open ones that it builds on, into the branch that the stack goes into. poorgit lists them in the order that they merge, and asks you to confirm. GitHub writes the messages of their commits:
+
+```text
+Squash 3 pull requests into main
+
+1. #7 Add parser
+2. #8 Use parser
+3. #9 Remove old parser  ← selected
+
+Stays open: #13 Document the parser
+```
+
+If GitHub can't merge one of them, poorgit shows the reason under it in the same list.
 
 A pull request that is only based on another's branch merges into that branch, and not the default one. The title says so, such as `Merge #12 into fix-crash (the branch of #11)`. To get it into the default branch, merge the other one first.
 

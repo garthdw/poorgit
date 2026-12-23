@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -12,8 +12,8 @@ use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
     AutoMerge, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer, Place, Remark,
-    RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, Thread, Threads,
-    Verdict, ViewedState,
+    RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, StackMember, Thread,
+    Threads, Verdict, ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
@@ -126,41 +126,80 @@ struct Entry {
 #[serde(rename_all = "camelCase")]
 struct Stacked {
     number: u64,
+    title: String,
     state: String,
     is_draft: bool,
     merge_state_status: String,
     base_ref_name: String,
 }
 
+impl Stacked {
+    /// Why GitHub blocks merging it for now, if it does. Fails if waiting won't change that it
+    /// can't be merged.
+    fn blocked(&self) -> Result<Option<String>> {
+        ensure!(self.state != "CLOSED", "#{} is closed", self.number);
+        blocked(
+            self.number,
+            &self.base_ref_name,
+            self.is_draft,
+            &self.merge_state_status,
+        )
+    }
+}
+
 impl GitHubStack {
     /// Those that merge with `pull_request`, whose stack this is, and why GitHub blocks one of
-    /// them for now, if it does. Fails if one can't be merged.
+    /// them for now, if it does. Fails if any can't be merged, with the reason beside each.
     fn merging_with(&self, pull_request: &Reviewable) -> Result<(Stack, Option<String>)> {
         let number = pull_request.summary.number;
-        let entries = self.entries.iter();
-        let below = entries.take_while(|it| it.position < self.position);
-        let below: Vec<_> = below.map(|it| &it.pull_request).collect();
-        let refuse = |why| format!("#{number} merges with those under it in its stack, and {why}");
+        let mut below = Vec::new();
+        let mut above = Vec::new();
         let mut first_blocked = None;
-        for it in &below {
-            ensure!(
-                it.state != "CLOSED",
-                refuse(format!("#{} is closed", it.number))
-            );
-            let blocked = blocked(
+        let mut refused = false;
+        let mut order = String::new();
+        for Entry {
+            position,
+            pull_request: it,
+        } in &self.entries
+        {
+            let member = StackMember {
+                number: it.number,
+                title: it.title.clone(),
+            };
+            if *position > self.position {
+                above.extend((it.state == "OPEN").then_some(member));
+                continue;
+            }
+            order.push_str(&format!(
+                "\n{}. #{} {}",
+                below.len() + 1,
                 it.number,
-                &it.base_ref_name,
-                it.is_draft,
-                &it.merge_state_status,
-            )
-            .map_err(|error| anyhow!(refuse(error.to_string())))?;
-            first_blocked = first_blocked.or(blocked.map(refuse));
+                it.title
+            ));
+            if *position == self.position {
+                continue;
+            }
+            match it.blocked() {
+                Ok(blocked) => first_blocked = first_blocked.or(blocked),
+                Err(error) => {
+                    refused = true;
+                    order.push_str(&format!("\n   {error}"));
+                }
+            }
+            below.push(member);
         }
+        ensure!(
+            !refused,
+            "#{number} merges with those under it in its stack, which can't all be merged:\n{order}"
+        );
         let stack = Stack {
             base: self.base.clone(),
-            below: below.iter().map(|it| it.number).collect(),
+            below,
+            above,
         };
-        Ok((stack, first_blocked))
+        let blocked = first_blocked
+            .map(|why| format!("#{number} merges with those under it in its stack, and {why}"));
+        Ok((stack, blocked))
     }
 
     /// The numbers of those from the lowest up to pull request `number`.
@@ -809,7 +848,7 @@ impl Gh {
   node(id: $id) { ... on PullRequest {
     stackEntry { position }
     stack { baseRefName entries(first: 100) { nodes {
-      position pullRequest { number state isDraft mergeStateStatus baseRefName }
+      position pullRequest { number title state isDraft mergeStateStatus baseRefName }
     } } }
   } }
 }",
@@ -1658,12 +1697,7 @@ esac"#;
             headline: "Merge it".into(),
             body: "Why".into(),
         };
-        let stack = || {
-            Some(Stack {
-                base: "main".into(),
-                below: vec![1],
-            })
-        };
+        let stack = || Some(whole_stack());
         for (method, message, stack, when_ready, expected) in [
             (
                 MergeMethod::Squash,
@@ -1820,12 +1854,12 @@ case "$*" in
     cat "answer$(($(wc -l < asked) - 1))" ;;
   *stackEntry*) echo '{"data": {"node": {"stackEntry": {"position": 3},
     "stack": {"baseRefName": "main", "entries": {"nodes": [
-      {"position": 1, "pullRequest": {"number": 9, "state": "MERGED", "isDraft": false,
+      {"position": 1, "pullRequest": {"number": 9, "title": "", "state": "MERGED", "isDraft": false,
         "mergeStateStatus": "UNKNOWN", "baseRefName": "main"}},
       {"position": 2, "pullRequest": BELOW},
-      {"position": 3, "pullRequest": {"number": 2, "state": "OPEN", "isDraft": false,
+      {"position": 3, "pullRequest": {"number": 2, "title": "Two", "state": "OPEN", "isDraft": false,
         "mergeStateStatus": "CLEAN", "baseRefName": "one"}},
-      {"position": 4, "pullRequest": {"number": 8, "state": "OPEN", "isDraft": true,
+      {"position": 4, "pullRequest": {"number": 8, "title": "Eight", "state": "OPEN", "isDraft": true,
         "mergeStateStatus": "DIRTY", "baseRefName": "feature"}}
     ]}}}}}' ;;
   *) echo '{"data": {"node": NODE}}' ;;
@@ -1849,9 +1883,22 @@ esac"#;
     /// That of pull request 1, with 2 on it.
     fn below(state: &str, is_draft: bool, status: &str) -> String {
         format!(
-            r#"{{"number": 1, "state": "{state}", "isDraft": {is_draft},
+            r#"{{"number": 1, "title": "One", "state": "{state}", "isDraft": {is_draft},
                 "mergeStateStatus": "{status}", "baseRefName": "main"}}"#
         )
+    }
+
+    /// The stack of pull request 2, with 1 below it.
+    fn whole_stack() -> Stack {
+        let member = |number, title: &str| StackMember {
+            number,
+            title: title.into(),
+        };
+        Stack {
+            base: "main".into(),
+            below: vec![member(1, "One")],
+            above: vec![member(8, "Eight")],
+        }
     }
 
     fn only_merge_commits() -> serde_json::Value {
@@ -1868,10 +1915,7 @@ esac"#;
             Ok(MergeOffer::Ways(vec![Merge {
                 method: MergeMethod::Merge,
                 message: None,
-                stack: Some(Stack {
-                    base: "main".into(),
-                    below: vec![1],
-                }),
+                stack: Some(whole_stack()),
                 when_ready: false,
             }]))
         );
@@ -1888,7 +1932,13 @@ esac"#;
         );
         assert_eq!(
             stacked_merges(&node, &below("OPEN", true, "CLEAN")),
-            Err("#2 merges with those under it in its stack, and #1 is a draft".into())
+            Err(
+                "#2 merges with those under it in its stack, which can't all be merged:\n\
+                 \n1. #1 One\
+                 \n   #1 is a draft\
+                 \n2. #2 Two"
+                    .into()
+            )
         );
     }
 
@@ -1903,10 +1953,7 @@ esac"#;
             Ok(MergeOffer::Ways(vec![Merge {
                 method: MergeMethod::Merge,
                 message: None,
-                stack: Some(Stack {
-                    base: "main".into(),
-                    below: vec![1],
-                }),
+                stack: Some(whole_stack()),
                 when_ready: true,
             }]))
         );
@@ -1968,6 +2015,7 @@ esac"#;
                     stack: Some(Stack {
                         base: "main".into(),
                         below: vec![],
+                        above: vec![],
                     }),
                     when_ready: false,
                 }),

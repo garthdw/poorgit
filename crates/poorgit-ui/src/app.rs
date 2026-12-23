@@ -4924,10 +4924,10 @@ impl App {
             return self.ask_to_merge(pull_request.clone(), merge.clone());
         }
         let title = merges.first().map(|merge| {
-            let numbers = listed(&merge.numbers(pull_request));
+            let merged = merged(pull_request, merge);
             let when = when_ready(merge);
             format!(
-                "Merge {numbers} into {}{when}",
+                "Merge {merged} into {}{when}",
                 self.merged_into(pull_request, merge)
             )
         });
@@ -4961,13 +4961,13 @@ impl App {
 
     /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
     fn ask_to_merge(&mut self, pull_request: Reviewable, merge: Merge) {
-        let numbers = listed(&merge.numbers(&pull_request));
+        let merged = merged(&pull_request, &merge);
         let base = self.merged_into(&pull_request, &merge);
         let what = match merge.method {
-            MergeMethod::Merge => format!("Merge {numbers} into {base}"),
-            MergeMethod::Squash => format!("Squash {numbers} into {base}"),
-            MergeMethod::Rebase => format!("Rebase {numbers} onto {base}"),
-            MergeMethod::Queue => format!("Add {numbers} to the merge queue of {base}"),
+            MergeMethod::Merge => format!("Merge {merged} into {base}"),
+            MergeMethod::Squash => format!("Squash {merged} into {base}"),
+            MergeMethod::Rebase => format!("Rebase {merged} onto {base}"),
+            MergeMethod::Queue => format!("Add {merged} to the merge queue of {base}"),
         };
         // Those that `base` requires have passed, unless it merges only once they have.
         let checks = (pull_request.summary.checks)
@@ -11829,29 +11829,29 @@ fn when_ready(merge: &Merge) -> &'static str {
     if merge.when_ready { " when ready" } else { "" }
 }
 
+/// What a title calls the pull requests that `merge` merges: one by its number, more by how many.
+fn merged(pull_request: &Reviewable, merge: &Merge) -> String {
+    match &merge.numbers(pull_request)[..] {
+        [number] => format!("#{number}"),
+        numbers => format!("{} pull requests", numbers.len()),
+    }
+}
+
 /// What `merge` does to `pull_request` where there is no message to write.
 fn merge_prompt(pull_request: &Reviewable, merge: &Merge) -> String {
-    let below = merge.stack.iter().flat_map(|stack| &stack.below);
-    let below: Vec<_> = below.copied().collect();
     let base = merge.base(pull_request);
-    let is_alone = below.is_empty();
+    let is_alone = merge.numbers(pull_request).len() == 1;
     let its = if is_alone { "Its" } else { "Their" };
-    let how = match merge.method {
+    let mut prompt = match merge.method {
         MergeMethod::Queue => {
-            format!(". {its} way of merging and commit messages are up to the queue.")
+            format!("{its} way of merging and commit messages are up to the queue.")
         }
         MergeMethod::Merge | MergeMethod::Squash if !is_alone => {
-            ", each by a commit of its own.".to_owned()
+            "Each merges by a commit of its own.".to_owned()
         }
         MergeMethod::Merge | MergeMethod::Squash | MergeMethod::Rebase => {
-            format!(". {its} commits will be added to {base} as they are, without a merge commit.")
+            format!("{its} commits will be added to {base} as they are, without a merge commit.")
         }
-    };
-    let mut prompt = if is_alone {
-        how.trim_start_matches(". ").to_owned()
-    } else {
-        let (number, below) = (pull_request.summary.number, listed(&below));
-        format!("#{number} is stacked on {below}, so they merge with it{how}")
     };
     if merge.when_ready {
         let it_has = if is_alone { "it has" } else { "they all have" };
@@ -12359,7 +12359,7 @@ pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::pull_requests::Fetch;
     use poorgit_git::Credential;
-    use poorgit_hosting::pull_request::{Stack, Threads, ViewedState};
+    use poorgit_hosting::pull_request::{Stack, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
 
     use super::*;
@@ -19666,6 +19666,19 @@ diff --git a/file1 b/file1
         }));
     }
 
+    /// A stack into trunk, with `below` merging and #8 staying open.
+    fn stack_on(below: &[u64]) -> Stack {
+        let member = |number| StackMember {
+            number,
+            title: format!("PR {number}"),
+        };
+        Stack {
+            base: "trunk".into(),
+            below: below.iter().copied().map(member).collect(),
+            above: vec![member(8)],
+        }
+    }
+
     fn merge_commit() -> Merge {
         Merge {
             method: MergeMethod::Merge,
@@ -19771,10 +19784,7 @@ diff --git a/file1 b/file1
 
     #[test]
     fn says_what_a_merge_waits_for() {
-        let stack = Some(Stack {
-            base: "trunk".into(),
-            below: vec![5, 6],
-        });
+        let stack = Some(stack_on(&[5, 6]));
         for (method, stack, when_ready, title, prompt, toast) in [
             (
                 MergeMethod::Rebase,
@@ -19789,9 +19799,9 @@ diff --git a/file1 b/file1
                 MergeMethod::Squash,
                 stack.clone(),
                 true,
-                "Squash #5, #6 and #7 into trunk when ready",
-                "#7 is stacked on #5 and #6, so they merge with it, each by a commit of its own. \
-                 This waits until they all have the checks and reviews that trunk requires.",
+                "Squash 3 pull requests into trunk when ready",
+                "Each merges by a commit of its own. This waits until they all have the checks and \
+                 reviews that trunk requires.",
                 "#5, #6 and #7 will merge into trunk when ready",
             ),
             (
@@ -19806,10 +19816,9 @@ diff --git a/file1 b/file1
                 MergeMethod::Queue,
                 stack,
                 true,
-                "Add #5, #6 and #7 to the merge queue of trunk when ready",
-                "#7 is stacked on #5 and #6, so they merge with it. Their way of merging and \
-                 commit messages are up to the queue. This waits until they all have the checks \
-                 and reviews that trunk requires.",
+                "Add 3 pull requests to the merge queue of trunk when ready",
+                "Their way of merging and commit messages are up to the queue. This waits until \
+                 they all have the checks and reviews that trunk requires.",
                 "#5, #6 and #7 will join the merge queue of trunk when ready",
             ),
         ] {
@@ -19842,10 +19851,7 @@ diff --git a/file1 b/file1
         };
         let stacked = Merge {
             message: None,
-            stack: Some(Stack {
-                base: "trunk".into(),
-                below: vec![5],
-            }),
+            stack: Some(stack_on(&[5])),
             ..merge_commit()
         };
         for (pull_request, merge, expected) in [
@@ -19857,7 +19863,7 @@ diff --git a/file1 b/file1
             (
                 reviewable(&app, 7),
                 stacked,
-                "Merge #5 and #7 into trunk (the branch of #4)",
+                "Merge 2 pull requests into trunk (the branch of #4)",
             ),
         ] {
             app.offer_merges(&pull_request, vec![merge.clone(), merge.clone()]);
@@ -19908,10 +19914,7 @@ diff --git a/file1 b/file1
         let mut app = app_reviewing(&[7]);
         let merge = Merge {
             message: None,
-            stack: Some(Stack {
-                base: "trunk".into(),
-                below: vec![5, 6],
-            }),
+            stack: Some(stack_on(&[5, 6])),
             ..merge_commit()
         };
         key(&mut app, "m");
@@ -19920,13 +19923,10 @@ diff --git a/file1 b/file1
             panic!("{:?}", app.popup);
         };
         assert!(
-            title.starts_with("Merge #5, #6 and #7 into trunk"),
+            title.starts_with("Merge 3 pull requests into trunk"),
             "{title}"
         );
-        assert_eq!(
-            prompt,
-            "#7 is stacked on #5 and #6, so they merge with it, each by a commit of its own."
-        );
+        assert_eq!(prompt, "Each merges by a commit of its own.");
         let [Effect::Core(Command::Review(request))] = &key(&mut app, "<enter>")[..] else {
             panic!("nothing was sent");
         };

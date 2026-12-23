@@ -9,7 +9,9 @@ use poorgit_config::{EnlargedSideViewLocation, ScreenMode, SelectionBlend};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::{FileTree, Node, Row};
 use poorgit_git::{Credential, File, Head};
-use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState, ViewedState};
+use poorgit_hosting::pull_request::{
+    Merge, RemarkKind, Reviewable, Stack, Thread, ThreadState, ViewedState,
+};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::buffer::Cell;
@@ -436,8 +438,23 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
     match &app.popup {
         Some(Popup::Consumers(popup)) => draw_consumers(frame, app, popup, body),
-        Some(Popup::Confirm { title, prompt, .. }) => {
-            draw_message(frame, app, title, prompt, 0, body);
+        Some(Popup::Confirm {
+            title,
+            prompt,
+            then,
+        }) => {
+            let width = popup_text_width(body);
+            let order = then.merge().map(|(pull_request, merge)| {
+                let room = popup_rows(body).saturating_sub(wrap(prompt, width).len());
+                merge_order(pull_request, merge, width, room)
+            });
+            let text: String = order
+                .iter()
+                .flatten()
+                .flat_map(|row| [row.as_str(), "\n"])
+                .chain([prompt.as_str()])
+                .collect();
+            draw_message(frame, app, title, &text, 0, body);
         }
         Some(Popup::Alert {
             title,
@@ -2202,15 +2219,23 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
     // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
     let headed = !menu.items.filter().is_some_and(|filter| filter.fuzzy);
     let rows = menu_rows(menu.items.shown_from(0), headed);
+    let item_rows = menu_rows(menu.items.items.iter(), true).len();
+    let order = menu.merge().map(|(pull_request, merge)| {
+        let room = popup_rows(area).saturating_sub(item_rows);
+        merge_order(pull_request, merge, popup_text_width(area), room)
+    });
+    let order = order.unwrap_or_default();
+    let order_rows = order.len();
     let selected_line = rows
         .iter()
         .enumerate()
         .filter(|(_, row)| matches!(row, MenuRow::Item(_)))
         .nth(menu.items.list.selected)
-        .map_or(0, |(line, _)| line);
-    let lines: Vec<Line> = rows
-        .iter()
-        .map(|row| {
+        .map_or(0, |(line, _)| order_rows + line);
+    let lines: Vec<Line> = order
+        .into_iter()
+        .map(Line::raw)
+        .chain(rows.iter().map(|row| {
             let line = match row {
                 MenuRow::Heading(heading) => Line::from(vec![
                     Span::raw(" ".repeat(key_column)),
@@ -2247,12 +2272,12 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                 }
             };
             scrolled(&line, menu.left, popup_text_width(area))
-        })
+        }))
         .collect();
     // As lazygit, a filtered menu stays as tall as it was, and the fork keeps the row its
     // filter is typed into from the start, so that the menu doesn't move once it shows.
     let filter_rows = menu.filter_rows();
-    let height = u16::try_from(menu_rows(menu.items.items.iter(), true).len())
+    let height = u16::try_from(order_rows + item_rows)
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(area.height.saturating_sub(filter_rows));
@@ -2316,6 +2341,70 @@ fn draw_menu_filter(
     draw_text_input(frame, app, &prompt.input, input, true);
 }
 
+/// The pull requests that `merge` merges with `pull_request`, in the order they do, then those of
+/// its stack that stay open and an empty row, at most `width` columns wide and `room` rows high.
+/// Empty for one that isn't in a stack with others.
+fn merge_order(pull_request: &Reviewable, merge: &Merge, width: usize, room: usize) -> Vec<String> {
+    const SELECTED: &str = "  ← selected";
+    let Some(Stack { below, above, .. }) = &merge.stack else {
+        return Vec::new();
+    };
+    let last = below.len() + 1;
+    let number_width = last.to_string().len();
+    let mut merging: Vec<String> = Vec::new();
+    if !below.is_empty() {
+        merging.extend((1..).zip(below).map(|(place, it)| {
+            let row = format!("{place:>number_width$}. #{} {}", it.number, it.title);
+            branches::shorten(&row, width)
+        }));
+        let own = &pull_request.summary;
+        let row = format!("{last}. #{} {}", own.number, own.title);
+        let row = branches::shorten(&row, width.saturating_sub(SELECTED.width()));
+        merging.push(row + SELECTED);
+    }
+    let mut staying: Vec<String> = above
+        .iter()
+        .enumerate()
+        .map(|(index, it)| {
+            let label = if index == 0 { "Stays open: " } else { "" };
+            let row = format!("{label:12}#{} {}", it.number, it.title);
+            branches::shorten(&row, width)
+        })
+        .collect();
+    // An empty row follows each of the two.
+    let gaps = |merging: &[String], staying: &[String]| {
+        usize::from(!merging.is_empty()) + usize::from(!staying.is_empty())
+    };
+    let room = room.saturating_sub(gaps(&merging, &staying));
+    // Which ones merge matters more, but one row can say that others stay open.
+    if staying.len() > room.saturating_sub(merging.len()).max(1) {
+        staying = vec![format!("Stay open: {} pull requests", staying.len())];
+    }
+    shorten_rows(&mut merging, room.saturating_sub(staying.len()));
+    [merging, staying]
+        .into_iter()
+        .filter(|rows| !rows.is_empty())
+        .flat_map(|rows| rows.into_iter().chain([String::new()]))
+        .collect()
+}
+
+/// Leaves at most `room` of `rows`, though always the last: the first of them, and how many are
+/// left out before that one.
+fn shorten_rows(rows: &mut Vec<String>, room: usize) {
+    if rows.len() <= room.max(1) {
+        return;
+    }
+    let Some(last) = rows.pop() else { return };
+    // One row is for the last, and one for the count.
+    let kept = room.saturating_sub(2);
+    let left_out = rows.len() - kept;
+    rows.truncate(kept);
+    if room > 1 {
+        rows.push(format!("… {left_out} more"));
+    }
+    rows.push(last);
+}
+
 enum MenuRow<'a> {
     Heading(&'static str),
     /// Between one section and the next.
@@ -2374,6 +2463,11 @@ fn message_layout(area: Rect, text: &str) -> (Rect, Vec<String>) {
 /// The columns a popup over `area` has for text, inside its border and margin.
 pub fn popup_text_width(area: Rect) -> usize {
     popup_width(area).saturating_sub(4).into()
+}
+
+/// The rows a popup over `area` has at most, inside its border.
+fn popup_rows(area: Rect) -> usize {
+    area.height.saturating_sub(2).into()
 }
 
 /// Where a popup is drawn over `area` to show `rows` rows, or as many as fit.
@@ -3112,7 +3206,8 @@ mod tests {
     use poorgit_core::{Command, Event, GraphedCommits, Snapshot};
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{
-        Checks, Comment, Place, PullRequest, Remark, StackEntry, State, Threads,
+        Checks, Comment, MergeMethod, MergeOffer, Place, PullRequest, Remark, StackEntry,
+        StackMember, State, Threads,
     };
     use poorgit_renderer::Update;
     use ratatui::Terminal;
@@ -3573,6 +3668,102 @@ mod tests {
             ],
             "those that they go with may be hidden"
         );
+        Ok(())
+    }
+
+    /// A squash of #7 with those `below` it in its stack, under those `above`.
+    fn stack_merge(below: std::ops::Range<u64>, above: std::ops::Range<u64>) -> Merge {
+        let member = |number| StackMember {
+            number,
+            title: format!("Title {number}"),
+        };
+        Merge {
+            method: MergeMethod::Squash,
+            message: None,
+            stack: Some(Stack {
+                base: "main".into(),
+                below: below.map(member).collect(),
+                above: above.map(member).collect(),
+            }),
+            when_ready: false,
+        }
+    }
+
+    #[test]
+    fn lists_what_merges_in_order() -> Result<(), Box<dyn std::error::Error>> {
+        let order =
+            |merge: &Merge, width, room| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+                Ok(merge_order(&reviewable()?, merge, width, room))
+            };
+        let whole = [
+            "1. #5 Title 5",
+            "2. #6 Title 6",
+            "3. #7 Add feature  ← selected",
+            "",
+            "Stays open: #8 Title 8",
+            "            #9 Title 9",
+            "",
+        ];
+        let merge = stack_merge(5..7, 8..10);
+        assert_eq!(order(&merge, 40, 7)?, whole);
+        assert_eq!(
+            order(&merge, 40, 6)?,
+            [&whole[..4], &["Stay open: 2 pull requests", ""]].concat()
+        );
+        assert_eq!(
+            order(&merge, 26, 7)?[2],
+            "3. #7 Add fea…  ← selected",
+            "the mark stays"
+        );
+        assert_eq!(
+            order(&stack_merge(0..0, 8..9), 40, 9)?,
+            ["Stays open: #8 Title 8", ""],
+            "the title names one that merges alone"
+        );
+        assert_eq!(
+            order(&stack_merge(10..20, 0..0), 40, 5)?,
+            [
+                " 1. #10 Title 10",
+                " 2. #11 Title 11",
+                "… 8 more",
+                "11. #7 Add feature  ← selected",
+                ""
+            ]
+        );
+        let alone = Merge {
+            stack: None,
+            ..merge
+        };
+        assert!(order(&alone, 40, 9)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn shows_the_stack_that_merges_over_the_ways_to() -> Result<(), Box<dyn std::error::Error>> {
+        for height in [30, 14] {
+            for ways in [1, 3] {
+                let mut app = app_reviewing()?;
+                app.update(Message::Resize { width: 120, height });
+                let merges = vec![stack_merge(10..30, 40..50); ways];
+                app.update(Message::Core(Event::MergesLoaded {
+                    pull_request: Box::new(reviewable()?),
+                    merges: Ok(MergeOffer::Ways(merges)),
+                }));
+                let rows = screen(&app, 120, height)?.join("\n");
+                let last = match ways {
+                    1 => "Each merges by a commit of its own.",
+                    _ => "1 of 3",
+                };
+                for expected in [
+                    "Add feature  ← selected",
+                    "Stay open: 10 pull requests",
+                    last,
+                ] {
+                    assert!(rows.contains(expected), "no {expected} in\n{rows}");
+                }
+                assert_eq!(rows.contains("Squash and merge"), ways > 1, "{rows}");
+            }
+        }
         Ok(())
     }
 

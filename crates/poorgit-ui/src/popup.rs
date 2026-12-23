@@ -16,7 +16,7 @@ use poorgit_core::{
     StashOp, SyncOp,
 };
 use poorgit_hosting::pull_request::{
-    Comment, Merge, Place, ReviewRequest, Reviewable, Thread, Verdict,
+    Comment, Merge, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
 };
 
 use crate::app::{Action, CommentOn, PatchToggle};
@@ -176,6 +176,14 @@ pub struct Menu {
 }
 
 impl Menu {
+    /// The pull request that it offers ways to merge, and one of them, if it does.
+    pub fn merge(&self) -> Option<(&Reviewable, &Merge)> {
+        match &self.items.items.first()?.then {
+            Chosen::MergePullRequest(pull_request, merge) => Some((pull_request, merge)),
+            _ => None,
+        }
+    }
+
     /// The rows it keeps below it for a filter, if it filters as it is typed.
     pub fn filter_rows(&self) -> u16 {
         if self.filters_as_typed { 2 } else { 0 }
@@ -417,6 +425,19 @@ pub enum Confirmed {
     /// Does this with the custom patch, once the files it touches are staged, or the changes
     /// stashed.
     Patch(PatchAction),
+}
+
+impl Confirmed {
+    /// The pull request that it merges, and how, if it does.
+    pub fn merge(&self) -> Option<(&Reviewable, &Merge)> {
+        match self {
+            Confirmed::SendReview(request) => match &request.change {
+                ReviewChange::Merge(merge) => Some((&request.pull_request, merge)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 impl Confirmed {
