@@ -70,8 +70,13 @@ impl Statuses {
     }
 
     /// Shows `message` about `items`, on them if `inline`, else in the footer, until `stop_on`
-    /// is called with both.
+    /// is called with both. One just like it under way decides where instead, as either of them may
+    /// be the first to stop.
     pub fn start_on(&mut self, message: &str, items: Vec<Item>, inline: bool) {
+        let alike = (self.list.iter()).find(|status| {
+            status.kind == Kind::Waiting && status.message == message && status.items == items
+        });
+        let inline = alike.map_or(inline, |status| status.inline);
         self.add(message.to_owned(), Kind::Waiting, items, inline);
     }
 

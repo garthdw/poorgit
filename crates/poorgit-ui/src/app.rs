@@ -1138,7 +1138,7 @@ pub struct App {
     pub submodules: Listed<Submodule>,
     /// The repositories a submodule was entered from, to return to, the nearest last.
     pub parent_repos: Vec<PathBuf>,
-    /// The fetches, pulls and pushes under way or queued, oldest first, with their statuses.
+    /// The fetches, pulls and pushes under way or queued, oldest first.
     syncing: Vec<Syncing>,
     /// The question of the event being handled, until a popup is to ask it.
     asked: Option<u64>,
@@ -12912,7 +12912,6 @@ pub mod tests {
         }
     }
 
-    /// The status shown before the key hints.
     impl App {
         /// The status shown on `item`.
         fn operation_on(&self, item: &Item) -> Option<&str> {
@@ -12931,6 +12930,7 @@ pub mod tests {
         }
     }
 
+    /// The status shown before the key hints.
     fn shown_status(app: &App) -> Option<String> {
         let shown = app.statuses.shown(std::time::Instant::now());
         shown.map(|(message, _)| message.into_owned())
@@ -22345,6 +22345,51 @@ diff --git a/file1 b/file1
             changes: vec![Change::Sync(push("topic")), Change::Sync(push("topic"))],
         })));
         assert_eq!(app.branch_operation_later("topic"), None);
+    }
+
+    #[test]
+    fn shows_the_pushes_of_a_branch_in_one_place_whichever_ends_first() {
+        let push = |lease, target| SyncOp::Push {
+            branch: "main".into(),
+            lease,
+            target,
+        };
+        let to = |remote: &str| {
+            let (remote, branch) = (remote.into(), "main".into());
+            push(None, PushTarget::New(NewUpstream { remote, branch }))
+        };
+        let app_pushing_twice = || {
+            let mut app = app_with_local_branches(vec![branch("main", true)]);
+            key(&mut app, "3");
+            app.sync(to("origin"));
+            key(&mut app, "]");
+            assert_eq!(app.view(Panel::Branches), View::Remotes);
+            app.sync(to("fork"));
+            app
+        };
+
+        let mut app = app_pushing_twice();
+        app.update(Message::Core(Event::Cancelled(Cancelled {
+            after: "Push main".into(),
+            by_user: true,
+            changes: vec![Change::Sync(to("fork"))],
+        })));
+        assert_eq!(app.branch_operation("main"), Some("Pushing"));
+        assert_eq!(shown_status(&app), None);
+
+        let mut app = app_pushing_twice();
+        key(&mut app, "[");
+        app.update(Message::Core(Event::Synced {
+            op: to("origin"),
+            result: Ok(()),
+        }));
+        app.sync(push(Some(topic_on_fork("main")), PushTarget::Upstream));
+        app.update(queued(vec![Change::Sync(to("fork"))]));
+        assert_eq!(
+            app.branch_operation_later("main"),
+            Some("Pushing"),
+            "an answer goes ahead of what waits"
+        );
     }
 
     #[test]
