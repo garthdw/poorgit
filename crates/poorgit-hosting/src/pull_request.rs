@@ -265,7 +265,7 @@ impl Merge {
     pub fn numbers(&self, pull_request: &Reviewable) -> Vec<u64> {
         let below = self.stack.iter().flat_map(|stack| &stack.below);
         below
-            .copied()
+            .map(|it| it.number)
             .chain([pull_request.summary.number])
             .collect()
     }
@@ -283,8 +283,16 @@ impl Merge {
 pub struct Stack {
     /// The branch that the lowest goes into, and so all of them.
     pub base: String,
-    /// The numbers of the open ones below a pull request, the lowest first.
-    pub below: Vec<u64>,
+    /// The open ones below a pull request, the lowest first.
+    pub below: Vec<StackMember>,
+    /// The open ones above it, the lowest first, which stay open once it merges.
+    pub above: Vec<StackMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackMember {
+    pub number: u64,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
