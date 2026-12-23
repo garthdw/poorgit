@@ -18,7 +18,7 @@ use poorgit_core::{
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
-use poorgit_filetree::{FileTree, Node, Options, SortOrder};
+use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
@@ -836,6 +836,9 @@ fn without_merge_prompt(merge: &str) -> String {
     )
 }
 
+/// The commits that files change between, the first being `None` where they are from nothing.
+type DiffRange = (Option<String>, String);
+
 /// The files a commit changes, shown in place of the commits.
 #[derive(Debug)]
 pub struct CommitFiles {
@@ -996,6 +999,11 @@ pub struct App {
     pub commit_graph: Graph,
     /// The selected commit's files, while the commits panel shows them.
     pub commit_files: Option<CommitFiles>,
+    /// What the user last chose to lay out the files of a commit or a pull request as.
+    pub commit_layout: Option<Layout>,
+    /// The order of the files that change between commits, or `None` while it is asked for. It is
+    /// fixed by their hashes.
+    file_orders: HashMap<DiffRange, Option<Vec<BString>>>,
     pub branches: Listed<Branch>,
     pub branches_tab: BranchesTab,
     pub remotes: Listed<Remote>,
@@ -1129,6 +1137,8 @@ impl App {
             commits: Listed::default(),
             commit_graph: Graph::default(),
             commit_files: None,
+            commit_layout: None,
+            file_orders: HashMap::new(),
             branches: Listed::default(),
             branches_tab: BranchesTab::Local,
             remotes: Listed::default(),
@@ -1454,12 +1464,8 @@ impl App {
             Message::Core(Event::ReviewFilesLoaded { commits, files }) => {
                 return self.review_files_loaded(commits, files);
             }
-            Message::Core(Event::ReviewFilesOrdered { commits, paths }) => {
-                let height = self.panel_height(Panel::Branches);
-                match paths {
-                    Ok(paths) => self.reviews.files_ordered(&commits, paths, height),
-                    Err(error) => self.notice = Some(error),
-                }
+            Message::Core(Event::FilesOrdered { from, to, paths }) => {
+                return self.files_ordered((from, to), paths);
             }
             Message::Core(Event::ViewedFilesLoaded { id, viewed }) => {
                 if let Err(error) = &viewed {
@@ -2077,7 +2083,7 @@ impl App {
                 files,
                 versions,
             }) => {
-                let mut tree = FileTree::new(tree_options(&self.config));
+                let mut tree = FileTree::new(self.commit_tree_options());
                 tree.set_files(files);
                 self.commit_files = Some(CommitFiles {
                     panel,
@@ -2090,7 +2096,7 @@ impl App {
                     versions,
                     list: ListState::default(),
                 });
-                return self.show_selected_diff();
+                return self.show_in_order(View::CommitFiles);
             }
             Err(error) => self.notice = Some(error),
         }
@@ -2689,9 +2695,10 @@ impl App {
             Action::DiscardLines if !self.diffs_files() => Some("Remove lines from commit"),
             Action::StageEntity if staged => Some("Unstage entity"),
             Action::StageChangeUnit if staged => Some("Unstage change unit"),
-            Action::ToggleTreeView => match self.tree(self.view(self.focused)) {
-                Some((files, _)) if files.show_tree() => Some("Show flat list"),
-                Some(_) => Some("Show file tree"),
+            Action::ToggleTreeView => match self.next_layout() {
+                Some(Layout::Tree) => Some("Show file tree"),
+                Some(Layout::Flat) => Some("Show flat list"),
+                Some(Layout::Ordered) => Some("Show dependency order"),
                 None => action.description(),
             },
             Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
@@ -3152,9 +3159,14 @@ impl App {
                     Action::TogglePatchFile,
                     Some("Toggle file included in patch"),
                 ),
+                (
+                    &keys.files.toggle_tree_view,
+                    Action::ToggleTreeView,
+                    (self.config.git.file_orderer())
+                        .and_then(|_| self.describe(Action::ToggleTreeView)),
+                ),
                 (&universal.open_file, Action::OpenFile, None),
                 (&universal.return_, Action::CloseFiles, None),
-                (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
                 (&keys.files.collapse_all, Action::CollapseAll, None),
                 (&keys.files.expand_all, Action::ExpandAll, None),
                 (&universal.go_into, Action::ToggleDirectory, None),
@@ -3565,8 +3577,8 @@ impl App {
             Action::JumpToBlock(panel) => return self.focus_side_panel(panel),
             Action::FocusMainView => return self.focus_pane(self.main_view_pane()),
             Action::Review => {
-                self.reviews.open_files(tree_options(&self.config));
-                return self.show_selected_diff();
+                self.reviews.open_files(self.commit_tree_options());
+                return self.show_in_order(View::ReviewFiles);
             }
             Action::ToggleViewed => return self.toggle_viewed(),
             Action::NextUnviewed => return self.select_next_unviewed(),
@@ -3714,7 +3726,7 @@ impl App {
             }
             Action::CollapseAll => return self.change_tree(FileTree::collapse_all),
             Action::ExpandAll => return self.change_tree(FileTree::expand_all),
-            Action::ToggleTreeView => return self.change_tree(FileTree::toggle_show_tree),
+            Action::ToggleTreeView => return self.change_layout(),
             Action::Refresh => return self.refresh_asked_for(),
             Action::CommitChanges => return self.commit(Commit::Message { skip_hooks: false }),
             Action::CommitWithoutHooks => return self.commit(Commit::Message { skip_hooks: true }),
@@ -4306,7 +4318,7 @@ impl App {
         self.reviews.files_listed(commits, files.ok());
         self.clamp_list(Panel::Branches);
         if self.is_reviewing() {
-            self.show_selected_diff()
+            self.show_in_order(View::ReviewFiles)
         } else {
             vec![]
         }
@@ -6181,7 +6193,7 @@ impl App {
             tree.set_files(files);
         });
         self.clamp_list(panel);
-        self.show_selected_diff()
+        self.show_in_order(View::CommitFiles)
     }
 
     /// The place among the commits of commit `hash`.
@@ -10695,6 +10707,132 @@ impl App {
         Effect::ExpireStatus { id, after }
     }
 
+    /// What the files of a commit or a pull request are laid out as: as last chosen, or else in the
+    /// order of the renderer that gives one.
+    fn commit_tree_options(&self) -> Options {
+        let options = tree_options(&self.config);
+        let by_default = match self.config.git.file_orderer() {
+            Some(_) => Layout::Ordered,
+            None => options.layout,
+        };
+        Options {
+            layout: self.commit_layout.unwrap_or(by_default),
+            ..options
+        }
+    }
+
+    /// What `ToggleTreeView` lays the focused panel's files out as.
+    fn next_layout(&self) -> Option<Layout> {
+        let view = self.view(self.focused);
+        let (tree, _) = self.tree(view)?;
+        let can_order = view != View::Files && self.config.git.file_orderer().is_some();
+        Some(match tree.layout() {
+            Layout::Flat if can_order => Layout::Ordered,
+            layout => layout.toggled(),
+        })
+    }
+
+    fn change_layout(&mut self) -> Vec<Effect> {
+        let Some(layout) = self.next_layout() else {
+            return vec![];
+        };
+        let view = self.view(self.focused);
+        let effects = self.change_tree(|tree| tree.set_layout(layout));
+        if view == View::Files {
+            return effects;
+        }
+        self.commit_layout = Some(layout);
+        let ordering = self.show_in_order(view);
+        effects.into_iter().chain(ordering).collect()
+    }
+
+    /// The commits that the files `view` shows change between.
+    fn range_of(&self, view: View) -> Option<DiffRange> {
+        match view {
+            View::CommitFiles => {
+                let shown = self.commit_files.as_ref()?;
+                Some((shown.parent.clone(), shown.hash.clone()))
+            }
+            View::ReviewFiles => {
+                let (from, to) = self.reviews.selected_range()?;
+                Some((Some(from), to))
+            }
+            _ => None,
+        }
+    }
+
+    /// Shows the diff of what is selected in `view`, with its files in the renderer's order if they
+    /// are laid out by it, which is asked for if it isn't known yet.
+    fn show_in_order(&mut self, view: View) -> Vec<Effect> {
+        let range = self
+            .range_of(view)
+            .filter(|_| self.config.git.file_orderer().is_some())
+            .filter(|_| {
+                self.tree(view)
+                    .is_some_and(|(tree, _)| tree.layout() == Layout::Ordered)
+            });
+        let mut ordering = None;
+        if let Some(range) = range {
+            match self.file_orders.get(&range) {
+                Some(Some(paths)) => self.put_in_order(view, paths.clone()),
+                Some(None) => {}
+                None => {
+                    let (from, to) = range.clone();
+                    self.file_orders.insert(range, None);
+                    ordering = Some(Effect::Core(Command::OrderFiles { from, to }));
+                }
+            }
+        }
+        let shown = self.show_selected_diff();
+        shown.into_iter().chain(ordering).collect()
+    }
+
+    /// Keeps the selected path selected, or the first row until the user has moved from it.
+    fn put_in_order(&mut self, view: View, paths: Vec<BString>) {
+        let panel = match &self.commit_files {
+            Some(commit_files) if view == View::CommitFiles => commit_files.panel,
+            _ => Panel::Branches,
+        };
+        let height = self.panel_height(panel);
+        let is_reading = self.main_focused;
+        let Some((tree, list)) = self.tree_mut(view) else {
+            return;
+        };
+        let is_untouched = !is_reading && list.selected == 0 && list.range.is_none();
+        rebuild_tree_in_view(tree, list, height, |tree| tree.set_order(paths));
+        if is_untouched {
+            list.selected = 0;
+            list.scroll_to_selection(tree.rows().len(), height);
+        }
+    }
+
+    fn files_ordered(
+        &mut self,
+        range: DiffRange,
+        paths: Result<Vec<String>, String>,
+    ) -> Vec<Effect> {
+        let paths = match paths {
+            Ok(paths) => paths.into_iter().map(BString::from).collect::<Vec<_>>(),
+            Err(error) => {
+                // It is asked for again the next time that it is wanted.
+                self.file_orders.remove(&range);
+                self.notice = Some(error);
+                return vec![];
+            }
+        };
+        for view in [View::CommitFiles, View::ReviewFiles] {
+            if self.range_of(view).as_ref() == Some(&range) {
+                self.put_in_order(view, paths.clone());
+            }
+        }
+        self.file_orders.insert(range, Some(paths));
+        if self.range_of(self.view(self.focused)).is_some() {
+            self.show_selected_diff()
+        } else {
+            vec![]
+        }
+    }
+
     /// Changes the focused panel's tree with `change`, keeping the selected path where it is still
     /// shown, and in view.
     fn change_tree(&mut self, change: impl FnOnce(&mut FileTree)) -> Vec<Effect> {
@@ -11785,11 +11923,15 @@ fn parse_upstream(text: &str) -> Option<NewUpstream> {
     }
 }
 
-/// How the files panel, and a commit's files, lay out their tree.
+/// How the files panel lays out its tree.
 fn tree_options(config: &Config) -> Options {
     let gui = &config.gui;
     Options {
-        show_tree: gui.show_file_tree,
+        layout: if gui.show_file_tree {
+            Layout::Tree
+        } else {
+            Layout::Flat
+        },
         show_root_item: gui.show_root_item_in_file_tree,
         sort_order: match gui.file_tree_sort_order {
             FileTreeSortOrder::Mixed => SortOrder::Mixed,
@@ -14802,7 +14944,7 @@ diff --git a/file1 b/file1
         key(&mut app, "3");
         key(&mut app, "`");
         assert!(
-            app.files.show_tree(),
+            app.files.layout() == Layout::Tree,
             "` only toggles the tree in the files panel"
         );
     }
@@ -18245,39 +18387,126 @@ diff --git a/file1 b/file1
         assert_eq!(selected_review_path(&app), "src/a.rs", "stays selected");
     }
 
+    /// Has a renderer that orders files.
+    fn order_files(app: &mut App) {
+        app.config.git.diff_renderers = vec![DiffRenderer {
+            file_order_command: "order".into(),
+            ..diff_renderer("", DiffRendererKind::StdinFilter, "cat")
+        }];
+    }
+
+    fn asks_for_order(from: Option<&str>, to: &str) -> Effect {
+        Effect::Core(Command::OrderFiles {
+            from: from.map(str::to_owned),
+            to: to.to_owned(),
+        })
+    }
+
+    fn files_ordered(app: &mut App, from: &str, to: &str, paths: Result<&[&str], &str>) {
+        app.update(Message::Core(Event::FilesOrdered {
+            from: Some(from.to_owned()),
+            to: to.to_owned(),
+            paths: paths
+                .map(|paths| paths.iter().map(|path| (*path).to_owned()).collect())
+                .map_err(str::to_owned),
+        }));
+    }
+
+    /// The files of the focused panel in the order of their rows, and which is selected.
+    fn listed_paths(app: &App) -> (Vec<String>, usize) {
+        let (tree, list) = app.tree(app.view(app.focused)).unwrap();
+        let files = tree.root().files().map(|file| file.path.to_string());
+        (files.collect(), list.selected)
+    }
+
     #[test]
-    fn lists_the_files_in_the_order_a_renderer_gives() {
-        let mut app = app_with_review_files(&UNVIEWED);
-        let mut ordered = |number, paths: Result<Vec<String>, String>| {
-            app.update(Message::Core(Event::ReviewFilesOrdered {
-                commits: review_commits(number),
-                paths,
-            }));
-            let files = app.reviews.files().into_iter();
-            let files = files.flat_map(|files| files.tree.root().files());
-            let files: Vec<_> = files.map(|file| file.path.to_string()).collect();
-            (files, selected_review_path(&app), app.notice.take())
-        };
+    fn lists_a_pull_requests_files_in_the_order_a_renderer_gives() {
+        let mut app = app_reviewing(&[7, 6]);
+        order_files(&mut app);
+        let head = review_commits(7).head;
+        let asks = asks_for_order(Some("start"), &head);
+        assert!(key(&mut app, "<enter>").contains(&asks));
+        assert!(
+            !review_files_loaded(&mut app, 7).contains(&asks),
+            "only once"
+        );
+        viewed_loaded(&mut app, &UNVIEWED);
         let by_path = ["README.md", "src/a.rs", "src/b.rs", "test.rs"].map(String::from);
-        let selected = || "src/a.rs".to_owned();
-        let failed = Some("no order".to_owned());
-        assert_eq!(
-            ordered(7, Err("no order".into())),
-            (by_path.to_vec(), selected(), failed)
-        );
-        let paths = ["src/b.rs", "test.rs", "src/a.rs", "README.md"].map(String::from);
-        assert_eq!(
-            ordered(6, Ok(paths.to_vec())),
-            (by_path.to_vec(), selected(), None),
-            "of another pull request"
-        );
-        let in_order = ["src/b.rs", "src/a.rs", "test.rs", "README.md"].map(String::from);
-        assert_eq!(
-            ordered(7, Ok(paths.to_vec())),
-            (in_order.to_vec(), selected(), None)
-        );
+        assert_eq!(listed_paths(&app), (by_path.to_vec(), 0));
+
+        files_ordered(&mut app, "start", &head, Err("no order"));
+        assert_eq!(app.notice.take().as_deref(), Some("no order"));
+        assert_eq!(listed_paths(&app), (by_path.to_vec(), 0));
+        let order = ["src/b.rs", "test.rs", "src/a.rs", "README.md"];
+        files_ordered(&mut app, "start", "another", Ok(&order));
+        assert_eq!(listed_paths(&app), (by_path.to_vec(), 0), "of others");
+        files_ordered(&mut app, "start", &head, Ok(&order));
+        let in_order = order.map(String::from).to_vec();
+        assert_eq!(listed_paths(&app), (in_order.clone(), 0), "still the first");
         key(&mut app, "u");
         assert_eq!(selected_review_path(&app), "test.rs");
+
+        key(&mut app, "<esc>");
+        assert!(!key(&mut app, "<enter>").contains(&asks), "it is known");
+        assert_eq!(listed_paths(&app).0, in_order);
+    }
+
+    #[test]
+    fn orders_a_commits_files_and_keeps_the_layout_chosen() {
+        let mut app = app_with_commits(3, Some(300));
+        order_files(&mut app);
+        key(&mut app, "4");
+        let open = |app: &mut App, hash: &str, parent: &str| {
+            key(app, "<enter>");
+            app.update(Message::CommitFilesLoaded {
+                panel: Panel::Commits,
+                hash: hash.into(),
+                reload: false,
+                result: Ok(changes(
+                    parent,
+                    vec![file(b"M ", "app/a"), file(b"M ", "lib/b")],
+                )),
+            })
+        };
+        assert!(open(&mut app, "c0", "c1").contains(&asks_for_order(Some("c1"), "c0")));
+        key(&mut app, "j");
+        files_ordered(&mut app, "c1", "c0", Ok(&["lib/b", "app/a"]));
+        let by_order = ["lib/b", "app/a"].map(String::from).to_vec();
+        assert_eq!(listed_paths(&app), (by_order.clone(), 0), "stays on lib/b");
+
+        let next = |app: &App| app.describe(Action::ToggleTreeView);
+        assert_eq!(next(&app), Some("Show file tree"));
+        key(&mut app, "`");
+        assert_eq!(next(&app), Some("Show flat list"));
+        key(&mut app, "`");
+        assert_eq!(next(&app), Some("Show dependency order"));
+        let by_path = ["app/a", "lib/b"].map(String::from).to_vec();
+        assert_eq!(listed_paths(&app).0, by_path);
+
+        key(&mut app, "<esc>");
+        key(&mut app, "j");
+        let asks = asks_for_order(Some("c2"), "c1");
+        assert!(
+            !open(&mut app, "c1", "c2").contains(&asks),
+            "laid out as the last was"
+        );
+        assert_eq!(listed_paths(&app).0, by_path);
+        assert!(key(&mut app, "`").contains(&asks), "once it is wanted");
+        key(&mut app, "<esc>");
+        key(&mut app, "k");
+        open(&mut app, "c0", "c1");
+        assert_eq!(listed_paths(&app).0, by_order, "known from before");
+    }
+
+    #[test]
+    fn offers_no_dependency_order_without_a_renderer_for_it_or_for_the_working_tree() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        key(&mut app, "`");
+        assert_eq!(app.describe(Action::ToggleTreeView), Some("Show file tree"));
+        let (mut app, _) = app_with(vec![file(b" M", "a")]);
+        order_files(&mut app);
+        key(&mut app, "`");
+        assert_eq!(app.describe(Action::ToggleTreeView), Some("Show file tree"));
     }
 
     #[test]

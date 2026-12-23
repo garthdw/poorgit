@@ -553,7 +553,7 @@ impl BridgeState {
 
     fn set_commit_files(&mut self, hash: String, changes: CommitChanges) {
         let mut tree = FileTree::new(TreeOptions {
-            show_tree: self.tree.show_tree(),
+            layout: self.tree.layout(),
             ..tree_options()
         });
         tree.set_files(changes.files);
@@ -724,9 +724,10 @@ impl CoreSession {
     fn toggle_tree_view(&self) {
         let events = {
             let mut guard = lock(&self.state);
-            guard.tree.toggle_show_tree();
+            let layout = guard.tree.layout().toggled();
+            guard.tree.set_layout(layout);
             if let Some(commit_files) = &mut guard.commit_files {
-                commit_files.tree.toggle_show_tree();
+                commit_files.tree.set_layout(layout);
             }
             [guard.files_changed(), guard.commit_files_loaded()]
         };

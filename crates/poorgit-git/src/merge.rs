@@ -148,7 +148,8 @@ impl Repo {
             .collect()
     }
 
-    fn empty_tree(&self) -> String {
+    /// The tree with no files, which a root commit's changes are from.
+    pub fn empty_tree(&self) -> String {
         self.repo.object_hash().empty_tree().to_string()
     }
 

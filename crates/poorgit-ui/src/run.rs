@@ -213,7 +213,9 @@ async fn event_loop(
                         }
                         let name = repo_name(&opened);
                         runner.open(opened, &app.config.git);
+                        let commit_layout = app.commit_layout;
                         app = App::new(name, app.config.clone(), app.background);
+                        app.commit_layout = commit_layout;
                         app.capabilities = runner.session.capabilities();
                         app.parent_repos = parents;
                         if let Some(tab) = open_on {

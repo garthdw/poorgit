@@ -40,7 +40,7 @@ git:
 | `entityStageCommand` | none | Stages an [entity](#entity-staging). |
 | `entityPatchCommand` | none | Prints the patch that stages an entity, for a renderer without `entityStageCommand`. |
 | `consumersCommand` | none | Lists what uses an entity. See [Consumers](#consumers). |
-| `fileOrderCommand` | none | Orders the files of a pull request. See [File order](#file-order). |
+| `fileOrderCommand` | none | Orders the files of a commit or a pull request. See [File order](#file-order). |
 | `selectedLineBgBlend` | `50` | How far, in percent, a background the renderer sets moves towards the selection's colour on a selected row. See [The selection](#the-selection). |
 
 | Type | What the command does |
@@ -119,7 +119,7 @@ It prints JSON with `schemaVersion: 1`. [semdiff's JSON output](https://github.c
 
 ## File order
 
-`fileOrderCommand` gives the order to read the [files of a pull request](using/pull-requests.md#go-through-its-files) in. It gets `from` and `to`, the hashes of the commits that the diff is between.
+`fileOrderCommand` gives the order to read the files of a commit or a [pull request](using/pull-requests.md#go-through-its-files) in. It gets `from` and `to`, the hashes of the commits that the diff is between. For a commit without a parent, `from` is git's empty tree. It runs only once you list the files in its order.
 
 It prints JSON with the files in order, by their new path: `{"files": [{"path": "src/lib.rs"}]}`. poorgit ignores anything else in it. It uses the command of the first renderer that has one, whichever renderer draws the diff. If the command fails, poorgit shows the first line of standard error, and the files stay in path order.
 

@@ -256,9 +256,9 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `d` | Discard |
 | `e` | Edit |
 | `<space>` | Toggle file included in patch |
+| `` ` `` | Switch between file tree and flat list |
 | `o` | Open file |
 | `<esc>` | Cancel |
-| `` ` `` | Switch between file tree and flat list |
 | `-` | Collapse all files |
 | `=` | Expand all files |
 | `<enter>` | Toggle directory |

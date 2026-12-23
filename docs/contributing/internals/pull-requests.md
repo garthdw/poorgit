@@ -53,7 +53,7 @@ The comments tab lists `reviews::items`: the remarks on the pull request as a wh
 
 `Repo::changes_between` lists the files, from the merge base to the head, so they show before GitHub answers. They are listed again when the head moves. A file that GitHub doesn't list, as where the two pair up renames differently, has no mark and can't be given one, and the count leaves it out.
 
-Each time they are listed, `LoadReviewFiles` also asks the first renderer with a `fileOrderCommand` for their order. That runs beside the listing and has an event of its own, as it can take far longer, so the files show in path order until it answers. `FileTree::set_order` then puts them in it, with each directory at the place of its first file, and `rebuild_tree` keeps the selected path selected. After new commits, the last order stays until the next one comes.
+The files can be laid out in the order of a `fileOrderCommand`, as those of a commit can ([Commit files](commit-files.md#dependency-order)).
 
 GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DISMISSED` for one that has changed since it was viewed. `Gh::viewed_files` reads them, a page of 100 at a time, when the files are opened or refreshed, and once new commits are listed. A comment or a review changes none of them, so the list alone is loaded after one. `Gh::mark_viewed` sets them, 20 files to a request, as each is a mutation of its own and a request has 10 seconds.
 
