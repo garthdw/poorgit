@@ -35,20 +35,20 @@ struct ContentView: View {
                 if let detail = model.commitDetail {
                     CommitHeaderView(detail: detail, onSelectParent: model.selectCommit(hash:))
                     CommitFilesView(
+                        model: model,
                         files: detail.files,
                         selectedPath: detail.selectedPath,
-                        onSelect: model.selectCommitFile,
-                        onToggleDirectory: model.toggleCommitDirectory
+                        onSelect: model.selectCommitFile
                     )
                 }
                 if let detail = model.branchDetail {
                     BranchHeaderView(detail: detail)
                     if detail.comparison != nil {
                         CommitFilesView(
+                            model: model,
                             files: detail.files,
                             selectedPath: detail.selectedPath,
-                            onSelect: model.selectBranchFile,
-                            onToggleDirectory: model.toggleCommitDirectory
+                            onSelect: model.selectBranchFile
                         )
                     }
                 }
@@ -169,6 +169,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.borderless)
                     .help(model.showTree ? "Show as a list" : "Show as a tree")
+                    .accessibilityLabel(model.showTree ? "Show as a list" : "Show as a tree")
                     Button("Stage All", action: model.stageAll)
                         .controlSize(.small)
                 }

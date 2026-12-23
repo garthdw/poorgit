@@ -30,11 +30,11 @@ struct BranchDetail {
 
 struct PullRequestDetail {
     enum Tab {
-        case files, conversation
+        case conversation, files
     }
 
     var pullRequest: FfiPullRequest
-    var tab = Tab.files
+    var tab = Tab.conversation
     /// The commits its diff is between, once they are fetched.
     var range: (mergeBase: String, head: String)?
     var files: FfiCommitFiles?
@@ -74,6 +74,8 @@ final class PoorgitModel {
     var diffLoading: Bool { !diffDone && diffRows.count < diffRowsWanted }
     /// The names of the renderers to choose from, besides git's own diff.
     private(set) var renderers: [String] = []
+    /// Whether a renderer gives an order to read files in.
+    private(set) var canOrderFiles = false
     /// The index of the one that draws diffs, or `nil` for git's own, which the app styles.
     private(set) var renderer: Int?
     /// Where the pull request's threads are in the diff shown.
@@ -148,6 +150,7 @@ final class PoorgitModel {
             let newSession = try CoreSession.open(repoPath: repoPath, isDark: isDark, listener: bridge)
             self.session = newSession
             renderers = newSession.renderers()
+            canOrderFiles = newSession.canOrderFiles()
             renderer = renderers.isEmpty ? nil : 0
             newSession.send(command: .refresh)
         } catch {
@@ -193,6 +196,11 @@ final class PoorgitModel {
     func toggleTreeView() {
         showTree.toggle()
         session?.send(command: .toggleTreeView)
+    }
+
+    /// Lays out the files of the commit, branch or pull request shown, and of those shown next.
+    func layOutCommitFiles(_ layout: Layout) {
+        session?.send(command: .layOutCommitFiles(layout: layout))
     }
 
     func toggleDirectory(path: Data) {

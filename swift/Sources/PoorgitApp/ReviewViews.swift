@@ -61,10 +61,10 @@ struct PullRequestView: View {
         case .files:
             HSplitView {
                 CommitFilesView(
+                    model: model,
                     files: detail.files,
                     selectedPath: detail.selectedPath,
                     onSelect: model.selectPullRequestFile,
-                    onToggleDirectory: model.toggleCommitDirectory,
                     onMarkViewed: model.markViewed,
                     fillsHeight: true
                 )
@@ -111,8 +111,8 @@ struct PullRequestView: View {
                     get: { detail.tab },
                     set: { model.pullRequestDetail?.tab = $0 }
                 )) {
-                    Text("Files").tag(PullRequestDetail.Tab.files)
                     Text(conversationTitle).tag(PullRequestDetail.Tab.conversation)
+                    Text("Files").tag(PullRequestDetail.Tab.files)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()

@@ -135,11 +135,11 @@ struct BranchHeaderView: View {
 
 /// The files a commit, a branch or a pull request changes, under a row for all of them.
 struct CommitFilesView: View {
+    let model: PoorgitModel
     let files: FfiCommitFiles?
     /// The file whose diff is shown, or `nil` for all of them.
     let selectedPath: Data?
     let onSelect: (Data?) -> Void
-    let onToggleDirectory: (Data) -> Void
     /// Marks a pull request's file or directory as viewed, or not.
     var onMarkViewed: ((Data, Bool) -> Void)?
     /// Whether it is a pane of its own, rather than above the diff.
@@ -160,7 +160,11 @@ struct CommitFilesView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 16)
                     Text(allChangesTitle)
+                        .lineLimit(1)
                 } accessory: {
+                    if let files {
+                        layoutPicker(files)
+                    }
                 }
 
                 if filesExpanded {
@@ -184,13 +188,50 @@ struct CommitFilesView: View {
 
     private var allChangesTitle: String {
         guard let files else { return "All changes" }
+        // Short enough for a narrow pane, with the picker beside it.
+        if files.isOrdered { return "By dependency · \(files.fileCount)" }
         return files.fileCount == 1 ? "All changes · 1 file" : "All changes · \(files.fileCount) files"
+    }
+
+    private func layoutPicker(_ files: FfiCommitFiles) -> some View {
+        Picker("Layout", selection: Binding(
+            get: { files.layout },
+            set: { layout in
+                // A list has no directories to show the diff of.
+                if files.rows.contains(where: { $0.isDir && $0.path == selectedPath }) {
+                    onSelect(nil)
+                }
+                model.layOutCommitFiles(layout)
+            }
+        )) {
+            layoutLabel("Tree", "list.bullet.indent").tag(Layout.tree)
+            layoutLabel("List", "list.bullet").tag(Layout.flat)
+            if model.canOrderFiles {
+                layoutLabel("By dependency", "arrow.triangle.branch").tag(Layout.ordered)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+    }
+
+    private func layoutLabel(_ name: String, _ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .accessibilityLabel(name)
+            .help(name)
+    }
+
+    /// The directory of a file in a list, whose name is its whole path.
+    private func directory(of row: FfiCommitFileRow) -> String? {
+        let directory = (row.name as NSString).deletingLastPathComponent
+        return directory.isEmpty ? nil : directory
     }
 
     private func treeRow(_ row: FfiCommitFileRow) -> some View {
         rowButton(isSelected: selectedPath == row.path, action: { onSelect(row.path) }) {
             TreeDisclosure(depth: row.depth + 1, isDir: row.isDir, isExpanded: row.isExpanded) {
-                onToggleDirectory(row.path)
+                model.toggleCommitDirectory(path: row.path)
             }
             if row.isDir {
                 Image(systemName: "folder")
@@ -199,10 +240,17 @@ struct CommitFilesView: View {
             } else {
                 FileIcon(name: row.name)
             }
-            Text(row.name)
+            Text(row.isDir ? row.name : (row.name as NSString).lastPathComponent)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(1)
+            if !row.isDir, let directory = directory(of: row) {
+                Text(directory)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
             if let previous = row.previousPath {
                 Text("from \(previous)")
                     .font(.caption)
