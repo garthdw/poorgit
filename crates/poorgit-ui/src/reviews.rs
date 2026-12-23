@@ -193,6 +193,8 @@ pub struct Reviews {
     threads: HashMap<String, (u64, Result<Threads, String>)>,
     /// Counts the times everything was asked for.
     asked: u64,
+    /// How many more times to load the list by itself for which pull requests conflict.
+    conflict_checks: u8,
     /// What `asked` was as the threads being loaded were asked for, one pull request's at a time.
     loading_threads: Option<u64>,
 }
@@ -202,11 +204,28 @@ impl Reviews {
     /// do so again.
     pub fn start_loading(&mut self) -> bool {
         self.asked += 1;
+        self.conflict_checks = 3;
+        self.start_listing()
+    }
+
+    /// Whether to load the list alone now, as it isn't being loaded already.
+    pub fn start_listing(&mut self) -> bool {
         if self.loading.is_some() {
             return false;
         }
         self.loading = Some(self.asked);
         true
+    }
+
+    /// Whether to load the list again in a while, as it doesn't say yet which pull requests
+    /// conflict. That is done a few times at most, in case it never does.
+    pub fn wait_for_conflicts(&mut self) -> bool {
+        let is_unknown = self.list.items.iter().any(|it| it.conflicts.is_none());
+        let waits = is_unknown && self.conflict_checks > 0;
+        if waits {
+            self.conflict_checks -= 1;
+        }
+        waits
     }
 
     /// Whether the list has nothing to show yet, rather than nothing to review.

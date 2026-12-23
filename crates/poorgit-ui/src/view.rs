@@ -1298,7 +1298,7 @@ fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
 }
 
 /// An open pull request: the branches' mark for one, and its number in the colour of its state,
-/// its title and its author, then how many comments the user has yet to submit.
+/// whether it conflicts, its title and its author, then how many comments the user has yet to submit.
 fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
     let pull_request = &review.summary;
     let pending = (review.pending > 0).then(|| {
@@ -1307,19 +1307,28 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
             Style::new().fg(app.theme.palette.yellow),
         )
     });
-    let spans = [
+    let mark = [
         branches::pull_request_icon(pull_request, &app.theme, app.icons()),
         Span::styled(
             format!(" #{} ", pull_request.number),
             Style::new().fg(branches::state_color(pull_request.state)),
         ),
+    ];
+    // Before the title, which often leaves no room in the panel for what is after it.
+    let conflicts = (review.conflicts == Some(true))
+        .then(|| Span::styled("conflicts ", Style::new().fg(app.theme.palette.red)));
+    let about = [
         Span::styled(pull_request.title.clone(), app.theme.default_text),
         Span::styled(
             format!(" {}", review.author),
             Style::new().fg(app.theme.palette.blue),
         ),
     ];
-    spans.into_iter().chain(pending).collect()
+    mark.into_iter()
+        .chain(conflicts)
+        .chain(about)
+        .chain(pending)
+        .collect()
 }
 
 /// The number of the pull request whose files are open, and how many of them the user has viewed.
@@ -2661,6 +2670,13 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
             Style::new().fg(color),
         ));
     }
+    if selected.conflicts == Some(true) {
+        by.push(Span::styled(" · ", app.theme.inactive_border));
+        by.push(Span::styled(
+            "Conflicts",
+            Style::new().fg(app.theme.palette.red),
+        ));
+    }
     let mut body = markdown::rows(&selected.body, width, app.look());
     if body.is_empty() {
         body.push(Line::styled("No description", app.theme.inactive_border).into());
@@ -3292,6 +3308,7 @@ mod tests {
             base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
+            conflicts: Some(false),
             pending: 2,
         })
     }
@@ -3336,6 +3353,8 @@ mod tests {
             5,
         );
         assert_eq!(panel(&app)?, "✓ #7 Add feature contributor 2 pending");
+        app.reviews.list.items[0].conflicts = Some(true);
+        assert_eq!(panel(&app)?, "✓ #7 conflicts Add feature contributor");
         Ok(())
     }
 
@@ -3423,6 +3442,21 @@ mod tests {
         assert_eq!(screen(&app, 120, 40)?, before, "it fits its panel");
         assert!(app.hover(Position::new(panel.right() + 5, panel.y)));
         assert_eq!(app.hovered, None);
+        Ok(())
+    }
+
+    #[test]
+    fn describes_a_pull_request_as_conflicting_with_the_branch_it_goes_into()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        app.reviews.list.items[0].conflicts = Some(true);
+        let shown = screen(&app, 120, 40)?;
+        assert!(
+            shown
+                .iter()
+                .any(|row| row.contains("topic → main · ✓ Passing · Conflicts")),
+            "{shown:#?}"
+        );
         Ok(())
     }
 
