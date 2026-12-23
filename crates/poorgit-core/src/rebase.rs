@@ -56,17 +56,11 @@ pub enum RebaseOp {
         branch: String,
         variant: MergeVariant,
     },
-    /// Cherry-picks the commits of `hashes`, oldest first, onto the checked-out branch, stashing
-    /// the changes in the working tree with message `stash` first if given, and popping them after.
-    CherryPick {
-        hashes: Vec<String>,
-        stash: Option<String>,
-    },
-    /// Reverts the commits of `hashes`, newest first, stashing as `CherryPick` does.
-    Revert {
-        hashes: Vec<String>,
-        stash: Option<String>,
-    },
+    /// Cherry-picks these commits, oldest first, onto the checked-out branch, stashing any changes
+    /// to tracked files first, and popping them after.
+    CherryPick(Vec<String>),
+    /// Reverts these commits, newest first, stashing as `CherryPick` does.
+    Revert(Vec<String>),
     /// Squash merges `branch` into the checked-out branch with `message`, and if `commit`,
     /// commits it.
     SquashMerge {
@@ -182,8 +176,8 @@ impl RebaseOp {
             Self::Resume { .. } => step(&OperationStep::Continue),
             Self::Merge { .. } => "Merge",
             Self::SquashMerge { .. } => "Squash merge",
-            Self::CherryPick { .. } => "(Cherry-pick) paste commits",
-            Self::Revert { .. } => "Revert commit",
+            Self::CherryPick(_) => "(Cherry-pick) paste commits",
+            Self::Revert(_) => "Revert commit",
             Self::AmendAttribute { attribute, .. } => match attribute {
                 AuthorChange::Reset => "Reset commit author",
                 AuthorChange::Set(_) => "Set commit author",
@@ -204,7 +198,7 @@ impl RebaseOp {
             Self::Patch { op, .. } => match op {
                 PatchOp::Apply { .. } => "Apply patch",
                 PatchOp::Remove(_) => "Remove patch from commit",
-                PatchOp::IntoIndex { .. } => "Move patch into index",
+                PatchOp::IntoIndex(_) => "Move patch into index",
                 PatchOp::NewCommit { .. } | PatchOp::NewCommitBefore { .. } => {
                     "Move patch into new commit"
                 }
@@ -340,8 +334,8 @@ pub fn rebase_losses(repo: &Repo, op: &RebaseOp) -> Result<Vec<DiscardLoss>> {
         RebaseOp::Merge { branch, .. } | RebaseOp::SquashMerge { branch, .. } => {
             repo.merge_losses(branch)
         }
-        RebaseOp::CherryPick { hashes, .. } => repo.cherry_pick_losses(hashes),
-        RebaseOp::Revert { hashes, .. } => repo.revert_losses(hashes),
+        RebaseOp::CherryPick(hashes) => repo.cherry_pick_losses(hashes),
+        RebaseOp::Revert(hashes) => repo.revert_losses(hashes),
         // These start no rebase.
         RebaseOp::ChangeTodos(_)
         | RebaseOp::MoveTodos { .. }
@@ -415,12 +409,16 @@ pub fn rebase(
                 repo.operation_command(*operation, OperationStep::Abort),
             )
         }
-        RebaseOp::CherryPick { hashes, stash } => stashed_around(repo, stash.as_deref(), || {
-            run_through(repo, repo.cherry_pick_command(hashes)?)
-        }),
-        RebaseOp::Revert { hashes, stash } => stashed_around(repo, stash.as_deref(), || {
-            run_through(repo, repo.revert_command(hashes)?)
-        }),
+        RebaseOp::CherryPick(hashes) => stashed_around(
+            repo,
+            "Auto-stashing changes for cherry-picking commits",
+            || run_through(repo, repo.cherry_pick_command(hashes)?),
+        ),
+        RebaseOp::Revert(hashes) => {
+            stashed_around(repo, "Auto-stashing changes for reverting commits", || {
+                run_through(repo, repo.revert_command(hashes)?)
+            })
+        }
         RebaseOp::Merge { branch, variant } => {
             let merge = repo.merge_command(branch, *variant, &git.merging.args);
             run_through(repo, merge?)
@@ -571,23 +569,21 @@ fn continue_operation(repo: &Repo, operation: Operation) -> Result<(), RebaseFai
     continued
 }
 
-/// Runs `run` with the working tree's changes stashed as `stash` if given, popping them once it
-/// is done, as lazygit's paste and revert do, and leaving them for the user where it stopped for
-/// conflicts.
+/// Runs `run` with the changes to tracked files stashed as `message`, if there are any, popping
+/// them once it is done, as lazygit's paste and revert do, and leaving them for the user where it
+/// stopped for conflicts.
 fn stashed_around(
     repo: &Repo,
-    stash: Option<&str>,
+    message: &str,
     run: impl FnOnce() -> Result<(), RebaseFailure>,
 ) -> Result<(), RebaseFailure> {
-    if let Some(message) = stash {
-        repo.stash_push(StashKind::Tracked, message)?;
+    if !repo.has_changes_to_tracked_files()? {
+        return run();
     }
+    repo.stash_push(StashKind::Tracked, message)?;
     run()?;
-    if let Some(message) = stash {
-        repo.unstash(message)
-            .map_err(|error| RebaseFailure::NotPutBack(error_text(error)))?;
-    }
-    Ok(())
+    repo.unstash(message)
+        .map_err(|error| RebaseFailure::NotPutBack(error_text(error)))
 }
 
 /// Moves the commit just made, `HEAD`, to the end of the stacked branch `into_branch` names.
@@ -798,7 +794,7 @@ mod tests {
                 .start_rebase("HEAD~2", "next if / dropped$/")
                 .is_err()
         );
-        let steps = vec![PatchStep::Continue, PatchStep::StashPop];
+        let steps = vec![PatchStep::Continue, PatchStep::StashPop(None)];
         let resume = RebaseOp::Resume {
             stage: Vec::new(),
             steps: steps.clone(),
@@ -819,7 +815,7 @@ mod tests {
         let attributes = stopped.dir.path().join(".git/info/attributes");
         std::fs::write(attributes, "file1 filter=broken")?;
         std::fs::write(stopped.dir.path().join("file1"), "changed")?;
-        let steps = vec![PatchStep::Continue, PatchStep::StashPop];
+        let steps = vec![PatchStep::Continue, PatchStep::StashPop(None)];
         let resume = RebaseOp::Resume {
             stage: vec!["file1".into()],
             steps: steps.clone(),
@@ -1029,10 +1025,7 @@ mod tests {
                 hashes: Vec::new(),
             }),
             patch(PatchOp::Remove(stop.clone())),
-            patch(PatchOp::IntoIndex {
-                stop,
-                stash: Some("stash".into()),
-            }),
+            patch(PatchOp::IntoIndex(stop)),
             create_amend(false, true),
         ];
         for op in stashing {
@@ -1049,14 +1042,8 @@ mod tests {
                 into_branch: Some(into_branch.clone()),
             },
             create_amend(true, true),
-            RebaseOp::CherryPick {
-                hashes: base.iter().cloned().collect(),
-                stash: None,
-            },
-            RebaseOp::Revert {
-                hashes: vec![hash.clone()],
-                stash: None,
-            },
+            RebaseOp::CherryPick(base.iter().cloned().collect()),
+            RebaseOp::Revert(vec![hash.clone()]),
         ];
         for op in committing {
             assert_eq!(
@@ -1107,11 +1094,10 @@ mod tests {
             std::fs::write(path.join("file1"), "staged\n")?;
             git(path, &["add", "."])?;
             std::fs::write(path.join("file1"), "changed since\n")?;
-            let stash = Some("stash".to_owned());
             let op = if reverts {
-                RebaseOp::Revert { hashes, stash }
+                RebaseOp::Revert(hashes)
             } else {
-                RebaseOp::CherryPick { hashes, stash }
+                RebaseOp::CherryPick(hashes)
             };
             assert_eq!(
                 rebase(&repo, &config::Git::default(), &op, &[], || ()),
@@ -1121,6 +1107,38 @@ mod tests {
             let on_disk = std::fs::read_to_string(path.join("file1"))?;
             assert_eq!(on_disk, "changed since\n");
             assert_eq!(path.join("file2").exists(), !reverts);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pastes_or_reverts_in_a_clean_tree_leaving_the_stash() -> Result<()> {
+        for reverts in [false, true] {
+            let (dir, repo) = repo_with("one\n", "stashed earlier\n")?;
+            let path = dir.path();
+            git(path, &["config", "user.name", "poorgit"])?;
+            git(path, &["config", "user.email", "poorgit@example.com"])?;
+            git(path, &["config", "commit.gpgSign", "false"])?;
+            git(path, &["stash", "push", "-q", "-m", "earlier"])?;
+            std::fs::write(path.join("file2"), "two\n")?;
+            git(path, &["add", "."])?;
+            git(path, &["commit", "-q", "-m", "two"])?;
+            let hashes = vec![repo.head_hash()?];
+            if !reverts {
+                git(path, &["reset", "-q", "--hard", "HEAD~1"])?;
+            }
+            let op = if reverts {
+                RebaseOp::Revert(hashes)
+            } else {
+                RebaseOp::CherryPick(hashes)
+            };
+            assert_eq!(
+                rebase(&repo, &config::Git::default(), &op, &[], || ()),
+                Ok(())
+            );
+            assert_eq!(path.join("file2").exists(), !reverts);
+            assert_eq!(git(path, &["status", "--porcelain"])?, "");
+            assert_eq!(git(path, &["stash", "list"])?.lines().count(), 1);
         }
         Ok(())
     }
@@ -1149,8 +1167,7 @@ mod tests {
             std::fs::write(path.join("file1"), lines(first, third))?;
             git(path, &["add", "."])?;
             std::fs::write(path.join("file1"), lines("1", on_disk))?;
-            let stash = Some("stash".to_owned());
-            let op = RebaseOp::CherryPick { hashes, stash };
+            let op = RebaseOp::CherryPick(hashes);
             let result = rebase(&repo, &config::Git::default(), &op, &[], || ());
             assert_eq!(result.is_err(), is_kept, "{on_disk}: {result:?}");
             assert!(

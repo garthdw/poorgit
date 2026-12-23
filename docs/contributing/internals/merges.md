@@ -28,7 +28,7 @@ Enter on a local or remote branch or a tag shows its commits in place of the bra
 
 `t` reverts the selected commits, newest first, a merge against its first parent.
 
-Pasting and reverting stash a dirty working tree first and pop it once done, as lazygit's do, but staging again what was staged. Where it no longer applies, the changes come back unstaged, and the stash is kept only if it has staged changes that the files don't, which an alert says. Where they stop for conflicts, the stash is left for the user.
+Pasting and reverting stash a dirty working tree first and pop it once done, as lazygit's do, but staging again what was staged. The core looks for changes as it starts (`stashed_around`), not going by the last refresh as lazygit does: where git finds nothing to stash, popping would take an older entry. Where it no longer applies, the changes come back unstaged, and the stash is kept only if it has staged changes that the files don't, which an alert says. Where they stop for conflicts, the stash is left for the user.
 
 ## A cherry-pick or revert under way
 
