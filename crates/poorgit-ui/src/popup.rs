@@ -545,12 +545,8 @@ pub enum Purpose {
     Tag { at: Option<String> },
     /// A new message for commit `hash`.
     Reword { hash: String },
-    /// An `amend!` of commit `hash`, whose subject is `original_subject`.
-    AmendCommit {
-        hash: String,
-        original_subject: String,
-        with_changes: bool,
-    },
+    /// An `amend!` of commit `hash`.
+    AmendCommit { hash: String, with_changes: bool },
     /// A commit of the custom patch, after the one it is taken out of, or `before` it.
     PatchCommit { before: bool },
 }

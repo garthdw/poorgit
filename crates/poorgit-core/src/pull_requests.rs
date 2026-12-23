@@ -321,30 +321,13 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use poorgit_git::test_support::{blank_branch as branch, blank_commit};
     use pretty_assertions::assert_eq;
 
     fn commit(hash: &str, parent: Option<&str>, status: CommitStatus) -> Commit {
         Commit {
-            hash: hash.into(),
-            parents: parent.into_iter().map(Into::into).collect(),
-            author_name: String::new(),
-            author_email: String::new(),
-            timestamp: 0,
-            subject: String::new(),
-            tags: Vec::new(),
             status,
-            action: None,
-        }
-    }
-
-    fn branch(name: &str, hash: &str) -> Branch {
-        Branch {
-            name: name.into(),
-            hash: hash.into(),
-            head: false,
-            detached: false,
-            timestamp: 0,
-            upstream: None,
+            ..blank_commit(hash, parent.as_slice())
         }
     }
 

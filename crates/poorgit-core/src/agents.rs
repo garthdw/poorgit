@@ -132,15 +132,6 @@ impl Agents {
             .chain(&self.nearby)
             .chain(&self.elsewhere)
     }
-
-    fn add(&mut self, agent: Agent) {
-        let group = match agent.place {
-            Place::Worktree | Place::OtherWorktree => &mut self.in_repository,
-            Place::Nearby => &mut self.nearby,
-            Place::Elsewhere => &mut self.elsewhere,
-        };
-        group.push(agent);
-    }
 }
 
 /// Finds running agents for `workdir` and `worktrees`, plus the configured agent commands.
@@ -165,7 +156,14 @@ fn grouped(agents: impl Iterator<Item = Agent>, problems: Vec<String>) -> Agents
         problems,
         ..Agents::default()
     };
-    agents.for_each(|agent| grouped.add(agent));
+    for agent in agents {
+        let group = match agent.place {
+            Place::Worktree | Place::OtherWorktree => &mut grouped.in_repository,
+            Place::Nearby => &mut grouped.nearby,
+            Place::Elsewhere => &mut grouped.elsewhere,
+        };
+        group.push(agent);
+    }
     grouped.in_repository.sort_by_key(|agent| agent.place);
     grouped
 }

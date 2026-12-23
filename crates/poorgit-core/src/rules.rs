@@ -234,24 +234,11 @@ pub fn fast_forward_refusal(branch: &Branch) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use poorgit_git::test_support::blank_commit as commit;
     use poorgit_git::{TodoAction, Upstream};
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    fn commit(hash: &str, parents: &[&str]) -> Commit {
-        Commit {
-            hash: hash.into(),
-            subject: String::new(),
-            author_name: String::new(),
-            author_email: String::new(),
-            timestamp: 0,
-            parents: parents.iter().map(|&parent| parent.into()).collect(),
-            tags: Vec::new(),
-            status: CommitStatus::Unpushed,
-            action: None,
-        }
-    }
 
     fn todo(hash: &str, command: TodoCommand) -> Commit {
         Commit {

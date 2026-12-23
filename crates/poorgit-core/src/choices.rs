@@ -402,19 +402,13 @@ pub fn merges(
 #[cfg(test)]
 mod tests {
     use poorgit_git::Upstream;
+    use poorgit_git::test_support::blank_branch;
     use pretty_assertions::assert_eq;
 
     use super::*;
 
     fn branch(name: &str) -> Branch {
-        Branch {
-            name: name.into(),
-            hash: "a".into(),
-            head: false,
-            detached: false,
-            timestamp: 0,
-            upstream: None,
-        }
+        blank_branch(name, "a")
     }
 
     fn tracking(name: &str, remote: &str, status: UpstreamStatus) -> Branch {
@@ -520,7 +514,7 @@ mod tests {
             path: path.into(),
             previous_path: None,
             short_status: *status,
-            conflict_marker_size: 7,
+            conflict_marker_size: poorgit_git::MARKER_SIZE,
         }
     }
 

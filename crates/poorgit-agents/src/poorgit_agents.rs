@@ -1,5 +1,6 @@
 //! The coding agents running on this machine, and giving them a comment on a diff.
 
+use std::borrow::Cow;
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -73,6 +74,14 @@ pub struct Agent {
     /// What it is doing, if it says, such as `busy`.
     pub status: Option<String>,
     pub via: Via,
+}
+
+impl Agent {
+    /// The name of the folder it works in, unless that is the working tree the diff is in.
+    pub fn folder(&self) -> Option<Cow<'_, str>> {
+        let folder = self.cwd.file_name().unwrap_or(self.cwd.as_os_str());
+        (self.place != Place::Worktree).then(|| folder.to_string_lossy())
+    }
 }
 
 /// Where an agent works, from the likeliest to know about a diff to the least.

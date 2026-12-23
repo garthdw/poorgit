@@ -111,11 +111,9 @@ pub enum RebaseOp {
         stage: Vec<BString>,
         steps: Vec<PatchStep>,
     },
-    /// Commits an `amend!` of commit `hash`, whose subject is `original_subject`, where
-    /// `CreateFixup` would.
+    /// Commits an `amend!` of commit `hash`, where `CreateFixup` would.
     CreateAmend {
         hash: String,
-        original_subject: String,
         summary: String,
         description: String,
         with_changes: bool,
@@ -567,13 +565,12 @@ pub fn rebase(
         }
         RebaseOp::CreateAmend {
             hash,
-            original_subject,
             summary,
             description,
             with_changes,
         } => {
             let into_branch = commits.fixup_into_branch(hash)?;
-            repo.amend_commit_command(original_subject, summary, description, *with_changes)
+            repo.amend_commit_command(hash, summary, description, *with_changes)?
                 .run()?;
             move_into_branch(repo, into_branch, start)
         }
@@ -1061,7 +1058,6 @@ mod tests {
         };
         let create_amend = |with_changes| RebaseOp::CreateAmend {
             hash: hash.clone(),
-            original_subject: String::new(),
             summary: String::new(),
             description: String::new(),
             with_changes,

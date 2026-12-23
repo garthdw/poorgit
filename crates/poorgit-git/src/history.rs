@@ -817,29 +817,29 @@ impl Repo {
         Ok(branches)
     }
 
+    /// The configured remotes' names and URLs.
+    pub fn remote_urls(&self) -> Vec<(String, String)> {
+        let url = |name: &gix::bstr::BStr| {
+            let remote = self.repo.find_remote(name).ok()?;
+            let url = remote.url(gix::remote::Direction::Fetch)?;
+            Some(url.to_bstring().to_str_lossy().into_owned())
+        };
+        (self.repo.remote_names().iter())
+            .map(|name| {
+                let url = url(name.as_bstr()).unwrap_or_default();
+                (name.to_str_lossy().into_owned(), url)
+            })
+            .collect()
+    }
+
     /// The configured remotes by name, each with its remote-tracking branches newest first.
     pub fn remotes(&self, refs: &Refs) -> Result<Vec<Remote>> {
         let refs = &refs.map;
-        let mut remotes: Vec<Remote> = self
-            .repo
-            .remote_names()
-            .iter()
-            .map(|name| {
-                let url = self
-                    .repo
-                    .find_remote(name.as_bstr())
-                    .ok()
-                    .and_then(|remote| {
-                        remote
-                            .url(gix::remote::Direction::Fetch)
-                            .map(|url| url.to_bstring().to_str_lossy().into_owned())
-                    })
-                    .unwrap_or_default();
-                Remote {
-                    name: name.to_str_lossy().into_owned(),
-                    url,
-                    branches: Vec::new(),
-                }
+        let mut remotes: Vec<Remote> = (self.remote_urls().into_iter())
+            .map(|(name, url)| Remote {
+                name,
+                url,
+                branches: Vec::new(),
             })
             .collect();
         for (name, &id) in refs {

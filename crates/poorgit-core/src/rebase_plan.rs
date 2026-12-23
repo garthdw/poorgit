@@ -4,8 +4,8 @@
 use anyhow::{Context as _, Result, bail};
 use poorgit_config as config;
 use poorgit_git::{
-    Commit, CommitStatus, Head, RebaseStop, Refs, Repo, TodoChange, TodoCommand, TodoEdit,
-    update_ref_branches,
+    Branch, Commit, CommitStatus, Head, RebaseStop, Refs, Repo, TodoChange, TodoCommand, TodoEdit,
+    Worktree, update_ref_branches,
 };
 
 use crate::COMMIT_LIMIT;
@@ -17,8 +17,11 @@ use crate::rules::is_off_branch;
 pub(crate) struct Commits<'repo> {
     pub(crate) repo: &'repo Repo,
     git: &'repo config::Git,
-    /// Read once, so that reading more commits goes on from the same ones.
+    /// Read once, as are the next two, so that all is planned on the same ones: a rebase is planned
+    /// to find what it would lose, and again to run it.
     refs: Option<Refs>,
+    branches: Option<Vec<Branch>>,
+    worktrees: Option<Vec<Worktree>>,
     read: Vec<Commit>,
     /// How many were asked for, of which fewer are read only if there are no more.
     limit: usize,
@@ -33,12 +36,22 @@ pub(crate) struct IntoBranch {
     pub(crate) head: String,
 }
 
+/// What `slot` has, which `read` gives the first time.
+fn read_once<T>(slot: &mut Option<T>, read: impl FnOnce() -> Result<T>) -> Result<&T> {
+    match slot {
+        Some(value) => Ok(value),
+        None => Ok(slot.insert(read()?)),
+    }
+}
+
 impl<'repo> Commits<'repo> {
     pub(crate) fn new(repo: &'repo Repo, git: &'repo config::Git) -> Self {
         Self {
             repo,
             git,
             refs: None,
+            branches: None,
+            worktrees: None,
             read: Vec::new(),
             limit: 0,
         }
@@ -51,14 +64,10 @@ impl<'repo> Commits<'repo> {
             return Ok(false);
         }
         self.limit = (self.limit * 4).max(COMMIT_LIMIT);
-        let refs = match self.refs.take() {
-            Some(refs) => refs,
-            None => self.repo.refs()?,
-        };
+        let refs = read_once(&mut self.refs, || self.repo.refs())?;
         self.read = self
             .repo
-            .commits(&refs, self.limit, &self.git.main_branches)?;
-        self.refs = Some(refs);
+            .commits(refs, self.limit, &self.git.main_branches)?;
         Ok(self.read.len() > before)
     }
 
@@ -108,10 +117,11 @@ impl<'repo> Commits<'repo> {
         Ok(Some(self.read[index].hash.clone()))
     }
 
-    /// Where a rebase stops at the commit at `index`, as lazygit's
+    /// Where a rebase stops at commit `hash`, as lazygit's
     /// `BeginInteractiveRebaseForCommit`: a merge, which can't be given `edit`, by stopping first
     /// thing at it.
-    fn stop_at_index(&mut self, index: usize) -> Result<RebaseStop> {
+    pub(crate) fn stop_at(&mut self, hash: &str) -> Result<RebaseStop> {
+        let index = self.position(hash)?;
         let base = self.base(index + 1)?;
         let commit = &self.read[index];
         Ok(if commit.is_merge() {
@@ -125,11 +135,6 @@ impl<'repo> Commits<'repo> {
                 edit: stopping_at([&commit.hash]),
             }
         })
-    }
-
-    pub(crate) fn stop_at(&mut self, hash: &str) -> Result<RebaseStop> {
-        let index = self.position(hash)?;
-        self.stop_at_index(index)
     }
 
     /// Where a rebase stops at commit `hash`, unless it is `HEAD`, which needs none.
@@ -228,21 +233,21 @@ impl<'repo> Commits<'repo> {
 
     /// The branches of the stack below the checked-out one at each commit read, which a rebase
     /// moves: none unless `rebase.updateRefs` is set.
-    fn stack(&self) -> Result<Vec<Vec<String>>> {
+    fn stack(&mut self) -> Result<Vec<Vec<String>>> {
         if !self.repo.updates_refs() {
             return Ok(Vec::new());
         }
-        let refs = self.repo.refs()?;
+        let refs = read_once(&mut self.refs, || self.repo.refs())?;
         let current = match refs.head() {
             Head::Branch(name) => Some(name.as_str()),
             _ => None,
         };
         Ok(update_ref_branches(
             &self.read,
-            &self.repo.branches(&refs)?,
+            read_once(&mut self.branches, || self.repo.branches(refs))?,
             current,
             &self.git.main_branches,
-            &self.repo.worktrees()?,
+            read_once(&mut self.worktrees, || self.repo.worktrees())?,
         ))
     }
 
@@ -288,7 +293,8 @@ impl<'repo> Commits<'repo> {
         if !self.repo.updates_refs() || self.read[index].status == CommitStatus::Merged {
             return Ok(None);
         }
-        let branches = self.repo.branches(&self.repo.refs()?)?;
+        let refs = read_once(&mut self.refs, || self.repo.refs())?;
+        let branches = read_once(&mut self.branches, || self.repo.branches(refs))?;
         // The checked-out branch's head, at the top, is where the fixup is made.
         let Some(at) = (1..=index)
             .rev()
@@ -362,11 +368,7 @@ fn stopping_at<Hash: Into<String>>(hashes: impl IntoIterator<Item = Hash>) -> To
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Write as _;
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
-    use poorgit_git::test_support::git;
+    use poorgit_git::test_support::{git, repo_with_commits};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -656,25 +658,7 @@ mod tests {
 
     #[test]
     fn plans_on_commits_further_down_than_a_frontend_loads() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
-        let mut history = String::new();
-        for time in 0..=COMMIT_LIMIT {
-            writeln!(
-                history,
-                "commit refs/heads/main\ncommitter A <a@example.com> {time} +0000\ndata 0\n"
-            )?;
-        }
-        let mut import = Command::new("git")
-            .args(["fast-import", "--quiet"])
-            .current_dir(dir.path())
-            .stdin(Stdio::piped())
-            .spawn()?;
-        let mut stdin = import.stdin.take().context("piped")?;
-        stdin.write_all(history.as_bytes())?;
-        drop(stdin);
-        assert!(import.wait()?.success());
-
+        let dir = repo_with_commits(COMMIT_LIMIT + 1)?;
         let repo = Repo::open(dir.path())?;
         let git_config = config::Git::default();
         let below = |commits: usize| git(dir.path(), &["rev-parse", &format!("HEAD~{commits}")]);
