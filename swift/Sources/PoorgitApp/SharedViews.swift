@@ -113,37 +113,6 @@ extension FfiFiles {
     }
 }
 
-extension BranchFailure {
-    var message: String {
-        switch self {
-        case .notFound:
-            "The branch no longer exists."
-        case .changesInTheWay:
-            "It would overwrite your uncommitted changes. Commit them first."
-        case .notMerged:
-            "The branch has commits that aren't merged."
-        case .losing(let losses):
-            (["It would lose what git has no copy of:"] + losses.map(\.description)).joined(separator: "\n")
-        case .failed(let message):
-            message
-        }
-    }
-}
-
-private extension DiscardLoss {
-    var description: String {
-        switch self {
-        case .history(let what), .submodules(let what), .changes(let what), .commits(let what):
-            what
-        case .ignored(let paths), .overwritten(let paths), .uncommitted(let paths), .staged(let paths),
-            .untracked(let paths), .lines(let paths, _):
-            paths.joined(separator: "\n")
-        case .operation(let operation):
-            operation.status
-        }
-    }
-}
-
 extension Layout {
     var name: String {
         switch self {

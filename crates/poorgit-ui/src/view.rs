@@ -24,7 +24,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
     Action, App, BranchesTab, CommitFiles, CommitRow, CommitsTab, FilesTab, Mode, Panel, View,
-    first_row_shown, operation_words,
+    first_row_shown, options_titles,
 };
 use crate::branches;
 use crate::command_log::Entry;
@@ -43,6 +43,7 @@ use crate::search::{SearchPrompt, Searched};
 use crate::status;
 use crate::text_input::TextInput;
 use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
+use poorgit_core::wording;
 
 /// lazygit's thresholds for squashing the side panels, at its default five.
 const MIN_HEIGHT_FOR_NORMAL_LAYOUT: u16 = 28;
@@ -597,8 +598,9 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
             palette.yellow,
         )),
         app.operation.map(|operation| {
+            let (_, view) = options_titles(operation);
             (
-                operation_words(operation).view_options,
+                view,
                 &keys.universal.create_rebase_options_menu,
                 palette.yellow,
             )
@@ -1566,7 +1568,7 @@ fn status_line(app: &App) -> Line<'static> {
     let mut spans = Vec::new();
     if let Some(operation) = app.operation {
         spans.push(Span::styled(
-            format!("({}) ", operation_words(operation).lowercase),
+            format!("({}) ", wording::operation_status(operation).to_lowercase()),
             Style::new().fg(app.theme.palette.yellow),
         ));
     }

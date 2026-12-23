@@ -16,7 +16,7 @@ use poorgit_config as config;
 use poorgit_core::{
     Agents, Change, Command, CommitLayout, DiffRange, DiffRequest, Event, FetchTimes, FileTree,
     Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions,
-    WantedOrder, WorkingTreeFiles, commit_cell, todo_count,
+    WantedOrder, WorkingTreeFiles, commit_cell, todo_count, wording,
 };
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
@@ -371,6 +371,12 @@ pub enum BranchFailure {
     Failed(String),
 }
 
+/// What to tell the user of `failure`.
+#[uniffi::export]
+fn describe_branch_failure(failure: BranchFailure) -> String {
+    failure.to_string()
+}
+
 pub type NewUpstream = poorgit_git::NewUpstream;
 
 #[uniffi::remote(Record)]
@@ -406,6 +412,12 @@ pub enum Operation {
     CherryPick,
     Revert,
     ApplyPatches,
+}
+
+/// What `operation` is doing, such as `Rebasing`.
+#[uniffi::export]
+fn operation_status(operation: Operation) -> String {
+    wording::operation_status(operation).to_owned()
 }
 
 // Git's paths cross as bytes, which a non-UTF-8 path from history survives and which Swift

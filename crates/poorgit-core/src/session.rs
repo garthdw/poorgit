@@ -186,7 +186,8 @@ pub enum Command {
     /// Compares local branch `name` with the main branch it came from, answered by
     /// `Event::BranchCompared`.
     CompareBranch(String),
-    /// Builds the unified patch text of a custom patch, answered by `Event::PatchBuilt`.
+    /// Builds the unified patch text of a custom patch, to copy, answered by `Event::PatchBuilt`
+    /// after `Event::Started`.
     BuildPatch(CustomPatch),
     /// Starts rendering `request` in `slot`, reading at least `rows_wanted` rows, answered by
     /// `Event::Rendered` updates and `Event::RenderNotice` if a renderer falls back to git's diff.
@@ -444,8 +445,8 @@ pub enum Event {
     /// Changes that waited will not be made, nor answered by their own events. Follows the event
     /// of the change that failed, the answer that declined it, or `Command::Cancel`.
     Cancelled(Cancelled),
-    /// A change is being made, by `Change::action`, before the git commands that make it. One
-    /// that would lose something says so only once it goes ahead.
+    /// A change is being made, by `Change::action`, or a patch copied, before the git commands
+    /// that do so. One that would lose something says so only once it goes ahead.
     Started(&'static str),
     /// Staging finished with the warnings it gave, or why it failed.
     Staged(Result<Vec<String>, String>),
@@ -1346,6 +1347,7 @@ impl Session {
                 Event::BranchCompared { branch, result }
             }),
             Command::BuildPatch(patch) => self.shared.run(move |shared, repo| {
+                (shared.on_event)(Event::Started("Copy patch to clipboard"));
                 let result =
                     rebase::patch_text(repo, &shared.git(), &patch, false).map_err(error_text);
                 Event::PatchBuilt(result)
@@ -4795,6 +4797,10 @@ mod tests {
         let mut patch = CustomPatch::new(head.clone(), true);
         patch.set_file("file1", true);
         session.send(Command::BuildPatch(patch));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Started("Copy patch to clipboard")
+        ));
         assert!(matches!(
             next(&mut events).await?,
             Event::PatchBuilt(Ok(text)) if text.contains("file1")

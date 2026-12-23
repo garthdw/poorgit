@@ -26,6 +26,7 @@ mod shown_diff;
 mod staging;
 mod stash;
 mod sync;
+pub mod wording;
 
 #[cfg(feature = "agents")]
 pub use agents::{Agents, CommentOn};

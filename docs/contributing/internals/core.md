@@ -53,7 +53,7 @@ A callback, rather than a channel, lets each frontend choose where events go. Th
 
 The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its panels.
 
-`Started` says that a change is being made, by `Change::action`, which words it as lazygit's command log does, such as `Apply patch`. The TUI shows it in its command log above the git commands that follow, and the desktop app in its status until the change's own event.
+`Started` says that a change is being made, by `Change::action`, which words it as lazygit's command log does, such as `Apply patch`. The TUI shows it in its command log above the git commands that follow, and the desktop app in its status until the change's own event. Reading a custom patch to copy sends it too.
 
 ## Changes
 
@@ -167,6 +167,12 @@ After a refresh, the session finds the branches' pull requests and tells the fro
 ## Choices
 
 `choices` gives the ways to do something that has several: pushing, deleting branches, discarding files, merging, resolving a conflict without markers. Each comes as the change that does it, or as why it can't be chosen, with the likeliest first where the order matters. The frontend words them, gives them keys and asks. The choices only look at what a `Snapshot` has, so one made from an old snapshot can still fail when the change is made.
+
+## Wording
+
+`wording` has the sentences that both apps show: what would be lost for good, and what is under way. The user is asked to accept a loss, so no app may say less of one than another. Titles, buttons and prompts that name keys stay with each frontend.
+
+A failure that a frontend can act on is an enum, such as `BranchFailure`, whose `Display` is what to say where it doesn't. One that can only be shown is a `String`.
 
 ## Commits that are amended
 
