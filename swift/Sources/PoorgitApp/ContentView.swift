@@ -194,9 +194,9 @@ struct ContentView: View {
 
                 SidebarHeader(
                     tabs: [
-                        (RefTab.local, refTabTitle("Local", count: snapshot.branches.count, tab: .local)),
-                        (.remotes, refTabTitle("Remotes", count: snapshot.remotes.count, tab: .remotes)),
-                        (.tags, refTabTitle("Tags", count: snapshot.tags.count, tab: .tags)),
+                        (RefTab.local, "Local (\(snapshot.branches.count))"),
+                        (.remotes, "Remotes (\(snapshot.remotes.count))"),
+                        (.tags, "Tags (\(snapshot.tags.count))"),
                     ],
                     selection: $refTab,
                     isExpanded: $branchesExpanded
@@ -399,11 +399,6 @@ struct ContentView: View {
         .padding(.vertical, 3)
         .help(branch.isHead ? "Checked out" : "Double-click to check out")
         .tag(SidebarItem.branch(branch.name))
-    }
-
-    /// A ref tab's title, with its count only while it is the one shown.
-    private func refTabTitle(_ title: String, count: Int, tab: RefTab) -> String {
-        refTab == tab ? "\(title) (\(count))" : title
     }
 
     @ViewBuilder
