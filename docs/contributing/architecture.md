@@ -27,7 +27,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-term` | The diff pane's terminal: feeds renderer output to libghostty-vt and yields the rows it printed, as text in runs of one style, OSC 8 link and OSC 1717 record, with the images it sent. |
 | `poorgit-config` | `config.yml` and `state.yml`, as data, with no UI types. A frontend reads the `keybinding` section into its own type; `poorgit-ui` has lazygit's keys, turns the theme's settings into cyberdream's styles and asks the terminal for its background. |
 | `poorgit-git` | Repository access: gix reads, git CLI writes. |
-| `poorgit-filetree` | The tree or flat list of changed files: building, sorting and compressing it, and its collapsed directories. Shared by the files panel and a commit's files. |
+| `poorgit-filetree` | The tree or list of changed files, by path or in an order given: building, sorting and compressing it, and its collapsed directories. Shared by the files panel and a commit's files. |
 | `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state, refreshes and fetches it on timers, stages and discards changes, changes branches, runs rebases, merges and patches, syncs, stashes, manages tags and remotes, and reads and writes pull requests and reviews ([notes](internals/core.md)). |
 | `poorgit-ui` | The ratatui app: state, `update(Message) -> Vec<Effect>`, the view, and the tokio/crossterm run loop. |
 | `poorgit-renderer` | Running diff renderers in a pty, the protocol probe, and `entityStageCommand`/`entityPatchCommand`/`consumersCommand`/`fileOrderCommand` ([notes](internals/diff-renderers.md)). |

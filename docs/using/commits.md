@@ -64,6 +64,7 @@ Press `<enter>` on a commit to list its files. There you can:
 - Press `c` to check out a file as it was in the commit.
 - Press `d` to take its changes out of the commit.
 - Press `<space>` to add it to a [custom patch](patches.md).
+- Press `` ` `` to switch between a tree, a flat list and, with [semdiff](../semdiff.md) and its `fileOrderCommand`, dependency order: the code that the other changes use first, and tests last.
 
 Press `T` to tag a commit.
 

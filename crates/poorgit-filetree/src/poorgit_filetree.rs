@@ -15,11 +15,32 @@ pub enum SortOrder {
     FoldersFirst,
 }
 
+/// How the files are laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layout {
+    #[default]
+    Tree,
+    /// A list of whole paths.
+    Flat,
+    /// A flat list in the order of `FileTree::set_order`, once that is known.
+    Ordered,
+}
+
+impl Layout {
+    /// lazygit's switch between a tree and a flat list.
+    pub fn toggled(self) -> Self {
+        match self {
+            Layout::Tree => Layout::Flat,
+            Layout::Flat | Layout::Ordered => Layout::Tree,
+        }
+    }
+}
+
 /// lazygit's file tree settings, with its defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     /// `gui.showFileTree`: a tree rather than a flat list.
-    pub show_tree: bool,
+    pub layout: Layout,
     /// `gui.showRootItemInFileTree`: a `.` directory above everything.
     pub show_root_item: bool,
     /// `gui.fileTreeSortOrder`.
@@ -31,7 +52,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            show_tree: true,
+            layout: Layout::Tree,
             show_root_item: true,
             sort_order: SortOrder::Mixed,
             sort_case_sensitive: true,
@@ -93,20 +114,6 @@ impl Node {
         self.children.sort_by(cmp);
         for child in &mut self.children {
             child.sort(cmp);
-        }
-    }
-
-    /// Puts what is in this node in the order of `ranks`, by path, with a directory where the first
-    /// of its files is, and what has no rank after, as it was.
-    fn put_in_order(&mut self, ranks: &HashMap<BString, usize>) {
-        self.children.sort_by_cached_key(|child| {
-            let ranks = child
-                .files_within()
-                .filter_map(|file| ranks.get(&file.path));
-            ranks.min().copied().unwrap_or(usize::MAX)
-        });
-        for child in &mut self.children {
-            child.put_in_order(ranks);
         }
     }
 
@@ -233,7 +240,7 @@ pub struct FileTree {
     shown_only: Option<HashSet<BString>>,
     /// What the paths of the files shown match.
     filter: Option<Filter>,
-    /// The place of each file in the order to show them in, in place of that of `options`.
+    /// The place of each file in `Layout::Ordered`.
     ranks: HashMap<BString, usize>,
     root: Node,
     collapsed: HashSet<BString>,
@@ -286,7 +293,7 @@ impl FileTree {
         }
     }
 
-    /// Shows the files in the order of `paths`, as far as their directories keep them together.
+    /// Has `Layout::Ordered` show the files in the order of `paths`, and any others after them.
     pub fn set_order(&mut self, paths: Vec<BString>) {
         self.ranks = (paths.into_iter().enumerate())
             .map(|(rank, path)| (path, rank))
@@ -299,13 +306,18 @@ impl FileTree {
         &self.files
     }
 
-    pub fn show_tree(&self) -> bool {
-        self.options.show_tree
+    pub fn layout(&self) -> Layout {
+        self.options.layout
     }
 
-    pub fn toggle_show_tree(&mut self) {
-        self.options.show_tree = !self.options.show_tree;
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.options.layout = layout;
         self.rebuild();
+    }
+
+    /// Whether the files are in the order of `set_order`, rather than waiting for one.
+    pub fn is_ordered(&self) -> bool {
+        self.options.layout == Layout::Ordered && !self.ranks.is_empty()
     }
 
     fn rebuild(&mut self) {
@@ -321,13 +333,14 @@ impl FileTree {
                 .filter_map(|index| files.get(index).copied())
                 .collect();
         }
-        self.root = if self.options.show_tree {
+        self.root = if self.options.layout == Layout::Tree {
             build_tree(&files, &self.options)
         } else {
             build_flat_tree(&files, &self.options)
         };
-        if !self.ranks.is_empty() {
-            self.root.put_in_order(&self.ranks);
+        if self.is_ordered() {
+            let rank = |file: &Node| self.ranks.get(file.path()).copied().unwrap_or(usize::MAX);
+            self.root.children.sort_by_key(rank);
         }
     }
 
@@ -740,9 +753,9 @@ mod tests {
 
     #[test]
     fn has_a_deleted_file_and_the_new_one_at_its_path() {
-        for show_tree in [true, false] {
+        for layout in [Layout::Tree, Layout::Flat] {
             let mut tree = FileTree::new(Options {
-                show_tree,
+                layout,
                 ..Options::default()
             });
             let files = [file(b"D ", "a/x"), file(b"??", "a/x"), file(b"??", "b")];
@@ -751,7 +764,10 @@ mod tests {
             let row = rows.iter().find(|row| row.node.path() == "a/x");
             let found: Vec<&File> = row.into_iter().flat_map(|row| row.node.files()).collect();
             assert_eq!(found, [&files[0], &files[1]]);
-            assert_eq!(rows[0].node.files().count(), if show_tree { 3 } else { 2 });
+            assert_eq!(
+                rows[0].node.files().count(),
+                if layout == Layout::Tree { 3 } else { 2 }
+            );
         }
     }
 
@@ -897,7 +913,7 @@ mod tests {
     #[test]
     fn lists_conflicts_then_tracked_then_untracked_files_when_flat() {
         let mut tree = FileTree::new(Options {
-            show_tree: false,
+            layout: Layout::Flat,
             ..Options::default()
         });
         tree.set_files(vec![
@@ -917,10 +933,9 @@ mod tests {
     #[test]
     fn toggles_between_a_tree_and_a_flat_list() {
         let mut tree = tree(without_root_item(), &["dir/a", "b"]);
-        tree.toggle_show_tree();
-        assert!(!tree.show_tree());
+        tree.set_layout(tree.layout().toggled());
         assert_eq!(render(&tree), ["b", "dir/a"]);
-        tree.toggle_show_tree();
+        tree.set_layout(tree.layout().toggled());
         assert_eq!(render(&tree), ["b", "dir/", "  dir/a"]);
     }
 
@@ -1013,42 +1028,30 @@ mod tests {
     #[test]
     fn names_flat_rows_by_their_whole_path() {
         let options = Options {
-            show_tree: false,
+            layout: Layout::Flat,
             ..Options::default()
         };
         assert_eq!(names(&tree(options, &["dir/a", "b"])), ["b", "dir/a"]);
     }
 
     #[test]
-    fn shows_files_in_the_order_given() {
-        let paths = [
-            "app/main",
-            "app/new",
-            "lib/deep/zone",
-            "lib/money",
-            "readme",
-        ];
-        let order = ["lib/deep/zone", "app/main", "lib/money", "readme"];
+    fn shows_files_in_the_order_given_once_asked_to() {
+        let paths = ["app/main", "app/new", "lib/money"];
         let mut shown = tree(without_root_item(), &paths);
-        shown.set_order(order.map(BString::from).to_vec());
+        shown.set_layout(Layout::Ordered);
+        assert!(!shown.is_ordered());
+        assert_eq!(names(&shown), paths, "by path until there is an order");
+        shown.set_order(["lib/money", "app/main"].map(BString::from).to_vec());
+        assert!(shown.is_ordered());
         assert_eq!(
             names(&shown),
-            [
-                "lib", "deep", "zone", "money", "app", "main", "new", "readme"
-            ],
-            "a directory is where its first file is, and a file without a place is last in it"
+            ["lib/money", "app/main", "app/new"],
+            "a file without a place is last"
         );
-        shown.toggle_show_tree();
-        assert_eq!(
-            names(&shown),
-            [
-                "lib/deep/zone",
-                "app/main",
-                "lib/money",
-                "readme",
-                "app/new"
-            ]
-        );
+        shown.set_layout(Layout::Flat);
+        assert_eq!(names(&shown), paths);
+        shown.set_layout(Layout::Tree);
+        assert_eq!(names(&shown), ["app", "main", "new", "lib", "money"]);
     }
 
     #[test]

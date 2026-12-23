@@ -11,6 +11,12 @@ Enter on a commit, a branch's commit, a reflog entry or a stash entry shows the 
 
 Space and `a` build a custom patch from them ([patches.md](patches.md)).
 
+## Dependency order
+
+The files of a commit or a pull request have a third layout, `Layout::Ordered`, with a renderer that has a `fileOrderCommand`: a flat list in the order it gives. It is a list, as a tree can't show that order: files that belong apart can share a directory. `App::commit_layout` holds the layout last chosen, for the next commit or pull request.
+
+`OrderFiles` asks for the order only once it is to be shown, as it can take far longer than listing the files. Until `FilesOrdered` answers, the files are in path order and the title doesn't say "by dependency". `App::file_orders` keeps each order by the hashes it is between, which fix it. The selected path stays selected, but a selection still on the first row stays there, so that reading starts from the first file. If the command fails, its error shows and the files stay in path order.
+
 ## Checking out
 
 `c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `Repo::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.

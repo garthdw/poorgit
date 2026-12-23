@@ -75,14 +75,14 @@ A directory has the mark `✓` once you have viewed all its files, and `●` if 
 | `u` | Go to the next file to view, including those that changed since. |
 | `<enter>` | Focus the file's diff, or collapse or expand the directory. |
 | `v` | Select a range of files. |
-| `` ` `` | Switch between a tree and a flat list. |
+| `` ` `` | Switch between a tree, a flat list and, with a `fileOrderCommand`, dependency order. |
 | `/` | Filter the files. |
 
 In a file's diff, press `<space>` once you have read it. poorgit marks it as viewed and opens the next file to view, so you can go through them all without leaving the diff. In the diff of a directory, it marks the file that the selection is in. To take a mark off, go back to the list.
 
 Press `R` to load the marks and any new commits. poorgit doesn't mark files while the pull request has commits that you haven't loaded, as you would mark changes you haven't seen.
 
-The files are in path order. With [semdiff](../semdiff.md) and its `fileOrderCommand`, the code that the rest of the pull request builds on comes first, then what uses it, then the tests. A directory is where the first of its files belongs, so for the exact order, press `` ` `` for a flat list. The files move to their places once semdiff has read the code. The diff of a directory stays in path order.
+With [semdiff](../semdiff.md) and its `fileOrderCommand`, the files open in dependency order: the code that the rest of the pull request builds on comes first, then what uses it, then the tests. They are in path order until semdiff has read the code. Press `` ` `` for the tree, and twice for a flat list in path order. poorgit opens the next pull request or commit in the view you chose last. The diff of a directory is always in path order.
 
 ### Comment on it
 

@@ -1157,7 +1157,10 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
             .get(panel.index()),
     );
     let untabbed = match (app.view(panel), &app.branch_commits) {
-        (View::CommitFiles, _) => Some(app.panel_title(panel).to_owned()),
+        (View::CommitFiles, _) => {
+            let by = by_dependency(app.commit_files.as_ref().map(|shown| &shown.files));
+            Some(format!("{}{by}", app.panel_title(panel)))
+        }
         (View::ReviewFiles, _) => Some(review_files_title(app)),
         (View::BranchCommits, Some(branch_commits)) => {
             Some(format!("Commits ({})", branch_commits.of.title()))
@@ -1334,9 +1337,23 @@ fn review_files_title(app: &App) -> String {
         .list
         .selected()
         .map_or(0, |review| review.summary.number);
-    match app.reviews.files().and_then(reviews::Files::viewed_count) {
-        Some((viewed, files)) => format!("Files of #{number} · {viewed} of {files} viewed"),
-        None => format!("Files of #{number}"),
+    let files = app.reviews.files();
+    let title = match by_dependency(files.map(|files| &files.tree)) {
+        "" => format!("Files of #{number}"),
+        // Short enough to leave room for the count.
+        by => format!("#{number}{by}"),
+    };
+    match files.and_then(reviews::Files::viewed_count) {
+        Some((viewed, files)) => format!("{title} · {viewed} of {files} viewed"),
+        None => title,
+    }
+}
+
+/// What the title of the files in `tree` says of their order, if it isn't that of their paths.
+fn by_dependency(tree: Option<&FileTree>) -> &'static str {
+    match tree {
+        Some(tree) if tree.is_ordered() => " by dependency",
+        _ => "",
     }
 }
 
@@ -4953,6 +4970,15 @@ mod tests {
         let commits = usize::from(app.areas().panel(Panel::Commits).y);
         assert!(
             rows[commits].starts_with("╭─[4]─Commit files──"),
+            "{}",
+            rows[commits]
+        );
+        let files = &mut app.commit_files.as_mut().ok_or("no files")?.files;
+        files.set_layout(poorgit_filetree::Layout::Ordered);
+        files.set_order(vec!["a".into()]);
+        let rows = screen(&app, 120, 40)?;
+        assert!(
+            rows[commits].starts_with("╭─[4]─Commit files by dependency──"),
             "{}",
             rows[commits]
         );

@@ -11,7 +11,7 @@ use poorgit_git::File;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_hosting::pull_request::{Reviewable, Thread, Threads, ViewedState};
 
-use crate::list::{ListState, Listed, rebuild_tree, rebuild_tree_in_view};
+use crate::list::{ListState, Listed, rebuild_tree};
 
 /// What the main pane shows of the pull request selected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -67,11 +67,6 @@ pub struct Marked {
 }
 
 impl Files {
-    /// Whether they are those that change between `commits`, or will be once listed.
-    fn are_between(&self, commits: &Commits) -> bool {
-        self.listed.as_ref() == Some(commits) || self.listing.as_ref() == Some(commits)
-    }
-
     fn new(of: String, options: Options) -> Self {
         Self {
             of,
@@ -298,6 +293,12 @@ impl Reviews {
         self.merge_bases.get(&self.selected_commits()?)
     }
 
+    /// The commits that the selected pull request's diff is from and to, once they are fetched.
+    pub fn selected_range(&self) -> Option<(String, String)> {
+        let from = self.selected_merge_base()?.as_ref().ok()?;
+        Some((from.clone(), self.selected_commits()?.head))
+    }
+
     /// The commits to fetch now, if the selected pull request's haven't been.
     pub fn start_fetching(&mut self) -> Option<Commits> {
         if self.fetching.is_some() || self.selected_merge_base().is_some() {
@@ -380,8 +381,8 @@ impl Reviews {
         self.files.as_mut().filter(|files| files.is_open)
     }
 
-    /// Opens the files of the selected pull request, in a tree of `options` if it isn't the one
-    /// opened last.
+    /// Opens the files of the selected pull request, laid out as `options` has it. Those opened
+    /// last keep what is collapsed.
     pub fn open_files(&mut self, options: Options) {
         let Some(selected) = self.list.selected() else {
             return;
@@ -390,6 +391,7 @@ impl Reviews {
             Some(files) => {
                 files.is_open = true;
                 files.wants_viewed = true;
+                files.tree.set_layout(options.layout);
             }
             None => self.files = Some(Files::new(selected.id.clone(), options)),
         }
@@ -430,7 +432,7 @@ impl Reviews {
         let commits = self.selected_commits()?;
         let merge_base = self.selected_merge_base()?.as_ref().ok()?.clone();
         let files = self.files_mut()?;
-        if files.are_between(&commits) {
+        if files.listed.as_ref() == Some(&commits) || files.listing.as_ref() == Some(&commits) {
             return None;
         }
         files.listing = Some(commits.clone());
@@ -454,18 +456,6 @@ impl Reviews {
                 files.listed = Some(commits);
             }
             None => files.is_open = false,
-        }
-    }
-
-    /// Shows the files that the pull request between `commits` changes in the order of `paths`, in
-    /// a view `height` rows tall, unless others are shown by now.
-    pub fn files_ordered(&mut self, commits: &Commits, paths: Vec<String>, height: usize) {
-        let files = self.files.as_mut();
-        if let Some(files) = files.filter(|files| files.are_between(commits)) {
-            let paths = paths.into_iter().map(Into::into).collect();
-            rebuild_tree_in_view(&mut files.tree, &mut files.list, height, |tree| {
-                tree.set_order(paths);
-            });
         }
     }
 
