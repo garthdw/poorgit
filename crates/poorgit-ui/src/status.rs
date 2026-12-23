@@ -38,6 +38,8 @@ pub enum Kind {
     /// Under way until it is stopped.
     Waiting,
     Toast,
+    /// A toast about something that is now complete.
+    SuccessToast,
     /// A toast about something that couldn't be done.
     ErrorToast,
 }

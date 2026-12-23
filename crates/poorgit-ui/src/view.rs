@@ -404,6 +404,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         let (text, color) = match shown.kind {
             status::Kind::Waiting => (format!("{} {}", shown.message, spinner()), palette.cyan),
             status::Kind::Toast => (shown.message.clone(), palette.cyan),
+            status::Kind::SuccessToast => (shown.message.clone(), palette.green),
             status::Kind::ErrorToast => (shown.message.clone(), palette.red),
         };
         footer.extend([Span::styled(text, Style::new().fg(color)), Span::raw(" ")]);
@@ -696,6 +697,10 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
                 (reviewing && app.refusal(Action::ReadComments).is_none())
                     .then_some("Read comments"),
                 first(&universal.go_into),
+            ),
+            (
+                (app.view(app.focused) == View::ReviewFiles).then_some("Mark viewed"),
+                first(&universal.select),
             ),
             (reviewing.then_some("Comment"), first(&keys.main.comment)),
             (

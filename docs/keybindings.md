@@ -322,6 +322,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `m` | Merge pull request |
 | `]` | Next tab |
 | `[` | Previous tab |
+| `<space>` | Mark file viewed and go to next unviewed |
 
 ## Comments of a pull request
 
