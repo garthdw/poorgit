@@ -42,6 +42,7 @@ uniffi::setup_scaffolding!();
 
 const DIFF_SLOT: usize = 0;
 const NOT_LOADED: &str = "repository has not loaded yet";
+const NO_TERMINAL: &str = "This needs a terminal, which the app doesn't have";
 
 #[derive(Debug, uniffi::Error)]
 pub enum FfiError {
@@ -280,6 +281,8 @@ pub struct FfiDiffView {
     pub renderer: Option<u32>,
     pub columns: u16,
     pub rows: u16,
+    /// How many rows to read before waiting to be asked for more.
+    pub rows_wanted: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -920,10 +923,14 @@ struct CommitLineCounts {
     counts: BTreeMap<BString, Option<LineCounts>>,
 }
 
+fn ffi_error(error: anyhow::Error) -> FfiError {
+    FfiError::Message(format!("{error:#}"))
+}
+
 #[derive(uniffi::Object)]
 pub struct CoreSession {
-    // Keep the Tokio runtime alive: the session runs its timers and commands on it.
-    _runtime: Runtime,
+    /// The session runs its timers and commands on it. Only `drop` takes it.
+    runtime: Option<Runtime>,
     session: Arc<Session>,
     state: Arc<Mutex<BridgeState>>,
     listener: Arc<dyn SessionListener>,
@@ -932,6 +939,15 @@ pub struct CoreSession {
     renderers: Vec<String>,
     can_order_files: bool,
     workdir: PathBuf,
+}
+
+impl Drop for CoreSession {
+    fn drop(&mut self) {
+        // Dropping a runtime waits for its commands, such as a commit whose hooks are running.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 #[uniffi::export]
@@ -944,26 +960,68 @@ impl CoreSession {
         is_dark: bool,
         listener: Box<dyn SessionListener>,
     ) -> Result<Arc<Self>, FfiError> {
+        let config = match config::config_path(None) {
+            Some(path) => config::load(&path).map_err(ffi_error)?.config,
+            None => config::Config::default(),
+        };
+        Self::open_with(config, repo_path, is_dark, listener)
+    }
+
+    /// The names of the diff renderers in the user's config, which `FfiDiffView` picks from.
+    pub fn renderers(&self) -> Vec<String> {
+        self.renderers.clone()
+    }
+
+    /// Whether a diff renderer has a `fileOrderCommand`, for `Layout::Ordered`.
+    pub fn can_order_files(&self) -> bool {
+        self.can_order_files
+    }
+
+    pub fn send(&self, command: FfiCommand) {
+        let changes_review = matches!(
+            command,
+            FfiCommand::CommentInReview { .. }
+                | FfiCommand::ReplyToThread { .. }
+                | FfiCommand::DeleteReviewComment { .. }
+                | FfiCommand::SubmitReview { .. }
+        );
+        if let Err(message) = self.dispatch(command) {
+            self.listener.on_event(if changes_review {
+                FfiEvent::ReviewChanged {
+                    failure: Some(message),
+                }
+            } else {
+                FfiEvent::Failed { message }
+            });
+        }
+    }
+}
+
+impl CoreSession {
+    fn open_with(
+        config: config::Config,
+        repo_path: String,
+        is_dark: bool,
+        listener: Box<dyn SessionListener>,
+    ) -> Result<Arc<Self>, FfiError> {
         // One worker drives the session's timers; its git work runs on the blocking pool.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_time()
             .build()
             .map_err(|error| FfiError::Message(format!("failed to start runtime: {error}")))?;
-
-        let message = |error| FfiError::Message(format!("{error:#}"));
-        let config: config::Config = match config::config_path(None) {
-            Some(path) => config::load(&path).map_err(message)?.config,
-            None => config::Config::default(),
-        };
         if !config.git.path.is_empty() {
-            poorgit_git::use_git(&config.git.path).map_err(message)?;
+            poorgit_git::use_git(&config.git.path).map_err(ffi_error)?;
         }
-        let repo = Repo::open(Path::new(&repo_path)).map_err(message)?;
+        let repo = Repo::open(Path::new(&repo_path)).map_err(ffi_error)?;
         let workdir = repo.workdir().to_owned();
 
         let settings = Settings {
-            git: config.git,
+            git: config::Git {
+                // There is no terminal for gpg to ask in, so an agent has to have the passphrase.
+                override_gpg: true,
+                ..config.git
+            },
             refresher: config.refresher,
             features: config::Features {
                 pull_requests: false,
@@ -1018,7 +1076,7 @@ impl CoreSession {
         answering.get_or_init(|| Arc::downgrade(&session));
 
         Ok(Arc::new(Self {
-            _runtime: runtime,
+            runtime: Some(runtime),
             session,
             state,
             listener,
@@ -1030,24 +1088,6 @@ impl CoreSession {
         }))
     }
 
-    /// The names of the diff renderers in the user's config, which `FfiDiffView` picks from.
-    pub fn renderers(&self) -> Vec<String> {
-        self.renderers.clone()
-    }
-
-    /// Whether a diff renderer has a `fileOrderCommand`, for `Layout::Ordered`.
-    pub fn can_order_files(&self) -> bool {
-        self.can_order_files
-    }
-
-    pub fn send(&self, command: FfiCommand) {
-        if let Err(message) = self.dispatch(command) {
-            self.listener.on_event(FfiEvent::Failed { message });
-        }
-    }
-}
-
-impl CoreSession {
     fn dispatch(&self, command: FfiCommand) -> Result<(), String> {
         match command {
             FfiCommand::Refresh => self.session.send(Command::Refresh),
@@ -1070,7 +1110,7 @@ impl CoreSession {
             FfiCommand::LoadCommitLineCounts { hash } => {
                 self.session.send(Command::LoadCommitLineCounts(hash))
             }
-            FfiCommand::DiffFile { path, staged, view } => self.diff_file(path, staged, view)?,
+            FfiCommand::DiffFile { path, staged, view } => self.diff_file(path, staged, view),
             FfiCommand::DiffFiles { staged, view } => {
                 let side = if staged {
                     DiffSide::Staged
@@ -1302,12 +1342,13 @@ impl CoreSession {
         }
     }
 
-    fn diff_file(&self, target: BString, staged: bool, view: FfiDiffView) -> Result<(), String> {
-        let (paths, unstaged) = working_tree_diff(&lock(&self.state).tree, target.as_bstr())
-            .ok_or("file not found in current status")?;
-        let side = if staged { DiffSide::Staged } else { unstaged };
-        self.render(target, paths, Source::Side(side), view);
-        Ok(())
+    fn diff_file(&self, target: BString, staged: bool, view: FfiDiffView) {
+        let diff = working_tree_diff(&lock(&self.state).tree, target.as_bstr());
+        // The frontend is about to hear that one that isn't there has gone.
+        if let Some((paths, unstaged)) = diff {
+            let side = if staged { DiffSide::Staged } else { unstaged };
+            self.render(target, paths, Source::Side(side), view);
+        }
     }
 
     fn diff_commit_file(
@@ -1357,7 +1398,7 @@ impl CoreSession {
             slot: DIFF_SLOT,
             id: view.id,
             request,
-            rows_wanted: usize::from(rows) * 4,
+            rows_wanted: view.rows_wanted as usize,
         });
     }
 }
@@ -1395,6 +1436,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
     match event {
         // There is nothing to ask the user with, and git waits for an answer. It fails without.
         Event::CredentialRequested(_) => Command::AnswerCredential(String::new()).into(),
+        Event::TerminalRequested(_) => Command::TerminalFinished(Err(NO_TERMINAL.into())).into(),
         Event::ReviewsLoaded(loaded) => match loaded {
             Ok(Fetched::Found(loaded)) => {
                 let pull_requests = project_pull_requests(&loaded);
@@ -1642,11 +1684,18 @@ fn tree_options() -> TreeOptions {
     }
 }
 
+/// The node at `path`, in a collapsed directory or not: the frontend may not know yet that it is.
 fn node_at<'a>(tree: &'a FileTree, path: &BStr) -> Option<&'a Node> {
-    tree.rows()
-        .into_iter()
-        .find(|row| row.node.path() == path)
-        .map(|row| row.node)
+    fn find<'a>(nodes: &'a [Node], path: &BStr) -> Option<&'a Node> {
+        nodes.iter().find_map(|node| {
+            if node.path() == path {
+                Some(node)
+            } else {
+                find(&node.children, path)
+            }
+        })
+    }
+    find(&tree.root().children, path)
 }
 
 /// The files to stage or unstage for the row at `path`.
@@ -1789,7 +1838,6 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::StashDone { .. }
         | Event::TagDone { .. }
         | Event::RemoteDone { .. }
-        | Event::TerminalRequested(_)
         | Event::Undone { .. }
         | Event::PatchBuilt(_)
         | Event::RendererProbed { .. } => None,
@@ -1960,8 +2008,8 @@ fn project_files(tree: &FileTree) -> FfiFiles {
                 staged_status,
                 unstaged_status,
                 is_conflicted: file.is_some_and(|entry| entry.has_merge_conflicts()),
-                has_staged_changes: file.is_some_and(|entry| entry.has_staged_changes()),
-                has_unstaged_changes: file.is_some_and(|entry| entry.has_unstaged_changes()),
+                has_staged_changes: node.files().any(File::has_staged_changes),
+                has_unstaged_changes: node.files().any(File::has_unstaged_changes),
             }
         })
         .collect();
@@ -2101,7 +2149,241 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::{Duration, Instant};
+
+    use poorgit_git::test_support::{git, isolate};
+
     use super::*;
+
+    struct Recorder(Mutex<Sender<FfiEvent>>);
+
+    impl SessionListener for Recorder {
+        fn on_event(&self, event: FfiEvent) {
+            if lock(&self.0).send(event).is_err() {
+                // The test has what it waited for.
+            }
+        }
+    }
+
+    fn repository() -> anyhow::Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir()?;
+        git(dir.path(), &["init", "-q", "-b", "main"])?;
+        Ok(dir)
+    }
+
+    fn open(dir: &Path) -> anyhow::Result<(Arc<CoreSession>, Receiver<FfiEvent>)> {
+        isolate();
+        let (sender, events) = channel();
+        let listener = Box::new(Recorder(Mutex::new(sender)));
+        let path = dir.to_string_lossy().into_owned();
+        let session = CoreSession::open_with(config::Config::default(), path, true, listener)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        Ok((session, events))
+    }
+
+    /// What `pick` takes from the first event that it does from.
+    fn wait_for<T>(
+        events: &Receiver<FfiEvent>,
+        pick: impl Fn(FfiEvent) -> Option<T>,
+    ) -> anyhow::Result<T> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Some(picked) = pick(events.recv_timeout(left)?) {
+                return Ok(picked);
+            }
+        }
+    }
+
+    fn commit(summary: &str) -> FfiCommand {
+        FfiCommand::Commit {
+            op: CommitOp::Commit {
+                summary: summary.into(),
+                description: String::new(),
+                skip_hooks: false,
+            },
+        }
+    }
+
+    fn write_script(path: &Path, script: &str) -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(path, format!("#!/bin/sh\n{script}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    #[test]
+    fn signs_a_commit_without_a_terminal() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let gpg = dir.path().join(".git/gpg");
+        write_script(
+            &gpg,
+            "cat >/dev/null; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2; echo signature",
+        )?;
+        git(dir.path(), &["config", "commit.gpgSign", "true"])?;
+        git(
+            dir.path(),
+            &["config", "gpg.program", &gpg.to_string_lossy()],
+        )?;
+        std::fs::write(dir.path().join("a"), "a")?;
+        git(dir.path(), &["add", "a"])?;
+
+        let (session, events) = open(dir.path())?;
+        session.send(commit("signed"));
+        let failure = wait_for(&events, |event| match event {
+            FfiEvent::Committed { failure, .. } => Some(failure),
+            _ => None,
+        })?;
+        assert_eq!(failure, None);
+        let commit = git(dir.path(), &["cat-file", "commit", "HEAD"])?;
+        assert!(commit.contains("gpgsig signature"), "{commit}");
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_what_needs_a_terminal() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let (session, events) = open(dir.path())?;
+        session.send(FfiCommand::Commit {
+            op: CommitOp::InEditor,
+        });
+        let failure = wait_for(&events, |event| match event {
+            FfiEvent::Committed { failure, .. } => Some(failure),
+            _ => None,
+        })?;
+        assert_eq!(failure.as_deref(), Some(NO_TERMINAL));
+        Ok(())
+    }
+
+    #[test]
+    fn answers_a_review_it_refuses_as_one_that_failed() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let (session, events) = open(dir.path())?;
+        for command in [
+            FfiCommand::CommentInReview {
+                first_row: 0,
+                last_row: 0,
+                body: "Why?".into(),
+            },
+            FfiCommand::ReplyToThread {
+                thread: "thread".into(),
+                body: "Because".into(),
+            },
+            FfiCommand::DeleteReviewComment {
+                id: "comment".into(),
+            },
+            FfiCommand::SubmitReview {
+                verdict: Verdict::Comment,
+                summary: String::new(),
+            },
+        ] {
+            session.send(command);
+            let failure = wait_for(&events, |event| match event {
+                FfiEvent::ReviewChanged { failure } => Some(failure),
+                _ => None,
+            })?;
+            assert_eq!(failure.as_deref(), Some("No pull request is open"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_as_many_rows_of_a_diff_as_are_wanted() -> anyhow::Result<()> {
+        let dir = repository()?;
+        std::fs::write(dir.path().join("a"), "line\n".repeat(2000))?;
+        let (session, events) = open(dir.path())?;
+        session.send(FfiCommand::DiffFiles {
+            staged: false,
+            view: FfiDiffView {
+                id: 1,
+                renderer: None,
+                columns: 80,
+                rows: 40,
+                rows_wanted: 1000,
+            },
+        });
+        let mut rows = 0;
+        while rows < 1000 {
+            let (from, more) = wait_for(&events, |event| match event {
+                FfiEvent::Rendered { update } => Some((update.from as usize, update.rows.len())),
+                _ => None,
+            })?;
+            rows = from + more;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn closes_without_waiting_for_a_commit() -> anyhow::Result<()> {
+        let dir = repository()?;
+        let started = dir.path().join(".git/started");
+        write_script(
+            &dir.path().join(".git/hooks/pre-commit"),
+            "touch .git/started; sleep 5",
+        )?;
+        std::fs::write(dir.path().join("a"), "a")?;
+        git(dir.path(), &["add", "a"])?;
+        let (session, _events) = open(dir.path())?;
+        session.send(commit("slow"));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !started.exists() {
+            anyhow::ensure!(Instant::now() < deadline, "the hook didn't start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let closing = Instant::now();
+        drop(session);
+        assert!(closing.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn diffs_a_file_that_the_frontend_has_yet_to_hear_is_hidden_or_gone() -> anyhow::Result<()> {
+        let dir = repository()?;
+        std::fs::create_dir(dir.path().join("dir"))?;
+        for name in ["dir/a", "dir/b"] {
+            std::fs::write(dir.path().join(name), "line\n")?;
+        }
+        let (session, events) = open(dir.path())?;
+        session.send(FfiCommand::Refresh);
+        wait_for(&events, |event| {
+            matches!(event, FfiEvent::Refreshed { .. }).then_some(())
+        })?;
+        session.send(FfiCommand::ToggleDirectory { path: "dir".into() });
+        for (id, path) in [(1, "gone"), (2, "dir/a")] {
+            session.send(FfiCommand::DiffFile {
+                path: path.into(),
+                staged: false,
+                view: FfiDiffView {
+                    id,
+                    renderer: None,
+                    columns: 80,
+                    rows: 40,
+                    rows_wanted: 40,
+                },
+            });
+        }
+        let answer = wait_for(&events, |event| match event {
+            FfiEvent::Rendered { update } => Some(Ok(update.id)),
+            FfiEvent::Failed { message } => Some(Err(message)),
+            _ => None,
+        })?;
+        assert_eq!(answer, Ok(2));
+        Ok(())
+    }
+
+    #[test]
+    fn says_which_changes_a_directory_has() {
+        let sides = |files| {
+            let rows = project_files(&tree(files)).rows;
+            let directory = rows.iter().find(|row| row.is_dir);
+            directory.map(|row| (row.has_staged_changes, row.has_unstaged_changes))
+        };
+        let sides = |a, b| sides(vec![file(a, "dir/a"), file(b, "dir/b")]);
+        assert_eq!(sides(b"M ", b"A "), Some((true, false)));
+        assert_eq!(sides(b" M", b"??"), Some((false, true)));
+        assert_eq!(sides(b"M ", b"??"), Some((true, true)));
+    }
 
     fn file(status: &[u8; 2], path: &str) -> File {
         File {

@@ -3052,6 +3052,7 @@ dependencies = [
 name = "poorgit-ffi"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "libghostty-vt",
  "poorgit-agents",
  "poorgit-config",
@@ -3062,6 +3063,7 @@ dependencies = [
  "poorgit-hosting",
  "poorgit-renderer",
  "poorgit-term",
+ "tempfile",
  "tokio",
  "uniffi",
 ]

@@ -20,6 +20,7 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
 [dependencies]
+anyhow.workspace = true
 libghostty-vt.workspace = true
 poorgit-agents.workspace = true
 poorgit-config.workspace = true
@@ -32,3 +33,7 @@ poorgit-renderer.workspace = true
 poorgit-term.workspace = true
 tokio.workspace = true
 uniffi.workspace = true
+
+[dev-dependencies]
+poorgit-git = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
