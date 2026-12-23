@@ -8,27 +8,34 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::{
     AuthorChange, DiscardLoss, Discards, FastForwardPreference, File, GitCommand, MergeVariant,
-    Operation, OperationStep, PatchOp, PatchStep, Ran, RebaseOnto, RebaseStop, Repo, StashKind,
-    TodoChange, TodoCommand, TodoEdit, TodoTarget, loses_more,
+    Operation, OperationStep, PatchStep, Ran, RebaseOnto, RebaseStop, Repo, StashKind, TodoChange,
+    TodoCommand, TodoEdit, TodoTarget, loses_more,
 };
 use poorgit_renderer::diff_options;
 
+use crate::commit_moves::MoveTo;
 use crate::error_text;
+use crate::rebase_plan::{Commits, IntoBranch};
 
-/// A change to the commits through an interactive rebase.
+/// A change to the commits, as the user chose it: the rebase that makes it, if it takes one, is
+/// worked out when it is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RebaseOp {
-    /// Starts an interactive rebase onto `base`, or from the root, changing its todos as `edit`
-    /// says.
-    Start {
-        base: Option<String>,
-        edit: TodoEdit,
+    /// Drops, squashes, fixes up or stops at the commits of `hashes`, newest first, which follow
+    /// one another, as their todos' `command` and `flag` do.
+    Edit {
+        hashes: Vec<String>,
+        command: TodoCommand,
+        flag: String,
     },
-    /// Moves commits `down` or up by a rebase as `Start` is, after which they are `by` places down
-    /// the commits panel, or up it if negative: none where they only go past a branch.
+    /// Stops before the first of the checked-out branch's own commits.
+    EditBranch,
+    /// Moves the commits of `hashes`, newest first, which follow one another, `down` or up `to`
+    /// somewhere else, after which they are `by` places down the list of commits, or up it if
+    /// negative: none where they only go past a branch.
     Move {
-        base: Option<String>,
-        edit: TodoEdit,
+        hashes: Vec<String>,
+        to: MoveTo,
         down: bool,
         by: isize,
     },
@@ -36,13 +43,8 @@ pub enum RebaseOp {
     Onto(RebaseOnto),
     /// Changes the todos of the rebase under way.
     ChangeTodos(Vec<TodoChange>),
-    /// Takes the changes to the files at `paths` out of commit `hash`, which a rebase stops at by
-    /// `stop`.
-    DiscardFromCommit {
-        hash: String,
-        stop: RebaseStop,
-        paths: Vec<BString>,
-    },
+    /// Takes the changes to the files at `paths` out of commit `hash`.
+    DiscardFromCommit { hash: String, paths: Vec<BString> },
     /// Continues, skips or aborts what is under way.
     Step(Operation, OperationStep),
     /// Discards the unstaged changes of `files`, which git won't abort over, then aborts
@@ -68,31 +70,23 @@ pub enum RebaseOp {
         message: String,
         commit: bool,
     },
-    /// Amends `attribute` in `target`'s commits.
+    /// Amends `attribute` in the commits of `hashes`, oldest first.
     AmendAttribute {
-        target: AmendTarget,
+        hashes: Vec<String>,
         attribute: AuthorChange,
     },
-    /// Gives `HEAD`, commit `hash`, a new message.
-    RewordHead {
-        hash: String,
-        summary: String,
-        description: String,
-    },
-    /// Gives commit `hash`, which a rebase stops at by `stop`, a new message.
+    /// Gives commit `hash` a new message.
     Reword {
         hash: String,
-        stop: RebaseStop,
         summary: String,
         description: String,
     },
-    /// Rewords commit `hash` in git's editor, in a rebase onto `base` or from the root, which starts
-    /// once the terminal is handed to it.
-    RewordInEditor { base: Option<String>, hash: String },
-    /// Commits the index as a fixup of `hash` and melds it in with a rebase onto `base`.
-    AmendTo { base: Option<String>, hash: String },
-    /// Melds the `fixup!` commits above commit `hash`, or above the root, into theirs.
-    Autosquash(Option<String>),
+    /// Rewords this commit in git's editor, in the terminal.
+    RewordInEditor(String),
+    /// Commits the index as a fixup of this commit and melds it in.
+    AmendTo(String),
+    /// Melds `fixup!` commits into theirs.
+    Autosquash(FixupsOf),
     /// Moves todos of the rebase under way `by` places down the panel, or up it if negative.
     MoveTodos { targets: Vec<TodoTarget>, by: isize },
     /// Deletes the update-refs of `references` from the rebase under way, giving the commits
@@ -101,11 +95,9 @@ pub enum RebaseOp {
         references: Vec<String>,
         changes: Vec<TodoChange>,
     },
-    /// Commits the index as a `fixup!` of commit `hash`, moving it `into_branch`.
-    CreateFixup {
-        hash: String,
-        into_branch: Option<IntoBranch>,
-    },
+    /// Commits the index as a `fixup!` of this commit, at the end of the branch of the stack it is
+    /// in, if any.
+    CreateFixup(String),
     /// Stages the files at `stage`, then continues what is under way.
     StageAndContinue {
         operation: Operation,
@@ -119,16 +111,44 @@ pub enum RebaseOp {
         stage: Vec<BString>,
         steps: Vec<PatchStep>,
     },
-    /// Commits an `amend!` of commit `hash`, whose subject is `original_subject`, moving it
-    /// `into_branch`.
+    /// Commits an `amend!` of commit `hash`, whose subject is `original_subject`, where
+    /// `CreateFixup` would.
     CreateAmend {
         hash: String,
         original_subject: String,
         summary: String,
         description: String,
         with_changes: bool,
-        into_branch: Option<IntoBranch>,
     },
+}
+
+/// What to do with the changes of a custom patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchOp {
+    /// Applies them to the index and working tree, reversed if `reverse`, staging `stage` first.
+    Apply { reverse: bool, stage: Vec<String> },
+    /// Takes them out of their commit.
+    Remove,
+    /// Takes them out of their commit into the index, stashing any changes to tracked files around
+    /// it.
+    IntoIndex,
+    /// Takes them out of their commit into a new one after it, or `before` it.
+    NewCommit {
+        before: bool,
+        summary: String,
+        description: String,
+    },
+    /// Moves them into the commit of this hash.
+    MoveTo(String),
+}
+
+/// Which commits to meld the `fixup!` commits of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixupsOf {
+    /// The checked-out branch's own.
+    Branch,
+    /// This commit and those above it.
+    Above(String),
 }
 
 const REBASE_BRANCH: &str = "Rebase branch";
@@ -137,19 +157,14 @@ impl RebaseOp {
     /// The action this is for, as lazygit words it, once it has been found to lose nothing that
     /// isn't accepted.
     pub fn action(&self) -> &'static str {
-        let changed = |changes: &[TodoChange]| -> &'static str {
-            match changes
-                .first()
-                .map(|change| (change.command, change.flag.as_str()))
-            {
-                Some((TodoCommand::Drop, _)) => "Drop commit",
-                Some((TodoCommand::Squash, _)) => "Squash commit down",
-                Some((TodoCommand::Fixup, "-C")) => "Fixup commit (keep message)",
-                Some((TodoCommand::Fixup, _)) => "Fixup commit",
-                Some((TodoCommand::Edit, _)) => "Edit commit",
-                Some((TodoCommand::Reword, _)) => "Reword commit",
-                _ => REBASE_BRANCH,
-            }
+        let edited = |command: TodoCommand, flag: &str| match (command, flag) {
+            (TodoCommand::Drop, _) => "Drop commit",
+            (TodoCommand::Squash, _) => "Squash commit down",
+            (TodoCommand::Fixup, "-C") => "Fixup commit (keep message)",
+            (TodoCommand::Fixup, _) => "Fixup commit",
+            (TodoCommand::Edit, _) => "Edit commit",
+            (TodoCommand::Reword, _) => "Reword commit",
+            _ => REBASE_BRANCH,
         };
         let step = |step: &OperationStep| match step {
             OperationStep::Continue => "Merge/Rebase: continue",
@@ -157,16 +172,11 @@ impl RebaseOp {
             OperationStep::Abort => "Merge/Rebase: abort",
         };
         match self {
-            Self::Start { edit, .. } => match edit {
-                TodoEdit::Change(changes) | TodoEdit::Break(changes) if !changes.is_empty() => {
-                    changed(changes)
-                }
-                TodoEdit::Break(_) => "Edit commit",
-                TodoEdit::DropMerge(_) => "Drop commit",
-                TodoEdit::MoveFixupDown { .. } => "Create fixup commit",
-                _ => REBASE_BRANCH,
-            },
-            Self::ChangeTodos(changes) => changed(changes),
+            Self::Edit { command, flag, .. } => edited(*command, flag),
+            Self::EditBranch => "Edit commit",
+            Self::ChangeTodos(changes) => changes
+                .first()
+                .map_or(REBASE_BRANCH, |change| edited(change.command, &change.flag)),
             Self::Step(_, operation_step) => step(operation_step),
             Self::DiscardAndAbort { .. } => step(&OperationStep::Abort),
             Self::StageAndContinue { .. } => step(&OperationStep::Continue),
@@ -183,10 +193,8 @@ impl RebaseOp {
                 AuthorChange::Set(_) => "Set commit author",
                 AuthorChange::AddCoAuthor(_) => "Add commit co-author",
             },
-            Self::RewordHead { .. } | Self::Reword { .. } | Self::RewordInEditor { .. } => {
-                "Reword commit"
-            }
-            Self::AmendTo { .. } => "Amend commit",
+            Self::Reword { .. } | Self::RewordInEditor(_) => "Reword commit",
+            Self::AmendTo(_) => "Amend commit",
             Self::DiscardFromCommit { .. } => "Discard file changes",
             Self::Onto(_) => REBASE_BRANCH,
             Self::Autosquash(_) => "Squash all above fixup commits",
@@ -194,38 +202,16 @@ impl RebaseOp {
             Self::MoveTodos { by, .. } if *by > 0 => "Move commit down",
             Self::Move { .. } | Self::MoveTodos { .. } => "Move commit up",
             Self::DeleteUpdateRefs { .. } => "Drop commit",
-            Self::CreateFixup { .. } | Self::CreateAmend { .. } => "Create fixup commit",
+            Self::CreateFixup(_) | Self::CreateAmend { .. } => "Create fixup commit",
             Self::Patch { op, .. } => match op {
                 PatchOp::Apply { .. } => "Apply patch",
-                PatchOp::Remove(_) => "Remove patch from commit",
-                PatchOp::IntoIndex(_) => "Move patch into index",
-                PatchOp::NewCommit { .. } | PatchOp::NewCommitBefore { .. } => {
-                    "Move patch into new commit"
-                }
-                PatchOp::MoveDown(_) | PatchOp::MoveUp { .. } => "Move patch to selected commit",
+                PatchOp::Remove => "Remove patch from commit",
+                PatchOp::IntoIndex => "Move patch into index",
+                PatchOp::NewCommit { .. } => "Move patch into new commit",
+                PatchOp::MoveTo(_) => "Move patch to selected commit",
             },
         }
     }
-}
-
-/// Where a new `fixup!` or `amend!` commit goes, as the fork of lazygit's
-/// `moveFixupCommitToOwnerStackedBranch` has it: to the end of the stacked branch whose commit
-/// it fixes, after its `head`, by a rebase onto `base`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IntoBranch {
-    pub base: Option<String>,
-    pub head: String,
-}
-
-/// The commits an attribute is amended in: `HEAD` alone, or `hashes`, oldest first, which a
-/// rebase onto `base` stops at in turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AmendTarget {
-    Head(String),
-    Range {
-        base: Option<String>,
-        hashes: Vec<String>,
-    },
 }
 
 /// How a branch would merge into the checked-out one.
@@ -295,42 +281,46 @@ pub fn plan_rebase(repo: &Repo, git: &config::Git, branch: &str) -> Result<Optio
 }
 
 /// What `op` would lose for good.
-pub fn rebase_losses(repo: &Repo, op: &RebaseOp) -> Result<Vec<DiscardLoss>> {
-    let replaying = |base: &Option<String>| repo.replay_losses(base.as_deref(), None);
+fn rebase_losses(commits: &mut Commits, op: &RebaseOp) -> Result<Vec<DiscardLoss>> {
+    let repo = commits.repo;
+    let replaying = |base: Option<String>| repo.replay_losses(base.as_deref(), None);
+    let editing = |stop: RebaseStop| repo.replay_losses(stop.base.as_deref(), Some(&stop.edit));
+    let stopping =
+        |stop: Option<RebaseStop>| stop.map_or_else(|| Ok(Vec::new()), |stop| replaying(stop.base));
     match op {
         RebaseOp::Onto(rebase) => repo.rebase_onto_losses(rebase),
-        RebaseOp::DiscardFromCommit { hash, stop, paths } => {
-            repo.rebase_losses(hash, stop.base.as_deref(), paths)
+        RebaseOp::DiscardFromCommit { hash, paths } => {
+            repo.rebase_losses(hash, commits.stop_at(hash)?.base.as_deref(), paths)
         }
-        RebaseOp::Start { base, edit } | RebaseOp::Move { base, edit, .. } => {
-            repo.replay_losses(base.as_deref(), Some(edit))
+        RebaseOp::Edit {
+            hashes,
+            command,
+            flag,
+        } => editing(commits.edit(hashes, *command, flag)?),
+        RebaseOp::EditBranch => editing(commits.edit_branch()?),
+        RebaseOp::Move { hashes, to, .. } => editing(commits.move_to(hashes, to)?),
+        RebaseOp::Reword { hash, .. } => stopping(commits.stop_below_head(hash)?),
+        RebaseOp::Patch { patch, op } => {
+            stopping(commits.patch(op, &patch.commit)?.stop().cloned())
         }
-        RebaseOp::Reword { stop, .. } => replaying(&stop.base),
-        RebaseOp::Patch { op, .. } => op
-            .stop()
-            .map_or_else(|| Ok(Vec::new()), |stop| replaying(&stop.base)),
-        RebaseOp::Autosquash(commit) => {
-            replaying(&commit.as_ref().map(|commit| format!("{commit}^")))
+        RebaseOp::Autosquash(of) => replaying(commits.fixups_base(of)?),
+        RebaseOp::RewordInEditor(hash) => replaying(commits.base_of(hash)?),
+        RebaseOp::AmendAttribute { hashes, .. } => stopping(commits.stop_at_each(hashes)?),
+        RebaseOp::AmendTo(hash) => repo.amending_losses(commits.base_of(hash)?.as_deref()),
+        RebaseOp::CreateFixup(hash) | RebaseOp::CreateAmend { hash, .. } => {
+            let Some(IntoBranch { base, .. }) = commits.fixup_into_branch(hash)? else {
+                return Ok(Vec::new());
+            };
+            if let RebaseOp::CreateAmend {
+                with_changes: false,
+                ..
+            } = op
+            {
+                replaying(base)
+            } else {
+                repo.amending_losses(base.as_deref())
+            }
         }
-        RebaseOp::RewordInEditor { base, .. }
-        | RebaseOp::AmendAttribute {
-            target: AmendTarget::Range { base, .. },
-            ..
-        }
-        | RebaseOp::CreateAmend {
-            with_changes: false,
-            into_branch: Some(IntoBranch { base, .. }),
-            ..
-        } => replaying(base),
-        RebaseOp::AmendTo { base, .. }
-        | RebaseOp::CreateFixup {
-            into_branch: Some(IntoBranch { base, .. }),
-            ..
-        }
-        | RebaseOp::CreateAmend {
-            into_branch: Some(IntoBranch { base, .. }),
-            ..
-        } => repo.amending_losses(base.as_deref()),
         RebaseOp::Merge { branch, .. } | RebaseOp::SquashMerge { branch, .. } => {
             repo.merge_losses(branch)
         }
@@ -343,27 +333,17 @@ pub fn rebase_losses(repo: &Repo, op: &RebaseOp) -> Result<Vec<DiscardLoss>> {
         | RebaseOp::Step(..)
         | RebaseOp::StageAndContinue { .. }
         | RebaseOp::DiscardAndAbort { .. }
-        | RebaseOp::Resume { .. }
-        | RebaseOp::RewordHead { .. }
-        | RebaseOp::AmendAttribute {
-            target: AmendTarget::Head(_),
-            ..
-        }
-        | RebaseOp::CreateFixup {
-            into_branch: None, ..
-        }
-        | RebaseOp::CreateAmend {
-            into_branch: None, ..
-        } => Ok(Vec::new()),
+        | RebaseOp::Resume { .. } => Ok(Vec::new()),
     }
 }
 
 impl RebaseOp {
-    /// Whether it was planned on the commits below `HEAD`, or the branch there, so that it isn't
-    /// what the user chose once that has moved.
+    /// Whether it was chosen among the commits below `HEAD`, or for the branch there, so that it
+    /// isn't what the user chose once that has moved.
     pub(crate) fn plans_on_head(&self) -> bool {
         match self {
-            Self::Start { .. }
+            Self::Edit { .. }
+            | Self::EditBranch
             | Self::Move { .. }
             | Self::Onto(_)
             | Self::DiscardFromCommit { .. }
@@ -372,12 +352,11 @@ impl RebaseOp {
             | Self::Revert(_)
             | Self::SquashMerge { .. }
             | Self::AmendAttribute { .. }
-            | Self::RewordHead { .. }
             | Self::Reword { .. }
-            | Self::RewordInEditor { .. }
-            | Self::AmendTo { .. }
+            | Self::RewordInEditor(_)
+            | Self::AmendTo(_)
             | Self::Autosquash(_)
-            | Self::CreateFixup { .. }
+            | Self::CreateFixup(_)
             | Self::CreateAmend { .. } => true,
             Self::Patch { op, .. } => !matches!(op, PatchOp::Apply { .. }),
             // These act on what is under way, whose `HEAD` moves as it goes.
@@ -392,40 +371,49 @@ impl RebaseOp {
     }
 }
 
-/// Does `op`, saying so with `started`, unless it would lose more than is `accepted`.
+/// Does `op`, saying so with `started`, unless it would lose more than is `accepted`, and running
+/// what needs the terminal with `run_in_terminal`.
 pub fn rebase(
     repo: &Repo,
     git: &config::Git,
     op: &RebaseOp,
     accepted: &[DiscardLoss],
     started: impl FnOnce(),
+    run_in_terminal: impl FnOnce(GitCommand) -> Result<(), String>,
 ) -> Result<(), RebaseFailure> {
-    let start = |base: &Option<String>, edit: &TodoEdit| {
-        Ok(repo.rebase_command(&sequence_editor()?, base.as_deref(), edit)?)
+    let start = |stop: &RebaseStop| -> Result<(), RebaseFailure> {
+        let base = stop.base.as_deref();
+        run_through(
+            repo,
+            repo.rebase_command(&sequence_editor()?, base, &stop.edit)?,
+        )
     };
+    let commits = &mut Commits::new(repo, git);
     // As lazygit's `DisabledForGPG`: these stop a rebase to commit at a commit, then continue,
     // and a commit git signs without the terminal fails partway where gpg asks for a passphrase.
-    let steps = matches!(
-        op,
-        RebaseOp::Reword { .. }
-            | RebaseOp::AmendAttribute {
-                target: AmendTarget::Range { .. },
-                ..
-            }
-            | RebaseOp::DiscardFromCommit { .. }
-    ) || matches!(op, RebaseOp::Patch { op, .. } if !matches!(op, PatchOp::Apply { .. }));
+    let steps = match op {
+        RebaseOp::Reword { hash, .. } => commits.stop_below_head(hash)?.is_some(),
+        RebaseOp::AmendAttribute { hashes, .. } => commits.stop_at_each(hashes)?.is_some(),
+        RebaseOp::DiscardFromCommit { .. } => true,
+        RebaseOp::Patch { op, .. } => !matches!(op, PatchOp::Apply { .. }),
+        _ => false,
+    };
     if steps && signs_in_terminal(git, || repo.signs_commits())? {
         return Err(RebaseFailure::Failed(DISABLED_FOR_GPG.to_owned()));
     }
-    let losses = rebase_losses(repo, op)?;
+    let losses = rebase_losses(commits, op)?;
     if loses_more(&losses, accepted) {
         return Err(RebaseFailure::WouldLose(losses));
     }
     started();
     match op {
-        RebaseOp::Start { base, edit } | RebaseOp::Move { base, edit, .. } => {
-            run_through(repo, start(base, edit)?)
-        }
+        RebaseOp::Edit {
+            hashes,
+            command,
+            flag,
+        } => start(&commits.edit(hashes, *command, flag)?),
+        RebaseOp::EditBranch => start(&commits.edit_branch()?),
+        RebaseOp::Move { hashes, to, .. } => start(&commits.move_to(hashes, to)?),
         RebaseOp::Onto(rebase) => {
             run_through(repo, repo.rebase_onto_command(&sequence_editor()?, rebase)?)
         }
@@ -489,10 +477,12 @@ pub fn rebase(
             let diffs = custom_patch_diffs(repo, git, patch)?;
             let forward = custom_patch_text(patch, &diffs, false)?;
             let reverse = custom_patch_text(patch, &diffs, true)?;
+            let op = commits.patch(op, &patch.commit)?;
             run_patch_steps(repo, op.steps(&patch.commit, forward, reverse))
         }
-        RebaseOp::DiscardFromCommit { hash, stop, paths } => {
-            run_patch_steps(repo, Repo::discard_steps(hash, stop, paths))
+        RebaseOp::DiscardFromCommit { hash, paths } => {
+            let stop = commits.stop_at(hash)?;
+            run_patch_steps(repo, Repo::discard_steps(hash, &stop, paths))
         }
         RebaseOp::Resume { stage, steps } => {
             repo.stage_unstaged(stage)
@@ -506,46 +496,56 @@ pub fn rebase(
             repo.stage_unstaged(stage)?;
             continue_operation(repo, *operation)
         }
-        RebaseOp::AmendAttribute { target, attribute } => match target {
-            AmendTarget::Head(hash) => Ok(repo.amend_attribute_command(hash, attribute)?.run()?),
-            // As lazygit's `GenericAmend`: stopped at each commit, it is `HEAD` to amend.
-            AmendTarget::Range { base, hashes } => {
-                let stop_at_each = TodoEdit::Change(
-                    hashes
-                        .iter()
-                        .map(|hash| TodoChange::new(hash.clone(), TodoCommand::Edit))
-                        .collect(),
-                );
-                run_through(repo, start(base, &stop_at_each)?)?;
-                for hash in hashes {
-                    repo.amend_attribute_command(hash, attribute)?.run()?;
+        // As lazygit's `GenericAmend`: stopped at each commit, it is `HEAD` to amend.
+        RebaseOp::AmendAttribute { hashes, attribute } => {
+            let stop_at_each = commits.stop_at_each(hashes)?;
+            if let Some(stop) = &stop_at_each {
+                start(stop)?;
+            }
+            for hash in hashes {
+                repo.amend_attribute_command(hash, attribute)?.run()?;
+                if stop_at_each.is_some() {
                     continue_operation(repo, Operation::Rebase)?;
                 }
-                Ok(())
             }
-        },
-        RebaseOp::RewordHead {
-            summary,
-            description,
-            ..
-        } => Ok(repo.reword_head_command(summary, description).run()?),
+            Ok(())
+        }
         RebaseOp::Reword {
-            stop,
+            hash,
             summary,
             description,
-            ..
-        } => ended(
-            repo,
-            repo.reword_commit(&sequence_editor()?, stop, summary, description),
-        ),
-        // Run in the terminal, now that there is nothing to ask.
-        RebaseOp::RewordInEditor { .. } => Ok(()),
-        RebaseOp::AmendTo { base, hash } => ended(
-            repo,
-            repo.amend_into_commit(&sequence_editor()?, base.as_deref(), hash),
-        ),
-        RebaseOp::Autosquash(commit) => {
-            run_through(repo, repo.autosquash_command(commit.as_deref()))
+        } => {
+            if let Some(stop) = commits.stop_below_head(hash)? {
+                let editor = sequence_editor()?;
+                return ended(
+                    repo,
+                    repo.reword_commit(&editor, &stop, summary, description),
+                );
+            }
+            let command = repo.reword_head_command(summary, description);
+            if signs_in_terminal(git, || repo.signs_commits())? {
+                run_in_terminal(command).map_err(RebaseFailure::Failed)
+            } else {
+                Ok(command.run()?)
+            }
+        }
+        RebaseOp::RewordInEditor(hash) => {
+            let base = commits.base_of(hash)?;
+            let reword = TodoEdit::Change(vec![TodoChange::new(hash, TodoCommand::Reword)]);
+            let command =
+                repo.rebase_in_editor_command(&sequence_editor()?, base.as_deref(), &reword)?;
+            run_in_terminal(command).map_err(RebaseFailure::Failed)
+        }
+        RebaseOp::AmendTo(hash) => {
+            let base = commits.base_of(hash)?;
+            ended(
+                repo,
+                repo.amend_into_commit(&sequence_editor()?, base.as_deref(), hash),
+            )
+        }
+        RebaseOp::Autosquash(of) => {
+            let base = commits.fixups_base(of)?;
+            run_through(repo, repo.autosquash_command(base.as_deref()))
         }
         RebaseOp::DeleteUpdateRefs {
             references,
@@ -553,21 +553,22 @@ pub fn rebase(
         } => Ok(repo
             .delete_update_ref_todos_command(&sequence_editor()?, references, changes)?
             .run()?),
-        RebaseOp::CreateFixup { hash, into_branch } => {
+        RebaseOp::CreateFixup(hash) => {
+            let into_branch = commits.fixup_into_branch(hash)?;
             repo.fixup_commit_command(hash).run()?;
-            move_into_branch(repo, into_branch.as_ref(), start)
+            move_into_branch(repo, into_branch, start)
         }
         RebaseOp::CreateAmend {
+            hash,
             original_subject,
             summary,
             description,
             with_changes,
-            into_branch,
-            ..
         } => {
+            let into_branch = commits.fixup_into_branch(hash)?;
             repo.amend_commit_command(original_subject, summary, description, *with_changes)
                 .run()?;
-            move_into_branch(repo, into_branch.as_ref(), start)
+            move_into_branch(repo, into_branch, start)
         }
     }
 }
@@ -623,19 +624,20 @@ fn stashed_around(
 /// Moves the commit just made, `HEAD`, to the end of the stacked branch `into_branch` names.
 fn move_into_branch(
     repo: &Repo,
-    into_branch: Option<&IntoBranch>,
-    start: impl Fn(&Option<String>, &TodoEdit) -> Result<GitCommand, RebaseFailure>,
+    into_branch: Option<IntoBranch>,
+    start: impl Fn(&RebaseStop) -> Result<(), RebaseFailure>,
 ) -> Result<(), RebaseFailure> {
-    let Some(into_branch) = into_branch else {
+    let Some(IntoBranch { base, head }) = into_branch else {
         return Ok(());
     };
-    let fixup = repo.head_hash()?;
-    let edit = TodoEdit::MoveFixupDown {
-        original: into_branch.head.clone(),
-        fixup,
-        change_to_fixup: false,
-    };
-    run_through(repo, start(&into_branch.base, &edit)?)
+    start(&RebaseStop {
+        base,
+        edit: TodoEdit::MoveFixupDown {
+            original: head,
+            fixup: repo.head_hash()?,
+            change_to_fixup: false,
+        },
+    })
 }
 
 fn run_patch_steps(repo: &Repo, mut steps: Vec<PatchStep>) -> Result<(), RebaseFailure> {
@@ -707,6 +709,14 @@ mod tests {
 
     use super::*;
 
+    fn no_terminal(command: GitCommand) -> Result<(), String> {
+        Err(format!("{command:?} needs the terminal"))
+    }
+
+    fn run(repo: &Repo, op: &RebaseOp) -> Result<(), RebaseFailure> {
+        rebase(repo, &config::Git::default(), op, &[], || (), no_terminal)
+    }
+
     /// A repository whose `file1` each commit writes anew, so that they conflict once one below
     /// them changes.
     struct Conflicting {
@@ -742,7 +752,7 @@ mod tests {
 
         fn step(&self, operation: Operation, step: OperationStep) -> Result<(), RebaseFailure> {
             let op = RebaseOp::Step(operation, step);
-            rebase(&self.repo, &config::Git::default(), &op, &[], || ())
+            run(&self.repo, &op)
         }
     }
 
@@ -781,7 +791,7 @@ mod tests {
             operation: Operation::Merge,
             files,
         };
-        assert!(rebase(&repo, &config::Git::default(), &abort, &[], || ()).is_err());
+        assert!(run(&repo, &abort).is_err());
         assert!(path.join("merged/mine").exists());
         Ok(())
     }
@@ -833,7 +843,7 @@ mod tests {
             stage: Vec::new(),
             steps: steps.clone(),
         };
-        let result = rebase(&stopped.repo, &config::Git::default(), &resume, &[], || ());
+        let result = run(&stopped.repo, &resume);
         assert!(
             matches!(&result, Err(RebaseFailure::StepFailed { left, .. }) if *left == steps),
             "{result:?}"
@@ -854,7 +864,7 @@ mod tests {
             stage: vec!["file1".into()],
             steps: steps.clone(),
         };
-        let result = rebase(&stopped.repo, &config::Git::default(), &resume, &[], || ());
+        let result = run(&stopped.repo, &resume);
         assert!(
             matches!(
                 &result,
@@ -880,7 +890,7 @@ mod tests {
             }],
         };
         assert_eq!(
-            rebase(&stopped.repo, &config::Git::default(), &resume, &[], || ()),
+            run(&stopped.repo, &resume),
             Err(RebaseFailure::Conflicts {
                 operation: None,
                 left: Vec::new(),
@@ -915,37 +925,37 @@ mod tests {
         // Signing fails at once, whatever key the user's own config signs with.
         git(dir.path(), &["config", "gpg.format", "openpgp"])?;
         git(dir.path(), &["config", "gpg.program", "false"])?;
-        let base = git(dir.path(), &["rev-parse", "HEAD~1"])?.trim().to_owned();
-        let stop = RebaseStop {
-            base: Some(base),
-            edit: TodoEdit::Break(Vec::new()),
+        let reword = |revision: &str| -> Result<RebaseOp> {
+            Ok(RebaseOp::Reword {
+                hash: git(dir.path(), &["rev-parse", revision])?.trim().to_owned(),
+                summary: "reworded".into(),
+                description: String::new(),
+            })
         };
-        let reword = RebaseOp::Reword {
-            hash: repo.head_hash()?,
-            stop: stop.clone(),
-            summary: "reworded".into(),
-            description: String::new(),
-        };
+        let reword_head = reword("HEAD")?;
+        let reword = reword("HEAD~1")?;
         let discard = RebaseOp::DiscardFromCommit {
             hash: repo.head_hash()?,
-            stop,
             paths: vec!["file1".into()],
         };
         let refused = Err(RebaseFailure::Failed(DISABLED_FOR_GPG.to_owned()));
-        assert_eq!(
-            rebase(&repo, &config::Git::default(), &discard, &[], || ()),
-            refused
+        assert_eq!(run(&repo, &discard), refused);
+        assert_eq!(run(&repo, &reword), refused);
+        let rewords_head_in_terminal = rebase(
+            &repo,
+            &config::Git::default(),
+            &reword_head,
+            &[],
+            || (),
+            |_| Ok(()),
         );
-        assert_eq!(
-            rebase(&repo, &config::Git::default(), &reword, &[], || ()),
-            refused
-        );
+        assert_eq!(rewords_head_in_terminal, Ok(()));
         let override_gpg = config::Git {
             override_gpg: true,
             ..config::Git::default()
         };
         assert_ne!(
-            rebase(&repo, &override_gpg, &reword, &[], || ()),
+            rebase(&repo, &override_gpg, &reword, &[], || (), no_terminal),
             refused,
             "with git.overrideGpg, git is left to sign it"
         );
@@ -957,7 +967,6 @@ mod tests {
         let (dir, repo) = repo_with("one\n", "two\n")?;
         git(dir.path(), &["config", "commit.gpgSign", "false"])?;
         git(dir.path(), &["commit", "-q", "-am", "two"])?;
-        let base = git(dir.path(), &["rev-parse", "HEAD~1"])?.trim().to_owned();
         std::fs::write(dir.path().join("ignored"), "")?;
         git(dir.path(), &["add", "ignored"])?;
         git(dir.path(), &["commit", "-q", "-m", "added"])?;
@@ -971,15 +980,10 @@ mod tests {
             let mut started = false;
             let op = RebaseOp::DiscardFromCommit {
                 hash: hash.clone(),
-                stop: RebaseStop {
-                    base: Some(base.clone()),
-                    edit: TodoEdit::Break(Vec::new()),
-                },
                 paths: vec!["ignored".into()],
             };
-            let result = rebase(&repo, &config::Git::default(), &op, accepted, || {
-                started = true
-            });
+            let git = config::Git::default();
+            let result = rebase(&repo, &git, &op, accepted, || started = true, no_terminal);
             (result, started)
         };
         let would_lose = Err(RebaseFailure::WouldLose(losses.clone()));
@@ -995,117 +999,95 @@ mod tests {
         std::fs::write(path.join(".env"), "tracked\n")?;
         git(path, &["add", ".env"])?;
         git(path, &["commit", "-q", "-m", "tracked"])?;
-        let base = Some(repo.head_hash()?);
+        let base = repo.head_hash()?;
         git(path, &["rm", "-q", "--cached", ".env"])?;
         git(path, &["commit", "-q", "-m", "ignored"])?;
         std::fs::write(path.join(".git/info/exclude"), ".env\n")?;
         let hash = repo.head_hash()?;
+        git(path, &["commit", "-q", "--allow-empty", "-m", "top"])?;
+        let head = repo.head_hash()?;
         std::fs::write(path.join("file1"), "staged\n")?;
         git(path, &["add", "file1"])?;
         std::fs::write(path.join("file1"), "two\n")?;
+        git(path, &["config", "rebase.updateRefs", "true"])?;
+        let repo = Repo::open(path)?;
         let ignored = DiscardLoss::Ignored(vec![".env".into()]);
         let staged = DiscardLoss::Staged(vec!["file1".into()]);
-        let edit = TodoEdit::Break(Vec::new());
-        let stop = RebaseStop {
-            base: base.clone(),
-            edit: edit.clone(),
+        let config = config::Git {
+            main_branches: Vec::new(),
+            ..config::Git::default()
         };
-        let (summary, description) = (String::new(), String::new());
-        let amend_attribute = |target| RebaseOp::AmendAttribute {
-            target,
+        let losses_of = |op: &RebaseOp| rebase_losses(&mut Commits::new(&repo, &config), op);
+        let reword = |hash: &str| RebaseOp::Reword {
+            hash: hash.to_owned(),
+            summary: String::new(),
+            description: String::new(),
+        };
+        let amend_attribute = |hash: &str| RebaseOp::AmendAttribute {
+            hashes: vec![hash.to_owned()],
             attribute: AuthorChange::Reset,
         };
         let patch = |op| RebaseOp::Patch {
             patch: CustomPatch::new(hash.clone(), true),
             op,
         };
-        let into_branch = IntoBranch {
-            base: base.clone(),
-            head: hash.clone(),
-        };
-        let create_amend = |with_changes, moves: bool| RebaseOp::CreateAmend {
+        let create_amend = |with_changes| RebaseOp::CreateAmend {
             hash: hash.clone(),
             original_subject: String::new(),
-            summary: summary.clone(),
-            description: description.clone(),
+            summary: String::new(),
+            description: String::new(),
             with_changes,
-            into_branch: moves.then(|| into_branch.clone()),
         };
-        let stashing = [
-            RebaseOp::Start {
-                base: base.clone(),
-                edit: edit.clone(),
-            },
-            RebaseOp::Move {
-                base: base.clone(),
-                edit,
-                down: true,
-                by: 1,
-            },
-            RebaseOp::Reword {
-                hash: hash.clone(),
-                stop: stop.clone(),
-                summary: summary.clone(),
-                description: description.clone(),
-            },
-            RebaseOp::RewordInEditor {
-                base: base.clone(),
-                hash: hash.clone(),
-            },
-            RebaseOp::Autosquash(None),
-            RebaseOp::Autosquash(Some(hash.clone())),
-            amend_attribute(AmendTarget::Range {
-                base: base.clone(),
-                hashes: Vec::new(),
-            }),
-            patch(PatchOp::Remove(stop.clone())),
-            patch(PatchOp::IntoIndex(stop)),
-            create_amend(false, true),
-        ];
-        for op in stashing {
-            let losses = [ignored.clone(), staged.clone()];
-            assert_eq!(rebase_losses(&repo, &op)?, losses, "{op:?}");
-        }
-        let committing = [
-            RebaseOp::AmendTo {
-                base: base.clone(),
-                hash: hash.clone(),
-            },
-            RebaseOp::CreateFixup {
-                hash: hash.clone(),
-                into_branch: Some(into_branch.clone()),
-            },
-            create_amend(true, true),
-            RebaseOp::CherryPick(base.iter().cloned().collect()),
-            RebaseOp::Revert(vec![hash.clone()]),
-        ];
-        for op in committing {
-            assert_eq!(
-                rebase_losses(&repo, &op)?,
-                std::slice::from_ref(&ignored),
-                "{op:?}"
-            );
-        }
         for op in [
-            RebaseOp::RewordHead {
-                hash: hash.clone(),
-                summary: summary.clone(),
-                description: description.clone(),
-            },
+            reword(&head),
             RebaseOp::ChangeTodos(Vec::new()),
-            RebaseOp::CreateFixup {
-                hash: hash.clone(),
-                into_branch: None,
-            },
-            amend_attribute(AmendTarget::Head(hash.clone())),
+            RebaseOp::CreateFixup(hash.clone()),
+            amend_attribute(&head),
             patch(PatchOp::Apply {
                 reverse: false,
                 stage: Vec::new(),
             }),
-            create_amend(false, false),
-            create_amend(true, false),
+            create_amend(false),
+            create_amend(true),
         ] {
-            assert_eq!(rebase_losses(&repo, &op)?, [], "{op:?}");
+            assert_eq!(losses_of(&op)?, [], "{op:?}");
+        }
+        // A fixup of its commit is now moved to its end.
+        git(path, &["branch", "lower", &hash])?;
+        let root = git(path, &["rev-parse", "HEAD~3"])?.trim().to_owned();
+        let stashing = [
+            RebaseOp::Edit {
+                hashes: vec![hash.clone()],
+                command: TodoCommand::Edit,
+                flag: String::new(),
+            },
+            RebaseOp::Move {
+                hashes: vec![head],
+                to: MoveTo::Below(hash.clone()),
+                down: true,
+                by: 1,
+            },
+            reword(&hash),
+            RebaseOp::RewordInEditor(hash.clone()),
+            RebaseOp::Autosquash(FixupsOf::Above(root)),
+            RebaseOp::Autosquash(FixupsOf::Above(hash.clone())),
+            amend_attribute(&hash),
+            patch(PatchOp::Remove),
+            patch(PatchOp::IntoIndex),
+            create_amend(false),
+        ];
+        for op in stashing {
+            assert_eq!(losses_of(&op)?, [ignored.clone(), staged.clone()], "{op:?}");
+        }
+        let committing = [
+            RebaseOp::AmendTo(hash.clone()),
+            RebaseOp::CreateFixup(hash.clone()),
+            create_amend(true),
+            RebaseOp::CherryPick(vec![base]),
+            RebaseOp::Revert(vec![hash]),
+        ];
+        for op in committing {
+            assert_eq!(losses_of(&op)?, std::slice::from_ref(&ignored), "{op:?}");
         }
         Ok(())
     }
@@ -1133,10 +1115,7 @@ mod tests {
             } else {
                 RebaseOp::CherryPick(hashes)
             };
-            assert_eq!(
-                rebase(&repo, &config::Git::default(), &op, &[], || ()),
-                Ok(())
-            );
+            assert_eq!(run(&repo, &op), Ok(()));
             assert_eq!(git(path, &["show", ":file1"])?, "staged\n");
             let on_disk = std::fs::read_to_string(path.join("file1"))?;
             assert_eq!(on_disk, "changed since\n");
@@ -1166,10 +1145,7 @@ mod tests {
             } else {
                 RebaseOp::CherryPick(hashes)
             };
-            assert_eq!(
-                rebase(&repo, &config::Git::default(), &op, &[], || ()),
-                Ok(())
-            );
+            assert_eq!(run(&repo, &op), Ok(()));
             assert_eq!(path.join("file2").exists(), !reverts);
             assert_eq!(git(path, &["status", "--porcelain"])?, "");
             assert_eq!(git(path, &["stash", "list"])?.lines().count(), 1);
@@ -1202,7 +1178,7 @@ mod tests {
             git(path, &["add", "."])?;
             std::fs::write(path.join("file1"), lines("1", on_disk))?;
             let op = RebaseOp::CherryPick(hashes);
-            let result = rebase(&repo, &config::Git::default(), &op, &[], || ());
+            let result = run(&repo, &op);
             assert_eq!(result.is_err(), is_kept, "{on_disk}: {result:?}");
             assert!(
                 matches!(result, Ok(()) | Err(RebaseFailure::NotPutBack(_))),

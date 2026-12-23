@@ -4,6 +4,7 @@
 mod agents;
 mod branches;
 mod change_names;
+mod commit_moves;
 mod commits;
 mod conflict_picker;
 mod files;
@@ -11,6 +12,7 @@ mod files;
 pub mod pull_requests;
 mod queue;
 mod rebase;
+mod rebase_plan;
 mod render;
 #[cfg(feature = "reviews")]
 mod review;
@@ -27,6 +29,7 @@ pub use agents::CommentOn;
 pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
 };
+pub use commit_moves::{Destination, MoveTo, refs_at};
 pub use commits::CommitOp;
 pub use conflict_picker::{ConflictPicker, Pick};
 pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
@@ -35,7 +38,7 @@ pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use queue::{SentChange, Unfinished};
-pub use rebase::{AmendTarget, IntoBranch, MergePlan, RebaseFailure, RebaseOp};
+pub use rebase::{FixupsOf, MergePlan, PatchOp, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 pub use render::ConsumersRequest;
 pub use render::{DiffRequest, Source};

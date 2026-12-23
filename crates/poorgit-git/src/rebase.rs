@@ -375,11 +375,10 @@ impl Repo {
         self.rewrite_rebase_todos_command(editor, &todos)
     }
 
-    /// `git rebase --autosquash` from the parent of `commit`, or from the root, melding the
+    /// `git rebase --autosquash` onto `base`, or from the root, melding the
     /// `fixup!`, `squash!` and `amend!` commits above it into theirs, as lazygit's
     /// `SquashAllAboveFixupCommits`.
-    pub fn autosquash_command(&self, commit: Option<&str>) -> GitCommand {
-        let base = commit.map_or_else(|| "--root".to_owned(), |commit| format!("{commit}^"));
+    pub fn autosquash_command(&self, base: Option<&str>) -> GitCommand {
         let mut command = GitCommand::new(
             &self.workdir,
             [
@@ -388,7 +387,7 @@ impl Repo {
                 "--rebase-merges",
                 "--autostash",
                 "--autosquash",
-                &base,
+                base.unwrap_or("--root"),
             ],
         );
         command.env.extend(english_without_editor());

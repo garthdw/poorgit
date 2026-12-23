@@ -260,7 +260,7 @@ fn squashes_fixup_and_amend_commits_into_theirs() -> Result<()> {
     run(repo.fixup_commit_command(&hashes[1]))?;
     run(repo.amend_commit_command("b", "b reworded", "why", false))?;
     assert_eq!(subjects(dir.path())?, "amend! b\nfixup! c\nd\nc\nb\na\n");
-    run(repo.autosquash_command(Some(&hashes[2])))?;
+    run(repo.autosquash_command(Some(&hashes[3])))?;
     assert_eq!(subjects(dir.path())?, "d\nc\nb reworded\na\n");
     assert_eq!(
         git(dir.path(), &["log", "-1", "--format=%B", "HEAD~2"])?,

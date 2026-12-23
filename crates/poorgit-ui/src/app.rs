@@ -12,11 +12,11 @@ use poorgit_config::{
 };
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
-    AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities,
-    Change, Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, DiffRange,
-    DiscardOp, EntityStaging, Event, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
-    PaneFile, Pick, RebaseFailure, RebaseOp, RemoteOp, Review, SelectedLines, SentChange, Snapshot,
-    StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, stash_label,
+    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
+    Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, Destination, DiffRange,
+    DiscardOp, EntityStaging, Event, FixupsOf, GraphedCommits, LeftWorktrees, MergePlan, PaneFile,
+    PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review, SelectedLines, SentChange, Snapshot,
+    StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, refs_at, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -27,10 +27,9 @@ use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
     Discards, FastForwardPreference, File, Head, MergeStrategy, MergeVariant, NewUpstream,
-    Operation, OperationStep, PatchOp, PushTarget, RebaseOnto, RebaseStop, Reconcile, ReflogEntry,
-    Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution, StashKind, Submodule, Tag,
-    TodoChange, TodoCommand, TodoEdit, TodoTarget, UpstreamStatus, Worktree, short_hash,
-    short_ref_name,
+    Operation, OperationStep, PushTarget, RebaseOnto, Reconcile, ReflogEntry, Remote, RemoteBranch,
+    RemoteTip, Reset, ResetMode, Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand,
+    TodoTarget, UpstreamStatus, Worktree, short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -716,8 +715,6 @@ const REBASING: &str = "Rebasing";
 const BRANCH_GONE: &str = "The branch is gone";
 const COMMIT_CHANGED: &str = "The commit has changed since";
 const RESETS_PATCH: &str = "\n\nNote: This will reset the active custom patch!";
-const PATCH_COMMIT_GONE: &str = "The patch's commit isn't among the commits";
-const COMMIT_GONE: &str = "That commit isn't among the commits any more";
 const CONFLICTS: &str = "Conflicts!";
 const ALREADY_REBASING: &str = "Can't perform this action during a rebase";
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
@@ -2427,16 +2424,10 @@ impl App {
         }
         // As lazygit's `selectRebaseResultCommit`: the first selected commit is gone,
         // and the one left in its place is selected.
-        if let RebaseOp::Start {
-            edit: TodoEdit::Change(changes),
+        if let RebaseOp::Edit {
+            command: TodoCommand::Drop | TodoCommand::Squash | TodoCommand::Fixup,
             ..
         } = &op
-            && changes.iter().any(|change| {
-                matches!(
-                    change.command,
-                    TodoCommand::Drop | TodoCommand::Squash | TodoCommand::Fixup
-                )
-            })
         {
             self.commits.list.collapse_to_top();
         }
@@ -2448,10 +2439,6 @@ impl App {
         let (len, height) = (self.commits.items.len(), self.panel_height(Panel::Commits));
         match result {
             Ok(()) => {
-                if let RebaseOp::RewordInEditor { base, hash } = op {
-                    return self
-                        .send_change(Change::Commit(CommitOp::RewordInEditor { base, hash }));
-                }
                 // Its todos are there to be changed.
                 if let RebaseOp::Onto(rebase) = &op
                     && rebase.interactive
@@ -2473,7 +2460,7 @@ impl App {
                     && matches!(
                         &op,
                         RebaseOp::Patch {
-                            op: PatchOp::Remove(_),
+                            op: PatchOp::Remove,
                             ..
                         }
                     )
@@ -5344,13 +5331,7 @@ impl App {
             .first()
             .map_or_else(String::new, ToString::to_string);
         match self.first_commit_off_branch() {
-            Some(index) if index > 0 => {
-                let base = Some(self.commits.items[index].hash.clone());
-                self.start_rebase(RebaseOp::Start {
-                    base,
-                    edit: TodoEdit::Break(Vec::new()),
-                })
-            }
+            Some(index) if index > 0 => self.start_rebase(RebaseOp::EditBranch),
             _ => self.refuse(format!(
                 "Cannot start interactive rebase: the HEAD commit is a merge commit or is \
                  present on the main branch, so there is no appropriate base commit to \
@@ -5491,14 +5472,14 @@ impl App {
                 };
                 self.checkout(op)
             }
-            Prompted::Author { co_author, target } => {
+            Prompted::Author { co_author, hashes } => {
                 let author = text.trim().to_owned();
                 let attribute = if co_author {
                     AuthorChange::AddCoAuthor(author)
                 } else {
                     AuthorChange::Set(author)
                 };
-                self.start_rebase(RebaseOp::AmendAttribute { target, attribute })
+                self.start_rebase(RebaseOp::AmendAttribute { hashes, attribute })
             }
             Prompted::RenameBranch { from } => {
                 self.send_change(Change::Branch(BranchOp::Rename { from, to: name }))
@@ -6098,31 +6079,20 @@ impl App {
     /// does.
     fn rebase_commit(&mut self, action: Action) -> Vec<Effect> {
         let range = self.commits.list.selected_range();
-        let end = *range.end();
         let Some(commits) = self.commits.items.get(range).map(<[GitCommit]>::to_vec) else {
             return vec![];
         };
         let command = rebase_command(action);
-        // A merge can't be given a command: it is left out.
-        let changes_of = |commits: &[&GitCommit], command, flag: &str| -> Vec<TodoChange> {
-            commits
-                .iter()
-                .filter(|commit| !commit.is_merge())
-                .map(|commit| TodoChange {
-                    hash: commit.hash.clone(),
-                    command,
-                    flag: flag.to_owned(),
-                })
-                .collect()
-        };
-        let all: Vec<&GitCommit> = commits.iter().collect();
-        let change = |flag: &str| changes_of(&all, command, flag);
         if self.operation.is_some() {
             // As lazygit, update-refs are dropped through git, which then forgets the branches.
             let (update_refs, todos): (Vec<&GitCommit>, Vec<&GitCommit>) = commits
                 .iter()
                 .partition(|commit| command == TodoCommand::Drop && commit.is_update_ref());
-            let changes = changes_of(&todos, command, "");
+            let changes = todos
+                .iter()
+                .filter(|commit| !commit.is_merge())
+                .map(|commit| TodoChange::new(commit.hash.clone(), command))
+                .collect();
             if update_refs.is_empty() {
                 return self.start_rebase(RebaseOp::ChangeTodos(changes));
             }
@@ -6140,31 +6110,25 @@ impl App {
             );
             return vec![];
         }
-        let squashes = matches!(command, TodoCommand::Squash | TodoCommand::Fixup);
-        // A squash melds into the commit below, which has to be rebased too.
-        let base = match self.rebase_base(end + 1 + usize::from(squashes)) {
-            Ok(base) => base,
-            Err(refused) => return self.refuse(refused),
+        let edit = |flag: &str| RebaseOp::Edit {
+            hashes: commits.iter().map(|commit| commit.hash.clone()).collect(),
+            command,
+            flag: flag.to_owned(),
         };
-        let (title, prompt, edit) = match (command, &commits[..]) {
+        let (title, prompt) = match (command, &commits[..]) {
             (TodoCommand::Squash, _) => (
                 "Squash",
                 "Are you sure you want to squash the selected commit(s) into the commit below?",
-                TodoEdit::Change(change("")),
             ),
             (TodoCommand::Fixup, _) => {
-                let fixup = |flag| RebaseOp::Start {
-                    base: base.clone(),
-                    edit: TodoEdit::Change(change(flag)),
-                };
                 self.open_menu(
                     "Fixup",
                     vec![
-                        ("Fixup", Some('f'), Chosen::Rebase(fixup(""))),
+                        ("Fixup", Some('f'), Chosen::Rebase(edit(""))),
                         (
                             "Fixup and use this commit's message",
                             Some('c'),
-                            Chosen::Rebase(fixup("-C")),
+                            Chosen::Rebase(edit("-C")),
                         ),
                     ],
                 );
@@ -6174,31 +6138,14 @@ impl App {
                 "Drop commit",
                 "Are you sure you want to drop the selected merge commit? Note that it will also \
                  drop all the commits that were merged in by it.",
-                TodoEdit::DropMerge(merge.hash.clone()),
             ),
             (TodoCommand::Drop, _) => (
                 "Drop commit",
                 "Are you sure you want to drop the selected commit(s)?",
-                TodoEdit::Change(change("")),
             ),
-            // A merge can't be given `edit`: the rebase stops at it from the start instead.
-            (_, [.., merge]) if merge.is_merge() => {
-                let base = Some(merge.hash.clone());
-                return self.start_rebase(RebaseOp::Start {
-                    base,
-                    edit: TodoEdit::Break(change("")),
-                });
-            }
-            _ => {
-                let edit = TodoEdit::Change(change(""));
-                return self.start_rebase(RebaseOp::Start { base, edit });
-            }
+            _ => return self.start_rebase(edit("")),
         };
-        self.confirm(
-            title,
-            prompt,
-            Confirmed::Rebase(RebaseOp::Start { base, edit }),
-        );
+        self.confirm(title, prompt, Confirmed::Rebase(edit("")));
         vec![]
     }
 
@@ -6228,23 +6175,6 @@ impl App {
             Some(_) => Some("Changing this kind of rebase todo entry is not allowed"),
             None => Some(MUST_SELECT_TODOS),
         })
-    }
-
-    /// The commit a rebase from `index` is onto, or `None` for one from the root, which is only
-    /// below the last commit read if that is the first commit.
-    fn rebase_base(&self, index: usize) -> Result<Option<String>, &'static str> {
-        match self.commits.items.get(index) {
-            Some(base) => Ok(Some(base.hash.clone())),
-            None if self
-                .commits
-                .items
-                .last()
-                .is_some_and(|last| last.parents.is_empty()) =>
-            {
-                Ok(None)
-            }
-            None => Err("The commit below isn't loaded yet; scroll down to load the rest"),
-        }
     }
 
     /// Asks for a yes before `then`, in place of any popup open.
@@ -6383,16 +6313,10 @@ impl App {
     /// Brings back the message typed for `op`, if any, which wasn't done.
     fn reopen_message(&mut self, op: RebaseOp) {
         let (purpose, summary, description) = match op {
-            RebaseOp::RewordHead {
+            RebaseOp::Reword {
                 hash,
                 summary,
                 description,
-            }
-            | RebaseOp::Reword {
-                hash,
-                summary,
-                description,
-                ..
             } => (Purpose::Reword { hash }, summary, description),
             RebaseOp::CreateAmend {
                 hash,
@@ -6409,23 +6333,15 @@ impl App {
                 };
                 (purpose, summary, description)
             }
-            RebaseOp::Patch { op, .. } => {
-                let before = matches!(op, PatchOp::NewCommitBefore { .. });
-                let (PatchOp::NewCommit {
-                    summary,
-                    description,
-                    ..
-                }
-                | PatchOp::NewCommitBefore {
-                    summary,
-                    description,
-                    ..
-                }) = op
-                else {
-                    return;
-                };
-                (Purpose::PatchCommit { before }, summary, description)
-            }
+            RebaseOp::Patch {
+                op:
+                    PatchOp::NewCommit {
+                        before,
+                        summary,
+                        description,
+                    },
+                ..
+            } => (Purpose::PatchCommit { before }, summary, description),
             _ => return,
         };
         self.open(Popup::CommitMessage(CommitMessage {
@@ -6931,21 +6847,6 @@ impl App {
         );
     }
 
-    /// Takes changes out of commit `hash` by the rebase that `op` gives for where it stops.
-    fn discard_from_commit(
-        &mut self,
-        hash: &str,
-        op: impl FnOnce(RebaseStop) -> RebaseOp,
-    ) -> Vec<Effect> {
-        let Some(index) = self.position_of(hash) else {
-            return self.refuse("The commit has changed since; nothing was discarded");
-        };
-        match self.rebase_stop(index) {
-            Ok(stop) => self.start_rebase(op(stop)),
-            Err(refused) => self.refuse(refused),
-        }
-    }
-
     /// Those of the focused panel's selected rows that are files.
     fn selected_files(&self) -> Vec<&File> {
         let Some((tree, list)) = self.tree(self.view(self.focused)) else {
@@ -7275,92 +7176,35 @@ impl App {
                 )));
                 return vec![];
             }
-            PatchAction::Remove | PatchAction::IntoIndex | PatchAction::MoveTo(_) => {
-                let Some(index) = index else {
-                    return self.refuse(PATCH_COMMIT_GONE);
-                };
-                let to = match &action {
-                    PatchAction::MoveTo(hash) => {
-                        let Some(to) = self.position_of(hash) else {
-                            return self.refuse(COMMIT_GONE);
-                        };
-                        Some(to)
-                    }
-                    _ => None,
-                };
-                let stop = match to {
-                    Some(to) if to > index => {
-                        if self.commits.items.get(to).is_some_and(GitCommit::is_merge) {
-                            return self.refuse("Cannot move a patch to a merge commit");
-                        }
-                        self.rebase_stop(to)
-                    }
-                    Some(to) => self.rebase_base(index + 1).map(|base| RebaseStop {
-                        base,
-                        edit: TodoEdit::Change(
-                            [index, to]
-                                .into_iter()
-                                .filter_map(|at| self.commits.items.get(at))
-                                .map(|commit| {
-                                    TodoChange::new(commit.hash.clone(), TodoCommand::Edit)
-                                })
-                                .collect(),
-                        ),
-                    }),
-                    None => self.rebase_stop(index),
-                };
-                let stop = match stop {
-                    Ok(stop) => stop,
-                    Err(refused) => return self.refuse(refused),
-                };
-                match action {
-                    PatchAction::Remove => PatchOp::Remove(stop),
-                    PatchAction::MoveTo(_) if to > Some(index) => PatchOp::MoveDown(stop),
-                    PatchAction::MoveTo(target) => PatchOp::MoveUp { stop, target },
-                    _ => {
-                        if self.has_changes_to_stash(StashKind::Tracked) && !confirmed {
-                            self.confirm(
-                                "Must stash",
-                                "Pulling a patch out into the index requires stashing \
-                                 and unstashing your changes. If something goes wrong, \
-                                 you'll be able to access your files from the stash. \
-                                 Continue?",
-                                Confirmed::Patch(action),
-                            );
-                            return vec![];
-                        }
-                        PatchOp::IntoIndex(stop)
-                    }
+            PatchAction::Remove => PatchOp::Remove,
+            PatchAction::MoveTo(hash) => {
+                let to = self.position_of(&hash);
+                if to > index
+                    && to
+                        .and_then(|to| self.commits.items.get(to))
+                        .is_some_and(GitCommit::is_merge)
+                {
+                    return self.refuse("Cannot move a patch to a merge commit");
                 }
+                PatchOp::MoveTo(hash)
+            }
+            PatchAction::IntoIndex => {
+                if self.has_changes_to_stash(StashKind::Tracked) && !confirmed {
+                    self.confirm(
+                        "Must stash",
+                        "Pulling a patch out into the index requires stashing and unstashing \
+                         your changes. If something goes wrong, you'll be able to access your \
+                         files from the stash. Continue?",
+                        Confirmed::Patch(action),
+                    );
+                    return vec![];
+                }
+                PatchOp::IntoIndex
             }
         };
         self.start_rebase(RebaseOp::Patch {
             patch: patch.clone(),
             op,
-        })
-    }
-
-    /// Where a rebase stops at the commit at `index`, as lazygit's
-    /// `BeginInteractiveRebaseForCommit`: a merge, which can't be given `edit`, by stopping
-    /// first thing at it.
-    fn rebase_stop(&self, index: usize) -> Result<RebaseStop, &'static str> {
-        let commit = self
-            .commits
-            .items
-            .get(index)
-            .ok_or("The commit below isn't loaded yet; scroll down to load the rest")?;
-        if commit.is_merge() {
-            return Ok(RebaseStop {
-                base: Some(commit.hash.clone()),
-                edit: TodoEdit::Break(Vec::new()),
-            });
-        }
-        Ok(RebaseStop {
-            base: self.rebase_base(index + 1)?,
-            edit: TodoEdit::Change(vec![TodoChange::new(
-                commit.hash.clone(),
-                TodoCommand::Edit,
-            )]),
         })
     }
 
@@ -7398,66 +7242,10 @@ impl App {
     }
 
     fn reword_in_editor(&mut self, hash: String) -> Vec<Effect> {
-        let Some(index) = self.position_of(&hash) else {
-            return self.refuse(COMMIT_GONE);
-        };
-        if self.is_head(index) {
+        if self.head_commit().as_ref() == Some(&hash) {
             return self.send_change(Change::Commit(CommitOp::RewordHeadInEditor));
         }
-        match self.rebase_base(index + 1) {
-            Ok(base) => self.start_rebase(RebaseOp::RewordInEditor { base, hash }),
-            Err(refused) => self.refuse(refused),
-        }
-    }
-
-    /// What gives commit `hash` the message typed for it.
-    fn reword_with(
-        &self,
-        hash: String,
-        summary: String,
-        description: String,
-    ) -> Result<RebaseOp, &'static str> {
-        let index = self.position_of(&hash).ok_or(COMMIT_CHANGED)?;
-        if self.is_head(index) {
-            return Ok(RebaseOp::RewordHead {
-                hash,
-                summary,
-                description,
-            });
-        }
-        Ok(RebaseOp::Reword {
-            stop: self.rebase_stop(index)?,
-            hash,
-            summary,
-            description,
-        })
-    }
-
-    /// What commits the custom patch with the message typed for it, after its commit or `before`
-    /// it.
-    fn commit_patch_with(
-        &self,
-        before: bool,
-        summary: String,
-        description: String,
-    ) -> Result<RebaseOp, &'static str> {
-        let patch = self.patch.clone().ok_or("There is no patch any more")?;
-        let index = self.position_of(&patch.commit).ok_or(PATCH_COMMIT_GONE)?;
-        let stop = self.rebase_stop(index + usize::from(before))?;
-        let op = if before {
-            PatchOp::NewCommitBefore {
-                stop,
-                summary,
-                description,
-            }
-        } else {
-            PatchOp::NewCommit {
-                stop,
-                summary,
-                description,
-            }
-        };
-        Ok(RebaseOp::Patch { patch, op })
+        self.start_rebase(RebaseOp::RewordInEditor(hash))
     }
 
     /// Moves the selected commits past the one below or above them, as lazygit's `moveDown` and
@@ -7494,23 +7282,8 @@ impl App {
             return self.refuse("Cannot move a merge commit");
         }
         let stack = self.update_ref_branches();
-        // Past a branch of a stack, they move into it, to its end, before passing its commits.
-        let destination = if down {
-            match refs_at(&stack, end + 1) {
-                [] => Destination {
-                    index: end + 2,
-                    refs_above: 0,
-                },
-                _ => Destination::below_refs(&stack, end + 1),
-            }
-        } else {
-            match refs_at(&stack, start) {
-                [] => Destination::below_refs(&stack, start - 1),
-                _ => Destination {
-                    index: start,
-                    refs_above: 0,
-                },
-            }
+        let Some(destination) = Destination::next(&stack, start, end, down) else {
+            return self.refuse(further);
         };
         self.move_commits_to(start, end, destination, &stack)
     }
@@ -7540,60 +7313,17 @@ impl App {
         destination: Destination,
         stack: &[Vec<String>],
     ) -> Vec<Effect> {
-        let (index, branches_above) = move_commits_to_args(stack, start, end, destination);
-        // The commit they go above is rebased too only if some of its branches move to them.
-        let base_index = (index + usize::from(!branches_above.is_empty())).max(end + 1);
-        let after = self
-            .commits
-            .items
-            .get(index)
-            .filter(|_| base_index != index)
-            .map(|commit| commit.hash.clone());
-        let base = match self.rebase_base(base_index) {
-            Ok(base) => base,
-            Err(refused) => return self.refuse(refused),
+        let Some(to) = destination.named(&self.commits.items, stack) else {
+            return vec![];
         };
-        let hashes = self.commits.items[start..=end]
-            .iter()
-            .map(|commit| commit.hash.clone())
-            .collect();
         self.start_rebase(RebaseOp::Move {
+            hashes: self.commits.items[start..=end]
+                .iter()
+                .map(|commit| commit.hash.clone())
+                .collect(),
+            to,
             down: destination.index > end,
             by: destination.offset(start, end),
-            base,
-            edit: TodoEdit::MoveCommits {
-                hashes,
-                after,
-                refs_after: branches_above
-                    .iter()
-                    .map(|branch| format!("refs/heads/{branch}"))
-                    .collect(),
-            },
-        })
-    }
-
-    /// Where a new fixup of the commit at `index` goes, as the fork of lazygit's
-    /// `moveFixupCommitToOwnerStackedBranch`: after the head of the nearest branch at or above
-    /// it, unless no branch is there, `rebase.updateRefs` is unset, which would leave the stack
-    /// behind, something is under way, or the commit is merged already.
-    fn fixup_into_branch(&self, index: usize) -> Option<IntoBranch> {
-        let commits = &self.commits.items;
-        if !self.updates_refs
-            || self.operation.is_some()
-            || commits.get(index)?.status == CommitStatus::Merged
-        {
-            return None;
-        }
-        // The checked-out branch's head, at the top, is where the fixup is made.
-        let head = (1..=index).rev().find(|&at| {
-            self.branches
-                .items
-                .iter()
-                .any(|branch| branch.hash == commits[at].hash)
-        })?;
-        Some(IntoBranch {
-            base: self.rebase_base(head + 1).ok()?,
-            head: commits[head].hash.clone(),
         })
     }
 
@@ -7671,13 +7401,10 @@ impl App {
         let Some(selected) = self.selected_commit() else {
             return vec![];
         };
-        let above_selected = Chosen::Rebase(RebaseOp::Autosquash(
-            (!selected.parents.is_empty()).then(|| selected.hash.clone()),
-        ));
+        let above_selected =
+            Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Above(selected.hash.clone())));
         let in_branch = match self.first_commit_off_branch() {
-            Some(index) if index > 0 => Chosen::Rebase(RebaseOp::Autosquash(Some(
-                self.commits.items[index - 1].hash.clone(),
-            ))),
+            Some(index) if index > 0 => Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Branch)),
             _ => Chosen::Refused(
                 "Cannot squash commits in current branch: the HEAD commit is a merge commit or \
                  is present on the main branch."
@@ -8086,22 +7813,11 @@ impl App {
         if self.operation.is_some() && !head_alone {
             return self.refuse(ALREADY_REBASING);
         }
-        let target = if head_alone {
-            AmendTarget::Head(commits[0].hash.clone())
-        } else {
-            if commits.iter().any(GitCommit::is_merge) {
-                return self.refuse("Cannot amend the attributes of a merge commit");
-            }
-            let hashes = commits
-                .iter()
-                .rev()
-                .map(|commit| commit.hash.clone())
-                .collect();
-            match self.rebase_base(end + 1) {
-                Ok(base) => AmendTarget::Range { base, hashes },
-                Err(refused) => return self.refuse(refused),
-            }
-        };
+        if !head_alone && commits.iter().any(GitCommit::is_merge) {
+            return self.refuse("Cannot amend the attributes of a merge commit");
+        }
+        let oldest_first = commits.iter().rev();
+        let hashes: Vec<String> = oldest_first.map(|commit| commit.hash.clone()).collect();
         let keys = &self.config.keybinding.amend_attribute;
         let prompt = |co_author: bool| Chosen::Prompt {
             title: if co_author {
@@ -8112,7 +7828,7 @@ impl App {
             .into(),
             then: Prompted::Author {
                 co_author,
-                target: target.clone(),
+                hashes: hashes.clone(),
             },
         };
         let items = [
@@ -8120,7 +7836,7 @@ impl App {
                 "Reset author",
                 menu_key(&keys.reset_author),
                 Chosen::Rebase(RebaseOp::AmendAttribute {
-                    target: target.clone(),
+                    hashes: hashes.clone(),
                     attribute: AuthorChange::Reset,
                 }),
             ),
@@ -8723,24 +8439,12 @@ impl App {
                 self.send_change(Change::Commit(CommitOp::InEditor))
             }
             Commit::AmendTo(hash) => {
-                let Some(index) = self.position_of(&hash) else {
-                    return self.refuse(COMMIT_GONE);
-                };
-                if self.is_head(index) {
+                if self.head_commit().as_ref() == Some(&hash) {
                     return self.start_commit(Commit::Amend);
                 }
-                match self.rebase_base(index + 1) {
-                    Ok(base) => self.start_rebase(RebaseOp::AmendTo { base, hash }),
-                    Err(refused) => self.refuse(refused),
-                }
+                self.start_rebase(RebaseOp::AmendTo(hash))
             }
-            Commit::Fixup(hash) => {
-                let Some(index) = self.position_of(&hash) else {
-                    return self.refuse(COMMIT_GONE);
-                };
-                let into_branch = self.fixup_into_branch(index);
-                self.start_rebase(RebaseOp::CreateFixup { hash, into_branch })
-            }
+            Commit::Fixup(hash) => self.start_rebase(RebaseOp::CreateFixup(hash)),
             Commit::AmendOf(hash) => vec![Effect::LoadCommitMessage {
                 hash,
                 then: MessageFor::Amend { with_changes: true },
@@ -9216,18 +8920,12 @@ impl App {
             }
             Confirmed::Discard { op, accepted } => self.discard(op, accepted),
             Confirmed::DiscardFromCommit { hash, paths } => {
-                self.discard_from_commit(&hash.clone(), |stop| RebaseOp::DiscardFromCommit {
-                    hash,
-                    stop,
-                    paths,
-                })
+                self.start_rebase(RebaseOp::DiscardFromCommit { hash, paths })
             }
-            Confirmed::DiscardLinesFromCommit(lines) => {
-                self.discard_from_commit(&lines.commit.clone(), |stop| RebaseOp::Patch {
-                    patch: lines,
-                    op: PatchOp::Remove(stop),
-                })
-            }
+            Confirmed::DiscardLinesFromCommit(patch) => self.start_rebase(RebaseOp::Patch {
+                patch,
+                op: PatchOp::Remove,
+            }),
             Confirmed::LosingRebase { op, accepted, head } => {
                 self.start_losing_rebase(op, accepted, head)
             }
@@ -9677,26 +9375,34 @@ impl App {
             let skip_hooks = popup.skips_hooks(&self.config.git.skip_hook_prefix);
             let (summary, description) = popup.message();
             let op = match popup.purpose.clone() {
-                Purpose::Reword { hash } => self.reword_with(hash, summary, description),
+                Purpose::Reword { hash } => RebaseOp::Reword {
+                    hash,
+                    summary,
+                    description,
+                },
                 Purpose::AmendCommit {
                     hash,
                     original_subject,
                     with_changes,
-                } => {
-                    let into_branch = self
-                        .position_of(&hash)
-                        .and_then(|index| self.fixup_into_branch(index));
-                    Ok(RebaseOp::CreateAmend {
-                        hash,
-                        original_subject,
-                        summary,
-                        description,
-                        with_changes,
-                        into_branch,
-                    })
-                }
+                } => RebaseOp::CreateAmend {
+                    hash,
+                    original_subject,
+                    summary,
+                    description,
+                    with_changes,
+                },
                 Purpose::PatchCommit { before } => {
-                    self.commit_patch_with(before, summary, description)
+                    let Some(patch) = self.patch.clone() else {
+                        return self.refuse("There is no patch any more");
+                    };
+                    RebaseOp::Patch {
+                        patch,
+                        op: PatchOp::NewCommit {
+                            before,
+                            summary,
+                            description,
+                        },
+                    }
                 }
                 Purpose::Commit { .. } | Purpose::Tag { .. } => {
                     self.popup = None;
@@ -9709,13 +9415,8 @@ impl App {
                     }));
                 }
             };
-            return match op {
-                Ok(op) => {
-                    self.popup = None;
-                    self.start_rebase(op)
-                }
-                Err(refused) => self.refuse(refused),
-            };
+            self.popup = None;
+            return self.start_rebase(op);
         } else {
             popup.focused_mut().key(key);
         }
@@ -12430,51 +12131,6 @@ fn first_of(items: &[String], separator: &str) -> String {
     shown
 }
 
-/// Where moved commits go, as lazygit's `commitsDestination`: just above the commit at `index`,
-/// or below the last one for `index` past it, and below the first `refs_above` of the stack's
-/// branches pointing at that commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Destination {
-    index: usize,
-    refs_above: usize,
-}
-
-impl Destination {
-    fn is_above(self, other: Self) -> bool {
-        (self.index, self.refs_above) < (other.index, other.refs_above)
-    }
-
-    /// Whether moving the commits from `start` to `end` here leaves them, and the stack's
-    /// branches around them, where they are.
-    fn leaves_in_place(self, stack: &[Vec<String>], start: usize, end: usize) -> bool {
-        if self.index == start {
-            self.refs_above == refs_at(stack, start).len()
-        } else if self.index == end + 1 {
-            self.refs_above == 0
-        } else {
-            self.index > start && self.index <= end
-        }
-    }
-
-    /// Just above the commit at `index`, below all its branches.
-    fn below_refs(stack: &[Vec<String>], index: usize) -> Self {
-        Self {
-            index,
-            refs_above: refs_at(stack, index).len(),
-        }
-    }
-
-    /// How many rows the commits from `start` to `end` move to get here, negative if up.
-    fn offset(self, start: usize, end: usize) -> isize {
-        let signed = |index: usize| isize::try_from(index).unwrap_or(isize::MAX);
-        if self.index > end {
-            signed(self.index - end - 1)
-        } else {
-            signed(self.index) - signed(start)
-        }
-    }
-}
-
 /// A range being selected by dragging in a diff pane, from the row clicked.
 #[derive(Debug)]
 struct PaneDrag {
@@ -12575,66 +12231,27 @@ pub fn first_row_shown(rows: &[CommitRow], offset: usize) -> usize {
         .unwrap_or(rows.len())
 }
 
-/// The stack's branches pointing at the commit at `index`.
-fn refs_at(stack: &[Vec<String>], index: usize) -> &[String] {
-    stack.get(index).map_or(&[], Vec::as_slice)
-}
-
-/// lazygit's `moveCommitsToArgs`: the commit that the commits from `start` to `end` go above to
-/// reach `destination`, and the branches pointing at it that are to point at them instead.
-fn move_commits_to_args(
-    stack: &[Vec<String>],
-    start: usize,
-    end: usize,
-    destination: Destination,
-) -> (usize, Vec<String>) {
-    let mut branches_above = refs_at(stack, destination.index)
-        .get(..destination.refs_above)
-        .unwrap_or_default()
-        .to_vec();
-    let index = if destination.index == start {
-        // Between the branches of the first moved commit, which point at the commit below them
-        // once they are taken out.
-        end + 1
-    } else {
-        if destination.index == end + 1 {
-            // Once they are taken out, the first one's branches point at the commit below too,
-            // above the ones it has.
-            branches_above.extend_from_slice(refs_at(stack, start));
-        }
-        destination.index
-    };
-    (index, branches_above)
-}
-
 /// The waiting status a rebase shows, as lazygit's: what it does to the commit acted on, or
 /// for a step of what is under way, what that is. A change of todos is too quick for one.
 fn rebase_status(op: &RebaseOp) -> Option<&'static str> {
     Some(match op {
-        RebaseOp::Start {
-            edit: TodoEdit::Change(changes),
-            ..
-        } => match changes.first().map(|change| change.command) {
-            Some(TodoCommand::Squash) => SQUASHING,
-            Some(TodoCommand::Fixup) => FIXING_UP,
-            Some(TodoCommand::Drop) => DROPPING,
+        RebaseOp::Edit { command, .. } => match command {
+            TodoCommand::Squash => SQUASHING,
+            TodoCommand::Fixup => FIXING_UP,
+            TodoCommand::Drop => DROPPING,
             _ => REBASING,
         },
-        RebaseOp::Start {
-            edit: TodoEdit::DropMerge(_),
-            ..
-        } => DROPPING,
         RebaseOp::Move { .. } => MOVING,
-        RebaseOp::Start { .. } | RebaseOp::Onto(_) => REBASING,
-        RebaseOp::RewordHead { .. } | RebaseOp::Reword { .. } => REWORDING,
+        RebaseOp::EditBranch | RebaseOp::Onto(_) => REBASING,
+        RebaseOp::Reword { .. } => REWORDING,
         RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. } => MERGING,
         RebaseOp::CherryPick(_) => CHERRY_PICKING,
         RebaseOp::Revert(_) => REVERTING,
-        RebaseOp::AmendTo { .. } | RebaseOp::AmendAttribute { .. } => AMENDING,
+        RebaseOp::AmendTo(_) | RebaseOp::AmendAttribute { .. } => AMENDING,
         RebaseOp::DiscardFromCommit { .. } => REBASING,
         RebaseOp::Autosquash(_) => SQUASHING,
-        RebaseOp::CreateFixup { .. } | RebaseOp::CreateAmend { .. } => CREATING_FIXUP_COMMIT,
-        RebaseOp::RewordInEditor { .. }
+        RebaseOp::CreateFixup(_) | RebaseOp::CreateAmend { .. } => CREATING_FIXUP_COMMIT,
+        RebaseOp::RewordInEditor(_)
         | RebaseOp::ChangeTodos(_)
         | RebaseOp::MoveTodos { .. }
         | RebaseOp::DeleteUpdateRefs { .. } => return None,
@@ -12756,6 +12373,7 @@ fn agent_item(agent: Agent, comment: AgentComment) -> MenuItem {
 #[cfg(test)]
 pub mod tests {
     use poorgit_agents::Found;
+    use poorgit_core::MoveTo;
     use poorgit_core::pull_requests::Fetch;
     use poorgit_git::Credential;
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
@@ -21110,7 +20728,7 @@ diff --git a/file1 b/file1
         assert_eq!(
             key(&mut app, "a"),
             rebase_effect(RebaseOp::AmendAttribute {
-                target: AmendTarget::Head("c0".into()),
+                hashes: vec!["c0".into()],
                 attribute: AuthorChange::Reset,
             })
         );
@@ -21127,10 +20745,7 @@ diff --git a/file1 b/file1
         assert_eq!(
             key(&mut app, "<enter>"),
             rebase_effect(RebaseOp::AmendAttribute {
-                target: AmendTarget::Range {
-                    base: Some("c3".into()),
-                    hashes: vec!["c2".into(), "c1".into()],
-                },
+                hashes: vec!["c2".into(), "c1".into()],
                 attribute: AuthorChange::AddCoAuthor("Co <co@example.com>".into()),
             }),
             "oldest first"
@@ -24164,20 +23779,32 @@ diff --git a/file1 b/file1
         }))
     }
 
-    fn rebase_start(base: Option<&str>, edit: TodoEdit) -> Effect {
-        rebasing(RebaseOp::Start {
-            base: base.map(str::to_owned),
-            edit,
+    fn edit(hashes: &[&str], command: TodoCommand, flag: &str) -> Effect {
+        rebasing(RebaseOp::Edit {
+            hashes: hashes.iter().map(|&hash| hash.into()).collect(),
+            command,
+            flag: flag.into(),
         })
     }
 
-    fn rebase_move(down: bool, by: isize, base: Option<&str>, edit: TodoEdit) -> Effect {
-        rebasing(RebaseOp::Move {
-            base: base.map(str::to_owned),
-            edit,
+    fn move_commits(hashes: &[&str], to: MoveTo, down: bool, by: isize) -> RebaseOp {
+        RebaseOp::Move {
+            hashes: hashes.iter().map(|&hash| hash.into()).collect(),
+            to,
             down,
             by,
-        })
+        }
+    }
+
+    fn below(hash: &str) -> MoveTo {
+        MoveTo::Below(hash.into())
+    }
+
+    fn above(hash: &str, branches: &[&str]) -> MoveTo {
+        MoveTo::Above {
+            commit: hash.into(),
+            branches: branches.iter().map(|&branch| branch.into()).collect(),
+        }
     }
 
     fn todo_change(hash: &str, command: TodoCommand, flag: &str) -> TodoChange {
@@ -24235,15 +23862,13 @@ diff --git a/file1 b/file1
         assert_eq!(confirm_title(&app), Some("Squash"));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [rebase_start(
-                Some("c2"),
-                TodoEdit::Change(vec![todo_change("c0", TodoCommand::Squash, "")])
-            )]
+            [edit(&["c0"], TodoCommand::Squash, "")]
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Squashing"));
-        let op = RebaseOp::Start {
-            base: Some("c2".into()),
-            edit: TodoEdit::Change(vec![todo_change("c0", TodoCommand::Squash, "")]),
+        let op = RebaseOp::Edit {
+            hashes: vec!["c0".into()],
+            command: TodoCommand::Squash,
+            flag: String::new(),
         };
         let effects = app.update(Message::Core(Event::Rebased { op, result: Ok(()) }));
         assert_eq!(effects, []);
@@ -24256,10 +23881,7 @@ diff --git a/file1 b/file1
         key(&mut app, "s");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [rebase_start(
-                None,
-                TodoEdit::Change(vec![todo_change("c0", TodoCommand::Squash, "")])
-            )]
+            [edit(&["c0"], TodoCommand::Squash, "")]
         );
         key(&mut app, "j");
         assert_eq!(key(&mut app, "s"), []);
@@ -24268,18 +23890,6 @@ diff --git a/file1 b/file1
             Some("There's no commit below to squash into")
         );
         assert_eq!(app.popup, None);
-    }
-
-    #[test]
-    fn rebases_from_the_root_only_once_it_is_read() {
-        let mut app = app_with_commits(2, Some(2));
-        key(&mut app, "4");
-        key(&mut app, "j");
-        assert_eq!(key(&mut app, "e"), []);
-        assert_eq!(
-            app.notice.as_deref(),
-            Some("The commit below isn't loaded yet; scroll down to load the rest")
-        );
     }
 
     #[test]
@@ -24295,10 +23905,7 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "c"),
-            [rebase_start(
-                Some("c2"),
-                TodoEdit::Change(vec![todo_change("c0", TodoCommand::Fixup, "-C")])
-            )]
+            [edit(&["c0"], TodoCommand::Fixup, "-C")]
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Fixing up"));
         key(&mut app, "f");
@@ -24306,10 +23913,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<up>");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [rebase_start(
-                Some("c2"),
-                TodoEdit::Change(vec![todo_change("c0", TodoCommand::Fixup, "")])
-            )],
+            [edit(&["c0"], TodoCommand::Fixup, "")],
             "the first item, by enter"
         );
     }
@@ -24321,10 +23925,7 @@ diff --git a/file1 b/file1
         assert_eq!(confirm_title(&app), Some("Drop commit"));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [rebase_start(
-                Some("c1"),
-                TodoEdit::Change(vec![todo_change("c0", TodoCommand::Drop, "")])
-            )]
+            [edit(&["c0"], TodoCommand::Drop, "")]
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Dropping"));
 
@@ -24336,27 +23937,16 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "<enter>"),
-            [rebase_start(Some("c1"), TodoEdit::DropMerge("c0".into()))]
+            [edit(&["c0"], TodoCommand::Drop, "")]
         );
     }
 
     #[test]
-    fn edits_a_commit_at_once_and_a_merge_by_stopping_at_it() {
+    fn edits_a_commit_at_once() {
         let mut app = commits_panel(3);
         key(&mut app, "j");
-        assert_eq!(
-            key(&mut app, "e"),
-            [rebase_start(
-                Some("c2"),
-                TodoEdit::Change(vec![todo_change("c1", TodoCommand::Edit, "")])
-            )]
-        );
+        assert_eq!(key(&mut app, "e"), [edit(&["c1"], TodoCommand::Edit, "")]);
         assert_eq!(shown_status(&app).as_deref(), Some("Rebasing"));
-        app.commits.items[1].parents.push("other".into());
-        assert_eq!(
-            key(&mut app, "e"),
-            [rebase_start(Some("c1"), TodoEdit::Break(Vec::new()))]
-        );
     }
 
     /// A rebase stopped at `c2`, above `c3`, with `c0` and `c1` to pick and the update-ref of a
@@ -24593,7 +24183,7 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn rewords_head_by_amending_and_another_by_stopping_at_it() {
+    fn rewords_a_commit_in_the_popup() {
         let mut app = commits_panel(3);
         key(&mut app, "j");
         assert_eq!(
@@ -24614,7 +24204,6 @@ diff --git a/file1 b/file1
             key(&mut app, "<enter>"),
             rebase_effect(RebaseOp::Reword {
                 hash: "c1".into(),
-                stop: stop_at(Some("c2"), &["c1"]),
                 summary: "subject reworded".into(),
                 description: "body\nmore".into(),
             })
@@ -24623,7 +24212,7 @@ diff --git a/file1 b/file1
         load_message(&mut app, "c0", MessageFor::Reword, "head");
         assert_eq!(
             key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::RewordHead {
+            rebase_effect(RebaseOp::Reword {
                 hash: "c0".into(),
                 summary: "head".into(),
                 description: String::new(),
@@ -24714,11 +24303,6 @@ diff --git a/file1 b/file1
             app.update(Message::PopupRead(app.popups_opened));
             key(&mut app, "<esc>");
             is_back(&app, "answering yes once `HEAD` has moved");
-            if !matches!(purpose, Purpose::AmendCommit { .. }) {
-                assert_eq!(key(&mut app, "<enter>"), []);
-                assert!(app.notice.is_some());
-                is_back(&app, "the commit is gone");
-            }
         }
     }
 
@@ -24759,34 +24343,9 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn rewords_a_merge_by_stopping_first_thing_at_it() {
-        let mut app = commits_panel(3);
-        app.commits.items[1].parents.push("other".into());
-        load_message(&mut app, "c1", MessageFor::Reword, "merge");
-        assert_eq!(
-            key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::Reword {
-                hash: "c1".into(),
-                stop: RebaseStop {
-                    base: Some("c1".into()),
-                    edit: TodoEdit::Break(Vec::new()),
-                },
-                summary: "merge".into(),
-                description: String::new(),
-            })
-        );
-    }
-
-    #[test]
     fn changes_the_commit_asked_about_once_others_come_above_it() {
-        let amend = RebaseOp::AmendTo {
-            base: Some("c2".into()),
-            hash: "c1".into(),
-        };
-        let reword = RebaseOp::RewordInEditor {
-            base: Some("c2".into()),
-            hash: "c1".into(),
-        };
+        let amend = RebaseOp::AmendTo("c1".into());
+        let reword = RebaseOp::RewordInEditor("c1".into());
         for (label, op) in [("A", amend), ("R", reword)] {
             let mut app = commits_panel(3);
             key(&mut app, "j");
@@ -24811,17 +24370,9 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "j");
         key(&mut app, "R");
-        let (base, hash) = (Some("c2".to_owned()), "c1".to_owned());
-        let op = RebaseOp::RewordInEditor {
-            base: base.clone(),
-            hash: hash.clone(),
-        };
-        assert_eq!(key(&mut app, "<enter>"), rebase_effect(op.clone()));
         assert_eq!(
-            app.update(Message::Core(Event::Rebased { op, result: Ok(()) })),
-            [Effect::Core(Command::Change(Change::Commit(
-                CommitOp::RewordInEditor { base, hash }
-            )))]
+            key(&mut app, "<enter>"),
+            rebase_effect(RebaseOp::RewordInEditor("c1".into()))
         );
     }
 
@@ -24852,31 +24403,11 @@ diff --git a/file1 b/file1
     fn moves_a_commit_down_and_up_by_rebasing() {
         let mut app = commits_panel(4);
         key(&mut app, "j");
-        assert_eq!(
-            key(&mut app, "<c-j>"),
-            rebase_effect(RebaseOp::Move {
-                down: true,
-                by: 1,
-                base: Some("c3".into()),
-                edit: TodoEdit::MoveCommits {
-                    hashes: vec!["c1".into()],
-                    after: None,
-                    refs_after: Vec::new(),
-                },
-            })
-        );
+        let down = move_commits(&["c1"], below("c2"), true, 1);
+        assert_eq!(key(&mut app, "<c-j>"), rebase_effect(down.clone()));
         assert_eq!(shown_status(&app).as_deref(), Some("Moving"));
         app.update(Message::Core(Event::Rebased {
-            op: RebaseOp::Move {
-                down: true,
-                by: 1,
-                base: Some("c3".into()),
-                edit: TodoEdit::MoveCommits {
-                    hashes: vec!["c1".into()],
-                    after: None,
-                    refs_after: Vec::new(),
-                },
-            },
+            op: down,
             result: Ok(()),
         }));
         assert_eq!(
@@ -24885,16 +24416,7 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "<c-k>"),
-            rebase_effect(RebaseOp::Move {
-                down: false,
-                by: -1,
-                base: Some("c3".into()),
-                edit: TodoEdit::MoveCommits {
-                    hashes: vec!["c2".into()],
-                    after: Some("c1".into()),
-                    refs_after: Vec::new(),
-                },
-            })
+            rebase_effect(move_commits(&["c2"], below("c0"), false, -1))
         );
         key(&mut app, "k");
         key(&mut app, "k");
@@ -24943,12 +24465,7 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "]");
         app.update(Message::Core(Event::Rebased {
-            op: RebaseOp::Move {
-                base: None,
-                edit: TodoEdit::Change(Vec::new()),
-                down: true,
-                by: 1,
-            },
+            op: move_commits(&["c1"], below("c2"), true, 1),
             result: Ok(()),
         }));
         assert_eq!(app.view(Panel::Commits), View::Reflog);
@@ -25000,18 +24517,15 @@ diff --git a/file1 b/file1
         key(&mut app, "v");
         key(&mut app, "j");
         key(&mut app, "s");
-        let squash = TodoEdit::Change(vec![
-            todo_change("c0", TodoCommand::Squash, ""),
-            todo_change("c1", TodoCommand::Squash, ""),
-        ]);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [rebase_start(Some("c3"), squash.clone())]
+            [edit(&["c0", "c1"], TodoCommand::Squash, "")]
         );
         app.update(Message::Core(Event::Rebased {
-            op: RebaseOp::Start {
-                base: Some("c3".into()),
-                edit: squash,
+            op: RebaseOp::Edit {
+                hashes: vec!["c0".into(), "c1".into()],
+                command: TodoCommand::Squash,
+                flag: String::new(),
             },
             result: Ok(()),
         }));
@@ -25026,23 +24540,11 @@ diff --git a/file1 b/file1
         key(&mut app, "d");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [rebase_start(
-                Some("c3"),
-                TodoEdit::Change(vec![
-                    todo_change("c1", TodoCommand::Drop, ""),
-                    todo_change("c2", TodoCommand::Drop, ""),
-                ])
-            )]
+            [edit(&["c1", "c2"], TodoCommand::Drop, "")]
         );
         assert_eq!(
             key(&mut app, "e"),
-            [rebase_start(
-                Some("c3"),
-                TodoEdit::Change(vec![
-                    todo_change("c1", TodoCommand::Edit, ""),
-                    todo_change("c2", TodoCommand::Edit, ""),
-                ])
-            )]
+            [edit(&["c1", "c2"], TodoCommand::Edit, "")]
         );
         key(&mut app, "<s-down>");
         key(&mut app, "<s-down>");
@@ -25062,14 +24564,7 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "e"),
-            [rebase_start(
-                Some("c2"),
-                TodoEdit::Break(vec![
-                    todo_change("c0", TodoCommand::Edit, ""),
-                    todo_change("c1", TodoCommand::Edit, ""),
-                ])
-            )],
-            "stopping at the merge, which can't be edited"
+            [edit(&["c0", "c1", "c2"], TodoCommand::Edit, "")]
         );
         assert_eq!(key(&mut app, "d"), []);
         assert_eq!(
@@ -25083,64 +24578,6 @@ diff --git a/file1 b/file1
         );
         assert_eq!(key(&mut app, "<c-j>"), []);
         assert_eq!(app.notice.as_deref(), Some("Cannot move a merge commit"));
-    }
-
-    #[test]
-    fn works_out_a_moves_destination_among_a_stacks_branches() {
-        // The commits at 2 and 3 move. The first is the head of `top`, the one below them of
-        // `x1` and `x2`, and the one at 0 of `y`.
-        let stack: Vec<Vec<String>> = [&["y"][..], &[], &["top"], &[], &["x1", "x2"], &[]]
-            .iter()
-            .map(|branches| branches.iter().map(|&branch| branch.to_owned()).collect())
-            .collect();
-        let to = |index, refs_above| Destination { index, refs_above };
-        for (name, destination, offset, index, branches) in [
-            ("past the commit below", to(5, 0), 1, 5, &[][..]),
-            (
-                "below the branches of the commit below",
-                to(4, 2),
-                0,
-                4,
-                &["x1", "x2", "top"],
-            ),
-            (
-                "between the branches of the commit below",
-                to(4, 1),
-                0,
-                4,
-                &["x1", "top"],
-            ),
-            ("to the bottom", to(6, 0), 2, 6, &[]),
-            (
-                "above the branches of the first moved commit",
-                to(2, 0),
-                0,
-                4,
-                &[],
-            ),
-            (
-                "below the branches of the commit above",
-                to(1, 0),
-                -1,
-                1,
-                &[],
-            ),
-            (
-                "to the top, below the branches there",
-                to(0, 1),
-                -2,
-                0,
-                &["y"],
-            ),
-        ] {
-            assert_eq!(destination.offset(2, 3), offset, "{name}");
-            assert_eq!(
-                move_commits_to_args(&stack, 2, 3, destination),
-                (index, branches.iter().map(|&b| b.to_owned()).collect()),
-                "{name}"
-            );
-        }
-        assert_eq!(move_commits_to_args(&[], 2, 3, to(5, 0)), (5, Vec::new()));
     }
 
     /// Commits `c0` to `c4` on `main`, with `rebase.updateRefs` set and branch `lower` at `c2`.
@@ -25197,16 +24634,12 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             on_commit_row(&mut app, Mouse::Release, 2),
-            [rebase_move(
+            [rebasing(move_commits(
+                &["c0"],
+                above("c2", &["lower"]),
                 true,
-                1,
-                Some("c3"),
-                TodoEdit::MoveCommits {
-                    hashes: vec!["c0".into()],
-                    after: Some("c2".into()),
-                    refs_after: vec!["refs/heads/lower".into()],
-                }
-            )]
+                1
+            ))]
         );
         assert_eq!(app.commit_rows(Panel::Commits), None);
     }
@@ -25303,46 +24736,24 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<c-j>"),
-            [rebase_move(
+            [rebasing(move_commits(
+                &["c1"],
+                above("c2", &["lower"]),
                 true,
-                0,
-                Some("c3"),
-                TodoEdit::MoveCommits {
-                    hashes: vec!["c1".into()],
-                    after: Some("c2".into()),
-                    refs_after: vec!["refs/heads/lower".into()],
-                }
-            )],
+                0
+            ))],
             "to the end of lower first, staying where it is"
         );
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<c-k>"),
-            [rebase_move(
-                false,
-                0,
-                Some("c3"),
-                TodoEdit::MoveCommits {
-                    hashes: vec!["c2".into()],
-                    after: None,
-                    refs_after: Vec::new(),
-                }
-            )],
+            [rebasing(move_commits(&["c2"], below("c1"), false, 0))],
             "out of lower, staying where it is"
         );
         app.updates_refs = false;
         assert_eq!(
             key(&mut app, "<c-k>"),
-            [rebase_move(
-                false,
-                -1,
-                Some("c3"),
-                TodoEdit::MoveCommits {
-                    hashes: vec!["c2".into()],
-                    after: Some("c1".into()),
-                    refs_after: Vec::new(),
-                }
-            )],
+            [rebasing(move_commits(&["c2"], below("c0"), false, -1))],
             "past the commit above, without rebase.updateRefs"
         );
     }
@@ -25353,16 +24764,7 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "v");
         key(&mut app, "j");
-        let down = RebaseOp::Move {
-            down: true,
-            by: 1,
-            base: Some("c4".into()),
-            edit: TodoEdit::MoveCommits {
-                hashes: vec!["c1".into(), "c2".into()],
-                after: None,
-                refs_after: Vec::new(),
-            },
-        };
+        let down = move_commits(&["c1", "c2"], below("c3"), true, 1);
         assert_eq!(key(&mut app, "<c-j>"), rebase_effect(down.clone()));
         app.update(Message::Core(Event::Rebased {
             op: down,
@@ -25375,16 +24777,7 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "<c-j>"),
-            [rebase_move(
-                true,
-                1,
-                None,
-                TodoEdit::MoveCommits {
-                    hashes: vec!["c2".into(), "c3".into()],
-                    after: None,
-                    refs_after: Vec::new(),
-                }
-            )],
+            [rebasing(move_commits(&["c2", "c3"], below("c4"), true, 1))],
             "below the root"
         );
         key(&mut app, "<s-down>");
@@ -25393,16 +24786,12 @@ diff --git a/file1 b/file1
         key(&mut app, "<s-up>");
         assert_eq!(
             key(&mut app, "<c-k>"),
-            [rebase_move(
+            [rebasing(move_commits(
+                &["c2", "c3"],
+                below("c0"),
                 false,
-                -1,
-                Some("c4"),
-                TodoEdit::MoveCommits {
-                    hashes: vec!["c2".into(), "c3".into()],
-                    after: Some("c1".into()),
-                    refs_after: Vec::new(),
-                }
-            )]
+                -1
+            ))]
         );
     }
 
@@ -25470,10 +24859,7 @@ diff --git a/file1 b/file1
         assert_eq!(confirm_title(&app), Some("Amend commit"));
         assert_eq!(
             key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::AmendTo {
-                base: Some("c2".into()),
-                hash: "c1".into()
-            })
+            rebase_effect(RebaseOp::AmendTo("c1".into()))
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Amending"));
         key(&mut app, "k");
@@ -25505,10 +24891,7 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             key(&mut app, "f"),
-            rebase_effect(RebaseOp::CreateFixup {
-                hash: "c1".into(),
-                into_branch: None,
-            })
+            rebase_effect(RebaseOp::CreateFixup("c1".into()))
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Creating fixup commit"));
         key(&mut app, "F");
@@ -25542,73 +24925,7 @@ diff --git a/file1 b/file1
                 summary: "old subject!".into(),
                 description: String::new(),
                 with_changes: false,
-                into_branch: None,
             })
-        );
-    }
-
-    #[test]
-    fn moves_a_new_fixup_commit_to_the_end_of_its_stacked_branch() {
-        let mut app = stacked_commits_panel();
-        for _ in 0..3 {
-            key(&mut app, "j");
-        }
-        key(&mut app, "F");
-        let into_lower = Some(IntoBranch {
-            base: Some("c3".into()),
-            head: "c2".into(),
-        });
-        assert_eq!(
-            key(&mut app, "f"),
-            rebase_effect(RebaseOp::CreateFixup {
-                hash: "c3".into(),
-                into_branch: into_lower.clone(),
-            }),
-            "a fixup of c3 goes after lower's head c2"
-        );
-        key(&mut app, "F");
-        key(&mut app, "r");
-        load_message(
-            &mut app,
-            "c3",
-            MessageFor::Amend {
-                with_changes: false,
-            },
-            "old subject",
-        );
-        assert_eq!(
-            key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::CreateAmend {
-                hash: "c3".into(),
-                original_subject: "old subject".into(),
-                summary: "old subject".into(),
-                description: String::new(),
-                with_changes: false,
-                into_branch: into_lower,
-            })
-        );
-        key(&mut app, "k");
-        key(&mut app, "k");
-        key(&mut app, "F");
-        assert_eq!(
-            key(&mut app, "f"),
-            rebase_effect(RebaseOp::CreateFixup {
-                hash: "c1".into(),
-                into_branch: None,
-            }),
-            "c1 is on the checked-out branch, where the fixup is made"
-        );
-        app.commits.items[3].status = CommitStatus::Merged;
-        key(&mut app, "j");
-        key(&mut app, "j");
-        key(&mut app, "F");
-        assert_eq!(
-            key(&mut app, "f"),
-            rebase_effect(RebaseOp::CreateFixup {
-                hash: "c3".into(),
-                into_branch: None,
-            }),
-            "nor for a merged commit"
         );
     }
 
@@ -25619,7 +24936,7 @@ diff --git a/file1 b/file1
         key(&mut app, "S");
         assert_eq!(
             key(&mut app, "a"),
-            rebase_effect(RebaseOp::Autosquash(Some("c1".into())))
+            rebase_effect(RebaseOp::Autosquash(FixupsOf::Above("c1".into())))
         );
         key(&mut app, "S");
         assert_eq!(key(&mut app, "b"), []);
@@ -25632,15 +24949,7 @@ diff --git a/file1 b/file1
         key(&mut app, "S");
         assert_eq!(
             key(&mut app, "b"),
-            rebase_effect(RebaseOp::Autosquash(Some("c1".into())))
-        );
-        key(&mut app, "j");
-        key(&mut app, "j");
-        key(&mut app, "S");
-        assert_eq!(
-            key(&mut app, "a"),
-            rebase_effect(RebaseOp::Autosquash(None)),
-            "from the root"
+            rebase_effect(RebaseOp::Autosquash(FixupsOf::Branch))
         );
     }
 
@@ -25683,10 +24992,7 @@ diff --git a/file1 b/file1
                 .is_some_and(|notice| notice.ends_with("by selecting the commit and pressing `e`."))
         );
         app.commits.items[2].status = CommitStatus::Merged;
-        assert_eq!(
-            key(&mut app, "i"),
-            [rebase_start(Some("c2"), TodoEdit::Break(Vec::new()))]
-        );
+        assert_eq!(key(&mut app, "i"), rebase_effect(RebaseOp::EditBranch));
     }
 
     const CONFLICTED: &str = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\nb\n";
@@ -26907,10 +26213,6 @@ index 1111111..2222222 100644
     fn discard_from_c1(paths: &[&str]) -> RebaseOp {
         RebaseOp::DiscardFromCommit {
             hash: "c1".into(),
-            stop: RebaseStop {
-                base: Some("c2".into()),
-                edit: TodoEdit::Change(vec![todo_change("c1", TodoCommand::Edit, "")]),
-            },
             paths: paths.iter().map(|&path| path.into()).collect(),
         }
     }
@@ -27803,7 +27105,7 @@ index 1111111..2222222 100644
             lines.set_lines("file1", &[line(true), line(false)], true);
             let op = RebaseOp::Patch {
                 patch: lines,
-                op: PatchOp::Remove(stop_at(Some("c2"), &["c1"])),
+                op: PatchOp::Remove,
             };
             assert_eq!(key(&mut app, "<enter>"), [rebasing(op.clone())]);
             app.update(Message::Core(Event::Rebased { op, result: Ok(()) }));
@@ -27867,18 +27169,6 @@ index 1111111..2222222 100644
         })]
     }
 
-    fn stop_at(base: Option<&str>, hashes: &[&str]) -> RebaseStop {
-        RebaseStop {
-            base: base.map(str::to_owned),
-            edit: TodoEdit::Change(
-                hashes
-                    .iter()
-                    .map(|hash| todo_change(hash, TodoCommand::Edit, ""))
-                    .collect(),
-            ),
-        }
-    }
-
     #[test]
     fn offers_what_to_do_with_the_patch() {
         let mut app = commits_panel(3);
@@ -27933,25 +27223,19 @@ index 1111111..2222222 100644
     fn removes_the_patch_from_its_commit_and_moves_it_to_another() {
         let mut app = patched_app();
         key(&mut app, "<c-p>");
-        let expected = patch_effect(&app, PatchOp::Remove(stop_at(Some("c2"), &["c1"])));
+        let expected = patch_effect(&app, PatchOp::Remove);
         assert_eq!(key(&mut app, "d"), expected);
         assert_eq!(shown_status(&app).as_deref(), Some("Rebasing"));
 
         key(&mut app, "<c-p>");
-        let expected = patch_effect(
-            &app,
-            PatchOp::MoveUp {
-                stop: stop_at(Some("c2"), &["c1", "c0"]),
-                target: "c0".into(),
-            },
-        );
-        assert_eq!(key(&mut app, "m"), expected, "up to c0, stopping at both");
+        let expected = patch_effect(&app, PatchOp::MoveTo("c0".into()));
+        assert_eq!(key(&mut app, "m"), expected);
 
         key(&mut app, "j");
         key(&mut app, "j");
         key(&mut app, "<c-p>");
-        let expected = patch_effect(&app, PatchOp::MoveDown(stop_at(Some("c3"), &["c2"])));
-        assert_eq!(key(&mut app, "m"), expected, "down to c2, stopping there");
+        let expected = patch_effect(&app, PatchOp::MoveTo("c2".into()));
+        assert_eq!(key(&mut app, "m"), expected);
     }
 
     #[test]
@@ -27960,7 +27244,7 @@ index 1111111..2222222 100644
         key(&mut app, "<c-p>");
         key(&mut app, "i");
         assert_eq!(confirm_title(&app), Some("Must stash"));
-        let expected = patch_effect(&app, PatchOp::IntoIndex(stop_at(Some("c2"), &["c1"])));
+        let expected = patch_effect(&app, PatchOp::IntoIndex);
         assert_eq!(key(&mut app, "<enter>"), expected);
     }
 
@@ -27977,7 +27261,7 @@ index 1111111..2222222 100644
         let expected = patch_effect(
             &app,
             PatchOp::NewCommit {
-                stop: stop_at(Some("c2"), &["c1"]),
+                before: false,
                 summary: "split".into(),
                 description: String::new(),
             },
@@ -27988,13 +27272,13 @@ index 1111111..2222222 100644
         type_text(&mut app, "first");
         let expected = patch_effect(
             &app,
-            PatchOp::NewCommitBefore {
-                stop: stop_at(Some("c3"), &["c2"]),
+            PatchOp::NewCommit {
+                before: true,
                 summary: "first".into(),
                 description: String::new(),
             },
         );
-        assert_eq!(key(&mut app, "<enter>"), expected, "stopping at its parent");
+        assert_eq!(key(&mut app, "<enter>"), expected);
     }
 
     #[test]
@@ -28023,7 +27307,7 @@ index 1111111..2222222 100644
         let mut app = patched_app();
         let op = RebaseOp::Patch {
             patch: CustomPatch::new("c1".into(), true),
-            op: PatchOp::Remove(stop_at(Some("c2"), &["c1"])),
+            op: PatchOp::Remove,
         };
         app.update(Message::Core(Event::Rebased {
             op,

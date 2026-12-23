@@ -278,8 +278,8 @@ fn tips(config: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poorgit_core::{Change, CommitOp, RebaseOp, TagOp};
-    use poorgit_git::{OperationStep, TodoEdit};
+    use poorgit_core::{Change, CommitOp, MoveTo, RebaseOp, TagOp};
+    use poorgit_git::OperationStep;
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -394,8 +394,8 @@ mod tests {
             assert_eq!(RebaseOp::MoveTodos { targets, by }.action(), action);
             // Past a branch, staying where it is.
             let past_branch = RebaseOp::Move {
-                base: None,
-                edit: TodoEdit::Break(Vec::new()),
+                hashes: vec!["c1".into()],
+                to: MoveTo::Below("c0".into()),
                 down: by > 0,
                 by: 0,
             };
