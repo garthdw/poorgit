@@ -33,7 +33,7 @@ Unlike lazygit, discarding unstaged, untracked or staged changes asks first too,
 
 ## Undoing
 
-Undoing a commit is a soft reset, as in lazygit. Undoing a merge, cherry-pick, revert, pull or rebase is a hard reset to before it, with the changes to tracked files stashed around it. A `git pull --rebase` is one rebase, however it ended. Other branches that a rebase moved, as `rebase.updateRefs` has it, stay where they are.
+Undo is refused while a rebase, merge or the like is under way. Undoing a checkout checks out what was checked out before, stashing changes around it if git needs that. Undoing a commit is a soft reset, as in lazygit. Undoing a merge, cherry-pick, revert, pull or rebase is a hard reset to before it, with the changes to tracked files stashed around it. A `git pull --rebase` is one rebase, however it ended. Other branches that a rebase moved, as `rebase.updateRefs` has it, stay where they are.
 
 The reflog doesn't record the mode of a reset, so `Step::ResetBack` tells it from the files that differ between the two commits, to undo a reset or to redo one or a commit:
 

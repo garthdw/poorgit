@@ -1,13 +1,16 @@
 ---
 title: Porting from lazygit
-description: How to find what lazygit does, and bring its behaviour over.
+description: When to follow lazygit, how to find what it does, and how to bring it over.
 page_type: guide
 weight: 20
 ---
 
 # Porting from lazygit
 
-The [garthdw fork of lazygit](https://github.com/garthdw/lazygit) is the reference for what poorgit does. Port behaviour, not structure: read what lazygit does and why, then write it the way the crate it lands in wants ([architecture.md](architecture.md)).
+poorgit began as a partial port of lazygit, and has [diverged from it](goals.md#how-it-relates-to-lazygit). For a feature that lazygit has, still look there first: it has met the edge cases, and its keys and menus are what many users know. The reference is the [garthdw fork](https://github.com/garthdw/lazygit), which can also stage from any diff renderer.
+
+- **Port behaviour, not structure.** Read what lazygit does and why, then write it the way [the crate it lands in](architecture.md#crates) wants. The rules go in the core, and only the keys and drawing in the TUI.
+- **Differ on purpose.** Where lazygit loses work, or another behaviour suits poorgit better, do that instead. Say why in the [area's notes](internals/_index.md), and add what a user notices to [Coming from lazygit](../coming-from-lazygit.md).
 
 ## Setting up
 
@@ -46,6 +49,6 @@ When you implement a feature, add its settings to `poorgit-config` (its keys to 
 
 ## Not ported
 
-- gocui, and the terminal quirks it works around (Windows ConPTY).
-- Go templates; templates are minijinja.
+- gocui, and its workarounds for terminals. How diffs run on Windows is [decided separately](https://github.com/garthdw/poorgit/issues/185).
+- Go templates. poorgit's templates are minijinja.
 - git-flow, and translations until there is a reason.

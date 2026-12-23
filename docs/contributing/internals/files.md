@@ -54,7 +54,7 @@ Its staged-only and unstaged-only stashes aren't ported. Unlike lazygit's, `s` i
 `d` on files and directories opens lazygit's discard menu:
 
 - Discard all changes (`files.confirmDiscard`, `x`): a file goes back to `HEAD`, out of the index too; a new one is deleted; a rename goes back both ways; a file both sides added keeps the current side, and one deleted on the current side and changed on the other is deleted, as lazygit's `DiscardAllDirChanges`. Directories a discarded directory is left with empty go too.
-- Discard unstaged changes (`u`), offered where the selection has staged changes and unstaged ones: a file goes back to the index, and an untracked one is deleted.
+- Discard unstaged changes (`u`), offered where the selection has staged changes and unstaged ones, and no conflicts: a file goes back to the index, and an untracked one is deleted.
 
 `Repo::plan_discard` works out what happens to each file before `carry_out` touches any, so that a discard is refused as a whole, and what it deletes never depends on what its earlier steps left on disk. Restoring a file never deletes what has taken its place, such as a directory of the same name, unless that is discarded too; git would. Nor does it overwrite a skip-worktree or assume-unchanged file, whose edits git hides: that is refused. Only the index entry of a skip-worktree file that isn't on disk is reset. On macOS a file committed with decomposed accents is refused: git lists it as untracked too, and doesn't find it by its name.
 
@@ -64,11 +64,11 @@ A squash merge whose changes are all discarded would be kept under way by its `S
 
 ### Lines of a diff
 
-`d` in a focused diff of the working tree discards the selected lines, as the fork's `WorkingTreeDiffActions.DiscardSelection`: a patch of them, built as for staging, is applied to the working tree in reverse. In the staged pane it does what `space` does. It goes by lines under every renderer, as an `entityPatchCommand` only makes patches for the index.
+`d` in a focused diff of the working tree discards the selected lines, as the fork's `WorkingTreeDiffActions.DiscardSelection`: a patch of them, built as for staging, is applied to the working tree in reverse. In the staged pane it does what `space` does. It goes by lines under every renderer, as `entityStageCommand` and `entityPatchCommand` only work on the index.
 
 Where every line of a file is selected, git's own diff is reversed instead, which deletes a new file and restores a deleted one with its mode. lazygit leaves a new file empty. Restoring only some lines of a deleted executable loses its mode, as in lazygit.
 
-The patch is found before asking (`DiscardLoss::Lines`) and again once confirmed. If it is different by then, nothing is discarded: the lines are known by their numbers, which other changes may have taken. One patch holds every file's lines, so if a file has changed, none is touched. A submodule's are refused, as git would try to delete its directory.
+The patch is found before asking (`DiscardLoss::Lines`) and again once confirmed. With `gui.skipDiscardChangeWarning` it is discarded without asking. If it is different by then, nothing is discarded: the lines are known by their numbers, which other changes may have taken. One patch holds every file's lines, so if a file has changed, none is touched. A submodule's are refused, as git would try to delete its directory.
 
 ### What would be lost for good
 

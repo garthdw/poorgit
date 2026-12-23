@@ -39,9 +39,9 @@
 
 # Project
 
-poorgit is a ratatui TUI for git, ported in part from a [lazygit fork](https://github.com/garthdw/lazygit), which `$LAZYGIT` names a checkout of; see `docs/contributing/architecture.md` for the crates and `docs/contributing/porting.md` for finding lazygit's behaviour.
+poorgit is a git client built as a shared Rust core (`poorgit-core`) with UI layers on top: a ratatui TUI, a native macOS app and, as a goal, a native Windows app (`docs/contributing/goals.md`). See `docs/contributing/architecture.md` for the crates. It began as a partial port of a [lazygit fork](https://github.com/garthdw/lazygit), which `$LAZYGIT` names a checkout of; `docs/contributing/porting.md` says when to follow it and how to find its behaviour.
 
-- The UI follows [brew-changes-rs](https://github.com/garthdw/brew-changes-rs) (`src/ui/`).
+- What another UI would need too goes in the core or a crate below it, not in a UI.
 - Work goes in the library crate that owns the area (`docs/contributing/architecture.md#crates`), never in the `poorgit` binary crate, which only wires them together. Create a new crate for an area that has none, rather than growing an unrelated one.
 - Add dependencies with `cargo add` at their latest version, to `[workspace.dependencies]`, used from crates with `.workspace = true`.
 

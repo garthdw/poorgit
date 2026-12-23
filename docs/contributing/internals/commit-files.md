@@ -13,7 +13,7 @@ Space and `a` build a custom patch from them ([patches.md](patches.md)).
 
 ## Dependency order
 
-The files of a commit or a pull request have a third layout, `Layout::Ordered`, with a renderer that has a `fileOrderCommand`: a flat list in the order it gives. It is a list, as a tree can't show that order: files that belong apart can share a directory. `CommitLayout`, in the core, holds the layout last chosen, for the next commit or pull request.
+The files of a commit or a pull request have a third layout, `Layout::Ordered`, with a renderer that has a `fileOrderCommand`: a flat list in the order it gives. It is a list, as a tree can't show that order: files that belong apart can share a directory. `CommitLayout`, in the core, holds the layout last chosen, for the next commit or pull request. Until one is chosen, it is `Layout::Ordered` if a renderer gives an order.
 
 `OrderFiles` asks for the order only once it is to be shown, as it can take far longer than listing the files. Until `FilesOrdered` answers, the files are in path order and the title doesn't say "by dependency". `CommitLayout` keeps each order by the hashes it is between, which fix it. The selected path stays selected, but a selection still on the first row stays there, so that reading starts from the first file. If the command fails, its error shows and the files stay in path order.
 

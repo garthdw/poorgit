@@ -1,18 +1,21 @@
 # poorgit
 
-poorgit is a poor man's Rust implementation of [lazygit](https://github.com/jesseduffield/lazygit), written primarily to support [semdiff](https://github.com/garthdw/semdiff) and [osc1717e](https://github.com/garthdw/osc1717e).
+poorgit is a terminal UI for git, in which you can review and stage changes by what they mean. It began as a poor man's Rust implementation of [lazygit](https://github.com/jesseduffield/lazygit), written to support [semdiff](https://github.com/garthdw/semdiff) and [osc1717e](https://github.com/garthdw/osc1717e).
 
 ![poorgit showing the changes to a shopping cart, drawn by semdiff: each changed function has its own heading](docs/media/main.png)
 
 - **Use any diff renderer.** semdiff, [delta](https://github.com/dandavison/delta) and [difftastic](https://github.com/Wilfred/difftastic) draw the diff their own way.
 - **Stage from what it draws.** A renderer that uses osc1717e tells poorgit what each row stands for, so you can stage a line, a statement or a whole function with one key.
-- **Keep your habits.** The panels, keys, menus and settings are lazygit's.
+- **Review where you work.** Read and review GitHub pull requests, or send a comment on a diff to a coding agent running on your machine.
+- **Keep your habits.** Most of the panels, keys, menus and settings are lazygit's.
 
-**If you don't need that, use lazygit.** It does more, and many more people use and test it. [Coming from lazygit](docs/coming-from-lazygit.md) lists what poorgit lacks. poorgit isn't affiliated with lazygit, so report its bugs here.
+**If you don't need that, use lazygit.** It does more, and many more people use and test it. [Coming from lazygit](docs/coming-from-lazygit.md) lists what poorgit lacks and what it does differently. poorgit isn't affiliated with lazygit, so report its bugs here.
 
 ## Status
 
 poorgit is new, and few people have used it. Staging, committing, rebasing, branches, stashes, conflicts and pull requests work. Expect some bugs, and expect details to change before 1.0.
+
+The terminal app is the first UI on a shared core. A native [macOS app](https://github.com/garthdw/poorgit/milestone/2) is in development, and [Windows](https://github.com/garthdw/poorgit/milestone/3) is planned. [Goals](docs/contributing/goals.md) says where poorgit is going.
 
 ## Install
 

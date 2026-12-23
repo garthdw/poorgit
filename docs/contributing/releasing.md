@@ -9,6 +9,8 @@ weight: 70
 
 Publishing a GitHub release starts the `release` workflow. It builds the binaries, attaches them to the release, and updates the formula in `garthdw/homebrew-tap`. It also starts the `docs` workflow, which publishes the docs site from the release's tag.
 
+A release holds only the terminal app, for macOS and Linux. The desktop app [isn't packaged yet](https://github.com/garthdw/poorgit/issues/161).
+
 ## Prerequisites
 
 - The repository is public, because Homebrew downloads the binaries without logging in.

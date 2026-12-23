@@ -9,7 +9,7 @@ weight: 100
 
 A local branch shows where it stands against its upstream, as lazygit has it, with `?` while the upstream isn't stored locally: its remote is a URL, as `gh pr checkout` leaves it.
 
-While it is pushed, pulled or fast-forwarded, the branch shows that in cyan with a spinner in place of where it stands, as lazygit's `BranchStatus`: `Pushing`, `Pulling` or `Fast-forwarding`. While that waits for [the changes before it](core.md#changes), it shows `Queued` with no spinner. Unlike lazygit, another can be started meanwhile. As lazygit's `WithInlineStatus`, this happens only if the first of the branches it changes is in sight in the local branches tab as it starts; otherwise the status shows in the footer for as long as it runs.
+While it is pushed, pulled or fast-forwarded, the branch shows that in cyan with a spinner in place of where it stands, as lazygit's `BranchStatus`: `Pushing`, `Pulling` or `Fast-forwarding`. While that waits for [the changes before it](core.md#changes), it shows `Queued` with no spinner, once it has waited 300 ms. Unlike lazygit, another can be started meanwhile. As lazygit's `WithInlineStatus`, this happens only if the first of the branches it changes is in sight in the local branches tab as it starts; otherwise the status shows in the footer for as long as it runs.
 
 A remote being fetched shows `Fetching` after its branch count in the same way, as lazygit's `getRemoteDisplayStrings`, if it is in sight in the remotes tab, and a tag being pushed or deleted shows `Pushing` or `Deleting` before its message, as lazygit's `getTagDisplayStrings`, if it is in sight in the tags tab.
 

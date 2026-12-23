@@ -26,15 +26,33 @@ tracking its main branch and thousands of commits behind it. Delete it to make i
 
 | Benchmark | Crate | What it measures |
 | --- | --- | --- |
-| `refresh/*` | `poorgit-git` | Each read a refresh makes, and `refresh/snapshot`: all of them, one after the other, as the UI's `read_snapshot` does every `refresher.refreshInterval` |
+| `refresh/*` | `poorgit-git` | Each read a refresh makes, and `refresh/snapshot`: all of them, the status beside the rest, as the core's `read_snapshot` does every `refresher.refreshInterval` |
 | `render/large_diff` | `poorgit-renderer` | Rendering the diff of twenty commits through the pty and libghostty to its last row, as reading to the bottom of a diff does |
 | `graph/*` | `poorgit-graph` | The pipes of the commit graph of every commit, which a refresh works out, and drawing the rows a frame shows at the bottom of them |
 | `stage/line` | `poorgit-ui` | Staging one line of the largest changed file: its diff, the patch, and `git apply --cached` |
 | `startup/first_frame` | | From starting until the files panel shows, in tmux (`scripts/first-frame.sh`), timed by hyperfine against the lazygit fork |
 
 and fails if a mean is over its budget in `scripts/bench-budgets.txt`. The budgets are a little
-over what each takes on an Apple M-series laptop; raise one only with the reason in the commit.
+over what each takes on a MacBook with a 15-core M5 Pro; raise one only with the reason in the commit.
 criterion compares each run with the last, so run it before and after a change on one machine.
+
+### Results
+
+Means in December 2026, at `0aa2aca` on the same MacBook with nothing else compiling. Two runs in a row
+agreed within 5%:
+
+| Benchmark | Mean | Budget |
+| --- | --- | --- |
+| `refresh/snapshot` | 23 ms | 25 ms |
+| `refresh/status`, its slowest read | 14 ms | 20 ms |
+| `render/large_diff` | 60 ms | 100 ms |
+| `graph/pipes` | 4.8 ms | 8 ms |
+| `graph/deep_rows` | 0.002 ms | 0.1 ms |
+| `stage/line` | 57 ms | 100 ms |
+| `startup/first_frame` | 56 ms | 70 ms |
+
+The lazygit fork, at `fa3f63771`, takes 135 ms to its first files. To measure again, build the
+benchmarks first, stop other builds, and run the script twice: a run takes about three minutes.
 
 ## gix rather than git2
 
@@ -83,8 +101,8 @@ sums away. Measure in the bench repository, never in a real checkout.
 
 ## What profiles found
 
-Whole refresh on the bench repository: 159 ms, now 19 ms. Startup to the first files: 171 ms,
-now 77 ms, against the lazygit fork's 148 ms.
+Before these fixes, a whole refresh on the bench repository took 159 ms and startup to the first
+files 171 ms. The times below are from when each was fixed; [Results](#results) has the current ones.
 
 - Status took half a refresh, waited on by the reads of refs, commits, branches and tags that
   don't need it. It runs beside them on a repository of its own (36 ms, now 19 ms).
