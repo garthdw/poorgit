@@ -14,10 +14,10 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Command, DiffRange, DiffRequest, Event, FetchTimes, FileOrders, Pipe, PipeKind, Review,
-    Session, Settings, ShownDiff, Snapshot, Source, WantedOrder, commit_cell, todo_count,
+    Command, CommitLayout, DiffRange, DiffRequest, Event, FetchTimes, FileTree, Pipe, PipeKind,
+    Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions, WantedOrder,
+    WorkingTreeFiles, commit_cell, todo_count,
 };
-use poorgit_filetree::{FileTree, Node, Options as TreeOptions};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
     CommitChanges, DiffSide, File, Head, LineCounts, Repo, UpstreamStatus, short_hash,
@@ -173,7 +173,7 @@ pub struct FfiLineCounts {
     pub deleted: u64,
 }
 
-pub type Layout = poorgit_filetree::Layout;
+pub type Layout = poorgit_core::Layout;
 
 #[uniffi::remote(Enum)]
 pub enum Layout {
@@ -211,6 +211,8 @@ pub struct FfiFiles {
     pub layout: Layout,
     /// How many files have changes, collapsed directories' included.
     pub file_count: u32,
+    /// Whether the rows leave out files without conflicts, until all conflicts are resolved.
+    pub only_conflicted: bool,
     /// Whether any file has staged changes, for `DiffFiles` to have some to show.
     pub has_staged_changes: bool,
     pub has_unstaged_changes: bool,
@@ -641,17 +643,15 @@ pub trait SessionListener: Send + Sync {
 }
 
 struct BridgeState {
-    /// The latest refresh's, but for its files, which `tree` holds.
+    /// The latest refresh's, but for its files, which `working_tree` holds.
     snapshot: Option<Snapshot>,
-    tree: FileTree,
-    tree_ordering: TreeOrdering,
+    working_tree: WorkingTreeFiles,
     /// The latest commit whose files were loaded.
     commit_files: Option<CommitFiles>,
     /// The latest commit whose line counts were loaded, which may come before or after its files.
     commit_line_counts: Option<CommitLineCounts>,
-    /// How the files of a commit, a branch or a pull request are laid out: as chosen last.
-    commit_layout: Layout,
-    file_orders: FileOrders,
+    commit_layout: CommitLayout,
+    can_order_files: bool,
     /// Whose files the frontend asked for last, as commands run at once and can answer out of
     /// order: an older answer would replace the files that `DiffCommitFile` diffs.
     files_wanted: Option<FilesWanted>,
@@ -668,16 +668,6 @@ struct BridgeState {
     writing_to: Option<Agent>,
 }
 
-/// Whether the order of `BridgeState::tree` is asked for. Only one ask runs at a time, as an older
-/// answer could come after a newer one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TreeOrdering {
-    Idle,
-    Asked,
-    /// The files may have changed since it was asked for.
-    Outdated,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FilesWanted {
     Commit(String),
@@ -689,16 +679,11 @@ impl BridgeState {
     fn new(forges: Forges, services: BTreeMap<String, String>, can_order_files: bool) -> Self {
         Self {
             snapshot: None,
-            tree: FileTree::new(tree_options()),
-            tree_ordering: TreeOrdering::Idle,
+            working_tree: WorkingTreeFiles::new(tree_options()),
             commit_files: None,
             commit_line_counts: None,
-            commit_layout: if can_order_files {
-                Layout::Ordered
-            } else {
-                Layout::Tree
-            },
-            file_orders: FileOrders::default(),
+            commit_layout: CommitLayout::default(),
+            can_order_files,
             files_wanted: None,
             rendering: None,
             forges,
@@ -785,40 +770,44 @@ impl BridgeState {
         }
     }
 
+    fn refreshed(&mut self, mut snapshot: Snapshot) -> Answer {
+        let files = std::mem::take(&mut snapshot.files);
+        // Most refreshes find nothing changed, and the frontend has the last one already.
+        let unchanged = self.working_tree.tree.files() == files.as_slice()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|shown| shows_the_same(shown, &snapshot));
+        let order = self.working_tree.refresh(files);
+        let event = if unchanged {
+            FfiEvent::RefreshedUnchanged
+        } else {
+            FfiEvent::Refreshed {
+                snapshot: project_snapshot(&snapshot, &self.working_tree.tree),
+            }
+        };
+        self.snapshot = Some(snapshot);
+        Answer {
+            event: Some(event),
+            commands: order.into_iter().collect(),
+        }
+    }
+
     fn files_changed(&self) -> Option<FfiEvent> {
         self.snapshot.as_ref().map(|_| FfiEvent::FilesChanged {
-            files: project_files(&self.tree),
+            files: project_files(&self.working_tree.tree),
         })
     }
 
-    /// Gives the command for the order of the files with changes, if they are laid out by it. Unlike
-    /// a commit's, it changes as they are edited.
-    fn order_tree(&mut self) -> Option<Command> {
-        if self.tree.layout() != Layout::Ordered || self.tree.files().is_empty() {
-            return None;
-        }
-        if self.tree_ordering != TreeOrdering::Idle {
-            self.tree_ordering = TreeOrdering::Outdated;
-            return None;
-        }
-        self.tree_ordering = TreeOrdering::Asked;
-        Some(Command::OrderUncommittedFiles)
-    }
-
     fn tree_ordered(&mut self, paths: Result<Vec<String>, String>) -> Answer {
-        let ordering = std::mem::replace(&mut self.tree_ordering, TreeOrdering::Idle);
-        let again = (ordering == TreeOrdering::Outdated).then(|| self.order_tree());
-        let event = match paths {
-            Ok(paths) => {
-                let paths = paths.into_iter().map(BString::from).collect();
-                let is_new = self.tree.set_order(paths);
-                self.files_changed().filter(|_| is_new)
-            }
+        let (changed, again) = self.working_tree.ordered(paths);
+        let event = match changed {
+            Ok(changed) => self.files_changed().filter(|_| changed),
             Err(message) => Some(FfiEvent::RenderNotice { message }),
         };
         Answer {
-            event: event.filter(|_| self.tree.layout() == Layout::Ordered),
-            commands: again.flatten().into_iter().collect(),
+            event,
+            commands: again.into_iter().collect(),
         }
     }
 
@@ -853,10 +842,10 @@ impl BridgeState {
 
     /// Gives the command for their order, if they are laid out by one that isn't known.
     fn set_commit_files(&mut self, hash: String, changes: CommitChanges) -> Option<Command> {
-        let mut tree = FileTree::new(TreeOptions {
-            layout: self.commit_layout,
-            ..tree_options()
-        });
+        let options = self
+            .commit_layout
+            .options(tree_options(), self.can_order_files);
+        let mut tree = FileTree::new(options);
         tree.set_files(changes.files);
         self.commit_files = Some(CommitFiles {
             of: self.files_wanted.clone(),
@@ -869,16 +858,13 @@ impl BridgeState {
 
     fn order_commit_files(&mut self) -> Option<Command> {
         let shown = self.commit_files.as_mut()?;
-        if shown.tree.layout() != Layout::Ordered {
-            return None;
-        }
-        match self.file_orders.want(&shown.range()) {
+        let range = shown.range();
+        match self.commit_layout.want_order(shown.tree.layout(), &range)? {
             WantedOrder::Known(paths) => {
-                shown.tree.set_order(paths.to_vec());
+                shown.tree.set_order(paths);
                 None
             }
             WantedOrder::Ask(command) => Some(*command),
-            WantedOrder::Asked => None,
         }
     }
 
@@ -887,7 +873,7 @@ impl BridgeState {
         range: DiffRange,
         paths: Result<Vec<String>, String>,
     ) -> Option<FfiEvent> {
-        let paths = match self.file_orders.answered(range.clone(), paths) {
+        let paths = match self.commit_layout.ordered(range.clone(), paths) {
             Ok(paths) => paths,
             Err(message) => return Some(FfiEvent::RenderNotice { message }),
         };
@@ -1243,7 +1229,7 @@ impl CoreSession {
             text,
             &rendering.diff,
             state.review.as_ref(),
-            state.tree.files(),
+            state.working_tree.tree.files(),
         )?;
         state.writing_to = Some(agent);
         Ok(write)
@@ -1255,7 +1241,7 @@ impl CoreSession {
             let state = &mut *guard;
             let commit_files = state.commit_files.as_ref();
             let node = commit_files
-                .and_then(|commit_files| node_at(&commit_files.tree, path.as_bstr()))
+                .and_then(|commit_files| commit_files.tree.node_at(path.as_bstr()))
                 .ok_or("file not found in pull request")?;
             let review = state.review.as_mut().ok_or("No pull request is open")?;
             (
@@ -1276,7 +1262,7 @@ impl CoreSession {
             if guard.snapshot.is_none() {
                 return Err(NOT_LOADED.into());
             }
-            files_to_stage(&guard.tree, target.as_bstr())
+            files_to_stage(&guard.working_tree.tree, target.as_bstr())
         };
         if files.is_empty() {
             return Err("file not found in current status".into());
@@ -1288,8 +1274,7 @@ impl CoreSession {
     fn lay_out_files(&self, layout: Layout) {
         let (event, command) = {
             let mut guard = lock(&self.state);
-            guard.tree.set_layout(layout);
-            let command = guard.order_tree();
+            let command = guard.working_tree.lay_out(layout);
             (guard.files_changed(), command)
         };
         if let Some(event) = event {
@@ -1303,7 +1288,7 @@ impl CoreSession {
     fn lay_out_commit_files(&self, layout: Layout) {
         let (event, command) = {
             let mut guard = lock(&self.state);
-            guard.commit_layout = layout;
+            guard.commit_layout.choose(layout);
             if let Some(shown) = &mut guard.commit_files {
                 shown.tree.set_layout(layout);
             }
@@ -1321,7 +1306,7 @@ impl CoreSession {
     fn toggle_directory(&self, path: BString) {
         let event = {
             let mut guard = lock(&self.state);
-            toggle_collapsed_at(&mut guard.tree, path.as_bstr());
+            guard.working_tree.tree.toggle_collapsed_at(path.as_bstr());
             guard.files_changed()
         };
         if let Some(event) = event {
@@ -1333,7 +1318,7 @@ impl CoreSession {
         let event = {
             let mut guard = lock(&self.state);
             if let Some(commit_files) = &mut guard.commit_files {
-                toggle_collapsed_at(&mut commit_files.tree, path.as_bstr());
+                commit_files.tree.toggle_collapsed_at(path.as_bstr());
             }
             guard.commit_files_loaded()
         };
@@ -1343,7 +1328,7 @@ impl CoreSession {
     }
 
     fn diff_file(&self, target: BString, staged: bool, view: FfiDiffView) {
-        let diff = working_tree_diff(&lock(&self.state).tree, target.as_bstr());
+        let diff = working_tree_diff(&lock(&self.state).working_tree.tree, target.as_bstr());
         // The frontend is about to hear that one that isn't there has gone.
         if let Some((paths, unstaged)) = diff {
             let side = if staged { DiffSide::Staged } else { unstaged };
@@ -1364,8 +1349,8 @@ impl CoreSession {
                 .as_ref()
                 .filter(|commit_files| commit_files.hash == hash)
                 .ok_or("commit files have not loaded yet")?;
-            let node =
-                node_at(&commit_files.tree, target.as_bstr()).ok_or("file not found in commit")?;
+            let node = commit_files.tree.node_at(target.as_bstr());
+            let node = node.ok_or("file not found in commit")?;
             let paths: Arc<[BString]> = commit_files.tree.diff_paths(node).into();
             (commit_files.parent.clone(), paths)
         };
@@ -1661,17 +1646,12 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         }
         .into(),
         Event::GithubBaseRemoteSet(Err(error)) => failed(error),
+        Event::Refreshed(Ok(snapshot)) => guard.refreshed(*snapshot),
         event => {
             drop(guard);
-            let is_refresh = matches!(event, Event::Refreshed(Ok(_)));
             Answer {
                 event: convert_event(event, state),
-                // Even one that finds the same files, as what is in them may have changed.
-                commands: is_refresh
-                    .then(|| lock(state).order_tree())
-                    .flatten()
-                    .into_iter()
-                    .collect(),
+                commands: Vec::new(),
             }
         }
     }
@@ -1684,41 +1664,17 @@ fn tree_options() -> TreeOptions {
     }
 }
 
-/// The node at `path`, in a collapsed directory or not: the frontend may not know yet that it is.
-fn node_at<'a>(tree: &'a FileTree, path: &BStr) -> Option<&'a Node> {
-    fn find<'a>(nodes: &'a [Node], path: &BStr) -> Option<&'a Node> {
-        nodes.iter().find_map(|node| {
-            if node.path() == path {
-                Some(node)
-            } else {
-                find(&node.children, path)
-            }
-        })
-    }
-    find(&tree.root().children, path)
-}
-
 /// The files to stage or unstage for the row at `path`.
 fn files_to_stage(tree: &FileTree, path: &BStr) -> Vec<File> {
-    node_at(tree, path).map_or_else(Vec::new, |node| node.files().cloned().collect())
+    tree.node_at(path)
+        .map_or_else(Vec::new, |node| node.files().cloned().collect())
 }
 
 /// The paths a diff of the working tree's row at `path` is limited to, and the side its unstaged
 /// changes are on.
 fn working_tree_diff(tree: &FileTree, path: &BStr) -> Option<(Arc<[BString]>, DiffSide)> {
-    let node = node_at(tree, path)?;
-    let side = if node.is_file() && node.files().any(File::is_untracked) {
-        DiffSide::Untracked
-    } else {
-        DiffSide::Unstaged
-    };
-    Some((tree.diff_paths(node).into(), side))
-}
-
-fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
-    if let Some(index) = tree.rows().iter().position(|row| row.node.path() == path) {
-        tree.toggle_collapsed(index);
-    }
+    let node = tree.node_at(path)?;
+    Some((tree.diff_paths(node).into(), node.unstaged_side()))
 }
 
 /// The frontend's form of `event`, or `None` for one it has no use for yet. Each of the core's
@@ -1726,26 +1682,6 @@ fn toggle_collapsed_at(tree: &mut FileTree, path: &BStr) {
 /// optional features' events means the compiler doesn't insist.
 fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
     match event {
-        Event::Refreshed(Ok(mut snapshot)) => {
-            let mut guard = lock(state);
-            let files = std::mem::take(&mut snapshot.files);
-            // Most refreshes find nothing changed, and the frontend has the last one already.
-            let unchanged = guard.tree.files() == files.as_slice()
-                && guard
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|shown| shows_the_same(shown, &snapshot));
-            guard.tree.set_files(files);
-            let event = if unchanged {
-                FfiEvent::RefreshedUnchanged
-            } else {
-                FfiEvent::Refreshed {
-                    snapshot: project_snapshot(&snapshot, &guard.tree),
-                }
-            };
-            guard.snapshot = Some(*snapshot);
-            Some(event)
-        }
         Event::Started(action) => Some(FfiEvent::Started {
             action: action.to_owned(),
         }),
@@ -2016,6 +1952,7 @@ fn project_files(tree: &FileTree) -> FfiFiles {
     FfiFiles {
         layout: tree.layout(),
         file_count: tree.files().len() as u32,
+        only_conflicted: tree.shown_only().is_some(),
         has_staged_changes: tree.files().iter().any(File::has_staged_changes),
         has_unstaged_changes: tree.files().iter().any(File::has_unstaged_changes),
         rows,
@@ -2429,7 +2366,7 @@ mod tests {
     fn sends_a_snapshot_only_when_what_it_shows_changed() {
         let state = state();
         let sent = |event| {
-            let event = convert_event(event, &state);
+            let event = answer_event(event, &state).event;
             matches!(event, Some(FfiEvent::Refreshed { .. }))
         };
         assert!(sent(refreshed("main", vec![file(b" M", "a")])));
@@ -2439,36 +2376,33 @@ mod tests {
     }
 
     #[test]
-    fn orders_the_changed_files_again_on_every_refresh_one_ask_at_a_time() -> Result<(), String> {
+    fn sends_the_changed_files_again_once_their_order_comes() -> Result<(), String> {
         let state = state();
         let refresh = || refreshed("main", vec![file(b" M", "a"), file(b" M", "b")]);
         assert!(answer_event(refresh(), &state).commands.is_empty());
-
-        lock(&state).tree.set_layout(Layout::Ordered);
-        let asks =
-            |answer: &Answer| matches!(answer.commands[..], [Command::OrderUncommittedFiles]);
-        assert!(asks(&answer_event(refresh(), &state)), "nothing changed");
-        assert!(!asks(&answer_event(refresh(), &state)), "one is running");
-        let ordered = |paths: [&str; 2]| {
-            let paths = paths.map(String::from).to_vec();
-            answer_event(Event::UncommittedFilesOrdered(Ok(paths)), &state)
-        };
-        let answer = ordered(["b", "a"]);
-        assert!(asks(&answer), "a refresh came while it ran");
-        let Some(FfiEvent::FilesChanged { files }) = answer.event else {
+        lock(&state).working_tree.tree.set_layout(Layout::Ordered);
+        let answer = answer_event(refresh(), &state);
+        assert!(matches!(
+            answer.commands[..],
+            [Command::OrderUncommittedFiles]
+        ));
+        let ordered = Event::UncommittedFilesOrdered(Ok(vec!["b".into(), "a".into()]));
+        let Some(FfiEvent::FilesChanged { files }) = answer_event(ordered, &state).event else {
             return Err("no files".into());
         };
         let names: Vec<_> = files.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["b", "a"]);
-
-        let answer = ordered(["b", "a"]);
-        assert!(answer.event.is_none(), "the order is the same");
-        assert!(!asks(&answer));
-
-        assert!(asks(&answer_event(refresh(), &state)));
-        lock(&state).tree.set_layout(Layout::Tree);
-        assert!(ordered(["a", "b"]).event.is_none(), "no longer shown");
         Ok(())
+    }
+
+    #[test]
+    fn says_when_it_shows_only_conflicted_files() {
+        let mut tree = tree(vec![file(b" M", "a")]);
+        assert!(!project_files(&tree).only_conflicted);
+        tree.refresh(vec![file(b" M", "a"), file(b"UU", "b")]);
+        let files = project_files(&tree);
+        assert!(files.only_conflicted);
+        assert_eq!((files.rows.len(), files.file_count), (1, 2));
     }
 
     #[test]
@@ -2528,12 +2462,5 @@ mod tests {
         }]);
         let paths = working_tree_diff(&tree, b"new".as_bstr()).map(|(paths, _)| paths.to_vec());
         assert_eq!(paths, Some(vec!["new".into(), "old".into()]));
-    }
-
-    #[test]
-    fn diffs_an_untracked_file_that_replaces_a_deleted_one_as_untracked() {
-        let tree = tree(vec![file(b" D", "a"), file(b"??", "a")]);
-        let side = working_tree_diff(&tree, b"a".as_bstr()).map(|(_, side)| side);
-        assert_eq!(side, Some(DiffSide::Untracked));
     }
 }

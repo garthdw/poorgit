@@ -4,7 +4,7 @@
 mod agents;
 mod branches;
 mod commits;
-mod file_orders;
+mod files;
 #[cfg(feature = "pull-requests")]
 pub mod pull_requests;
 mod rebase;
@@ -25,7 +25,8 @@ pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
 };
 pub use commits::CommitOp;
-pub use file_orders::{DiffRange, FileOrders, WantedOrder};
+pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
+pub use poorgit_filetree::{FileTree, Layout, Node, Options as TreeOptions};
 pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};

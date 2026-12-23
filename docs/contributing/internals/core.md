@@ -86,6 +86,14 @@ Two types hold what a frontend needs to comment on a diff, so that it only draws
 - `ShownDiff` is a rendering as far as it has been read, with the diff lines that each row shows. `update` gives the first row that changed, which can be before the update's own: whether a blank row at the end is a line of the file shows only once more is read. `comment_on` says what a comment for an agent is on.
 - `Review` is an open pull request: its files' viewed states, its threads and the rows they are on. It makes the commands for comments, replies, viewed marks and the review itself, and refuses those that [the head has moved on from](pull-requests.md#a-pull-requests-files).
 
+## Trees of files
+
+Each frontend keeps the trees of files that it shows and gives them what the events bring, rather than have the session send rows. The TUI changes a tree on a key press, such as when it filters as the user types, and the next key acts on the rows that leaves. What a tree does is written once:
+
+- `FileTree`, in `poorgit-filetree`, builds the rows, keeps what is collapsed, and shows [only the conflicted files](conflicts.md#only-the-conflicted-files).
+- `CommitLayout` is how the files of commits, branches and pull requests are laid out, with [the orders](commit-files.md#dependency-order) that renderers gave. The working tree's files have a layout of their own.
+- `WorkingTreeFiles` is the working tree's `FileTree` with its order. Only the desktop app uses it, as the TUI doesn't order those files.
+
 ## Refreshing
 
 After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend never has to ask. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place, for every command.

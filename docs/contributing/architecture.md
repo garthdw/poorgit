@@ -28,7 +28,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-config` | `config.yml` and `state.yml`, as data, with no UI types. A frontend reads the `keybinding` section into its own type; `poorgit-ui` has lazygit's keys, turns the theme's settings into cyberdream's styles and asks the terminal for its background. |
 | `poorgit-git` | Repository access: gix reads, git CLI writes. |
 | `poorgit-git-hooks` | No code: its build script turns on the hooks in `.githooks` ([checks before a push](testing.md#checks-before-a-push)). |
-| `poorgit-filetree` | The tree or list of changed files, by path or in an order given: building, sorting and compressing it, and its collapsed directories. Shared by the files panel and a commit's files. |
+| `poorgit-filetree` | The tree or list of changed files, by path or in an order given: building, sorting and compressing it, its collapsed directories, and showing only conflicted files. Shared by the files panel and a commit's files. |
 | `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state, refreshes and fetches it on timers, stages and discards changes, changes branches, runs rebases, merges and patches, syncs, stashes, manages tags and remotes, and reads and writes pull requests and reviews ([notes](internals/core.md)). |
 | `poorgit-ui` | The ratatui app: state, `update(Message) -> Vec<Effect>`, the view, and the tokio/crossterm run loop. |
 | `poorgit-renderer` | Running diff renderers in a pty, the protocol probe, and `entityStageCommand`/`entityPatchCommand`/`consumersCommand`/`fileOrderCommand` ([notes](internals/diff-renderers.md)). |
@@ -39,7 +39,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-claude` | Sending messages to running Claude Code sessions ([notes](internals/claude-sessions.md)). |
 | `poorgit-agents` | Finding the coding agents running on this machine, and giving them a comment on a diff ([notes](internals/agents.md)). |
 
-Dependencies point one way: `poorgit` → `poorgit-ui` → everything else. `poorgit-core` depends on `poorgit-git`, `poorgit-config`, `poorgit-diff`, `poorgit-graph`, `poorgit-hosting`, `poorgit-renderer` and `poorgit-term`, and never on ratatui or crossterm, so that another frontend can use it. `poorgit-filetree` depends on `poorgit-git` and `poorgit-search`, and nothing depends on `poorgit-ui`.
+Dependencies point one way: `poorgit` → `poorgit-ui` → everything else. `poorgit-core` depends on `poorgit-git`, `poorgit-config`, `poorgit-diff`, `poorgit-filetree`, `poorgit-graph`, `poorgit-hosting`, `poorgit-renderer` and `poorgit-term`, and never on ratatui or crossterm, so that another frontend can use it. `poorgit-filetree` depends on `poorgit-git` and `poorgit-search`, and nothing depends on `poorgit-ui`.
 
 Library crates name their root after the crate (`[lib] path = "src/poorgit_term.rs"`).
 

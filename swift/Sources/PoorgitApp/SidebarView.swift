@@ -71,11 +71,18 @@ struct SidebarView: View {
                         layoutButton(snapshot.files.layout)
                         Button("Stage All", action: model.stageAll)
                             .controlSize(.small)
+                            // It would also stage the files left out, and those still in conflict.
+                            .disabled(snapshot.files.onlyConflicted)
                     }
                 }
                 if workExpanded {
                     switch workTab {
                     case .changes:
+                        if snapshot.files.onlyConflicted {
+                            Text("Only files with conflicts are listed")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(snapshot.files.sides, id: \.self) { staged in
                             HStack(spacing: 6) {
                                 TreeDisclosure(depth: 0, isDir: false, isExpanded: false) {}
