@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Place, Via};
@@ -51,8 +52,10 @@ use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
 use crate::list::{
     FilterOn, List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view,
 };
+use crate::markdown::Look;
 use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
+use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
     Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
@@ -599,6 +602,11 @@ pub enum Message {
         pane: PaneId,
         request: DiffRequest,
     },
+    /// What draws an image in its cells, or why it can't be drawn.
+    PictureFitted {
+        fit: Fit,
+        image: Result<Image, String>,
+    },
     Notice(String),
     /// The command of an editor that needs the terminal.
     EditorFound(String),
@@ -922,6 +930,8 @@ pub enum Effect {
         path: String,
         diff: Option<OfDiff>,
     },
+    /// Fits an image to the cells it is drawn in, answered by `Message::PictureFitted`.
+    FitPicture(Fitting),
     /// Opens a link with the platform's opener.
     OpenLink(String),
     /// Copies `text`, which is `what`, such as `Pull request URL`, to the clipboard.
@@ -988,6 +998,7 @@ pub struct App {
     /// The hosting services whose pull requests and reviews are read.
     pub forges: Forges,
     pub capabilities: Capabilities,
+    pub pictures: Pictures,
     pub repo_name: String,
     pub head: Option<Head>,
     pub files: FileTree,
@@ -1119,6 +1130,7 @@ impl App {
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),
             forges,
             capabilities,
+            pictures: Pictures::default(),
             screen_mode: config.gui.screen_mode,
             diff_width: 0,
             config,
@@ -1272,6 +1284,9 @@ impl App {
             if !self.main_focused || self.focused_pane != id {
                 self.pane_mut(id).search = None;
             }
+        }
+        if self.pictures.cell.is_some() {
+            effects.extend(self.load_pictures());
         }
         for effect in &effects {
             if let Effect::Core(command) = effect
@@ -1468,6 +1483,8 @@ impl App {
                 self.reviews.viewed_loaded(&id, viewed.ok());
                 return self.load_review_files();
             }
+            Message::Core(Event::ImageLoaded { url, image }) => self.pictures.loaded(url, image),
+            Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
             Message::Core(Event::MarkedViewed { id, result }) => {
                 self.reviews.marked(&id, result.is_ok());
                 if let Err(error) = result {
@@ -2288,12 +2305,48 @@ impl App {
         }
     }
 
-    /// The images of the diffs on screen.
-    pub fn shown_images(&self) -> impl Iterator<Item = &Image> {
+    pub fn look(&self) -> Look<'_> {
+        Look {
+            theme: &self.theme,
+            tab_width: self.config.gui.tab_width,
+            pictures: &self.pictures,
+            picture_rows: self.picture_rows(),
+        }
+    }
+
+    /// As many as the main pane shows, so that an image can be seen whole.
+    fn picture_rows(&self) -> usize {
+        view::inner(self.areas().main).height.into()
+    }
+
+    /// The images of the diffs and text on screen.
+    pub fn shown_images(&self) -> Vec<&Image> {
+        let (_, in_view) = view::pictures_shown(self);
         PaneId::ALL
             .into_iter()
             .filter_map(|pane| self.pane(pane).shown.as_ref())
             .flat_map(|shown| &shown.images)
+            .chain(in_view.iter().filter_map(|fit| self.pictures.image(fit)))
+            .collect()
+    }
+
+    /// Loads the images in the text on screen, and fits those in view.
+    fn load_pictures(&mut self) -> Vec<Effect> {
+        let Some(repo) = self.reviews.list.selected().map(|it| it.repo.clone()) else {
+            return vec![];
+        };
+        let (described, in_view) = view::pictures_shown(self);
+        let in_view: Vec<_> = in_view.into_iter().map(Rc::unwrap_or_clone).collect();
+        let fitting = self.pictures.start_fitting(&in_view);
+        let loading = self.pictures.start_loading(described);
+        let load = |url| {
+            Effect::Core(Command::LoadImage {
+                repo: repo.clone(),
+                url,
+            })
+        };
+        let fit = fitting.into_iter().map(Effect::FitPicture);
+        loading.into_iter().map(load).chain(fit).collect()
     }
 
     fn pane_mut(&mut self, pane: PaneId) -> &mut DiffPane {
@@ -3507,12 +3560,10 @@ impl App {
             // Until a diff pane has a line to select, its items are its lines.
             // A diff with nothing to select is scrolled instead.
             Action::PrevItem | Action::NextItem if self.main_focused => {
-                let by = if action == Action::NextItem { 1 } else { -1 };
+                let down = action == Action::NextItem;
                 return match self.pane(self.focused_pane).selection {
-                    Some(_) => {
-                        self.step_selection(|selection, rows| selection::step(selection, rows, by))
-                    }
-                    None if by > 0 => self.scroll(self.focused_pane, Scroll::Down(1)),
+                    Some(_) => self.step_through_diff(down),
+                    None if down => self.scroll(self.focused_pane, Scroll::Down(1)),
                     None => self.scroll(self.focused_pane, Scroll::Up(1)),
                 };
             }
@@ -4269,6 +4320,7 @@ impl App {
         if !self.capabilities.reviews {
             return vec![];
         }
+        self.pictures.retry();
         let mut effects = Vec::new();
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
@@ -8186,6 +8238,26 @@ impl App {
         })
     }
 
+    /// Steps to the next line or block of the focused pane, or the one before, once the rest of a
+    /// block too tall for the pane has been scrolled through.
+    fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
+        let id = self.focused_pane;
+        let page = self.page(id);
+        let pane = self.pane_mut(id);
+        if pane.read_through_block(page, down) {
+            pane.once_read = None;
+            return pane.read_more(page);
+        }
+        let before = pane.selection;
+        let by = if down { 1 } else { -1 };
+        let effects = self.step_selection(|selection, rows| selection::step(selection, rows, by));
+        let pane = self.pane_mut(id);
+        if !down && pane.selection != before {
+            pane.show_end_of_tall_block(page);
+        }
+        effects
+    }
+
     /// Has the focused pane `select` its selection as `change` leaves it, if it has one.
     fn change_selection(
         &mut self,
@@ -8856,6 +8928,7 @@ impl App {
     fn threads_key(&mut self, key: &Key) -> Vec<Effect> {
         let body = self.body_area();
         let keys = &self.config.keybinding.universal;
+        let picture_rows = self.picture_rows();
         let Some(Popup::Threads(reader)) = &mut self.popup else {
             return vec![];
         };
@@ -8867,8 +8940,13 @@ impl App {
             self.reply(reader);
             return vec![];
         }
-        let tab_width = self.config.gui.tab_width;
-        let (page, limit) = view::thread_page_and_limit(body, thread, &self.theme, tab_width);
+        let look = Look {
+            theme: &self.theme,
+            tab_width: self.config.gui.tab_width,
+            pictures: &self.pictures,
+            picture_rows,
+        };
+        let (page, limit) = view::thread_page_and_limit(body, thread, look);
         // It may be past the end of a popup that has grown since.
         let offset = reader.offset.min(limit);
         let scrolled = if keys.prev_item.contains(key) {
@@ -10108,6 +10186,11 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if kind == Mouse::Click
+            && let Some(link) = view::link_at(self, position)
+        {
+            return vec![Effect::OpenLink(link)];
         }
         // What is behind a popup only scrolls.
         if self.popup.is_some() && kind == Mouse::Click {
@@ -13540,6 +13623,91 @@ pub mod tests {
         let (mut app, request, _) = focused_when_partly_read(&diff);
         rendered(&mut app, &request, 100, diff[100..].to_vec(), true);
         assert_eq!(selected(&app, PaneId::Main), Some((4..5, LINE)));
+    }
+
+    #[test]
+    fn reads_through_a_hunk_taller_than_the_pane_before_leaving_it() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        let mut diff = String::from("diff --git a/file1 b/file1\n--- a/file1\n+++ b/file1\n");
+        for start in [1, 102, 203] {
+            diff.push_str(&format!("@@ -{start} +{start},101 @@\n"));
+            diff.push_str(&"+line\n".repeat(100));
+            diff.push_str(" after\n");
+        }
+        let diff = text_rows(&diff);
+        let request = render_into(&effects, PaneId::Main);
+        rendered(&mut app, &request, 0, diff.clone(), true);
+        let request = render_into(&key(&mut app, "0"), PaneId::Main);
+        rendered(&mut app, &request, 0, diff, true);
+        let page = app.page(PaneId::Main);
+        let (first, second) = (4..104, 106..206);
+        assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
+
+        let mut presses = 0;
+        while app.main.offset + page < first.end {
+            let before = app.main.offset;
+            key(&mut app, "j");
+            assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
+            assert!((before + 1..=before + page / 2).contains(&app.main.offset));
+            presses += 1;
+        }
+        assert!(presses > 1);
+        assert_eq!(app.main.offset + page, first.end, "no further than its end");
+        key(&mut app, "j");
+        assert_eq!(selected(&app, PaneId::Main), Some((second.clone(), HUNK)));
+        assert_eq!(app.main.offset, second.start, "from its start");
+
+        key(&mut app, "k");
+        assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
+        assert_eq!(app.main.offset + page, first.end, "from its end");
+        for _ in 0..presses {
+            key(&mut app, "k");
+        }
+        assert_eq!(app.main.offset, first.start);
+
+        key(&mut app, "l");
+        assert_eq!(
+            selected(&app, PaneId::Main),
+            Some((second, HUNK)),
+            "going by hunk leaves it at once"
+        );
+        app.main.offset = 0;
+        key(&mut app, "j");
+        assert_eq!(
+            selected(&app, PaneId::Main),
+            Some((208..308, HUNK)),
+            "with nothing of it in view, there is nothing to read on from"
+        );
+    }
+
+    #[test]
+    fn stays_at_the_end_of_a_tall_hunk_with_none_after_it() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        let mut diff = String::from("diff --git a/file1 b/file1\n--- a/file1\n+++ b/file1\n");
+        diff.push_str("@@ -1 +1,101 @@\n");
+        diff.push_str(&"+line\n".repeat(100));
+        diff.push_str(" after\n");
+        let diff = text_rows(&diff);
+        let request = render_into(&effects, PaneId::Main);
+        rendered(&mut app, &request, 0, diff.clone(), true);
+        let request = render_into(&key(&mut app, "0"), PaneId::Main);
+        rendered(&mut app, &request, 0, diff, true);
+        let page = app.page(PaneId::Main);
+        let hunk = 4..104;
+
+        app.main.offset = hunk.end - page;
+        key(&mut app, "j");
+        assert_eq!(app.main.offset, hunk.end - page, "at its end");
+        app.main.offset = hunk.end - 1;
+        key(&mut app, "j");
+        assert_eq!(app.main.offset, hunk.end - 1, "scrolled past its end");
+        app.main.offset = 0;
+        key(&mut app, "k");
+        assert_eq!(app.main.offset, 0, "with the header above it in view");
+        app.main.offset = hunk.end;
+        key(&mut app, "j");
+        assert_eq!(app.main.offset, hunk.start, "back to it from out of view");
+        assert_eq!(selected(&app, PaneId::Main), Some((hunk, HUNK)));
     }
 
     /// `speaking_renderers` showing `forty_hunks` with the main pane focused.

@@ -1,5 +1,6 @@
 use std::cell::LazyCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
@@ -12,7 +13,7 @@ use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState,
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::buffer::Cell;
-use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
@@ -30,8 +31,10 @@ use crate::consumers::{self, ConsumersPopup, Item};
 use crate::emoji::emojize;
 use crate::icons::{self, FileKind};
 use crate::list::{List, ListState, StashEntry};
+use crate::markdown::{self, Look, TextRow};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
+use crate::pictures::Fit;
 use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader, Written};
 use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
@@ -998,11 +1001,9 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     }
     let pane = app.pane(id);
     let rows = pane.shown.as_ref().map_or(0, |shown| shown.height());
-    // A diff scrolls until its last row is at the top, as lazygit's default
-    // `gui.scrollPastBottom` lets it, so there is a page more to scroll through than its rows.
-    let page = usize::from(inner(area).height);
-    let content = (rows + page).saturating_sub(1);
-    draw_scrollbar(frame, area, content, pane.offset, border);
+    // The thumb is at the end once the last row is in view, though a diff scrolls on until that
+    // row is at the top, which lazygit's thumb allows for.
+    draw_scrollbar(frame, area, rows, pane.offset, border);
 }
 
 /// lazygit's `[key]─` before a title, naming the key that focuses it.
@@ -1706,11 +1707,10 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         return;
     }
     if app.review_page().is_some() {
-        let rows = review_page_rows(app);
-        let offset = app.reviews.offset.min(rows.len().saturating_sub(height));
-        let rows: Vec<_> = rows.into_iter().skip(offset).collect();
+        let text = review_page_text(app, area);
         frame.render_widget(block, area);
-        frame.render_widget(Paragraph::new(rows), inner(area).inner(Margin::new(1, 0)));
+        let offset = text.offset;
+        draw_text(frame, text);
         if app.review_page() == Some(Tab::Comments) && app.main_focused {
             let selected = review_item_rows(app, app.reviews.item_index());
             for row in selected.start.max(offset)..selected.end.min(offset + height) {
@@ -1916,7 +1916,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
 
 /// `line` with each tab as the spaces to the next tab stop, every `tab_width` columns, as gocui
 /// lays one out; ratatui would draw none.
-fn expand_tabs(line: &str, tab_width: u16) -> String {
+pub fn expand_tabs(line: &str, tab_width: u16) -> String {
     let tab_width = usize::from(tab_width.max(1));
     let mut expanded = String::with_capacity(line.len());
     let mut column = 0;
@@ -2258,28 +2258,46 @@ fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: u
 /// `text`'s lines, each broken at spaces to fit `width` columns, and mid-word where a word
 /// doesn't fit on a line of its own.
 fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrapped_lines(text, width)
+        .into_iter()
+        .map(|line| text[line].to_owned())
+        .collect()
+}
+
+/// Where in `text` each of the lines is that `wrap` breaks it into.
+pub fn wrapped_lines(text: &str, width: usize) -> Vec<Range<usize>> {
     let width = width.max(1);
-    let columns = |text: &str| Line::raw(text).width();
+    let columns = |range: Range<usize>| Line::raw(&text[range]).width();
     let mut lines = Vec::new();
+    let mut end = 0;
     for line in text.lines() {
-        let mut current = String::new();
+        // Past the line break, which `lines` leaves out.
+        end += text[end..].find(line).unwrap_or_default();
+        let mut start = end;
         for word in line.split_inclusive(' ') {
-            if !current.is_empty() && columns(&current) + columns(word.trim_end()) > width {
-                lines.push(current.trim_end().to_owned());
-                current.clear();
+            let trimmed = end + word.trim_end().len();
+            if start < end && columns(start..end) + columns(end..trimmed) > width {
+                lines.push(start..end);
+                start = end;
+            }
+            if columns(start..end + word.len()) <= width {
+                end += word.len();
+                continue;
             }
             for character in word.chars() {
-                if columns(&current) + columns(character.encode_utf8(&mut [0; 4])) > width {
-                    lines.push(std::mem::take(&mut current));
+                let next = end + character.len_utf8();
+                if columns(start..end) + columns(end..next) > width {
+                    lines.push(start..end);
                     // The space a line breaks at ends it rather than starting the next.
-                    if character == ' ' {
-                        continue;
-                    }
+                    start = if character == ' ' { next } else { end };
                 }
-                current.push(character);
+                end = next;
             }
         }
-        lines.push(current.trim_end().to_owned());
+        lines.push(start..end);
+    }
+    for line in &mut lines {
+        line.end = line.start + text[line.clone()].trim_end().len();
     }
     lines
 }
@@ -2349,25 +2367,13 @@ fn author_span(author: &str, theme: &Theme) -> Span<'static> {
     )
 }
 
-/// The Markdown `text` in rows of at most `width` columns.
-fn markdown_rows(text: &str, width: usize, theme: &Theme, tab_width: u16) -> Vec<Line<'static>> {
-    let text: Vec<_> = reviews::without_html_comments(text)
-        .lines()
-        .map(|line| expand_tabs(line, tab_width))
-        .collect();
-    wrap(text.join("\n").trim_end(), width)
-        .into_iter()
-        .map(|row| Line::styled(row, theme.default_text))
-        .collect()
-}
-
 fn review_page_width(app: &App) -> usize {
     app.pane_area(PaneId::Main)
         .map_or(0, |area| inner(area).inner(Margin::new(1, 0)).width.into())
 }
 
 /// The rows of the tab of the selected pull request that is shown in place of its diff.
-pub fn review_page_rows(app: &App) -> Vec<Line<'static>> {
+pub fn review_page_rows(app: &App) -> Vec<TextRow> {
     let width = review_page_width(app);
     match (app.review_page(), app.reviews.list.selected()) {
         (Some(Tab::Description), Some(selected)) => description_rows(app, selected, width),
@@ -2376,14 +2382,15 @@ pub fn review_page_rows(app: &App) -> Vec<Line<'static>> {
                 let text = app.reviews.items_error().unwrap_or("loading...");
                 wrap(text, width)
                     .into_iter()
-                    .map(|row| Line::styled(row, app.theme.default_text))
+                    .map(|row| Line::styled(row, app.theme.default_text).into())
                     .collect()
             }
             Some(items) if items.is_empty() => {
-                vec![Line::styled("No comments", app.theme.inactive_border)]
+                vec![Line::styled("No comments", app.theme.inactive_border).into()]
             }
             Some(items) => {
                 let rule = Line::styled("─".repeat(width), app.theme.inactive_border);
+                let rule = TextRow::from(rule);
                 let items = items.into_iter().map(|item| item_rows(app, item, width));
                 items
                     .enumerate()
@@ -2396,6 +2403,84 @@ pub fn review_page_rows(app: &App) -> Vec<Line<'static>> {
         },
         _ => Vec::new(),
     }
+}
+
+/// Rows of text on screen.
+struct ShownText {
+    area: Rect,
+    rows: Vec<TextRow>,
+    /// The first of them in view.
+    offset: usize,
+}
+
+impl ShownText {
+    /// `rows` in `area`, from row `offset` or as near as fills it.
+    fn new(area: Rect, rows: Vec<TextRow>, offset: usize) -> Self {
+        let last = rows.len().saturating_sub(area.height.into());
+        Self {
+            area,
+            rows,
+            offset: offset.min(last),
+        }
+    }
+}
+
+fn draw_text(frame: &mut Frame, text: ShownText) {
+    let rows = text.rows.into_iter().skip(text.offset);
+    let lines: Vec<_> = rows.map(|row| row.line).collect();
+    frame.render_widget(Paragraph::new(lines), text.area);
+}
+
+/// Where the images are that what is on screen of a pull request's description or comments has the
+/// descriptions of, whether in view or not, and those shown in view.
+pub fn pictures_shown(app: &App) -> (Vec<Rc<str>>, Vec<Rc<Fit>>) {
+    let page = app
+        .pane_area(PaneId::Main)
+        .map(|area| review_page_text(app, area));
+    let popup = match &app.popup {
+        Some(Popup::Threads(reader)) => threads_text(app, reader),
+        Some(Popup::TextBox(text_box)) => {
+            let (replied_to, _) = text_box_layout(app, text_box, app.body_area());
+            replied_to.map(|(thread, popup)| thread_text(app, thread, usize::MAX, popup))
+        }
+        _ => None,
+    };
+    let (mut described, mut shown) = (Vec::new(), Vec::new());
+    for text in page.into_iter().chain(popup) {
+        let in_view = text.offset..text.offset + usize::from(text.area.height);
+        for (index, row) in text.rows.into_iter().enumerate() {
+            described.extend(row.images);
+            shown.extend(row.picture.filter(|_| in_view.contains(&index)));
+        }
+    }
+    // Each row of an image has it.
+    shown.dedup();
+    (described, shown)
+}
+
+/// Where the link leads that is at `position` in what is on screen of a pull request's
+/// description or comments, if there is one.
+pub fn link_at(app: &App, position: Position) -> Option<String> {
+    let text = match &app.popup {
+        Some(Popup::Threads(reader)) => threads_text(app, reader)?,
+        Some(_) => return None,
+        None => review_page_text(app, app.pane_area(PaneId::Main)?),
+    };
+    if !text.area.contains(position) {
+        return None;
+    }
+    let row = text.offset + usize::from(position.y - text.area.y);
+    let column = position.x - text.area.x;
+    text.rows
+        .get(row)?
+        .link_at(column.into())
+        .map(str::to_owned)
+}
+
+/// The tab shown in place of a pull request's diff, in the pane at `area`.
+fn review_page_text(app: &App, area: Rect) -> ShownText {
+    let text = inner(area).inner(Margin::new(1, 0));
+    ShownText::new(text, review_page_rows(app), app.reviews.offset)
 }
 
 /// Which rows of the comments tab its item `index` takes.
@@ -2411,8 +2496,9 @@ pub fn review_item_rows(app: &App, index: usize) -> Range<usize> {
 }
 
 /// A remark under who made it, or a thread under its place and the code it is on.
-fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<Line<'static>> {
-    let (theme, tab_width) = (&app.theme, app.config.gui.tab_width);
+fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<TextRow> {
+    let look = app.look();
+    let theme = look.theme;
     let grey = theme.inactive_border;
     let thread = match item {
         reviews::Item::Thread(thread) => thread,
@@ -2430,8 +2516,8 @@ fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<Line<'static>>
                 Span::styled(did, color.map_or(grey, |color| Style::new().fg(color))),
                 Span::styled(format!(" {} ago", branches::time_ago(remark.created)), grey),
             ]);
-            let body = markdown_rows(&remark.body, width, theme, tab_width);
-            return std::iter::once(heading).chain(body).collect();
+            let body = markdown::rows(&remark.body, width, look);
+            return std::iter::once(heading.into()).chain(body).collect();
         }
     };
     let mut heading = vec![
@@ -2455,19 +2541,20 @@ fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<Line<'static>>
         };
         Line::from(vec![
             Span::styled("│ ", grey),
-            Span::styled(expand_tabs(line, tab_width), style),
+            Span::styled(expand_tabs(line, look.tab_width), style),
         ])
     });
     std::iter::once(Line::from(heading))
         .chain(code)
-        .chain(thread_rows(thread, width, theme, tab_width))
+        .map(TextRow::from)
+        .chain(thread_rows(thread, width, look))
         .collect()
 }
 
 /// What `selected` is about: its title, who it is by and from which branch, and its description.
-fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<Line<'static>> {
+fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextRow> {
     let pull_request = &selected.summary;
-    let title = wrap(&pull_request.title, width);
+    let title = markdown::title_rows(&pull_request.title, width, &app.theme);
     let mut by = vec![
         author_span(&selected.author, &app.theme),
         Span::styled(
@@ -2483,29 +2570,24 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<Line<
             Style::new().fg(color),
         ));
     }
-    let mut body = markdown_rows(
-        selected.body.trim(),
-        width,
-        &app.theme,
-        app.config.gui.tab_width,
-    );
+    let mut body = markdown::rows(&selected.body, width, app.look());
     if body.is_empty() {
-        body.push(Line::styled("No description", app.theme.inactive_border));
+        body.push(Line::styled("No description", app.theme.inactive_border).into());
     }
     title
         .into_iter()
-        .map(|row| Line::styled(row, app.theme.default_text.bold()))
-        .chain([Line::from(by), Line::default()])
+        .chain([Line::from(by).into(), TextRow::default()])
         .chain(body)
         .collect()
 }
 
 /// The rows a thread is read in, at most `width` columns wide: each comment under who wrote it.
-fn thread_rows(thread: &Thread, width: usize, theme: &Theme, tab_width: u16) -> Vec<Line<'static>> {
+fn thread_rows(thread: &Thread, width: usize, look: Look) -> Vec<TextRow> {
+    let theme = look.theme;
     let mut rows = Vec::new();
     for comment in &thread.comments {
         if !rows.is_empty() {
-            rows.push(Line::default());
+            rows.push(TextRow::default());
         }
         let mut heading = vec![
             author_span(&comment.author, theme),
@@ -2520,31 +2602,21 @@ fn thread_rows(thread: &Thread, width: usize, theme: &Theme, tab_width: u16) -> 
                 Style::new().fg(theme.palette.yellow),
             ));
         }
-        rows.push(Line::from(heading));
-        rows.extend(markdown_rows(&comment.body, width, theme, tab_width));
+        rows.push(Line::from(heading).into());
+        rows.extend(markdown::rows(&comment.body, width, look));
     }
     rows
 }
 
 /// Where the popup to read `thread` in is drawn over `area`, and its rows.
-fn thread_layout(
-    area: Rect,
-    thread: &Thread,
-    theme: &Theme,
-    tab_width: u16,
-) -> (Rect, Vec<Line<'static>>) {
-    let rows = thread_rows(thread, popup_text_width(area), theme, tab_width);
+fn thread_layout(area: Rect, thread: &Thread, look: Look) -> (Rect, Vec<TextRow>) {
+    let rows = thread_rows(thread, popup_text_width(area), look);
     (popup_of_rows(area, rows.len()), rows)
 }
 
 /// How many rows of `thread` the popup over `area` shows at once, and how far it scrolls.
-pub fn thread_page_and_limit(
-    area: Rect,
-    thread: &Thread,
-    theme: &Theme,
-    tab_width: u16,
-) -> (usize, usize) {
-    let (popup, rows) = thread_layout(area, thread, theme, tab_width);
+pub fn thread_page_and_limit(area: Rect, thread: &Thread, look: Look) -> (usize, usize) {
+    let (popup, rows) = thread_layout(area, thread, look);
     let page = popup.height.saturating_sub(2).max(1).into();
     (page, scroll_limit(popup, rows.len()))
 }
@@ -2606,13 +2678,35 @@ fn thread_border(app: &App, thread: &Thread) -> Style {
     }
 }
 
+/// Where the popup is that `thread` is read in.
+fn threads_popup(app: &App, thread: &Thread, area: Rect) -> Rect {
+    let (popup, _) = thread_layout(area, thread, app.look());
+    off_selection(app, popup, area)
+}
+
+/// The rows of `thread` in `popup`, from row `offset` or as near as fills it.
+fn thread_text(app: &App, thread: &Thread, offset: usize, popup: Rect) -> ShownText {
+    let area = Block::bordered().inner(popup).inner(Margin::new(1, 0));
+    ShownText::new(
+        area,
+        thread_rows(thread, area.width.into(), app.look()),
+        offset,
+    )
+}
+
+/// What is in view of the thread that `reader` shows.
+fn threads_text(app: &App, reader: &ThreadReader) -> Option<ShownText> {
+    let thread = reader.thread()?;
+    let popup = threads_popup(app, thread, app.body_area());
+    Some(thread_text(app, thread, reader.offset, popup))
+}
+
 /// The thread being read, and which of how many it is where there are more.
 fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
     let Some(thread) = reader.thread() else {
         return;
     };
-    let (popup, _) = thread_layout(area, thread, &app.theme, app.config.gui.tab_width);
-    let popup = off_selection(app, popup, area);
+    let popup = threads_popup(app, thread, area);
     draw_thread(frame, app, thread, reader.offset, popup);
     let place = (reader.threads.len() > 1)
         .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
@@ -2623,21 +2717,12 @@ fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect)
 
 /// `thread` in `popup`, under where it is, from row `offset` or as near as fills the popup.
 fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, popup: Rect) {
-    let width = Block::bordered()
-        .inner(popup)
-        .inner(Margin::new(1, 0))
-        .width;
-    let rows = thread_rows(thread, width.into(), &app.theme, app.config.gui.tab_width);
-    let offset = offset.min(scroll_limit(popup, rows.len()));
     let mut title = reviews::place_name(&thread.place);
     if thread.is_resolved {
         title.push_str(" · resolved");
     }
     draw_popup_frame(frame, popup, title, thread_border(app, thread));
-    frame.render_widget(
-        Paragraph::new(rows.into_iter().skip(offset).collect::<Vec<_>>()),
-        Block::bordered().inner(popup).inner(Margin::new(1, 0)),
-    );
+    draw_text(frame, thread_text(app, thread, offset, popup));
 }
 
 /// Tells which keys `does` something, if any.
@@ -2646,9 +2731,13 @@ fn press_to(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
     (!keys.is_empty()).then(|| format!("Press {} to {does}", keys.join(" or ")))
 }
 
-/// A box of text to type, wrapped, over why it couldn't be sent if it was tried. A reply is under
-/// the thread it is to.
-fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
+/// Where `text_box` goes in `area`, with the thread it replies to above it, if there is one and
+/// room for it.
+fn text_box_layout<'a>(
+    app: &App,
+    text_box: &'a TextBox,
+    area: Rect,
+) -> (Option<(&'a Thread, Rect)>, Rect) {
     let height = 12.min(area.height);
     let replied_to = match &text_box.then {
         Written::Reply(reader) => reader.thread(),
@@ -2656,8 +2745,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     };
     let replied_to = replied_to
         .map(|thread| {
-            let tab_width = app.config.gui.tab_width;
-            let (popup, _) = thread_layout(area, thread, &app.theme, tab_width);
+            let (popup, _) = thread_layout(area, thread, app.look());
             (thread, popup.height.min(area.height - height))
         })
         // Its border and a row of it.
@@ -2669,7 +2757,14 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     );
     let [above, popup] = Layout::vertical([Constraint::Length(above), Constraint::Length(height)])
         .areas(off_selection(app, both, area));
-    if let Some((thread, _)) = replied_to {
+    (replied_to.map(|(thread, _)| (thread, above)), popup)
+}
+
+/// A box of text to type, wrapped, over why it couldn't be sent if it was tried. A reply is under
+/// the thread it is to.
+fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
+    let (replied_to, popup) = text_box_layout(app, text_box, area);
+    if let Some((thread, above)) = replied_to {
         // Its end, as the latest comment is most likely the one being answered.
         draw_thread(frame, app, thread, usize::MAX, above);
     }
@@ -2832,7 +2927,7 @@ mod tests {
     use crate::list::RangeStart;
     use crate::reviews::Loaded;
     use poorgit_core::CommitsOf;
-    use poorgit_core::{Event, GraphedCommits, Snapshot};
+    use poorgit_core::{Command, Event, GraphedCommits, Snapshot};
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{
         Checks, Comment, Place, PullRequest, Remark, State, Threads,
@@ -3229,12 +3324,135 @@ mod tests {
     }
 
     #[test]
+    fn loads_and_draws_the_images_of_a_description() -> Result<(), Box<dyn std::error::Error>> {
+        let url = "https://a.dev/cat";
+        let mut app = app_reviewing()?;
+        let mut pull_request = reviewable()?;
+        pull_request.body = format!("A cat:\n\n![A cat]({url})");
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![pull_request.clone()],
+            }),
+            10,
+        );
+        let pictures = |effects: Vec<Effect>| -> Vec<Effect> {
+            let of_pictures = |effect: &Effect| {
+                matches!(
+                    effect,
+                    Effect::FitPicture(_) | Effect::Core(Command::LoadImage { .. })
+                )
+            };
+            effects.into_iter().filter(of_pictures).collect()
+        };
+        // Any message, as the terminal's not drawing images is what matters.
+        let nothing = || Message::PopupRead(0);
+        assert_eq!(pictures(app.update(nothing())), []);
+        app.pictures.cell = Some((10, 20));
+        assert_eq!(
+            pictures(app.update(nothing())),
+            [Effect::Core(Command::LoadImage {
+                repo: pull_request.repo.clone(),
+                url: url.into(),
+            })]
+        );
+        assert_eq!(pictures(app.update(nothing())), []);
+        assert!(screen(&app, 120, 40)?[6].contains("[image: A cat]"));
+
+        let effects = app.update(Message::Core(Event::ImageLoaded {
+            url: url.into(),
+            image: Ok(crate::pictures::tests::png(100, 40)?),
+        }));
+        let [Effect::FitPicture(fitting)] = &pictures(effects)[..] else {
+            panic!("expected the image to be fitted");
+        };
+        assert!(app.shown_images().is_empty());
+        let image = fitting.run()?;
+        app.update(Message::PictureFitted {
+            fit: fitting.fit.clone(),
+            image: Ok(image.clone()),
+        });
+        assert_eq!(app.shown_images(), [&image]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let cells = terminal.backend().buffer().content.iter();
+        let color = Color::from_u32(image.id);
+        assert_eq!(cells.filter(|cell| cell.fg == color).count(), 20);
+
+        app.reviews.show_tab(Tab::Comments);
+        assert!(app.shown_images().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn opens_the_links_of_a_description_and_a_thread() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        let mut pull_request = reviewable()?;
+        pull_request.body = "See [the docs](https://a.dev)".into();
+        let thread = Thread {
+            id: String::new(),
+            place: Place {
+                path: "a.rs".into(),
+                lines: None,
+            },
+            is_outdated: false,
+            code: String::new(),
+            is_resolved: false,
+            comments: vec![Comment {
+                id: String::new(),
+                author: "somebody".into(),
+                created: 0,
+                body: "Read [this](https://b.dev)".into(),
+                is_pending: false,
+            }],
+        };
+        let click =
+            |app: &mut App, text: &str| -> Result<Vec<Effect>, Box<dyn std::error::Error>> {
+                let rows = screen(app, 120, 40)?;
+                let found = rows.iter().enumerate().find_map(|(row, shown)| {
+                    let before = shown.split_once(text)?.0;
+                    Some((before.chars().count(), row))
+                });
+                let (column, row) = found.ok_or("not on screen")?;
+                Ok(app.update(Message::Mouse {
+                    kind: Mouse::Click,
+                    column: u16::try_from(column)?,
+                    row: u16::try_from(row)?,
+                }))
+            };
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![pull_request.clone()],
+            }),
+            10,
+        );
+        assert_eq!(
+            click(&mut app, "the docs")?,
+            [Effect::OpenLink("https://a.dev".into())]
+        );
+        app.popup = Some(Popup::Threads(ThreadReader {
+            pull_request,
+            threads: vec![thread],
+            shown: 0,
+            offset: 0,
+            before: app.pane(PaneId::Main).place(),
+        }));
+        assert_eq!(
+            click(&mut app, "this")?,
+            [Effect::OpenLink("https://b.dev".into())]
+        );
+        assert_eq!(click(&mut app, "Read")?, []);
+        Ok(())
+    }
+
+    #[test]
     fn lists_the_comments_of_a_pull_request() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_reviewing()?;
         app.reviews.show_tab(Tab::Comments);
         let rows = |app: &App| -> Vec<String> {
             let rows = review_page_rows(app);
-            rows.iter().map(ToString::to_string).collect()
+            rows.iter().map(|row| row.line.to_string()).collect()
         };
         assert_eq!(rows(&app), ["loading..."]);
         let offline = || Err("gh gave no answer".to_owned());
@@ -4043,6 +4261,16 @@ mod tests {
         let border = right_border(&rows, main);
         assert!(border.starts_with('▐'), "{border}");
         assert!(border.ends_with('│'), "{border}");
+
+        let page = usize::from(inner(main).height);
+        app.main.offset = 100 - page - 1;
+        let border = right_border(&screen(&app, 120, 40)?, main);
+        assert!(border.ends_with('│'), "a row is left: {border}");
+        for offset in [100 - page, 99] {
+            app.main.offset = offset;
+            let border = right_border(&screen(&app, 120, 40)?, main);
+            assert!(border.ends_with('▐'), "the last row is in view: {border}");
+        }
         Ok(())
     }
 
@@ -4668,7 +4896,8 @@ mod tests {
     #[test]
     fn cuts_the_hints_after_the_last_that_fits_and_shows_the_version()
     -> Result<(), Box<dyn std::error::Error>> {
-        let text = footer_text(60, &[])?;
+        let width = 57 + u16::try_from(crate::VERSION.len())?;
+        let text = footer_text(width, &[])?;
         assert!(
             text.starts_with("Stage: <space> | Commit: c | Edit: e | Stash: s | … "),
             "{text}"

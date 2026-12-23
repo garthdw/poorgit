@@ -13,7 +13,7 @@ The diff of the selected file shows its unstaged and staged changes in a pane ea
 
 1. Press `0` to focus the diff.
 2. Select what to stage:
-   - Press `<up>` and `<down>` to move, or `<left>` and `<right>` to go from hunk to hunk.
+   - Press `<up>` and `<down>` to move, or `<left>` and `<right>` to go from hunk to hunk. In a hunk taller than the pane, `<up>` and `<down>` scroll to its end before they go on to the next.
    - Press `a` to switch between selecting hunks and lines.
    - Press `v`, or `<shift+down>`, to select a range.
 3. Press `<space>` to stage it.

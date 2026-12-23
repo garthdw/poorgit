@@ -502,7 +502,7 @@ fn environment(
         // Set even when empty, so that git doesn't reach for the user's core.pager.
         ("GIT_PAGER".to_owned(), Some(stdin_filter)),
     ]);
-    if shows_placed_images(|name| std::env::var(name).ok()) {
+    if terminal_places_images() {
         variables.push(("SEMDIFF_GRAPHICS".to_owned(), Some("kitty".to_owned())));
     }
     // An empty extDiff command leaves git's own diff.external to apply.
@@ -512,8 +512,12 @@ fn environment(
     Ok(variables)
 }
 
-/// Whether the terminal poorgit is in draws images where their placeholder cells are, going by its
-/// environment `variable`s. `TERM_PROGRAM` isn't asked, as a terminal inside another, such as an
+/// Whether the terminal poorgit is in draws images where their placeholder cells are.
+pub fn terminal_places_images() -> bool {
+    shows_placed_images(|name| std::env::var(name).ok())
+}
+
+/// `terminal_places_images`, going by the environment `variable`s. `TERM_PROGRAM` isn't asked, as a terminal inside another, such as an
 /// editor's, inherits it.
 fn shows_placed_images(variable: impl Fn(&str) -> Option<String>) -> bool {
     let term = variable("TERM");
