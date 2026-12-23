@@ -7,7 +7,7 @@ weight: 70
 
 # Branches
 
-`v`, or shift and an arrow, selects a range of local branches, or of a remote's branches, as in lazygit. Deleting (`d`), fast-forwarding (`f`) and [pushing](upstreams.md#pushing) (`P`) act on all of them; the other branch actions refuse a range.
+`v`, or shift and an arrow, selects a range of local branches, or of a remote's branches, as in lazygit. Deleting (`d`), fast-forwarding (`f`), [pushing](upstreams.md#pushing) (`P`) and pulling (`p`) act on all of them; the other branch actions refuse a range.
 
 ## Checking out
 

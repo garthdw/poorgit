@@ -4455,7 +4455,14 @@ impl App {
                 return self.act_on_stash(action);
             }
             Action::Fetch => return self.sync(SyncOp::Fetch),
-            Action::FastForward => return self.fast_forward(),
+            Action::FastForward => {
+                let branches: Vec<_> = (self.branches.selected_items().into_iter())
+                    .cloned()
+                    .collect();
+                if !branches.is_empty() {
+                    return self.fast_forward(&branches).unwrap_or_default();
+                }
+            }
             Action::RebaseOntoBranch => {
                 let detached = || {
                     let branch = self.branches.selected()?;
@@ -4542,23 +4549,7 @@ impl App {
             Action::PasteCommits => self.paste_commits(),
             Action::ResetCopiedCommits => self.copied = Copied::default(),
             Action::RevertCommits => self.revert_commits(),
-            Action::Pull => match self.synced_branch() {
-                // git merges or rebases only into the checked-out branch.
-                Some(branch) if !branch.head => return self.fast_forward(),
-                Some(branch) if branch.upstream.is_none() => {
-                    let name = branch.name.clone();
-                    self.ask_for_upstream(&name.clone(), Prompted::PullUpstream { branch: name });
-                }
-                Some(branch) => {
-                    let branch = branch.name.clone();
-                    return self.sync(SyncOp::Pull {
-                        branch,
-                        upstream: None,
-                        reconcile: None,
-                    });
-                }
-                None => return self.refuse(NO_BRANCH_CHECKED_OUT),
-            },
+            Action::Pull => return self.pull(),
             Action::Push => return self.push(),
         }
         vec![]
@@ -6015,14 +6006,22 @@ impl App {
             .find(|branch| branch.head && !branch.detached)
     }
 
-    /// The branch that pulling acts on: the selected one in the local branches, unlike lazygit,
-    /// which acts on the checked-out one everywhere. `push` does too, or on all of those selected.
-    fn synced_branch(&self) -> Option<&Branch> {
-        if self.view(self.focused) == View::LocalBranches {
-            self.branches.selected().filter(|branch| !branch.detached)
+    /// The branches that pushing and pulling act on: those selected in the local branches, unlike
+    /// lazygit, which acts on the checked-out one everywhere. Fails with why there are none.
+    fn synced_branches(&self) -> Result<Vec<Branch>, &'static str> {
+        let selected = if self.view(self.focused) == View::LocalBranches {
+            self.branches.selected_items()
         } else {
-            self.checked_out_branch()
+            self.checked_out_branch().into_iter().collect()
+        };
+        if selected.is_empty() || selected.iter().any(|branch| branch.detached) {
+            return Err(if selected.len() > 1 {
+                "Selected item is not a branch"
+            } else {
+                NO_BRANCH_CHECKED_OUT
+            });
         }
+        Ok(selected.into_iter().cloned().collect())
     }
 
     fn current_worktree(&self) -> Option<&Worktree> {
@@ -6060,26 +6059,48 @@ impl App {
     /// Pushes the branches selected in the local branches, or else the checked-out one, each on
     /// its own, so that one that asks something or fails doesn't keep the others from their push.
     fn push(&mut self) -> Vec<Effect> {
-        let selected = if self.view(self.focused) == View::LocalBranches {
-            self.branches.selected_items()
-        } else {
-            self.checked_out_branch().into_iter().collect()
+        let branches = match self.synced_branches() {
+            Ok(branches) => branches,
+            Err(refused) => return self.refuse(refused),
         };
-        let branches: Vec<_> = selected.into_iter().cloned().collect();
         let several = branches.len() > 1;
-        if branches.is_empty() || branches.iter().any(|branch| branch.detached) {
-            return self.refuse(if several {
-                "Selected item is not a branch"
-            } else {
-                NO_BRANCH_CHECKED_OUT
-            });
-        }
         if !branches.iter().all(Branch::is_real) {
             return self.refuse("There is nothing to push yet");
         }
         (branches.iter())
             .flat_map(|branch| self.push_branch(branch, several))
             .collect()
+    }
+
+    /// Pulls the checked-out branch if it is among those `push` would push, and fast-forwards the
+    /// others, as git merges or rebases only into the checked-out one.
+    fn pull(&mut self) -> Vec<Effect> {
+        let branches = match self.synced_branches() {
+            Ok(branches) => branches,
+            Err(refused) => return self.refuse(refused),
+        };
+        let (checked_out, others): (Vec<_>, Vec<_>) =
+            branches.into_iter().partition(|branch| branch.head);
+        let mut effects = Vec::new();
+        if !others.is_empty() {
+            let Some(fast_forward) = self.fast_forward(&others) else {
+                return effects;
+            };
+            effects = fast_forward;
+        }
+        for branch in checked_out {
+            let name = branch.name;
+            if branch.upstream.is_none() {
+                self.ask_for_upstream(&name.clone(), Prompted::PullUpstream { branch: name });
+            } else {
+                effects.extend(self.sync(SyncOp::Pull {
+                    branch: name,
+                    upstream: None,
+                    reconcile: None,
+                }));
+            }
+        }
+        effects
     }
 
     /// Pushes `branch` as lazygit pushes the checked-out one: asking before forcing it over an
@@ -8682,22 +8703,18 @@ impl App {
         self.confirm(title, prompt, delete);
     }
 
-    /// lazygit's `fastForward` for the selected branches, refusing all of them if one's upstream
-    /// status says it can't be done.
-    fn fast_forward(&mut self) -> Vec<Effect> {
-        let branches = self.branches.selected_items();
-        if branches.is_empty() {
-            return vec![];
-        }
+    /// lazygit's `fastForward` for `branches`, refusing all of them, with `None`, if one's
+    /// upstream status says it can't be done.
+    fn fast_forward(&mut self, branches: &[Branch]) -> Option<Vec<Effect>> {
         if let Some(refused) = branches
             .iter()
             .find_map(|branch| fast_forward_refusal(branch))
         {
             self.alert(refused.into());
-            return vec![];
+            return None;
         }
         let names = branches.iter().map(|branch| branch.name.clone()).collect();
-        self.sync(SyncOp::FastForward(names))
+        Some(self.sync(SyncOp::FastForward(names)))
     }
 
     /// Sends `op`, unless it was the last change sent and isn't done, as if a key was pressed
@@ -18490,6 +18507,47 @@ diff --git a/file1 b/file1
             Some(Popup::Alert { message, .. })
                 if message == "Cannot fast-forward a branch with commits to push"
         ));
+    }
+
+    #[test]
+    fn pulls_a_range_of_branches_wherever_its_cursor_is() {
+        let with_upstream = |name: &str, head, upstream| Branch {
+            upstream,
+            ..branch(name, head)
+        };
+        let sync = |op| Effect::Core(Command::Change(Change::Sync(op)));
+        let pull = SyncOp::Pull {
+            branch: "main".into(),
+            upstream: None,
+            reconcile: None,
+        };
+        let range = |ahead_of_b, up: bool| {
+            let mut app = app_with_local_branches(vec![
+                with_upstream("main", true, tracking(1, 1)),
+                with_upstream("a", false, tracking(0, 1)),
+                with_upstream("b", false, tracking(ahead_of_b, 0)),
+            ]);
+            if up {
+                key(&mut app, "j");
+                key(&mut app, "j");
+            }
+            for _ in 0..2 {
+                key(&mut app, if up { "<shift+up>" } else { "<shift+down>" });
+            }
+            app
+        };
+        for up in [false, true] {
+            assert_eq!(
+                key(&mut range(0, up), "p"),
+                [
+                    sync(SyncOp::FastForward(vec!["a".into(), "b".into()])),
+                    sync(pull.clone()),
+                ],
+            );
+            let mut app = range(1, up);
+            assert_eq!(key(&mut app, "p"), [], "none is pulled if one can't be");
+            assert!(matches!(&app.popup, Some(Popup::Alert { .. })));
+        }
     }
 
     /// Branches `main`, checked out, and `feature`, which track `origin`'s `main` and `topic`,

@@ -24,7 +24,7 @@ To check out a remote's branch, go to the Remotes tab, press `<enter>` on the re
 
 Press `P` to push the current branch, and `p` to pull it. In the branches panel, they act on the selected branch instead; pulling one that isn't checked out fast-forwards it. Beside each branch, arrows count the commits to push (`↑`) and to pull (`↓`).
 
-To push several branches, select a range of them with `v` and press `P`. poorgit pushes each on its own, one after the other. If some need an answer first, such as whether to force the push, it asks about each in turn and pushes the others meanwhile. Press `<esc>` to leave one out.
+To push several branches, select a range of them with `v` and press `P`. poorgit pushes each on its own, one after the other. If some need an answer first, such as whether to force the push, it asks about each in turn and pushes the others meanwhile. Press `<esc>` to leave one out. `p` on a range pulls the current branch, and fast-forwards the others.
 
 You don't have to wait for one push, pull or fetch before you start the next. They run one after the other, and a branch shows `Queued` until its turn comes.
 
