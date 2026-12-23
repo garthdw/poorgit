@@ -57,6 +57,7 @@ struct ContentView: View {
                 StatusBar(model: model)
             }
         }
+        .environment(\.openURL, .safely(folder: URL(fileURLWithPath: model.repoPath, isDirectory: true)))
         .navigationTitle("")
         .toolbar {
             ToolbarItem(placement: .navigation) {
