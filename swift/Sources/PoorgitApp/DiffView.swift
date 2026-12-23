@@ -3,7 +3,7 @@ import SwiftUI
 /// The diff shown, with its threads under their lines. Clicking or dragging down the gutter
 /// comments on lines.
 struct DiffView: View {
-    @Bindable var model: PoorgitModel
+    let model: PoorgitModel
     /// The rows being dragged over, before they are commented on.
     @State private var dragged: ClosedRange<Int>?
     @State private var hovered: Int?
@@ -307,7 +307,9 @@ private struct FileHeader: View {
     let path: String
 
     var body: some View {
-        let file = model.pullRequestDetail?.files?.rows.first { $0.displayPath == path && !$0.isDir }
+        let file = model.pullRequestDetail == nil
+            ? nil
+            : model.changedFiles?.rows.first { $0.displayPath == path && !$0.isDir }
         HStack(spacing: 6) {
             FileIcon(name: path)
             Text(path)

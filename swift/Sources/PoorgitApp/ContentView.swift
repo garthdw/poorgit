@@ -22,22 +22,12 @@ struct ContentView: View {
                 }
                 if let detail = model.commitDetail {
                     CommitHeaderView(detail: detail, onSelectParent: model.selectCommit(hash:))
-                    CommitFilesView(
-                        model: model,
-                        files: detail.files,
-                        selectedPath: detail.selectedPath,
-                        onSelect: model.selectCommitFile
-                    )
+                    CommitFilesView(model: model)
                 }
                 if let detail = model.branchDetail {
                     BranchHeaderView(detail: detail)
                     if detail.comparison != nil {
-                        CommitFilesView(
-                            model: model,
-                            files: detail.files,
-                            selectedPath: detail.selectedPath,
-                            onSelect: model.selectBranchFile
-                        )
+                        CommitFilesView(model: model)
                     }
                 }
                 if model.selection == nil, let readme = model.readme {

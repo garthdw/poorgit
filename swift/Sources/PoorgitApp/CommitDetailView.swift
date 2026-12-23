@@ -136,21 +136,15 @@ struct BranchHeaderView: View {
 /// The files a commit, a branch or a pull request changes, under a row for all of them.
 struct CommitFilesView: View {
     let model: PoorgitModel
-    let files: FfiCommitFiles?
-    /// The file whose diff is shown, or `nil` for all of them.
-    let selectedPath: Data?
-    let onSelect: (Data?) -> Void
-    /// Marks a pull request's file or directory as viewed, or not.
-    var onMarkViewed: ((Data, Bool) -> Void)?
-    /// Whether it is a pane of its own, rather than above the diff.
-    var fillsHeight = false
+    /// Whether its files can be marked as viewed, in a pane of their own rather than above the diff.
+    var isPullRequest = false
     @State private var filesExpanded = true
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 2) {
-                rowButton(isSelected: selectedPath == nil, action: {
-                    onSelect(nil)
+                rowButton(isSelected: model.selectedChange == nil, action: {
+                    model.selectChange(path: nil)
                     filesExpanded.toggle()
                 }) {
                     TreeDisclosure(depth: 0, isDir: true, isExpanded: filesExpanded) {
@@ -162,13 +156,13 @@ struct CommitFilesView: View {
                     Text(allChangesTitle)
                         .lineLimit(1)
                 } accessory: {
-                    if let files {
+                    if let files = model.changedFiles {
                         layoutPicker(files)
                     }
                 }
 
                 if filesExpanded {
-                    if let files {
+                    if let files = model.changedFiles {
                         ForEach(files.rows, id: \.path) { row in
                             treeRow(row)
                         }
@@ -182,12 +176,12 @@ struct CommitFilesView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
         }
-        .frame(maxHeight: fillsHeight ? .infinity : 200)
-        .fixedSize(horizontal: false, vertical: !fillsHeight)
+        .frame(maxHeight: isPullRequest ? .infinity : 200)
+        .fixedSize(horizontal: false, vertical: !isPullRequest)
     }
 
     private var allChangesTitle: String {
-        guard let files else { return "All changes" }
+        guard let files = model.changedFiles else { return "All changes" }
         // Short enough for a narrow pane, with the picker beside it.
         if files.isOrdered { return "By dependency · \(files.fileCount)" }
         return files.fileCount == 1 ? "All changes · 1 file" : "All changes · \(files.fileCount) files"
@@ -198,8 +192,8 @@ struct CommitFilesView: View {
             get: { files.layout },
             set: { layout in
                 // A list has no directories to show the diff of.
-                if files.rows.contains(where: { $0.isDir && $0.path == selectedPath }) {
-                    onSelect(nil)
+                if files.rows.contains(where: { $0.isDir && $0.path == model.selectedChange }) {
+                    model.selectChange(path: nil)
                 }
                 model.layOutCommitFiles(layout)
             }
@@ -229,7 +223,7 @@ struct CommitFilesView: View {
     }
 
     private func treeRow(_ row: FfiCommitFileRow) -> some View {
-        rowButton(isSelected: selectedPath == row.path, action: { onSelect(row.path) }) {
+        rowButton(isSelected: model.selectedChange == row.path, action: { model.selectChange(path: row.path) }) {
             TreeDisclosure(depth: row.depth + 1, isDir: row.isDir, isExpanded: row.isExpanded) {
                 model.toggleCommitDirectory(path: row.path)
             }
@@ -277,11 +271,11 @@ struct CommitFilesView: View {
                 StatusBadge(status: row.status)
             }
         } accessory: {
-            if let onMarkViewed {
-                ViewedToggle(state: row.viewed) { onMarkViewed(row.path, $0) }
+            if isPullRequest {
+                ViewedToggle(state: row.viewed) { model.markViewed(path: row.path, viewed: $0) }
             }
         }
-        .opacity(row.viewed == .viewed && selectedPath != row.path ? 0.55 : 1)
+        .opacity(row.viewed == .viewed && model.selectedChange != row.path ? 0.55 : 1)
         .help(row.displayPath)
     }
 

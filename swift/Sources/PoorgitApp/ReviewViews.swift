@@ -51,7 +51,7 @@ private struct ChecksIcon: View {
 }
 
 struct PullRequestView: View {
-    @Bindable var model: PoorgitModel
+    let model: PoorgitModel
     let detail: PullRequestDetail
     @State private var isSubmitting = false
 
@@ -60,15 +60,8 @@ struct PullRequestView: View {
         switch detail.tab {
         case .files:
             HSplitView {
-                CommitFilesView(
-                    model: model,
-                    files: detail.files,
-                    selectedPath: detail.selectedPath,
-                    onSelect: model.selectPullRequestFile,
-                    onMarkViewed: model.markViewed,
-                    fillsHeight: true
-                )
-                .frame(minWidth: 300, idealWidth: 340, maxWidth: 520, maxHeight: .infinity)
+                CommitFilesView(model: model, isPullRequest: true)
+                    .frame(minWidth: 300, idealWidth: 340, maxWidth: 520, maxHeight: .infinity)
                 DiffView(model: model)
                     .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
@@ -263,7 +256,7 @@ private struct CodeExcerpt: View {
 
 /// A thread's comments, with a reply to it or an agent to address it.
 struct ThreadCard: View {
-    @Bindable var model: PoorgitModel
+    let model: PoorgitModel
     let thread: FfiThread
     /// Whether it is open or closed against what its state has it, as a resolved one is closed.
     @State private var isFlipped = false
@@ -342,7 +335,7 @@ struct ThreadCard: View {
 
 /// Where a comment on the rows selected is written, for the review or an agent.
 struct CommentComposer: View {
-    @Bindable var model: PoorgitModel
+    let model: PoorgitModel
 
     private var isReview: Bool { model.pullRequestDetail != nil }
 

@@ -12,9 +12,6 @@ enum Selection: Hashable {
 struct CommitDetail {
     let commit: FfiCommit
     var message: String?
-    var files: FfiCommitFiles?
-    /// The file whose diff is shown, or `nil` for the whole commit.
-    var selectedPath: Data?
 }
 
 struct BranchDetail {
@@ -23,9 +20,6 @@ struct BranchDetail {
     var comparison: FfiBranchComparison?
     /// Whether it was compared and has no main branch to compare with.
     var hasNoMain = false
-    var files: FfiCommitFiles?
-    /// The file whose diff is shown, or `nil` for all the branch's changes.
-    var selectedPath: Data?
 }
 
 struct PullRequestDetail {
@@ -37,9 +31,6 @@ struct PullRequestDetail {
     var tab = Tab.conversation
     /// The commits its diff is between, once they are fetched.
     var range: (mergeBase: String, head: String)?
-    var files: FfiCommitFiles?
-    /// The file whose diff is shown, or `nil` for all of them.
-    var selectedPath: Data?
     /// `nil` until they are loaded.
     var threads: [FfiThread]?
     var remarks: [FfiRemark] = []
@@ -89,6 +80,10 @@ final class PoorgitModel {
     var selection: Selection?
     var commitDetail: CommitDetail?
     var branchDetail: BranchDetail?
+    /// The files that the commit, branch or pull request shown changes, once loaded.
+    private(set) var changedFiles: FfiCommitFiles?
+    /// The one whose diff is shown, or `nil` for all of them.
+    private(set) var selectedChange: Data?
     var pullRequests: [FfiPullRequest]?
     /// Why there are no pull requests to list.
     var pullRequestsProblem: String?
@@ -107,7 +102,6 @@ final class PoorgitModel {
     private(set) var agentID: String?
     var agent: FfiAgent? { agents?.first { $0.id == agentID } }
     var commitSummary: String = ""
-    var commitDescription: String = ""
     var showTree: Bool = true
     /// How many lanes the commit graph takes, its widest row's at most, so wide histories leave
     /// room for the subjects.
@@ -218,10 +212,8 @@ final class PoorgitModel {
     func commit() {
         let summary = commitSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else { return }
-        let description = commitDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        session?.send(command: .commit(op: .commit(summary: summary, description: description, skipHooks: false)))
+        session?.send(command: .commit(op: .commit(summary: summary, description: "", skipHooks: false)))
         commitSummary = ""
-        commitDescription = ""
     }
 
     /// Shows the file's unstaged changes, or its staged ones if they are all it has.
@@ -239,7 +231,7 @@ final class PoorgitModel {
         session?.send(command: .loadCommitMessage(hash: commit.hash))
         session?.send(command: .loadCommitFiles(hash: commit.hash))
         session?.send(command: .loadCommitLineCounts(hash: commit.hash))
-        showCommitDiff(path: nil)
+        showChanges(path: nil)
     }
 
     /// Selects the commit `hash`, loading every commit first if it isn't among those loaded.
@@ -250,11 +242,6 @@ final class PoorgitModel {
             pendingCommitHash = hash
             loadAllCommits()
         }
-    }
-
-    func selectCommitFile(path: Data?) {
-        guard commitDetail?.selectedPath != path else { return }
-        showCommitDiff(path: path)
     }
 
     func toggleCommitDirectory(path: Data) {
@@ -271,28 +258,28 @@ final class PoorgitModel {
         session?.send(command: .compareBranch(name: name))
     }
 
-    func selectBranchFile(path: Data?) {
-        guard branchDetail?.selectedPath != path else { return }
-        showBranchDiff(path: path)
+    /// The commits that the changes shown are between, once known.
+    private var changes: (parent: String?, hash: String)? {
+        if let commit = commitDetail?.commit {
+            return (commit.parents.first, commit.hash)
+        }
+        if let comparison = branchDetail?.comparison {
+            return (comparison.mergeBase, comparison.tip)
+        }
+        return pullRequestDetail?.range.map { ($0.mergeBase, $0.head) }
     }
 
-    private func showCommitDiff(path: Data?) {
-        guard let commit = commitDetail?.commit else { return }
-        commitDetail?.selectedPath = path
-        showChanges(hash: commit.hash, parent: commit.parents.first, path: path, files: commitDetail?.files)
+    /// Shows the diff of `path`, of the changed files, or of all of them for `nil`.
+    func selectChange(path: Data?) {
+        guard selectedChange != path else { return }
+        showChanges(path: path)
     }
 
-    private func showBranchDiff(path: Data?) {
-        guard let comparison = branchDetail?.comparison else { return }
-        branchDetail?.selectedPath = path
-        showChanges(hash: comparison.tip, parent: comparison.mergeBase, path: path, files: branchDetail?.files)
-    }
-
-    /// Diffs `path` of the files changed from `parent` to `hash`, as the bridge last loaded them,
-    /// or all of them for `nil`.
-    private func showChanges(hash: String, parent: String?, path: Data?, files: FfiCommitFiles?) {
+    private func showChanges(path: Data?) {
+        guard let (parent, hash) = changes else { return }
+        selectedChange = path
         if let path {
-            let title = files?.rows.first { $0.path == path }?.displayPath ?? ""
+            let title = changedFiles?.rows.first { $0.path == path }?.displayPath ?? ""
             showDiff(title: title) { .diffCommitFile(hash: hash, path: path, view: $0) }
         } else {
             showDiff(title: "All changes") { .diffCommit(hash: hash, parent: parent, view: $0) }
@@ -303,7 +290,7 @@ final class PoorgitModel {
         guard let detail = branchDetail, detail.name == branch else { return }
         branchDetail?.comparison = comparison
         branchDetail?.hasNoMain = comparison == nil
-        branchDetail?.files = comparison?.files
+        changedFiles = comparison?.files
         guard let comparison else {
             clearDiff()
             return
@@ -311,10 +298,10 @@ final class PoorgitModel {
         // A refresh compares again, which needs a new diff only if either end moved.
         let previous = detail.comparison
         guard previous?.tip != comparison.tip || previous?.mergeBase != comparison.mergeBase else { return }
-        let path = detail.selectedPath.flatMap { path in
+        let path = selectedChange.flatMap { path in
             comparison.files.rows.contains { $0.path == path } ? path : nil
         }
-        showBranchDiff(path: path)
+        showChanges(path: path)
     }
 
     func readMoreDiff() {
@@ -327,6 +314,8 @@ final class PoorgitModel {
         commitDetail = nil
         branchDetail = nil
         pullRequestDetail = nil
+        changedFiles = nil
+        selectedChange = nil
         replies = [:]
     }
 
@@ -445,17 +434,6 @@ final class PoorgitModel {
         findAgents()
     }
 
-    func selectPullRequestFile(path: Data?) {
-        guard pullRequestDetail?.selectedPath != path else { return }
-        showPullRequestDiff(path: path)
-    }
-
-    private func showPullRequestDiff(path: Data?) {
-        guard let range = pullRequestDetail?.range else { return }
-        pullRequestDetail?.selectedPath = path
-        showChanges(hash: range.head, parent: range.mergeBase, path: path, files: pullRequestDetail?.files)
-    }
-
     func markViewed(path: Data, viewed: Bool) {
         session?.send(command: .markViewed(path: path, viewed: viewed))
     }
@@ -463,9 +441,7 @@ final class PoorgitModel {
     /// Shows the lines that `thread` is on, in the whole diff.
     func goTo(thread: FfiThread) {
         pullRequestDetail?.tab = .files
-        if pullRequestDetail?.selectedPath != nil {
-            showPullRequestDiff(path: nil)
-        }
+        selectChange(path: nil)
         threadWanted = thread.id
         placeThreads(threadRows)
     }
@@ -584,7 +560,7 @@ final class PoorgitModel {
         guard let detail = pullRequestDetail, detail.pullRequest.id == id else { return }
         guard detail.range?.head != head || detail.range?.mergeBase != mergeBase else { return }
         pullRequestDetail?.range = (mergeBase, head)
-        showPullRequestDiff(path: nil)
+        showChanges(path: nil)
     }
 
     fileprivate func apply(_ event: FfiEvent) {
@@ -612,7 +588,7 @@ final class PoorgitModel {
                     session?.send(command: .compareBranch(name: name))
                 } else {
                     selection = nil
-                    branchDetail = nil
+                    closeDetails()
                 }
             }
             if let hash = pendingCommitHash {
@@ -649,14 +625,8 @@ final class PoorgitModel {
             guard commitDetail?.commit.hash == hash else { return }
             commitDetail?.message = message
         case .commitFilesLoaded(let files):
-            if commitDetail?.commit.hash == files.hash {
-                commitDetail?.files = files
-            }
-            if branchDetail?.comparison?.tip == files.hash {
-                branchDetail?.files = files
-            }
-            if pullRequestDetail?.range?.head == files.hash {
-                pullRequestDetail?.files = files
+            if changes?.hash == files.hash {
+                changedFiles = files
             }
         case .branchCompared(let branch, let comparison):
             applyComparison(branch: branch, comparison: comparison)
