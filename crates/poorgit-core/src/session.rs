@@ -62,6 +62,13 @@ pub enum Command {
     LoadAllCommits,
     /// Changes the repository, answered by the event that the `Change` names.
     Change(Change),
+    /// Answers the `question` of an `Event::Asked` with the change to make first, or with `None`
+    /// to do without it, which cancels those waiting that depend on it. Each is to be answered, as
+    /// the changes waiting are held until then.
+    Answer {
+        question: u64,
+        change: Option<Change>,
+    },
     /// Reads the commits `of` a branch or tag, the first `limit` of them unless it is `None`,
     /// answered by `Event::BranchCommitsLoaded`, which gives back `reload`: whether the frontend
     /// is reading them again to refresh what it shows.
@@ -363,7 +370,7 @@ impl Change {
     }
 }
 
-/// Changes that will not be made, as one before them failed.
+/// Changes that will not be made, as one before them failed or was declined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cancelled {
     /// The one that failed, by `Change::action`.
@@ -401,8 +408,12 @@ pub enum Event {
     /// start, by `Change::action`. Told while the queue is locked, so that the latest comes last:
     /// a listener that sends a `Change` before it returns would wait forever.
     QueueChanged(Vec<&'static str>),
+    /// `event` says that a change stopped to ask the user something, and those waiting are held
+    /// until `Command::Answer` answers `question`. With none waiting, `event` comes on its own, and
+    /// is answered with a new change, if at all.
+    Asked { question: u64, event: Box<Event> },
     /// Changes that waited will not be made, nor answered by their own events. Follows the event
-    /// of the change that failed.
+    /// of the change that failed, or the answer that declined it.
     Cancelled(Cancelled),
     /// A change is being made, by `Change::action`, before the git commands that make it. One
     /// that would lose something says so only once it goes ahead.
@@ -675,8 +686,26 @@ impl Event {
         }
     }
 
-    /// Whether it says that a change wasn't made as asked, be it to ask the user something first:
-    /// what was sent after it counted on it either way.
+    /// Whether it says that a change stopped for the user to say how to go ahead, if at all.
+    fn is_question(&self) -> bool {
+        match self {
+            Self::Discarded { result, .. } | Self::StashDone { result, .. } => {
+                matches!(result, Ok(losses) if !losses.is_empty())
+            }
+            Self::BranchDone { result, .. } => {
+                matches!(result, Err(failure) if failure.is_question())
+            }
+            Self::Synced { result, .. } => match result {
+                Err(SyncFailure::Rejected(_) | SyncFailure::Diverged) => true,
+                Err(SyncFailure::Deleting(failure)) => failure.is_question(),
+                Ok(()) | Err(SyncFailure::Failed(_)) => false,
+            },
+            Self::Rebased { result, .. } => matches!(result, Err(RebaseFailure::WouldLose(_))),
+            _ => false,
+        }
+    }
+
+    /// Whether it says that a change wasn't made as asked, be it to ask the user something first.
     fn is_failure(&self) -> bool {
         match self {
             Self::Staged(result) => result.is_err(),
@@ -1063,6 +1092,7 @@ impl Session {
                 self.shared.refresh();
             }
             Command::Change(change) => self.shared.enqueue(change),
+            Command::Answer { question, change } => self.shared.answer(question, change),
             Command::LoadBranchCommits { of, limit, reload } => {
                 self.shared.run(move |shared, repo| {
                     let result = branches::read_commits(repo, &shared.git(), &of, limit);
@@ -1522,6 +1552,20 @@ impl Shared {
         self.make_changes();
     }
 
+    fn answer(self: &Arc<Self>, question: u64, change: Option<Change>) {
+        let cancelled = self.update_queue(|queue| match change {
+            Some(change) => {
+                queue.answer(question, change);
+                None
+            }
+            None => queue.decline(question),
+        });
+        if let Some(cancelled) = cancelled {
+            self.tell(Event::Cancelled(cancelled));
+        }
+        self.make_changes();
+    }
+
     /// Makes the changes waiting, off the runtime's threads, until none may start. The thread that
     /// made one goes on to the next, as quitting waits for threads that run but starts no more.
     fn make_changes(self: &Arc<Self>) {
@@ -1544,10 +1588,23 @@ impl Shared {
     }
 
     /// Makes `change`, and tells the frontend how it went. If it failed, those waiting that depend
-    /// on it are cancelled first, as what the frontend sends once it knows doesn't.
+    /// on it are cancelled first, as what the frontend sends once it knows doesn't. If it asks
+    /// something, those waiting are held instead.
     fn make(self: &Arc<Self>, running: &Running, change: Change) {
         let after = change.action();
         let made = catch_unwind(AssertUnwindSafe(|| self.change(change)));
+        if let Ok(event) = &made
+            && event.is_question()
+            && let Some(question) = self.update_queue(|queue| queue.hold(running, after))
+        {
+            if let Ok(event) = made {
+                self.tell_as(event, |event| Event::Asked {
+                    question,
+                    event: Box::new(event),
+                });
+            }
+            return;
+        }
         let changes = if made.as_ref().map_or(true, Event::is_failure) {
             self.update_queue(|queue| queue.cancel_after(running))
         } else {
@@ -1921,9 +1978,14 @@ impl Shared {
 
     /// Tells the frontend `event`, then what the repository has become if it changed.
     fn tell(self: &Arc<Self>, event: Event) {
+        self.tell_as(event, |event| event);
+    }
+
+    /// As `tell`, with `event` told as `wrap` gives it.
+    fn tell_as(self: &Arc<Self>, event: Event, wrap: impl FnOnce(Event) -> Event) {
         lock(&self.workflow).saw(&event);
         let changed = event.changed_repository();
-        (self.on_event)(event);
+        (self.on_event)(wrap(event));
         if changed {
             self.refresh();
         }
@@ -3269,18 +3331,109 @@ mod tests {
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
         session.send(pull("main"));
         until_exists(&dir.path().join("fetching")).await?;
-        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
-            "gone".into(),
-        ))));
+        session.send(Command::Change(Change::Branch(BranchOp::Create {
+            name: "other".into(),
+            base: None,
+        })));
         session.send(commit("on the other branch"));
         std::fs::write(dir.path().join("go"), "")?;
 
         assert_eq!(
             outcomes(&mut events, 3).await?,
-            ["done", "failed", "Checkout branch cancelled Commit"]
+            ["done", "failed", "Create branch cancelled Commit"]
         );
         let subject = git(dir.path(), &["log", "-1", "--format=%s"])?;
         assert_eq!(subject.trim(), "new");
+        Ok(())
+    }
+
+    /// A repository on `main` with a change to `file` in the way of checking out `other`, and a
+    /// session of it where that checkout asks about it, with a commit and a tag waiting.
+    async fn asked_about_a_checkout()
+    -> Result<(tempfile::TempDir, Session, UnboundedReceiver<Event>, u64)> {
+        let (_remote, dir) = behind_its_remote()?;
+        let write = |content: &str| std::fs::write(dir.path().join("file"), content);
+        write("one\n")?;
+        git(dir.path(), &["add", "file"])?;
+        git(dir.path(), &["commit", "-qm", "on main"])?;
+        git(dir.path(), &["checkout", "-q", "other"])?;
+        write("other\n")?;
+        git(dir.path(), &["add", "file"])?;
+        git(dir.path(), &["commit", "-qm", "on other"])?;
+        git(dir.path(), &["checkout", "-q", "main"])?;
+        write("changed\n")?;
+        std::fs::write(dir.path().join("staged"), "staged\n")?;
+        git(dir.path(), &["add", "staged"])?;
+        hold_fetches(dir.path())?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(create_tag("first"));
+        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+            "other".into(),
+        ))));
+        session.send(commit("meant for the other branch"));
+        session.send(create_tag("v1"));
+        std::fs::write(dir.path().join("go"), "")?;
+        loop {
+            if let Event::Asked { question, event } = next(&mut events).await? {
+                assert!(
+                    matches!(
+                        *event,
+                        Event::BranchDone {
+                            result: Err(BranchFailure::ChangesInTheWay { .. }),
+                            ..
+                        }
+                    ),
+                    "{event:?}"
+                );
+                return Ok((dir, session, events, question));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn makes_an_answer_before_what_waited_for_it() -> Result<()> {
+        let (dir, session, mut events, question) = asked_about_a_checkout().await?;
+        let main = git(dir.path(), &["rev-parse", "main"])?;
+        session.send(Command::Answer {
+            question,
+            change: Some(Change::Branch(BranchOp::Create {
+                name: "new".into(),
+                base: None,
+            })),
+        });
+        assert_eq!(outcomes(&mut events, 3).await?, ["done", "done", "done"]);
+        assert_eq!(head(&dir)?, "new");
+        assert_eq!(git(dir.path(), &["rev-parse", "main"])?, main);
+        assert_eq!(git(dir.path(), &["tag", "--points-at", "new"])?, "v1\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn goes_on_once_a_question_is_declined() -> Result<()> {
+        let (dir, session, mut events, question) = asked_about_a_checkout().await?;
+        let main = git(dir.path(), &["rev-parse", "main"])?;
+        session.send(Command::Answer {
+            question,
+            change: None,
+        });
+        assert_eq!(
+            outcomes(&mut events, 2).await?,
+            ["Checkout branch cancelled Commit", "done"]
+        );
+        assert_eq!(git(dir.path(), &["rev-parse", "main"])?, main);
+        assert_eq!(git(dir.path(), &["tag"])?, "first\nv1\n");
+        Ok(())
+    }
+
+    #[test]
+    fn quits_without_an_answer() -> Result<()> {
+        let runtime = tokio::runtime::Runtime::new()?;
+        let (dir, session, ..) = runtime.block_on(asked_about_a_checkout())?;
+        drop(session);
+        drop(runtime);
+        assert_eq!(git(dir.path(), &["tag"])?, "first\n");
         Ok(())
     }
 

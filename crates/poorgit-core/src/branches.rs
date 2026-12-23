@@ -94,6 +94,13 @@ pub enum BranchFailure {
     Failed(String),
 }
 
+impl BranchFailure {
+    /// Whether the user can say to go ahead some other way.
+    pub(crate) fn is_question(&self) -> bool {
+        !matches!(self, Self::Failed(_))
+    }
+}
+
 impl From<anyhow::Error> for BranchFailure {
     fn from(error: anyhow::Error) -> Self {
         Self::Failed(error_text(error))

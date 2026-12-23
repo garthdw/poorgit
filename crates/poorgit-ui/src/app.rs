@@ -994,6 +994,34 @@ impl Effect {
     }
 }
 
+/// What the changes waiting are held for.
+#[derive(Debug)]
+struct Question {
+    id: u64,
+    /// The popup that asks it, which closes as it is answered.
+    popup: Popup,
+}
+
+impl Question {
+    fn is_asked_by(&self, popup: &Popup) -> bool {
+        match (popup, &self.popup) {
+            // What is selected in it changes.
+            (Popup::Menu(menu), Popup::Menu(asking)) => menu.title == asking.title,
+            (popup, asking) => popup == asking,
+        }
+    }
+
+    fn waits_as(&self, waiting: &Waiting) -> bool {
+        match waiting {
+            Waiting::Popup(popup) => self.is_asked_by(popup),
+            Waiting::Losing { then, .. } => {
+                matches!(&self.popup, Popup::Confirm { then: asking, .. } if asking == &**then)
+            }
+            Waiting::Plan(_) => false,
+        }
+    }
+}
+
 /// What opens once the popup in use is closed.
 #[derive(Debug, PartialEq, Eq)]
 enum Waiting {
@@ -1087,6 +1115,9 @@ pub struct App {
     pub parent_repos: Vec<PathBuf>,
     /// The status of the fetch, pull or push under way.
     syncing: Option<u64>,
+    /// The question of the event being handled, until a popup is to ask it.
+    asked: Option<u64>,
+    questions: Vec<Question>,
     /// The most commits the last refresh read, or `None` once refreshes read them all.
     commit_limit: Option<usize>,
     pub focused: Panel,
@@ -1203,6 +1234,8 @@ impl App {
             submodules: Listed::default(),
             parent_repos: Vec::new(),
             syncing: None,
+            asked: None,
+            questions: Vec::new(),
             commit_limit: None,
             focused: Panel::Files,
             main_focused: false,
@@ -1289,6 +1322,7 @@ impl App {
         let unexpected = std::mem::take(&mut self.popup_arrived) && !typed && !self.is_expected();
         let free = self.popup.is_none();
         effects.extend(self.open_waiting());
+        self.answer_questions(&mut effects, typed);
         if unexpected || (free && self.popup.is_some()) {
             self.popups_opened += 1;
             effects.push(Effect::GiveTimeToRead(self.popups_opened));
@@ -1339,8 +1373,45 @@ impl App {
         self.show_selected_diff()
     }
 
+    /// Answers the questions whose popups have closed: with the change among `effects`, if it was
+    /// `typed`, or else by doing without. Each must be, as the changes waiting are held until then.
+    fn answer_questions(&mut self, effects: &mut Vec<Effect>, typed: bool) {
+        let (popup, waiting) = (&self.popup, &self.waiting);
+        let closed = self.questions.extract_if(.., |question| {
+            !popup
+                .as_ref()
+                .is_some_and(|popup| question.is_asked_by(popup))
+                && !waiting.iter().any(|waiting| question.waits_as(waiting))
+        });
+        for question in closed.map(|question| question.id).chain(self.asked.take()) {
+            let answer = effects.iter_mut().find_map(|effect| match effect {
+                Effect::Core(command @ Command::Change(_)) if typed => Some(command),
+                _ => None,
+            });
+            match answer {
+                Some(command) => {
+                    let sent = std::mem::replace(command, Command::Refresh);
+                    if let Command::Change(change) = sent {
+                        *command = Command::Answer {
+                            question,
+                            change: Some(change),
+                        };
+                    }
+                }
+                None => effects.push(Effect::Core(Command::Answer {
+                    question,
+                    change: None,
+                })),
+            }
+        }
+    }
+
     fn handle(&mut self, message: Message) -> Vec<Effect> {
         match message {
+            Message::Core(Event::Asked { question, event }) => {
+                self.asked = Some(question);
+                return self.handle(Message::Core(*event));
+            }
             Message::Key(key) => return self.key(&key),
             Message::Resize { width, height } => {
                 self.width = width;
@@ -6030,11 +6101,20 @@ impl App {
 
     /// Opens `popup`, once the one in use, if any, is closed.
     fn open(&mut self, popup: Popup) {
+        self.asks_with(&popup);
         if !self.in_use() {
             self.show(popup);
             self.popup_arrived = self.popup.is_some();
         } else if self.popup.as_ref() != Some(&popup) {
             self.wait(Waiting::Popup(Box::new(popup)));
+        }
+    }
+
+    /// Has `popup` ask the question of the event being handled, if it has one.
+    fn asks_with(&mut self, popup: &Popup) {
+        if let Some(id) = self.asked.take() {
+            let popup = popup.clone();
+            self.questions.push(Question { id, popup });
         }
     }
 
@@ -7791,6 +7871,7 @@ impl App {
     /// Asks before `then` loses what it does.
     fn confirm_losing(&mut self, then: Confirmed) {
         if self.in_use() {
+            self.asks_with(&losing_popup(then.clone()));
             let head = self.head.clone();
             let then = Box::new(then);
             self.wait(Waiting::Losing { then, head });
@@ -16645,6 +16726,105 @@ diff --git a/file1 b/file1
             "without asking"
         );
         assert_eq!(app.commit_once_staged, Some(Commit::InEditor));
+    }
+
+    fn asked(event: Event) -> Message {
+        Message::Core(Event::Asked {
+            question: 7,
+            event: Box::new(event),
+        })
+    }
+
+    fn answer(change: Option<Change>) -> Effect {
+        Effect::Core(Command::Answer {
+            question: 7,
+            change,
+        })
+    }
+
+    fn branch_not_found() -> Message {
+        asked(Event::BranchDone {
+            op: BranchOp::Checkout("new".into()),
+            result: Err(BranchFailure::NotFound),
+        })
+    }
+
+    #[test]
+    fn answers_the_question_that_a_popup_asks() {
+        let mut app = app_with_branches();
+        assert_eq!(app.update(branch_not_found()), [Effect::GiveTimeToRead(1)]);
+        app.update(Message::PopupRead(1));
+        assert_eq!(key(&mut app, "x"), [], "still asked");
+        let base = app.branches.selected().and_then(Branch::revision);
+        let create = Change::Branch(BranchOp::Create {
+            name: "new".into(),
+            base,
+        });
+        assert_eq!(key(&mut app, "<enter>"), [answer(Some(create))]);
+        assert_eq!(key(&mut app, "<esc>"), [], "answered once");
+    }
+
+    #[test]
+    fn declines_a_question_whose_popup_closes_without_an_answer() {
+        let mut app = app_with_branches();
+        app.update(branch_not_found());
+        app.update(Message::PopupRead(1));
+        assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
+
+        let diverged = asked(Event::Synced {
+            op: SyncOp::Pull {
+                branch: "main".into(),
+                upstream: None,
+                reconcile: None,
+            },
+            result: Err(SyncFailure::Diverged),
+        });
+        app.update(diverged);
+        app.update(Message::PopupRead(2));
+        assert_eq!(
+            key(&mut app, "j"),
+            [],
+            "a menu still asks with another item"
+        );
+        assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
+    }
+
+    #[test]
+    fn asks_a_question_once_the_popup_in_use_is_closed() {
+        let mut app = app_with_branches();
+        app.alert("something else".into());
+        let losing = Event::StashDone {
+            op: StashOp::Apply("hash".into()),
+            result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),
+        };
+        assert_eq!(app.update(asked(losing)), [Effect::GiveTimeToRead(1)]);
+        app.update(Message::PopupRead(1));
+        assert_eq!(key(&mut app, "<esc>"), [Effect::GiveTimeToRead(2)]);
+        app.update(Message::PopupRead(2));
+        assert!(matches!(
+            &key(&mut app, "<enter>")[..],
+            [Effect::Core(Command::Answer {
+                question: 7,
+                change: Some(Change::Stash { .. })
+            })]
+        ));
+    }
+
+    #[test]
+    fn declines_a_question_that_it_does_not_ask() {
+        let mut app = app_with_branches();
+        let gone = asked(Event::Synced {
+            op: SyncOp::Push {
+                branch: "gone".into(),
+                lease: None,
+                target: PushTarget::New(NewUpstream {
+                    remote: "origin".into(),
+                    branch: "gone".into(),
+                }),
+            },
+            result: Err(SyncFailure::Diverged),
+        });
+        assert_eq!(app.update(gone), [answer(None)]);
     }
 
     #[test]
