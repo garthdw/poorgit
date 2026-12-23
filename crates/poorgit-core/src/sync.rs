@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use anyhow::Result;
-use poorgit_git::{Diverged, Head, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo};
+use poorgit_git::{Diverged, Head, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo, Stopper};
 
 use crate::branches::{BranchDeletion, BranchFailure, check_deletion, delete_branches};
 use crate::{error_text, lock};
@@ -40,6 +40,8 @@ pub enum TagOp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncFailure {
     Failed(String),
+    /// The user stopped it.
+    Stopped,
     /// Deleting the local branches would lose what wasn't accepted.
     Deleting(BranchFailure),
     /// A push would replace this.
@@ -98,13 +100,24 @@ impl SyncOp {
                 | Self::DeleteBranches(_)
         )
     }
+
+    /// Whether it can be stopped halfway. The others could leave a merge half done, or only some
+    /// of the branches changed.
+    pub fn can_be_stopped(&self) -> bool {
+        matches!(
+            self,
+            Self::Fetch | Self::FetchRemote(_) | Self::Push { .. } | Self::PushTag { .. }
+        )
+    }
 }
 
-/// Runs `op`, asking `ask` for whatever credentials git asks for.
+/// Runs `op`, asking `ask` for whatever credentials git asks for. `stopper` stops one that
+/// `can_be_stopped`.
 pub fn sync(
     repo: &Mutex<Repo>,
     op: &SyncOp,
     fetch_all: bool,
+    stopper: &Stopper,
     mut ask: impl FnMut(poorgit_git::Credential) -> Option<String>,
 ) -> Result<(), SyncFailure> {
     // The repository is held only to make the command: a question for credentials can take as
@@ -139,7 +152,7 @@ pub fn sync(
             } => {
                 let push = locked.push(branch, lease.as_ref(), target)?;
                 drop(locked);
-                return match push.run(ask)? {
+                return match push.run(stopper, ask)? {
                     Some(tip) => Err(SyncFailure::Rejected(tip)),
                     None => Ok(()),
                 };
@@ -175,7 +188,7 @@ pub fn sync(
             }
         }
     };
-    let printed = command.run_with_credentials(ask);
+    let printed = command.run_stoppable(stopper, ask);
     if let SyncOp::Pull { .. } = op {
         return Ok(lock(repo).pulled(printed)?);
     }
@@ -269,11 +282,16 @@ mod tests {
         let remote_branches = || git(upstream.path(), &["branch", "--format=%(refname:short)"]);
 
         assert_eq!(
-            sync(&repo, &deletion(false), false, |_| None),
+            sync(&repo, &deletion(false), false, &Stopper::default(), |_| {
+                None
+            }),
             Err(SyncFailure::Deleting(BranchFailure::NotMerged))
         );
         assert_eq!(remote_branches()?, "feature\nmain\n");
-        assert_eq!(sync(&repo, &deletion(true), false, |_| None), Ok(()));
+        assert_eq!(
+            sync(&repo, &deletion(true), false, &Stopper::default(), |_| None),
+            Ok(())
+        );
         assert_eq!(remote_branches()?, "main\n");
         assert_eq!(git(path, &["branch", "--list", "feature"])?, "");
         Ok(())

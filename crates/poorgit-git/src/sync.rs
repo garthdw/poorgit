@@ -145,12 +145,13 @@ pub struct Push {
 
 impl Push {
     /// Pushes, giving what a forced push would replace if it is rejected for being there and only
-    /// the remote can say so.
+    /// the remote can say so. Fails if `stopper` stops it.
     pub fn run(
         &self,
+        stopper: &Stopper,
         mut ask: impl FnMut(Credential) -> Option<String>,
     ) -> Result<Option<RemoteTip>> {
-        let Err(rejected) = self.command.run_with_credentials(&mut ask) else {
+        let Err(rejected) = self.command.run_stoppable(stopper, &mut ask) else {
             return Ok(None);
         };
         let message = rejected.to_string();
@@ -161,7 +162,7 @@ impl Push {
         let Some((of, command)) = self.find_tip.as_ref().filter(|_| diverged) else {
             return Err(rejected);
         };
-        let Ok(listed) = command.run_with_credentials(&mut ask) else {
+        let Ok(listed) = command.run_stoppable(stopper, &mut ask) else {
             return Err(rejected);
         };
         let tip = listed.lines().find_map(|line| {

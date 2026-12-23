@@ -1,10 +1,10 @@
 //! The order in which changes to a repository start, which may run at once, which are cancelled when
-//! one fails, and how all wait while one asks the user something.
+//! one fails or is cancelled, and how all wait while one asks the user something.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use poorgit_git::{Reset, undo};
+use poorgit_git::{Reset, Stopper, undo};
 
 use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
@@ -262,10 +262,18 @@ impl Touched {
 
 /// A change that was sent, numbered to tell it from others just like it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SentChange {
-    pub(crate) id: u64,
+pub struct SentChange {
+    pub id: u64,
     /// Behind an `Arc`, as one can hold all that is typed into a file.
-    pub(crate) change: Arc<Change>,
+    pub change: Arc<Change>,
+}
+
+/// The changes sent that aren't done.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Unfinished {
+    pub running: Vec<SentChange>,
+    /// Those that can't start yet, in the order they will.
+    pub waiting: Vec<SentChange>,
 }
 
 impl SentChange {
@@ -278,6 +286,7 @@ impl SentChange {
 #[derive(Debug, Clone)]
 pub(crate) struct Running {
     pub(crate) sent: SentChange,
+    pub(crate) stopper: Arc<Stopper>,
     touched: Touched,
     /// What was checked out as it started.
     checked_out: Branches,
@@ -287,7 +296,7 @@ pub(crate) struct Running {
 #[derive(Debug, Default)]
 pub(crate) struct Queue {
     waiting: VecDeque<SentChange>,
-    running: Vec<SentChange>,
+    running: Vec<Running>,
     /// The ids of those of `running` that are made, and whose answers are being told.
     made: Vec<u64>,
     /// How many were sent, to number the next.
@@ -324,38 +333,31 @@ impl Queue {
     /// `finish`. None goes ahead of it: a commit that overtook a queued push would be pushed with
     /// it. `checked_out` reads what is checked out.
     pub(crate) fn start(&mut self, checked_out: impl FnOnce() -> Branches) -> Option<Running> {
-        if !self.may_start(self.waiting.front()?, &self.running) {
+        if !self.may_start(
+            self.waiting.front()?,
+            self.running.iter().map(|it| &it.sent),
+        ) {
             return None;
         }
         let sent = self.waiting.pop_front()?;
-        self.running.push(sent.clone());
         let checked_out = checked_out();
         let touched = Touched::by(&sent.change, &checked_out);
         self.checked_out = checked_out.clone().after(&sent.change);
-        Some(Running {
+        let running = Running {
             sent,
+            stopper: Arc::default(),
             touched,
             checked_out,
-        })
+        };
+        self.running.push(running.clone());
+        Some(running)
     }
 
     /// Takes out the changes waiting that share the working tree or a branch with `failed`, or
     /// with one taken out before them: a push is to go with its commit, even if it was the stage
     /// before both that failed.
     pub(crate) fn cancel_after(&mut self, failed: &Running) -> Vec<Change> {
-        let mut touched = failed.touched.clone();
-        let mut checked_out = self.checked_out.clone();
-        let mut cancelled = Vec::new();
-        for sent in std::mem::take(&mut self.waiting) {
-            let touches = Touched::by(&sent.change, &checked_out);
-            checked_out = checked_out.after(&sent.change);
-            if touches.overlaps(&touched) {
-                touched.add(touches);
-                cancelled.push(Arc::unwrap_or_clone(sent.change));
-            } else {
-                self.waiting.push_back(sent);
-            }
-        }
+        let cancelled = self.take_out(None, failed.touched.clone());
         // One beside a remote's may have checked out another branch since it started.
         if failed.sent.lane() != Lane::Remote {
             self.checked_out.clone_from(&failed.checked_out);
@@ -363,20 +365,56 @@ impl Queue {
         cancelled
     }
 
-    /// The changes that can't start yet, in the order they will.
-    pub(crate) fn waiting(&self) -> Vec<Change> {
-        let mut running = self.running.clone();
-        running.retain(|sent| !self.made.contains(&sent.id));
-        let starting = (self.waiting.front()).is_some_and(|first| self.may_start(first, &running));
-        self.waiting
-            .iter()
-            .skip(usize::from(starting))
-            .map(|sent| Change::clone(&sent.change))
-            .collect()
+    /// Takes out the change numbered `id`, if it waits, then those waiting that `cancel_after`
+    /// would had it failed. One that is running is stopped instead, if it can be, and its own event
+    /// says so.
+    pub(crate) fn cancel(&mut self, id: u64) -> Vec<Change> {
+        let running = self.running.iter().find(|running| running.sent.id == id);
+        if let Some(Running { sent, stopper, .. }) = running
+            && sent.change.can_be_stopped()
+        {
+            stopper.stop();
+        }
+        self.take_out(Some(id), Touched::default())
     }
 
-    fn may_start(&self, sent: &SentChange, running: &[SentChange]) -> bool {
-        let running: Vec<_> = running.iter().map(SentChange::lane).collect();
+    /// Takes out the change waiting that `id` numbers, if any, and those that share the working
+    /// tree or a branch with `touched` or with one taken out before them.
+    fn take_out(&mut self, id: Option<u64>, mut touched: Touched) -> Vec<Change> {
+        let mut checked_out = self.checked_out.clone();
+        let mut taken_out = Vec::new();
+        for sent in std::mem::take(&mut self.waiting) {
+            let touches = Touched::by(&sent.change, &checked_out);
+            checked_out = checked_out.after(&sent.change);
+            if id == Some(sent.id) || touches.overlaps(&touched) {
+                touched.add(touches);
+                taken_out.push(Arc::unwrap_or_clone(sent.change));
+            } else {
+                self.waiting.push_back(sent);
+            }
+        }
+        taken_out
+    }
+
+    /// The changes that aren't made yet, one about to start being as good as running.
+    pub(crate) fn unfinished(&self) -> Unfinished {
+        let mut running: Vec<_> = (self.running.iter())
+            .map(|running| running.sent.clone())
+            .filter(|sent| !self.made.contains(&sent.id))
+            .collect();
+        let mut waiting: Vec<_> = self.waiting.iter().cloned().collect();
+        if (waiting.first()).is_some_and(|first| self.may_start(first, &running)) {
+            running.push(waiting.remove(0));
+        }
+        Unfinished { running, waiting }
+    }
+
+    fn may_start<'sent>(
+        &self,
+        sent: &SentChange,
+        running: impl IntoIterator<Item = &'sent SentChange>,
+    ) -> bool {
+        let running: Vec<_> = running.into_iter().map(SentChange::lane).collect();
         self.asking.is_empty() && sent.lane().may_join(&running)
     }
 
@@ -421,12 +459,14 @@ impl Queue {
         let changes = self.cancel_after(&running);
         (!changes.is_empty()).then(|| Cancelled {
             after: running.sent.change.name(),
+            by_user: false,
             changes,
         })
     }
 
     pub(crate) fn finish(&mut self, done: &Running) {
-        self.running.retain(|running| running.id != done.sent.id);
+        self.running
+            .retain(|running| running.sent.id != done.sent.id);
         self.made.retain(|made| *made != done.sent.id);
     }
 }
@@ -462,7 +502,9 @@ mod tests {
     }
 
     fn waiting(queue: &Queue) -> Vec<&'static str> {
-        queue.waiting().iter().map(Change::action).collect()
+        (queue.unfinished().waiting.iter())
+            .map(|sent| sent.change.action())
+            .collect()
     }
 
     /// The lanes of the changes that start one after the other without any finishing.
@@ -513,7 +555,7 @@ mod tests {
         queue.finish(&remote);
         assert_eq!(waiting(&queue), ["Fast forward branch"]);
         queue.finish(&local);
-        assert!(queue.waiting().is_empty());
+        assert!(waiting(&queue).is_empty());
     }
 
     #[test]
@@ -523,7 +565,7 @@ mod tests {
         let running = start(&mut queue).expect("nothing runs");
         assert_eq!(waiting(&queue), ["Stage all files"]);
         queue.made(&running);
-        assert!(queue.waiting().is_empty());
+        assert!(waiting(&queue).is_empty());
         assert!(start(&mut queue).is_none());
         queue.finish(&running);
         assert_eq!(started(&mut queue), [Local]);
@@ -635,6 +677,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cancels_one_chosen_with_what_depends_on_it() {
+        let mut queue = Queue::default();
+        let changes = [
+            Change::Sync(SyncOp::Fetch),
+            push("main"),
+            checkout("other"),
+            Change::Commit(CommitOp::Amend),
+            push("other"),
+            push("main"),
+        ];
+        for change in changes.clone() {
+            queue.push(change);
+        }
+        let fetching = start(&mut queue).expect("nothing runs");
+        let id = |queue: &Queue, index: usize| queue.waiting[index].id;
+        let checkout = id(&queue, 1);
+        assert_eq!(queue.cancel(checkout), changes[2..5]);
+        assert_eq!(queue.cancel(checkout), [], "no longer there");
+        assert_eq!(waiting(&queue), ["Push", "Push"]);
+        let last = id(&queue, 1);
+        assert_eq!(queue.cancel(last), changes[5..]);
+        assert_eq!(waiting(&queue), ["Push"]);
+
+        assert!(!fetching.stopper.is_stopped());
+        assert_eq!(queue.cancel(fetching.sent.id), []);
+        assert!(fetching.stopper.is_stopped());
+    }
+
+    #[test]
+    fn stops_no_commit_that_runs() {
+        let mut queue = Queue::default();
+        queue.push(Change::Commit(CommitOp::Amend));
+        let committing = start(&mut queue).expect("nothing runs");
+        assert_eq!(queue.cancel(committing.sent.id), []);
+        assert!(!committing.stopper.is_stopped());
+    }
+
     fn stash(op: fn(String) -> StashOp) -> Change {
         Change::Stash {
             op: op("hash".into()),
@@ -672,6 +752,7 @@ mod tests {
             queue.decline(question),
             Some(Cancelled {
                 after: "Checkout branch other".into(),
+                by_user: false,
                 changes: vec![Change::Commit(CommitOp::Amend), push("other")],
             })
         );

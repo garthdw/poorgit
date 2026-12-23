@@ -1749,7 +1749,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             })
         }
         Event::Cancelled(cancelled) => Some(FfiEvent::Cancelled {
-            message: cancelled.message(),
+            message: cancelled.message()?,
             cancels_commit: (cancelled.changes.iter())
                 .any(|change| matches!(change, Change::Commit(_))),
         }),

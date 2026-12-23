@@ -93,6 +93,8 @@ pub struct UniversalKeys {
     pub cycle_diff_renderers_reverse: Keybinding,
     /// Opens the command log's menu.
     pub extras_menu: Keybinding,
+    /// Opens the menu of the changes that are running and queued, to cancel one.
+    pub queue_menu: Keybinding,
     pub increase_context_in_diff_view: Keybinding,
     pub decrease_context_in_diff_view: Keybinding,
     pub toggle_whitespace_in_diff_view: Keybinding,
@@ -184,6 +186,7 @@ impl UniversalKeys {
             cycle_diff_renderers: keys(&["|"]),
             cycle_diff_renderers_reverse: keys(&["\\"]),
             extras_menu: keys(&["@"]),
+            queue_menu: keys(&["&"]),
             increase_context_in_diff_view: keys(&["}"]),
             decrease_context_in_diff_view: keys(&["{"]),
             toggle_whitespace_in_diff_view: keys(&["<ctrl+w>"]),

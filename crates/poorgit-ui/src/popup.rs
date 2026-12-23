@@ -218,6 +218,11 @@ pub enum Chosen {
     },
     /// Says why it can't be done.
     Refused(String),
+    /// Cancels the change with this `SentChange::id`, called `name`.
+    CancelChange {
+        id: u64,
+        name: String,
+    },
     /// Asks for text, titled `title`, for `then`.
     Prompt {
         title: String,

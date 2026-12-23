@@ -34,6 +34,7 @@ pub use poorgit_filetree::{FileTree, Layout, Node, Options as TreeOptions};
 pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
+pub use queue::{SentChange, Unfinished};
 pub use rebase::{AmendTarget, IntoBranch, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 pub use render::ConsumersRequest;

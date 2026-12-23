@@ -1647,6 +1647,10 @@
           "deprecationMessage": "A lazygit setting that poorgit skips.",
           "description": "A lazygit setting that poorgit skips."
         },
+        "queueMenu": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of the changes that are running and queued, to cancel one."
+        },
         "quit": {
           "$ref": "#/$defs/Keybinding"
         },

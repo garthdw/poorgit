@@ -986,6 +986,10 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), terminal_requests.recv()).await
         });
         assert!(matches!(asked, Ok(Some(_))), "{asked:?}");
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok((_, Message::Core(CoreEvent::QueueChanged(_))))
+        ));
         let started = receiver.try_recv();
         assert!(
             matches!(
@@ -1276,7 +1280,14 @@ mod tests {
             let message = loop {
                 let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
                 match message.await?.context("the runner went away")? {
-                    (_, Message::Core(CoreEvent::Refreshed(_) | CoreEvent::Started(_))) => {}
+                    (
+                        _,
+                        Message::Core(
+                            CoreEvent::Refreshed(_)
+                            | CoreEvent::Started(_)
+                            | CoreEvent::QueueChanged(_),
+                        ),
+                    ) => {}
                     (_, message) => break message,
                 }
             };
