@@ -59,8 +59,8 @@ final class PoorgitModel {
     var diffLoading: Bool { !diffDone && diffRows.count < diffRowsWanted }
     /// The names of the renderers to choose from, besides git's own diff.
     private(set) var renderers: [String] = []
-    /// Whether a renderer gives an order to read files in.
-    private(set) var canOrderFiles = false
+    /// The ways to lay out files: by dependency too if a renderer gives an order to read them in.
+    private(set) var layouts: [Layout] = [.tree, .flat]
     /// The index of the one that draws diffs, or `nil` for git's own, which the app styles.
     private(set) var renderer: Int?
     /// Where the pull request's threads are in the diff shown.
@@ -97,7 +97,6 @@ final class PoorgitModel {
     private(set) var agentID: String?
     var agent: FfiAgent? { agents?.first { $0.id == agentID } }
     var commitSummary: String = ""
-    var showTree: Bool = true
     /// How many lanes the commit graph takes, its widest row's at most, so wide histories leave
     /// room for the subjects.
     private(set) var graphLanes = 1
@@ -136,7 +135,9 @@ final class PoorgitModel {
             )
             self.session = session
             renderers = session.renderers()
-            canOrderFiles = session.canOrderFiles()
+            if session.canOrderFiles() {
+                layouts.append(.ordered)
+            }
             renderer = renderers.isEmpty ? nil : 0
             session.send(command: .refresh)
         } catch {
@@ -169,9 +170,9 @@ final class PoorgitModel {
         session?.send(command: .stageAll)
     }
 
-    func toggleTreeView() {
-        showTree.toggle()
-        session?.send(command: .toggleTreeView)
+    /// Lays out the files with uncommitted changes.
+    func layOutFiles(_ layout: Layout) {
+        session?.send(command: .layOutFiles(layout: layout))
     }
 
     /// Lays out the files of the commit, branch or pull request shown, and of those shown next.

@@ -89,3 +89,21 @@ extension View {
             .padding(.bottom, 8)
     }
 }
+
+extension Layout {
+    var name: String {
+        switch self {
+        case .tree: "Tree"
+        case .flat: "List"
+        case .ordered: "By dependency"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .tree: "list.bullet.indent"
+        case .flat: "list.bullet"
+        case .ordered: "arrow.triangle.branch"
+        }
+    }
+}

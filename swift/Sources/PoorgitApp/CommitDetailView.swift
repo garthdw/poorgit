@@ -192,22 +192,17 @@ struct CommitFilesView: View {
                 model.layOutCommitFiles(layout)
             }
         )) {
-            layoutLabel("Tree", "list.bullet.indent").tag(Layout.tree)
-            layoutLabel("List", "list.bullet").tag(Layout.flat)
-            if model.canOrderFiles {
-                layoutLabel("By dependency", "arrow.triangle.branch").tag(Layout.ordered)
+            ForEach(model.layouts, id: \.self) { layout in
+                Image(systemName: layout.symbol)
+                    .accessibilityLabel(layout.name)
+                    .help(layout.name)
+                    .tag(layout)
             }
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         .controlSize(.small)
         .fixedSize()
-    }
-
-    private func layoutLabel(_ name: String, _ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .accessibilityLabel(name)
-            .help(name)
     }
 
     /// The directory of a file in a list, whose name is its whole path.

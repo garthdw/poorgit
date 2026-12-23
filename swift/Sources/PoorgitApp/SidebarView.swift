@@ -66,12 +66,7 @@ struct SidebarView: View {
                     isExpanded: $workExpanded
                 ) {
                     if workTab == .changes {
-                        Button(action: model.toggleTreeView) {
-                            Image(systemName: model.showTree ? "list.bullet.indent" : "list.bullet")
-                        }
-                        .buttonStyle(.borderless)
-                        .help(model.showTree ? "Show as a list" : "Show as a tree")
-                        .accessibilityLabel(model.showTree ? "Show as a list" : "Show as a tree")
+                        layoutButton(snapshot.files.layout)
                         Button("Stage All", action: model.stageAll)
                             .controlSize(.small)
                     }
@@ -147,6 +142,20 @@ struct SidebarView: View {
                 model.checkoutBranch(name: name)
             }
         }
+    }
+
+    /// Steps through the layouts, as the header has no room for a button for each.
+    private func layoutButton(_ layout: Layout) -> some View {
+        let index = model.layouts.firstIndex(of: layout) ?? 0
+        let next = model.layouts[(index + 1) % model.layouts.count]
+        return Button {
+            model.layOutFiles(next)
+        } label: {
+            Image(systemName: layout.symbol)
+        }
+        .buttonStyle(.borderless)
+        .help("Layout: \(layout.name). Click for \(next.name)")
+        .accessibilityLabel("Layout: \(layout.name)")
     }
 
     private var pullRequestsTitle: String {
