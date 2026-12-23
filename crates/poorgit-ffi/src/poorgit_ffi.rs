@@ -2000,8 +2000,8 @@ fn project_files(tree: &FileTree) -> FfiFiles {
                 staged_status,
                 unstaged_status,
                 is_conflicted: file.is_some_and(|entry| entry.has_merge_conflicts()),
-                has_staged_changes: file.is_some_and(|entry| entry.has_staged_changes()),
-                has_unstaged_changes: file.is_some_and(|entry| entry.has_unstaged_changes()),
+                has_staged_changes: node.files().any(File::has_staged_changes),
+                has_unstaged_changes: node.files().any(File::has_unstaged_changes),
             }
         })
         .collect();
@@ -2327,6 +2327,19 @@ mod tests {
         drop(session);
         assert!(closing.elapsed() < Duration::from_secs(2));
         Ok(())
+    }
+
+    #[test]
+    fn says_which_changes_a_directory_has() {
+        let sides = |files| {
+            let rows = project_files(&tree(files)).rows;
+            let directory = rows.iter().find(|row| row.is_dir);
+            directory.map(|row| (row.has_staged_changes, row.has_unstaged_changes))
+        };
+        let sides = |a, b| sides(vec![file(a, "dir/a"), file(b, "dir/b")]);
+        assert_eq!(sides(b"M ", b"A "), Some((true, false)));
+        assert_eq!(sides(b" M", b"??"), Some((false, true)));
+        assert_eq!(sides(b"M ", b"??"), Some((true, true)));
     }
 
     fn file(status: &[u8; 2], path: &str) -> File {
