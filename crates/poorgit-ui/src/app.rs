@@ -4394,11 +4394,16 @@ impl App {
         };
         let next = files.select_unviewed_after(&path, height);
         let mut effects = marked.map_or_else(Vec::new, |marked| self.send_marked(marked));
-        effects.extend(match next {
-            Ok(()) => self.show_selected_diff(),
-            Err(none) => self.refuse(none),
-        });
+        effects.extend(self.show_unviewed(next));
         effects
+    }
+
+    /// Shows the diff of the file to view next, or says that there is none.
+    fn show_unviewed(&mut self, next: Result<(), &'static str>) -> Vec<Effect> {
+        match next {
+            Ok(()) => self.show_selected_diff(),
+            Err(none) => vec![self.toast(none.to_owned(), status::Kind::SuccessToast)],
+        }
     }
 
     fn send_marked(&self, marked: reviews::Marked) -> Vec<Effect> {
@@ -4420,10 +4425,8 @@ impl App {
         let Some(files) = self.reviews.files_mut() else {
             return vec![];
         };
-        match files.select_next_unviewed(height) {
-            Ok(()) => self.show_selected_diff(),
-            Err(refused) => self.refuse(refused),
-        }
+        let next = files.select_next_unviewed(height);
+        self.show_unviewed(next)
     }
 
     fn load_review_threads(&mut self) -> Vec<Effect> {
@@ -18238,6 +18241,15 @@ diff --git a/file1 b/file1
             .unwrap_or_default()
     }
 
+    fn assert_all_viewed(app: &App) {
+        let shown = app.statuses.shown();
+        assert_eq!(
+            shown.map(|status| (status.message.as_str(), status.kind)),
+            Some(("You have viewed every file", status::Kind::SuccessToast))
+        );
+        assert_eq!(app.notice, None);
+    }
+
     fn viewed_count(app: &App) -> Option<(usize, usize)> {
         app.reviews.files()?.viewed_count()
     }
@@ -18372,7 +18384,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<space>");
         assert_eq!(viewed_count(&app), Some((4, 4)));
         key(&mut app, "u");
-        assert_eq!(app.notice.as_deref(), Some("You have viewed every file"));
+        assert_all_viewed(&app);
     }
 
     /// Renders the diff asked for, of a line changed in each of `paths`.
@@ -18414,7 +18426,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<space>");
         assert_eq!(viewed_count(&app), Some((4, 4)));
         assert_eq!(selected_review_path(&app), "test.rs");
-        assert_eq!(app.notice.as_deref(), Some("You have viewed every file"));
+        assert_all_viewed(&app);
     }
 
     #[test]
