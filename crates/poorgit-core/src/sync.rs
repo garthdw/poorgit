@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use anyhow::Result;
-use poorgit_git::{Diverged, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo};
+use poorgit_git::{Diverged, Head, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo};
 
 use crate::branches::{BranchDeletion, BranchFailure, check_deletion, delete_branches};
 use crate::{error_text, lock};
@@ -62,8 +62,9 @@ impl From<anyhow::Error> for SyncFailure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncOp {
     Fetch,
-    /// Pulls into the checked-out branch, first making `upstream` its upstream if given.
+    /// Pulls into `branch`, the checked-out one, first making `upstream` its upstream if given.
     Pull {
+        branch: String,
         upstream: Option<NewUpstream>,
         /// As git's config says if not given.
         reconcile: Option<Reconcile>,
@@ -113,16 +114,24 @@ pub fn sync(
         match op {
             SyncOp::Fetch => locked.fetch_command(fetch_all),
             SyncOp::Pull {
+                branch,
                 upstream,
                 reconcile,
-            } => match upstream {
-                Some(upstream) if locked.has_commits()? => {
-                    locked.set_upstream(None, upstream)?;
-                    locked.pull_command(None, *reconcile)
+            } => {
+                if locked.head()? != Head::Branch(branch.clone()) {
+                    return Err(SyncFailure::Failed(format!(
+                        "Cannot pull '{branch}', as it is no longer checked out"
+                    )));
                 }
-                // git gives no upstream to a branch without commits but by pulling.
-                upstream => locked.pull_command(upstream.as_ref(), *reconcile),
-            },
+                match upstream {
+                    Some(upstream) if locked.has_commits()? => {
+                        locked.set_upstream(None, upstream)?;
+                        locked.pull_command(None, *reconcile)
+                    }
+                    // git gives no upstream to a branch without commits but by pulling.
+                    upstream => locked.pull_command(upstream.as_ref(), *reconcile),
+                }
+            }
             SyncOp::Push {
                 branch,
                 lease,

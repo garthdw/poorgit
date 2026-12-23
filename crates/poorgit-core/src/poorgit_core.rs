@@ -8,6 +8,7 @@ mod conflict_picker;
 mod files;
 #[cfg(feature = "pull-requests")]
 pub mod pull_requests;
+mod queue;
 mod rebase;
 mod render;
 #[cfg(feature = "reviews")]

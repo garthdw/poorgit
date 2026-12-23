@@ -1,6 +1,7 @@
 //! A repository open in a frontend: it takes commands and answers with events.
 
 use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -40,6 +41,7 @@ use crate::branches::{self, BranchComparison, BranchFailure, BranchOp, Checkout,
 use crate::commits::{self, CommitOp};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests;
+use crate::queue::Queue;
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
@@ -797,6 +799,7 @@ struct Shared {
     background: config::Background,
     tab_width: u16,
     wrap_diffs: bool,
+    changes: Mutex<Queue>,
     renders: Mutex<Renders>,
     orders: Mutex<HashMap<DiffRange, Order>>,
     /// The latest order of the uncommitted changes.
@@ -868,6 +871,7 @@ impl Session {
             background,
             tab_width,
             wrap_diffs,
+            changes: Mutex::default(),
             renders: Mutex::default(),
             orders: Mutex::default(),
             uncommitted_order: Mutex::default(),
@@ -927,7 +931,7 @@ impl Session {
                 self.shared.limit_commits.store(false, Ordering::Relaxed);
                 self.shared.refresh();
             }
-            Command::Change(change) => self.shared.spawn(move |shared| shared.change(change)),
+            Command::Change(change) => self.shared.enqueue(change),
             Command::LoadBranchCommits { of, limit, reload } => {
                 self.shared.run(move |shared, repo| {
                     let result = branches::read_commits(repo, &shared.git(), &of, limit);
@@ -1381,6 +1385,32 @@ impl Shared {
             .spawn_blocking(move || shared.tell(job(&shared)));
     }
 
+    /// Makes `change` once those sent before it allow, and tells the frontend how it went.
+    fn enqueue(self: &Arc<Self>, change: Change) {
+        lock(&self.changes).push(change);
+        self.make_changes();
+    }
+
+    /// Makes the changes waiting, off the runtime's threads, until none may start. The thread that
+    /// made one goes on to the next, as quitting waits for threads that run but starts no more.
+    fn make_changes(self: &Arc<Self>) {
+        let shared = self.clone();
+        self.runtime.spawn_blocking(move || {
+            loop {
+                let Some((lane, change)) = lock(&shared.changes).start() else {
+                    return;
+                };
+                // Another may be able to run beside it.
+                shared.make_changes();
+                let made = catch_unwind(AssertUnwindSafe(|| shared.tell(shared.change(change))));
+                lock(&shared.changes).finish(lane);
+                if made.is_err() {
+                    // The panic hook has said why, and those waiting can still be made.
+                }
+            }
+        });
+    }
+
     /// As `spawn`, on a thread of its own, unlike tokio's blocking pool, which quitting would
     /// wait for: for what can take as long as the network.
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
@@ -1764,11 +1794,9 @@ impl Shared {
             (self.on_event)(Event::ConflictsResolved(operation));
         }
         if after.aborts_squash_merge {
-            self.run(|shared, repo| {
-                let op = RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort);
-                let started = || (shared.on_event)(Event::Started(op.action()));
-                let result = rebase::rebase(repo, &shared.git(), &op, &[], started);
-                Event::Rebased { op, result }
+            self.enqueue(Change::Rebase {
+                op: RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort),
+                accepted: Vec::new(),
             });
         }
     }
@@ -1876,9 +1904,20 @@ mod tests {
         settings: Settings,
         fetched: FetchTimes,
     ) -> Result<(Session, UnboundedReceiver<Event>)> {
+        open_with(path, settings, fetched, |_| {})
+    }
+
+    /// As `open`, calling `before` with each event before passing it on.
+    fn open_with(
+        path: &Path,
+        settings: Settings,
+        fetched: FetchTimes,
+        before: impl Fn(&Event) + Send + Sync + 'static,
+    ) -> Result<(Session, UnboundedReceiver<Event>)> {
         isolate();
         let (events, received) = mpsc::unbounded_channel();
         let session = Session::open(Repo::open(path)?, settings, fetched, move |event| {
+            before(&event);
             if events.send(event).is_err() {
                 // The test is over.
             }
@@ -1972,14 +2011,7 @@ mod tests {
 
     #[tokio::test]
     async fn fetches_at_once_then_refreshes() -> Result<()> {
-        let remote = repo_with_commits(1)?;
-        let dir = tempfile::tempdir()?;
-        let url = remote.path().to_string_lossy();
-        git(dir.path(), &["clone", "-q", &url, "."])?;
-        git(
-            remote.path(),
-            &["commit", "-q", "--allow-empty", "-m", "new"],
-        )?;
+        let (remote, dir) = behind_its_remote()?;
         let (_session, mut events) = open(dir.path(), auto_fetching(), FetchTimes::default())?;
 
         let fetched = next(&mut events).await?;
@@ -2844,6 +2876,227 @@ mod tests {
             }
             event => anyhow::bail!("{event:?} rather than a fetch result"),
         }
+        Ok(())
+    }
+
+    /// The next `count` events that answer a change.
+    async fn answers(events: &mut UnboundedReceiver<Event>, count: usize) -> Result<Vec<Event>> {
+        let mut answers = Vec::new();
+        while answers.len() < count {
+            let event = next(events).await?;
+            if event.changed_repository() {
+                answers.push(event);
+            }
+        }
+        Ok(answers)
+    }
+
+    async fn until_exists(path: &Path) -> Result<()> {
+        let exists = async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        Ok(tokio::time::timeout(Duration::from_secs(60), exists).await?)
+    }
+
+    /// A clone, on `main` and with `other` at the same commit, whose remote's `main` has moved on.
+    fn behind_its_remote() -> Result<(tempfile::TempDir, tempfile::TempDir)> {
+        let remote = repo_with_commits(1)?;
+        let dir = tempfile::tempdir()?;
+        let url = remote.path().to_string_lossy();
+        git(dir.path(), &["clone", "-q", &url, "."])?;
+        git(dir.path(), &["branch", "-q", "--no-track", "other"])?;
+        let commit = ["commit", "-q", "--allow-empty", "-m", "new"];
+        git(remote.path(), &commit)?;
+        Ok((remote, dir))
+    }
+
+    fn pull(branch: &str) -> Command {
+        Command::Change(Change::Sync(SyncOp::Pull {
+            branch: branch.into(),
+            upstream: None,
+            reconcile: None,
+        }))
+    }
+
+    fn create_tag(name: &str) -> Command {
+        Command::Change(Change::Tag(TagOp::Create {
+            name: name.into(),
+            at: None,
+            message: String::new(),
+        }))
+    }
+
+    #[tokio::test]
+    async fn makes_changes_in_the_order_sent() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let names: Vec<_> = (0..40).map(|tag| format!("v{tag}")).collect();
+        for name in &names {
+            session.send(create_tag(name));
+        }
+        let made: Vec<_> = answers(&mut events, names.len())
+            .await?
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::TagDone {
+                    op: TagOp::Create { name, .. },
+                    result: Ok(()),
+                } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(made, names);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn goes_on_to_the_next_change_after_one_that_panics() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) =
+            open_with(dir.path(), quiet(), FetchTimes::default(), |event| {
+                if matches!(event, Event::TagDone { .. }) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    panic!("as the test has it");
+                }
+            })?;
+        session.send(create_tag("v1"));
+        session.send(Command::Change(Change::StageAll));
+        let done = answers(&mut events, 1).await?;
+        assert!(matches!(done[..], [Event::StagedAll(Ok(()))]), "{done:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn quits_once_the_changes_sent_are_made() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let runtime = tokio::runtime::Runtime::new()?;
+        let (started, has_started) = std::sync::mpsc::channel();
+        let (session, _events) = runtime.block_on(async {
+            let (session, events) =
+                open_with(dir.path(), quiet(), FetchTimes::default(), move |event| {
+                    if matches!(event, Event::StagedAll(_)) {
+                        started.send(()).ok();
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                })?;
+            session.send(Command::Change(Change::StageAll));
+            for name in ["v1", "v2"] {
+                session.send(create_tag(name));
+            }
+            anyhow::Ok((session, events))
+        })?;
+        has_started.recv_timeout(Duration::from_secs(60))?;
+        drop(session);
+        drop(runtime);
+        assert_eq!(git(dir.path(), &["tag"])?, "v1\nv2\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_out_only_once_a_pull_is_done() -> Result<()> {
+        let (remote, dir) = behind_its_remote()?;
+        // Stops too once a failing test has removed the repository.
+        let slow = "touch fetching; while [ -e fetching -a ! -e go ]; do sleep 0.02; done; git-upload-pack";
+        git(dir.path(), &["config", "remote.origin.uploadpack", slow])?;
+        let before = git(dir.path(), &["rev-parse", "other"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(pull("main"));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+            "other".into(),
+        ))));
+        // Long enough for a checkout that doesn't wait.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(head(&dir)?, "main");
+        std::fs::write(dir.path().join("go"), "")?;
+
+        let done = answers(&mut events, 2).await?;
+        assert!(
+            matches!(
+                &done[..],
+                [
+                    Event::Synced { result: Ok(()), .. },
+                    Event::BranchDone { result: Ok(()), .. }
+                ]
+            ),
+            "{done:?}"
+        );
+        assert_eq!(head(&dir)?, "other");
+        assert_eq!(git(dir.path(), &["rev-parse", "other"])?, before);
+        assert_eq!(
+            git(dir.path(), &["rev-parse", "main"])?,
+            git(remote.path(), &["rev-parse", "main"])?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pulls_into_no_branch_but_the_one_asked_for() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        let before = git(dir.path(), &["rev-parse", "other"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+            "other".into(),
+        ))));
+        session.send(pull("main"));
+
+        let done = answers(&mut events, 2).await?;
+        let Some(Event::Synced { result, .. }) = done.last() else {
+            anyhow::bail!("{done:?} rather than a pull last");
+        };
+        let refused = "Cannot pull 'main', as it is no longer checked out";
+        assert_eq!(result, &Err(SyncFailure::Failed(refused.into())));
+        assert_eq!(git(dir.path(), &["rev-parse", "other"])?, before);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commits_while_a_push_runs() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        let hook = dir.path().join(".git/hooks/pre-push");
+        let slow =
+            "#!/bin/sh\ntouch pushing\nwhile [ -e pushing -a ! -e go ]; do sleep 0.02; done\n";
+        poorgit_git::test_support::write_executable(&hook, slow)?;
+        std::fs::write(dir.path().join("new"), "new\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::Change(Change::Sync(SyncOp::Push {
+            branch: "other".into(),
+            lease: None,
+            target: poorgit_git::PushTarget::New(poorgit_git::NewUpstream {
+                remote: "origin".into(),
+                branch: "other".into(),
+            }),
+        })));
+        until_exists(&dir.path().join("pushing")).await?;
+        session.send(Command::Change(Change::StageAll));
+        session.send(Command::Change(Change::Commit(CommitOp::Commit {
+            summary: "meanwhile".into(),
+            description: String::new(),
+            skip_hooks: false,
+        })));
+        let local = answers(&mut events, 2).await?;
+        assert!(
+            matches!(
+                &local[..],
+                [
+                    Event::StagedAll(Ok(())),
+                    Event::Committed { result: Ok(()), .. }
+                ]
+            ),
+            "{local:?}"
+        );
+        std::fs::write(dir.path().join("go"), "")?;
+        let pushed = answers(&mut events, 1).await?;
+        assert!(
+            matches!(&pushed[..], [Event::Synced { result: Ok(()), .. }]),
+            "{pushed:?}"
+        );
         Ok(())
     }
 
