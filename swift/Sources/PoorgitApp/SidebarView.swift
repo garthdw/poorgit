@@ -5,7 +5,7 @@ struct SidebarView: View {
     let model: PoorgitModel
     @State private var workExpanded = true
     @State private var branchesExpanded = true
-    @State private var commitsExpanded = true
+    @State private var commitsExpanded = false
     @State private var workTab = WorkTab.changes
     @State private var refTab = RefTab.local
     @State private var collapsedRemotes: Set<String> = []
