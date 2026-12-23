@@ -11,7 +11,7 @@ path = "src/poorgit_config.rs"
 
 [dependencies]
 anyhow.workspace = true
-dirs.workspace = true
+poorgit-platform.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true

@@ -28,6 +28,7 @@ poorgit-filetree.workspace = true
 poorgit-git.workspace = true
 poorgit-graph.workspace = true
 poorgit-hosting.workspace = true
+poorgit-platform.workspace = true
 poorgit-renderer.workspace = true
 poorgit-search.workspace = true
 poorgit-term.workspace = true

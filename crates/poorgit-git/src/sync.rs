@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gix::bstr::ByteSlice as _;
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use poorgit_platform::pty::{CommandBuilder, Pty};
 use regex::Regex;
 
 use crate::history::RefMap;
@@ -707,22 +707,9 @@ impl GitCommand {
         for (name, value) in ENGLISH {
             command.env(name, value);
         }
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 200,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .context("opening a pty for git")?;
-        let mut child = pair
-            .slave
-            .spawn_command(command)
+        let mut pty = Pty::spawn(command, 24, 200)
             .with_context(|| format!("couldn't run {}", self.display()))?;
-        // Reading ends once git, the only other holder of the pty, exits.
-        drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
+        let mut writer = pty.take_writer()?;
         let mut watcher = PromptWatcher::default();
         let mut output = Vec::new();
         let mut log = command_log::Output::new(&self.args, self.logged);
@@ -730,13 +717,10 @@ impl GitCommand {
         let mut secrets = Vec::new();
         let mut buffer = [0; 4096];
         loop {
-            let read = match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => read,
-                // The pty reports an error rather than the end once its other side has closed.
-                Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
-                Err(error) => return Err(error).context("reading git's output"),
-            };
+            let read = pty.read(&mut buffer).context("reading git's output")?;
+            if read == 0 {
+                break;
+            }
             let chunk = buffer.get(..read).unwrap_or_default();
             output.extend_from_slice(chunk);
             log.write(chunk, &secrets);
@@ -751,13 +735,13 @@ impl GitCommand {
                     }
                 }
                 None => {
-                    child.kill()?;
+                    pty.kill()?;
                     bail!("{} needs credentials to run", self.display());
                 }
             }
         }
         log.finish(&secrets);
-        let status = child.wait()?;
+        let status = pty.wait()?;
         let output = command_log::plain(&String::from_utf8_lossy(&output));
         let output = command_log::masked(&shown_output(&output), &secrets);
         if !status.success() {

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use gix::bstr::ByteSlice as _;
+use poorgit_platform::shell::quote_for_sh;
 use serde::{Deserialize, Serialize};
 
 use crate::history::{Commit, CommitStatus, TodoAction};
@@ -1224,7 +1225,10 @@ fn sequence_editor(editor: &Path, edit: &TodoEdit) -> Result<[(String, String); 
     Ok([
         (
             "GIT_SEQUENCE_EDITOR".to_owned(),
-            format!("{} {EDIT_TODO_ARG}", shell_quote(&editor.to_string_lossy())),
+            format!(
+                "{} {EDIT_TODO_ARG}",
+                quote_for_sh(&editor.to_string_lossy())
+            ),
         ),
         (TODO_EDIT_VAR.to_owned(), serde_json::to_string(edit)?),
     ])
@@ -1356,11 +1360,6 @@ pub fn write_todos(todos: &[Todo], comment_char: char) -> String {
         out.push('\n');
     }
     out
-}
-
-/// `text` quoted for the shell that git runs the sequence editor in.
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// git in English, so that its conflicts are recognised, taking the messages it suggests for
@@ -1679,10 +1678,5 @@ pick c1 c
             "Auto-merging a\nCONFLICT (content): Merge conflict in a\nerror: could not apply 1a2b3c4"
         ));
         assert!(!stopped_for_conflicts("fatal: invalid upstream 'nope'"));
-    }
-
-    #[test]
-    fn quotes_the_editor_for_the_shell() {
-        assert_eq!(shell_quote("/a b/it's"), r"'/a b/it'\''s'");
     }
 }

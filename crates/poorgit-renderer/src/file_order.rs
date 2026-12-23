@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use anyhow::Result;
-use poorgit_config::{DiffRenderer, quote};
+use poorgit_config::DiffRenderer;
+use poorgit_platform::shell::quote;
 use serde::Deserialize;
 
 use crate::{resolve_setting, run_json_command};

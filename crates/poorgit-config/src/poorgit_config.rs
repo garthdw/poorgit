@@ -14,7 +14,7 @@ mod os;
 mod theme;
 
 pub use app_state::AppState;
-pub use os::{Clipboard, Os, ShellCommand, guess_default_editor, quote, shell_command, user_shell};
+pub use os::{Clipboard, Os, ShellCommand, guess_default_editor};
 pub use theme::{Background, ColorPatterns, ThemeConfig};
 
 /// The settings poorgit implements, under lazygit's key names and with its defaults.
@@ -595,14 +595,10 @@ pub struct Loaded<K = IgnoredAny> {
 /// `config.yml` in `config_dir`, or without one in poorgit's directory under `$XDG_CONFIG_HOME` or
 /// the platform's config directory, as lazygit finds its own.
 pub fn config_path(config_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(dir) = config_dir {
-        return Some(dir.join("config.yml"));
-    }
-    let config_home = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::config_dir)?;
-    Some(config_home.join("poorgit").join("config.yml"))
+    let dir = config_dir
+        .map(Path::to_path_buf)
+        .or_else(poorgit_platform::config_dir)?;
+    Some(dir.join("config.yml"))
 }
 
 /// Reads `path`, falling back to the defaults where it is missing or says nothing.

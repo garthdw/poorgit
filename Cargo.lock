@@ -2987,7 +2987,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "poorgit-claude",
- "poorgit-config",
+ "poorgit-platform",
  "pretty_assertions",
  "serde",
  "serde_json",
@@ -3013,7 +3013,7 @@ name = "poorgit-config"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
+ "poorgit-platform",
  "pretty_assertions",
  "schemars",
  "serde",
@@ -3086,8 +3086,7 @@ dependencies = [
  "anyhow",
  "criterion",
  "gix",
- "libc",
- "portable-pty",
+ "poorgit-platform",
  "pretty_assertions",
  "regex",
  "serde",
@@ -3114,9 +3113,9 @@ name = "poorgit-hosting"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "jiff",
  "poorgit-git",
+ "poorgit-platform",
  "pretty_assertions",
  "regex",
  "serde",
@@ -3126,18 +3125,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "poorgit-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "libc",
+ "portable-pty",
+ "pretty_assertions",
+ "tempfile",
+]
+
+[[package]]
 name = "poorgit-renderer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "criterion",
- "libc",
  "minijinja",
  "osc1717e",
  "poorgit-config",
  "poorgit-git",
+ "poorgit-platform",
  "poorgit-term",
- "portable-pty",
  "pretty_assertions",
  "serde",
  "serde_json",
@@ -3186,6 +3196,7 @@ dependencies = [
  "poorgit-git",
  "poorgit-graph",
  "poorgit-hosting",
+ "poorgit-platform",
  "poorgit-renderer",
  "poorgit-search",
  "poorgit-term",

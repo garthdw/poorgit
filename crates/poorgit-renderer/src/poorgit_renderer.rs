@@ -1,18 +1,17 @@
 mod consumers;
 mod file_order;
 
-use std::io::Read;
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result, anyhow};
 use minijinja::{Environment, UndefinedBehavior};
-use poorgit_config::{
-    Background, ColorArg, DiffRenderer, DiffRendererKind, Git, quote, shell_command,
-};
+use poorgit_config::{Background, ColorArg, DiffRenderer, DiffRendererKind, Git};
 use poorgit_git::{DiffOptions, GitCommand};
+use poorgit_platform::pty::{ProcessGroup, Pty};
+use poorgit_platform::shell::{quote, sh_command, shell_command};
 use poorgit_term::{DiffTerminal, Image, Row};
-use portable_pty::{PtySize, native_pty_system};
 use serde::de::DeserializeOwned;
 
 pub use consumers::{
@@ -104,23 +103,15 @@ fn probe(renderer: &DiffRenderer) -> Result<Vec<u8>> {
     std::fs::write(&old, "")?;
     std::fs::write(&new, "")?;
     let mut command = match renderer.kind {
-        DiffRendererKind::StdinFilter => {
-            let mut command = std::process::Command::new("sh");
-            command
-                .arg("-c")
-                .arg(resolve_command(renderer, &PROBE_VALUES)?);
-            command
-        }
+        DiffRendererKind::StdinFilter => sh_command(&resolve_command(renderer, &PROBE_VALUES)?),
         DiffRendererKind::ExtDiff => {
             // An empty command means git's own diff.external, which can pick a driver per file
             // through .gitattributes: there is no one renderer to ask.
             let external = resolve_command(renderer, &PROBE_VALUES)?;
             anyhow::ensure!(!external.trim().is_empty(), "no external diff to ask");
             // Invoked as git invokes it, with diff.external's seven arguments.
-            let mut command = std::process::Command::new("sh");
+            let mut command = sh_command(&format!("{external} \"$@\""));
             command
-                .arg("-c")
-                .arg(format!("{external} \"$@\""))
                 .arg("sh")
                 .arg("probe")
                 .arg(&old)
@@ -355,8 +346,8 @@ pub struct Update {
 /// dropped.
 pub struct Render {
     shared: Arc<Shared>,
-    /// git leads a session of its own, whose process group holds the renderer too.
-    process_group: Option<u32>,
+    /// git, and the renderer it runs.
+    process_group: ProcessGroup,
 }
 
 struct Shared {
@@ -389,21 +380,8 @@ impl Render {
                 None => command.env_remove(key),
             }
         }
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: values.height.max(1),
-                cols: values.width.max(1),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .context("opening a pty for the diff")?;
-        let mut child = pair
-            .slave
-            .spawn_command(command)
+        let mut pty = Pty::spawn(command, values.height.max(1), values.width.max(1))
             .context("starting git diff")?;
-        // Only the renderer may hold the pty's other side, so that reading ends when it exits.
-        drop(pair.slave);
-        let reader = pair.master.try_clone_reader()?;
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 rows_wanted,
@@ -411,7 +389,7 @@ impl Render {
             }),
             changed: Condvar::new(),
         });
-        let process_group = child.process_id();
+        let process_group = pty.process_group();
         std::thread::spawn({
             let shared = shared.clone();
             let columns = values.width.max(1);
@@ -419,12 +397,10 @@ impl Render {
             move || {
                 // libghostty's terminal stays on the thread it was made on.
                 match DiffTerminal::new(columns, tab_width, wrap) {
-                    Ok(terminal) => read(reader, terminal, &prefix, &shared, on_update),
+                    Ok(terminal) => read(&mut pty, terminal, &prefix, &shared, on_update),
                     Err(error) => on_update(Err(error)),
                 }
-                // Closing the pty hangs up whatever of the renderer is left.
-                drop(pair.master);
-                if let Err(error) = child.wait() {
+                if let Err(error) = pty.close() {
                     // Nothing waits on the render once it is read; the child is reaped either way.
                     drop(error);
                 }
@@ -452,11 +428,7 @@ impl Drop for Render {
         self.shared.changed.notify_all();
         // git may be blocked writing into the pty that nobody reads any more, and a pager it
         // started outlives it, holding the pty open.
-        if let Some(process_group) = self.process_group.and_then(|pid| i32::try_from(pid).ok()) {
-            // SAFETY: killpg only sends a signal; a group that has exited already is an error
-            // there is nothing to do about.
-            unsafe { libc::killpg(process_group, libc::SIGHUP) };
-        }
+        self.process_group.hang_up();
     }
 }
 
@@ -529,7 +501,7 @@ fn shows_placed_images(variable: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 fn read(
-    mut reader: Box<dyn Read + Send>,
+    pty: &mut Pty,
     mut terminal: DiffTerminal,
     prefix: &[u8],
     shared: &Shared,
@@ -555,8 +527,7 @@ fn read(
                 return;
             }
         }
-        // A pty reports the renderer's exit as an error rather than as the end of input.
-        let read = reader.read(&mut buffer).unwrap_or(0);
+        let read = pty.read(&mut buffer).unwrap_or(0);
         // Dropping the render stops its renderer, which isn't the end of what it had to print.
         if shared.lock().cancelled {
             return;

@@ -400,7 +400,7 @@ pub struct Cache {
 impl Cache {
     /// `github_pull_requests.json` in poorgit's directory of the platform's cache directory.
     pub fn new() -> Option<Self> {
-        let dir = dirs::cache_dir()?.join("poorgit");
+        let dir = poorgit_platform::cache_dir()?;
         Some(Self::at(dir.join("github_pull_requests.json")))
     }
 

@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::Write as _;
-use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -209,7 +208,8 @@ impl Repo {
     /// Whether git has the accents of the names it finds on disk composed.
     pub(crate) fn composes_accents(&self) -> bool {
         let config = self.repo.config_snapshot();
-        cfg!(target_os = "macos") && config.boolean("core.precomposeUnicode") == Some(true)
+        poorgit_platform::git::CAN_COMPOSE_ACCENTS
+            && config.boolean("core.precomposeUnicode") == Some(true)
     }
 
     /// Fails if git, or the file system, takes one of `files` for another for how its accents are
@@ -569,7 +569,7 @@ impl Repo {
         let spelled = found.ok().and_then(|found| {
             let entries = std::fs::read_dir(&parent).ok()?.filter_map(Result::ok);
             // Hard links are the same file too.
-            let same = entries.filter(|entry| entry.ino() == found.ino());
+            let same = entries.filter(|entry| poorgit_platform::is_same_file(entry, &found));
             same.max_by_key(|entry| entry.file_name() == name)
                 .map(|entry| entry.path())
         });

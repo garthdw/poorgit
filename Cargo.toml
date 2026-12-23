@@ -12,6 +12,7 @@ members = [
     "crates/poorgit-git",
     "crates/poorgit-git-hooks",
     "crates/poorgit-hosting",
+    "crates/poorgit-platform",
     "crates/poorgit-renderer",
     "crates/poorgit-search",
     "crates/poorgit-term",
@@ -52,6 +53,7 @@ poorgit-filetree = { path = "crates/poorgit-filetree" }
 poorgit-git = { path = "crates/poorgit-git" }
 poorgit-hosting = { path = "crates/poorgit-hosting" }
 poorgit-graph = { path = "crates/poorgit-graph" }
+poorgit-platform = { path = "crates/poorgit-platform" }
 poorgit-renderer = { path = "crates/poorgit-renderer" }
 poorgit-search = { path = "crates/poorgit-search" }
 poorgit-term = { path = "crates/poorgit-term" }

@@ -242,7 +242,11 @@ pub fn send(agent: &Agent, comment: &Comment) -> Result<Delivery> {
             run(&mut api, "", Some(LIMIT))?;
         }
         Via::Command(command) => {
-            run(&mut poorgit_config::shell_command(command), &message, None)?;
+            run(
+                &mut poorgit_platform::shell::shell_command(command),
+                &message,
+                None,
+            )?;
         }
     }
     Ok(Delivery::Sent)
