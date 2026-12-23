@@ -4,6 +4,7 @@
 mod agents;
 mod branches;
 mod change_names;
+pub mod choices;
 mod commit_moves;
 mod commits;
 mod conflict_picker;

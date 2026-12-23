@@ -10,6 +10,7 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     ScreenMode, SplitDiff,
 };
+use poorgit_core::choices::{self, PushChoice};
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
@@ -4488,7 +4489,7 @@ impl App {
                 .map(|(reference, _)| BranchOp::Checkout(reference)),
             View::RemoteBranches => self
                 .selected_as_upstream()
-                .map(|branch| self.checkout_remote(branch)),
+                .map(|branch| choices::checkout_remote(&self.branches.items, branch)),
             _ => {
                 let Some(branch) = self.branches.selected().filter(|branch| !branch.head) else {
                     return vec![];
@@ -5423,11 +5424,13 @@ impl App {
             Prompted::CheckoutByName => {
                 let name = text.trim();
                 let op = match name.split_once('/') {
-                    Some((remote, branch)) if self.remote(remote).is_some() => self
-                        .checkout_remote(NewUpstream {
+                    Some((remote, branch)) if self.remote(remote).is_some() => {
+                        let branch = NewUpstream {
                             remote: remote.into(),
                             branch: branch.into(),
-                        }),
+                        };
+                        choices::checkout_remote(&self.branches.items, branch)
+                    }
                     _ => BranchOp::Checkout(name.into()),
                 };
                 self.checkout(op)
@@ -5958,15 +5961,8 @@ impl App {
     /// `current`. One of `several` is named as it asks, once the questions before are answered.
     fn push_branch(&mut self, branch: &Branch, several: bool) -> Vec<Effect> {
         let name = branch.name.clone();
-        // `git push` would push to a local upstream, or refuse to, and a pull request's ref takes
-        // none.
-        let upstream = branch.upstream.as_ref().filter(|upstream| {
-            !upstream.is_local()
-                && (upstream.status != UpstreamStatus::NotStored
-                    || upstream.reference.starts_with("refs/heads/"))
-        });
-        match upstream.map(|upstream| upstream.push_replaces.clone()) {
-            Some(Some(replaced)) => {
+        match choices::push(branch, self.pushes_to_current) {
+            PushChoice::Force(replaced) => {
                 let whose = if several {
                     format!("'{name}'")
                 } else {
@@ -5980,21 +5976,12 @@ impl App {
                 ));
                 vec![]
             }
-            Some(None) => self.sync(SyncOp::Push {
+            PushChoice::Push(target) => self.sync(SyncOp::Push {
                 branch: name,
                 lease: None,
-                target: PushTarget::Upstream,
+                target,
             }),
-            // With a local upstream, git would push to this repository and make the branch its
-            // own upstream.
-            None if self.pushes_to_current && branch.upstream.is_none() => {
-                self.sync(SyncOp::Push {
-                    branch: name,
-                    lease: None,
-                    target: PushTarget::Current,
-                })
-            }
-            None => {
+            PushChoice::AskForUpstream => {
                 let title = if several {
                     format!("Enter upstream of '{name}'")
                 } else {
@@ -10087,22 +10074,6 @@ impl App {
         effects.extend(self.show_selected_diff());
         effects.extend(self.send_change(checkout));
         effects
-    }
-
-    /// Checks out remote branch `branch` as lazygit's `CheckoutRemoteBranch`: as the local
-    /// branch of its name if there is one, which git would refuse to make again, else as a new
-    /// one tracking it.
-    fn checkout_remote(&self, branch: NewUpstream) -> BranchOp {
-        if self
-            .branches
-            .items
-            .iter()
-            .any(|local| local.name == branch.branch)
-        {
-            BranchOp::Checkout(branch.branch)
-        } else {
-            BranchOp::CheckoutRemote(branch.name())
-        }
     }
 
     fn selected_as_upstream(&self) -> Option<NewUpstream> {
