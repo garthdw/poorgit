@@ -13,6 +13,9 @@ pub struct ThemeConfig {
     pub searching_active_border_color: Option<Vec<String>>,
     pub options_text_color: Option<Vec<String>>,
     pub selected_line_bg_color: Option<Vec<String>>,
+    /// The background of a diff's selected lines, or `selectedLineBgColor` when left out.
+    /// poorgit's own: lazygit has no such setting.
+    pub selected_diff_line_bg_color: Option<Vec<String>>,
     pub inactive_view_selected_line_bg_color: Option<Vec<String>>,
     pub unstaged_changes_color: Option<Vec<String>>,
     pub default_fg_color: Option<Vec<String>>,

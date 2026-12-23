@@ -57,6 +57,7 @@ pub struct Theme {
     pub searching_border: Style,
     pub options_text: Style,
     pub selected_line: Style,
+    pub selected_diff_line: Style,
     pub inactive_selected_line: Style,
     pub unstaged_changes: Style,
     pub default_text: Style,
@@ -82,6 +83,10 @@ impl Theme {
         let bg = |set: &Option<Vec<String>>, default: Style| {
             set.as_ref().map_or(default, |set| text_style(set, true))
         };
+        let selected_line = bg(
+            &config.selected_line_bg_color,
+            Style::new().bg(Color::from_u32(selected_line)),
+        );
         Self {
             active_border: fg(&config.active_border_color, palette.cyan),
             inactive_border: fg(&config.inactive_border_color, COMMENT_GREY),
@@ -89,10 +94,8 @@ impl Theme {
             // cyberdream's options colour is too faint to read, at under 2.3:1 against the
             // background.
             options_text: fg(&config.options_text_color, COMMENT_GREY),
-            selected_line: bg(
-                &config.selected_line_bg_color,
-                Style::new().bg(Color::from_u32(selected_line)),
-            ),
+            selected_line,
+            selected_diff_line: bg(&config.selected_diff_line_bg_color, selected_line),
             inactive_selected_line: bg(
                 &config.inactive_view_selected_line_bg_color,
                 Style::new().add_modifier(Modifier::BOLD),
@@ -307,6 +310,23 @@ mod tests {
             "a selection in the terminal's palette"
         );
         Ok(())
+    }
+
+    #[test]
+    fn selects_diff_lines_as_other_lines_unless_set() {
+        let blue = Style::new().bg(Color::Blue);
+        let red = Style::new().bg(Color::Red);
+        let mut config = ThemeConfig::default();
+        let theme = Theme::new(&config, Background::Dark);
+        assert_eq!(theme.selected_diff_line, theme.selected_line);
+
+        config.selected_line_bg_color = Some(values(&["blue"]));
+        let theme = Theme::new(&config, Background::Dark);
+        assert_eq!(theme.selected_diff_line, blue);
+
+        config.selected_diff_line_bg_color = Some(values(&["red"]));
+        let theme = Theme::new(&config, Background::Dark);
+        assert_eq!((theme.selected_line, theme.selected_diff_line), (blue, red));
     }
 
     #[test]

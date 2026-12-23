@@ -160,8 +160,9 @@ Without `os.editPreset`, poorgit looks at git's `core.editor`, then `$GIT_EDITOR
 | `gui.theme.inactiveBorderColor` | cyberdream's | Border of the others. |
 | `gui.theme.searchingActiveBorderColor` | cyberdream's | Border of the focused panel during a search. |
 | `gui.theme.optionsTextColor` | cyberdream's | The keys in the bottom bar. |
-| `gui.theme.selectedLineBgColor` | cyberdream's | Background of the selected row. In a diff, it mixes with the renderer's colours: see [The selection](diff-renderers.md#the-selection). |
+| `gui.theme.selectedLineBgColor` | cyberdream's | Background of the selected row. |
 | `gui.theme.inactiveViewSelectedLineBgColor` | cyberdream's | The same, in a panel without focus. |
+| `gui.theme.selectedDiffLineBgColor` | `selectedLineBgColor` | Background of a diff's selected rows. It mixes with the renderer's colours: see [The selection](diff-renderers.md#the-selection). |
 | `gui.theme.cherryPickedCommitFgColor` | `blue` | Text of copied commits. |
 | `gui.theme.cherryPickedCommitBgColor` | `cyan` | Background of copied commits. |
 | `gui.theme.unstagedChangesColor` | cyberdream's | Names of files with unstaged changes. |

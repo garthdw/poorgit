@@ -64,7 +64,7 @@ The renderer runs in a pseudo-terminal with `TERM=dumb`, `COLUMNS` set to the pa
 
 ## The selection
 
-On a selected row, up to two blank cells at each end, and the cells the renderer left without a background, take the selection's colour. Where the renderer set a background elsewhere, `selectedLineBgBlend` mixes the two: at `50` the colour moves halfway towards the selection's, and at `0` it stays the renderer's.
+On a selected row, up to two blank cells at each end, and the cells the renderer left without a background, take the selection's colour. That is `gui.theme.selectedDiffLineBgColor`, or `gui.theme.selectedLineBgColor` when it isn't set. Where the renderer set a background elsewhere, `selectedLineBgBlend` mixes the two: at `50` the colour moves halfway towards the selection's, and at `0` it stays the renderer's.
 
 A renderer that colours whole lines, such as delta, shows the selection mostly at the ends of a line at `0`, so it reads better with some mix. One that colours only the changed words can keep its colours:
 
