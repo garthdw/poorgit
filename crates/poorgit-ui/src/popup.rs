@@ -141,6 +141,7 @@ impl Written {
             Written::ReviewComment { .. } => "Add comment",
             Written::Reply(_) => "Add reply",
             Written::Review { .. } => "Submit review",
+            Written::Merge { merge, .. } if merge.when_ready => "Merge when ready",
             Written::Merge { .. } => "Merge",
         }
     }

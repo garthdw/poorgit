@@ -33,8 +33,8 @@ use poorgit_git::{
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    Checks, Comment, Merge, MergeMessage, MergeMethod, PullRequest, ReviewChange, ReviewRequest,
-    Reviewable, Thread, Verdict,
+    AutoMerge, Checks, Comment, Merge, MergeMessage, MergeMethod, MergeOffer, PullRequest,
+    ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
 };
 use poorgit_renderer::Update;
 use poorgit_search::Filter;
@@ -1515,7 +1515,10 @@ impl App {
             }) => {
                 self.statuses.stop(LOADING_MERGES);
                 match merges {
-                    Ok(merges) => self.offer_merges(&pull_request, merges),
+                    Ok(MergeOffer::Ways(merges)) => self.offer_merges(&pull_request, merges),
+                    Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
+                        self.ask_to_turn_off_auto_merge(*pull_request, auto_merge);
+                    }
                     Err(error) => self.alert(error),
                 }
             }
@@ -4926,10 +4929,12 @@ impl App {
         }
         let title = merges.first().map(|merge| {
             let numbers = listed(&merge.numbers(pull_request));
-            format!("Merge {numbers} into {}", merge.base(pull_request))
+            let when = when_ready(merge);
+            format!("Merge {numbers} into {}{when}", merge.base(pull_request))
         });
         let items = merges.into_iter().map(|merge| {
             let (label, key) = match merge.method {
+                MergeMethod::Queue => ("Add to the merge queue", 'q'),
                 MergeMethod::Merge => ("Create a merge commit", 'm'),
                 MergeMethod::Squash => ("Squash and merge", 's'),
                 MergeMethod::Rebase => ("Rebase and merge", 'r'),
@@ -4948,14 +4953,15 @@ impl App {
             MergeMethod::Merge => format!("Merge {numbers} into {base}"),
             MergeMethod::Squash => format!("Squash {numbers} into {base}"),
             MergeMethod::Rebase => format!("Rebase {numbers} onto {base}"),
+            MergeMethod::Queue => format!("Add {numbers} to the merge queue of {base}"),
         };
-        // Those that `base` requires have passed, or the merge wouldn't be offered.
+        // Those that `base` requires have passed, unless it merges only once they have.
         let checks = (pull_request.summary.checks)
             .filter(|checks| *checks != Checks::Success)
             .map(|checks| branches::checks_presentation(checks, &self.theme.palette))
             .map(|(icon, words, _)| format!(" · {icon} {words}"))
             .unwrap_or_default();
-        let title = format!("{what}{checks}");
+        let title = format!("{what}{}{checks}", when_ready(&merge));
         let popup = match &merge.message {
             Some(message) => {
                 let suggested = format!("{}\n\n{}", message.headline, message.body);
@@ -4975,6 +4981,22 @@ impl App {
             },
         };
         self.open(popup);
+    }
+
+    fn ask_to_turn_off_auto_merge(&mut self, pull_request: Reviewable, auto_merge: AutoMerge) {
+        let numbers = listed(&auto_merge.covers);
+        let prompt = match &auto_merge.covers[..] {
+            [_] => format!("GitHub will no longer merge {numbers} once it is ready."),
+            _ => format!("GitHub will no longer merge {numbers} once they are all ready."),
+        };
+        self.confirm(
+            format!("Turn off auto-merge of {numbers}"),
+            prompt,
+            Confirmed::SendReview(Box::new(ReviewRequest {
+                pull_request,
+                change: ReviewChange::TurnOffAutoMerge(auto_merge),
+            })),
+        );
     }
 
     fn reviewed(&mut self, request: &ReviewRequest, result: Result<(), String>) -> Vec<Effect> {
@@ -5007,15 +5029,25 @@ impl App {
             },
             ReviewChange::Merge(merge) => {
                 let numbers = listed(&merge.numbers(&request.pull_request));
-                format!(
-                    "Merged {numbers} into {}",
-                    merge.base(&request.pull_request)
-                )
+                let base = merge.base(&request.pull_request);
+                match (merge.method, merge.when_ready) {
+                    (MergeMethod::Queue, true) => {
+                        format!("{numbers} will join the merge queue of {base} when ready")
+                    }
+                    (MergeMethod::Queue, false) => {
+                        format!("Added {numbers} to the merge queue of {base}")
+                    }
+                    (_, true) => format!("{numbers} will merge into {base} when ready"),
+                    (_, false) => format!("Merged {numbers} into {base}"),
+                }
+            }
+            ReviewChange::TurnOffAutoMerge(auto_merge) => {
+                format!("Turned off auto-merge of {}", listed(&auto_merge.covers))
             }
         };
         let mut effects = Vec::new();
         // Before the list loads without it, which would close them as if someone else merged it.
-        if matches!(request.change, ReviewChange::Merge(_))
+        if matches!(&request.change, ReviewChange::Merge(merge) if merge.is_immediate())
             && self.reviews.close_files_of(&request.pull_request.id)
         {
             effects.extend(self.show_selected_diff());
@@ -11808,24 +11840,42 @@ fn listed(numbers: &[u64]) -> String {
     }
 }
 
+/// What to add to a title for a `merge` that waits.
+fn when_ready(merge: &Merge) -> &'static str {
+    if merge.when_ready { " when ready" } else { "" }
+}
+
 /// What `merge` does to `pull_request` where there is no message to write.
 fn merge_prompt(pull_request: &Reviewable, merge: &Merge) -> String {
     let below = merge.stack.iter().flat_map(|stack| &stack.below);
     let below: Vec<_> = below.copied().collect();
     let base = merge.base(pull_request);
-    let as_they_are =
-        format!("commits will be added to {base} as they are, without a merge commit.");
-    if below.is_empty() {
-        return format!("Its {as_they_are}");
-    }
-    let (number, below) = (pull_request.summary.number, listed(&below));
-    let together = format!("#{number} is stacked on {below}, so they merge with it");
-    match merge.method {
-        MergeMethod::Rebase => format!("{together}. Their {as_they_are}"),
-        MergeMethod::Merge | MergeMethod::Squash => {
-            format!("{together}, each by a commit of its own.")
+    let is_alone = below.is_empty();
+    let its = if is_alone { "Its" } else { "Their" };
+    let how = match merge.method {
+        MergeMethod::Queue => {
+            format!(". {its} way of merging and commit messages are up to the queue.")
         }
+        MergeMethod::Merge | MergeMethod::Squash if !is_alone => {
+            ", each by a commit of its own.".to_owned()
+        }
+        MergeMethod::Merge | MergeMethod::Squash | MergeMethod::Rebase => {
+            format!(". {its} commits will be added to {base} as they are, without a merge commit.")
+        }
+    };
+    let mut prompt = if is_alone {
+        how.trim_start_matches(". ").to_owned()
+    } else {
+        let (number, below) = (pull_request.summary.number, listed(&below));
+        format!("#{number} is stacked on {below}, so they merge with it{how}")
+    };
+    if merge.when_ready {
+        let it_has = if is_alone { "it has" } else { "they all have" };
+        prompt.push_str(&format!(
+            " This waits until {it_has} the checks and reviews that {base} requires."
+        ));
     }
+    prompt
 }
 
 /// The command `action` gives a commit's todo.
@@ -18311,6 +18361,7 @@ diff --git a/file1 b/file1
             base: "base".into(),
             head: format!("head{number}"),
             conflicts: Some(false),
+            auto_merge: false,
             pending: 0,
         }
     }
@@ -19630,6 +19681,10 @@ diff --git a/file1 b/file1
     }
 
     fn merges_loaded(app: &mut App, merges: Result<Vec<Merge>, String>) {
+        merge_offered(app, merges.map(MergeOffer::Ways));
+    }
+
+    fn merge_offered(app: &mut App, merges: Result<MergeOffer, String>) {
         app.update(Message::Core(Event::MergesLoaded {
             pull_request: Box::new(reviewable(app, 7)),
             merges,
@@ -19644,6 +19699,7 @@ diff --git a/file1 b/file1
                 body: "PR 7".into(),
             }),
             stack: None,
+            when_ready: false,
         }
     }
 
@@ -19686,6 +19742,143 @@ diff --git a/file1 b/file1
                 .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews(_)))),
             "for it to leave the list"
         );
+    }
+
+    /// Confirms the popup, whose title and prompt are those given, and has it done.
+    fn confirm_merge(app: &mut App, title: &str, prompt: &str) -> ReviewChange {
+        let Some(Popup::Confirm {
+            title: shown,
+            prompt: asked,
+            ..
+        }) = &app.popup
+        else {
+            panic!("{:?}", app.popup);
+        };
+        assert!(shown.starts_with(title), "{shown}");
+        assert_eq!(asked, prompt);
+        let [Effect::Core(Command::Review(request))] = &key(app, "<enter>")[..] else {
+            panic!("nothing was sent");
+        };
+        app.update(Message::Core(Event::Reviewed {
+            request: request.clone(),
+            result: Ok(()),
+        }));
+        request.change.clone()
+    }
+
+    #[test]
+    fn keeps_the_files_open_of_a_pull_request_that_merges_when_it_is_ready() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let merge = Merge {
+            when_ready: true,
+            ..merge_commit()
+        };
+        merges_loaded(&mut app, Ok(vec![merge.clone()]));
+        assert!(
+            text_box(&app)
+                .title
+                .starts_with("Merge #7 into main when ready"),
+            "{}",
+            text_box(&app).title
+        );
+        let request = sent(&mut app);
+        assert_eq!(request.change, ReviewChange::Merge(merge));
+        app.update(Message::Core(Event::Reviewed {
+            request,
+            result: Ok(()),
+        }));
+        assert_eq!(app.view(Panel::Branches), View::ReviewFiles);
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("#7 will merge into main when ready")
+        );
+    }
+
+    #[test]
+    fn says_what_a_merge_waits_for() {
+        let stack = Some(Stack {
+            base: "trunk".into(),
+            below: vec![5, 6],
+        });
+        for (method, stack, when_ready, title, prompt, toast) in [
+            (
+                MergeMethod::Rebase,
+                None,
+                true,
+                "Rebase #7 onto main when ready",
+                "Its commits will be added to main as they are, without a merge commit. This waits \
+                 until it has the checks and reviews that main requires.",
+                "#7 will merge into main when ready",
+            ),
+            (
+                MergeMethod::Squash,
+                stack.clone(),
+                true,
+                "Squash #5, #6 and #7 into trunk when ready",
+                "#7 is stacked on #5 and #6, so they merge with it, each by a commit of its own. \
+                 This waits until they all have the checks and reviews that trunk requires.",
+                "#5, #6 and #7 will merge into trunk when ready",
+            ),
+            (
+                MergeMethod::Queue,
+                None,
+                false,
+                "Add #7 to the merge queue of main",
+                "Its way of merging and commit messages are up to the queue.",
+                "Added #7 to the merge queue of main",
+            ),
+            (
+                MergeMethod::Queue,
+                stack,
+                true,
+                "Add #5, #6 and #7 to the merge queue of trunk when ready",
+                "#7 is stacked on #5 and #6, so they merge with it. Their way of merging and \
+                 commit messages are up to the queue. This waits until they all have the checks \
+                 and reviews that trunk requires.",
+                "#5, #6 and #7 will join the merge queue of trunk when ready",
+            ),
+        ] {
+            let mut app = app_reviewing(&[7]);
+            let merge = Merge {
+                method,
+                message: None,
+                stack,
+                when_ready,
+            };
+            merges_loaded(&mut app, Ok(vec![merge.clone()]));
+            let change = confirm_merge(&mut app, title, prompt);
+            assert_eq!(change, ReviewChange::Merge(merge));
+            assert_eq!(shown_status(&app).as_deref(), Some(toast));
+        }
+    }
+
+    #[test]
+    fn turns_off_auto_merge() {
+        for (covers, title, prompt, toast) in [
+            (
+                vec![7],
+                "Turn off auto-merge of #7",
+                "GitHub will no longer merge #7 once it is ready.",
+                "Turned off auto-merge of #7",
+            ),
+            (
+                vec![6, 7, 8],
+                "Turn off auto-merge of #6, #7 and #8",
+                "GitHub will no longer merge #6, #7 and #8 once they are all ready.",
+                "Turned off auto-merge of #6, #7 and #8",
+            ),
+        ] {
+            let mut app = app_reviewing(&[7]);
+            let auto_merge = AutoMerge {
+                is_stack: covers.len() > 1,
+                covers,
+            };
+            let offer = MergeOffer::TurnOffAutoMerge(auto_merge.clone());
+            merge_offered(&mut app, Ok(offer));
+            let change = confirm_merge(&mut app, title, prompt);
+            assert_eq!(change, ReviewChange::TurnOffAutoMerge(auto_merge));
+            assert_eq!(shown_status(&app).as_deref(), Some(toast));
+        }
     }
 
     #[test]
@@ -19733,6 +19926,7 @@ diff --git a/file1 b/file1
             method: MergeMethod::Rebase,
             message: None,
             stack: None,
+            when_ready: false,
         };
         key(&mut app, "m");
         merges_loaded(&mut app, Ok(vec![merge_commit(), rebase.clone()]));

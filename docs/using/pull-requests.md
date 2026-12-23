@@ -53,7 +53,7 @@ poorgit formats descriptions and comments as GitHub does. Click a link to open i
 
 In the list, the main panel has tabs for the description, the whole diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them. The diff is the one that GitHub shows.
 
-The marks are those of [your branches' pull requests](#see-your-pull-requests). A pull request that has conflicts with the branch it goes into says `conflicts` in red before its title. After a push or a merge, GitHub needs a few seconds to find them.
+The marks are those of [your branches' pull requests](#see-your-pull-requests). A pull request that has conflicts with the branch it goes into says `conflicts` in red before its title. After a push or a merge, GitHub needs a few seconds to find them. One set to [merge when it is ready](#merge-it-when-it-is-ready) says `auto-merge` before its title.
 
 A pull request that goes into the branch of another open one is listed under it, with a `└`. Review and merge such a stack from its first row down.
 
@@ -152,7 +152,7 @@ Then type a summary. You can leave it empty, unless you request changes or have 
 
 ### Merge it
 
-Press `m`, in the list or in the diff. poorgit asks GitHub whether the pull request can be merged, and tells you why if it can't, such as conflicts or a check that the branch requires.
+Press `m`, in the list or in the diff. poorgit asks GitHub whether the pull request can be merged, and tells you why if it can't, such as conflicts. If it still waits for checks or reviews that the branch requires, you can [merge it when it is ready](#merge-it-when-it-is-ready).
 
 If the repository allows several ways to merge, choose one:
 
@@ -167,3 +167,15 @@ Then edit the commit's message, which starts as the one that GitHub suggests. Th
 A pull request in a [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) merges together with the open ones under it, into the branch that the stack goes into. poorgit names them all and asks you to confirm. GitHub writes the messages of their commits.
 
 poorgit only merges the commits that you have loaded. If there are newer ones, press `R` to see them first. Whether the pull request's branch is deleted afterwards is up to the repository's settings on GitHub.
+
+If the branch has a [merge queue](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue), `m` offers to add the pull request to it. The queue chooses how to merge and writes the commit's message.
+
+### Merge it when it is ready
+
+Press `m` on a pull request that still waits for required checks or reviews. The title of the menu or box then ends in `when ready`. Choose how to merge as above, and GitHub merges the pull request once it has them all. This is GitHub's auto-merge.
+
+- **Commits pushed later** merge too, even if you haven't seen them. GitHub turns auto-merge off only if someone without write access pushes them.
+- **In a stack**, auto-merge covers the open pull requests below too. They merge together, once all of them are ready.
+- **Where it isn't offered**, poorgit says why. The repository must allow auto-merge in its settings on GitHub, unless the branch has a merge queue, and you need write access.
+
+Press `m` again to turn auto-merge off. In a stack, that turns it off for all the pull requests that it covers, which poorgit names first.
