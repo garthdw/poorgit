@@ -2,19 +2,22 @@
 //! review, which only its author sees until it is submitted.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 
 use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
     Comment, DiffLine, Merge, MergeMessage, MergeMethod, Place, Remark, RemarkKind, ReviewChange,
-    ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
+    ReviewRequest, Reviewable, Stack, Thread, Threads, Verdict, ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
 const MARKED_AT_ONCE: usize = 20;
+/// GitHub says that a stack may take a few minutes.
+const TIME_TO_MERGE: Duration = Duration::from_mins(5);
 
 #[derive(Deserialize)]
 struct Found {
@@ -514,17 +517,11 @@ impl Gh {
         ensure!(node.state != "MERGED", "#{number} is already merged");
         ensure!(node.state != "CLOSED", "#{number} is closed");
         ensure_head(pull_request, &node.head_ref_oid)?;
-        ensure!(!node.is_draft, "#{number} is a draft");
-        match node.merge_state_status.as_str() {
-            "DIRTY" => bail!("#{number} has conflicts with {base}"),
-            "BEHIND" => bail!("#{number} has to be brought up to date with {base} first"),
-            "BLOCKED" => bail!(
-                "GitHub blocks merging #{number} until it has the checks and reviews that {base} requires"
-            ),
-            _ => {}
-        }
+        ensure_mergeable(number, base, node.is_draft, &node.merge_state_status)?;
+        let stack = self.stack(pull_request)?;
+        let is_alone = stack.as_ref().is_none_or(|stack| stack.below.is_empty());
         let allowed = node.repository;
-        let message = |headline, body| Some(MergeMessage { headline, body });
+        let message = |headline, body| is_alone.then_some(MergeMessage { headline, body });
         let mut merges: Vec<_> = [
             (
                 allowed.merge_commit_allowed,
@@ -540,19 +537,164 @@ impl Gh {
         ]
         .into_iter()
         .filter(|(is_allowed, ..)| *is_allowed)
-        .map(|(_, method, message)| Merge { method, message })
+        .map(|(_, method, message)| Merge {
+            method,
+            message,
+            stack: stack.clone(),
+        })
         .collect();
         merges.sort_by_key(|merge| merge.method != allowed.viewer_default_merge_method);
         Ok(merges)
     }
 
+    /// The stack that `pull_request` is in, if it is in one. Fails if one that merges with it
+    /// can't be merged.
+    fn stack(&self, pull_request: &Reviewable) -> Result<Option<Stack>> {
+        #[derive(Deserialize)]
+        struct Data {
+            node: Node,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Node {
+            stack: Option<Stacked>,
+            stack_entry: Option<Position>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Stacked {
+            base_ref_name: String,
+            entries: Nodes<Entry>,
+        }
+        #[derive(Deserialize)]
+        struct Position {
+            position: usize,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Entry {
+            position: usize,
+            pull_request: Below,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Below {
+            number: u64,
+            state: String,
+            is_draft: bool,
+            merge_state_status: String,
+            base_ref_name: String,
+        }
+        let found = self.graphql(
+            &pull_request.repo.web_domain,
+            "query($id: ID!) {
+  node(id: $id) { ... on PullRequest {
+    stackEntry { position }
+    stack { baseRefName entries(first: 100) { nodes {
+      position pullRequest { number state isDraft mergeStateStatus baseRefName }
+    } } }
+  } }
+}",
+            &[("id", &pull_request.id)],
+        );
+        let Data { node } = match found {
+            // An older GitHub Enterprise Server, where nothing is in a stack.
+            Err(error) if error.to_string().contains("Field 'stack' doesn't exist") => {
+                return Ok(None);
+            }
+            found => found?,
+        };
+        let (Some(stack), Some(own)) = (node.stack, node.stack_entry) else {
+            return Ok(None);
+        };
+        let mut entries = stack.entries.nodes;
+        entries.retain(|it| it.position < own.position && it.pull_request.state != "MERGED");
+        entries.sort_by_key(|it| it.position);
+        let number = pull_request.summary.number;
+        for Entry {
+            pull_request: it, ..
+        } in &entries
+        {
+            let refuse =
+                |why| format!("#{number} merges with those under it in its stack, and {why}");
+            ensure!(
+                it.state != "CLOSED",
+                refuse(format!("#{} is closed", it.number))
+            );
+            ensure_mergeable(
+                it.number,
+                &it.base_ref_name,
+                it.is_draft,
+                &it.merge_state_status,
+            )
+            .map_err(|error| anyhow!(refuse(error.to_string())))?;
+        }
+        Ok(Some(Stack {
+            base: stack.base_ref_name,
+            below: entries.iter().map(|it| it.pull_request.number).collect(),
+        }))
+    }
+
+    /// Merges `pull_request` and those below it in its stack, which GitHub does in the background,
+    /// and waits until it has.
+    fn merge_stack(&self, pull_request: &Reviewable, merge: &Merge) -> Result<()> {
+        const PAUSE: Duration = Duration::from_secs(1);
+        #[derive(Deserialize)]
+        struct Merging {
+            status: Status,
+            details: Details,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Status {
+            Pending,
+            Merged,
+            Enqueued,
+            Failed,
+        }
+        #[derive(Deserialize)]
+        struct Details {
+            message: String,
+            uuid: Option<String>,
+        }
+        let HostedRepo { owner, name, .. } = &pull_request.repo;
+        let host = &pull_request.repo.web_domain;
+        let number = pull_request.summary.number;
+        let path = format!("repos/{owner}/{name}/pulls/{number}/merge-async");
+        let mut fields = vec![
+            format!("sha={}", pull_request.head),
+            format!("merge_method={}", method_name(merge.method)),
+            "merge_action=direct_merge".to_owned(),
+        ];
+        if let Some(MergeMessage { headline, body }) = &merge.message {
+            fields.push(format!("commit_title={headline}"));
+            fields.push(format!("commit_message={body}"));
+        }
+        let mut arguments = vec!["--method", "PUT"];
+        arguments.extend(fields.iter().flat_map(|field| ["-f", field]));
+        let mut merging: Merging = self.rest(host, &path, &arguments)?;
+        let deadline = Instant::now() + TIME_TO_MERGE;
+        loop {
+            match (merging.status, merging.details.uuid) {
+                (Status::Merged | Status::Enqueued, _) => return Ok(()),
+                (Status::Pending, Some(uuid)) if Instant::now() < deadline => {
+                    std::thread::sleep(PAUSE);
+                    merging = self.rest(host, &format!("{path}/{uuid}"), &[])?;
+                }
+                (Status::Pending, _) => {
+                    bail!("GitHub is still merging #{number}. Refresh later to see whether it has")
+                }
+                (Status::Failed, _) => bail!(merging.details.message),
+            }
+        }
+    }
+
     /// Merges `pull_request`, unless it isn't at the commit whose diff the user sees.
     fn merge(&self, pull_request: &Reviewable, merge: &Merge) -> Result<()> {
-        let method = match merge.method {
-            MergeMethod::Merge => "MERGE",
-            MergeMethod::Squash => "SQUASH",
-            MergeMethod::Rebase => "REBASE",
-        };
+        if merge.stack.is_some() {
+            return self.merge_stack(pull_request, merge);
+        }
+        let method = method_name(merge.method).to_uppercase();
         let mut variables = vec![
             ("id", pull_request.id.as_str()),
             ("head", &pull_request.head),
@@ -783,6 +925,26 @@ impl Gh {
 }
 
 /// Fails unless `head`, which `pull_request` is at now, is the commit whose diff the user sees.
+fn method_name(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "merge",
+        MergeMethod::Squash => "squash",
+        MergeMethod::Rebase => "rebase",
+    }
+}
+
+fn ensure_mergeable(number: u64, base: &str, is_draft: bool, status: &str) -> Result<()> {
+    ensure!(!is_draft, "#{number} is a draft");
+    match status {
+        "DIRTY" => bail!("#{number} has conflicts with {base}"),
+        "BEHIND" => bail!("#{number} has to be brought up to date with {base} first"),
+        "BLOCKED" => bail!(
+            "GitHub blocks merging #{number} until it has the checks and reviews that {base} requires"
+        ),
+        _ => Ok(()),
+    }
+}
+
 fn ensure_head(pull_request: &Reviewable, head: &str) -> Result<()> {
     ensure!(
         head == pull_request.head,
@@ -1034,6 +1196,7 @@ JSON"#
                 Merge {
                     method: MergeMethod::Rebase,
                     message: None,
+                    stack: None,
                 },
                 Merge {
                     method: MergeMethod::Merge,
@@ -1041,6 +1204,7 @@ JSON"#
                         headline: "Merge pull request #2 from contributor/feature".into(),
                         body: "Add feature".into(),
                     }),
+                    stack: None,
                 },
             ]
         );
@@ -1091,10 +1255,140 @@ JSON"#
             let gh = reviewing_gh(dir.path(), "head", PENDING, THREAD, 1)?;
             gh.review(&ReviewRequest {
                 pull_request: reviewed()?,
-                change: ReviewChange::Merge(Merge { method, message }),
+                change: ReviewChange::Merge(Merge {
+                    method,
+                    message,
+                    stack: None,
+                }),
             })?;
             assert_eq!(changes(dir.path())?, [expected]);
         }
+        Ok(())
+    }
+
+    /// A `gh` for pull request 2, open in a stack on 1 and 3, whose merge has the `answers`, one
+    /// after another.
+    fn stacked_gh(dir: &Path, below: &str, answers: &[&str]) -> Result<Gh> {
+        for (index, answer) in answers.iter().enumerate() {
+            std::fs::write(dir.join(format!("answer{index}")), answer)?;
+        }
+        let script = r#"cd 'DIR'
+case "$*" in
+  *merge-async*)
+    echo "$*" >> asked
+    cat "answer$(($(wc -l < asked) - 1))" ;;
+  *stackEntry*) echo '{"data": {"node": {"stackEntry": {"position": 3},
+    "stack": {"baseRefName": "main", "entries": {"nodes": [
+      {"position": 1, "pullRequest": {"number": 9, "state": "MERGED", "isDraft": false,
+        "mergeStateStatus": "UNKNOWN", "baseRefName": "main"}},
+      {"position": 2, "pullRequest": BELOW},
+      {"position": 3, "pullRequest": {"number": 2, "state": "OPEN", "isDraft": false,
+        "mergeStateStatus": "CLEAN", "baseRefName": "one"}},
+      {"position": 4, "pullRequest": {"number": 8, "state": "OPEN", "isDraft": true,
+        "mergeStateStatus": "DIRTY", "baseRefName": "feature"}}
+    ]}}}}}' ;;
+  *) echo '{"data": {"node": {
+    "state": "OPEN", "isDraft": false, "headRefOid": "head", "mergeStateStatus": "CLEAN",
+    "mergeHeadline": "Merge pull request #2 from contributor/feature", "mergeBody": "Add feature",
+    "squashHeadline": "Add feature (#2)", "squashBody": "",
+    "repository": {"mergeCommitAllowed": true, "squashMergeAllowed": false,
+      "rebaseMergeAllowed": false, "viewerDefaultMergeMethod": "MERGE"}}}}' ;;
+esac"#;
+        let script = script
+            .replace("DIR", &dir.display().to_string())
+            .replace("BELOW", below);
+        fake_gh(dir, &script)
+    }
+
+    #[test]
+    fn says_what_merges_with_a_pull_request_in_a_stack() -> Result<()> {
+        let merges = |below: &str| -> Result<Vec<Merge>> {
+            let dir = tempfile::tempdir()?;
+            stacked_gh(dir.path(), below, &[])?.merges(&reviewed()?)
+        };
+        assert_eq!(
+            merges(
+                r#"{"number": 1, "state": "OPEN", "isDraft": false, "mergeStateStatus": "CLEAN",
+                    "baseRefName": "main"}"#
+            )?,
+            [Merge {
+                method: MergeMethod::Merge,
+                message: None,
+                stack: Some(Stack {
+                    base: "main".into(),
+                    below: vec![1],
+                }),
+            }]
+        );
+        let alone = merges(
+            r#"{"number": 1, "state": "MERGED", "isDraft": false, "mergeStateStatus": "UNKNOWN",
+                "baseRefName": "main"}"#,
+        )?;
+        assert_eq!(
+            alone[0].stack.as_ref().map(|it| &it.below[..]),
+            Some(&[][..])
+        );
+        assert!(alone[0].message.is_some());
+        let refused = merges(
+            r#"{"number": 1, "state": "OPEN", "isDraft": true, "mergeStateStatus": "CLEAN",
+                "baseRefName": "main"}"#,
+        );
+        assert_eq!(
+            refused.map_err(|error| error.to_string()),
+            Err("#2 merges with those under it in its stack, and #1 is a draft".into())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merges_where_github_has_no_stacks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(
+            dir.path(),
+            r#"echo "gh: Field 'stack' doesn't exist on type 'PullRequest'" >&2; exit 1"#,
+        )?;
+        assert_eq!(gh.stack(&reviewed()?)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn waits_for_github_to_merge_a_stack() -> Result<()> {
+        const PENDING: &str =
+            r#"{"status": "pending", "details": {"message": "Pending", "uuid": "u1"}}"#;
+        let merge = |answers: &[&str]| -> Result<(Result<(), String>, String)> {
+            let dir = tempfile::tempdir()?;
+            let gh = stacked_gh(dir.path(), "null", answers)?;
+            let result = gh.review(&ReviewRequest {
+                pull_request: reviewed()?,
+                change: ReviewChange::Merge(Merge {
+                    method: MergeMethod::Squash,
+                    message: Some(MergeMessage {
+                        headline: "Merge it".into(),
+                        body: "Why".into(),
+                    }),
+                    stack: Some(Stack {
+                        base: "main".into(),
+                        below: vec![],
+                    }),
+                }),
+            });
+            let asked = std::fs::read_to_string(dir.path().join("asked"))?;
+            Ok((result.map_err(|error| error.to_string()), asked))
+        };
+        let merged = r#"{"status": "merged", "details": {"message": "Merged", "sha": "new"}}"#;
+        let (result, asked) = merge(&[PENDING, merged])?;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            asked.lines().collect::<Vec<_>>(),
+            [
+                "api repos/me/repo/pulls/2/merge-async --hostname github.com --method PUT \
+                 -f sha=head -f merge_method=squash -f merge_action=direct_merge \
+                 -f commit_title=Merge it -f commit_message=Why",
+                "api repos/me/repo/pulls/2/merge-async/u1 --hostname github.com",
+            ]
+        );
+        let failed = r#"{"status": "failed", "details": {"message": "The stack isn't linear"}}"#;
+        assert_eq!(merge(&[failed])?.0, Err("The stack isn't linear".into()));
         Ok(())
     }
 

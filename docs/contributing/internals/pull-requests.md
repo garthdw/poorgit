@@ -108,4 +108,5 @@ lazygit logs a malformed `services` entry and goes on without it. poorgit also g
 
 - **Blocked:** GitHub lets an administrator merge a pull request through its API without the checks and reviews that its branch requires. `Gh::merges` refuses one, as `gh pr merge` does without `--admin`.
 - **New commits:** the merge names the head that the user has loaded, `expectedHeadOid`, so GitHub refuses it if there is a newer one.
+- **A stack:** GitHub's mutation refuses a pull request in a stack, so `Gh::merge_stack` uses the REST API's background merge, and asks for its result every second. GitHub merges the open pull requests below it too, so `Gh::stack` finds them, and refuses if one of them can't be merged. The API takes one message, so where several merge, GitHub writes them.
 - **A rebase or merge under way:** `m` stays the key for its options.
