@@ -1,6 +1,7 @@
 //! A repository open in a frontend: it takes commands and answers with events.
 
 use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -40,6 +41,7 @@ use crate::branches::{self, BranchComparison, BranchFailure, BranchOp, Checkout,
 use crate::commits::{self, CommitOp};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests;
+use crate::queue::Queue;
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
@@ -754,7 +756,7 @@ impl FetchTimes {
     }
 }
 
-type Answer<T> = Arc<Mutex<Option<Sender<T>>>>;
+type Answer<T> = Mutex<Option<Sender<T>>>;
 
 /// One repository open in a frontend. It refreshes and fetches in the background as its
 /// settings say, on the tokio runtime it was opened on, until it is dropped.
@@ -762,9 +764,9 @@ pub struct Session {
     shared: Arc<Shared>,
     timers: Vec<JoinHandle<()>>,
     /// Where the answer to what a fetch, pull or push asked for goes.
-    credential_answer: Answer<String>,
+    credential_answer: Arc<Answer<String>>,
     /// Where the outcome of a command run in the frontend's terminal goes.
-    terminal_answer: Answer<Result<(), String>>,
+    terminal_answer: Arc<Answer<Result<(), String>>>,
 }
 
 /// The order to read files in, or why there is none, once whoever asked for it first has found it.
@@ -797,6 +799,7 @@ struct Shared {
     background: config::Background,
     tab_width: u16,
     wrap_diffs: bool,
+    changes: Mutex<Queue>,
     renders: Mutex<Renders>,
     orders: Mutex<HashMap<DiffRange, Order>>,
     /// The latest order of the uncommitted changes.
@@ -814,6 +817,9 @@ struct Shared {
     refresh_queued: AtomicBool,
     /// Never locked while waiting for `repo`, which is held across commands.
     workflow: Mutex<Workflow>,
+    /// The session's, weak for dropping it to drop the senders of answers that will never come.
+    credential_answer: Weak<Answer<String>>,
+    terminal_answer: Weak<Answer<Result<(), String>>>,
 }
 
 impl Session {
@@ -849,6 +855,8 @@ impl Session {
             .then(|| Duration::from_secs(refresher.fetch_interval));
         let commands = repo.commands();
         let workdir = repo.workdir().to_owned();
+        let credential_answer = Arc::default();
+        let terminal_answer = Arc::default();
         let shared = Arc::new(Shared {
             repo: Mutex::new(repo),
             commands,
@@ -863,6 +871,7 @@ impl Session {
             background,
             tab_width,
             wrap_diffs,
+            changes: Mutex::default(),
             renders: Mutex::default(),
             orders: Mutex::default(),
             uncommitted_order: Mutex::default(),
@@ -873,6 +882,8 @@ impl Session {
             limit_commits: AtomicBool::new(true),
             refresh_queued: AtomicBool::new(false),
             workflow: Mutex::default(),
+            credential_answer: Arc::downgrade(&credential_answer),
+            terminal_answer: Arc::downgrade(&terminal_answer),
         });
         let mut timers = Vec::new();
         if let Some(period) = refresh_every {
@@ -900,8 +911,8 @@ impl Session {
         Self {
             shared,
             timers,
-            credential_answer: Arc::default(),
-            terminal_answer: Arc::default(),
+            credential_answer,
+            terminal_answer,
         }
     }
 
@@ -920,12 +931,7 @@ impl Session {
                 self.shared.limit_commits.store(false, Ordering::Relaxed);
                 self.shared.refresh();
             }
-            Command::Change(change) => {
-                let ask = self.ask_for_credentials();
-                let terminal = self.ask_for_terminal();
-                self.shared
-                    .spawn(move |shared| shared.change(change, ask, terminal));
-            }
+            Command::Change(change) => self.shared.enqueue(change),
             Command::LoadBranchCommits { of, limit, reload } => {
                 self.shared.run(move |shared, repo| {
                     let result = branches::read_commits(repo, &shared.git(), &of, limit);
@@ -1005,12 +1011,13 @@ impl Session {
             }),
             #[cfg(feature = "reviews")]
             Command::FetchReviewCommits(commits) => {
-                let ask = self.ask_for_credentials();
                 self.shared.spawn_detached(move |shared| {
                     let reviews::Commits { remote, base, head } = &commits;
                     let merge_base = shared
                         .commands
-                        .fetch_merge_base(remote, base, head, ask)
+                        .fetch_merge_base(remote, base, head, |credential| {
+                            shared.ask_for_credential(credential)
+                        })
                         .map_err(error_text);
                     Event::ReviewCommitsFetched {
                         commits,
@@ -1209,26 +1216,6 @@ impl Session {
         }
     }
 
-    /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
-    /// `Command::AnswerCredential`, or for nothing if another command asks meanwhile or the
-    /// session is dropped.
-    fn ask_for_credentials(&self) -> impl FnMut(Credential) -> Option<String> + Send + 'static {
-        let answers = Arc::downgrade(&self.credential_answer);
-        let shared = self.shared.clone();
-        move |credential| ask(&answers, &shared, Event::CredentialRequested(credential))
-    }
-
-    /// Asks the frontend to run `command` in its terminal through `Event::TerminalRequested`, and
-    /// waits for `Command::TerminalFinished`, or fails if the session is dropped meanwhile.
-    fn ask_for_terminal(&self) -> impl FnOnce(GitCommand) -> Result<(), String> + Send + 'static {
-        let answers = Arc::downgrade(&self.terminal_answer);
-        let shared = self.shared.clone();
-        move |command| {
-            ask(&answers, &shared, Event::TerminalRequested(command))
-                .unwrap_or_else(|| Err("the session closed".into()))
-        }
-    }
-
     /// `command`, unless it needs a subsystem that is off: then the frontend is told so instead.
     fn unless_disabled(&self, command: Command) -> Option<Command> {
         let checked: Result<Command, Event> = match command {
@@ -1345,16 +1332,6 @@ impl Session {
     }
 }
 
-/// Tells the frontend `question`, and waits for its answer through `answers`, or for nothing if
-/// the session is dropped or another question replaces this one meanwhile. `answers` is weak, for
-/// dropping the session to drop the sender of an answer that will never come.
-fn ask<T>(answers: &Weak<Mutex<Option<Sender<T>>>>, shared: &Shared, question: Event) -> Option<T> {
-    let (answer, answered) = std::sync::mpsc::channel();
-    *lock(&*answers.upgrade()?) = Some(answer);
-    (shared.on_event)(question);
-    answered.recv().ok()
-}
-
 fn answer<T>(answers: &Answer<T>, value: T) {
     if let Some(answers) = lock(answers).take()
         && answers.send(value).is_err()
@@ -1408,6 +1385,32 @@ impl Shared {
             .spawn_blocking(move || shared.tell(job(&shared)));
     }
 
+    /// Makes `change` once those sent before it allow, and tells the frontend how it went.
+    fn enqueue(self: &Arc<Self>, change: Change) {
+        lock(&self.changes).push(change);
+        self.make_changes();
+    }
+
+    /// Makes the changes waiting, off the runtime's threads, until none may start. The thread that
+    /// made one goes on to the next, as quitting waits for threads that run but starts no more.
+    fn make_changes(self: &Arc<Self>) {
+        let shared = self.clone();
+        self.runtime.spawn_blocking(move || {
+            loop {
+                let Some((lane, change)) = lock(&shared.changes).start() else {
+                    return;
+                };
+                // Another may be able to run beside it.
+                shared.make_changes();
+                let made = catch_unwind(AssertUnwindSafe(|| shared.tell(shared.change(change))));
+                lock(&shared.changes).finish(lane);
+                if made.is_err() {
+                    // The panic hook has said why, and those waiting can still be made.
+                }
+            }
+        });
+    }
+
     /// As `spawn`, on a thread of its own, unlike tokio's blocking pool, which quitting would
     /// wait for: for what can take as long as the network.
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
@@ -1415,14 +1418,34 @@ impl Shared {
         std::thread::spawn(move || shared.tell(job(&shared)));
     }
 
-    /// Makes `change`, asking `ask` for the credentials and `terminal` to run the command that it
-    /// needs, and gives the event that answers it.
-    fn change(
-        &self,
-        change: Change,
-        ask: impl FnMut(Credential) -> Option<String>,
-        terminal: impl FnOnce(GitCommand) -> Result<(), String>,
-    ) -> Event {
+    /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
+    /// `Command::AnswerCredential`, or for nothing if another command asks meanwhile or the
+    /// session is dropped.
+    fn ask_for_credential(&self, credential: Credential) -> Option<String> {
+        self.ask(
+            &self.credential_answer,
+            Event::CredentialRequested(credential),
+        )
+    }
+
+    /// Asks the frontend to run `command` in its terminal through `Event::TerminalRequested`, and
+    /// waits for `Command::TerminalFinished`, or fails if the session is dropped meanwhile.
+    fn run_in_terminal(&self, command: GitCommand) -> Result<(), String> {
+        self.ask(&self.terminal_answer, Event::TerminalRequested(command))
+            .unwrap_or_else(|| Err("the session closed".into()))
+    }
+
+    /// Tells the frontend `question`, and waits for its answer through `answers`, or for nothing
+    /// if the session is dropped or another question replaces this one meanwhile.
+    fn ask<T>(&self, answers: &Weak<Answer<T>>, question: Event) -> Option<T> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        *lock(&*answers.upgrade()?) = Some(answer);
+        (self.on_event)(question);
+        answered.recv().ok()
+    }
+
+    /// Makes `change`, and gives the event that answers it.
+    fn change(&self, change: Change) -> Event {
         match change {
             Change::Stage(files) => {
                 let repo = &lock(&self.repo);
@@ -1501,7 +1524,7 @@ impl Shared {
                     ) => {
                         started();
                         let command = repo.reword_head_command(summary, description);
-                        terminal(command).map_err(RebaseFailure::Failed)
+                        self.run_in_terminal(command).map_err(RebaseFailure::Failed)
                     }
                     _ => match lock(&self.workflow).resume(&op) {
                         Ok(resumed) => {
@@ -1535,7 +1558,11 @@ impl Shared {
             Change::Sync(op) => {
                 let hooked = op.runs_pre_push_hook() && has_hook(&lock(&self.repo), "pre-push");
                 let fetch_all = lock(&self.git).fetch_all;
-                let result = self.with_hook(hooked, || sync::sync(&self.repo, &op, fetch_all, ask));
+                let result = self.with_hook(hooked, || {
+                    sync::sync(&self.repo, &op, fetch_all, |credential| {
+                        self.ask_for_credential(credential)
+                    })
+                });
                 Event::Synced { op, result }
             }
             Change::Stash { op, accepted } => {
@@ -1555,7 +1582,7 @@ impl Shared {
                 let result = match (&op, in_terminal) {
                     (_, Err(error)) => Err(error_text(error)),
                     (TagOp::Create { name, at, message }, Ok(true)) => {
-                        terminal(repo.create_tag_command(name, at.as_deref(), message))
+                        self.run_in_terminal(repo.create_tag_command(name, at.as_deref(), message))
                     }
                     _ => sync::change_tag(repo, &op).map_err(error_text),
                 };
@@ -1575,7 +1602,7 @@ impl Shared {
             Change::Commit(op) => {
                 let repo = &lock(&self.repo);
                 let result = match commits::commit_command(repo, &self.git(), &op) {
-                    Ok((command, true)) => terminal(command),
+                    Ok((command, true)) => self.run_in_terminal(command),
                     Ok((command, false)) => {
                         let hooked = op.runs_pre_commit_hook() && has_hook(repo, "pre-commit");
                         self.with_hook(hooked, || command.run().map_err(error_text))
@@ -1767,11 +1794,9 @@ impl Shared {
             (self.on_event)(Event::ConflictsResolved(operation));
         }
         if after.aborts_squash_merge {
-            self.run(|shared, repo| {
-                let op = RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort);
-                let started = || (shared.on_event)(Event::Started(op.action()));
-                let result = rebase::rebase(repo, &shared.git(), &op, &[], started);
-                Event::Rebased { op, result }
+            self.enqueue(Change::Rebase {
+                op: RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort),
+                accepted: Vec::new(),
             });
         }
     }
@@ -1879,9 +1904,20 @@ mod tests {
         settings: Settings,
         fetched: FetchTimes,
     ) -> Result<(Session, UnboundedReceiver<Event>)> {
+        open_with(path, settings, fetched, |_| {})
+    }
+
+    /// As `open`, calling `before` with each event before passing it on.
+    fn open_with(
+        path: &Path,
+        settings: Settings,
+        fetched: FetchTimes,
+        before: impl Fn(&Event) + Send + Sync + 'static,
+    ) -> Result<(Session, UnboundedReceiver<Event>)> {
         isolate();
         let (events, received) = mpsc::unbounded_channel();
         let session = Session::open(Repo::open(path)?, settings, fetched, move |event| {
+            before(&event);
             if events.send(event).is_err() {
                 // The test is over.
             }
@@ -1975,14 +2011,7 @@ mod tests {
 
     #[tokio::test]
     async fn fetches_at_once_then_refreshes() -> Result<()> {
-        let remote = repo_with_commits(1)?;
-        let dir = tempfile::tempdir()?;
-        let url = remote.path().to_string_lossy();
-        git(dir.path(), &["clone", "-q", &url, "."])?;
-        git(
-            remote.path(),
-            &["commit", "-q", "--allow-empty", "-m", "new"],
-        )?;
+        let (remote, dir) = behind_its_remote()?;
         let (_session, mut events) = open(dir.path(), auto_fetching(), FetchTimes::default())?;
 
         let fetched = next(&mut events).await?;
@@ -2761,11 +2790,14 @@ mod tests {
     async fn answers_and_cancels_credential_requests() -> Result<()> {
         let dir = repo_with_commits(1)?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        let mut ask = session.ask_for_credentials();
+        let shared = session.shared.clone();
         let (answered, answers) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for _ in 0..3 {
-                if answered.send(ask(Credential::Password)).is_err() {
+                if answered
+                    .send(shared.ask_for_credential(Credential::Password))
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -2804,10 +2836,8 @@ mod tests {
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
             let hook = dir.path().join(".git/hooks/pre-push");
-            std::fs::write(&hook, "#!/bin/sh\nexit 0\n")?;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+            poorgit_git::test_support::write_executable(&hook, "#!/bin/sh\nexit 0\n")?;
         }
 
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
@@ -2846,6 +2876,227 @@ mod tests {
             }
             event => anyhow::bail!("{event:?} rather than a fetch result"),
         }
+        Ok(())
+    }
+
+    /// The next `count` events that answer a change.
+    async fn answers(events: &mut UnboundedReceiver<Event>, count: usize) -> Result<Vec<Event>> {
+        let mut answers = Vec::new();
+        while answers.len() < count {
+            let event = next(events).await?;
+            if event.changed_repository() {
+                answers.push(event);
+            }
+        }
+        Ok(answers)
+    }
+
+    async fn until_exists(path: &Path) -> Result<()> {
+        let exists = async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        Ok(tokio::time::timeout(Duration::from_secs(60), exists).await?)
+    }
+
+    /// A clone, on `main` and with `other` at the same commit, whose remote's `main` has moved on.
+    fn behind_its_remote() -> Result<(tempfile::TempDir, tempfile::TempDir)> {
+        let remote = repo_with_commits(1)?;
+        let dir = tempfile::tempdir()?;
+        let url = remote.path().to_string_lossy();
+        git(dir.path(), &["clone", "-q", &url, "."])?;
+        git(dir.path(), &["branch", "-q", "--no-track", "other"])?;
+        let commit = ["commit", "-q", "--allow-empty", "-m", "new"];
+        git(remote.path(), &commit)?;
+        Ok((remote, dir))
+    }
+
+    fn pull(branch: &str) -> Command {
+        Command::Change(Change::Sync(SyncOp::Pull {
+            branch: branch.into(),
+            upstream: None,
+            reconcile: None,
+        }))
+    }
+
+    fn create_tag(name: &str) -> Command {
+        Command::Change(Change::Tag(TagOp::Create {
+            name: name.into(),
+            at: None,
+            message: String::new(),
+        }))
+    }
+
+    #[tokio::test]
+    async fn makes_changes_in_the_order_sent() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let names: Vec<_> = (0..40).map(|tag| format!("v{tag}")).collect();
+        for name in &names {
+            session.send(create_tag(name));
+        }
+        let made: Vec<_> = answers(&mut events, names.len())
+            .await?
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::TagDone {
+                    op: TagOp::Create { name, .. },
+                    result: Ok(()),
+                } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(made, names);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn goes_on_to_the_next_change_after_one_that_panics() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) =
+            open_with(dir.path(), quiet(), FetchTimes::default(), |event| {
+                if matches!(event, Event::TagDone { .. }) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    panic!("as the test has it");
+                }
+            })?;
+        session.send(create_tag("v1"));
+        session.send(Command::Change(Change::StageAll));
+        let done = answers(&mut events, 1).await?;
+        assert!(matches!(done[..], [Event::StagedAll(Ok(()))]), "{done:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn quits_once_the_changes_sent_are_made() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let runtime = tokio::runtime::Runtime::new()?;
+        let (started, has_started) = std::sync::mpsc::channel();
+        let (session, _events) = runtime.block_on(async {
+            let (session, events) =
+                open_with(dir.path(), quiet(), FetchTimes::default(), move |event| {
+                    if matches!(event, Event::StagedAll(_)) {
+                        started.send(()).ok();
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                })?;
+            session.send(Command::Change(Change::StageAll));
+            for name in ["v1", "v2"] {
+                session.send(create_tag(name));
+            }
+            anyhow::Ok((session, events))
+        })?;
+        has_started.recv_timeout(Duration::from_secs(60))?;
+        drop(session);
+        drop(runtime);
+        assert_eq!(git(dir.path(), &["tag"])?, "v1\nv2\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_out_only_once_a_pull_is_done() -> Result<()> {
+        let (remote, dir) = behind_its_remote()?;
+        // Stops too once a failing test has removed the repository.
+        let slow = "touch fetching; while [ -e fetching -a ! -e go ]; do sleep 0.02; done; git-upload-pack";
+        git(dir.path(), &["config", "remote.origin.uploadpack", slow])?;
+        let before = git(dir.path(), &["rev-parse", "other"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(pull("main"));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+            "other".into(),
+        ))));
+        // Long enough for a checkout that doesn't wait.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(head(&dir)?, "main");
+        std::fs::write(dir.path().join("go"), "")?;
+
+        let done = answers(&mut events, 2).await?;
+        assert!(
+            matches!(
+                &done[..],
+                [
+                    Event::Synced { result: Ok(()), .. },
+                    Event::BranchDone { result: Ok(()), .. }
+                ]
+            ),
+            "{done:?}"
+        );
+        assert_eq!(head(&dir)?, "other");
+        assert_eq!(git(dir.path(), &["rev-parse", "other"])?, before);
+        assert_eq!(
+            git(dir.path(), &["rev-parse", "main"])?,
+            git(remote.path(), &["rev-parse", "main"])?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pulls_into_no_branch_but_the_one_asked_for() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        let before = git(dir.path(), &["rev-parse", "other"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+            "other".into(),
+        ))));
+        session.send(pull("main"));
+
+        let done = answers(&mut events, 2).await?;
+        let Some(Event::Synced { result, .. }) = done.last() else {
+            anyhow::bail!("{done:?} rather than a pull last");
+        };
+        let refused = "Cannot pull 'main', as it is no longer checked out";
+        assert_eq!(result, &Err(SyncFailure::Failed(refused.into())));
+        assert_eq!(git(dir.path(), &["rev-parse", "other"])?, before);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commits_while_a_push_runs() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        let hook = dir.path().join(".git/hooks/pre-push");
+        let slow =
+            "#!/bin/sh\ntouch pushing\nwhile [ -e pushing -a ! -e go ]; do sleep 0.02; done\n";
+        poorgit_git::test_support::write_executable(&hook, slow)?;
+        std::fs::write(dir.path().join("new"), "new\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+        session.send(Command::Change(Change::Sync(SyncOp::Push {
+            branch: "other".into(),
+            lease: None,
+            target: poorgit_git::PushTarget::New(poorgit_git::NewUpstream {
+                remote: "origin".into(),
+                branch: "other".into(),
+            }),
+        })));
+        until_exists(&dir.path().join("pushing")).await?;
+        session.send(Command::Change(Change::StageAll));
+        session.send(Command::Change(Change::Commit(CommitOp::Commit {
+            summary: "meanwhile".into(),
+            description: String::new(),
+            skip_hooks: false,
+        })));
+        let local = answers(&mut events, 2).await?;
+        assert!(
+            matches!(
+                &local[..],
+                [
+                    Event::StagedAll(Ok(())),
+                    Event::Committed { result: Ok(()), .. }
+                ]
+            ),
+            "{local:?}"
+        );
+        std::fs::write(dir.path().join("go"), "")?;
+        let pushed = answers(&mut events, 1).await?;
+        assert!(
+            matches!(&pushed[..], [Event::Synced { result: Ok(()), .. }]),
+            "{pushed:?}"
+        );
         Ok(())
     }
 

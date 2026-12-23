@@ -58,7 +58,11 @@ The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its 
 
 ## Changes
 
-Whatever changes the repository is a `Change`, sent as `Command::Change`. No other command changes its branches, index or files. `Shared::change` makes a change and gives the event that answers it, and `Session::send` decides when it runs. The background fetch and the end of [an empty squash merge](#workflows), which the session starts itself, don't go through it.
+Whatever changes the repository is a `Change`, sent as `Command::Change`. No other command changes its branches, index or files. `Shared::change` makes a change and gives the event that answers it.
+
+Changes start in the order they are sent, each once the event of the one before is out (`poorgit_core::queue`). Only one kind runs beside another: a change to the working tree, the index, the stash or what is checked out may start while a fetch, a push or a deletion on a remote is running, as a push can take minutes in its `pre-push` hook. Nothing overtakes a change that waits, or a commit could end up in a push queued before it. `Lane::of` says which kind each change is. A change that fails doesn't stop those after it.
+
+A pull names the branch it is for, and is refused if another is checked out by the time it runs. The background fetch isn't queued. Quitting waits for every change already sent.
 
 | Change | Event |
 | --- | --- |

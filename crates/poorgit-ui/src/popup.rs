@@ -325,7 +325,7 @@ pub enum Prompted {
     /// Pushes the checked-out branch `branch` to it, as `<remote> <branch>`.
     PushUpstream { branch: String },
     /// Makes it the checked-out branch's upstream, as `<remote> <branch>`, then pulls.
-    PullUpstream,
+    PullUpstream { branch: String },
     /// Makes it `branch`'s upstream, as `<remote> <branch>`.
     SetUpstream { branch: String },
     /// Stashes the changes the kind takes with it as the message.

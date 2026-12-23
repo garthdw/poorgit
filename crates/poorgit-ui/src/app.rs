@@ -1921,7 +1921,9 @@ impl App {
                 );
                 self.open(self.force_push_popup(&replaced, branch, tip, target));
             }
-            (Err(SyncFailure::Diverged), SyncOp::Pull { .. }) => self.offer_to_reconcile(),
+            (Err(SyncFailure::Diverged), SyncOp::Pull { branch, .. }) => {
+                self.offer_to_reconcile(&branch);
+            }
             (
                 Err(SyncFailure::Rejected(_) | SyncFailure::Deleting(_) | SyncFailure::Diverged),
                 _,
@@ -4259,10 +4261,12 @@ impl App {
                 Some(branch) if !branch.head => return self.fast_forward(),
                 Some(branch) if branch.upstream.is_none() => {
                     let name = branch.name.clone();
-                    self.ask_for_upstream(&name, Prompted::PullUpstream);
+                    self.ask_for_upstream(&name.clone(), Prompted::PullUpstream { branch: name });
                 }
-                Some(_) => {
+                Some(branch) => {
+                    let branch = branch.name.clone();
                     return self.sync(SyncOp::Pull {
+                        branch,
                         upstream: None,
                         reconcile: None,
                     });
@@ -5403,8 +5407,9 @@ impl App {
                 hash,
                 message: text.to_owned(),
             }),
-            Prompted::PullUpstream => match parse_upstream(text) {
+            Prompted::PullUpstream { branch } => match parse_upstream(text) {
                 Some(upstream) => self.sync(SyncOp::Pull {
+                    branch,
                     upstream: Some(upstream),
                     reconcile: None,
                 }),
@@ -5414,13 +5419,10 @@ impl App {
     }
 
     /// Offers the ways to pull that git has no default for. The upstream is set by now.
-    fn offer_to_reconcile(&mut self) {
-        let Some(branch) = self.checked_out_branch() else {
-            return;
-        };
-        let name = branch.name.clone();
+    fn offer_to_reconcile(&mut self, name: &str) {
         let pull = |reconcile| {
             Chosen::Sync(SyncOp::Pull {
+                branch: name.to_owned(),
                 upstream: None,
                 reconcile: Some(reconcile),
             })
@@ -21308,6 +21310,7 @@ diff --git a/file1 b/file1
         };
         let mut app = app_on_branch(Some(upstream.clone()), false);
         let pull = SyncOp::Pull {
+            branch: "topic".into(),
             upstream: None,
             reconcile: None,
         };
@@ -21350,6 +21353,7 @@ diff --git a/file1 b/file1
         assert_eq!(
             key(&mut app, "p"),
             [Effect::Core(Command::Change(Change::Sync(SyncOp::Pull {
+                branch: "topic".into(),
                 upstream: None,
                 reconcile: None
             })))]
@@ -21360,6 +21364,7 @@ diff --git a/file1 b/file1
     #[test]
     fn offers_to_merge_or_rebase_a_pull_that_must_be_told() {
         let pull = |reconcile| SyncOp::Pull {
+            branch: "topic".into(),
             upstream: None,
             reconcile,
         };
@@ -21562,6 +21567,7 @@ diff --git a/file1 b/file1
         );
         app.update(Message::Core(Event::Synced {
             op: SyncOp::Pull {
+                branch: "main".into(),
                 upstream: None,
                 reconcile: None,
             },
@@ -21639,6 +21645,7 @@ diff --git a/file1 b/file1
         synced(&mut app);
         key(&mut app, "k");
         let pull = SyncOp::Pull {
+            branch: "main".into(),
             upstream: None,
             reconcile: None,
         };
@@ -23284,6 +23291,7 @@ diff --git a/file1 b/file1
         assert_eq!(
             key(&mut app, "p"),
             [Effect::Core(Command::Change(Change::Sync(SyncOp::Pull {
+                branch: "main".into(),
                 upstream: None,
                 reconcile: None
             })))]
