@@ -53,7 +53,9 @@ poorgit formats descriptions and comments as GitHub does. Click a link to open i
 
 In the list, the main panel has tabs for the description, the whole diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them. The diff is the one that GitHub shows.
 
-The marks are those of [your branches' pull requests](#see-your-pull-requests). Press `R` to load the list again, or `/` to filter it by title, author or number.
+The marks are those of [your branches' pull requests](#see-your-pull-requests). A pull request that has conflicts with the branch it goes into says `conflicts` in red before its title. After a push or a merge, GitHub needs a few seconds to find them.
+
+Press `R` to load the list again, or `/` to filter it by title, author or number.
 
 ### Go through its files
 

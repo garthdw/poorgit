@@ -330,6 +330,8 @@ async fn event_loop(
 
 /// How long a popup that wasn't expected is shown before it takes keys.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
+/// How long GitHub is given to work out which pull requests conflict before it is asked again.
+const TIME_TO_FIND_CONFLICTS: Duration = Duration::from_secs(3);
 
 /// lazygit's wait before a render says it is loading.
 const LOADING_DELAY: Duration = Duration::from_millis(200);
@@ -462,6 +464,9 @@ impl Runner {
             }
             Effect::GiveTimeToRead(popup) => {
                 self.send_after(TIME_TO_READ, Message::PopupRead(popup))
+            }
+            Effect::WaitForConflicts => {
+                self.send_after(TIME_TO_FIND_CONFLICTS, Message::CheckConflicts)
             }
             Effect::LoadCommitMessage { hash, then } => {
                 lock(&self.pending)

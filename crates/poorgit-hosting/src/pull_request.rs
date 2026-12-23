@@ -79,6 +79,9 @@ pub struct Reviewable {
     /// That branch's tip.
     pub base: String,
     pub head: String,
+    /// Whether it can't be merged as both branches changed the same lines: none while its hosting
+    /// service works that out, as after a push to either.
+    pub conflicts: Option<bool>,
     /// How many comments the user's pending review of it has.
     pub pending: usize,
 }

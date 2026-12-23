@@ -627,6 +627,8 @@ pub enum Message {
     CommandLogged(Logged),
     /// The popup of this number has been shown long enough to read.
     PopupRead(u64),
+    /// The hosting service has had a moment to work out which pull requests conflict.
+    CheckConflicts,
     /// `what`, such as `Patch`, is copied to the clipboard, or why not.
     Copied {
         what: &'static str,
@@ -967,6 +969,8 @@ pub enum Effect {
     },
     /// Sends `PopupRead` in a moment.
     GiveTimeToRead(u64),
+    /// Sends `CheckConflicts` in a few seconds.
+    WaitForConflicts,
 }
 
 impl Effect {
@@ -1449,6 +1453,7 @@ impl App {
             Message::CommandLogged(logged) => self.command_log.log(logged),
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
+            Message::CheckConflicts => return self.check_conflicts(),
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action.into()),
             Message::Core(Event::PullRequestsCached(cached)) => {
@@ -4413,15 +4418,28 @@ impl App {
         let mut effects = Vec::new();
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
-            let remotes = self.remotes.items.iter();
-            effects.push(Effect::Core(Command::LoadReviews(self.forges.remotes(
-                remotes.map(|remote| (remote.name.as_str(), remote.url.as_str())),
-                &self.config.services,
-            ))));
+            effects.push(self.list_reviews());
         }
         effects.extend(self.load_review_threads());
         effects.extend(self.load_review_files());
         effects
+    }
+
+    fn list_reviews(&self) -> Effect {
+        let remotes = self.remotes.items.iter();
+        Effect::Core(Command::LoadReviews(self.forges.remotes(
+            remotes.map(|remote| (remote.name.as_str(), remote.url.as_str())),
+            &self.config.services,
+        )))
+    }
+
+    /// Loads the open pull requests again without saying so, as the user didn't ask for it.
+    fn check_conflicts(&mut self) -> Vec<Effect> {
+        if self.reviews.start_listing() {
+            vec![self.list_reviews()]
+        } else {
+            vec![]
+        }
     }
 
     /// Loads what the open files of a pull request lack: the files, or which are viewed.
@@ -4555,6 +4573,8 @@ impl App {
         let mut effects = Vec::new();
         if self.reviews.loaded(loaded, height) {
             effects.extend(self.load_reviews());
+        } else if self.reviews.wait_for_conflicts() {
+            effects.push(Effect::WaitForConflicts);
         }
         if self.reviews.close_files_of_others() {
             self.notice = Some("The pull request is no longer among the open ones".into());
@@ -18310,6 +18330,7 @@ diff --git a/file1 b/file1
             base_ref_name: "main".into(),
             base: "base".into(),
             head: format!("head{number}"),
+            conflicts: Some(false),
             pending: 0,
         }
     }
@@ -18475,6 +18496,36 @@ diff --git a/file1 b/file1
         )));
         assert_eq!(app.notice.as_deref(), Some("no network"));
         assert_eq!(selected(&app), Some(6), "the last ones loaded stay");
+    }
+
+    #[test]
+    fn asks_a_few_times_whether_pull_requests_conflict_while_that_is_unknown() {
+        let mut app = app_reviewing(&[7]);
+        let unknown = Reviewable {
+            conflicts: None,
+            ..reviewable(&app, 7)
+        };
+        key(&mut app, "R");
+        for _ in 0..3 {
+            let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
+            assert!(effects.contains(&Effect::WaitForConflicts), "{effects:?}");
+            let effects = app.update(Message::CheckConflicts);
+            assert!(matches!(
+                &effects[..],
+                [Effect::Core(Command::LoadReviews(_))]
+            ));
+            assert_eq!(shown_status(&app), None, "nobody asked for it");
+            assert_eq!(app.update(Message::CheckConflicts), [], "it is loading");
+        }
+        let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
+        assert!(!effects.contains(&Effect::WaitForConflicts));
+
+        key(&mut app, "R");
+        let effects = reviews_loaded(&mut app, vec![unknown]);
+        assert!(effects.contains(&Effect::WaitForConflicts));
+        app.update(Message::CheckConflicts);
+        let effects = load_reviews(&mut app, &[7]);
+        assert!(!effects.contains(&Effect::WaitForConflicts), "it is known");
     }
 
     #[test]

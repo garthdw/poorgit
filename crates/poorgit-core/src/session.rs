@@ -3033,6 +3033,7 @@ mod tests {
             base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
+            conflicts: Some(false),
             pending: 1,
         };
         let threads = Threads {

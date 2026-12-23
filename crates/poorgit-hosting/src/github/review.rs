@@ -42,8 +42,17 @@ struct Node {
     base_ref_name: String,
     base_ref_oid: String,
     head_ref_oid: String,
+    mergeable: MergeableState,
     author: Option<Login>,
     reviews: Nodes<PendingReview>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum MergeableState {
+    Conflicting,
+    Mergeable,
+    Unknown,
 }
 
 #[derive(Deserialize)]
@@ -205,7 +214,8 @@ impl Gh {
   repository(owner: $owner, name: $repo) {{
     pullRequests(first: 50, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{
-        {NODE_FIELDS} id body baseRefName baseRefOid headRefOid author {{ login }}
+        {NODE_FIELDS} id body baseRefName baseRefOid headRefOid mergeable
+        author {{ login }}
         reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}
       }}
     }}
@@ -225,6 +235,11 @@ impl Gh {
                 base_ref_name: node.base_ref_name,
                 base: node.base_ref_oid,
                 head: node.head_ref_oid,
+                conflicts: match node.mergeable {
+                    MergeableState::Conflicting => Some(true),
+                    MergeableState::Mergeable => Some(false),
+                    MergeableState::Unknown => None,
+                },
                 pending: node
                     .reviews
                     .nodes
@@ -807,13 +822,13 @@ mod tests {
    "headRef": {"target": {"statusCheckRollup": {"state": "SUCCESS"}}},
    "headRepositoryOwner": {"login": "contributor"},
    "body": "Adds it.", "baseRefName": "main", "baseRefOid": "base", "headRefOid": "head",
-   "author": {"login": "contributor"},
+   "author": {"login": "contributor"}, "mergeable": "CONFLICTING",
    "reviews": {"nodes": [{"comments": {"totalCount": 3}}]}},
   {"id": "PR_1", "number": 1, "title": "Draft", "headRefName": "draft",
    "state": "OPEN", "isDraft": true, "url": "https://github.com/me/repo/pull/1",
    "headRef": null, "headRepositoryOwner": null,
    "body": "", "baseRefName": "feature", "baseRefOid": "base", "headRefOid": "other", "author": null,
-   "reviews": {"nodes": []}}
+   "mergeable": "UNKNOWN", "reviews": {"nodes": []}}
 ]}}}}
 JSON"#,
         )?;
@@ -836,6 +851,7 @@ JSON"#,
             base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
+            conflicts: Some(true),
             pending: 3,
         };
         let draft = Reviewable {
@@ -854,6 +870,7 @@ JSON"#,
             body: String::new(),
             base_ref_name: "feature".into(),
             head: "other".into(),
+            conflicts: None,
             pending: 0,
             ..add_feature.clone()
         };
@@ -880,6 +897,7 @@ JSON"#,
             base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
+            conflicts: Some(false),
             pending: 0,
         })
     }
