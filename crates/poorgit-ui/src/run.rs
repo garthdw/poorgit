@@ -499,6 +499,8 @@ impl Runner {
                 };
                 self.send_after(LOADING_DELAY, slow);
                 self.session.send(Command::Render {
+                    // The app tells its renders apart by their requests.
+                    id: 0,
                     slot: pane_slot(pane),
                     request,
                     rows_wanted,
@@ -757,6 +759,7 @@ fn open_session(
                 slot,
                 request,
                 update,
+                ..
             } => Message::Rendered {
                 pane: slot_pane(slot),
                 request,
