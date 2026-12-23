@@ -76,6 +76,64 @@ struct Count {
     total_count: usize,
 }
 
+/// The stack that a pull request is in, at `position`.
+struct GitHubStack {
+    base: String,
+    position: usize,
+    /// Those not merged yet, the lowest first.
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    position: usize,
+    pull_request: Stacked,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stacked {
+    number: u64,
+    state: String,
+    is_draft: bool,
+    merge_state_status: String,
+    base_ref_name: String,
+}
+
+impl GitHubStack {
+    /// Those that merge with `pull_request`, whose stack this is. Fails if one can't be merged.
+    fn merging_with(&self, pull_request: &Reviewable) -> Result<Stack> {
+        let number = pull_request.summary.number;
+        let entries = self.entries.iter();
+        let below = entries.take_while(|it| it.position < self.position);
+        let below = below.map(
+            |Entry {
+                 pull_request: it, ..
+             }| {
+                let refuse =
+                    |why| format!("#{number} merges with those under it in its stack, and {why}");
+                ensure!(
+                    it.state != "CLOSED",
+                    refuse(format!("#{} is closed", it.number))
+                );
+                ensure_mergeable(
+                    it.number,
+                    &it.base_ref_name,
+                    it.is_draft,
+                    &it.merge_state_status,
+                )
+                .map_err(|error| anyhow!(refuse(error.to_string())))?;
+                Ok(it.number)
+            },
+        );
+        Ok(Stack {
+            base: self.base.clone(),
+            below: below.collect::<Result<_>>()?,
+        })
+    }
+}
+
 #[derive(Deserialize)]
 struct Id {
     id: String,
@@ -541,6 +599,9 @@ impl Gh {
         ensure_head(pull_request, &node.head_ref_oid)?;
         ensure_mergeable(number, base, node.is_draft, &node.merge_state_status)?;
         let stack = self.stack(pull_request)?;
+        let stack = stack
+            .map(|stack| stack.merging_with(pull_request))
+            .transpose()?;
         let is_alone = stack.as_ref().is_none_or(|stack| stack.below.is_empty());
         let allowed = node.repository;
         let message = |headline, body| is_alone.then_some(MergeMessage { headline, body });
@@ -569,9 +630,8 @@ impl Gh {
         Ok(merges)
     }
 
-    /// The stack that `pull_request` is in, if it is in one. Fails if one that merges with it
-    /// can't be merged.
-    fn stack(&self, pull_request: &Reviewable) -> Result<Option<Stack>> {
+    /// The stack that `pull_request` is in, if it is in one.
+    fn stack(&self, pull_request: &Reviewable) -> Result<Option<GitHubStack>> {
         #[derive(Deserialize)]
         struct Data {
             node: Node,
@@ -579,33 +639,18 @@ impl Gh {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Node {
-            stack: Option<Stacked>,
+            stack: Option<Entries>,
             stack_entry: Option<Position>,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
-        struct Stacked {
+        struct Entries {
             base_ref_name: String,
             entries: Nodes<Entry>,
         }
         #[derive(Deserialize)]
         struct Position {
             position: usize,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Entry {
-            position: usize,
-            pull_request: Below,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Below {
-            number: u64,
-            state: String,
-            is_draft: bool,
-            merge_state_status: String,
-            base_ref_name: String,
         }
         let found = self.graphql(
             &pull_request.repo.web_domain,
@@ -630,30 +675,12 @@ impl Gh {
             return Ok(None);
         };
         let mut entries = stack.entries.nodes;
-        entries.retain(|it| it.position < own.position && it.pull_request.state != "MERGED");
+        entries.retain(|it| it.pull_request.state != "MERGED");
         entries.sort_by_key(|it| it.position);
-        let number = pull_request.summary.number;
-        for Entry {
-            pull_request: it, ..
-        } in &entries
-        {
-            let refuse =
-                |why| format!("#{number} merges with those under it in its stack, and {why}");
-            ensure!(
-                it.state != "CLOSED",
-                refuse(format!("#{} is closed", it.number))
-            );
-            ensure_mergeable(
-                it.number,
-                &it.base_ref_name,
-                it.is_draft,
-                &it.merge_state_status,
-            )
-            .map_err(|error| anyhow!(refuse(error.to_string())))?;
-        }
-        Ok(Some(Stack {
+        Ok(Some(GitHubStack {
             base: stack.base_ref_name,
-            below: entries.iter().map(|it| it.pull_request.number).collect(),
+            position: own.position,
+            entries,
         }))
     }
 
@@ -946,7 +973,6 @@ impl Gh {
     }
 }
 
-/// Fails unless `head`, which `pull_request` is at now, is the commit whose diff the user sees.
 fn method_name(method: MergeMethod) -> &'static str {
     match method {
         MergeMethod::Merge => "merge",
@@ -967,6 +993,7 @@ fn ensure_mergeable(number: u64, base: &str, is_draft: bool, status: &str) -> Re
     }
 }
 
+/// Fails unless `head`, which `pull_request` is at now, is the commit whose diff the user sees.
 fn ensure_head(pull_request: &Reviewable, head: &str) -> Result<()> {
     ensure!(
         head == pull_request.head,
@@ -1412,7 +1439,7 @@ esac"#;
             dir.path(),
             r#"echo "gh: Field 'stack' doesn't exist on type 'PullRequest'" >&2; exit 1"#,
         )?;
-        assert_eq!(gh.stack(&reviewed()?)?, None);
+        assert!(gh.stack(&reviewed()?)?.is_none());
         Ok(())
     }
 
