@@ -135,6 +135,7 @@ pub use sync::{
 };
 pub use worktrees::{Submodule, Worktree};
 
+#[derive(Clone)]
 pub struct Repo {
     repo: gix::Repository,
     workdir: PathBuf,

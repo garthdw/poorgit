@@ -1,10 +1,11 @@
-//! The order in which changes to a repository start, and which may run at once.
+//! The order in which changes to a repository start, which may run at once, and which are cancelled
+//! when one fails.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
-use poorgit_git::Reset;
+use poorgit_git::{Reset, undo};
 
-use crate::branches::BranchOp;
+use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
 use crate::session::Change;
 use crate::staging::DiscardOp;
@@ -84,11 +85,190 @@ impl Lane {
     }
 }
 
+/// Local branches, by their short names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Branches {
+    Only(BTreeSet<String>),
+    /// Which ones can't be told, so it could be any.
+    Any,
+}
+
+impl Default for Branches {
+    fn default() -> Self {
+        Self::Only(BTreeSet::new())
+    }
+}
+
+impl Branches {
+    pub(crate) fn only<'name>(names: impl IntoIterator<Item = &'name String>) -> Self {
+        Self::Only(names.into_iter().cloned().collect())
+    }
+
+    fn overlap(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Only(these), Self::Only(those)) => !these.is_disjoint(those),
+            (Self::Any, Self::Any) => true,
+            (Self::Any, Self::Only(names)) | (Self::Only(names), Self::Any) => !names.is_empty(),
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (Self::Only(these), Self::Only(those)) => these.extend(those),
+            _ => *self = Self::Any,
+        }
+    }
+
+    /// What is checked out once `change` is made with these checked out.
+    fn after(self, change: &Change) -> Self {
+        match change {
+            Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
+                BranchOp::Checkout(name) | BranchOp::Create { name, .. } => Self::only([name]),
+                BranchOp::CheckoutRemote(name) => Self::only([&tracking_branch(name)]),
+                BranchOp::CheckoutPrevious => Self::Any,
+                BranchOp::Rename { from, to } if self == Self::only([from]) => Self::only([to]),
+                BranchOp::Rename { .. }
+                | BranchOp::SetUpstream { .. }
+                | BranchOp::UnsetUpstream(_)
+                | BranchOp::Delete(_) => self,
+            },
+            Change::Undo {
+                step: undo::Step::Checkout(to),
+                ..
+            } => Self::only([to]),
+            _ => self,
+        }
+    }
+}
+
+/// The local branch that checking out `remote_branch`, such as `origin/main`, makes.
+fn tracking_branch(remote_branch: &str) -> String {
+    let name = remote_branch.split_once('/').map(|(_, name)| name);
+    name.unwrap_or(remote_branch).to_owned()
+}
+
+/// What a change that fails may leave other than those after it expect.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Touched {
+    /// The working tree, the index, the stash or what is checked out.
+    working_tree: bool,
+    branches: Branches,
+}
+
+impl Touched {
+    /// What `change` touches, made with `checked_out` checked out.
+    fn by(change: &Change, checked_out: &Branches) -> Self {
+        let working_tree = || Self {
+            working_tree: true,
+            branches: Branches::default(),
+        };
+        let checked_out_branch = || Self {
+            working_tree: true,
+            branches: checked_out.clone(),
+        };
+        let branches = |branches| Self {
+            working_tree: false,
+            branches,
+        };
+        match change {
+            Change::Stage(_)
+            | Change::StageEntities { .. }
+            | Change::ToggleStaged(_)
+            | Change::StageAll
+            | Change::WriteFile { .. }
+            | Change::MergeFile { .. }
+            | Change::ResolveConflict { .. }
+            // Even one that only drops an entry: applying it may be what failed.
+            | Change::Stash { .. } => working_tree(),
+            Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
+                BranchOp::Checkout(_) | BranchOp::CheckoutPrevious => working_tree(),
+                BranchOp::CheckoutRemote(name) => Self {
+                    working_tree: true,
+                    branches: Branches::only([&tracking_branch(name)]),
+                },
+                BranchOp::Create { name, .. } => Self {
+                    working_tree: true,
+                    branches: Branches::only([name]),
+                },
+                BranchOp::Rename { from, to } => branches(Branches::only([from, to])),
+                BranchOp::SetUpstream { branch, .. } | BranchOp::UnsetUpstream(branch) => {
+                    branches(Branches::only([branch]))
+                }
+                BranchOp::Delete(deletion) => branches(Branches::only(&deletion.names)),
+            },
+            Change::AddWorktree { branch, .. } => branches(Branches::only(branch)),
+            Change::Rebase { .. } => checked_out_branch(),
+            Change::Sync(op) => match op {
+                SyncOp::Pull { branch, .. } => Self {
+                    working_tree: true,
+                    branches: Branches::only([branch]),
+                },
+                SyncOp::Push { branch, .. } => branches(Branches::only([branch])),
+                SyncOp::DeleteBranches(deletion) => branches(Branches::only(&deletion.names)),
+                SyncOp::FastForward(names) => branches(Branches::only(names)),
+                SyncOp::Fetch
+                | SyncOp::FetchRemote(_)
+                | SyncOp::PushTag { .. }
+                | SyncOp::DeleteRemoteBranches(_) => Self::default(),
+            },
+            Change::Commit(op) => match op {
+                CommitOp::Commit { .. }
+                | CommitOp::Amend
+                | CommitOp::InEditor
+                | CommitOp::RewordHeadInEditor
+                | CommitOp::RewordInEditor { .. } => checked_out_branch(),
+                CommitOp::MergeTool => working_tree(),
+            },
+            Change::Discard { op, .. } => match op {
+                DiscardOp::Files { .. }
+                | DiscardOp::Lines { .. }
+                | DiscardOp::Submodule(_)
+                | DiscardOp::Checkout { .. }
+                | DiscardOp::Reset(
+                    Reset::Everything | Reset::Unstaged | Reset::Untracked | Reset::Staged,
+                ) => working_tree(),
+                DiscardOp::Reset(Reset::To { .. }) => checked_out_branch(),
+                // Another's working tree.
+                DiscardOp::Worktree(_) => Self::default(),
+            },
+            Change::Undo { step, .. } => match step {
+                undo::Step::SoftReset(_)
+                | undo::Step::HardReset(_)
+                | undo::Step::ResetBack(_) => checked_out_branch(),
+                undo::Step::Checkout(_) => working_tree(),
+            },
+            Change::Tag(_) | Change::Remote(_) => Self::default(),
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Change::SetGithubBaseRemote(_) => Self::default(),
+        }
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.working_tree && other.working_tree || self.branches.overlap(&other.branches)
+    }
+
+    fn add(&mut self, other: Self) {
+        self.working_tree |= other.working_tree;
+        self.branches.add(other.branches);
+    }
+}
+
+/// A change that `Queue::start` gave.
+#[derive(Debug)]
+pub(crate) struct Running {
+    lane: Lane,
+    touched: Touched,
+    /// What was checked out as it started.
+    checked_out: Branches,
+}
+
 /// Changes that start in the order they were pushed, once those running allow it.
 #[derive(Debug, Default)]
 pub(crate) struct Queue {
     waiting: VecDeque<(Lane, Change)>,
     running: Vec<Lane>,
+    /// What is to be checked out once those running are done.
+    checked_out: Branches,
 }
 
 impl Queue {
@@ -98,14 +278,50 @@ impl Queue {
 
     /// Takes the first change waiting, if it may start now, for its caller to make and then
     /// `finish`. None goes ahead of it: a commit that overtook a queued push would be pushed with
-    /// it.
-    pub(crate) fn start(&mut self) -> Option<(Lane, Change)> {
+    /// it. `checked_out` reads what is checked out.
+    pub(crate) fn start(
+        &mut self,
+        checked_out: impl FnOnce() -> Branches,
+    ) -> Option<(Running, Change)> {
         let &(lane, _) = self.waiting.front()?;
         if !self.may_start(lane) {
             return None;
         }
+        let (lane, change) = self.waiting.pop_front()?;
         self.running.push(lane);
-        self.waiting.pop_front()
+        let checked_out = checked_out();
+        let touched = Touched::by(&change, &checked_out);
+        self.checked_out = checked_out.clone().after(&change);
+        let running = Running {
+            lane,
+            touched,
+            checked_out,
+        };
+        Some((running, change))
+    }
+
+    /// Takes out the changes waiting that share the working tree or a branch with `failed`, or
+    /// with one taken out before them: a push is to go with its commit, even if it was the stage
+    /// before both that failed.
+    pub(crate) fn cancel_after(&mut self, failed: &Running) -> Vec<Change> {
+        let mut touched = failed.touched.clone();
+        let mut checked_out = self.checked_out.clone();
+        let mut cancelled = Vec::new();
+        for (lane, change) in std::mem::take(&mut self.waiting) {
+            let touches = Touched::by(&change, &checked_out);
+            checked_out = checked_out.after(&change);
+            if touches.overlaps(&touched) {
+                touched.add(touches);
+                cancelled.push(change);
+            } else {
+                self.waiting.push_back((lane, change));
+            }
+        }
+        // One beside a remote's may have checked out another branch since it started.
+        if failed.lane != Lane::Remote {
+            self.checked_out.clone_from(&failed.checked_out);
+        }
+        cancelled
     }
 
     /// The changes that can't start yet, in the order they will, by `Change::action`.
@@ -125,17 +341,19 @@ impl Queue {
         self.running.is_empty() || (lane == Lane::Local && self.running == [Lane::Remote])
     }
 
-    /// Forgets the change running in `lane`: no two of the same lane run at once.
-    pub(crate) fn finish(&mut self, lane: Lane) {
-        self.running.retain(|running| *running != lane);
+    /// Forgets `done`, whose lane says which it is: no two of the same lane run at once.
+    pub(crate) fn finish(&mut self, done: &Running) {
+        self.running.retain(|running| *running != done.lane);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use poorgit_git::{NewUpstream, PushTarget};
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::stash::StashOp;
 
     fn queue(lanes: &[Lane]) -> Queue {
         let mut queue = Queue::default();
@@ -149,9 +367,15 @@ mod tests {
         queue
     }
 
+    /// Starts the next change with `main` checked out.
+    fn start(queue: &mut Queue) -> Option<Running> {
+        let (running, _) = queue.start(|| Branches::only([&"main".to_owned()]))?;
+        Some(running)
+    }
+
     /// The lanes of the changes that start one after the other without any finishing.
     fn started(queue: &mut Queue) -> Vec<Lane> {
-        std::iter::from_fn(|| queue.start().map(|(lane, _)| lane)).collect()
+        std::iter::from_fn(|| start(queue).map(|running| running.lane)).collect()
     }
 
     #[test]
@@ -176,10 +400,13 @@ mod tests {
     fn starts_nothing_ahead_of_what_waits() {
         use Lane::{Local, Remote};
         let mut queue = queue(&[Remote, Remote, Local, Local]);
-        assert_eq!(started(&mut queue), [Remote]);
-        queue.finish(Remote);
-        assert_eq!(started(&mut queue), [Remote, Local], "one local at a time");
-        queue.finish(Local);
+        let first = start(&mut queue).expect("nothing runs");
+        assert_eq!(started(&mut queue), []);
+        queue.finish(&first);
+        start(&mut queue).expect("nothing runs");
+        let local = start(&mut queue).expect("only a remote one runs");
+        assert_eq!(started(&mut queue), [], "one local at a time");
+        queue.finish(&local);
         assert_eq!(started(&mut queue), [Local]);
     }
 
@@ -188,12 +415,142 @@ mod tests {
         use Lane::{Alone, Local, Remote};
         let mut queue = queue(&[Remote, Local, Alone]);
         assert_eq!(queue.waiting(), ["Stage all files", "Fast forward branch"]);
-        queue.start();
+        let remote = start(&mut queue).expect("nothing runs");
         assert_eq!(queue.waiting(), ["Fast forward branch"]);
-        queue.start();
-        queue.finish(Remote);
+        let local = start(&mut queue).expect("only a remote one runs");
+        queue.finish(&remote);
         assert_eq!(queue.waiting(), ["Fast forward branch"]);
-        queue.finish(Local);
+        queue.finish(&local);
         assert!(queue.waiting().is_empty());
+    }
+
+    fn push(branch: &str) -> Change {
+        Change::Sync(SyncOp::Push {
+            branch: branch.into(),
+            lease: None,
+            target: PushTarget::New(NewUpstream {
+                remote: "origin".into(),
+                branch: branch.into(),
+            }),
+        })
+    }
+
+    fn checkout(branch: &str) -> Change {
+        Change::Branch(BranchOp::Checkout(branch.into()))
+    }
+
+    fn rename(from: &str, to: &str) -> Change {
+        Change::Branch(BranchOp::Rename {
+            from: from.into(),
+            to: to.into(),
+        })
+    }
+
+    fn fast_forward(branch: &str) -> Change {
+        Change::Sync(SyncOp::FastForward(vec![branch.into()]))
+    }
+
+    /// Which of `waiting` are cancelled as `failed`, made on `main`, fails, by index.
+    fn cancelled(failed: Change, waiting: &[Change]) -> Vec<usize> {
+        let mut queue = Queue::default();
+        queue.push(failed);
+        for change in waiting {
+            queue.push(change.clone());
+        }
+        let running = start(&mut queue).expect("nothing runs");
+        let cancelled = queue.cancel_after(&running);
+        let kept: Vec<_> = queue.waiting.into_iter().map(|(_, it)| it).collect();
+        let (gone, left): (Vec<_>, Vec<_>) =
+            (waiting.iter().enumerate()).partition(|(_, change)| cancelled.contains(change));
+        assert!(left.into_iter().map(|(_, change)| change).eq(&kept));
+        gone.into_iter().map(|(index, _)| index).collect()
+    }
+
+    #[test]
+    fn cancels_what_shares_the_working_tree_or_a_branch_with_a_failure() {
+        let commit = || Change::Commit(CommitOp::Amend);
+        let fetch = || Change::Sync(SyncOp::Fetch);
+        for (case, failed, waiting, expected) in [
+            (
+                "a commit's own push",
+                commit(),
+                vec![push("main"), push("other"), fetch()],
+                vec![0],
+            ),
+            (
+                "a push's own branch",
+                push("other"),
+                vec![push("main"), push("other"), Change::StageAll],
+                vec![1],
+            ),
+            (
+                "what follows one cancelled",
+                Change::StageAll,
+                vec![commit(), push("other"), push("main")],
+                vec![0, 2],
+            ),
+            (
+                "the push of the branch that was to be checked out",
+                checkout("other"),
+                vec![commit(), push("main"), push("other")],
+                vec![0, 2],
+            ),
+            (
+                "not a commit on a branch checked out since",
+                push("main"),
+                vec![checkout("other"), commit(), push("other")],
+                vec![],
+            ),
+            (
+                "a commit on a branch renamed since",
+                push("new"),
+                vec![rename("main", "new"), commit()],
+                vec![0, 1],
+            ),
+            (
+                "a commit on what may be any branch",
+                push("other"),
+                vec![Change::Branch(BranchOp::CheckoutPrevious), commit()],
+                vec![1],
+            ),
+            (
+                "dropping a stash that failed to apply",
+                stash(StashOp::Apply),
+                vec![stash(StashOp::Drop), fast_forward("other")],
+                vec![0],
+            ),
+            (
+                "nothing after a fetch",
+                fetch(),
+                vec![Change::StageAll, commit(), push("main")],
+                vec![],
+            ),
+        ] {
+            assert_eq!(cancelled(failed, &waiting), expected, "{case}");
+        }
+    }
+
+    fn stash(op: fn(String) -> StashOp) -> Change {
+        Change::Stash {
+            op: op("hash".into()),
+            accepted: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn knows_what_is_checked_out_after_a_checkout_that_fails() {
+        let mut queue = Queue::default();
+        queue.push(push("main"));
+        queue.push(checkout("other"));
+        let pushing = start(&mut queue).expect("nothing runs");
+        let checking_out = start(&mut queue).expect("only a remote one runs");
+        assert_eq!(queue.cancel_after(&checking_out), []);
+        queue.finish(&checking_out);
+        queue.push(fast_forward("other"));
+        queue.push(Change::Commit(CommitOp::Amend));
+        assert_eq!(
+            queue.cancel_after(&pushing),
+            [Change::Commit(CommitOp::Amend)]
+        );
     }
 }

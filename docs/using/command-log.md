@@ -15,6 +15,8 @@ poorgit leaves out commands that only read, and the fetches that it makes in the
 
 poorgit makes changes in the order that you ask for them. You can stage, commit and check out branches while a push or fetch runs, but other changes wait for it. The bottom line then names the next one, such as `Queued: Create lightweight tag`.
 
+If a change fails, or stops to ask you something, poorgit cancels the waiting changes that use the same branch or the working tree, and lists them. For example, if a commit fails, poorgit doesn't push its branch, but still pushes another one. poorgit keeps your commit message, so press `c` to try again.
+
 ## Show, hide and scroll it
 
 Press `@` for a menu that hides the log, shows it, or focuses it. A focused log is taller, and scrolls with the keys of a list. Press `<esc>` to leave it.

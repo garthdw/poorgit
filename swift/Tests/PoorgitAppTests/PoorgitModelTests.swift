@@ -58,6 +58,18 @@ struct PoorgitModelTests {
         }
     }
 
+    @Test func aCancelledCommitCanBeMadeAgain() throws {
+        let model = try PoorgitModel(repoPath: repository())
+        model.commitSummary = "Add a"
+        model.commit()
+        #expect(model.isCommitting)
+        model.apply(.stagedAll(failure: "It failed"))
+        model.apply(.cancelled(message: "Cancelled", cancelsCommit: true))
+        #expect(!model.isCommitting)
+        #expect(model.commitSummary == "Add a")
+        #expect(model.errorMessage == "It failed\n\nCancelled")
+    }
+
     @Test func aFileStaysShownAsItIsStagedAndGoesOnceCommitted() async throws {
         let folder = try repository(files: ["a": "one\n"])
         let model = try await opened(folder)

@@ -12,11 +12,11 @@ use poorgit_config::{
 };
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
-    AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Change,
-    Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, DiffRange, DiscardOp,
-    EntityStaging, Event, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan, PaneFile, Pick,
-    RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp, SyncFailure, SyncOp,
-    TagOp, WantedOrder, stash_label,
+    AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities,
+    Change, Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, DiffRange,
+    DiscardOp, EntityStaging, Event, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
+    PaneFile, Pick, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp,
+    SyncFailure, SyncOp, TagOp, WantedOrder, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -1452,6 +1452,7 @@ impl App {
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(waiting)) => self.statuses.queue(waiting),
+            Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
             Message::Core(Event::PullRequestsCached(cached)) => {
                 let matched = cached.and_then(|cached| {
                     let (branches, remotes) = (&self.branches.items, &self.remotes.items);
@@ -1887,6 +1888,42 @@ impl App {
             }
         }
         vec![]
+    }
+
+    /// Lets go of what waits for changes that will not be made, and says which they were.
+    fn cancelled(&mut self, cancelled: &Cancelled) {
+        for change in &cancelled.changes {
+            match change {
+                Change::Stage(_)
+                | Change::StageEntities { .. }
+                | Change::ToggleStaged(_)
+                | Change::MergeFile { .. }
+                | Change::ResolveConflict { .. } => self.carry_on = None,
+                Change::StageAll => self.commit_once_staged = None,
+                Change::Discard { op, .. } => {
+                    self.stop_discard_status(op);
+                    self.carry_on = None;
+                }
+                Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => {
+                    self.stop_branch_status(op);
+                }
+                Change::Rebase { op, .. } => self.stop_rebase_status(op),
+                Change::Sync(_) => self.stop_sync_status(),
+                Change::Stash { op, .. } => self.statuses.stop(stash_status(op)),
+                Change::Tag(op) => self.stop_tag_status(op),
+                Change::Commit(op) => self.stop_commit_status(op),
+                Change::Undo { redo, .. } => self.statuses.stop(undo_status(*redo)),
+                Change::AddWorktree { .. }
+                | Change::WriteFile { .. }
+                | Change::Remote(_)
+                | Change::SetGithubBaseRemote(_) => {}
+            }
+        }
+        self.open(Popup::Alert {
+            title: "Cancelled".into(),
+            message: cancelled.message(),
+            offset: 0,
+        });
     }
 
     fn stop_branch_status(&mut self, op: &BranchOp) {
@@ -16608,6 +16645,38 @@ diff --git a/file1 b/file1
             "without asking"
         );
         assert_eq!(app.commit_once_staged, Some(Commit::InEditor));
+    }
+
+    #[test]
+    fn lets_go_of_what_is_cancelled_and_says_so_after_why() {
+        let mut app = app_with_branches();
+        app.statuses.start(COMMITTING);
+        app.sync(SyncOp::Fetch);
+        app.start_on(DELETING, vec![Item::Tag("v1".into())]);
+        app.alert("the checkout failed".into());
+        app.update(Message::Core(Event::Cancelled(Cancelled {
+            after: "Checkout branch",
+            changes: vec![
+                Change::Commit(CommitOp::Commit {
+                    summary: "one".into(),
+                    description: String::new(),
+                    skip_hooks: false,
+                }),
+                Change::Sync(SyncOp::Fetch),
+                Change::Tag(TagOp::Delete("v1".into())),
+            ],
+        })));
+        assert!(!app.statuses.waiting());
+        assert_eq!(alert_message(&app), Some("the checkout failed"));
+        key(&mut app, "<esc>");
+        assert_eq!(
+            alert_message(&app),
+            Some(
+                "'Checkout branch' didn't succeed. What was queued after it and depends on it \
+                 was cancelled:\n\n- Commit\n- Fetch\n- Delete local tag"
+            )
+        );
+        assert_eq!(app.sync(SyncOp::Fetch).len(), 1, "another may start");
     }
 
     #[test]
