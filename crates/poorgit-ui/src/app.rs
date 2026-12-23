@@ -8627,7 +8627,9 @@ impl App {
             Ok(on) => {
                 let files = match &on {
                     CommentOn::Changes(files) => files.iter().map(|(_, lines)| lines).collect(),
-                    CommentOn::Commit { files, .. } => files.iter().collect::<Vec<_>>(),
+                    CommentOn::Commit { files, .. } | CommentOn::Range { files, .. } => {
+                        files.iter().collect::<Vec<_>>()
+                    }
                 };
                 let title = match files.as_slice() {
                     [file] => format!("Comment on {} {}", file.path, file.describe()),

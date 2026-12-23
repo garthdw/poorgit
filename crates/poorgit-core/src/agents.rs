@@ -16,7 +16,18 @@ use crate::PaneFile;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentOn {
     Changes(Vec<(PaneFile, FileLines)>),
-    Commit { hash: String, files: Vec<FileLines> },
+    Commit {
+        hash: String,
+        files: Vec<FileLines>,
+    },
+    /// The changes from commit `base` to commit `last`.
+    Range {
+        /// What they are to the user, such as `pull request #7`.
+        name: String,
+        base: String,
+        last: String,
+        files: Vec<FileLines>,
+    },
 }
 
 /// The comment `text` with the lines it is on, from each file's plain diff.
@@ -40,12 +51,18 @@ pub fn write_comment(
             (format!("{of} changes"), diffs)
         }
         CommentOn::Commit { hash, files } => {
-            let paths: Vec<&BStr> = files
-                .iter()
-                .map(|lines| lines.path.as_bytes().as_bstr())
-                .collect();
-            let diffs = repo.commit_plain_diffs(hash, &paths, &options)?;
+            let diffs = repo.commit_plain_diffs(hash, &paths_of(files), &options)?;
             (format!("commit {hash}"), files.iter().zip(diffs).collect())
+        }
+        CommentOn::Range {
+            name,
+            base,
+            last,
+            files,
+        } => {
+            let diffs = repo.range_plain_diffs(base, last, &paths_of(files), &options)?;
+            let of = format!("{name} (git diff {base} {last})");
+            (of, files.iter().zip(diffs).collect())
         }
     };
     let files = diffs
@@ -66,6 +83,11 @@ pub fn write_comment(
         of,
         files,
     })
+}
+
+fn paths_of(files: &[FileLines]) -> Vec<&BStr> {
+    let paths = files.iter().map(|lines| lines.path.as_bytes().as_bstr());
+    paths.collect()
 }
 
 /// Finds running agents for `workdir` and `worktrees`, plus the configured agent commands.
@@ -136,6 +158,49 @@ mod tests {
             context: Vec::new(),
         });
         assert!(stale.is_err_and(|error| error.to_string().contains("has changed since")));
+        Ok(())
+    }
+
+    #[test]
+    fn writes_a_comment_on_the_changes_of_several_commits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        git(dir.path(), &["init", "-q"])?;
+        for text in ["1\n", "1\n2\n", "1\n2\n3\n"] {
+            std::fs::write(dir.path().join("a"), text)?;
+            git(dir.path(), &["add", "."])?;
+            git(dir.path(), &["commit", "-q", "-m", "a"])?;
+        }
+        let hash =
+            |name| Ok::<_, anyhow::Error>(git(dir.path(), &["rev-parse", name])?.trim().to_owned());
+        let (base, last) = (hash("HEAD~2")?, hash("HEAD")?);
+        let added = |line| poorgit_diff::ChangeLine {
+            line,
+            deleted: false,
+        };
+        let on = CommentOn::Range {
+            name: "pull request #7".into(),
+            base: base.clone(),
+            last: last.clone(),
+            files: vec![FileLines {
+                path: "a".into(),
+                changes: vec![added(2), added(3)],
+                context: Vec::new(),
+            }],
+        };
+        let repo = Repo::open(dir.path())?;
+        let comment = write_comment(&repo, &config::Git::default(), &on, "why".into())?;
+        assert_eq!(
+            comment.of,
+            format!("pull request #7 (git diff {base} {last})")
+        );
+        assert_eq!(
+            comment.files,
+            [CommentedFile {
+                path: "a".into(),
+                lines: "lines 2-3".into(),
+                diff: "@@ -1,0 +2,2 @@\n+2\n+3\n".into(),
+            }]
+        );
         Ok(())
     }
 }
