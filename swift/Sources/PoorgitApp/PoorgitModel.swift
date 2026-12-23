@@ -107,6 +107,7 @@ final class PoorgitModel {
     private(set) var agentID: String?
     var agent: FfiAgent? { agents?.first { $0.id == agentID } }
     var commitSummary: String = ""
+    private(set) var isCommitting = false
     /// How many lanes the commit graph takes, its widest row's at most, so wide histories leave
     /// room for the subjects.
     private(set) var graphLanes = 1
@@ -118,6 +119,12 @@ final class PoorgitModel {
     /// The commit to select once every commit is loaded, as it wasn't among those loaded.
     private var pendingCommitHash: String?
     private var session: CoreSession?
+    /// Whether the diff of the file selected is of its staged changes.
+    private var isFileStaged = false
+    /// Whether the diff shown was to be redrawn while a comment held it.
+    private var isOutdated = false
+    /// The rows clicked while the diff was being redrawn, to comment on if they are still the same.
+    private var rowsToComment: ClosedRange<Int>?
     private var diffRows: [FfiDiffRow] = []
     private var styledRows: [DiffRow] = []
     /// The rows of a diff drawn again, until there are enough to put in place of those shown.
@@ -132,28 +139,23 @@ final class PoorgitModel {
     /// Whether git's own diff is shown, which the app styles itself.
     var isNativeDiff: Bool { renderer == nil }
 
-    init(repoPath: String) {
+    init(repoPath: String) throws {
         self.repoPath = repoPath
         readme = Readme(repositoryAt: repoPath)
         statusMessage = "Opening \(repoPath)…"
-        do {
-            let isDark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let session = try CoreSession.open(
-                repoPath: repoPath,
-                isDark: isDark,
-                listener: ListenerBridge(model: self)
-            )
-            self.session = session
-            renderers = session.renderers()
-            if session.canOrderFiles() {
-                layouts.append(.ordered)
-            }
-            renderer = renderers.isEmpty ? nil : 0
-            session.send(command: .refresh)
-        } catch {
-            errorMessage = error.localizedDescription
-            statusMessage = nil
+        let isDark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let session = try CoreSession.open(
+            repoPath: repoPath,
+            isDark: isDark,
+            listener: ListenerBridge(model: self)
+        )
+        self.session = session
+        renderers = session.renderers()
+        if session.canOrderFiles() {
+            layouts.append(.ordered)
         }
+        renderer = renderers.isEmpty ? nil : 0
+        session.send(command: .refresh)
     }
 
     func refresh() {
@@ -200,9 +202,9 @@ final class PoorgitModel {
 
     func commit() {
         let summary = commitSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !summary.isEmpty else { return }
+        guard !summary.isEmpty, !isCommitting else { return }
+        isCommitting = true
         session?.send(command: .commit(op: .commit(summary: summary, description: "", skipHooks: false)))
-        commitSummary = ""
     }
 
     /// Shows every file's staged changes, or else their unstaged ones.
@@ -212,25 +214,58 @@ final class PoorgitModel {
         showDiff(title: snapshot?.files.title(staged: staged) ?? "") { .diffFiles(staged: staged, view: $0) }
     }
 
-    /// Redraws the uncommitted changes shown. Once every change is staged or unstaged, those of all
-    /// files are on the other side.
+    /// Redraws the uncommitted changes shown, or those that took their place: staging a file, or all
+    /// of them, moves its changes to the other side.
     private func refreshUncommitted() {
-        guard case .files(let staged) = selection, let files = snapshot?.files else {
-            redrawDiff()
-            return
+        guard !holdsDiff, let files = snapshot?.files else { return }
+        switch selection {
+        case .files(let staged):
+            if !files.sides.contains(staged), let side = files.sides.first {
+                selectFiles(staged: side)
+            } else {
+                diffTitle = files.title(staged: staged)
+                redrawDiff()
+            }
+        case .file(let path):
+            if let row = files.row(showing: path) {
+                if row.path != path || row.showsStaged != isFileStaged {
+                    selectFile(row)
+                } else {
+                    redrawDiff()
+                }
+            } else {
+                selection = nil
+                closeDetails()
+                clearDiff()
+            }
+        case .commit, .branch, .pullRequest, nil:
+            break
         }
-        if !files.sides.contains(staged), let side = files.sides.first {
-            selectFiles(staged: side)
+    }
+
+    /// Whether the diff has to stay as it is, for a comment to be on the rows it was started on. What
+    /// was put off is done once it ends.
+    private var holdsDiff: Bool {
+        let holds = commentRows != nil || sending != nil
+        isOutdated = isOutdated || holds
+        return holds
+    }
+
+    private func catchUp() {
+        guard isOutdated, !holdsDiff else { return }
+        isOutdated = false
+        if selection?.isUncommitted == true {
+            refreshUncommitted()
         } else {
-            diffTitle = files.title(staged: staged)
             redrawDiff()
         }
     }
 
     /// Shows the file's unstaged changes, or its staged ones if they are all it has.
     func selectFile(_ row: FfiFileRow) {
-        let staged = row.hasStagedChanges && !row.hasUnstagedChanges
+        let staged = row.showsStaged
         selection = .file(path: row.path)
+        isFileStaged = staged
         closeDetails()
         showDiff(title: staged ? "\(row.displayPath) (staged)" : row.displayPath) { .diffFile(path: row.path, staged: staged, view: $0) }
     }
@@ -328,6 +363,7 @@ final class PoorgitModel {
         changedFiles = nil
         selectedChange = nil
         replies = [:]
+        pendingCommitHash = nil
     }
 
     /// Shows the diff that `command` asks for, in place of any other.
@@ -336,7 +372,6 @@ final class PoorgitModel {
         diffTitle = title
         diffCommand = command
         diffDone = false
-        // As many as the bridge's first read for a request.
         diffRowsWanted = Int(Self.diffPageRows) * 4
         requestDiff()
     }
@@ -348,18 +383,18 @@ final class PoorgitModel {
             id: diffID,
             renderer: renderer.map(UInt32.init),
             columns: diffColumns,
-            rows: Self.diffPageRows
+            rows: Self.diffPageRows,
+            rowsWanted: UInt32(diffRowsWanted)
         )
         session?.send(command: diffCommand(view))
     }
 
     /// Draws the diff shown again, keeping its rows until the new ones are read, so that it
-    /// doesn't flash or scroll away. A comment being written holds on to the rows it is on.
+    /// doesn't flash or scroll away.
     private func redrawDiff() {
-        guard diffCommand != nil, commentRows == nil, sending == nil else { return }
+        guard diffCommand != nil, !holdsDiff else { return }
         redrawnRows = []
         requestDiff()
-        session?.send(command: .readDiff(rows: UInt32(diffRowsWanted)))
     }
 
     private func clearDiff() {
@@ -372,7 +407,13 @@ final class PoorgitModel {
         diffSections = []
         threadRows = []
         scrollTarget = nil
+        threadWanted = nil
+        if commentRows != nil, !commentText.isBlank {
+            statusMessage = "Your comment is kept. Pick the lines it is on again."
+        }
         commentRows = nil
+        rowsToComment = nil
+        isOutdated = false
         diffDone = true
         diffTitle = ""
         session?.send(command: .stopDiff)
@@ -388,6 +429,7 @@ final class PoorgitModel {
             redrawnRows = nil
         }
         diffDone = update.done
+        let clicked = rowsToComment.map { diffRows[$0] }
         let unchanged = rows.indices.first { $0 >= diffRows.count || rows[$0] != diffRows[$0] } ?? rows.count
         if unchanged < max(rows.count, diffRows.count) {
             diffRows = rows
@@ -397,6 +439,14 @@ final class PoorgitModel {
                 with: rows[unchanged...].map { DiffRow($0, isNative: isNativeDiff) }
             )
             diffSections = DiffSection.sections(of: styledRows, isNative: isNativeDiff)
+        }
+        if let wanted = rowsToComment {
+            rowsToComment = nil
+            if clicked == rows.dropFirst(wanted.lowerBound).prefix(wanted.count) {
+                startComment(on: wanted)
+            } else {
+                statusMessage = "The lines have changed. Pick those to comment on again."
+            }
         }
         placeThreads(update.threads)
     }
@@ -409,7 +459,6 @@ final class PoorgitModel {
     func useRenderer(_ index: Int?) {
         guard renderer != index else { return }
         renderer = index
-        commentRows = nil
         if let diffCommand {
             showDiff(title: diffTitle, diffCommand)
         }
@@ -478,8 +527,11 @@ final class PoorgitModel {
 
     /// Starts a comment on `rows`, or moves the one being written there.
     func startComment(on rows: ClosedRange<Int>) {
-        if commentRows == nil {
-            commentText = ""
+        // Once sent, the comment closes.
+        guard sending != .comment else { return }
+        guard redrawnRows == nil else {
+            rowsToComment = rows
+            return
         }
         commentRows = rows
         forgetFailure(of: .comment)
@@ -490,6 +542,8 @@ final class PoorgitModel {
 
     func cancelComment() {
         commentRows = nil
+        commentText = ""
+        catchUp()
     }
 
     func addToReview() {
@@ -546,12 +600,15 @@ final class PoorgitModel {
     private func sent(failure: String?) {
         guard let sent = sending else { return }
         sending = nil
+        defer { catchUp() }
         if let failure {
             sendingFailure = (sent, failure)
             return
         }
         switch sent {
-        case .comment: commentRows = nil
+        case .comment:
+            commentRows = nil
+            commentText = ""
         case .reply(let thread): replies[thread] = nil
         case .deletion, .submission: break
         }
@@ -644,21 +701,32 @@ final class PoorgitModel {
             }
         case .filesChanged(let files):
             snapshot?.files = files
+            if case .file(let path) = selection, !files.rows.contains(where: { $0.path == path }) {
+                refreshUncommitted()
+            }
         case .started(let action):
             statusMessage = action
         // A command's own event ends what `started` said, as a refresh that changes nothing isn't
         // sent.
         case .staged(let warnings):
             statusMessage = warnings.isEmpty ? nil : warnings.joined(separator: "; ")
-        case .stagedAll(let failure), .committed(_, let failure):
+        case .stagedAll(let failure):
             statusMessage = nil
             if let failure {
                 errorMessage = failure
             }
+        case .committed(_, let failure):
+            statusMessage = nil
+            isCommitting = false
+            if let failure {
+                errorMessage = failure
+            } else {
+                commitSummary = ""
+            }
         case .branchDone(_, let failure):
             statusMessage = nil
             if let failure {
-                errorMessage = String(describing: failure)
+                errorMessage = failure.message
             }
         case .rendered(let update):
             applyRendered(update)

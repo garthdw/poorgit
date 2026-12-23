@@ -108,7 +108,7 @@ private struct CommitBar: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.return, modifiers: [.command])
-                .disabled(model.commitSummary.isBlank)
+                .disabled(model.isCommitting || model.commitSummary.isBlank)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
