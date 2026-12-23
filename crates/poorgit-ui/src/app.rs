@@ -632,8 +632,8 @@ pub enum Message {
     CommandLogged(Logged),
     /// The popup of this number has been shown long enough to read.
     PopupRead(u64),
-    /// The hosting service has had a moment to work out which pull requests conflict.
-    CheckConflicts,
+    /// The hosting service has had a moment to work out what the list of pull requests lacks.
+    RecheckReviews,
     /// `what`, such as `Patch`, is copied to the clipboard, or why not.
     Copied {
         what: &'static str,
@@ -988,8 +988,8 @@ pub enum Effect {
     },
     /// Sends `PopupRead` in a moment.
     GiveTimeToRead(u64),
-    /// Sends `CheckConflicts` in a few seconds.
-    WaitForConflicts,
+    /// Sends `RecheckReviews` in a few seconds.
+    WaitForService,
 }
 
 impl Effect {
@@ -1544,7 +1544,7 @@ impl App {
             Message::CommandLogged(logged) => self.command_log.log(logged),
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
-            Message::CheckConflicts => return self.check_conflicts(),
+            Message::RecheckReviews => return self.recheck_reviews(),
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(waiting)) => {
@@ -1610,7 +1610,16 @@ impl App {
             }) => {
                 self.statuses.stop(LOADING_MERGES);
                 match merges {
-                    Ok(MergeOffer::Ways(merges)) => self.offer_merges(&pull_request, merges),
+                    Ok(MergeOffer::Ways(merges)) => {
+                        let has_moved = merges.first().is_some_and(|merge| {
+                            self.lowest_merged(&pull_request, merge)
+                                .is_some_and(|lowest| lowest.base_ref_name != merge.base)
+                        });
+                        self.offer_merges(&pull_request, merges);
+                        if has_moved {
+                            return self.recheck_reviews();
+                        }
+                    }
                     Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
                         self.ask_to_turn_off_auto_merge(*pull_request, auto_merge);
                     }
@@ -4662,7 +4671,7 @@ impl App {
     }
 
     /// Loads the open pull requests again without saying so, as the user didn't ask for it.
-    fn check_conflicts(&mut self) -> Vec<Effect> {
+    fn recheck_reviews(&mut self) -> Vec<Effect> {
         if self.reviews.start_listing() {
             vec![self.list_reviews()]
         } else {
@@ -4801,8 +4810,8 @@ impl App {
         let mut effects = Vec::new();
         if self.reviews.loaded(loaded, height) {
             effects.extend(self.load_reviews());
-        } else if self.reviews.wait_for_conflicts() {
-            effects.push(Effect::WaitForConflicts);
+        } else if self.reviews.wait_for_service() {
+            effects.push(Effect::WaitForService);
         }
         if self.reviews.close_files_of_others() {
             self.notice = Some("The pull request is no longer among the open ones".into());
@@ -5168,18 +5177,32 @@ impl App {
     }
 
     /// The branch that `merge` brings `pull_request` into, and whose it is if it is that of
-    /// another open one.
+    /// another one, open or merged.
     fn merged_into(&self, pull_request: &Reviewable, merge: &Merge) -> String {
-        let base = merge.base(pull_request);
-        let lowest = merge.numbers(pull_request).first().copied();
-        let based_on = std::iter::once(pull_request)
-            .chain(&self.reviews.list.items)
-            .find(|it| Some(it.summary.number) == lowest)
-            .and_then(|it| it.based_on);
+        let base = &merge.base;
+        if let Some(number) = merge.base_merged {
+            return format!("{base} (the branch of #{number}, already merged)");
+        }
+        let based_on = self
+            .lowest_merged(pull_request, merge)
+            .filter(|lowest| lowest.base_ref_name == *base)
+            .and_then(|lowest| lowest.based_on);
         match based_on {
             Some(number) => format!("{base} (the branch of #{number})"),
-            None => base.to_owned(),
+            None => base.clone(),
         }
+    }
+
+    /// The first that `merge` merges with `pull_request`, as it was listed, if it is listed.
+    fn lowest_merged<'a>(
+        &'a self,
+        pull_request: &'a Reviewable,
+        merge: &Merge,
+    ) -> Option<&'a Reviewable> {
+        let lowest = merge.numbers(pull_request).first().copied();
+        std::iter::once(pull_request)
+            .chain(&self.reviews.list.items)
+            .find(|it| Some(it.summary.number) == lowest)
     }
 
     /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
@@ -5266,7 +5289,7 @@ impl App {
             },
             ReviewChange::Merge(merge) => {
                 let numbers = listed(&merge.numbers(&request.pull_request));
-                let base = merge.base(&request.pull_request);
+                let base = &merge.base;
                 match (merge.method, merge.when_ready) {
                     (MergeMethod::Queue, true) => {
                         format!("{numbers} will join the merge queue of {base} when ready")
@@ -5283,11 +5306,17 @@ impl App {
             }
         };
         let mut effects = Vec::new();
-        // Before the list loads without it, which would close them as if someone else merged it.
-        if matches!(&request.change, ReviewChange::Merge(merge) if merge.is_immediate())
-            && self.reviews.close_files_of(&request.pull_request.id)
+        if let ReviewChange::Merge(merge) = &request.change
+            && merge.is_immediate()
         {
-            effects.extend(self.show_selected_diff());
+            let pull_request = &request.pull_request;
+            let merged = merge.numbers(pull_request);
+            self.reviews.await_retargeting(pull_request, &merged);
+            // Before the list loads without it, which would close them as if someone else merged
+            // it.
+            if self.reviews.close_files_of(&pull_request.id) {
+                effects.extend(self.show_selected_diff());
+            }
         }
         // The newest status shows, so the toast comes after the one for loading.
         effects.extend(self.load_reviews());
@@ -12140,7 +12169,7 @@ fn merged(pull_request: &Reviewable, merge: &Merge) -> String {
 
 /// What `merge` does to `pull_request` where there is no message to write.
 fn merge_prompt(pull_request: &Reviewable, merge: &Merge) -> String {
-    let base = merge.base(pull_request);
+    let base = &merge.base;
     let is_alone = merge.numbers(pull_request).len() == 1;
     let its = if is_alone { "Its" } else { "Their" };
     let mut prompt = match merge.method {
@@ -12673,7 +12702,7 @@ pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::pull_requests::Fetch;
     use poorgit_git::Credential;
-    use poorgit_hosting::pull_request::{Stack, StackMember, Threads, ViewedState};
+    use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
 
     use super::*;
@@ -19027,24 +19056,24 @@ diff --git a/file1 b/file1
         key(&mut app, "R");
         for _ in 0..3 {
             let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
-            assert!(effects.contains(&Effect::WaitForConflicts), "{effects:?}");
-            let effects = app.update(Message::CheckConflicts);
+            assert!(effects.contains(&Effect::WaitForService), "{effects:?}");
+            let effects = app.update(Message::RecheckReviews);
             assert!(matches!(
                 &effects[..],
                 [Effect::Core(Command::LoadReviews(_))]
             ));
             assert_eq!(shown_status(&app), None, "nobody asked for it");
-            assert_eq!(app.update(Message::CheckConflicts), [], "it is loading");
+            assert_eq!(app.update(Message::RecheckReviews), [], "it is loading");
         }
         let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
-        assert!(!effects.contains(&Effect::WaitForConflicts));
+        assert!(!effects.contains(&Effect::WaitForService));
 
         key(&mut app, "R");
         let effects = reviews_loaded(&mut app, vec![unknown]);
-        assert!(effects.contains(&Effect::WaitForConflicts));
-        app.update(Message::CheckConflicts);
+        assert!(effects.contains(&Effect::WaitForService));
+        app.update(Message::RecheckReviews);
         let effects = load_reviews(&mut app, &[7]);
-        assert!(!effects.contains(&Effect::WaitForConflicts), "it is known");
+        assert!(!effects.contains(&Effect::WaitForService), "it is known");
     }
 
     #[test]
@@ -20188,7 +20217,6 @@ diff --git a/file1 b/file1
             title: format!("PR {number}"),
         };
         Stack {
-            base: "trunk".into(),
             below: below.iter().copied().map(member).collect(),
             above: vec![member(8)],
         }
@@ -20197,6 +20225,8 @@ diff --git a/file1 b/file1
     fn merge_commit() -> Merge {
         Merge {
             method: MergeMethod::Merge,
+            base: "main".into(),
+            base_merged: None,
             message: Some(MergeMessage {
                 headline: "Merge pull request #7 from fork/topic".into(),
                 body: "PR 7".into(),
@@ -20245,6 +20275,95 @@ diff --git a/file1 b/file1
                 .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews(_)))),
             "for it to leave the list"
         );
+    }
+
+    #[test]
+    fn lists_pull_requests_again_where_one_goes_into_another_branch_by_now() {
+        for (base, is_listed_again) in [("main", false), ("trunk", true)] {
+            let mut app = app_reviewing(&[7]);
+            let merge = Merge {
+                base: base.into(),
+                ..merge_commit()
+            };
+            let effects = app.update(Message::Core(Event::MergesLoaded {
+                pull_request: Box::new(reviewable(&app, 7)),
+                merges: Ok(MergeOffer::Ways(vec![merge])),
+            }));
+            assert_eq!(
+                (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews(_)))),
+                is_listed_again,
+                "{effects:?}"
+            );
+            let title = &text_box(&app).title;
+            assert!(
+                title.starts_with(&format!("Merge #7 into {base}")),
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn waits_for_those_on_a_merged_pull_request_to_go_into_another_branch() {
+        let entry = |position| StackEntry {
+            number: 1,
+            base: "main".into(),
+            position,
+            size: 3,
+        };
+        // Those on #7, then whether it is waited for that they go into another branch.
+        for (based_on, stack, waits) in [
+            (Some(7), None, true),
+            (None, Some(entry(2)), true),
+            (None, Some(entry(3)), false),
+            (Some(5), None, false),
+        ] {
+            let mut app = app_reviewing(&[7]);
+            let merged = Reviewable {
+                stack: Some(entry(1)),
+                ..reviewable(&app, 7)
+            };
+            let above = Reviewable {
+                base_ref_name: "topic".into(),
+                based_on,
+                stack,
+                ..reviewable(&app, 6)
+            };
+            reviews_loaded(&mut app, vec![merged.clone(), above.clone()]);
+            let merge = |app: &mut App| {
+                app.update(Message::Core(Event::Reviewed {
+                    request: Box::new(ReviewRequest {
+                        pull_request: merged.clone(),
+                        change: ReviewChange::Merge(merge_commit()),
+                    }),
+                    result: Ok(()),
+                }));
+            };
+            let is_waiting = |effects: Vec<Effect>| effects.contains(&Effect::WaitForService);
+
+            merge(&mut app);
+            for _ in 0..3 {
+                let effects = reviews_loaded(&mut app, vec![above.clone()]);
+                assert_eq!(is_waiting(effects), waits, "{above:?}");
+                app.update(Message::RecheckReviews);
+            }
+            let effects = reviews_loaded(&mut app, vec![above.clone()]);
+            assert!(!is_waiting(effects), "its branch may be kept");
+            key(&mut app, "R");
+            let effects = reviews_loaded(&mut app, vec![above.clone()]);
+            assert!(!is_waiting(effects), "it was given up on");
+
+            reviews_loaded(&mut app, vec![merged.clone(), above.clone()]);
+            merge(&mut app);
+            let effects = reviews_loaded(
+                &mut app,
+                vec![Reviewable {
+                    base_ref_name: "main".into(),
+                    based_on: None,
+                    ..above
+                }],
+            );
+            assert!(!is_waiting(effects), "it goes into main by now");
+        }
     }
 
     /// Confirms the popup, whose title and prompt are those given, and has it done.
@@ -20340,6 +20459,8 @@ diff --git a/file1 b/file1
             let mut app = app_reviewing(&[7]);
             let merge = Merge {
                 method,
+                base: if stack.is_some() { "trunk" } else { "main" }.into(),
+                base_merged: None,
                 message: None,
                 stack,
                 when_ready,
@@ -20355,21 +20476,34 @@ diff --git a/file1 b/file1
     fn says_whose_branch_a_pull_request_merges_into() {
         let mut app = app_reviewing(&[5, 7]);
         app.reviews.list.items[0].based_on = Some(4);
+        app.reviews.list.items[0].base_ref_name = "trunk".into();
         let based = Reviewable {
             base_ref_name: "fix".into(),
             based_on: Some(5),
             ..reviewable(&app, 7)
         };
         let waiting = Merge {
+            base: "fix".into(),
             when_ready: true,
             ..merge_commit()
         };
         let stacked = Merge {
+            base: "trunk".into(),
             message: None,
             stack: Some(stack_on(&[5])),
             ..merge_commit()
         };
         for (pull_request, merge, expected) in [
+            (based.clone(), merge_commit(), "Merge #7 into main"),
+            (
+                based.clone(),
+                Merge {
+                    base: "fix".into(),
+                    base_merged: Some(5),
+                    ..merge_commit()
+                },
+                "Merge #7 into fix (the branch of #5, already merged)",
+            ),
             (
                 based,
                 waiting,
@@ -20428,6 +20562,7 @@ diff --git a/file1 b/file1
     fn says_which_pull_requests_merge_with_one_in_a_stack() {
         let mut app = app_reviewing(&[7]);
         let merge = Merge {
+            base: "trunk".into(),
             message: None,
             stack: Some(stack_on(&[5, 6])),
             ..merge_commit()
@@ -20461,6 +20596,8 @@ diff --git a/file1 b/file1
         let mut app = app_reviewing(&[7]);
         let rebase = Merge {
             method: MergeMethod::Rebase,
+            base: "main".into(),
+            base_merged: None,
             message: None,
             stack: None,
             when_ready: false,

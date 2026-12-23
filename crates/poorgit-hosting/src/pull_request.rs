@@ -246,6 +246,12 @@ pub struct AutoMerge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merge {
     pub method: MergeMethod,
+    /// The branch that all it merges go into, which may have changed since the pull request was
+    /// listed.
+    pub base: String,
+    /// The number of the pull request that `base` was the branch of, if it is merged already and
+    /// the branch is as it was then, so that what goes into it now gets no further by itself.
+    pub base_merged: Option<u64>,
     /// That of the commit it makes: none for a rebase, whose commits keep theirs, for a queue,
     /// which writes its own, or where others merge with it, each by a commit of its own.
     pub message: Option<MergeMessage>,
@@ -269,20 +275,12 @@ impl Merge {
             .chain([pull_request.summary.number])
             .collect()
     }
-
-    /// The branch that they all go into.
-    pub fn base<'a>(&'a self, pull_request: &'a Reviewable) -> &'a str {
-        let stack = self.stack.as_ref();
-        stack.map_or(&pull_request.base_ref_name, |stack| &stack.base)
-    }
 }
 
 /// Pull requests that each go into the branch of the one below, as their hosting service keeps
 /// them together. One merges with all of those below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stack {
-    /// The branch that the lowest goes into, and so all of them.
-    pub base: String,
     /// The open ones below a pull request, the lowest first.
     pub below: Vec<StackMember>,
     /// The open ones above it, the lowest first, which stay open once it merges.

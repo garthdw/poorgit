@@ -229,8 +229,12 @@ pub struct Reviews {
     threads: HashMap<String, (u64, Result<Threads, String>)>,
     /// Counts the times everything was asked for.
     asked: u64,
-    /// How many more times to load the list by itself for which pull requests conflict.
-    conflict_checks: u8,
+    /// How many more times to load the list by itself for what the hosting service is still
+    /// working out.
+    rechecks: u8,
+    /// The number of each pull request that went into the branch of one merged since, and that
+    /// branch, until the hosting service has it go into another.
+    retargeting: Vec<(u64, String)>,
     /// What `asked` was as the threads being loaded were asked for, one pull request's at a time.
     loading_threads: Option<u64>,
 }
@@ -240,7 +244,7 @@ impl Reviews {
     /// do so again.
     pub fn start_loading(&mut self) -> bool {
         self.asked += 1;
-        self.conflict_checks = 3;
+        self.rechecks = 3;
         self.start_listing()
     }
 
@@ -253,13 +257,35 @@ impl Reviews {
         true
     }
 
-    /// Whether to load the list again in a while, as it doesn't say yet which pull requests
-    /// conflict. That is done a few times at most, in case it never does.
-    pub fn wait_for_conflicts(&mut self) -> bool {
-        let is_unknown = self.list.items.iter().any(|it| it.conflicts.is_none());
-        let waits = is_unknown && self.conflict_checks > 0;
+    /// Waits for those that go into the branches of the pull requests `merged` with
+    /// `pull_request` to go into another, which the hosting service sees to after the merge.
+    pub fn await_retargeting(&mut self, pull_request: &Reviewable, merged: &[u64]) {
+        let is_next_in_stack = |it: &Reviewable| {
+            (pull_request.stack.as_ref().zip(it.stack.as_ref()))
+                .is_some_and(|(own, on)| on.number == own.number && on.position == own.position + 1)
+        };
+        let waiting = self.list.items.iter().filter(|it| {
+            it.based_on.is_some_and(|number| merged.contains(&number)) || is_next_in_stack(it)
+        });
+        let waiting = waiting.map(|it| (it.summary.number, it.base_ref_name.clone()));
+        self.retargeting.extend(waiting);
+    }
+
+    /// Whether to load the list again in a while, as the hosting service has yet to say which pull
+    /// requests conflict, or to have one go into another branch than that of a merged one. That is
+    /// done a few times at most, in case it never does, as where the merged branch is kept.
+    pub fn wait_for_service(&mut self) -> bool {
+        let items = &self.list.items;
+        self.retargeting.retain(|(number, base)| {
+            (items.iter()).any(|it| it.summary.number == *number && it.base_ref_name == *base)
+        });
+        if self.rechecks == 0 {
+            self.retargeting.clear();
+            return false;
+        }
+        let waits = !self.retargeting.is_empty() || items.iter().any(|it| it.conflicts.is_none());
         if waits {
-            self.conflict_checks -= 1;
+            self.rechecks -= 1;
         }
         waits
     }

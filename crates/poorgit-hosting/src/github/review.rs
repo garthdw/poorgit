@@ -192,11 +192,7 @@ impl GitHubStack {
             !refused,
             "#{number} merges with those under it in its stack, which can't all be merged:\n{order}"
         );
-        let stack = Stack {
-            base: self.base.clone(),
-            below,
-            above,
-        };
+        let stack = Stack { below, above };
         let blocked = first_blocked
             .map(|why| format!("#{number} merges with those under it in its stack, and {why}"));
         Ok((stack, blocked))
@@ -682,6 +678,8 @@ impl Gh {
         struct Node {
             state: String,
             is_draft: bool,
+            base_ref_name: String,
+            base_ref: Option<BaseRef>,
             head_ref_oid: String,
             merge_state_status: String,
             is_merge_queue_enabled: bool,
@@ -700,7 +698,24 @@ impl Gh {
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
+        struct BaseRef {
+            target: Commit,
+            associated_pull_requests: Nodes<MergedFrom>,
+        }
+        #[derive(Deserialize)]
+        struct Commit {
+            oid: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MergedFrom {
+            number: u64,
+            head_ref_oid: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Allowed {
+            default_branch_ref: Option<Branch>,
             merge_commit_allowed: bool,
             squash_merge_allowed: bool,
             rebase_merge_allowed: bool,
@@ -716,7 +731,13 @@ impl Gh {
                 format!(
                     "query($id: ID!) {{
   node(id: $id) {{ ... on PullRequest {{
-    state isDraft headRefOid mergeStateStatus isMergeQueueEnabled isInMergeQueue
+    state isDraft baseRefName headRefOid mergeStateStatus isMergeQueueEnabled isInMergeQueue
+    baseRef {{
+      target {{ oid }}
+      associatedPullRequests(
+        first: 1, states: MERGED, orderBy: {{field: CREATED_AT, direction: DESC}}
+      ) {{ nodes {{ number headRefOid }} }}
+    }}
     autoMergeRequest {{ pullRequest {{ number }} }}
     viewerCanEnableAutoMerge viewerCanDisableAutoMerge
     {stack_fields}
@@ -725,6 +746,7 @@ impl Gh {
     squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
     squashBody: viewerMergeBodyText(mergeType: SQUASH)
     repository {{
+      defaultBranchRef {{ name }}
       mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
       autoMergeAllowed
     }}
@@ -735,7 +757,6 @@ impl Gh {
             &[("id", &pull_request.id)],
         )?;
         let number = pull_request.summary.number;
-        let base = &pull_request.base_ref_name;
         ensure!(node.state != "MERGED", "#{number} is already merged");
         ensure!(node.state != "CLOSED", "#{number} is closed");
         if let Some(request) = &node.stack_auto_merge_request {
@@ -761,21 +782,35 @@ impl Gh {
             }));
         }
         ensure_head(pull_request, &node.head_ref_oid)?;
-        let blocked = blocked(number, base, node.is_draft, &node.merge_state_status)?;
-        let (stack, blocked) = match self.stack(pull_request)? {
-            None => (None, blocked),
-            Some(stack) => {
-                let (stack, blocked_below) = stack.merging_with(pull_request)?;
-                (Some(stack), blocked.or(blocked_below))
+        let blocked = blocked(
+            number,
+            &node.base_ref_name,
+            node.is_draft,
+            &node.merge_state_status,
+        )?;
+        let (base, stack, blocked) = match self.stack(pull_request)? {
+            None => (node.base_ref_name, None, blocked),
+            Some(whole) => {
+                let (stack, blocked_below) = whole.merging_with(pull_request)?;
+                (whole.base, Some(stack), blocked.or(blocked_below))
             }
         };
+        let allowed = node.repository;
+        let default_branch = allowed.default_branch_ref.map(|it| it.name);
+        // One that brought the default branch into a release leaves it in use, and a stack goes
+        // into the branch under it, not into that of the one it was on.
+        let base_merged = node
+            .base_ref
+            .filter(|_| stack.is_none() && Some(&base) != default_branch.as_ref())
+            .and_then(|branch| {
+                let merged = branch.associated_pull_requests.nodes.into_iter().next()?;
+                (merged.head_ref_oid == branch.target.oid).then_some(merged.number)
+            });
         let has_queue = node.is_merge_queue_enabled;
         ensure!(
             !node.is_in_merge_queue,
-            "#{number} is already in the merge queue of {}",
-            stack.as_ref().map_or(base, |stack| &stack.base)
+            "#{number} is already in the merge queue of {base}"
         );
-        let allowed = node.repository;
         if let Some(blocked) = &blocked {
             // A merge queue takes it regardless.
             ensure!(
@@ -815,6 +850,8 @@ impl Gh {
         .filter(|(is_allowed, ..)| *is_allowed)
         .map(|(_, method, message)| Merge {
             method,
+            base: base.clone(),
+            base_merged,
             message,
             stack: stack.clone(),
             when_ready: blocked.is_some(),
@@ -1560,7 +1597,8 @@ esac"#;
 
     fn mergeable() -> serde_json::Value {
         serde_json::json!({
-            "state": "OPEN", "isDraft": false, "headRefOid": "head", "mergeStateStatus": "CLEAN",
+            "state": "OPEN", "isDraft": false, "baseRefName": "main", "headRefOid": "head",
+            "mergeStateStatus": "CLEAN",
             "isMergeQueueEnabled": false, "isInMergeQueue": false,
             "autoMergeRequest": null, "stackAutoMergeRequest": null,
             "viewerCanEnableAutoMerge": true, "viewerCanEnableStackAutoMerge": false,
@@ -1578,12 +1616,16 @@ esac"#;
         MergeOffer::Ways(vec![
             Merge {
                 method: MergeMethod::Rebase,
+                base: "main".into(),
+                base_merged: None,
                 message: None,
                 stack: None,
                 when_ready,
             },
             Merge {
                 method: MergeMethod::Merge,
+                base: "main".into(),
+                base_merged: None,
                 message: Some(MergeMessage {
                     headline: "Merge pull request #2 from contributor/feature".into(),
                     body: "Add feature".into(),
@@ -1615,6 +1657,59 @@ esac"#;
             ),
         ] {
             assert_eq!(merges(&[(field, value.into())]), Err(refused.into()));
+        }
+    }
+
+    #[test]
+    fn merges_into_the_branch_that_a_pull_request_goes_into_by_now() {
+        let moved = ("baseRefName", "trunk".into());
+        let offer = merges(std::slice::from_ref(&moved));
+        assert!(
+            matches!(
+                &offer,
+                Ok(MergeOffer::Ways(ways)) if ways.iter().all(|merge| merge.base == "trunk")
+            ),
+            "{offer:?}"
+        );
+        assert_eq!(
+            merges(&[moved, ("mergeStateStatus", "DIRTY".into())]),
+            Err("#2 has conflicts with trunk".into())
+        );
+    }
+
+    #[test]
+    fn says_where_the_branch_merged_into_is_that_of_a_merged_pull_request() {
+        let on = |tip: &str, default_branch: &str| {
+            let mut repository = mergeable()["repository"].clone();
+            repository["defaultBranchRef"] = serde_json::json!({"name": default_branch});
+            let branch = serde_json::json!({
+                "target": {"oid": tip},
+                "associatedPullRequests": {"nodes": [{"number": 1, "headRefOid": "merged"}]},
+            });
+            [
+                ("baseRefName", "one".into()),
+                ("baseRef", branch),
+                ("repository", repository),
+            ]
+        };
+        for (fields, expected, why) in [
+            (
+                on("merged", "main"),
+                Some(1),
+                "it was kept as it was merged",
+            ),
+            (on("newer", "main"), None, "it has commits to merge again"),
+            (on("merged", "one"), None, "it is the default branch"),
+        ] {
+            let offer = merges(&fields);
+            assert!(
+                matches!(
+                    &offer,
+                    Ok(MergeOffer::Ways(ways))
+                        if ways.iter().all(|merge| merge.base_merged == expected)
+                ),
+                "{why}: {offer:?}"
+            );
         }
     }
 
@@ -1662,6 +1757,8 @@ esac"#;
                 ]),
                 Ok(MergeOffer::Ways(vec![Merge {
                     method: MergeMethod::Queue,
+                    base: "main".into(),
+                    base_merged: None,
                     message: None,
                     stack: None,
                     when_ready,
@@ -1752,6 +1849,8 @@ esac"#;
         ] {
             let merge = Merge {
                 method,
+                base: "main".into(),
+                base_merged: None,
                 message,
                 stack,
                 when_ready,
@@ -1809,6 +1908,8 @@ esac"#,
             pull_request: reviewed()?,
             change: ReviewChange::Merge(Merge {
                 method: MergeMethod::Rebase,
+                base: "main".into(),
+                base_merged: None,
                 message: None,
                 stack: None,
                 when_ready: true,
@@ -1895,7 +1996,6 @@ esac"#;
             title: title.into(),
         };
         Stack {
-            base: "main".into(),
             below: vec![member(1, "One")],
             above: vec![member(8, "Eight")],
         }
@@ -1914,6 +2014,8 @@ esac"#;
             stacked_merges(&node, &below("OPEN", false, "CLEAN")),
             Ok(MergeOffer::Ways(vec![Merge {
                 method: MergeMethod::Merge,
+                base: "main".into(),
+                base_merged: None,
                 message: None,
                 stack: Some(whole_stack()),
                 when_ready: false,
@@ -1952,6 +2054,8 @@ esac"#;
             stacked_merges(&node, &blocked),
             Ok(MergeOffer::Ways(vec![Merge {
                 method: MergeMethod::Merge,
+                base: "main".into(),
+                base_merged: None,
                 message: None,
                 stack: Some(whole_stack()),
                 when_ready: true,
@@ -2008,12 +2112,13 @@ esac"#;
                 pull_request: reviewed()?,
                 change: ReviewChange::Merge(Merge {
                     method: MergeMethod::Squash,
+                    base: "main".into(),
+                    base_merged: None,
                     message: Some(MergeMessage {
                         headline: "Merge it".into(),
                         body: "Why".into(),
                     }),
                     stack: Some(Stack {
-                        base: "main".into(),
                         below: vec![],
                         above: vec![],
                     }),
