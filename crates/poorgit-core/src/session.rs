@@ -291,6 +291,67 @@ pub enum Change {
     Undo { step: undo::Step, redo: bool },
 }
 
+impl Change {
+    /// What it does, worded as lazygit's `Actions` word it.
+    pub fn action(&self) -> &'static str {
+        match self {
+            // Lines of a diff, staged or unstaged, as lazygit's staging logs them.
+            Self::Stage(_) | Self::StageEntities { .. } => "Apply patch",
+            Self::ToggleStaged(_) => "Stage or unstage files",
+            Self::StageAll => "Stage all files",
+            Self::Discard { op, .. } => op.action(),
+            Self::Branch(op) | Self::Checkout(Checkout { op, .. }) => match op {
+                BranchOp::Checkout(_)
+                | BranchOp::CheckoutPrevious
+                | BranchOp::CheckoutRemote(_) => "Checkout branch",
+                BranchOp::Create { .. } => "Create branch",
+                BranchOp::Rename { .. } => "Rename branch",
+                BranchOp::SetUpstream { .. } => "Set branch upstream",
+                BranchOp::UnsetUpstream(_) => "Unset branch upstream",
+                BranchOp::Delete(_) => "Delete local branch",
+            },
+            Self::AddWorktree { .. } => "Add worktree",
+            Self::Rebase { op, .. } => op.action(),
+            Self::WriteFile { .. } | Self::MergeFile { .. } => "Resolve merge conflict",
+            Self::ResolveConflict { resolution, .. } => match resolution {
+                Resolution::Ours | Resolution::Theirs => "Resolve merge conflict",
+                Resolution::Keep => "Resolve by keeping file",
+                Resolution::Delete => "Resolve by deleting file",
+            },
+            Self::Sync(op) => match op {
+                SyncOp::Fetch | SyncOp::FetchRemote(_) => "Fetch",
+                SyncOp::Pull { .. } => "Pull",
+                SyncOp::Push { .. } => "Push",
+                SyncOp::PushTag { .. } => "Push tag",
+                SyncOp::FastForward(_) => "Fast forward branch",
+                SyncOp::DeleteRemoteBranches(_) => "Delete remote branch",
+                SyncOp::DeleteBranches(_) => "Delete local and remote branch",
+            },
+            Self::Stash { op, .. } => op.action(),
+            Self::Tag(op) => match op {
+                TagOp::Create { message, .. } if message.is_empty() => "Create lightweight tag",
+                TagOp::Create { .. } => "Create annotated tag",
+                TagOp::Delete(_) => "Delete local tag",
+            },
+            Self::Remote(op) => match op {
+                RemoteOp::Add { .. } => "Add remote",
+                RemoteOp::Edit { .. } => "Update remote",
+                RemoteOp::Remove(_) => "Remove remote",
+            },
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Self::SetGithubBaseRemote(_) => "Select base repository for pull requests",
+            Self::Commit(op) => match op {
+                CommitOp::Commit { .. } | CommitOp::InEditor => "Commit",
+                CommitOp::Amend => "Amend commit",
+                CommitOp::RewordHeadInEditor | CommitOp::RewordInEditor { .. } => "Reword commit",
+                CommitOp::MergeTool => "Open merge tool",
+            },
+            Self::Undo { redo: false, .. } => "Undo",
+            Self::Undo { redo: true, .. } => "Redo",
+        }
+    }
+}
+
 /// What a session tells its frontend.
 #[derive(Debug)]
 pub enum Event {

@@ -3,8 +3,7 @@
 
 use crate::Config;
 use crate::keybindings::Keybinding;
-use poorgit_core::{BranchOp, Change, Checkout, Command, CommitOp, RemoteOp, SyncOp, TagOp};
-use poorgit_git::Resolution;
+use poorgit_core::{Change, Command, CommitOp};
 use poorgit_git::command_log::Logged;
 
 /// What the command log shows, oldest first.
@@ -179,68 +178,23 @@ impl CommandLog {
     }
 }
 
-/// The action `command` is for, worded as lazygit's `Actions` word it, or `None` for one that runs
-/// no git command that changes anything.
-pub fn action(command: &Command) -> Option<String> {
-    let label = match command {
-        Command::Change(Change::Branch(op))
-        | Command::Change(Change::Checkout(Checkout { op, .. })) => match op {
-            BranchOp::Checkout(_) | BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) => {
-                "Checkout branch"
-            }
-            BranchOp::Create { .. } => "Create branch",
-            BranchOp::Rename { .. } => "Rename branch",
-            BranchOp::SetUpstream { .. } => "Set branch upstream",
-            BranchOp::UnsetUpstream(_) => "Unset branch upstream",
-            BranchOp::Delete { .. } => "Delete local branch",
-        },
-        Command::Change(Change::Tag(TagOp::Create { message, .. })) if message.is_empty() => {
-            "Create lightweight tag"
-        }
-        Command::Change(Change::Tag(TagOp::Create { .. })) => "Create annotated tag",
-        Command::Change(Change::Tag(TagOp::Delete(_))) => "Delete local tag",
-        Command::Change(Change::Remote(op)) => match op {
-            RemoteOp::Add { .. } => "Add remote",
-            RemoteOp::Edit { .. } => "Update remote",
-            RemoteOp::Remove(_) => "Remove remote",
-        },
-        Command::Change(Change::Undo { redo: false, .. }) => "Undo",
-        Command::Change(Change::Undo { redo: true, .. }) => "Redo",
-        Command::Change(Change::AddWorktree { .. }) => "Add worktree",
-        Command::Change(Change::Sync(op)) => match op {
-            SyncOp::Fetch | SyncOp::FetchRemote(_) => "Fetch",
-            SyncOp::Pull { .. } => "Pull",
-            SyncOp::Push { .. } => "Push",
-            SyncOp::PushTag { .. } => "Push tag",
-            SyncOp::FastForward(_) => "Fast forward branch",
-            SyncOp::DeleteRemoteBranches(_) => "Delete remote branch",
-            SyncOp::DeleteBranches(_) => "Delete local and remote branch",
-        },
-        Command::BuildPatch(_) => "Copy patch to clipboard",
-        Command::Change(Change::SetGithubBaseRemote(_)) => {
-            "Select base repository for pull requests"
-        }
-        // Lines of a diff, staged or unstaged, as lazygit's staging logs them.
-        Command::Change(Change::Stage(_)) | Command::Change(Change::StageEntities { .. }) => {
-            "Apply patch"
-        }
-        Command::Change(Change::StageAll) => "Stage all files",
-        Command::Change(Change::Commit(CommitOp::Commit { .. }))
-        | Command::Change(Change::Commit(CommitOp::InEditor)) => "Commit",
-        Command::Change(Change::Commit(CommitOp::Amend)) => "Amend commit",
-        Command::Change(Change::Commit(CommitOp::RewordHeadInEditor)) => "Reword commit",
-        Command::Change(Change::ResolveConflict { resolution, .. }) => match resolution {
-            Resolution::Ours | Resolution::Theirs => "Resolve merge conflict",
-            Resolution::Keep => "Resolve by keeping file",
-            Resolution::Delete => "Resolve by deleting file",
-        },
-        Command::Change(Change::WriteFile { .. }) | Command::Change(Change::MergeFile { .. }) => {
-            "Resolve merge conflict"
-        }
-        Command::Change(Change::Commit(CommitOp::MergeTool)) => "Open merge tool",
-        _ => return None,
-    };
-    Some(label.to_owned())
+/// The action `command` is for, or `None` for one that runs no git command that changes anything, or
+/// whose action is logged by other means.
+pub fn action(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::BuildPatch(_) => Some("Copy patch to clipboard"),
+        // `Event::Started` says once these go ahead.
+        Command::Change(
+            Change::Rebase { .. }
+            | Change::Discard { .. }
+            | Change::Stash { .. }
+            | Change::ToggleStaged(_),
+        ) => None,
+        // The rebase that stops at the commit is logged as this.
+        Command::Change(Change::Commit(CommitOp::RewordInEditor { .. })) => None,
+        Command::Change(change) => Some(change.action()),
+        _ => None,
+    }
 }
 
 /// All of a binding's keys, as lazygit's `Keybinding.String` joins them.
@@ -332,7 +286,7 @@ fn tips(config: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poorgit_core::{Command, RebaseOp};
+    use poorgit_core::{Command, RebaseOp, TagOp};
     use poorgit_git::{OperationStep, TodoEdit};
     use pretty_assertions::assert_eq;
 
@@ -428,8 +382,7 @@ mod tests {
                 summary: "fix".into(),
                 description: String::new(),
                 skip_hooks: false,
-            })))
-            .as_deref(),
+            }))),
             Some("Commit")
         );
         assert_eq!(
@@ -461,8 +414,7 @@ mod tests {
                 name: "v1".into(),
                 at: None,
                 message: String::new(),
-            })))
-            .as_deref(),
+            }))),
             Some("Create lightweight tag")
         );
         assert_eq!(action(Command::Refresh), None, "it changes nothing");

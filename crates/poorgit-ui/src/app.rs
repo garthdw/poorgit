@@ -1331,7 +1331,7 @@ impl App {
             if let Effect::Core(command) = effect
                 && let Some(action) = command_log::action(command)
             {
-                self.command_log.action(action);
+                self.command_log.action(action.into());
             }
         }
         effects
