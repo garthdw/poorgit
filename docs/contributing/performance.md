@@ -33,8 +33,26 @@ tracking its main branch and thousands of commits behind it. Delete it to make i
 | `startup/first_frame` | | From starting until the files panel shows, in tmux (`scripts/first-frame.sh`), timed by hyperfine against the lazygit fork |
 
 and fails if a mean is over its budget in `scripts/bench-budgets.txt`. The budgets are a little
-over what each takes on an Apple M-series laptop; raise one only with the reason in the commit.
+over what each takes on a MacBook with a 15-core M5 Pro; raise one only with the reason in the commit.
 criterion compares each run with the last, so run it before and after a change on one machine.
+
+### Results
+
+Means in December 2026, at `0aa2aca` on the same MacBook with nothing else compiling. Two runs in a row
+agreed within 5%:
+
+| Benchmark | Mean | Budget |
+| --- | --- | --- |
+| `refresh/snapshot` | 23 ms | 25 ms |
+| `refresh/status`, its slowest read | 14 ms | 20 ms |
+| `render/large_diff` | 60 ms | 100 ms |
+| `graph/pipes` | 4.8 ms | 8 ms |
+| `graph/deep_rows` | 0.002 ms | 0.1 ms |
+| `stage/line` | 57 ms | 100 ms |
+| `startup/first_frame` | 56 ms | 70 ms |
+
+The lazygit fork, at `fa3f63771`, takes 135 ms to its first files. To measure again, build the
+benchmarks first, stop other builds, and run the script twice: a run takes about three minutes.
 
 ## gix rather than git2
 
@@ -83,9 +101,8 @@ sums away. Measure in the bench repository, never in a real checkout.
 
 ## What profiles found
 
-Together, these took a whole refresh on the bench repository from 159 ms to 19 ms, and startup to
-the first files from 171 ms to 77 ms, against the lazygit fork's 148 ms. The times are from when
-each was fixed; the budgets have the current limits.
+Before these fixes, a whole refresh on the bench repository took 159 ms and startup to the first
+files 171 ms. The times below are from when each was fixed; [Results](#results) has the current ones.
 
 - Status took half a refresh, waited on by the reads of refs, commits, branches and tags that
   don't need it. It runs beside them on a repository of its own (36 ms, now 19 ms).

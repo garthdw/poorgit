@@ -1,5 +1,5 @@
-# The most each benchmark may take, in milliseconds, on the bench repository (zed) on an Apple
-# M-series laptop: a little over what it takes, so that a change that slows it shows.
+# The most each benchmark may take, in milliseconds, on the bench repository (zed) on a MacBook
+# with a 15-core M5 Pro: a little over what it takes, so that a change that slows it shows.
 # scripts/bench.sh fails when a mean is over its budget. See docs/contributing/performance.md.
 refresh/snapshot     25
 refresh/status       20
