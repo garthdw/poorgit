@@ -12,11 +12,11 @@ use poorgit_config::{
 };
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
-    AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Change,
-    Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, DiffRange, DiscardOp,
-    EntityStaging, Event, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan, PaneFile, Pick,
-    RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp, SyncFailure, SyncOp,
-    TagOp, WantedOrder, stash_label,
+    AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities,
+    Change, Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, DiffRange,
+    DiscardOp, EntityStaging, Event, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
+    PaneFile, Pick, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot, StashOp,
+    SyncFailure, SyncOp, TagOp, WantedOrder, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -1452,6 +1452,7 @@ impl App {
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(waiting)) => self.statuses.queue(waiting),
+            Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
             Message::Core(Event::PullRequestsCached(cached)) => {
                 let matched = cached.and_then(|cached| {
                     let (branches, remotes) = (&self.branches.items, &self.remotes.items);
@@ -1638,16 +1639,14 @@ impl App {
                 };
             }
             Message::Core(Event::Undone { redo, result }) => {
-                self.statuses.stop(if redo { REDOING } else { UNDOING });
+                self.statuses.stop(undo_status(redo));
                 if let Err(error) = result {
                     self.alert(error);
                 }
             }
             Message::Core(Event::Discarded { op, result }) => return self.discarded(op, result),
             Message::Core(Event::TagDone { op, result }) => {
-                if let TagOp::Delete(name) = &op {
-                    self.statuses.stop_on(DELETING, &[Item::Tag(name.clone())]);
-                }
+                self.stop_tag_status(&op);
                 if let Err(error) = result {
                     self.alert(error);
                 }
@@ -1744,9 +1743,7 @@ impl App {
                 | Event::UncommittedFilesOrdered(_),
             ) => {}
             Message::Core(Event::Committed { op, result }) => {
-                if let Some(status) = commit_status(&op) {
-                    self.statuses.stop(status);
-                }
+                self.stop_commit_status(&op);
                 match result {
                     Ok(()) => self.preserved_message = (String::new(), String::new()),
                     Err(error) => {
@@ -1893,10 +1890,92 @@ impl App {
         vec![]
     }
 
-    fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
+    /// Lets go of what waits for changes that will not be made, and says which they were.
+    fn cancelled(&mut self, cancelled: &Cancelled) {
+        for change in &cancelled.changes {
+            match change {
+                Change::Stage(_)
+                | Change::StageEntities { .. }
+                | Change::ToggleStaged(_)
+                | Change::MergeFile { .. }
+                | Change::ResolveConflict { .. } => self.carry_on = None,
+                Change::StageAll => self.commit_once_staged = None,
+                Change::Discard { op, .. } => {
+                    self.stop_discard_status(op);
+                    self.carry_on = None;
+                }
+                Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => {
+                    self.stop_branch_status(op);
+                }
+                Change::Rebase { op, .. } => self.stop_rebase_status(op),
+                Change::Sync(_) => self.stop_sync_status(),
+                Change::Stash { op, .. } => self.statuses.stop(stash_status(op)),
+                Change::Tag(op) => self.stop_tag_status(op),
+                Change::Commit(op) => self.stop_commit_status(op),
+                Change::Undo { redo, .. } => self.statuses.stop(undo_status(*redo)),
+                Change::AddWorktree { .. }
+                | Change::WriteFile { .. }
+                | Change::Remote(_)
+                | Change::SetGithubBaseRemote(_) => {}
+            }
+        }
+        self.open(Popup::Alert {
+            title: "Cancelled".into(),
+            message: cancelled.message(),
+            offset: 0,
+        });
+    }
+
+    fn stop_branch_status(&mut self, op: &BranchOp) {
+        match op {
+            BranchOp::Checkout(_)
+            | BranchOp::CheckoutPrevious
+            | BranchOp::CheckoutRemote(_)
+            | BranchOp::Create { .. } => self.statuses.stop(CHECKING_OUT),
+            BranchOp::Delete(deletion) => {
+                self.statuses.stop_on(DELETING, &deletion_items(deletion));
+            }
+            BranchOp::Rename { .. } | BranchOp::SetUpstream { .. } | BranchOp::UnsetUpstream(_) => {
+            }
+        }
+    }
+
+    fn stop_commit_status(&mut self, op: &CommitOp) {
+        if let Some(status) = commit_status(op) {
+            self.statuses.stop(status);
+        }
+    }
+
+    fn stop_discard_status(&mut self, op: &DiscardOp) {
+        match op {
+            DiscardOp::Reset(_) => self.statuses.stop(RESETTING),
+            DiscardOp::Worktree(path) => self
+                .statuses
+                .stop_on(DELETING, &[Item::Worktree(path.clone())]),
+            _ => {}
+        }
+    }
+
+    fn stop_rebase_status(&mut self, op: &RebaseOp) {
+        if let Some(status) = rebase_status(op) {
+            self.statuses.stop(status);
+        }
+    }
+
+    fn stop_sync_status(&mut self) {
         if let Some(status) = self.syncing.take() {
             self.statuses.expire(status);
         }
+    }
+
+    fn stop_tag_status(&mut self, op: &TagOp) {
+        if let TagOp::Delete(name) = op {
+            self.statuses.stop_on(DELETING, &[Item::Tag(name.clone())]);
+        }
+    }
+
+    fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
+        self.stop_sync_status();
         // As lazygit's `PostFetchRefresh`, whatever the sync did.
         self.pull_requests.want();
         self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
@@ -1932,13 +2011,7 @@ impl App {
         op: DiscardOp,
         result: Result<Vec<DiscardLoss>, String>,
     ) -> Vec<Effect> {
-        match &op {
-            DiscardOp::Reset(_) => self.statuses.stop(RESETTING),
-            DiscardOp::Worktree(path) => self
-                .statuses
-                .stop_on(DELETING, &[Item::Worktree(path.clone())]),
-            _ => {}
-        }
+        self.stop_discard_status(&op);
         match result {
             Ok(losses) if losses.is_empty() => {
                 if let DiscardOp::Files { files, .. } = &op {
@@ -2058,18 +2131,7 @@ impl App {
     }
 
     fn branch_done(&mut self, op: BranchOp, result: Result<(), BranchFailure>) -> Vec<Effect> {
-        if matches!(
-            op,
-            BranchOp::Checkout(_)
-                | BranchOp::CheckoutPrevious
-                | BranchOp::CheckoutRemote(_)
-                | BranchOp::Create { .. }
-        ) {
-            self.statuses.stop(CHECKING_OUT);
-        }
-        if let BranchOp::Delete(deletion) = &op {
-            self.statuses.stop_on(DELETING, &deletion_items(deletion));
-        }
+        self.stop_branch_status(&op);
         match (result, op) {
             (
                 Ok(()),
@@ -2166,9 +2228,7 @@ impl App {
     }
 
     fn rebased(&mut self, op: RebaseOp, result: Result<(), RebaseFailure>) -> Vec<Effect> {
-        if let Some(status) = rebase_status(&op) {
-            self.statuses.stop(status);
-        }
+        self.stop_rebase_status(&op);
         if let Err(RebaseFailure::WouldLose(accepted)) = result {
             self.confirm_losing(Confirmed::LosingRebase {
                 op,
@@ -8924,7 +8984,7 @@ impl App {
                 ))))]
             }
             Confirmed::Undo { step, redo } => {
-                self.statuses.start(if redo { REDOING } else { UNDOING });
+                self.statuses.start(undo_status(redo));
                 vec![Effect::Core(Command::Change(Change::Undo { step, redo }))]
             }
             Confirmed::RemoveRemote(name) => {
@@ -11717,6 +11777,10 @@ fn stash_status(op: &StashOp) -> &'static str {
         // lazygit has no status for these; the stashing one fits as well as any.
         StashOp::Push { .. } | StashOp::Drop(_) | StashOp::Rename { .. } => STASHING,
     }
+}
+
+fn undo_status(redo: bool) -> &'static str {
+    if redo { REDOING } else { UNDOING }
 }
 
 /// The waiting status a commit or amend run by `effect` shows until its `Committed`.
@@ -16581,6 +16645,38 @@ diff --git a/file1 b/file1
             "without asking"
         );
         assert_eq!(app.commit_once_staged, Some(Commit::InEditor));
+    }
+
+    #[test]
+    fn lets_go_of_what_is_cancelled_and_says_so_after_why() {
+        let mut app = app_with_branches();
+        app.statuses.start(COMMITTING);
+        app.sync(SyncOp::Fetch);
+        app.start_on(DELETING, vec![Item::Tag("v1".into())]);
+        app.alert("the checkout failed".into());
+        app.update(Message::Core(Event::Cancelled(Cancelled {
+            after: "Checkout branch",
+            changes: vec![
+                Change::Commit(CommitOp::Commit {
+                    summary: "one".into(),
+                    description: String::new(),
+                    skip_hooks: false,
+                }),
+                Change::Sync(SyncOp::Fetch),
+                Change::Tag(TagOp::Delete("v1".into())),
+            ],
+        })));
+        assert!(!app.statuses.waiting());
+        assert_eq!(alert_message(&app), Some("the checkout failed"));
+        key(&mut app, "<esc>");
+        assert_eq!(
+            alert_message(&app),
+            Some(
+                "'Checkout branch' didn't succeed. What was queued after it and depends on it \
+                 was cancelled:\n\n- Commit\n- Fetch\n- Delete local tag"
+            )
+        );
+        assert_eq!(app.sync(SyncOp::Fetch).len(), 1, "another may start");
     }
 
     #[test]

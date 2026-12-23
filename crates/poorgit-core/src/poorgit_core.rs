@@ -39,7 +39,7 @@ pub use render::ConsumersRequest;
 pub use render::{DiffRequest, Source};
 #[cfg(feature = "reviews")]
 pub use review::Review;
-pub use session::{Capabilities, Change, Command, Event, FetchTimes, Session, Settings};
+pub use session::{Cancelled, Capabilities, Change, Command, Event, FetchTimes, Session, Settings};
 pub use shown_diff::{ShownDiff, diff_lines};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 pub use stash::{StashOp, stash_label};

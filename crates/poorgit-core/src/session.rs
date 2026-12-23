@@ -15,7 +15,7 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Commands, CommitChanges, Credential, DiscardLoss, Discards, File, GitCommand, LineCounts,
+    Commands, CommitChanges, Credential, DiscardLoss, Discards, File, GitCommand, Head, LineCounts,
     MergeStrategy, Operation, OperationStep, PatchStep, Repo, Resolution, undo,
 };
 #[cfg(feature = "reviews")]
@@ -41,7 +41,7 @@ use crate::branches::{self, BranchComparison, BranchFailure, BranchOp, Checkout,
 use crate::commits::{self, CommitOp};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests;
-use crate::queue::Queue;
+use crate::queue::{Branches, Queue, Running};
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
@@ -363,6 +363,29 @@ impl Change {
     }
 }
 
+/// Changes that will not be made, as one before them failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cancelled {
+    /// The one that failed, by `Change::action`.
+    pub after: &'static str,
+    pub changes: Vec<Change>,
+}
+
+impl Cancelled {
+    /// What to tell the user.
+    pub fn message(&self) -> String {
+        let mut message = format!(
+            "'{}' didn't succeed. What was queued after it and depends on it was cancelled:\n",
+            self.after
+        );
+        for change in &self.changes {
+            message.push_str("\n- ");
+            message.push_str(change.action());
+        }
+        message
+    }
+}
+
 /// What a session tells its frontend.
 #[derive(Debug)]
 pub enum Event {
@@ -378,6 +401,9 @@ pub enum Event {
     /// start, by `Change::action`. Told while the queue is locked, so that the latest comes last:
     /// a listener that sends a `Change` before it returns would wait forever.
     QueueChanged(Vec<&'static str>),
+    /// Changes that waited will not be made, nor answered by their own events. Follows the event
+    /// of the change that failed.
+    Cancelled(Cancelled),
     /// A change is being made, by `Change::action`, before the git commands that make it. One
     /// that would lose something says so only once it goes ahead.
     Started(&'static str),
@@ -648,6 +674,31 @@ impl Event {
             _ => false,
         }
     }
+
+    /// Whether it says that a change wasn't made as asked, be it to ask the user something first:
+    /// what was sent after it counted on it either way.
+    fn is_failure(&self) -> bool {
+        match self {
+            Self::Staged(result) => result.is_err(),
+            Self::StagedAll(result)
+            | Self::FileWritten(result)
+            | Self::ConflictResolved(result)
+            | Self::WorktreeAdded { result, .. }
+            | Self::TagDone { result, .. }
+            | Self::RemoteDone { result, .. }
+            | Self::Committed { result, .. }
+            | Self::Undone { result, .. } => result.is_err(),
+            Self::BranchDone { result, .. } => result.is_err(),
+            Self::Synced { result, .. } => result.is_err(),
+            Self::Rebased { result, .. } => result.is_err(),
+            Self::Discarded { result, .. } | Self::StashDone { result, .. } => {
+                !matches!(result, Ok(losses) if losses.is_empty())
+            }
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Self::GithubBaseRemoteSet(result) => result.is_err(),
+            _ => false,
+        }
+    }
 }
 
 /// What the operation under way has left the session to do, as refreshes see it through.
@@ -877,6 +928,8 @@ struct Shared {
     tab_width: u16,
     wrap_diffs: bool,
     changes: Mutex<Queue>,
+    /// To read what is checked out as a change starts, since `repo` is held across commands.
+    head_repo: Mutex<Repo>,
     renders: Mutex<Renders>,
     orders: Mutex<HashMap<DiffRange, Order>>,
     /// The latest order of the uncommitted changes.
@@ -935,6 +988,7 @@ impl Session {
         let credential_answer = Arc::default();
         let terminal_answer = Arc::default();
         let shared = Arc::new(Shared {
+            head_repo: Mutex::new(repo.clone()),
             repo: Mutex::new(repo),
             commands,
             git: Mutex::new(Arc::new(git)),
@@ -1474,18 +1528,49 @@ impl Shared {
         let shared = self.clone();
         self.runtime.spawn_blocking(move || {
             loop {
-                let Some((lane, change)) = shared.update_queue(Queue::start) else {
+                let started = shared.update_queue(|queue| queue.start(|| shared.checked_out()));
+                let Some((running, change)) = started else {
                     return;
                 };
                 // Another may be able to run beside it.
                 shared.make_changes();
-                let made = catch_unwind(AssertUnwindSafe(|| shared.tell(shared.change(change))));
-                shared.update_queue(|queue| queue.finish(lane));
-                if made.is_err() {
+                let told = catch_unwind(AssertUnwindSafe(|| shared.make(&running, change)));
+                shared.update_queue(|queue| queue.finish(&running));
+                if told.is_err() {
                     // The panic hook has said why, and those waiting can still be made.
                 }
             }
         });
+    }
+
+    /// Makes `change`, and tells the frontend how it went. If it failed, those waiting that depend
+    /// on it are cancelled first, as what the frontend sends once it knows doesn't.
+    fn make(self: &Arc<Self>, running: &Running, change: Change) {
+        let after = change.action();
+        let made = catch_unwind(AssertUnwindSafe(|| self.change(change)));
+        let changes = if made.as_ref().map_or(true, Event::is_failure) {
+            self.update_queue(|queue| queue.cancel_after(running))
+        } else {
+            Vec::new()
+        };
+        if let Ok(event) = made {
+            self.tell(event);
+        }
+        if !changes.is_empty() {
+            self.tell(Event::Cancelled(Cancelled { after, changes }));
+        }
+    }
+
+    /// The branch checked out, or being rebased, if any.
+    fn checked_out(&self) -> Branches {
+        let repo = lock(&self.head_repo);
+        match (repo.head(), repo.rebased_branch()) {
+            (Ok(Head::Branch(name)), _) | (Ok(Head::Detached(_)), Some(name)) => {
+                Branches::only([&name])
+            }
+            (Ok(Head::Detached(_)), None) => Branches::default(),
+            (Err(_), _) => Branches::Any,
+        }
     }
 
     /// Does `update` to the queue, and tells the frontend if other changes wait after it.
@@ -3112,6 +3197,90 @@ mod tests {
             }
         }
         assert_eq!(told, ["Pull", "pulled", "Create lightweight tag"]);
+        Ok(())
+    }
+
+    fn push_to_origin(branch: &str) -> Command {
+        Command::Change(Change::Sync(SyncOp::Push {
+            branch: branch.into(),
+            lease: None,
+            target: poorgit_git::PushTarget::New(poorgit_git::NewUpstream {
+                remote: "origin".into(),
+                branch: branch.into(),
+            }),
+        }))
+    }
+
+    fn commit(summary: &str) -> Command {
+        Command::Change(Change::Commit(CommitOp::Commit {
+            summary: summary.into(),
+            description: String::new(),
+            skip_hooks: false,
+        }))
+    }
+
+    /// What answered or cancelled each change until `count` are, by `Change::action`, those
+    /// cancelled together in one.
+    async fn outcomes(events: &mut UnboundedReceiver<Event>, count: usize) -> Result<Vec<String>> {
+        let mut outcomes = Vec::new();
+        let mut seen = 0;
+        while seen < count {
+            let event = next(events).await?;
+            if let Event::Cancelled(Cancelled { after, changes }) = &event {
+                seen += changes.len();
+                let actions: Vec<_> = changes.iter().map(Change::action).collect();
+                outcomes.push(format!("{after} cancelled {}", actions.join(", ")));
+            } else if event.changed_repository() {
+                seen += 1;
+                let went = if event.is_failure() { "failed" } else { "done" };
+                outcomes.push(went.into());
+            }
+        }
+        Ok(outcomes)
+    }
+
+    #[tokio::test]
+    async fn cancels_the_push_of_a_commit_that_fails_but_not_of_another_branch() -> Result<()> {
+        let (remote, dir) = behind_its_remote()?;
+        hold_fetches(dir.path())?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(pull("main"));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(commit("with nothing staged"));
+        session.send(push_to_origin("main"));
+        session.send(push_to_origin("other"));
+        std::fs::write(dir.path().join("go"), "")?;
+
+        assert_eq!(
+            outcomes(&mut events, 4).await?,
+            ["done", "failed", "Commit cancelled Push", "done"]
+        );
+        let pushed = git(remote.path(), &["branch", "--list", "other"])?;
+        assert_eq!(pushed.trim(), "other");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commits_nothing_on_the_branch_that_a_checkout_failed_to_leave() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        hold_fetches(dir.path())?;
+        std::fs::write(dir.path().join("new"), "new\n")?;
+        git(dir.path(), &["add", "new"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(pull("main"));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+            "gone".into(),
+        ))));
+        session.send(commit("on the other branch"));
+        std::fs::write(dir.path().join("go"), "")?;
+
+        assert_eq!(
+            outcomes(&mut events, 3).await?,
+            ["done", "failed", "Checkout branch cancelled Commit"]
+        );
+        let subject = git(dir.path(), &["log", "-1", "--format=%s"])?;
+        assert_eq!(subject.trim(), "new");
         Ok(())
     }
 

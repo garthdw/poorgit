@@ -735,6 +735,12 @@ final class PoorgitModel {
             } else {
                 commitSummary = ""
             }
+        case .cancelled(let message, let cancelsCommit):
+            if cancelsCommit {
+                isCommitting = false
+            }
+            // It follows the failure that caused it, which may still be shown.
+            errorMessage = [errorMessage, message].compactMap { $0 }.joined(separator: "\n\n")
         case .branchDone(_, let failure):
             statusMessage = nil
             if let failure {

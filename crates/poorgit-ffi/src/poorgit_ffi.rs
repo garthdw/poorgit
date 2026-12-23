@@ -567,6 +567,12 @@ pub enum FfiEvent {
     StagedAll {
         failure: Option<String>,
     },
+    /// Changes will not be made, as one before them failed: no event of their own follows.
+    Cancelled {
+        message: String,
+        /// Whether a commit is one of them.
+        cancels_commit: bool,
+    },
     BranchDone {
         op: BranchOp,
         failure: Option<BranchFailure>,
@@ -1733,6 +1739,11 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                 update: convert_update(rendering, from, update.done, threads),
             })
         }
+        Event::Cancelled(cancelled) => Some(FfiEvent::Cancelled {
+            message: cancelled.message(),
+            cancels_commit: (cancelled.changes.iter())
+                .any(|change| matches!(change, Change::Commit(_))),
+        }),
         Event::RenderNotice(message) => Some(FfiEvent::RenderNotice { message }),
         Event::OrderReady { id, .. } => Some(FfiEvent::DiffOrderReady { id }),
         Event::CommitMessageLoaded {
