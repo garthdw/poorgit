@@ -358,6 +358,40 @@ pub fn rebase_losses(repo: &Repo, op: &RebaseOp) -> Result<Vec<DiscardLoss>> {
     }
 }
 
+impl RebaseOp {
+    /// Whether it was planned on the commits below `HEAD`, or the branch there, so that it isn't
+    /// what the user chose once that has moved.
+    pub(crate) fn plans_on_head(&self) -> bool {
+        match self {
+            Self::Start { .. }
+            | Self::Move { .. }
+            | Self::Onto(_)
+            | Self::DiscardFromCommit { .. }
+            | Self::Merge { .. }
+            | Self::CherryPick(_)
+            | Self::Revert(_)
+            | Self::SquashMerge { .. }
+            | Self::AmendAttribute { .. }
+            | Self::RewordHead { .. }
+            | Self::Reword { .. }
+            | Self::RewordInEditor { .. }
+            | Self::AmendTo { .. }
+            | Self::Autosquash(_)
+            | Self::CreateFixup { .. }
+            | Self::CreateAmend { .. } => true,
+            Self::Patch { op, .. } => !matches!(op, PatchOp::Apply { .. }),
+            // These act on what is under way, whose `HEAD` moves as it goes.
+            Self::ChangeTodos(_)
+            | Self::Step(..)
+            | Self::DiscardAndAbort { .. }
+            | Self::MoveTodos { .. }
+            | Self::DeleteUpdateRefs { .. }
+            | Self::StageAndContinue { .. }
+            | Self::Resume { .. } => false,
+        }
+    }
+}
+
 /// Does `op`, saying so with `started`, unless it would lose more than is `accepted`.
 pub fn rebase(
     repo: &Repo,

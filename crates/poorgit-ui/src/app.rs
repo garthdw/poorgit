@@ -1049,7 +1049,7 @@ enum Waiting {
         head: Option<Head>,
     },
     /// Works a menu out again, as what it offers may have changed while it waited.
-    Plan(Effect),
+    Plan(Box<Effect>),
 }
 
 /// Which sides of a diff have changes.
@@ -2405,7 +2405,7 @@ impl App {
             self.confirm_losing(Confirmed::LosingRebase {
                 op,
                 accepted,
-                head: self.head_commit().map(str::to_owned),
+                head: self.head_commit(),
             });
             return vec![];
         }
@@ -5389,7 +5389,11 @@ impl App {
             self.confirm(
                 if redo { "Redo" } else { "Undo" },
                 prompt,
-                Confirmed::Undo { step, redo },
+                Confirmed::Undo {
+                    step,
+                    redo,
+                    head: self.head_commit(),
+                },
             );
         }
         vec![]
@@ -6240,7 +6244,7 @@ impl App {
             return true;
         }
         if self.planned.as_ref() != Some(&plan) {
-            self.wait(Waiting::Plan(plan));
+            self.wait(Waiting::Plan(Box::new(plan)));
         }
         false
     }
@@ -6265,7 +6269,7 @@ impl App {
                         self.reopen_message(op);
                     }
                 }
-                Waiting::Plan(effect) => effects.push(effect),
+                Waiting::Plan(effect) => effects.push(*effect),
             }
         }
         effects
@@ -7621,11 +7625,11 @@ impl App {
     }
 
     /// The commit that `HEAD` is at: the first that isn't a todo.
-    fn head_commit(&self) -> Option<&str> {
+    fn head_commit(&self) -> Option<String> {
         let mut commits = self.commits.items.iter();
         commits
             .find(|commit| !commit.is_todo())
-            .map(|commit| commit.hash.as_str())
+            .map(|commit| commit.hash.clone())
     }
 
     /// Whether the commit at `index` is `HEAD`: the first that isn't a todo.
@@ -7646,17 +7650,24 @@ impl App {
     }
 
     fn start_rebase(&mut self, op: RebaseOp) -> Vec<Effect> {
-        self.start_losing_rebase(op, Vec::new())
+        self.start_losing_rebase(op, Vec::new(), self.head_commit())
     }
 
-    /// Starts `op`, which asks first if it would lose more than is `accepted`.
-    fn start_losing_rebase(&mut self, op: RebaseOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
+    /// Starts `op`, planned on the commit `head`, which asks first if it would lose more than is
+    /// `accepted`.
+    fn start_losing_rebase(
+        &mut self,
+        op: RebaseOp,
+        accepted: Vec<DiscardLoss>,
+        head: Option<String>,
+    ) -> Vec<Effect> {
         if let Some(status) = rebase_status(&op) {
             self.statuses.start(status);
         }
         vec![Effect::Core(Command::Change(Change::Rebase {
             op,
             accepted,
+            head,
         }))]
     }
 
@@ -7911,6 +7922,7 @@ impl App {
         let to_head = |mode| Reset::To {
             to: "HEAD".into(),
             mode,
+            head: self.head_commit(),
         };
         let everything = if self.submodules.items.is_empty() {
             "Nuke working tree"
@@ -7938,7 +7950,8 @@ impl App {
         ];
         let items = modes.map(|(label, key, mode)| {
             let to = reference.to_owned();
-            reset_item((label, key, Reset::To { to, mode }))
+            let head = self.head_commit();
+            reset_item((label, key, Reset::To { to, mode, head }))
         });
         let current = self.current_branch().unwrap_or("HEAD");
         self.open_menu(format!("Reset '{current}' to {name}"), items);
@@ -9161,9 +9174,13 @@ impl App {
                     name,
                 ))))]
             }
-            Confirmed::Undo { step, redo } => {
+            Confirmed::Undo { step, redo, head } => {
                 self.statuses.start(undo_status(redo));
-                vec![Effect::Core(Command::Change(Change::Undo { step, redo }))]
+                vec![Effect::Core(Command::Change(Change::Undo {
+                    step,
+                    redo,
+                    head,
+                }))]
             }
             Confirmed::RemoveRemote(name) => {
                 vec![Effect::Core(Command::Change(Change::Remote(
@@ -9209,12 +9226,7 @@ impl App {
                 })
             }
             Confirmed::LosingRebase { op, accepted, head } => {
-                if self.head_commit() == head.as_deref() {
-                    self.start_losing_rebase(op, accepted)
-                } else {
-                    self.reopen_message(op);
-                    self.refuse("The commits have changed since; nothing was done")
-                }
+                self.start_losing_rebase(op, accepted, head)
             }
             Confirmed::DiscardPatch(toggle) => {
                 self.patch = None;
@@ -12727,8 +12739,31 @@ pub mod tests {
 
     /// Presses a key, once what opened unexpectedly has been shown long enough to read.
     fn key(app: &mut App, label: &str) -> Vec<Effect> {
+        without_heads(key_with_heads(app, label))
+    }
+
+    /// As `key`, keeping the `HEAD` that changes were planned on.
+    fn key_with_heads(app: &mut App, label: &str) -> Vec<Effect> {
         app.popup_read = app.popups_opened;
         key_at_once(app, label)
+    }
+
+    /// `effects` without the `HEAD` they were planned on, which few tests are about.
+    fn without_heads(mut effects: Vec<Effect>) -> Vec<Effect> {
+        for effect in &mut effects {
+            if let Effect::Core(Command::Change(
+                Change::Rebase { head, .. }
+                | Change::Undo { head, .. }
+                | Change::Discard {
+                    op: DiscardOp::Reset(Reset::To { head, .. }),
+                    ..
+                },
+            )) = effect
+            {
+                *head = None;
+            }
+        }
+        effects
     }
 
     fn key_at_once(app: &mut App, label: &str) -> Vec<Effect> {
@@ -21299,7 +21334,8 @@ diff --git a/file1 b/file1
                 key(&mut app, "<enter>"),
                 [Effect::Core(Command::Change(Change::Rebase {
                     op,
-                    accepted
+                    accepted,
+                    head: None,
                 }))]
             );
         }
@@ -23009,7 +23045,8 @@ diff --git a/file1 b/file1
             key(&mut app, "<enter>"),
             [Effect::Core(Command::Change(Change::Undo {
                 step,
-                redo: false
+                redo: false,
+                head: None,
             }))]
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Undoing"));
@@ -23502,6 +23539,7 @@ diff --git a/file1 b/file1
         Effect::Core(Command::Change(Change::Rebase {
             op,
             accepted: Vec::new(),
+            head: None,
         }))
     }
 
@@ -24037,13 +24075,60 @@ diff --git a/file1 b/file1
             asked(&mut app, op);
             app.update(Message::PopupRead(app.popups_opened));
             app.commits.items.drain(..2);
-            assert_eq!(key(&mut app, "<enter>"), []);
+            let effects = key_with_heads(&mut app, "<enter>");
+            let [Effect::Core(Command::Change(Change::Rebase { op, head, .. }))] = &effects[..]
+            else {
+                panic!("{purpose:?}: {effects:?}");
+            };
+            assert_eq!(head.as_deref(), Some("c0"), "what it was asked about on");
+            app.update(Message::Core(Event::Rebased {
+                op: op.clone(),
+                result: Err(RebaseFailure::Failed("`HEAD` has moved".into())),
+            }));
+            app.update(Message::PopupRead(app.popups_opened));
+            key(&mut app, "<esc>");
             is_back(&app, "answering yes once `HEAD` has moved");
             if !matches!(purpose, Purpose::AmendCommit { .. }) {
                 assert_eq!(key(&mut app, "<enter>"), []);
                 assert!(app.notice.is_some());
                 is_back(&app, "the commit is gone");
             }
+        }
+    }
+
+    #[test]
+    fn plans_on_the_head_that_shows() {
+        let head_of = |effects: &[Effect]| match effects {
+            [
+                Effect::Core(Command::Change(
+                    Change::Rebase { head, .. }
+                    | Change::Undo { head, .. }
+                    | Change::Discard {
+                        op: DiscardOp::Reset(Reset::To { head, .. }),
+                        ..
+                    },
+                )),
+            ] => head.clone(),
+            effects => panic!("{effects:?}"),
+        };
+        let come_above = |app: &mut App| {
+            let mut newer = app.commits.items[0].clone();
+            newer.hash = "newer".into();
+            app.commits.items.insert(0, newer);
+        };
+        for (keys, asked_on) in [
+            // A rebase changes the commit asked about, whatever has come above it since.
+            (["d", "<enter>"], "newer"),
+            // These would lose what has.
+            (["g", "h"], "c0"),
+            (["z", "<enter>"], "c0"),
+        ] {
+            let mut app = app_with_reflog_and_tags();
+            key(&mut app, "4");
+            assert_eq!(key(&mut app, keys[0]), [], "{keys:?} asks first");
+            come_above(&mut app);
+            let effects = key_with_heads(&mut app, keys[1]);
+            assert_eq!(head_of(&effects).as_deref(), Some(asked_on), "{keys:?}");
         }
     }
 
@@ -24446,7 +24531,7 @@ diff --git a/file1 b/file1
     /// Does `kind` with the pointer on the commits panel's `row`th visible row.
     fn on_commit_row(app: &mut App, kind: Mouse, row: u16) -> Vec<Effect> {
         let inner = view::inner(app.areas().panel(Panel::Commits));
-        mouse(app, kind, inner.x + 1, inner.y + row)
+        without_heads(mouse(app, kind, inner.x + 1, inner.y + row))
     }
 
     #[test]
@@ -25310,7 +25395,11 @@ diff --git a/file1 b/file1
 
     fn reset_to(to: &str, mode: ResetMode) -> Effect {
         let to = to.to_owned();
-        discard(DiscardOp::Reset(Reset::To { to, mode }))
+        discard(DiscardOp::Reset(Reset::To {
+            to,
+            mode,
+            head: None,
+        }))
     }
 
     #[test]
@@ -26278,6 +26367,7 @@ index 1111111..2222222 100644
             [Effect::Core(Command::Change(Change::Rebase {
                 op: discard_from_c1(&["file1"]),
                 accepted: losses.clone(),
+                head: None,
             }))]
         );
         app.update(Message::Core(Event::Rebased {
@@ -26286,8 +26376,14 @@ index 1111111..2222222 100644
         }));
         app.update(Message::PopupRead(2));
         app.commits.items.remove(0);
-        assert_eq!(key(&mut app, "<enter>"), [], "the branch has moved since");
-        assert!(app.notice.is_some());
+        assert!(
+            matches!(
+                &key_with_heads(&mut app, "<enter>")[..],
+                [Effect::Core(Command::Change(Change::Rebase { head: Some(head), .. }))]
+                    if head == "c0"
+            ),
+            "refused by the session, as the branch has moved since"
+        );
     }
 
     #[test]

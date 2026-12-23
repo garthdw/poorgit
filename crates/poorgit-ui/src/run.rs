@@ -1165,6 +1165,7 @@ mod tests {
         let mut effects = vec![Effect::Core(Command::Change(Change::Rebase {
             op,
             accepted: Vec::new(),
+            head: None,
         }))];
         let mut asked = Vec::new();
         let mut resolved = false;

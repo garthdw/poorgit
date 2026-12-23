@@ -19,6 +19,8 @@ If a change stops to ask you something, such as whether to stash your changes fo
 
 If a change fails, poorgit cancels the waiting changes that use the same branch or the working tree, and lists them. For example, if a commit fails, poorgit doesn't push its branch, but still pushes another one. poorgit keeps your commit message, so press `c` to try again.
 
+Some changes depend on the commits that you saw when you asked for them: undo, reset, rebase, merge, cherry-pick, revert, and edits to a commit such as a reword. If the branch has moved by the time their turn comes, such as after a queued commit, poorgit doesn't make them. It tells you, so that you can look at the commits and try again.
+
 If you quit while changes wait, or switch to another worktree or submodule, poorgit lists them and asks first. If you go on, poorgit drops them, but finishes the change that is running.
 
 ## Show, hide and scroll it

@@ -255,10 +255,12 @@ pub enum Change {
     },
     /// Rebases, merges, cherry-picks, reverts or applies a custom patch, unless that would lose
     /// more than is `accepted`, answered by `Event::Rebased`, after `Event::Started` if it went
-    /// ahead.
+    /// ahead. It fails if `HEAD` has moved from the commit `head`, if any, that it was planned
+    /// on, unless it acts on what is under way.
     Rebase {
         op: RebaseOp,
         accepted: Vec<DiscardLoss>,
+        head: Option<String>,
     },
     /// Writes `content` to the file at `path` relative to the working tree, answered by
     /// `Event::FileWritten`.
@@ -297,8 +299,13 @@ pub enum Change {
     /// with `Event::TerminalRequested` when needed and reporting `pre-commit` hooks with
     /// `Event::HookStarted` and `Event::HookFinished`, answered by `Event::Committed`.
     Commit(CommitOp),
-    /// Takes an undo or redo `step`, answered by `Event::Undone`.
-    Undo { step: undo::Step, redo: bool },
+    /// Takes an undo or redo `step`, answered by `Event::Undone`. It fails if `HEAD` has moved
+    /// from the commit `head`, if any, that it was planned on.
+    Undo {
+        step: undo::Step,
+        redo: bool,
+        head: Option<String>,
+    },
 }
 
 impl Change {
@@ -1738,8 +1745,14 @@ impl Shared {
                     path,
                 }
             }
-            Change::Rebase { op, accepted } => {
+            Change::Rebase { op, accepted, head } => {
                 let repo = &lock(&self.repo);
+                if op.plans_on_head()
+                    && let Err(error) = repo.check_head_is_still(head.as_deref())
+                {
+                    let result = Err(error.into());
+                    return Event::Rebased { op, result };
+                }
                 let git = self.git();
                 let started = || (self.on_event)(Event::Started(op.action()));
                 let in_terminal = match &op {
@@ -1847,9 +1860,12 @@ impl Shared {
                 };
                 Event::Committed { op, result }
             }
-            Change::Undo { step, redo } => {
+            Change::Undo { step, redo, head } => {
                 let repo = &lock(&self.repo);
-                let result = repo.take_undo_step(&step, redo).map_err(error_text);
+                let result = repo
+                    .check_head_is_still(head.as_deref())
+                    .and_then(|()| repo.take_undo_step(&step, redo))
+                    .map_err(error_text);
                 Event::Undone { redo, result }
             }
         }
@@ -2038,6 +2054,7 @@ impl Shared {
             self.enqueue(Change::Rebase {
                 op: RebaseOp::Step(Operation::SquashMerge, OperationStep::Abort),
                 accepted: Vec::new(),
+                head: None,
             });
         }
     }
@@ -2074,7 +2091,7 @@ mod tests {
     use anyhow::{Context as _, Result};
     use poorgit_diff::ChangeLine;
     use poorgit_git::test_support::{git, git_command, isolate};
-    use poorgit_git::{DiffSide, Head};
+    use poorgit_git::{DiffSide, Head, Reset, ResetMode};
     use pretty_assertions::assert_eq;
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -2609,6 +2626,112 @@ mod tests {
         Ok(())
     }
 
+    /// How the change sent went, whether or not it started.
+    async fn done(events: &mut UnboundedReceiver<Event>) -> Result<Event> {
+        loop {
+            match next(events).await? {
+                Event::Started(_) | Event::Refreshed(_) => {}
+                event => return Ok(event),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn changes_nothing_planned_on_a_head_that_moved() -> Result<()> {
+        let dir = repo_with_commits(3)?;
+        let rev = |name: &str| git(dir.path(), &["rev-parse", name]);
+        let planned_on = rev("HEAD")?.trim().to_owned();
+        let parent = rev("HEAD~1")?.trim().to_owned();
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "since"],
+        )?;
+        let moved_to = rev("HEAD")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let changes = |head: &str| {
+            let head = Some(head.to_owned());
+            [
+                Change::Rebase {
+                    op: RebaseOp::RewordHead {
+                        hash: moved_to.trim().to_owned(),
+                        summary: "reworded".into(),
+                        description: String::new(),
+                    },
+                    accepted: Vec::new(),
+                    head: head.clone(),
+                },
+                Change::Undo {
+                    step: undo::Step::SoftReset(parent.clone()),
+                    redo: false,
+                    head: head.clone(),
+                },
+                Change::Discard {
+                    op: DiscardOp::Reset(Reset::To {
+                        to: parent.clone(),
+                        mode: ResetMode::Hard,
+                        head,
+                    }),
+                    accepted: Vec::new(),
+                },
+            ]
+        };
+        for change in changes(&planned_on) {
+            let action = change.action();
+            session.send(Command::Change(change));
+            let error = match done(&mut events).await? {
+                Event::Rebased {
+                    result: Err(RebaseFailure::Failed(error)),
+                    ..
+                }
+                | Event::Undone {
+                    result: Err(error), ..
+                }
+                | Event::Discarded {
+                    result: Err(error), ..
+                } => error,
+                event => anyhow::bail!("{event:?} rather than a failure to {action}"),
+            };
+            assert!(error.starts_with("HEAD has moved"), "{action}: {error}");
+            assert_eq!(rev("HEAD")?, moved_to, "{action}");
+        }
+
+        for change in changes(moved_to.trim()) {
+            let action = change.action();
+            git(dir.path(), &["reset", "-q", "--hard", moved_to.trim()])?;
+            session.send(Command::Change(change));
+            let event = done(&mut events).await?;
+            assert!(!event.is_failure(), "{action}: {event:?}");
+            assert_ne!(rev("HEAD")?, moved_to, "{action}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn steps_through_what_is_under_way_wherever_head_is() -> Result<()> {
+        let dir = repo_with_commits(2)?;
+        let before = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        // Stops at the last commit, for one to be made on top.
+        git(
+            dir.path(),
+            &["rebase", "-q", "--no-ff", "--exec", "false", "HEAD~1"],
+        )
+        .expect_err("stops where the command fails");
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "since"],
+        )?;
+        session.send(Command::Change(Change::Rebase {
+            op: RebaseOp::Step(Operation::Rebase, OperationStep::Abort),
+            accepted: Vec::new(),
+            head: Some("0".repeat(40)),
+        }));
+        let event = made(&mut events).await?;
+        assert!(!event.is_failure(), "{event:?}");
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"])?.trim(), before);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn plans_a_merge_and_merges_once_what_it_loses_is_accepted() -> Result<()> {
         let dir = repo_with_commits(1)?;
@@ -2638,6 +2761,7 @@ mod tests {
         session.send(Command::Change(Change::Rebase {
             op: op.clone(),
             accepted: Vec::new(),
+            head: None,
         }));
         let losses = match next(&mut events).await? {
             Event::Rebased {
@@ -2654,6 +2778,7 @@ mod tests {
         session.send(Command::Change(Change::Rebase {
             op: op.clone(),
             accepted: losses,
+            head: None,
         }));
         assert!(matches!(next(&mut events).await?, Event::Started("Merge")));
         assert!(matches!(
@@ -2788,6 +2913,7 @@ mod tests {
                 variant: poorgit_git::MergeVariant::Regular,
             },
             accepted: Vec::new(),
+            head: None,
         }));
         assert!(matches!(next(&mut events).await?, Event::Started("Merge")));
         assert!(matches!(
@@ -2826,6 +2952,7 @@ mod tests {
                 commit: false,
             },
             accepted: Vec::new(),
+            head: None,
         }));
         assert!(matches!(next(&mut events).await?, Event::Started(_)));
         assert!(matches!(
@@ -4285,6 +4412,7 @@ mod tests {
         session.send(Command::Change(Change::Rebase {
             op: reword.clone(),
             accepted: Vec::new(),
+            head: None,
         }));
         assert!(matches!(next(&mut events).await?, Event::Started(_)));
         assert!(matches!(
@@ -4381,6 +4509,7 @@ mod tests {
         session.send(Command::Change(Change::Undo {
             step: undo::Step::SoftReset(parent.clone()),
             redo: false,
+            head: None,
         }));
         assert!(matches!(
             made(&mut events).await?,
