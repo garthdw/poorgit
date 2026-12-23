@@ -42,8 +42,6 @@ fn git_behind_shim() -> Option<OsString> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
     use anyhow::{Context as _, Result};
     use pretty_assertions::assert_eq;
@@ -69,7 +67,7 @@ mod tests {
         let homebrew = tempfile::tempdir()?;
         let real = in_place_of(shim, [homebrew.path()]).context("no git")?;
         assert_ne!(real, "/usr/bin/git");
-        assert!(Command::new(&real).arg("version").status()?.success());
+        assert!(crate::command(&real).arg("version").status()?.success());
 
         let git = homebrew.path().join("opt/git/bin/git");
         std::fs::create_dir_all(git.parent().context("no directory")?)?;
