@@ -188,6 +188,20 @@ impl Selection {
         vec![selected]
     }
 
+    /// Those of a rendering's diff `lines`, by row, that the selection covers, `rows` being what
+    /// its rows stand for.
+    pub fn lines<'a>(
+        &self,
+        rows: &[Row],
+        lines: &'a [Vec<DiffLine>],
+    ) -> impl Iterator<Item = &'a DiffLine> + use<'a> {
+        self.runs(rows)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| lines.get(row))
+            .flatten()
+    }
+
     /// The rows to bring on screen having moved from `before`: the end of a range that moved, or
     /// else all of them.
     pub fn rows_moved(&self, before: Option<Self>) -> Option<Range<usize>> {
@@ -1276,6 +1290,21 @@ mod tests {
         let first = unit(1..8, false);
         assert_eq!(establish(&rows, 0..rows.len(), true), Some(first));
         assert_eq!(first.runs(&rows), [1..3, 6..8], "not the rows between");
+        let lines: Vec<Vec<DiffLine>> = (0..7)
+            .map(|new_line| {
+                vec![DiffLine {
+                    path: "file".into(),
+                    kind: Kind::Added { new_line },
+                    entity: None,
+                }]
+            })
+            .collect();
+        let covered: Vec<&DiffLine> = first.lines(&rows, &lines).collect();
+        assert_eq!(
+            covered,
+            [&lines[1][0], &lines[2][0], &lines[6][0]],
+            "as far as they are read"
+        );
         let second = step(first, &rows, 1);
         assert_eq!(second, unit(4..5, false));
         assert_eq!(second.runs(&rows), vec![second.rows()]);

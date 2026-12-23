@@ -255,6 +255,13 @@ impl FileLines {
         files
     }
 
+    /// The files among those of `lines` that they change.
+    pub fn of_changes<'a>(lines: impl IntoIterator<Item = &'a DiffLine>) -> Vec<Self> {
+        let mut files = Self::of(lines);
+        files.retain(|file| !file.changes.is_empty());
+        files
+    }
+
     /// Whether it is of some lines, rather than the file alone.
     pub fn has_lines(&self) -> bool {
         !self.changes.is_empty() || !self.context.is_empty()

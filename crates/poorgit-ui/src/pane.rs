@@ -5,8 +5,9 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Arc;
 
+use poorgit_diff::DiffLine;
 use poorgit_diff::selection::{self, Row as SelectRow, Selection};
-use poorgit_diff::{ChangeLine, DiffLine};
+use poorgit_git::DiffSide;
 use poorgit_renderer::Update;
 use poorgit_term::{Image, Row};
 use unicode_width::UnicodeWidthStr;
@@ -52,32 +53,6 @@ impl Rendering {
     /// The runs of rows `selection` covers: a unit's rows can lie apart, around another's.
     pub fn selected_runs(&self, selection: Selection) -> Vec<Range<usize>> {
         selection.runs(&self.select_rows())
-    }
-
-    pub fn selected_rows(&self, selection: Selection) -> impl Iterator<Item = usize> {
-        self.selected_runs(selection).into_iter().flatten()
-    }
-
-    /// The change lines `selection` covers, by the path of their file: a directory's diff is of
-    /// several files, and a patch of one.
-    pub fn changes_by_file(&self, selection: Selection) -> Vec<(String, Vec<ChangeLine>)> {
-        let lines = self.diff_lines();
-        let mut by_path: Vec<(String, Vec<ChangeLine>)> = Vec::new();
-        for line in self
-            .selected_rows(selection)
-            .filter_map(|row| lines.get(row))
-            .flatten()
-        {
-            let changes = line.change_lines();
-            if changes.is_empty() {
-                continue;
-            }
-            match by_path.iter_mut().find(|(path, _)| *path == line.path) {
-                Some((_, lines)) => lines.extend(changes),
-                None => by_path.push((line.path.clone(), changes)),
-            }
-        }
-        by_path
     }
 
     /// The rows of the screen the rendering takes.
@@ -134,6 +109,14 @@ impl PaneId {
         match self {
             Self::Main => Self::Secondary,
             Self::Secondary => Self::Main,
+        }
+    }
+
+    /// The side of the working tree's diff that it shows.
+    pub fn side(self) -> DiffSide {
+        match self {
+            Self::Main => DiffSide::Unstaged,
+            Self::Secondary => DiffSide::Staged,
         }
     }
 }

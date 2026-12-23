@@ -91,6 +91,7 @@ Two types hold what a frontend needs to comment on a diff, so that it only draws
 `poorgit_diff::selection` works out what a selection covers and how it moves, for any frontend:
 
 - `Row::of_rendering` says what each row of a rendering stands for. The functions that move, extend or toggle a `Selection` take those rows and give the new one.
+- `Selection::lines` gives the diff lines selected. `SelectedLines::of` and `EntityStaging::of` turn them into what `Command::Stage`, `Command::StageEntities` and `DiscardOp::Lines` take.
 - After staging, the selected lines are gone from the diff. `change_ordinal` gives their place among the changes beforehand, and `at_change` selects the change that has taken it.
 
 Each frontend scrolls to the selection itself.

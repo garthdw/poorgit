@@ -4615,11 +4615,7 @@ impl App {
             return self.refuse(STILL_READING);
         }
         let lines = shown.diff_lines();
-        let selected: Vec<_> = shown
-            .selected_rows(selection)
-            .filter_map(|row| lines.get(row))
-            .flatten()
-            .collect();
+        let selected: Vec<_> = selection.lines(&shown.select_rows(), &lines).collect();
         let place = match reviews::place_of(&selected, selection.selects_blocks()) {
             Ok(place) => place,
             Err(refused) => return self.refuse(refused),
@@ -6588,11 +6584,12 @@ impl App {
             self.notice = Some(STILL_READING.into());
             return;
         }
-        let mut lines = CustomPatch::new(source.commit, source.can_rebase);
-        for (path, changes) in shown.changes_by_file(selection) {
-            lines.set_lines(&path, &changes, true);
+        let lines = shown.diff_lines();
+        let mut patch = CustomPatch::new(source.commit, source.can_rebase);
+        for file in FileLines::of_changes(selection.lines(&shown.select_rows(), &lines)) {
+            patch.set_lines(&file.path, &file.changes, true);
         }
-        if lines.is_empty() {
+        if patch.is_empty() {
             return;
         }
         let mut prompt =
@@ -6603,7 +6600,7 @@ impl App {
         self.confirm(
             "Discard lines from commit",
             prompt,
-            Confirmed::DiscardLinesFromCommit(lines),
+            Confirmed::DiscardLinesFromCommit(patch),
         );
     }
 
@@ -6760,12 +6757,13 @@ impl App {
         if pane.selects_unread() {
             return self.refuse(STILL_READING);
         }
-        let files: Vec<PatchFile> = shown
-            .changes_by_file(selection)
+        let lines = shown.diff_lines();
+        let selected = selection.lines(&shown.select_rows(), &lines);
+        let files: Vec<PatchFile> = FileLines::of_changes(selected)
             .into_iter()
-            .map(|(path, lines)| PatchFile {
-                path,
-                lines: Some(lines),
+            .map(|file| PatchFile {
+                path: file.path,
+                lines: Some(file.changes),
             })
             .collect();
         if files.is_empty() {
@@ -8673,12 +8671,7 @@ impl App {
             return Err(NOTHING.into());
         };
         let lines = shown.diff_lines();
-        let files = FileLines::of(
-            shown
-                .selected_rows(selection)
-                .filter_map(|row| lines.get(row))
-                .flatten(),
-        );
+        let files = FileLines::of(selection.lines(&shown.select_rows(), &lines));
         if files.is_empty() {
             return Err(NOTHING.into());
         }
@@ -8694,7 +8687,7 @@ impl App {
         };
         let files = files
             .into_iter()
-            .map(|lines| Ok((pane_file(node, id, &lines.path)?, lines)))
+            .map(|lines| Ok((PaneFile::find(node.files(), id.side(), &lines.path)?, lines)))
             .collect::<Result<_, String>>()?;
         Ok(CommentOn::Changes(files))
     }
@@ -9494,16 +9487,9 @@ impl App {
         if pane.selects_unread() {
             return Err(STILL_READING.into());
         }
-        shown
-            .changes_by_file(selection)
-            .into_iter()
-            .map(|(path, lines)| {
-                Ok(SelectedLines {
-                    file: pane_file(node, id, &path)?,
-                    lines,
-                })
-            })
-            .collect()
+        let lines = shown.diff_lines();
+        let selected = selection.lines(&shown.select_rows(), &lines);
+        SelectedLines::of(selected, &node.files().collect::<Vec<_>>(), id.side())
     }
 
     /// The entities, or `by_unit` the change units, of the focused pane's selected rows, as the
@@ -9520,32 +9506,17 @@ impl App {
             return Err(NO_ENTITY.into());
         };
         let lines = shown.diff_lines();
-        let selected = shown
-            .selected_rows(selection)
-            .filter_map(|row| lines.get(row))
-            .flatten();
-        let targets = poorgit_diff::entity_targets(selected, by_unit);
-        if targets.is_empty() {
+        let rows = shown.select_rows();
+        let files: Vec<&File> = node.files().collect();
+        let selected = selection.lines(&rows, &lines);
+        let stagings = EntityStaging::of(selected, by_unit, &files, id.side())?;
+        if stagings.is_empty() {
             return Err(NO_ENTITY.into());
         }
-        let stagings = targets
-            .into_iter()
-            .map(|target| {
-                Ok(EntityStaging {
-                    file: pane_file(node, id, &target.path)?,
-                    entity: target.entity,
-                    units: target.units,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
         Ok(EntityStage {
             effect: Effect::Core(Command::StageEntities { renderer, stagings }),
             // The rows of the unit or entity above the selection go with it.
-            from: selection::entity_target_start(
-                &pane.select_rows(),
-                selection.rows().start,
-                by_unit,
-            ),
+            from: selection::entity_target_start(&rows, selection.rows().start, by_unit),
         })
     }
 
@@ -12343,15 +12314,6 @@ fn universal_jumps(keys: &[Keybinding]) -> impl Iterator<Item = (&Keybinding, Ac
     keys.iter()
         .zip(Panel::ALL)
         .map(|(binding, panel)| (binding, Action::JumpToBlock(panel)))
-}
-
-/// The file at `path` in `node`, on the side of its diff that `pane` shows.
-fn pane_file(node: &Node, pane: PaneId, path: &str) -> Result<PaneFile, String> {
-    let side = match pane {
-        PaneId::Main => DiffSide::Unstaged,
-        PaneId::Secondary => DiffSide::Staged,
-    };
-    PaneFile::find(node.files(), side, path)
 }
 
 /// Offers to give `agent` the comment.
