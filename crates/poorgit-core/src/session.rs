@@ -1590,12 +1590,12 @@ impl Shared {
         self.runtime.spawn_blocking(move || {
             loop {
                 let started = shared.update_queue(|queue| queue.start(|| shared.checked_out()));
-                let Some((running, change)) = started else {
+                let Some(running) = started else {
                     return;
                 };
                 // Another may be able to run beside it.
                 shared.make_changes();
-                let told = catch_unwind(AssertUnwindSafe(|| shared.make(&running, change)));
+                let told = catch_unwind(AssertUnwindSafe(|| shared.make(&running)));
                 shared.update_queue(|queue| queue.finish(&running));
                 if told.is_err() {
                     // The panic hook has said why, and those waiting can still be made.
@@ -1604,17 +1604,17 @@ impl Shared {
         });
     }
 
-    /// Makes `change`, and tells the frontend how it went. If it failed, those waiting that depend
+    /// Makes `running`, and tells the frontend how it went. If it failed, those waiting that depend
     /// on it are cancelled first, as what the frontend sends once it knows doesn't. If it asks
     /// something, those waiting are held instead.
-    fn make(self: &Arc<Self>, running: &Running, change: Change) {
-        let after = change.name();
-        let made = catch_unwind(AssertUnwindSafe(|| self.change(change)));
+    fn make(self: &Arc<Self>, running: &Running) {
+        let change = &running.sent.change;
+        let made = catch_unwind(AssertUnwindSafe(|| self.change(Change::clone(change))));
         let asks = made.as_ref().is_ok_and(Event::is_question);
         let failed = made.as_ref().map_or(true, Event::is_failure);
         let (question, changes) = self.update_queue(|queue| {
             queue.made(running);
-            let question = asks.then(|| queue.hold(running, after.clone())).flatten();
+            let question = asks.then(|| queue.hold(running)).flatten();
             let cancels = failed && question.is_none();
             let changes = cancels.then(|| queue.cancel_after(running));
             (question, changes.unwrap_or_default())
@@ -1629,6 +1629,7 @@ impl Shared {
             });
         }
         if !changes.is_empty() {
+            let after = change.name();
             self.tell(Event::Cancelled(Cancelled { after, changes }));
         }
     }
