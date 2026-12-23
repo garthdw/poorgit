@@ -130,7 +130,7 @@ struct DiffView: View {
     private func gutterDrag(from row: DiffRow) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
             .onChanged { drag in
-                let end = frames.row(at: drag.location.y) ?? row.id
+                let end = frames.row(nearest: drag.location.y) ?? row.id
                 dragged = min(row.id, end)...max(row.id, end)
             }
             .onEnded { _ in
@@ -172,8 +172,13 @@ struct DiffView: View {
 private final class RowFrames {
     var byRow: [Int: CGRect] = [:]
 
-    func row(at y: CGFloat) -> Int? {
-        byRow.first { $0.value.minY <= y && y < $0.value.maxY }?.key
+    /// The nearest, for a drag past the first or last row, or over a thread between two.
+    func row(nearest y: CGFloat) -> Int? {
+        byRow.min { distance(to: $0.value, from: y) < distance(to: $1.value, from: y) }?.key
+    }
+
+    private func distance(to frame: CGRect, from y: CGFloat) -> CGFloat {
+        max(frame.minY - y, y - frame.maxY, 0)
     }
 }
 

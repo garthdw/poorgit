@@ -46,22 +46,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct PoorgitApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model: PoorgitModel?
+    /// Why the first repository couldn't be opened.
+    @State private var problem: String?
 
     var body: some Scene {
         WindowGroup("poorgit") {
             Group {
                 if let model {
                     ContentView(model: model, onOpenRepository: pickRepository)
+                } else if let problem {
+                    ContentUnavailableView {
+                        Label("Couldn't Open the Repository", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(problem)
+                    } actions: {
+                        Button("Open Repository…", action: pickRepository)
+                    }
                 } else {
                     Color.clear
                 }
             }
             .frame(minWidth: 960, minHeight: 620)
             .onAppear {
-                if model == nil {
-                    model = PoorgitModel(
+                guard model == nil else { return }
+                do {
+                    model = try PoorgitModel(
                         repoPath: Arguments.repoPath ?? FileManager.default.currentDirectoryPath
                     )
+                } catch {
+                    problem = error.localizedDescription
                 }
             }
         }
@@ -85,7 +98,11 @@ struct PoorgitApp: App {
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Git repository"
         if panel.runModal() == .OK, let url = panel.url {
-            model = PoorgitModel(repoPath: url.path)
+            do {
+                model = try PoorgitModel(repoPath: url.path)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
         }
     }
 }

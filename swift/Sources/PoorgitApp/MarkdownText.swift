@@ -18,14 +18,21 @@ struct MarkdownText: View {
         MarkdownBlocks(blocks: MarkdownBlock.parse(text, folder: folder))
             .textSelection(.enabled)
             .environment(\.markdownFolder, folder)
-            .environment(\.openURL, OpenURLAction { url in
-                guard url.isFileURL else { return .systemAction }
-                // Others write these, and opening a file could run it.
-                if let folder, url.isInside(folder) {
-                    NSWorkspace.shared.activateFileViewerSelecting([url.absoluteURL])
-                }
-                return .handled
-            })
+            .environment(\.openURL, .safely(folder: folder))
+    }
+}
+
+extension OpenURLAction {
+    /// Opens links that others wrote. As opening a file could run it, one in `folder` is shown in
+    /// Finder, and no other is.
+    static func safely(folder: URL?) -> Self {
+        Self { url in
+            guard url.isFileURL else { return .systemAction }
+            if let folder, url.isInside(folder) {
+                NSWorkspace.shared.activateFileViewerSelecting([url.absoluteURL])
+            }
+            return .handled
+        }
     }
 }
 

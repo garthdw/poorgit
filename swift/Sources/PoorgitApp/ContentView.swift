@@ -57,6 +57,7 @@ struct ContentView: View {
                 StatusBar(model: model)
             }
         }
+        .environment(\.openURL, .safely(folder: URL(fileURLWithPath: model.repoPath, isDirectory: true)))
         .navigationTitle("")
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -107,7 +108,7 @@ private struct CommitBar: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.return, modifiers: [.command])
-                .disabled(model.commitSummary.isBlank)
+                .disabled(model.isCommitting || model.commitSummary.isBlank)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
