@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, ensure};
 use gix::ObjectId;
-use gix::bstr::{BString, ByteSlice};
+use gix::bstr::{BStr, BString, ByteSlice};
 
 use crate::discard::nul_separated;
 use crate::{File, Head, RemoteTip, Repo, TodoCommand, Worktree};
@@ -549,15 +549,18 @@ impl Repo {
         self.changes(parent, &commit, rename_threshold)
     }
 
-    /// The files changed from commit `base` to commit `hash`, as `commit_files` lists them.
+    /// The files changed from commit `base`, or from nothing, to commit `hash`, as `commit_files`
+    /// lists them.
     pub fn changes_between(
         &self,
-        base: &str,
+        base: Option<&str>,
         hash: &str,
         rename_threshold: u32,
     ) -> Result<CommitChanges> {
-        let base = ObjectId::from_hex(base.as_bytes())?;
-        self.changes(Some(base), &self.find_commit(hash)?, rename_threshold)
+        let base = base
+            .map(|base| ObjectId::from_hex(base.as_bytes()))
+            .transpose()?;
+        self.changes(base, &self.find_commit(hash)?, rename_threshold)
     }
 
     /// The files changed from commit `base`, or from nothing, to `commit`, as `commit_files`
@@ -671,19 +674,21 @@ impl Repo {
     ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
         self.line_counts(
             &["--root", "--diff-merges=first-parent", hash],
+            &[],
             rename_threshold,
         )
     }
 
     /// How many lines change from commit `base` to commit `hash` in each file `changes_between`
-    /// lists, by path, or `None` for a binary file.
+    /// lists, or in those at `paths` if there are any, by path, or `None` for a binary file.
     pub fn line_counts_between(
         &self,
         base: &str,
         hash: &str,
+        paths: &[&BStr],
         rename_threshold: u32,
     ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
-        self.line_counts(&[base, hash], rename_threshold)
+        self.line_counts(&[base, hash], paths, rename_threshold)
     }
 
     /// How many lines `git diff-tree` with `revisions` changes in each file, by path, or `None`
@@ -691,6 +696,7 @@ impl Repo {
     fn line_counts(
         &self,
         revisions: &[&str],
+        paths: &[&BStr],
         rename_threshold: u32,
     ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
         let renames = format!("--find-renames={rename_threshold}%");
@@ -703,7 +709,12 @@ impl Repo {
             &renames,
         ];
         args.extend_from_slice(revisions);
-        let diff = self.git_stdout(&args)?;
+        args.push("--");
+        let diff = if paths.is_empty() {
+            self.git_stdout(&args)?
+        } else {
+            self.git_on_paths(&args, paths)?
+        };
         let mut counts = BTreeMap::new();
         let mut fields = nul_separated(&diff);
         while let Some(field) = fields.next() {

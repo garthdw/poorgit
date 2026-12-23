@@ -242,7 +242,7 @@ impl Repo {
         paths: &[&BStr],
         options: &DiffOptions,
     ) -> Result<Vec<String>> {
-        let changes = self.changes_between(base, hash, options.rename_threshold)?;
+        let changes = self.changes_between(Some(base), hash, options.rename_threshold)?;
         self.plain_diffs_of(&changes, hash, paths, options)
     }
 

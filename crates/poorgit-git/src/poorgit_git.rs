@@ -1661,18 +1661,20 @@ impl Commands {
     }
 
     /// The `git diff` from `parent`, or nothing for a range from the root, to commit `hash`: of all
-    /// of it, its stat then its patch, as lazygit shows a range of commits, or the patch of `paths`.
+    /// of it, its stat then its patch, as lazygit shows a range of commits, or the patch of `paths`,
+    /// after its stat if `opens_with_stat`.
     pub fn range_diff_command(
         &self,
         parent: Option<&str>,
         hash: &str,
         paths: &[&BStr],
+        opens_with_stat: bool,
         options: &DiffOptions,
     ) -> Result<GitCommand> {
         let mut args = diff_args(&["diff"], options);
         args.extend(["--submodule".into(), color_arg(options)]);
         args.extend(self.diff_ends(parent, hash));
-        if paths.is_empty() {
+        if opens_with_stat {
             args.extend(["--stat".into(), "-p".into()]);
         }
         args.push("--".into());
@@ -2980,9 +2982,9 @@ mod tests {
             ..diff_options()
         };
         let diff = |parent: Option<&str>| -> Result<String> {
-            let command = repo
-                .commands()
-                .range_diff_command(parent, &third.hash, &[], &plain)?;
+            let command =
+                repo.commands()
+                    .range_diff_command(parent, &third.hash, &[], true, &plain)?;
             let output = Command::new(git_program())
                 .current_dir(&command.workdir)
                 .args(&command.args)
@@ -3742,7 +3744,7 @@ mod tests {
             }
         );
 
-        let changes = repo.changes_between(&first, &tip, RENAME_THRESHOLD)?;
+        let changes = repo.changes_between(Some(&first), &tip, RENAME_THRESHOLD)?;
         assert_eq!(changes.parent.as_deref(), Some(first.as_str()));
         let listed: Vec<String> = changes
             .files
@@ -3755,7 +3757,7 @@ mod tests {
             "only what the branch changes, not what main did since"
         );
         let counts: Vec<String> = repo
-            .line_counts_between(&first, &tip, RENAME_THRESHOLD)?
+            .line_counts_between(&first, &tip, &[], RENAME_THRESHOLD)?
             .into_iter()
             .map(|(path, counts)| match counts {
                 Some(LineCounts { added, deleted }) => format!("{path} +{added} -{deleted}"),

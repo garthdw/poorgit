@@ -247,7 +247,14 @@ pub(crate) fn start_render(
                 commands.commit_diff_command(hash, parent.as_deref(), &paths, &options)?
             }
             Source::CommitRange { parent, last, .. } => {
-                commands.range_diff_command(parent.as_deref(), last, &paths, &options)?
+                let opens_with_stat = request.opens_with_stat();
+                commands.range_diff_command(
+                    parent.as_deref(),
+                    last,
+                    &paths,
+                    opens_with_stat,
+                    &options,
+                )?
             }
         };
         Ok((command, None))

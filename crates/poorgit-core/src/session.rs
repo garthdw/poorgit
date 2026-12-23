@@ -1316,7 +1316,7 @@ impl Session {
             } => self.shared.run(move |shared, repo| {
                 let threshold = shared.git().rename_similarity_threshold;
                 let files = repo
-                    .changes_between(&merge_base, &commits.head, threshold)
+                    .changes_between(Some(&merge_base), &commits.head, threshold)
                     .map(|changes| changes.files)
                     .map_err(error_text);
                 Event::ReviewFilesLoaded { commits, files }
