@@ -1055,6 +1055,16 @@ enum Waiting {
     Plan(Box<Effect>),
 }
 
+/// A fetch, pull or push under way or queued.
+#[derive(Debug)]
+struct Syncing {
+    op: SyncOp,
+    /// The id of its status.
+    status: u64,
+    /// Whether another change was sent since, so that it could do more if it were sent again.
+    changed_since: bool,
+}
+
 /// Which sides of a diff have changes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Sides {
@@ -1134,10 +1144,7 @@ pub struct App {
     /// The repositories a submodule was entered from, to return to, the nearest last.
     pub parent_repos: Vec<PathBuf>,
     /// The fetches, pulls and pushes under way or queued, oldest first, with their statuses.
-    syncing: Vec<(SyncOp, u64)>,
-    /// Whether another change was sent since the last of `syncing`, which could then do more if
-    /// it were sent again.
-    changed_since_sync: bool,
+    syncing: Vec<Syncing>,
     /// The question of the event being handled, until a popup is to ask it.
     asked: Option<u64>,
     questions: Vec<Question>,
@@ -1259,7 +1266,6 @@ impl App {
             submodules: Listed::default(),
             parent_repos: Vec::new(),
             syncing: Vec::new(),
-            changed_since_sync: false,
             asked: None,
             questions: Vec::new(),
             commit_limit: None,
@@ -1349,10 +1355,12 @@ impl App {
         let unexpected = std::mem::take(&mut self.popup_arrived) && !typed && !self.is_expected();
         let free = self.popup.is_none();
         effects.extend(self.open_waiting());
-        self.changed_since_sync |= effects.iter().any(|effect| {
+        if effects.iter().any(|effect| {
             matches!(effect, Effect::Core(Command::Change(change))
                 if !matches!(change, Change::Sync(_)))
-        });
+        }) {
+            self.changed_since_syncs();
+        }
         self.answer_questions(&mut effects, typed);
         if unexpected || (free && self.popup.is_some()) {
             self.popups_opened += 1;
@@ -2076,8 +2084,8 @@ impl App {
     }
 
     fn stop_sync_status(&mut self, op: &SyncOp) {
-        if let Some(index) = self.syncing.iter().position(|(syncing, _)| syncing == op) {
-            let (_, status) = self.syncing.remove(index);
+        if let Some(index) = self.syncing.iter().position(|syncing| syncing.op == *op) {
+            let Syncing { status, .. } = self.syncing.remove(index);
             self.statuses.expire(status);
         }
     }
@@ -2108,9 +2116,9 @@ impl App {
             match &*sent.change {
                 Change::Sync(op) => {
                     // Newest first, as an older one just like it may be under way.
-                    if let Some(index) = syncing.iter().rposition(|(syncing, _)| syncing == op) {
-                        let (_, status) = syncing.remove(index);
-                        self.statuses.mark_queued(*status);
+                    if let Some(index) = syncing.iter().rposition(|syncing| syncing.op == *op) {
+                        let syncing = syncing.remove(index);
+                        self.statuses.mark_queued(syncing.status);
                     }
                 }
                 Change::Branch(BranchOp::Delete(deletion)) => self
@@ -6007,8 +6015,8 @@ impl App {
             .find(|branch| branch.head && !branch.detached)
     }
 
-    /// The branch that pushing and pulling act on: the selected one in the local branches,
-    /// unlike lazygit, which acts on the checked-out one everywhere.
+    /// The branch that pulling acts on: the selected one in the local branches, unlike lazygit,
+    /// which acts on the checked-out one everywhere. `push` does too, or on all of those selected.
     fn synced_branch(&self) -> Option<&Branch> {
         if self.view(self.focused) == View::LocalBranches {
             self.branches.selected().filter(|branch| !branch.detached)
@@ -6030,8 +6038,16 @@ impl App {
 
     /// Asks for an upstream for `then`, offering `branch` of the remote lazygit suggests.
     fn ask_for_upstream(&mut self, branch: &str, then: Prompted) {
+        self.popup = Some(self.upstream_prompt("Enter upstream", branch, then));
+    }
+
+    fn upstream_prompt(&self, title: &str, branch: &str, then: Prompted) -> Popup {
         let suggested = format!("{} {branch}", self.suggested_remote());
-        self.ask("Enter upstream as '<remote> <branchname>'", suggested, then);
+        Popup::Prompt {
+            title: format!("{title} as '<remote> <branchname>'"),
+            input: TextInput::new(&suggested, false),
+            then,
+        }
     }
 
     /// `origin`, or the first remote there is.
@@ -6041,16 +6057,35 @@ impl App {
             .map_or("origin", |remote| &remote.name)
     }
 
-    /// Pushes the `synced_branch` as lazygit pushes the checked-out one: asking before forcing
-    /// it over an upstream that has moved on, and for an upstream if it has none and
-    /// `push.default` isn't `current`.
+    /// Pushes the branches selected in the local branches, or else the checked-out one, each on
+    /// its own, so that one that asks something or fails doesn't keep the others from their push.
     fn push(&mut self) -> Vec<Effect> {
-        let Some(branch) = self.synced_branch() else {
-            return self.refuse(NO_BRANCH_CHECKED_OUT);
+        let selected = if self.view(self.focused) == View::LocalBranches {
+            self.branches.selected_items()
+        } else {
+            self.checked_out_branch().into_iter().collect()
         };
-        if !branch.is_real() {
+        let branches: Vec<_> = selected.into_iter().cloned().collect();
+        let several = branches.len() > 1;
+        if branches.is_empty() || branches.iter().any(|branch| branch.detached) {
+            return self.refuse(if several {
+                "Selected item is not a branch"
+            } else {
+                NO_BRANCH_CHECKED_OUT
+            });
+        }
+        if !branches.iter().all(Branch::is_real) {
             return self.refuse("There is nothing to push yet");
         }
+        (branches.iter())
+            .flat_map(|branch| self.push_branch(branch, several))
+            .collect()
+    }
+
+    /// Pushes `branch` as lazygit pushes the checked-out one: asking before forcing it over an
+    /// upstream that has moved on, and for an upstream if it has none and `push.default` isn't
+    /// `current`. One of `several` is named as it asks, once the questions before are answered.
+    fn push_branch(&mut self, branch: &Branch, several: bool) -> Vec<Effect> {
         let name = branch.name.clone();
         // `git push` would push to a local upstream, or refuse to, and a pull request's ref takes
         // none.
@@ -6061,8 +6096,13 @@ impl App {
         });
         match upstream.map(|upstream| upstream.push_replaces.clone()) {
             Some(Some(replaced)) => {
-                self.popup = Some(self.force_push_popup(
-                    "Your branch has diverged from the remote branch.",
+                let whose = if several {
+                    format!("'{name}'")
+                } else {
+                    "Your branch".into()
+                };
+                self.open(self.force_push_popup(
+                    &format!("{whose} has diverged from the remote branch."),
                     name,
                     replaced,
                     PushTarget::Upstream,
@@ -6084,7 +6124,15 @@ impl App {
                 })
             }
             None => {
-                self.ask_for_upstream(&name.clone(), Prompted::PushUpstream { branch: name });
+                let title = if several {
+                    format!("Enter upstream of '{name}'")
+                } else {
+                    "Enter upstream".into()
+                };
+                let then = Prompted::PushUpstream {
+                    branch: name.clone(),
+                };
+                self.open(self.upstream_prompt(&title, &name, then));
                 vec![]
             }
         }
@@ -8655,8 +8703,7 @@ impl App {
     /// Sends `op`, unless it was the last change sent and isn't done, as if a key was pressed
     /// twice.
     fn sync(&mut self, op: SyncOp) -> Vec<Effect> {
-        let repeats = (self.syncing.last()).is_some_and(|(last, _)| *last == op);
-        if repeats && !self.changed_since_sync {
+        if (self.syncing.iter()).any(|syncing| syncing.op == op && !syncing.changed_since) {
             return self.refuse("That is already under way or queued");
         }
         let items = match &op {
@@ -8676,9 +8723,22 @@ impl App {
             _ => Vec::new(),
         };
         let status = self.start_on(sync_status(&op), items);
-        self.syncing.push((op.clone(), status));
-        self.changed_since_sync = false;
+        // Only a fetch or a push leaves the others with nothing more to do.
+        if !op.can_be_stopped() {
+            self.changed_since_syncs();
+        }
+        self.syncing.push(Syncing {
+            op: op.clone(),
+            status,
+            changed_since: false,
+        });
         vec![Effect::Core(Command::Change(Change::Sync(op)))]
+    }
+
+    fn changed_since_syncs(&mut self) {
+        for syncing in &mut self.syncing {
+            syncing.changed_since = true;
+        }
     }
 
     /// Shows `status` on `items` while it is under way, as lazygit's `WithInlineStatus`: if the
@@ -22226,6 +22286,75 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn pushes_each_selected_branch_and_asks_about_each_in_turn() {
+        let stored = |ahead, behind| UpstreamStatus::Tracking { ahead, behind };
+        let diverged = |name: &str| {
+            let mut branch = tracking_on(name, false, "origin", stored(1, 1));
+            if let Some(upstream) = &mut branch.upstream {
+                upstream.push_replaces = Some(topic_on_fork(name));
+            }
+            branch
+        };
+        let push = |name: &str, lease, target| {
+            Effect::Core(Command::Change(Change::Sync(SyncOp::Push {
+                branch: name.into(),
+                lease,
+                target,
+            })))
+        };
+        let mut app = app_with_local_branches(vec![
+            tracking_on("main", true, "origin", stored(1, 0)),
+            diverged("old"),
+            diverged("older"),
+            branch("new", false),
+            tracking_on("topic", false, "origin", stored(1, 0)),
+        ]);
+        for _ in 0..4 {
+            key(&mut app, "<shift+down>");
+        }
+        let plain = |name| push(name, None, PushTarget::Upstream);
+        assert_eq!(key(&mut app, "P"), [plain("main"), plain("topic")]);
+
+        let asked = |app: &App| match &app.popup {
+            Some(Popup::Confirm { prompt, .. }) => prompt.clone(),
+            Some(Popup::Prompt { title, input, .. }) => format!("{title}: {}", input.text()),
+            popup => format!("{popup:?}"),
+        };
+        assert!(
+            asked(&app).starts_with("'old' has diverged"),
+            "{}",
+            asked(&app)
+        );
+        key(&mut app, "<esc>");
+        assert!(
+            asked(&app).starts_with("'older' has diverged"),
+            "{}",
+            asked(&app)
+        );
+        assert_eq!(
+            key_at_once(&mut app, "<enter>"),
+            [],
+            "it can't have been read yet"
+        );
+        let forced = push("older", Some(topic_on_fork("older")), PushTarget::Upstream);
+        let effects = key(&mut app, "<enter>");
+        assert!(effects.contains(&forced), "{effects:?}");
+        assert_eq!(
+            asked(&app),
+            "Enter upstream of 'new' as '<remote> <branchname>': origin new"
+        );
+        let upstream = NewUpstream {
+            remote: "origin".into(),
+            branch: "new".into(),
+        };
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [push("new", None, PushTarget::New(upstream))]
+        );
+        assert_eq!(app.popup, None);
+    }
+
+    #[test]
     fn queues_syncs_behind_one_another() {
         let shown = |app: &App, name: &str| {
             let later = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -22242,8 +22371,10 @@ diff --git a/file1 b/file1
         for name in ["main", "topic"] {
             assert_eq!(app.sync(push(name)).len(), 1);
         }
-        assert_eq!(app.sync(push("topic")), [], "a key pressed twice");
-        app.changed_since_sync = true;
+        for name in ["main", "topic"] {
+            assert_eq!(app.sync(push(name)), [], "a key pressed twice");
+        }
+        app.changed_since_syncs();
         assert_eq!(app.sync(push("topic")).len(), 1, "it may have more to push");
 
         let waiting = vec![Change::Sync(push("topic")), Change::Sync(push("topic"))];
