@@ -3,7 +3,6 @@
 
 use crate::Config;
 use crate::keybindings::Keybinding;
-use poorgit_core::{Change, Command, CommitOp};
 use poorgit_git::command_log::Logged;
 
 /// What the command log shows, oldest first.
@@ -178,25 +177,6 @@ impl CommandLog {
     }
 }
 
-/// The action `command` is for, or `None` for one that runs no git command that changes anything, or
-/// whose action is logged by other means.
-pub fn action(command: &Command) -> Option<&'static str> {
-    match command {
-        Command::BuildPatch(_) => Some("Copy patch to clipboard"),
-        // `Event::Started` says once these go ahead.
-        Command::Change(
-            Change::Rebase { .. }
-            | Change::Discard { .. }
-            | Change::Stash { .. }
-            | Change::ToggleStaged(_),
-        ) => None,
-        // The rebase that stops at the commit is logged as this.
-        Command::Change(Change::Commit(CommitOp::RewordInEditor { .. })) => None,
-        Command::Change(change) => Some(change.action()),
-        _ => None,
-    }
-}
-
 /// All of a binding's keys, as lazygit's `Keybinding.String` joins them.
 fn all_keys(binding: &Keybinding) -> String {
     let labels: Vec<String> = binding.0.iter().map(ToString::to_string).collect();
@@ -286,7 +266,7 @@ fn tips(config: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poorgit_core::{Command, RebaseOp, TagOp};
+    use poorgit_core::{Change, CommitOp, RebaseOp, TagOp};
     use poorgit_git::{OperationStep, TodoEdit};
     use pretty_assertions::assert_eq;
 
@@ -376,14 +356,14 @@ mod tests {
 
     #[test]
     fn words_actions_as_lazygit_does() {
-        let action = |command: Command| action(&command);
         assert_eq!(
-            action(Command::Change(Change::Commit(CommitOp::Commit {
+            Change::Commit(CommitOp::Commit {
                 summary: "fix".into(),
                 description: String::new(),
                 skip_hooks: false,
-            }))),
-            Some("Commit")
+            })
+            .action(),
+            "Commit"
         );
         assert_eq!(
             RebaseOp::Step(poorgit_git::Operation::Rebase, OperationStep::Abort).action(),
@@ -410,14 +390,14 @@ mod tests {
             assert_eq!(past_branch.action(), action);
         }
         assert_eq!(
-            action(Command::Change(Change::Tag(TagOp::Create {
+            Change::Tag(TagOp::Create {
                 name: "v1".into(),
                 at: None,
                 message: String::new(),
-            }))),
-            Some("Create lightweight tag")
+            })
+            .action(),
+            "Create lightweight tag"
         );
-        assert_eq!(action(Command::Refresh), None, "it changes nothing");
     }
 
     #[test]

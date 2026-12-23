@@ -43,6 +43,21 @@ struct PoorgitModelTests {
         #expect(model.commitSummary.isEmpty)
     }
 
+    @Test func whatStartedIsNoLongerSaidOnceItEnds() throws {
+        let model = try PoorgitModel(repoPath: repository())
+        let ends: [FfiEvent] = [
+            .failed(message: "Refused"),
+            .pullRequestsLoaded(pullRequests: [], problem: nil),
+            .baseRemoteNeeded(remotes: ["origin"]),
+        ]
+        for end in ends {
+            model.apply(.started(action: "Select base repository for pull requests"))
+            #expect(model.statusMessage != nil)
+            model.apply(end)
+            #expect(model.statusMessage == nil, "\(end)")
+        }
+    }
+
     @Test func aFileStaysShownAsItIsStagedAndGoesOnceCommitted() async throws {
         let folder = try repository(files: ["a": "one\n"])
         let model = try await opened(folder)

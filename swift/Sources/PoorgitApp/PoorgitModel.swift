@@ -760,9 +760,12 @@ final class PoorgitModel {
             }
         case .branchCompared(let branch, let comparison):
             applyComparison(branch: branch, comparison: comparison)
+        // This and the next follow the choice of a base repository, which has no event of its own.
         case .pullRequestsLoaded(let loaded, let problem):
+            statusMessage = nil
             applyPullRequests(loaded, problem: problem)
         case .baseRemoteNeeded(let remotes):
+            statusMessage = nil
             baseRemotes = remotes
         case .pullRequestReady(let id, let head, let mergeBase):
             applyReady(id: id, head: head, mergeBase: mergeBase)
@@ -786,6 +789,7 @@ final class PoorgitModel {
                 statusMessage = isPasted ? "Typed into \(to). Press Return there to send it." : "Sent to \(to)"
             }
         case .failed(let message):
+            statusMessage = nil
             errorMessage = message
         }
     }

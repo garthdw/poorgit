@@ -350,6 +350,17 @@ impl Change {
             Self::Undo { redo: true, .. } => "Redo",
         }
     }
+
+    /// Whether `Event::Started` says at once that it is being made.
+    fn starts_at_once(&self) -> bool {
+        !matches!(
+            self,
+            // These say so themselves once they go ahead, as they may not.
+            Self::ToggleStaged(_) | Self::Discard { .. } | Self::Rebase { .. } | Self::Stash { .. }
+            // The rebase that stops at the commit is said to be this.
+            | Self::Commit(CommitOp::RewordInEditor { .. })
+        )
+    }
 }
 
 /// What a session tells its frontend.
@@ -367,7 +378,8 @@ pub enum Event {
     /// start, by `Change::action`. Told while the queue is locked, so that the latest comes last:
     /// a listener that sends a `Change` before it returns would wait forever.
     QueueChanged(Vec<&'static str>),
-    /// A command began changing the repository, as lazygit's command log words the action.
+    /// A change is being made, by `Change::action`, before the git commands that make it. One
+    /// that would lose something says so only once it goes ahead.
     Started(&'static str),
     /// Staging finished with the warnings it gave, or why it failed.
     Staged(Result<Vec<String>, String>),
@@ -1523,6 +1535,9 @@ impl Shared {
 
     /// Makes `change`, and gives the event that answers it.
     fn change(&self, change: Change) -> Event {
+        if change.starts_at_once() {
+            (self.on_event)(Event::Started(change.action()));
+        }
         match change {
             Change::Stage(files) => {
                 let repo = &lock(&self.repo);
@@ -2008,6 +2023,14 @@ mod tests {
             .context("the session went away")
     }
 
+    /// The event after the one that says a change started, which is to be next.
+    async fn made(events: &mut UnboundedReceiver<Event>) -> Result<Event> {
+        match next(events).await? {
+            Event::Started(_) => next(events).await,
+            event => anyhow::bail!("{event:?} before a change started"),
+        }
+    }
+
     async fn refreshed(events: &mut UnboundedReceiver<Event>) -> Result<Box<Snapshot>> {
         match next(events).await? {
             Event::Refreshed(snapshot) => snapshot.map_err(anyhow::Error::msg),
@@ -2204,7 +2227,7 @@ mod tests {
 
         session.send(Command::Change(Change::Stage(unstaged_lines(&[2]))));
 
-        let staged = next(&mut events).await?;
+        let staged = made(&mut events).await?;
         assert!(
             matches!(&staged, Event::Staged(Ok(warnings)) if warnings.is_empty()),
             "{staged:?}"
@@ -2243,7 +2266,7 @@ mod tests {
 
         session.send(Command::Change(Change::StageAll));
 
-        let staged = next(&mut events).await?;
+        let staged = made(&mut events).await?;
         assert!(matches!(staged, Event::StagedAll(Ok(()))), "{staged:?}");
         assert_eq!(
             git(dir.path(), &["status", "--short"])?,
@@ -2300,7 +2323,7 @@ mod tests {
     async fn branch_done(
         events: &mut UnboundedReceiver<Event>,
     ) -> Result<Result<(), BranchFailure>> {
-        let result = match next(events).await? {
+        let result = match made(events).await? {
             Event::BranchDone { result, .. } => result,
             event => anyhow::bail!("{event:?} rather than a branch change"),
         };
@@ -2374,7 +2397,7 @@ mod tests {
             branch: Some("added".into()),
         }));
 
-        match next(&mut events).await? {
+        match made(&mut events).await? {
             Event::WorktreeAdded {
                 path: added,
                 result,
@@ -2571,7 +2594,7 @@ mod tests {
             content: content.clone(),
         }));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::FileWritten(Ok(()))
         ));
         refreshed(&mut events).await?;
@@ -2582,7 +2605,7 @@ mod tests {
             strategy: MergeStrategy::Ours,
         }));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::ConflictResolved(Ok(()))
         ));
         assert_eq!(index(&dir)?, "ours\n");
@@ -2927,6 +2950,7 @@ mod tests {
         };
         session.send(Command::Change(Change::Sync(push.clone())));
 
+        assert!(matches!(next(&mut events).await?, Event::Started("Push")));
         #[cfg(unix)]
         {
             assert!(matches!(next(&mut events).await?, Event::HookStarted));
@@ -2945,7 +2969,7 @@ mod tests {
         refreshed(&mut events).await?;
 
         session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
-        match next(&mut events).await? {
+        match made(&mut events).await? {
             Event::Synced { op, result } => {
                 assert_eq!(op, SyncOp::Fetch);
                 assert_eq!(result, Ok(()));
@@ -3059,6 +3083,35 @@ mod tests {
         }
         let (tag, stage) = ("Create lightweight tag", "Stage all files");
         assert_eq!(told, [vec![tag], vec![tag, stage], vec![stage], vec![]]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn says_that_a_change_started_once_those_before_it_are_done() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        hold_fetches(dir.path())?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(pull("main"));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(create_tag("v1"));
+        std::fs::write(dir.path().join("go"), "")?;
+
+        let mut told = Vec::new();
+        loop {
+            match next(&mut events).await? {
+                Event::Started(action) => told.push(action),
+                Event::Synced { result, .. } => {
+                    assert_eq!(result, Ok(()));
+                    told.push("pulled");
+                }
+                Event::TagDone { result, .. } => {
+                    assert_eq!(result, Ok(()));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(told, ["Pull", "pulled", "Create lightweight tag"]);
         Ok(())
     }
 
@@ -3289,7 +3342,7 @@ mod tests {
         };
         session.send(Command::Change(Change::Tag(create.clone())));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::TagDone { op, result: Ok(()) } if op == create
         ));
         assert_eq!(git(dir.path(), &["tag", "--list"])?, "v1.0\n");
@@ -3298,7 +3351,7 @@ mod tests {
         let delete = TagOp::Delete("v1.0".into());
         session.send(Command::Change(Change::Tag(delete.clone())));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::TagDone { op, result: Ok(()) } if op == delete
         ));
         assert_eq!(git(dir.path(), &["tag", "--list"])?, "");
@@ -3316,7 +3369,7 @@ mod tests {
         };
         session.send(Command::Change(Change::Remote(add.clone())));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::RemoteDone { op, result: Ok(()) } if op == add
         ));
         refreshed(&mut events).await?;
@@ -3332,7 +3385,7 @@ mod tests {
         };
         session.send(Command::Change(Change::Remote(edit.clone())));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::RemoteDone { op, result: Ok(()) } if op == edit
         ));
         refreshed(&mut events).await?;
@@ -3344,7 +3397,7 @@ mod tests {
         let remove = RemoteOp::Remove("upstream".into());
         session.send(Command::Change(Change::Remote(remove.clone())));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::RemoteDone { op, result: Ok(()) } if op == remove
         ));
         assert_eq!(git(dir.path(), &["remote"])?, "");
@@ -3523,7 +3576,7 @@ mod tests {
             "origin".into(),
         )));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::GithubBaseRemoteSet(Ok(()))
         ));
 
@@ -3809,7 +3862,7 @@ mod tests {
         };
         session.send(Command::Change(Change::Commit(commit.clone())));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::Committed { op, result: Ok(()) } if op == commit
         ));
         refreshed(&mut events).await?;
@@ -3820,7 +3873,7 @@ mod tests {
 
         session.send(Command::Change(Change::Commit(CommitOp::InEditor)));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::TerminalRequested(_)
         ));
         session.send(Command::TerminalFinished(Ok(())));
@@ -3841,7 +3894,7 @@ mod tests {
         };
         session.send(Command::Change(Change::Tag(tag.clone())));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::TerminalRequested(_)
         ));
         session.send(Command::TerminalFinished(Ok(())));
@@ -3959,7 +4012,7 @@ mod tests {
             redo: false,
         }));
         assert!(matches!(
-            next(&mut events).await?,
+            made(&mut events).await?,
             Event::Undone {
                 redo: false,
                 result: Ok(()),
