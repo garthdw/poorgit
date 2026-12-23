@@ -5,6 +5,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Arc;
 
+use poorgit_core::ShownDiff;
 use poorgit_diff::DiffLine;
 use poorgit_diff::selection::{self, Row as SelectRow, Selection};
 use poorgit_git::DiffSide;
@@ -21,35 +22,26 @@ use crate::search::{Match, Search};
 /// A diff as its renderer has printed it so far.
 #[derive(Debug)]
 pub struct Rendering {
-    pub request: DiffRequest,
-    pub rows: Vec<Row>,
-    /// The images that placeholder cells in `rows` show.
+    pub diff: ShownDiff,
+    /// The images that placeholder cells in its rows show.
     pub images: Vec<Image>,
     pub done: bool,
     /// The rows of the screen that the render has been asked to read.
     rows_wanted: usize,
     /// Where each row ends down the rendering, in rows of the screen: a wrapped one takes several.
     ends: Vec<usize>,
-    /// The diff lines each row shows, read from `rows` once they change: each frame and each
-    /// move of the selection asks, and a long diff takes a while to read.
-    diff_lines: OnceCell<Arc<[Vec<DiffLine>]>>,
-    /// What each row stands for, from `diff_lines`.
+    /// What each row stands for, from the diff's lines.
     select_rows: OnceCell<Arc<[SelectRow]>>,
 }
 
 impl Rendering {
-    fn lines(&self) -> &Arc<[Vec<DiffLine>]> {
-        self.diff_lines
-            .get_or_init(|| poorgit_core::diff_lines(&self.rows).into())
-    }
-
     pub fn diff_lines(&self) -> Arc<[Vec<DiffLine>]> {
-        self.lines().clone()
+        self.diff.lines().clone()
     }
 
     pub fn select_rows(&self) -> Arc<[SelectRow]> {
         self.select_rows
-            .get_or_init(|| SelectRow::of_rendering(self.lines()).into())
+            .get_or_init(|| SelectRow::of_rendering(self.diff.lines()).into())
             .clone()
     }
 
@@ -60,7 +52,7 @@ impl Rendering {
 
     /// The diff lines `selection` covers.
     pub fn selected_lines(&self, selection: Selection) -> impl Iterator<Item = &DiffLine> {
-        selection.lines(&self.select_rows(), self.lines())
+        selection.lines(&self.select_rows(), self.diff.lines())
     }
 
     /// The rows of the screen the rendering takes.
@@ -84,7 +76,7 @@ impl Rendering {
     /// The row on `screen_row`, from the top of the rendering.
     pub fn row_at(&self, screen_row: usize) -> Option<usize> {
         let row = self.ends.partition_point(|&end| end <= screen_row);
-        (row < self.rows.len()).then_some(row)
+        (row < self.diff.rows().len()).then_some(row)
     }
 
     /// The row on `screen_row`, and which of its lines that is.
@@ -97,9 +89,10 @@ impl Rendering {
     pub fn visible_rows(&self, offset: usize, page: usize) -> Range<usize> {
         let end = |screen_row| {
             self.row_at(screen_row)
-                .map_or(self.rows.len(), |row| row + 1)
+                .map_or(self.diff.rows().len(), |row| row + 1)
         };
-        self.row_at(offset).unwrap_or(self.rows.len())..end((offset + page).saturating_sub(1))
+        self.row_at(offset).unwrap_or(self.diff.rows().len())
+            ..end((offset + page).saturating_sub(1))
     }
 }
 
@@ -208,7 +201,7 @@ impl DiffPane {
         if self.pending_request() == Some(&request) {
             return vec![];
         }
-        let shown = self.shown.as_ref().map(|shown| &shown.request);
+        let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
         if !(self.pending_request().or(shown)).is_some_and(|it| it.same_content(&request)) {
             self.once_read = None;
         }
@@ -221,7 +214,7 @@ impl DiffPane {
             && self
                 .shown
                 .as_ref()
-                .is_some_and(|shown| shown.request == request)
+                .is_some_and(|shown| shown.diff.request == request)
         {
             self.loading = false;
             return self
@@ -234,7 +227,7 @@ impl DiffPane {
         let shown = self
             .shown
             .as_ref()
-            .filter(|shown| shown.request.same_content(&request));
+            .filter(|shown| shown.diff.request.same_content(&request));
         let offset = if shown.is_some() { self.offset } else { 0 };
         let restore = shown.and_then(|shown| Restore::new(shown, offset, page, self.selection));
         self.start(request, restore, offset + 2 * page)
@@ -248,7 +241,7 @@ impl DiffPane {
             && self.search.is_none()
             && self.once_read.is_none()
             && self.jump_to.is_none();
-        let shown = self.shown.as_ref().map(|shown| &shown.request);
+        let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
         let request = self.pending_request().or(shown);
         match request.filter(|request| is_untouched && request.in_order) {
             Some(request) => {
@@ -270,13 +263,11 @@ impl DiffPane {
     ) -> Vec<Effect> {
         self.pending = Some(Pending {
             rendering: Rendering {
-                request: request.clone(),
-                rows: Vec::new(),
+                diff: ShownDiff::new(request.clone(), None),
                 images: Vec::new(),
                 done: false,
                 rows_wanted,
                 ends: Vec::new(),
-                diff_lines: OnceCell::new(),
                 select_rows: OnceCell::new(),
             },
             restore,
@@ -305,14 +296,14 @@ impl DiffPane {
     pub fn pending_request(&self) -> Option<&DiffRequest> {
         self.pending
             .as_ref()
-            .map(|pending| &pending.rendering.request)
+            .map(|pending| &pending.rendering.diff.request)
     }
 
     /// Whether the whole of the diff to show is read, with no other about to replace it.
     pub fn is_read(&self) -> bool {
         self.shown.as_ref().is_some_and(|shown| {
             let pending = self.pending_request();
-            shown.done && pending.is_none_or(|pending| pending.same_content(&shown.request))
+            shown.done && pending.is_none_or(|pending| pending.same_content(&shown.diff.request))
         })
     }
 
@@ -322,7 +313,7 @@ impl DiffPane {
             && !self
                 .shown
                 .as_ref()
-                .is_some_and(|shown| shown.request.same_content(request));
+                .is_some_and(|shown| shown.diff.request.same_content(request));
         // A re-render of what is shown keeps showing it, rather than flashing a message.
         if new_content {
             self.shown = None;
@@ -343,7 +334,7 @@ impl DiffPane {
         let same_content = self
             .shown
             .as_ref()
-            .is_some_and(|shown| shown.request.same_content(request))
+            .is_some_and(|shown| shown.diff.request.same_content(request))
             && !self.pending.as_ref().is_some_and(|it| it.starts_over);
         let top = self
             .shown
@@ -355,7 +346,7 @@ impl DiffPane {
         if let Some(pending) = self
             .pending
             .as_mut()
-            .filter(|pending| &pending.rendering.request == request)
+            .filter(|pending| &pending.rendering.diff.request == request)
         {
             apply(&mut pending.rendering, update);
             match pending.progress(page, top) {
@@ -373,7 +364,10 @@ impl DiffPane {
                         self.selection = selection;
                     }
                     // Another diff's selection means nothing in this one.
-                    let len = self.shown.as_ref().map_or(0, |shown| shown.rows.len());
+                    let len = self
+                        .shown
+                        .as_ref()
+                        .map_or(0, |shown| shown.diff.rows().len());
                     self.selection = self
                         .selection
                         .filter(|_| same_content)
@@ -392,7 +386,7 @@ impl DiffPane {
         } else if let Some(shown) = self
             .shown
             .as_mut()
-            .filter(|shown| &shown.request == request)
+            .filter(|shown| &shown.diff.request == request)
         {
             apply(shown, update);
         } else {
@@ -425,7 +419,7 @@ impl DiffPane {
         let (Some(selection), Some(shown)) = (self.selection, &self.shown) else {
             return false;
         };
-        selection.may_go_on(shown.rows.len(), shown.done)
+        selection.may_go_on(shown.diff.rows().len(), shown.done)
     }
 
     /// Searches for `text`, or ends the search.
@@ -438,7 +432,7 @@ impl DiffPane {
     /// Finds what is searched for in the rendering shown, which changed from row `from` on.
     fn find_matches(&mut self, from: usize) {
         if let Some(search) = &mut self.search {
-            let rows = self.shown.iter().flat_map(|shown| &shown.rows);
+            let rows = self.shown.iter().flat_map(|shown| shown.diff.rows());
             search.find_occurrences(from, rows.map(|row| row.text.as_str()));
         }
     }
@@ -473,7 +467,8 @@ impl DiffPane {
         if self.selection.is_some() {
             self.selection = Some(Selection::line(row));
         }
-        let Some((text, lines)) = (shown.rows.get(row)).map(|row| (&*row.text, &row.lines)) else {
+        let Some((text, lines)) = (shown.diff.rows().get(row)).map(|row| (&*row.text, &row.lines))
+        else {
             return vec![];
         };
         let Some(found) = search.occurrences(text).into_iter().nth(nth) else {
@@ -509,10 +504,10 @@ impl DiffPane {
         if self.left > 0
             && let Some(shown) = self.shown.as_ref().filter(|shown| shown.done)
         {
-            let widest = shown.rows.iter().map(|row| row.text.width()).max();
+            let widest = shown.diff.rows().iter().map(|row| row.text.width()).max();
             let last = widest
                 .unwrap_or(0)
-                .saturating_sub(shown.request.columns.into());
+                .saturating_sub(shown.diff.request.columns.into());
             self.left = self.left.min(last);
         }
     }
@@ -563,7 +558,7 @@ impl DiffPane {
     pub fn line_at(&self, screen_row: usize) -> Option<(&Row, usize)> {
         let shown = self.shown.as_ref()?;
         let (row, line) = shown.line_at(self.offset + screen_row)?;
-        Some((shown.rows.get(row)?, line))
+        Some((shown.diff.rows().get(row)?, line))
     }
 
     /// The rows of the rendering on screen in a view `page` rows tall.
@@ -729,7 +724,13 @@ impl Pending {
         let rendering = &self.rendering;
         let (row, line) = top;
         let offset = rendering.top(row)
-            + line.min(rendering.rows.get(row).map_or(0, |row| row.height() - 1));
+            + line.min(
+                rendering
+                    .diff
+                    .rows()
+                    .get(row)
+                    .map_or(0, |row| row.height() - 1),
+            );
         if rendering.done {
             let found = self
                 .restore
@@ -740,7 +741,7 @@ impl Pending {
         }
         let height = rendering.height();
         let found = match &mut self.restore {
-            None => (row < rendering.rows.len()).then_some((offset, offset, None)),
+            None => (row < rendering.diff.rows().len()).then_some((offset, offset, None)),
             // Looked for only as each batch asked for arrives, so that a long diff isn't searched
             // once per update.
             Some(_) if height < self.rendering.rows_wanted => None,
@@ -767,20 +768,18 @@ impl Pending {
 }
 
 fn apply(rendering: &mut Rendering, update: Update) {
-    rendering.rows.truncate(update.from);
     rendering.ends.truncate(update.from);
     let mut end = rendering.height();
     rendering.ends.extend(update.rows.iter().map(|row| {
         end += row.height();
         end
     }));
-    rendering.rows.extend(update.rows);
+    rendering.diff.read(update.from, update.rows);
     rendering.images.extend(update.images);
-    rendering.diff_lines = OnceCell::new();
     rendering.select_rows = OnceCell::new();
     rendering.done = update.done;
     // Another, such as a long log, would be searched to its end for one on every update.
-    if rendering.request.opens_with_stat() {
-        diffstat::link_entries(&mut rendering.rows);
+    if rendering.diff.request.opens_with_stat() {
+        diffstat::link_entries(rendering.diff.rows_mut());
     }
 }

@@ -695,7 +695,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             && pane
                 .shown
                 .as_ref()
-                .and_then(|shown| shown.request.renderer)
+                .and_then(|shown| shown.diff.request.renderer)
                 .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
                 .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty());
         let stage = (staging || app.patch_source(PaneId::Main).is_some())
@@ -1939,7 +1939,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     let blend = pane
         .shown
         .as_ref()
-        .and_then(|shown| shown.request.renderer)
+        .and_then(|shown| shown.diff.request.renderer)
         .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
         .map(|renderer| renderer.selected_line_bg_blend)
         .unwrap_or_default();

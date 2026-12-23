@@ -2743,7 +2743,7 @@ impl App {
             .pane(pane)
             .shown
             .as_ref()
-            .map(|shown| &shown.request.source)
+            .map(|shown| &shown.diff.request.source)
             .filter(|_| !self.diffs_files())
         {
             return format!(
@@ -2779,7 +2779,7 @@ impl App {
         let selection = shown.selection.filter(|selection| {
             self.main_focused && self.focused_pane == pane && selection.selects_blocks()
         })?;
-        let rows = &shown.shown.as_ref()?.rows;
+        let rows = shown.shown.as_ref()?.diff.rows();
         let records: Vec<_> = rows.iter().map(|row| &row.records).collect();
         poorgit_diff::entity_breadcrumb_at(&records, selection.cursor).map(str::to_owned)
     }
@@ -4715,7 +4715,7 @@ impl App {
                 let (path, _) = poorgit_diff::line_to_edit(&lines, selection.cursor)?;
                 Some(path.to_owned())
             })
-            .unwrap_or_else(|| shown.request.path.to_string());
+            .unwrap_or_else(|| shown.diff.request.path.to_string());
         let Some(files) = self.reviews.files_mut() else {
             return vec![];
         };
@@ -4819,7 +4819,7 @@ impl App {
         let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
             return vec![];
         };
-        let Some(pull_request) = self.under_review(&shown.request.source) else {
+        let Some(pull_request) = self.under_review(&shown.diff.request.source) else {
             return vec![];
         };
         if self.main.selects_unread() {
@@ -4886,7 +4886,7 @@ impl App {
         rows: std::ops::Range<usize>,
     ) -> Option<Vec<Option<reviews::Mark>>> {
         let shown = self.pane(pane).shown.as_ref()?;
-        let pull_request = self.under_review(&shown.request.source)?;
+        let pull_request = self.under_review(&shown.diff.request.source)?;
         let threads = self.reviews.threads_of(pull_request);
         let lines = shown.diff_lines();
         let mark = |lines: &Vec<_>| {
@@ -4902,7 +4902,7 @@ impl App {
     fn threads_under_review(&self) -> &[Thread] {
         let shown = self.main.shown.as_ref();
         shown
-            .and_then(|shown| self.under_review(&shown.request.source))
+            .and_then(|shown| self.under_review(&shown.diff.request.source))
             .map_or(&[], |pull_request| self.reviews.threads_of(pull_request))
     }
 
@@ -5024,7 +5024,7 @@ impl App {
         };
         // Until its commits are fetched, the pane shows nothing or the diff of another.
         let shown = self.main.shown.as_ref();
-        let shown = shown.filter(|shown| self.under_review(&shown.request.source).is_some());
+        let shown = shown.filter(|shown| self.under_review(&shown.diff.request.source).is_some());
         let Some(shown) = shown else {
             self.reviews.going_to = Some(thread);
             return vec![];
@@ -5737,7 +5737,7 @@ impl App {
             && !self.is_reviewing()
             && self.main.shown.as_ref().is_some_and(|shown| {
                 matches!(
-                    shown.request.source,
+                    shown.diff.request.source,
                     Source::Commit(_) | Source::CommitRange { .. } | Source::CommitFile { .. }
                 )
             })
@@ -7022,7 +7022,7 @@ impl App {
         if pane != PaneId::Main {
             return None;
         }
-        let commit = self.patch_commit(&self.pane(pane).shown.as_ref()?.request.source)?;
+        let commit = self.patch_commit(&self.pane(pane).shown.as_ref()?.diff.request.source)?;
         Some(PatchSource {
             commit: commit.to_owned(),
             can_rebase,
@@ -7058,7 +7058,9 @@ impl App {
     pub fn diff_area(&self, pane: PaneId) -> Option<Rect> {
         let mut area = view::inner(self.pane_area(pane)?);
         if let Some(shown) = &self.pane(pane).shown {
-            let gutter = self.gutter_width(&shown.request.source).min(area.width);
+            let gutter = self
+                .gutter_width(&shown.diff.request.source)
+                .min(area.width);
             area.x += gutter;
             area.width -= gutter;
         }
@@ -7069,7 +7071,7 @@ impl App {
     /// `None` when the pane has no gutter for it.
     pub fn patch_marks(&self, pane: PaneId, rows: std::ops::Range<usize>) -> Option<Vec<bool>> {
         let shown = self.pane(pane).shown.as_ref()?;
-        let patch = self.marked_patch(&shown.request.source)?;
+        let patch = self.marked_patch(&shown.diff.request.source)?;
         let lines = shown.diff_lines();
         Some(
             rows.map(|row| {
@@ -8999,7 +9001,7 @@ impl App {
         if files.is_empty() {
             return Err(NOTHING.into());
         }
-        let source = &shown.request.source;
+        let source = &shown.diff.request.source;
         if let Some(hash) = self.patch_commit(source) {
             return Ok(CommentOn::Commit {
                 hash: hash.to_owned(),
@@ -9067,7 +9069,7 @@ impl App {
     /// The renderer that drew the focused pane, if `can` says it can act.
     fn acting_renderer(&self, can: impl Fn(&DiffRenderer) -> bool) -> Option<usize> {
         let shown = self.pane(self.focused_pane).shown.as_ref()?;
-        let index = shown.request.renderer?;
+        let index = shown.diff.request.renderer?;
         let renderer = self.config.git.diff_renderers.get(index)?;
         can(renderer).then_some(index)
     }
@@ -10156,7 +10158,7 @@ impl App {
             pane.once_read = Some(Move::Match(to));
             return vec![pane.read_all()];
         }
-        let wraps = (pane.shown.as_ref()).is_some_and(|shown| shown.request.wraps(wrap_diffs));
+        let wraps = (pane.shown.as_ref()).is_some_and(|shown| shown.diff.request.wraps(wrap_diffs));
         pane.once_read = None;
         pane.go_to_match(to, page, columns.filter(|_| !wraps))
     }
@@ -10349,7 +10351,7 @@ impl App {
         if pane
             .shown
             .as_ref()
-            .is_some_and(|shown| !shown.request.wraps(wrap_diffs))
+            .is_some_and(|shown| !shown.diff.request.wraps(wrap_diffs))
         {
             pane.left = scroll(pane.left, columns);
             pane.clamp_left();
@@ -11294,7 +11296,7 @@ impl App {
         let Some(shown) = &self.pane(pane).shown else {
             return vec![];
         };
-        let version = match &shown.request.source {
+        let version = match &shown.diff.request.source {
             Source::Side(DiffSide::Staged) => Version::Index,
             Source::CommitRange { last, .. } => Version::Commit(last.clone()),
             source => self
@@ -11757,7 +11759,7 @@ impl App {
     /// its pull request's now.
     fn show_pull_request_header(&mut self) -> Vec<Effect> {
         let log = self.selected_branch_log();
-        let shown = self.main.shown.as_ref().map(|shown| &shown.request);
+        let shown = self.main.shown.as_ref().map(|shown| &shown.diff.request);
         let rendered = self.main.pending_request().or(shown);
         if self.view(self.focused) == View::LocalBranches
             && rendered.map(|request| &request.source) != log.as_ref()
@@ -12962,7 +12964,7 @@ pub mod tests {
 
     fn shown_text(app: &App) -> Option<String> {
         let main = app.main.shown.as_ref()?;
-        Some(main.rows.first()?.text.clone())
+        Some(main.diff.rows().first()?.text.clone())
     }
 
     #[test]
@@ -13230,7 +13232,7 @@ pub mod tests {
         assert_eq!(shown_text(&app), Some("a".into()));
         rendered(&mut app, &request, page, rows(3, "a"), true);
         assert_eq!(
-            app.main.shown.as_ref().map(|main| main.rows.len()),
+            app.main.shown.as_ref().map(|main| main.diff.rows().len()),
             Some(page + 3)
         );
     }
@@ -13346,7 +13348,7 @@ pub mod tests {
 
     fn row_text(app: &App, row: usize) -> Option<String> {
         let main = app.main.shown.as_ref()?;
-        Some(main.rows.get(row)?.text.clone())
+        Some(main.diff.rows().get(row)?.text.clone())
     }
 
     fn refresh(app: &mut App) -> DiffRequest {
@@ -14057,7 +14059,8 @@ pub mod tests {
     #[test]
     fn scrolls_the_focused_diff_sideways_until_it_is_left() {
         let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
-        app.main.shown.as_mut().expect("a diff").rows[0] = Row::from("+".repeat(300).as_str());
+        app.main.shown.as_mut().expect("a diff").diff.rows_mut()[0] =
+            Row::from("+".repeat(300).as_str());
         key(&mut app, "L");
         assert_eq!(app.main.left, 0, "from a side panel");
         key(&mut app, "0");
@@ -14103,7 +14106,14 @@ pub mod tests {
     fn scrolls_sideways_no_further_than_a_diffs_widest_row() {
         let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
         key(&mut app, "0");
-        let request = app.main.shown.as_ref().expect("a diff").request.clone();
+        let request = app
+            .main
+            .shown
+            .as_ref()
+            .expect("a diff")
+            .diff
+            .request
+            .clone();
         let wider = usize::from(request.columns) + 10;
         rendered(&mut app, &request, 0, text_rows(&"+".repeat(wider)), true);
         key(&mut app, "L");
@@ -14125,8 +14135,8 @@ pub mod tests {
         key(&mut app, "0");
         app.main.left = 10;
         let shown = app.main.shown.as_mut().expect("a diff");
-        shown.rows[0] = Row::from("0123456789 a link");
-        shown.rows[0].link(13..17, "https://example.com");
+        shown.diff.rows_mut()[0] = Row::from("0123456789 a link");
+        shown.diff.rows_mut()[0].link(13..17, "https://example.com");
         let main = view::inner(app.areas().main);
         let open = [Effect::OpenLink("https://example.com".into())];
         for (column, links) in [(2, false), (3, true), (6, true), (7, false)] {
@@ -14247,7 +14257,14 @@ pub mod tests {
         assert_eq!(offset_after(&mut app, "."), page - 1);
         assert_eq!(offset_after(&mut app, ","), 0);
         key(&mut app, ">");
-        let request = app.main.shown.as_ref().expect("a diff").request.clone();
+        let request = app
+            .main
+            .shown
+            .as_ref()
+            .expect("a diff")
+            .diff
+            .request
+            .clone();
         rendered(&mut app, &request, 100, rows(200), true);
         assert_eq!(app.main.offset, 300 - page);
         assert_eq!(offset_after(&mut app, "<"), 0);
@@ -14295,7 +14312,14 @@ pub mod tests {
                 key(&mut app, scroll);
             }
             let offset = app.main.offset;
-            let request = app.main.shown.as_ref().expect("a diff").request.clone();
+            let request = app
+                .main
+                .shown
+                .as_ref()
+                .expect("a diff")
+                .diff
+                .request
+                .clone();
             rendered(&mut app, &request, 100, rows(200), true);
             assert_eq!(app.main.offset, offset, "{scroll}");
         }
@@ -15141,6 +15165,7 @@ diff --git a/file2 b/file2
             .shown
             .as_ref()
             .expect("a rendering")
+            .diff
             .request
             .clone();
         let tall = selected(&app, PaneId::Main);
@@ -15299,7 +15324,11 @@ diff --git a/file2 b/file2
         let rows = plain_rows(&diff, 0);
         let file2 = rows.len() - 8;
         let mut app = focused_on(rows[..100].to_vec(), false);
-        let request = app.main.shown.as_ref().map(|shown| shown.request.clone());
+        let request = app
+            .main
+            .shown
+            .as_ref()
+            .map(|shown| shown.diff.request.clone());
         let Some(request) = request else {
             panic!("the main pane shows the diff");
         };
@@ -19656,7 +19685,7 @@ diff --git a/file1 b/file1
     #[test]
     fn shows_a_pull_requests_whole_diff_in_order_unless_it_is_being_read() {
         let mut app = app_reviewing(&[7, 6]);
-        assert!(!app.main.shown.as_ref().unwrap().request.in_order);
+        assert!(!app.main.shown.as_ref().unwrap().diff.request.in_order);
         order_files(&mut app);
         key(&mut app, "j");
         let request = render_into(&key(&mut app, "k"), PaneId::Main);
@@ -19879,7 +19908,11 @@ diff --git a/file1 b/file1
 
     /// The rows of the main pane with a mark, and the marks.
     fn marked_rows(app: &App) -> Vec<(usize, ThreadState)> {
-        let rows = app.main.shown.as_ref().map_or(0, |shown| shown.rows.len());
+        let rows = app
+            .main
+            .shown
+            .as_ref()
+            .map_or(0, |shown| shown.diff.rows().len());
         let marks = app.thread_marks(PaneId::Main, 0..rows);
         let marks = marks.expect("a gutter").into_iter().enumerate();
         marks
@@ -20036,7 +20069,7 @@ diff --git a/file1 b/file1
     fn marks_the_comments_on_the_commit_shown() {
         use ThreadState::{Open, Pending, Resolved};
         let mut app = app_reviewing(&[7, 6]);
-        let request = &app.main.shown.as_ref().expect("a diff").request;
+        let request = &app.main.shown.as_ref().expect("a diff").diff.request;
         assert_eq!(
             request.columns + view::GUTTER_WIDTH,
             view::inner(app.areas().main).width
@@ -27215,7 +27248,7 @@ index 1111111..2222222 100644
             .main
             .shown
             .as_ref()
-            .map(|shown| shown.request.clone())
+            .map(|shown| shown.diff.request.clone())
             .or_else(|| {
                 effects.iter().find_map(|effect| match effect {
                     Effect::Render { request, .. } => Some(request.clone()),

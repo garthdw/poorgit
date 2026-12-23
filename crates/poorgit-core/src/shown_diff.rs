@@ -1,6 +1,8 @@
 //! A diff as far as a frontend has read it, and what its rows are to comment on.
 
+use std::cell::OnceCell;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use poorgit_diff::DiffLine;
 #[cfg(feature = "agents")]
@@ -31,7 +33,9 @@ pub struct ShownDiff {
     /// working tree.
     pub name: Option<String>,
     rows: Vec<Row>,
-    lines: Vec<Vec<DiffLine>>,
+    /// Read from `rows` once they are asked for: a long diff takes a while to read, and each part
+    /// of it that arrives can change what the rows before it show.
+    lines: OnceCell<Arc<[Vec<DiffLine>]>>,
 }
 
 impl ShownDiff {
@@ -40,20 +44,26 @@ impl ShownDiff {
             request,
             name,
             rows: Vec::new(),
-            lines: Vec::new(),
+            lines: OnceCell::new(),
         }
     }
 
-    /// Takes an update's rows, and gives the first row that it changes. A renderer may go back over
-    /// some it has printed, and what an earlier row shows can depend on those after it.
+    /// Takes `rows` in place of those from `from` on, as a renderer may go back over some it has
+    /// printed.
+    pub fn read(&mut self, from: usize, rows: impl IntoIterator<Item = Row>) {
+        self.rows.truncate(from);
+        self.rows.extend(rows);
+        self.lines.take();
+    }
+
+    /// Takes an update's rows, and gives the first row that it changes: what an earlier row shows
+    /// can depend on those after it.
     pub fn update(&mut self, update: &Update) -> usize {
-        self.rows.truncate(update.from);
-        self.rows.extend(update.rows.iter().cloned());
-        let lines = diff_lines(&self.rows);
-        let before = std::mem::replace(&mut self.lines, lines);
+        let before = self.lines().clone();
+        self.read(update.from, update.rows.iter().cloned());
         let changed = before
             .iter()
-            .zip(&self.lines)
+            .zip(self.lines().iter())
             .position(|(old, new)| old != new);
         changed.map_or(update.from, |row| row.min(update.from))
     }
@@ -62,13 +72,18 @@ impl ShownDiff {
         &self.rows
     }
 
+    pub fn rows_mut(&mut self) -> &mut [Row] {
+        self.lines.take();
+        &mut self.rows
+    }
+
     /// The diff lines each row shows.
-    pub fn lines(&self) -> &[Vec<DiffLine>] {
-        &self.lines
+    pub fn lines(&self) -> &Arc<[Vec<DiffLine>]> {
+        self.lines.get_or_init(|| diff_lines(&self.rows).into())
     }
 
     pub fn lines_of(&self, rows: RangeInclusive<usize>) -> Vec<&DiffLine> {
-        rows.filter_map(|row| self.lines.get(row))
+        rows.filter_map(|row| self.lines().get(row))
             .flatten()
             .collect()
     }
