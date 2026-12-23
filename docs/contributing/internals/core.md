@@ -17,27 +17,15 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | --- | --- |
 | `Refresh` | `Refreshed`, with the `Snapshot` read, or why it couldn't be read; a refresh asked for while another waits to start joins it |
 | `LoadAllCommits` | `Refreshed`; every refresh after it reads every commit, rather than the first `COMMIT_LIMIT` |
-| `Stage`, `StageEntities` | `Staged`, with the warnings an `entityStageCommand` or `entityPatchCommand` gave, or why it failed |
-| `ToggleStaged` | `Started`, saying whether it stages or unstages, then `Staged` |
-| `StageAll` | `StagedAll` |
-| `Discard` | `Discarded`, after `Started` if it went ahead |
-| `Branch` | `BranchDone`; a checkout this way goes ahead only if it loses nothing |
-| `Checkout` | `BranchDone`, stashing around the checkout if the user chose to |
-| `AddWorktree` | `WorktreeAdded` |
+| `Change` | The event for [what it changes](#changes) |
 | `LoadBranchCommits` | `BranchCommitsLoaded`, giving back `reload`, which says whether the frontend is refreshing what it shows |
 | `FindBaseBranch` | `BaseBranchFound`, with the main branch's full ref name |
 | `CompareBranch` | `BranchCompared`, with how a local branch compares with the main branch `FindBaseBranch` finds for it: the merge base, the commits ahead and behind, and the files and line counts it changes since, as `git diff main...branch` shows them. `None` without a main branch. The desktop app shows it for a selected branch; the terminal app shows a branch's log instead and never asks |
-| `Rebase` | `Rebased`, after `Started` if it went ahead, or with what it would lose or the conflicts it stopped for; continuing or skipping a rebase that a custom patch's move stopped takes the steps it has left (see [Workflows](#workflows)) |
 | `CheckMarkedBase` | `MarkedBaseChecked`, saying whether the marked commit is still in `HEAD` |
 | `PlanMerge`, `PlanRebase` | `MergePlanned` and `RebasePlanned`, with the fast-forward preference or base branch |
 | `FindUnstaged` | `UnstagedFound`, with the unstaged files to stage before continuing |
-| `LoadConflicts`, `WriteFile` | `ConflictsLoaded` and `FileWritten`, reading and writing conflicted files in the working tree |
-| `MergeFile`, `ResolveConflict` | `ConflictResolved`, resolving a conflicted file as a whole |
-| `Sync` | `Synced`, with `CredentialRequested` when git asks for credentials and `HookStarted` / `HookFinished` around a `pre-push` hook |
+| `LoadConflicts` | `ConflictsLoaded`, reading a conflicted file in the working tree |
 | `AnswerCredential` | Delivers the answer to the latest `CredentialRequested` |
-| `Stash` | `StashDone`, after `Started` if it went ahead, or with what applying or popping would lose |
-| `Tag` | `TagDone` |
-| `Remote` | `RemoteDone` |
 | `LoadCachedPullRequests` | `PullRequestsCached`, reading pull requests cached by an earlier run |
 | `FetchPullRequests` | `PullRequestsFetched`, fetching the branches' pull requests from their forge and caching them |
 | `LoadReviews` | `ReviewsLoaded`, listing the open pull requests to review |
@@ -52,11 +40,8 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `OrderUncommittedFiles` | `UncommittedFilesOrdered`, as `OrderFiles` for the changes since `HEAD`. Only the desktop app asks for it |
 | `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |
 | `MarkViewed` | `MarkedViewed`, marking files as viewed or not, one request at a time |
-| `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
 | `SetDiffOptions` | Updates the diff context size for the patches built after it. Patches keep whitespace, as lazygit's do, or their context wouldn't match the file. A render takes its context and whitespace setting from its `DiffRequest` |
-| `Commit` | `Committed`, asking for the terminal with `TerminalRequested` when needed and reporting `pre-commit` hooks with `HookStarted` / `HookFinished` |
 | `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
-| `Undo` | `Undone`, taking an undo or redo step |
 | `LoadCommitMessage`, `LoadCommitFiles` | `CommitMessageLoaded` and `CommitFilesLoaded`, reading a commit's message or changed files |
 | `LoadCommitLineCounts` | `CommitLineCountsLoaded`, counting the lines a commit adds and deletes in each file, against its first parent as `LoadCommitFiles` lists them. It is a command of its own so the file list doesn't wait for a diff of every file, and the terminal app, which shows no counts, never asks for it |
 | `BuildPatch` | `PatchBuilt`, building the unified patch text of a custom patch |
@@ -71,9 +56,33 @@ The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its 
 
 `Started` carries the action as lazygit's command log words it, such as `Apply patch`, for the TUI to show in its command log above the git commands that follow.
 
+## Changes
+
+Whatever changes the repository is a `Change`, sent as `Command::Change`. No other command changes its branches, index or files. `Shared::change` makes a change and gives the event that answers it, and `Session::send` decides when it runs. The background fetch and the end of [an empty squash merge](#workflows), which the session starts itself, don't go through it.
+
+| Change | Event |
+| --- | --- |
+| `Stage`, `StageEntities` | `Staged`, with the warnings an `entityStageCommand` or `entityPatchCommand` gave, or why it failed |
+| `ToggleStaged` | `Started`, saying whether it stages or unstages, then `Staged` |
+| `StageAll` | `StagedAll` |
+| `Discard` | `Discarded`, after `Started` if it went ahead |
+| `Branch` | `BranchDone`; a checkout this way goes ahead only if it loses nothing |
+| `Checkout` | `BranchDone`, stashing around the checkout if the user chose to |
+| `AddWorktree` | `WorktreeAdded` |
+| `Rebase` | `Rebased`, after `Started` if it went ahead, or with what it would lose or the conflicts it stopped for; continuing or skipping a rebase that a custom patch's move stopped takes the steps it has left (see [Workflows](#workflows)) |
+| `WriteFile` | `FileWritten`, writing a conflicted file in the working tree |
+| `MergeFile`, `ResolveConflict` | `ConflictResolved`, resolving a conflicted file as a whole |
+| `Sync` | `Synced`, with `CredentialRequested` when git asks for credentials and `HookStarted` / `HookFinished` around a `pre-push` hook |
+| `Stash` | `StashDone`, after `Started` if it went ahead, or with what applying or popping would lose |
+| `Tag` | `TagDone` |
+| `Remote` | `RemoteDone` |
+| `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
+| `Commit` | `Committed`, asking for the terminal with `TerminalRequested` when needed and reporting `pre-commit` hooks with `HookStarted` / `HookFinished` |
+| `Undo` | `Undone`, taking an undo or redo step |
+
 ## Losses to accept
 
-`Command::Discard` carries a `DiscardOp` and the `DiscardLoss`es already `accepted`. When the op would lose more than that, the session does nothing and answers `Discarded` with what it would lose. The frontend asks the user, then sends the same op again with those losses accepted. The session keeps no state between the two, so a frontend that drops the question loses nothing. Discarding lines asks first whenever `ask` says so, and refuses to go ahead if the lines are no longer those that were accepted.
+`Change::Discard` carries a `DiscardOp` and the `DiscardLoss`es already `accepted`. When the op would lose more than that, the session does nothing and answers `Discarded` with what it would lose. The frontend asks the user, then sends the same op again with those losses accepted. The session keeps no state between the two, so a frontend that drops the question loses nothing. Discarding lines asks first whenever `ask` says so, and refuses to go ahead if the lines are no longer those that were accepted.
 
 A checkout, a branch deletion, a rebase or a stash works the same way. `BranchDone` fails with `BranchFailure::Losing` or `ChangesInTheWay`, `Rebased` with `RebaseFailure::WouldLose`, and `StashDone` answers with what applying or popping would lose; the frontend sends the `Checkout`, `BranchDeletion`, `Rebase` or `Stash` again with what the user accepted.
 
@@ -91,7 +100,7 @@ Two types hold what a frontend needs to comment on a diff, so that it only draws
 `poorgit_diff::selection` works out what a selection covers and how it moves, for any frontend:
 
 - `Row::of_rendering` says what each row of a rendering stands for. The functions that move, extend or toggle a `Selection` take those rows and give the new one.
-- `Selection::lines` gives the diff lines selected. `SelectedLines::of` and `EntityStaging::of` turn them into what `Command::Stage`, `Command::StageEntities` and `DiscardOp::Lines` take.
+- `Selection::lines` gives the diff lines selected. `SelectedLines::of` and `EntityStaging::of` turn them into what `Change::Stage`, `Change::StageEntities` and `DiscardOp::Lines` take.
 - After staging, the selected lines are gone from the diff. `change_ordinal` gives their place among the changes beforehand, and `at_change` selects the change that has taken it, once `is_change_read` says that enough of the new diff is read.
 - While a diff is still being read, `Selection::may_go_on` says whether the rest of a selected block may be missing. Don't act on the selection until it isn't.
 

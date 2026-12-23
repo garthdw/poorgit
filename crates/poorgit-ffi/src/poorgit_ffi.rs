@@ -14,8 +14,8 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Command, CommitLayout, DiffRange, DiffRequest, Event, FetchTimes, FileTree, Pipe, PipeKind,
-    Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions, WantedOrder,
+    Change, Command, CommitLayout, DiffRange, DiffRequest, Event, FetchTimes, FileTree, Pipe,
+    PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions, WantedOrder,
     WorkingTreeFiles, commit_cell, todo_count,
 };
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -1086,9 +1086,9 @@ impl CoreSession {
             FfiCommand::Refresh => self.session.send(Command::Refresh),
             FfiCommand::LoadAllCommits => self.session.send(Command::LoadAllCommits),
             FfiCommand::ToggleStaged { path } => self.toggle_staged(path)?,
-            FfiCommand::StageAll => self.session.send(Command::StageAll),
-            FfiCommand::Branch { op } => self.session.send(Command::Branch(op)),
-            FfiCommand::Commit { op } => self.session.send(Command::Commit(op)),
+            FfiCommand::StageAll => self.session.send(Command::Change(Change::StageAll)),
+            FfiCommand::Branch { op } => self.session.send(Command::Change(Change::Branch(op))),
+            FfiCommand::Commit { op } => self.session.send(Command::Change(Change::Commit(op))),
             FfiCommand::LoadCommitMessage { hash } => {
                 self.session.send(Command::LoadCommitMessage(hash));
             }
@@ -1137,9 +1137,9 @@ impl CoreSession {
                 let load = lock(&self.state).load_pull_requests()?;
                 self.session.send(load);
             }
-            FfiCommand::SetBaseRemote { name } => {
-                self.session.send(Command::SetGithubBaseRemote(name))
-            }
+            FfiCommand::SetBaseRemote { name } => self
+                .session
+                .send(Command::Change(Change::SetGithubBaseRemote(name))),
             FfiCommand::OpenPullRequest { id } => {
                 let commands = lock(&self.state).open_pull_request(&id)?;
                 for command in commands {
@@ -1275,7 +1275,8 @@ impl CoreSession {
         if files.is_empty() {
             return Err("file not found in current status".into());
         }
-        self.session.send(Command::ToggleStaged(files));
+        self.session
+            .send(Command::Change(Change::ToggleStaged(files)));
         Ok(())
     }
 

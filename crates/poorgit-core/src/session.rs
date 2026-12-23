@@ -58,37 +58,8 @@ pub enum Command {
     Refresh,
     /// Refreshes, reading every commit from now on rather than the first `COMMIT_LIMIT`.
     LoadAllCommits,
-    /// Stages these lines, or unstages those on the staged side, answered by `Event::Staged`.
-    Stage(Vec<SelectedLines>),
-    /// Stages `stagings` with the `entityPatchCommand` of the diff renderer at index `renderer`,
-    /// answered by `Event::Staged` with the warnings it gave.
-    StageEntities {
-        renderer: usize,
-        stagings: Vec<EntityStaging>,
-    },
-    /// Stages these files, or unstages them if there is nothing left to stage, answered by
-    /// `Event::Started` and then `Event::Staged`.
-    ToggleStaged(Vec<File>),
-    /// Stages every change, answered by `Event::StagedAll`.
-    StageAll,
-    /// Does `op` unless it would lose more than is `accepted`, answered by `Event::Discarded`,
-    /// after `Event::Started` if it went ahead.
-    Discard {
-        op: DiscardOp,
-        accepted: Vec<DiscardLoss>,
-    },
-    /// Changes the branches as `op` says, checking out only with nothing to lose, answered by
-    /// `Event::BranchDone`.
-    Branch(BranchOp),
-    /// Checks out as the questions about it were answered, answered by `Event::BranchDone`.
-    Checkout(Checkout),
-    /// Adds a worktree at `path`, on a new `branch` from `base` or detached at `base`, answered
-    /// by `Event::WorktreeAdded`.
-    AddWorktree {
-        path: String,
-        base: String,
-        branch: Option<String>,
-    },
+    /// Changes the repository, answered by the event that the `Change` names.
+    Change(Change),
     /// Reads the commits `of` a branch or tag, the first `limit` of them unless it is `None`,
     /// answered by `Event::BranchCommitsLoaded`, which gives back `reload`: whether the frontend
     /// is reading them again to refresh what it shows.
@@ -100,13 +71,6 @@ pub enum Command {
     /// Finds the main branch that the local branch named here is based on, answered by
     /// `Event::BaseBranchFound`.
     FindBaseBranch(String),
-    /// Rebases, merges, cherry-picks, reverts or applies a custom patch, unless that would lose
-    /// more than is `accepted`, answered by `Event::Rebased`, after `Event::Started` if it went
-    /// ahead.
-    Rebase {
-        op: RebaseOp,
-        accepted: Vec<DiscardLoss>,
-    },
     /// Finds whether the commit marked as the base of a rebase is still in the checked-out
     /// branch, answered by `Event::MarkedBaseChecked`.
     CheckMarkedBase(String),
@@ -122,37 +86,8 @@ pub enum Command {
     /// Reads the conflicted file at this path relative to the working tree, answered by
     /// `Event::ConflictsLoaded`.
     LoadConflicts(String),
-    /// Writes `content` to the file at `path` relative to the working tree, answered by
-    /// `Event::FileWritten`.
-    WriteFile { path: String, content: String },
-    /// Resolves the conflicted file at `path` as a whole with `strategy`, and stages it,
-    /// answered by `Event::ConflictResolved`.
-    MergeFile {
-        path: String,
-        strategy: MergeStrategy,
-    },
-    /// Resolves the conflict in the file at `path`, which has no markers, answered by
-    /// `Event::ConflictResolved`.
-    ResolveConflict {
-        path: BString,
-        resolution: Resolution,
-    },
-    /// Fetches, pulls or pushes, asking for credentials with `Event::CredentialRequested` and
-    /// reporting `pre-push` hooks with `Event::HookStarted` and `Event::HookFinished`, answered by
-    /// `Event::Synced`.
-    Sync(SyncOp),
     /// Delivers the answer to the latest `Event::CredentialRequested`.
     AnswerCredential(String),
-    /// Changes the stash as `op` says unless it would lose more than is `accepted`, answered by
-    /// `Event::StashDone`, after `Event::Started` if it went ahead.
-    Stash {
-        op: StashOp,
-        accepted: Vec<DiscardLoss>,
-    },
-    /// Creates or deletes a tag, answered by `Event::TagDone`.
-    Tag(TagOp),
-    /// Adds, edits or removes a remote, answered by `Event::RemoteDone`.
-    Remote(RemoteOp),
     /// Reads the pull requests an earlier run cached, answered by `Event::PullRequestsCached`.
     #[cfg(feature = "pull-requests")]
     LoadCachedPullRequests,
@@ -207,23 +142,13 @@ pub enum Command {
         paths: Vec<String>,
         viewed: bool,
     },
-    /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`,
-    /// answered by `Event::GithubBaseRemoteSet`.
-    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-    SetGithubBaseRemote(String),
     /// Updates the diff context size and whitespace setting used for diffs and patches.
     SetDiffOptions {
         context: u32,
         ignore_whitespace: bool,
     },
-    /// Commits, amends, rewords in an editor or runs `git mergetool`, asking for the terminal
-    /// with `Event::TerminalRequested` when needed and reporting `pre-commit` hooks with
-    /// `Event::HookStarted` and `Event::HookFinished`, answered by `Event::Committed`.
-    Commit(CommitOp),
     /// Delivers the outcome of the latest `Event::TerminalRequested`.
     TerminalFinished(Result<(), String>),
-    /// Takes an undo or redo `step`, answered by `Event::Undone`.
-    Undo { step: undo::Step, redo: bool },
     /// Reads commit `hash`'s message, answered by `Event::CommitMessageLoaded`.
     LoadCommitMessage(String),
     /// Asks the first renderer with a `fileOrderCommand` for the order to read the files that
@@ -282,6 +207,88 @@ pub enum Command {
     SendComment { agent: Agent, comment: Comment },
 }
 
+/// A change to the repository. Commands that only read it, or change what a forge has, aren't one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// Stages these lines, or unstages those on the staged side, answered by `Event::Staged`.
+    Stage(Vec<SelectedLines>),
+    /// Stages `stagings` with the `entityPatchCommand` of the diff renderer at index `renderer`,
+    /// answered by `Event::Staged` with the warnings it gave.
+    StageEntities {
+        renderer: usize,
+        stagings: Vec<EntityStaging>,
+    },
+    /// Stages these files, or unstages them if there is nothing left to stage, answered by
+    /// `Event::Started` and then `Event::Staged`.
+    ToggleStaged(Vec<File>),
+    /// Stages every change, answered by `Event::StagedAll`.
+    StageAll,
+    /// Does `op` unless it would lose more than is `accepted`, answered by `Event::Discarded`,
+    /// after `Event::Started` if it went ahead.
+    Discard {
+        op: DiscardOp,
+        accepted: Vec<DiscardLoss>,
+    },
+    /// Changes the branches as `op` says, checking out only with nothing to lose, answered by
+    /// `Event::BranchDone`.
+    Branch(BranchOp),
+    /// Checks out as the questions about it were answered, answered by `Event::BranchDone`.
+    Checkout(Checkout),
+    /// Adds a worktree at `path`, on a new `branch` from `base` or detached at `base`, answered
+    /// by `Event::WorktreeAdded`.
+    AddWorktree {
+        path: String,
+        base: String,
+        branch: Option<String>,
+    },
+    /// Rebases, merges, cherry-picks, reverts or applies a custom patch, unless that would lose
+    /// more than is `accepted`, answered by `Event::Rebased`, after `Event::Started` if it went
+    /// ahead.
+    Rebase {
+        op: RebaseOp,
+        accepted: Vec<DiscardLoss>,
+    },
+    /// Writes `content` to the file at `path` relative to the working tree, answered by
+    /// `Event::FileWritten`.
+    WriteFile { path: String, content: String },
+    /// Resolves the conflicted file at `path` as a whole with `strategy`, and stages it,
+    /// answered by `Event::ConflictResolved`.
+    MergeFile {
+        path: String,
+        strategy: MergeStrategy,
+    },
+    /// Resolves the conflict in the file at `path`, which has no markers, answered by
+    /// `Event::ConflictResolved`.
+    ResolveConflict {
+        path: BString,
+        resolution: Resolution,
+    },
+    /// Fetches, pulls or pushes, asking for credentials with `Event::CredentialRequested` and
+    /// reporting `pre-push` hooks with `Event::HookStarted` and `Event::HookFinished`, answered by
+    /// `Event::Synced`.
+    Sync(SyncOp),
+    /// Changes the stash as `op` says unless it would lose more than is `accepted`, answered by
+    /// `Event::StashDone`, after `Event::Started` if it went ahead.
+    Stash {
+        op: StashOp,
+        accepted: Vec<DiscardLoss>,
+    },
+    /// Creates or deletes a tag, answered by `Event::TagDone`.
+    Tag(TagOp),
+    /// Adds, edits or removes a remote, answered by `Event::RemoteDone`.
+    Remote(RemoteOp),
+    /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`,
+    /// answered by `Event::GithubBaseRemoteSet`.
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    SetGithubBaseRemote(String),
+    /// Commits, amends, rewords in an editor or runs `git mergetool`, asking for the terminal
+    /// with `Event::TerminalRequested` when needed and reporting `pre-commit` hooks with
+    /// `Event::HookStarted` and `Event::HookFinished`, answered by `Event::Committed`.
+    Commit(CommitOp),
+    /// Takes an undo or redo `step`, answered by `Event::Undone`.
+    Undo { step: undo::Step, redo: bool },
+}
+
 /// What a session tells its frontend.
 #[derive(Debug)]
 pub enum Event {
@@ -328,7 +335,7 @@ pub enum Event {
         branch: String,
         result: Result<Option<String>, String>,
     },
-    /// A `Command::Rebase` finished, stopped for conflicts or what it would lose, or failed.
+    /// A `Change::Rebase` finished, stopped for conflicts or what it would lose, or failed.
     Rebased {
         op: RebaseOp,
         result: Result<(), RebaseFailure>,
@@ -361,9 +368,9 @@ pub enum Event {
         path: String,
         result: Result<String, String>,
     },
-    /// A `Command::WriteFile` finished, or why it couldn't be written.
+    /// A `Change::WriteFile` finished, or why it couldn't be written.
     FileWritten(Result<(), String>),
-    /// A `Command::MergeFile` or `Command::ResolveConflict` finished, or why it failed.
+    /// A `Change::MergeFile` or `Change::ResolveConflict` finished, or why it failed.
     ConflictResolved(Result<(), String>),
     /// A git hook started running for a command.
     HookStarted,
@@ -371,23 +378,23 @@ pub enum Event {
     HookFinished { failed: bool },
     /// A sync needs this credential from the user, answered by `Command::AnswerCredential`.
     CredentialRequested(Credential),
-    /// A `Command::Sync` finished, or why it failed.
+    /// A `Change::Sync` finished, or why it failed.
     Synced {
         op: SyncOp,
         result: Result<(), SyncFailure>,
     },
-    /// A `Command::Stash` finished, or it wasn't done because it would lose what it gives, which
+    /// A `Change::Stash` finished, or it wasn't done because it would lose what it gives, which
     /// the frontend may send again as accepted; or why it failed.
     StashDone {
         op: StashOp,
         result: Result<Vec<DiscardLoss>, String>,
     },
-    /// A `Command::Tag` finished, or why it failed.
+    /// A `Change::Tag` finished, or why it failed.
     TagDone {
         op: TagOp,
         result: Result<(), String>,
     },
-    /// A `Command::Remote` finished, or why it failed.
+    /// A `Change::Remote` finished, or why it failed.
     RemoteDone {
         op: RemoteOp,
         result: Result<(), String>,
@@ -459,12 +466,12 @@ pub enum Event {
     /// A command needs the frontend's terminal to run `GitCommand`, answered by
     /// `Command::TerminalFinished`.
     TerminalRequested(GitCommand),
-    /// A `Command::Commit` finished, or why it failed.
+    /// A `Change::Commit` finished, or why it failed.
     Committed {
         op: CommitOp,
         result: Result<(), String>,
     },
-    /// A `Command::Undo` finished, or why it failed.
+    /// A `Change::Undo` finished, or why it failed.
     Undone {
         redo: bool,
         result: Result<(), String>,
@@ -913,52 +920,12 @@ impl Session {
                 self.shared.limit_commits.store(false, Ordering::Relaxed);
                 self.shared.refresh();
             }
-            Command::Stage(files) => self.shared.run(move |shared, repo| {
-                let staged = staging::stage(repo, &shared.git(), &files).map(|()| Vec::new());
-                Event::Staged(staged.map_err(error_text))
-            }),
-            Command::StageEntities { renderer, stagings } => {
-                self.shared.run(move |shared, repo| {
-                    let staged = staging::stage_entities(repo, &shared.git(), renderer, &stagings);
-                    Event::Staged(staged.map_err(error_text))
-                })
-            }
-            Command::ToggleStaged(shown) => self.shared.run(move |shared, repo| {
-                let started = |action| (shared.on_event)(Event::Started(action));
-                let staged = staging::toggle_staged(repo, &shared.git(), &shown, started);
-                Event::Staged(staged.map(|()| Vec::new()).map_err(error_text))
-            }),
-            Command::StageAll => {
+            Command::Change(change) => {
+                let ask = self.ask_for_credentials();
+                let terminal = self.ask_for_terminal();
                 self.shared
-                    .run(|_, repo| Event::StagedAll(repo.stage_all().map_err(error_text)));
+                    .spawn(move |shared| shared.change(change, ask, terminal));
             }
-            Command::Discard { op, accepted } => self.shared.run(move |shared, repo| {
-                let started = || (shared.on_event)(Event::Started(op.action()));
-                let result = staging::discard(repo, &shared.git(), &op, &accepted, started);
-                Event::Discarded {
-                    result: result.map_err(error_text),
-                    op,
-                }
-            }),
-            Command::Branch(op) => self.shared.run(move |_, repo| Event::BranchDone {
-                result: branches::change_branches(repo, &op),
-                op,
-            }),
-            Command::Checkout(Checkout {
-                op,
-                stashes,
-                accepted,
-            }) => self.shared.run(move |_, repo| Event::BranchDone {
-                result: branches::check_out(repo, &op, stashes, accepted),
-                op,
-            }),
-            Command::AddWorktree { path, base, branch } => self.shared.run(move |_, repo| {
-                let result = repo.add_worktree(&path, &base, branch.as_deref());
-                Event::WorktreeAdded {
-                    result: result.map_err(error_text),
-                    path,
-                }
-            }),
             Command::LoadBranchCommits { of, limit, reload } => {
                 self.shared.run(move |shared, repo| {
                     let result = branches::read_commits(repo, &shared.git(), &of, limit);
@@ -978,42 +945,6 @@ impl Session {
                     branch,
                 }
             }),
-            Command::Rebase { op, accepted } => {
-                let terminal = self.ask_for_terminal();
-                self.shared.run(move |shared, repo| {
-                    let git = shared.git();
-                    let started = || (shared.on_event)(Event::Started(op.action()));
-                    let in_terminal = match &op {
-                        RebaseOp::RewordHead { .. } => {
-                            rebase::signs_in_terminal(&git, || repo.signs_commits())
-                        }
-                        _ => Ok(false),
-                    };
-                    let result = match (&op, in_terminal) {
-                        (_, Err(error)) => Err(error.into()),
-                        (
-                            RebaseOp::RewordHead {
-                                summary,
-                                description,
-                                ..
-                            },
-                            Ok(true),
-                        ) => {
-                            started();
-                            let command = repo.reword_head_command(summary, description);
-                            terminal(command).map_err(RebaseFailure::Failed)
-                        }
-                        _ => match lock(&shared.workflow).resume(&op) {
-                            Ok(resumed) => {
-                                let run = resumed.as_ref().unwrap_or(&op);
-                                rebase::rebase(repo, &git, run, &accepted, started)
-                            }
-                            Err(failure) => Err(failure),
-                        },
-                    };
-                    Event::Rebased { op, result }
-                });
-            }
             Command::CheckMarkedBase(hash) => self.shared.run(move |_, repo| {
                 let in_branch = repo.is_in_head(&hash).map_err(error_text);
                 Event::MarkedBaseChecked {
@@ -1044,63 +975,7 @@ impl Session {
                     .map_err(|error| format!("couldn't read {path}: {error}"));
                 Event::ConflictsLoaded { path, result }
             }),
-            Command::WriteFile { path, content } => self.shared.spawn(move |shared| {
-                let result = std::fs::write(shared.workdir().join(&path), content)
-                    .map_err(|error| format!("couldn't write {path}: {error}"));
-                Event::FileWritten(result)
-            }),
-            Command::MergeFile { path, strategy } => self.shared.run(move |_, repo| {
-                let result = repo
-                    .merge_file(path.as_bytes().as_bstr(), strategy)
-                    .map_err(error_text);
-                Event::ConflictResolved(result)
-            }),
-            Command::ResolveConflict { path, resolution } => self.shared.run(move |_, repo| {
-                let result = repo
-                    .resolve_whole(path.as_bstr(), resolution)
-                    .map_err(error_text);
-                Event::ConflictResolved(result)
-            }),
-            Command::Sync(op) => {
-                let ask = self.ask_for_credentials();
-                self.shared.spawn(move |shared| {
-                    let hooked =
-                        op.runs_pre_push_hook() && has_hook(&lock(&shared.repo), "pre-push");
-                    let fetch_all = lock(&shared.git).fetch_all;
-                    let result =
-                        shared.with_hook(hooked, || sync::sync(&shared.repo, &op, fetch_all, ask));
-                    Event::Synced { op, result }
-                });
-            }
             Command::AnswerCredential(credential) => answer(&self.credential_answer, credential),
-            Command::Stash { op, accepted } => self.shared.run(move |shared, repo| {
-                let started = || (shared.on_event)(Event::Started(op.action()));
-                let result = stash::change_stash(repo, &op, &accepted, started).map_err(error_text);
-                Event::StashDone { op, result }
-            }),
-            Command::Tag(op) => {
-                let terminal = self.ask_for_terminal();
-                self.shared.run(move |shared, repo| {
-                    let in_terminal = match &op {
-                        TagOp::Create { .. } => {
-                            rebase::signs_in_terminal(&shared.git(), || repo.signs_tags())
-                        }
-                        _ => Ok(false),
-                    };
-                    let result = match (&op, in_terminal) {
-                        (_, Err(error)) => Err(error_text(error)),
-                        (TagOp::Create { name, at, message }, Ok(true)) => {
-                            terminal(repo.create_tag_command(name, at.as_deref(), message))
-                        }
-                        _ => sync::change_tag(repo, &op).map_err(error_text),
-                    };
-                    Event::TagDone { op, result }
-                });
-            }
-            Command::Remote(op) => self.shared.run(move |_, repo| {
-                let result = sync::change_remote(repo, &op).map_err(error_text);
-                Event::RemoteDone { op, result }
-            }),
             #[cfg(feature = "pull-requests")]
             Command::LoadCachedPullRequests => self.shared.spawn(|shared| {
                 let cached = pull_requests::load_cached(
@@ -1213,11 +1088,6 @@ impl Session {
                 let id = pull_request.id;
                 Event::MarkedViewed { id, result }
             }),
-            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Command::SetGithubBaseRemote(remote) => self.shared.run(move |_, repo| {
-                let result = repo.set_github_base_remote(&remote).map_err(error_text);
-                Event::GithubBaseRemoteSet(result)
-            }),
             Command::SetDiffOptions {
                 context,
                 ignore_whitespace,
@@ -1227,25 +1097,7 @@ impl Session {
                 git.diff_context_size = context;
                 git.ignore_whitespace_in_diff_view = ignore_whitespace;
             }
-            Command::Commit(op) => {
-                let terminal = self.ask_for_terminal();
-                self.shared.run(move |shared, repo| {
-                    let result = match commits::commit_command(repo, &shared.git(), &op) {
-                        Ok((command, true)) => terminal(command),
-                        Ok((command, false)) => {
-                            let hooked = op.runs_pre_commit_hook() && has_hook(repo, "pre-commit");
-                            shared.with_hook(hooked, || command.run().map_err(error_text))
-                        }
-                        Err(error) => Err(error_text(error)),
-                    };
-                    Event::Committed { op, result }
-                });
-            }
             Command::TerminalFinished(result) => answer(&self.terminal_answer, result),
-            Command::Undo { step, redo } => self.shared.run(move |_, repo| {
-                let result = repo.take_undo_step(&step, redo).map_err(error_text);
-                Event::Undone { redo, result }
-            }),
             Command::LoadCommitMessage(hash) => self.shared.run(move |_, repo| {
                 let result = repo.commit_message(&hash).map_err(error_text);
                 Event::CommitMessageLoaded { hash, result }
@@ -1389,7 +1241,7 @@ impl Session {
                 Event::PullRequestsFetched(Err("Pull requests are disabled".into())),
             ),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Command::SetGithubBaseRemote(_)
+            Command::Change(Change::SetGithubBaseRemote(_))
                 if !(self.shared.capabilities.pull_requests
                     || self.shared.capabilities.reviews) =>
             {
@@ -1561,6 +1413,183 @@ impl Shared {
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
         std::thread::spawn(move || shared.tell(job(&shared)));
+    }
+
+    /// Makes `change`, asking `ask` for the credentials and `terminal` to run the command that it
+    /// needs, and gives the event that answers it.
+    fn change(
+        &self,
+        change: Change,
+        ask: impl FnMut(Credential) -> Option<String>,
+        terminal: impl FnOnce(GitCommand) -> Result<(), String>,
+    ) -> Event {
+        match change {
+            Change::Stage(files) => {
+                let repo = &lock(&self.repo);
+                let staged = staging::stage(repo, &self.git(), &files).map(|()| Vec::new());
+                Event::Staged(staged.map_err(error_text))
+            }
+            Change::StageEntities { renderer, stagings } => {
+                let repo = &lock(&self.repo);
+                let staged = staging::stage_entities(repo, &self.git(), renderer, &stagings);
+                Event::Staged(staged.map_err(error_text))
+            }
+            Change::ToggleStaged(shown) => {
+                let repo = &lock(&self.repo);
+                let started = |action| (self.on_event)(Event::Started(action));
+                let staged = staging::toggle_staged(repo, &self.git(), &shown, started);
+                Event::Staged(staged.map(|()| Vec::new()).map_err(error_text))
+            }
+            Change::StageAll => {
+                let repo = &lock(&self.repo);
+                Event::StagedAll(repo.stage_all().map_err(error_text))
+            }
+            Change::Discard { op, accepted } => {
+                let repo = &lock(&self.repo);
+                let started = || (self.on_event)(Event::Started(op.action()));
+                let result = staging::discard(repo, &self.git(), &op, &accepted, started);
+                Event::Discarded {
+                    result: result.map_err(error_text),
+                    op,
+                }
+            }
+            Change::Branch(op) => {
+                let repo = &lock(&self.repo);
+                Event::BranchDone {
+                    result: branches::change_branches(repo, &op),
+                    op,
+                }
+            }
+            Change::Checkout(Checkout {
+                op,
+                stashes,
+                accepted,
+            }) => {
+                let repo = &lock(&self.repo);
+                Event::BranchDone {
+                    result: branches::check_out(repo, &op, stashes, accepted),
+                    op,
+                }
+            }
+            Change::AddWorktree { path, base, branch } => {
+                let repo = &lock(&self.repo);
+                let result = repo.add_worktree(&path, &base, branch.as_deref());
+                Event::WorktreeAdded {
+                    result: result.map_err(error_text),
+                    path,
+                }
+            }
+            Change::Rebase { op, accepted } => {
+                let repo = &lock(&self.repo);
+                let git = self.git();
+                let started = || (self.on_event)(Event::Started(op.action()));
+                let in_terminal = match &op {
+                    RebaseOp::RewordHead { .. } => {
+                        rebase::signs_in_terminal(&git, || repo.signs_commits())
+                    }
+                    _ => Ok(false),
+                };
+                let result = match (&op, in_terminal) {
+                    (_, Err(error)) => Err(error.into()),
+                    (
+                        RebaseOp::RewordHead {
+                            summary,
+                            description,
+                            ..
+                        },
+                        Ok(true),
+                    ) => {
+                        started();
+                        let command = repo.reword_head_command(summary, description);
+                        terminal(command).map_err(RebaseFailure::Failed)
+                    }
+                    _ => match lock(&self.workflow).resume(&op) {
+                        Ok(resumed) => {
+                            let run = resumed.as_ref().unwrap_or(&op);
+                            rebase::rebase(repo, &git, run, &accepted, started)
+                        }
+                        Err(failure) => Err(failure),
+                    },
+                };
+                Event::Rebased { op, result }
+            }
+            Change::WriteFile { path, content } => {
+                let result = std::fs::write(self.workdir().join(&path), content)
+                    .map_err(|error| format!("couldn't write {path}: {error}"));
+                Event::FileWritten(result)
+            }
+            Change::MergeFile { path, strategy } => {
+                let repo = &lock(&self.repo);
+                let result = repo
+                    .merge_file(path.as_bytes().as_bstr(), strategy)
+                    .map_err(error_text);
+                Event::ConflictResolved(result)
+            }
+            Change::ResolveConflict { path, resolution } => {
+                let repo = &lock(&self.repo);
+                let result = repo
+                    .resolve_whole(path.as_bstr(), resolution)
+                    .map_err(error_text);
+                Event::ConflictResolved(result)
+            }
+            Change::Sync(op) => {
+                let hooked = op.runs_pre_push_hook() && has_hook(&lock(&self.repo), "pre-push");
+                let fetch_all = lock(&self.git).fetch_all;
+                let result = self.with_hook(hooked, || sync::sync(&self.repo, &op, fetch_all, ask));
+                Event::Synced { op, result }
+            }
+            Change::Stash { op, accepted } => {
+                let repo = &lock(&self.repo);
+                let started = || (self.on_event)(Event::Started(op.action()));
+                let result = stash::change_stash(repo, &op, &accepted, started).map_err(error_text);
+                Event::StashDone { op, result }
+            }
+            Change::Tag(op) => {
+                let repo = &lock(&self.repo);
+                let in_terminal = match &op {
+                    TagOp::Create { .. } => {
+                        rebase::signs_in_terminal(&self.git(), || repo.signs_tags())
+                    }
+                    _ => Ok(false),
+                };
+                let result = match (&op, in_terminal) {
+                    (_, Err(error)) => Err(error_text(error)),
+                    (TagOp::Create { name, at, message }, Ok(true)) => {
+                        terminal(repo.create_tag_command(name, at.as_deref(), message))
+                    }
+                    _ => sync::change_tag(repo, &op).map_err(error_text),
+                };
+                Event::TagDone { op, result }
+            }
+            Change::Remote(op) => {
+                let repo = &lock(&self.repo);
+                let result = sync::change_remote(repo, &op).map_err(error_text);
+                Event::RemoteDone { op, result }
+            }
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Change::SetGithubBaseRemote(remote) => {
+                let repo = &lock(&self.repo);
+                let result = repo.set_github_base_remote(&remote).map_err(error_text);
+                Event::GithubBaseRemoteSet(result)
+            }
+            Change::Commit(op) => {
+                let repo = &lock(&self.repo);
+                let result = match commits::commit_command(repo, &self.git(), &op) {
+                    Ok((command, true)) => terminal(command),
+                    Ok((command, false)) => {
+                        let hooked = op.runs_pre_commit_hook() && has_hook(repo, "pre-commit");
+                        self.with_hook(hooked, || command.run().map_err(error_text))
+                    }
+                    Err(error) => Err(error_text(error)),
+                };
+                Event::Committed { op, result }
+            }
+            Change::Undo { step, redo } => {
+                let repo = &lock(&self.repo);
+                let result = repo.take_undo_step(&step, redo).map_err(error_text);
+                Event::Undone { redo, result }
+            }
+        }
     }
 
     /// Starts `job`, with its files in `order` or else by path, unless a newer one took its place.
@@ -2068,7 +2097,7 @@ mod tests {
         let dir = repo_with_file("one\n", "one\ntwo\nthree\n")?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-        session.send(Command::Stage(unstaged_lines(&[2])));
+        session.send(Command::Change(Change::Stage(unstaged_lines(&[2]))));
 
         let staged = next(&mut events).await?;
         assert!(
@@ -2087,7 +2116,7 @@ mod tests {
         let files = refreshed(&mut events).await?.files;
 
         for (action, in_index) in [("Stage file", "two\n"), ("Unstage file", "one\n")] {
-            session.send(Command::ToggleStaged(files.clone()));
+            session.send(Command::Change(Change::ToggleStaged(files.clone())));
             let started = next(&mut events).await?;
             assert!(
                 matches!(started, Event::Started(started) if started == action),
@@ -2107,7 +2136,7 @@ mod tests {
         std::fs::write(dir.path().join("new"), "new\n")?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-        session.send(Command::StageAll);
+        session.send(Command::Change(Change::StageAll));
 
         let staged = next(&mut events).await?;
         assert!(matches!(staged, Event::StagedAll(Ok(()))), "{staged:?}");
@@ -2127,10 +2156,10 @@ mod tests {
             ask: true,
         };
 
-        session.send(Command::Discard {
+        session.send(Command::Change(Change::Discard {
             op: op.clone(),
             accepted: Vec::new(),
-        });
+        }));
         let Event::Discarded {
             result: Ok(losses), ..
         } = next(&mut events).await?
@@ -2143,10 +2172,10 @@ mod tests {
             "one\ntwo\n"
         );
 
-        session.send(Command::Discard {
+        session.send(Command::Change(Change::Discard {
             op: op.clone(),
             accepted: losses,
-        });
+        }));
         let started = next(&mut events).await?;
         assert!(
             matches!(started, Event::Started("Apply patch")),
@@ -2185,18 +2214,22 @@ mod tests {
         let dir = repo_with_commits(1)?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-        session.send(Command::Branch(BranchOp::Create {
+        session.send(Command::Change(Change::Branch(BranchOp::Create {
             name: "topic".into(),
             base: None,
-        }));
+        })));
         assert_eq!(branch_done(&mut events).await?, Ok(()));
         assert_eq!(head(&dir)?, "topic");
 
-        session.send(Command::Branch(BranchOp::Checkout("main".into())));
+        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+            "main".into(),
+        ))));
         assert_eq!(branch_done(&mut events).await?, Ok(()));
         assert_eq!(head(&dir)?, "main");
 
-        session.send(Command::Branch(BranchOp::Checkout("gone".into())));
+        session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+            "gone".into(),
+        ))));
         assert_eq!(
             branch_done(&mut events).await?,
             Err(BranchFailure::NotFound)
@@ -2211,11 +2244,11 @@ mod tests {
         std::fs::write(dir.path().join("file1"), "two\n")?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-        session.send(Command::Checkout(Checkout {
+        session.send(Command::Change(Change::Checkout(Checkout {
             op: BranchOp::Checkout("topic".into()),
             stashes: true,
             accepted: Vec::new(),
-        }));
+        })));
 
         assert_eq!(branch_done(&mut events).await?, Ok(()));
         assert_eq!(head(&dir)?, "topic");
@@ -2230,11 +2263,11 @@ mod tests {
         let path = worktree.path().join("added").to_string_lossy().into_owned();
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-        session.send(Command::AddWorktree {
+        session.send(Command::Change(Change::AddWorktree {
             path: path.clone(),
             base: "main".into(),
             branch: Some("added".into()),
-        });
+        }));
 
         match next(&mut events).await? {
             Event::WorktreeAdded {
@@ -2325,10 +2358,10 @@ mod tests {
             branch: "topic".into(),
             variant: poorgit_git::MergeVariant::FastForward,
         };
-        session.send(Command::Rebase {
+        session.send(Command::Change(Change::Rebase {
             op: op.clone(),
             accepted: Vec::new(),
-        });
+        }));
         let losses = match next(&mut events).await? {
             Event::Rebased {
                 op: done,
@@ -2341,10 +2374,10 @@ mod tests {
         };
         assert_eq!(losses, [DiscardLoss::Ignored(vec!["ignored".into()])]);
 
-        session.send(Command::Rebase {
+        session.send(Command::Change(Change::Rebase {
             op: op.clone(),
             accepted: losses,
-        });
+        }));
         assert!(matches!(next(&mut events).await?, Event::Started("Merge")));
         assert!(matches!(
             next(&mut events).await?,
@@ -2428,10 +2461,10 @@ mod tests {
 
         // Still conflicted, as the refresh after it would stage a file with no markers left.
         let content = format!("edited\n{text}");
-        session.send(Command::WriteFile {
+        session.send(Command::Change(Change::WriteFile {
             path: "file1".into(),
             content: content.clone(),
-        });
+        }));
         assert!(matches!(
             next(&mut events).await?,
             Event::FileWritten(Ok(()))
@@ -2439,10 +2472,10 @@ mod tests {
         refreshed(&mut events).await?;
         assert_eq!(std::fs::read_to_string(dir.path().join("file1"))?, content);
 
-        session.send(Command::MergeFile {
+        session.send(Command::Change(Change::MergeFile {
             path: "file1".into(),
             strategy: MergeStrategy::Ours,
-        });
+        }));
         assert!(matches!(
             next(&mut events).await?,
             Event::ConflictResolved(Ok(()))
@@ -2472,13 +2505,13 @@ mod tests {
         std::fs::write(dir.path().join("file1"), "ours\n")?;
         git(dir.path(), &["commit", "-q", "-am", "ours"])?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(Command::Rebase {
+        session.send(Command::Change(Change::Rebase {
             op: RebaseOp::Merge {
                 branch: "topic".into(),
                 variant: poorgit_git::MergeVariant::Regular,
             },
             accepted: Vec::new(),
-        });
+        }));
         assert!(matches!(next(&mut events).await?, Event::Started("Merge")));
         assert!(matches!(
             next(&mut events).await?,
@@ -2509,14 +2542,14 @@ mod tests {
         git(dir.path(), &["commit", "-q", "-am", "theirs"])?;
         git(dir.path(), &["switch", "-q", "main"])?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(Command::Rebase {
+        session.send(Command::Change(Change::Rebase {
             op: RebaseOp::SquashMerge {
                 branch: "topic".into(),
                 message: "squashed".into(),
                 commit: false,
             },
             accepted: Vec::new(),
-        });
+        }));
         assert!(matches!(next(&mut events).await?, Event::Started(_)));
         assert!(matches!(
             next(&mut events).await?,
@@ -2525,14 +2558,14 @@ mod tests {
         let snapshot = refreshed(&mut events).await?;
         assert_eq!(snapshot.operation, Some(Operation::SquashMerge));
 
-        session.send(Command::Discard {
+        session.send(Command::Change(Change::Discard {
             op: DiscardOp::Files {
                 discards: poorgit_git::Discards::All,
                 files: snapshot.files.clone(),
                 directories: Vec::new(),
             },
             accepted: Vec::new(),
-        });
+        }));
         assert!(matches!(next(&mut events).await?, Event::Started(_)));
         assert!(matches!(
             next(&mut events).await?,
@@ -2786,7 +2819,7 @@ mod tests {
                 branch: "main".into(),
             }),
         };
-        session.send(Command::Sync(push.clone()));
+        session.send(Command::Change(Change::Sync(push.clone())));
 
         #[cfg(unix)]
         {
@@ -2805,7 +2838,7 @@ mod tests {
         }
         refreshed(&mut events).await?;
 
-        session.send(Command::Sync(SyncOp::Fetch));
+        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
         match next(&mut events).await? {
             Event::Synced { op, result } => {
                 assert_eq!(op, SyncOp::Fetch);
@@ -2827,10 +2860,10 @@ mod tests {
             kind: poorgit_git::StashKind::Tracked,
             message: "wip".into(),
         };
-        session.send(Command::Stash {
+        session.send(Command::Change(Change::Stash {
             op: push.clone(),
             accepted: Vec::new(),
-        });
+        }));
         assert!(matches!(
             next(&mut events).await?,
             Event::Started("Stash all changes")
@@ -2848,10 +2881,10 @@ mod tests {
             .trim()
             .to_owned();
         let apply = StashOp::Apply(hash);
-        session.send(Command::Stash {
+        session.send(Command::Change(Change::Stash {
             op: apply.clone(),
             accepted: Vec::new(),
-        });
+        }));
         let losses = match next(&mut events).await? {
             Event::StashDone {
                 op,
@@ -2864,10 +2897,10 @@ mod tests {
         };
         assert_eq!(losses, [DiscardLoss::Ignored(vec!["ignored".into()])]);
 
-        session.send(Command::Stash {
+        session.send(Command::Change(Change::Stash {
             op: apply.clone(),
             accepted: losses,
-        });
+        }));
         assert!(matches!(
             next(&mut events).await?,
             Event::Started("Apply stash")
@@ -2894,7 +2927,7 @@ mod tests {
             at: None,
             message: String::new(),
         };
-        session.send(Command::Tag(create.clone()));
+        session.send(Command::Change(Change::Tag(create.clone())));
         assert!(matches!(
             next(&mut events).await?,
             Event::TagDone { op, result: Ok(()) } if op == create
@@ -2903,7 +2936,7 @@ mod tests {
         refreshed(&mut events).await?;
 
         let delete = TagOp::Delete("v1.0".into());
-        session.send(Command::Tag(delete.clone()));
+        session.send(Command::Change(Change::Tag(delete.clone())));
         assert!(matches!(
             next(&mut events).await?,
             Event::TagDone { op, result: Ok(()) } if op == delete
@@ -2921,7 +2954,7 @@ mod tests {
             name: "origin".into(),
             url: "https://example.com/one.git".into(),
         };
-        session.send(Command::Remote(add.clone()));
+        session.send(Command::Change(Change::Remote(add.clone())));
         assert!(matches!(
             next(&mut events).await?,
             Event::RemoteDone { op, result: Ok(()) } if op == add
@@ -2937,7 +2970,7 @@ mod tests {
             new_name: "upstream".into(),
             url: "https://example.com/two.git".into(),
         };
-        session.send(Command::Remote(edit.clone()));
+        session.send(Command::Change(Change::Remote(edit.clone())));
         assert!(matches!(
             next(&mut events).await?,
             Event::RemoteDone { op, result: Ok(()) } if op == edit
@@ -2949,7 +2982,7 @@ mod tests {
         );
 
         let remove = RemoteOp::Remove("upstream".into());
-        session.send(Command::Remote(remove.clone()));
+        session.send(Command::Change(Change::Remote(remove.clone())));
         assert!(matches!(
             next(&mut events).await?,
             Event::RemoteDone { op, result: Ok(()) } if op == remove
@@ -3126,7 +3159,9 @@ mod tests {
             Event::PullRequestsFetched(Ok(Fetched::AskBase(remotes))) if remotes.len() == 2
         ));
 
-        session.send(Command::SetGithubBaseRemote("origin".into()));
+        session.send(Command::Change(Change::SetGithubBaseRemote(
+            "origin".into(),
+        )));
         assert!(matches!(
             next(&mut events).await?,
             Event::GithubBaseRemoteSet(Ok(()))
@@ -3412,7 +3447,7 @@ mod tests {
             description: String::new(),
             skip_hooks: false,
         };
-        session.send(Command::Commit(commit.clone()));
+        session.send(Command::Change(Change::Commit(commit.clone())));
         assert!(matches!(
             next(&mut events).await?,
             Event::Committed { op, result: Ok(()) } if op == commit
@@ -3423,7 +3458,7 @@ mod tests {
             "update file1"
         );
 
-        session.send(Command::Commit(CommitOp::InEditor));
+        session.send(Command::Change(Change::Commit(CommitOp::InEditor)));
         assert!(matches!(
             next(&mut events).await?,
             Event::TerminalRequested(_)
@@ -3444,7 +3479,7 @@ mod tests {
             at: None,
             message: String::new(),
         };
-        session.send(Command::Tag(tag.clone()));
+        session.send(Command::Change(Change::Tag(tag.clone())));
         assert!(matches!(
             next(&mut events).await?,
             Event::TerminalRequested(_)
@@ -3463,10 +3498,10 @@ mod tests {
             summary: "reworded".into(),
             description: String::new(),
         };
-        session.send(Command::Rebase {
+        session.send(Command::Change(Change::Rebase {
             op: reword.clone(),
             accepted: Vec::new(),
-        });
+        }));
         assert!(matches!(next(&mut events).await?, Event::Started(_)));
         assert!(matches!(
             next(&mut events).await?,
@@ -3559,10 +3594,10 @@ mod tests {
             Event::PatchBuilt(Ok(text)) if text.contains("file1")
         ));
 
-        session.send(Command::Undo {
+        session.send(Command::Change(Change::Undo {
             step: undo::Step::SoftReset(parent.clone()),
             redo: false,
-        });
+        }));
         assert!(matches!(
             next(&mut events).await?,
             Event::Undone {

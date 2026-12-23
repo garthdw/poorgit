@@ -905,7 +905,7 @@ mod tests {
     use std::time::Instant;
 
     use poorgit_core::{
-        BranchFailure, BranchOp, Checkout, CommitOp, DiffRequest, RebaseOp, Source,
+        BranchFailure, BranchOp, Change, Checkout, CommitOp, DiffRequest, RebaseOp, Source,
     };
     use poorgit_git::test_support::{git, repo_with};
     use poorgit_git::{DiffSide, DiscardLoss, MergeVariant, Operation, OperationStep};
@@ -967,7 +967,9 @@ mod tests {
             None,
         );
         // Holds the session's repository lock until TerminalFinished arrives.
-        runner.run(Effect::Core(Command::Commit(CommitOp::InEditor)));
+        runner.run(Effect::Core(Command::Change(Change::Commit(
+            CommitOp::InEditor,
+        ))));
         let asked = runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(5), terminal_requests.recv()).await
         });
@@ -1140,10 +1142,10 @@ mod tests {
         let (channel, mut messages) = mpsc::unbounded_channel();
         let mut runner = runner_sending(Repo::open(stopped.dir.path())?, channel);
         let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        let mut effects = vec![Effect::Core(Command::Rebase {
+        let mut effects = vec![Effect::Core(Command::Change(Change::Rebase {
             op,
             accepted: Vec::new(),
-        })];
+        }))];
         let mut asked = Vec::new();
         let mut resolved = false;
         loop {
@@ -1230,15 +1232,15 @@ mod tests {
         let checkout = BranchOp::Checkout("topic".into());
         let ignored = DiscardLoss::Ignored(vec!["local.conf".into()]);
         let answered = |stashes| {
-            Effect::Core(Command::Checkout(Checkout {
+            Effect::Core(Command::Change(Change::Checkout(Checkout {
                 op: checkout.clone(),
                 stashes,
                 accepted: vec![ignored.clone()],
-            }))
+            })))
         };
         for (effect, expected) in [
             (
-                Effect::Core(Command::Branch(checkout.clone())),
+                Effect::Core(Command::Change(Change::Branch(checkout.clone()))),
                 Err(BranchFailure::Losing(vec![ignored.clone()])),
             ),
             (
