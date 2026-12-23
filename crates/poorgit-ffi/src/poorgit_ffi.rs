@@ -1766,7 +1766,6 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Err(error), ..
         } => Some(FfiEvent::Failed { message: error }),
         Event::ConflictsResolved(_)
-        | Event::Fetched
         | Event::QueueChanged(_)
         | Event::Discarded { .. }
         | Event::WorktreeAdded { .. }

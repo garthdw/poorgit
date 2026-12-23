@@ -16,6 +16,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | Command | Event |
 | --- | --- |
 | `Refresh` | `Refreshed`, with the `Snapshot` read, or why it couldn't be read; a refresh asked for while another waits to start joins it |
+| `RefreshAll` | As `Refresh`, and fetches the branches' pull requests again |
 | `LoadAllCommits` | `Refreshed`; every refresh after it reads every commit, rather than the first `COMMIT_LIMIT` |
 | `Change` | The event for [what it changes](#changes) |
 | `LoadBranchCommits` | `BranchCommitsLoaded`, giving back `reload`, which says whether the frontend is refreshing what it shows |
@@ -26,8 +27,6 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `FindUnstaged` | `UnstagedFound`, with the unstaged files to stage before continuing |
 | `LoadConflicts` | `ConflictsLoaded`, reading a conflicted file in the working tree |
 | `AnswerCredential` | Delivers the answer to the latest `CredentialRequested` |
-| `LoadCachedPullRequests` | `PullRequestsCached`, reading pull requests cached by an earlier run |
-| `FetchPullRequests` | `PullRequestsFetched`, fetching the branches' pull requests from their forge and caching them |
 | `LoadReviews` | `ReviewsLoaded`, listing the open pull requests to review, of the remotes the repository has then |
 | `FetchReviewCommits` | `ReviewCommitsFetched`, fetching a pull request's commits and finding their merge base, with `CredentialRequested` if needed |
 | `LoadReviewThreads` | `ReviewThreadsLoaded`, reading the threads and remarks on a pull request |
@@ -149,7 +148,7 @@ The `Rebased` that answers a frontend's command names the op it sent, even where
 A session works on the tokio runtime it was opened on, as its settings say:
 
 - With `git.autoRefresh`, it refreshes every `refresher.refreshInterval` seconds.
-- With `git.autoFetch`, it fetches every `refresher.fetchInterval` seconds, without asking for credentials, as lazygit's background fetch does. It then says `Fetched`, and refreshes. The TUI fetches pull requests again on `Fetched`, as after a fetch asked for.
+- With `git.autoFetch`, it fetches every `refresher.fetchInterval` seconds, without asking for credentials, as lazygit's background fetch does. It then refreshes, and fetches the branches' pull requests again, as after a fetch asked for.
 
 The first fetch is at once, unless `FetchTimes` says that the working tree was fetched within the interval, in which case it comes an interval after that fetch. The TUI shares one `FetchTimes` between the sessions it opens, so that going into a submodule and back doesn't fetch the repository again. The fetch runs on a thread of its own, which quitting doesn't wait for.
 
@@ -160,6 +159,10 @@ Dropping a session stops its timers and renders, even one waiting to read more r
 ## What can't be done
 
 `rules` says why something can't be done to a commit or a branch, such as squashing a merge or fast-forwarding a branch with no upstream. A frontend asks to leave the action out, or to say why. The functions only look at what a `Snapshot` has, so they can be asked for every frame. What depends on a frontend's own selection, focus or open tab stays with it (`App::refusal` in the TUI).
+
+## Pull requests of the branches
+
+After a refresh, the session finds the branches' pull requests and tells the frontend of them with `PullRequestsFound` whenever they have changed: first those an earlier run cached, then those it fetches. `pull_requests::Tracker` says [when it fetches](pull-requests.md#githubs-pull-requests). `BaseRemoteNeeded` asks, once a session, which remote they go into. A frontend that doesn't show them turns the `pull_requests` feature off, for nothing to be fetched.
 
 ## Choices
 

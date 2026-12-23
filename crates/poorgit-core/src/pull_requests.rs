@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use poorgit_diff::Kind;
@@ -18,19 +19,19 @@ use crate::lock;
 /// What a fetch asks for: the newest pull requests from each of `branches`, by their names on
 /// their remotes, into one of `remotes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fetch {
-    pub remotes: Vec<HostedRemote>,
-    pub branches: Vec<String>,
+pub(crate) struct Fetch {
+    remotes: Vec<HostedRemote>,
+    branches: Vec<String>,
 }
 
 /// Reads the pull requests an earlier run cached for `workdir`, if `cache` is given.
-pub fn load_cached(workdir: &Path, cache: Option<&Cache>) -> Result<Vec<PullRequest>> {
+pub(crate) fn load_cached(workdir: &Path, cache: Option<&Cache>) -> Result<Vec<PullRequest>> {
     cache.map_or(Ok(Vec::new()), |cache| cache.load(workdir))
 }
 
 /// Fetches the pull requests `fetch` asks for from the base remote's forge, saving them to
 /// `cache` for `workdir` and logging any cache error.
-pub fn fetch(
+pub(crate) fn fetch(
     repo: &Mutex<Repo>,
     workdir: &Path,
     forges: &Forges,
@@ -54,14 +55,14 @@ pub fn fetch(
 
 /// What the branches' pull requests follow from: each local branch's upstream, as its name,
 /// its remote and its name there, and the remotes' URLs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Basis {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Basis {
     upstreams: Vec<(String, String, String)>,
     remotes: Vec<(String, String)>,
 }
 
 impl Basis {
-    fn of(branches: &[Branch], remotes: &[Remote]) -> Self {
+    pub fn of(branches: &[Branch], remotes: &[Remote]) -> Self {
         Self {
             upstreams: branches
                 .iter()
@@ -79,6 +80,12 @@ impl Basis {
                 .map(|remote| (remote.name.clone(), remote.url.clone()))
                 .collect(),
         }
+    }
+
+    /// The remotes, by name and URL.
+    fn remotes(&self) -> impl Iterator<Item = (&str, &str)> {
+        let remotes = self.remotes.iter();
+        remotes.map(|(name, url)| (name.as_str(), url.as_str()))
     }
 }
 
@@ -130,27 +137,20 @@ pub fn pull_request_line(kind: &Kind) -> Option<DiffLine> {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct PullRequests {
-    fetched: Vec<PullRequest>,
-    by_branch: HashMap<String, PullRequest>,
-    /// What the last fetch asked for, to fetch again once it changes.
-    fetched_for: Option<Basis>,
-    /// Whether to fetch at the next refresh whatever it reads, as lazygit does after a fetch,
-    /// pull or push, and on a refresh asked for.
-    wanted: bool,
-    in_flight: bool,
-    /// Whether a fetch has answered, after which the cache, if it is read later, is stale.
-    answered: bool,
-    /// Whether the user has been asked which remote pull requests go into, which is asked once
-    /// a session, as lazygit asks.
-    asked_for_base: bool,
+/// The pull requests of the local branches, by their names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullRequests(HashMap<String, PullRequest>);
+
+impl FromIterator<(String, PullRequest)> for PullRequests {
+    fn from_iter<T: IntoIterator<Item = (String, PullRequest)>>(by_branch: T) -> Self {
+        Self(by_branch.into_iter().collect())
+    }
 }
 
 impl PullRequests {
     /// The pull request local branch `branch` is the head of.
     pub fn of(&self, branch: &str) -> Option<&PullRequest> {
-        self.by_branch.get(branch)
+        self.0.get(branch)
     }
 
     /// The pull request to show for local branch `branch`, unless it is one of `main_branches`
@@ -165,7 +165,7 @@ impl PullRequests {
     /// Whether any branch is the head of a pull request, shown or not, which gives every branch's
     /// line a column for one, as in lazygit.
     pub fn any(&self) -> bool {
-        !self.by_branch.is_empty()
+        !self.0.is_empty()
     }
 
     /// lazygit's `pullRequestDiff`: which branch's pull request would show the diff of
@@ -218,109 +218,103 @@ impl PullRequests {
             base: base.map(String::as_str),
         })
     }
+}
 
-    /// Fetches again at the next refresh, even if no branch's upstream has changed.
-    pub fn want(&mut self) {
-        self.wanted = true;
+/// When a session fetches the pull requests, and those it has found.
+#[derive(Debug, Default)]
+pub(crate) struct Tracker {
+    found: Vec<PullRequest>,
+    /// What the last refresh read, if any has.
+    basis: Option<Basis>,
+    /// What the last fetch asked for, to fetch again once it changes.
+    fetched_for: Option<Basis>,
+    in_flight: bool,
+    /// Whether the user has been asked which remote pull requests go into, which is asked once
+    /// a session, as lazygit asks.
+    asked_for_base: bool,
+    /// What the frontend was last told.
+    told: PullRequests,
+}
+
+impl Tracker {
+    /// Whether no refresh has read anything yet, for the cache to be read first.
+    pub fn is_new(&self) -> bool {
+        self.basis.is_none()
     }
 
-    /// The fetch for the branches and remotes a refresh read, unless one is under way or the
-    /// last was for the same. The pull requests are matched to them again either way.
+    /// Takes the pull requests cached by an earlier run.
+    pub fn cached(&mut self, pull_requests: Vec<PullRequest>) {
+        self.found = pull_requests;
+    }
+
+    /// The fetch for what a refresh read, unless one is under way or the last was for the same.
+    /// lazygit fetches whatever a refresh reads after a fetch, pull or push, and on a refresh asked
+    /// for, for which `wanted` is set. It is left so until a fetch starts.
     pub fn refreshed(
         &mut self,
-        branches: &[Branch],
-        remotes: &[Remote],
+        basis: Basis,
+        wanted: &AtomicBool,
         forges: &Forges,
         services: &BTreeMap<String, String>,
-    ) -> Result<Option<Fetch>, String> {
-        self.match_branches(branches, remotes)?;
-        let basis = Basis::of(branches, remotes);
-        if self.in_flight || !self.wanted && self.fetched_for.as_ref() == Some(&basis) {
-            return Ok(None);
+    ) -> Option<Fetch> {
+        let basis = self.basis.insert(basis);
+        if self.in_flight
+            || !wanted.swap(false, Ordering::Relaxed) && self.fetched_for.as_ref() == Some(basis)
+        {
+            return None;
         }
-        let fetch = Fetch {
-            remotes: forges.remotes(
-                remotes
-                    .iter()
-                    .map(|remote| (remote.name.as_str(), remote.url.as_str())),
-                services,
-            ),
+        self.fetched_for = Some(basis.clone());
+        self.in_flight = true;
+        Some(Fetch {
+            remotes: forges.remotes(basis.remotes(), services),
             branches: basis
                 .upstreams
                 .iter()
                 .map(|(_, _, remote_branch)| remote_branch.clone())
                 .collect(),
-        };
-        self.fetched_for = Some(basis);
-        self.wanted = false;
-        self.in_flight = true;
-        Ok(Some(fetch))
+        })
     }
 
     /// Takes what a fetch found, giving the remotes to ask the user to choose from if it found
     /// no base remote.
+    ///
+    /// After one that failed, the next one asked for tries again, not the next refresh, which comes
+    /// every few seconds and would fill the command log while the network is down.
     pub fn fetched(
         &mut self,
-        fetched: Fetched<Vec<PullRequest>>,
-        branches: &[Branch],
-        remotes: &[Remote],
-    ) -> Result<Option<Vec<HostedRemote>>, String> {
+        fetched: Result<Fetched<Vec<PullRequest>>>,
+    ) -> Result<Option<Vec<HostedRemote>>> {
         self.in_flight = false;
-        self.answered = true;
-        let ask = match fetched {
-            Fetched::Found(pull_requests) => {
-                self.fetched = pull_requests;
-                None
-            }
-            Fetched::NoRemotes => {
-                self.fetched.clear();
-                None
-            }
+        let (found, ask) = match fetched? {
+            Fetched::Found(pull_requests) => (pull_requests, None),
+            Fetched::NoRemotes => (Vec::new(), None),
             Fetched::AskBase(remotes) => {
-                self.fetched.clear();
-                (!std::mem::replace(&mut self.asked_for_base, true)).then_some(remotes)
+                let asked = std::mem::replace(&mut self.asked_for_base, true);
+                (Vec::new(), (!asked).then_some(remotes))
             }
         };
-        self.match_branches(branches, remotes)?;
+        self.found = found;
         Ok(ask)
     }
 
-    /// The fetch failed. The next one asked for tries again, not the next refresh, which comes
-    /// every few seconds and would fill the command log while the network is down.
-    pub fn failed(&mut self) {
-        self.in_flight = false;
-    }
-
-    /// Takes the pull requests cached by an earlier run, unless a fetch has answered since.
-    pub fn cached(
-        &mut self,
-        pull_requests: Vec<PullRequest>,
-        branches: &[Branch],
-        remotes: &[Remote],
-    ) -> Result<(), String> {
-        if self.answered {
-            return Ok(());
-        }
-        self.fetched = pull_requests;
-        self.match_branches(branches, remotes)
-    }
-
-    fn match_branches(&mut self, branches: &[Branch], remotes: &[Remote]) -> Result<(), String> {
-        let tracking = branches.iter().filter_map(|branch| {
-            let upstream = branch.upstream.as_ref().filter(|up| !up.is_local())?;
-            Some(Tracking {
-                branch: &branch.name,
-                remote: &upstream.remote,
-                remote_branch: &upstream.branch,
-            })
+    /// The branches' pull requests, if they aren't what this last gave.
+    pub fn news(&mut self) -> Result<Option<PullRequests>> {
+        let Some(basis) = &self.basis else {
+            return Ok(None);
+        };
+        let upstreams = basis.upstreams.iter();
+        let tracking = upstreams.map(|(branch, remote, remote_branch)| Tracking {
+            branch,
+            remote,
+            remote_branch,
         });
-        let remotes: Vec<_> = remotes
-            .iter()
-            .map(|remote| (remote.name.as_str(), remote.url.as_str()))
-            .collect();
-        self.by_branch = pull_request::by_branch(&self.fetched, tracking, &remotes)
-            .map_err(|error| format!("{error:#}"))?;
-        Ok(())
+        let remotes: Vec<_> = basis.remotes().collect();
+        let matched = PullRequests(pull_request::by_branch(&self.found, tracking, &remotes)?);
+        if matched == self.told {
+            return Ok(None);
+        }
+        self.told.clone_from(&matched);
+        Ok(Some(matched))
     }
 }
 
@@ -365,6 +359,85 @@ mod tests {
             url: String::new(),
             provider: poorgit_hosting::Provider::GitHub,
         }
+    }
+
+    /// What a refresh reads of `branches`, each tracking the branch of its name on `origin`.
+    fn basis(branches: &[&str]) -> Basis {
+        let upstream = |&name: &&str| (name.into(), "origin".into(), name.into());
+        Basis {
+            upstreams: branches.iter().map(upstream).collect(),
+            remotes: vec![("origin".into(), "git@github.com:owner/repo.git".into())],
+        }
+    }
+
+    /// The branches that the fetch after a refresh asks for, if there is one.
+    fn refresh(
+        tracker: &mut Tracker,
+        branches: &[&str],
+        wanted: &AtomicBool,
+    ) -> Option<Vec<String>> {
+        let services = BTreeMap::new();
+        let fetch = tracker.refreshed(basis(branches), wanted, &Forges::default(), &services)?;
+        let remotes: Vec<_> = fetch.remotes.iter().map(|remote| &remote.name).collect();
+        assert_eq!(remotes, ["origin"]);
+        Some(fetch.branches)
+    }
+
+    #[test]
+    fn fetches_once_the_branches_are_read_and_again_once_their_upstreams_change() -> Result<()> {
+        let mut tracker = Tracker::default();
+        let wanted = AtomicBool::new(false);
+        let both = Some(vec!["main".into(), "topic".into()]);
+        assert_eq!(refresh(&mut tracker, &["main", "topic"], &wanted), both);
+        assert_eq!(refresh(&mut tracker, &["main"], &wanted), None, "under way");
+        tracker.fetched(Ok(Fetched::Found(vec![pull_request("topic")])))?;
+        let main = Some(vec!["main".into()]);
+        assert_eq!(refresh(&mut tracker, &["main"], &wanted), main);
+        tracker.fetched(Ok(Fetched::NoRemotes))?;
+        assert_eq!(refresh(&mut tracker, &["main"], &wanted), None);
+        Ok(())
+    }
+
+    #[test]
+    fn fetches_again_when_wanted_even_after_failing() -> Result<()> {
+        let mut tracker = Tracker::default();
+        let wanted = AtomicBool::new(false);
+        assert!(refresh(&mut tracker, &["main"], &wanted).is_some());
+        wanted.store(true, Ordering::Relaxed);
+        assert_eq!(refresh(&mut tracker, &["main"], &wanted), None, "under way");
+        assert!(tracker.fetched(Err(anyhow::anyhow!("no network"))).is_err());
+        assert!(refresh(&mut tracker, &["main"], &wanted).is_some());
+        assert!(tracker.fetched(Err(anyhow::anyhow!("no network"))).is_err());
+        assert_eq!(refresh(&mut tracker, &["main"], &wanted), None);
+        Ok(())
+    }
+
+    #[test]
+    fn tells_of_a_branchs_pull_request_only_when_it_changes() -> Result<()> {
+        let mut tracker = Tracker::default();
+        let wanted = AtomicBool::new(false);
+        let topic = || pull_request("topic");
+        let of_topic: PullRequests = [("topic".into(), topic())].into_iter().collect();
+        tracker.cached(vec![topic()]);
+        assert_eq!(tracker.news()?, None, "of no branch yet");
+        refresh(&mut tracker, &["topic"], &wanted);
+        assert_eq!(tracker.news()?, Some(of_topic.clone()), "the cached one");
+        tracker.fetched(Ok(Fetched::Found(vec![topic()])))?;
+        assert_eq!(tracker.news()?, None, "the same one");
+        refresh(&mut tracker, &["main"], &wanted);
+        assert_eq!(tracker.news()?, Some(PullRequests::default()));
+        refresh(&mut tracker, &["topic"], &wanted);
+        assert_eq!(tracker.news()?, Some(of_topic), "without another fetch");
+        Ok(())
+    }
+
+    #[test]
+    fn asks_once_which_remote_pull_requests_go_into() -> Result<()> {
+        let mut tracker = Tracker::default();
+        let ask = || Ok(Fetched::AskBase(Vec::new()));
+        assert_eq!(tracker.fetched(ask())?, Some(Vec::new()));
+        assert_eq!(tracker.fetched(ask())?, None);
+        Ok(())
     }
 
     /// lazygit's `TestGithubCommitRange`.
@@ -418,12 +491,10 @@ mod tests {
             branch("no-pull-request", "upper-1"),
             branch("merged-feature", "merged"),
         ];
-        let with = PullRequests {
-            by_branch: ["upper", "lower", "merged-feature"]
-                .map(|name| (name.to_owned(), pull_request(name)))
-                .into(),
-            ..PullRequests::default()
-        };
+        let with: PullRequests = ["upper", "lower", "merged-feature"]
+            .map(|name| (name.to_owned(), pull_request(name)))
+            .into_iter()
+            .collect();
         let without = PullRequests::default();
         /// A case's name, the commits listed, the range shown and the pull requests, then the
         /// branch the diff is of, whether it spans branches, its commits and its base, if any.
