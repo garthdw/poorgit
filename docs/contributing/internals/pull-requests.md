@@ -74,7 +74,7 @@ GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DI
 
 `branches.nextUnviewedFile` (`u`) goes through the files in the order they are shown, from the selected one and round again. The order doesn't change as files are viewed.
 
-`universal.select` in the diff of a file marks that file and does the same from there. The file is the one that the diff on screen has at the selection, not the one selected in the list, whose diff may still be rendering: pressing the key again before that shows doesn't mark a file unseen.
+`universal.select` marks the files selected in the list, or the one that the diff has at the selection, and then goes to the next in the same way. If they are all viewed it takes the marks off, and stays. In the diff, it does nothing while another file's diff is rendering: pressing the key again before that shows neither marks a file unseen nor takes the last mark off.
 
 ## Reviewing
 

@@ -109,29 +109,23 @@ impl Files {
 
     /// Marks the selected files as viewed, or if they all are, as not, and gives those to mark on
     /// the hosting service too, or why there are none.
-    pub fn toggle_viewed(&mut self) -> Result<Marked, &'static str> {
-        let states = self.viewed.as_ref().ok_or(LOADING)?;
+    pub fn toggle_selected(&mut self) -> Result<Marked, &'static str> {
         let nodes = self.tree.nodes(self.list.selected_range());
-        let (already, yet): (Vec<_>, Vec<_>) = nodes
+        let paths = nodes.into_iter().flat_map(Node::files);
+        self.toggle_viewed(paths.map(|file| file.path.to_string()).collect())
+    }
+
+    /// Marks the files at `paths` as `toggle_selected` does.
+    pub fn toggle_viewed(&mut self, paths: Vec<String>) -> Result<Marked, &'static str> {
+        let states = self.viewed.as_ref().ok_or(LOADING)?;
+        let (already, yet): (Vec<_>, Vec<_>) = paths
             .into_iter()
-            .flat_map(Node::files)
-            .map(|file| file.path.to_string())
             .filter(|path| states.contains_key(path))
             .partition(|path| states[path] == ViewedState::Viewed);
         if yet.is_empty() {
             self.mark(already, false)
         } else {
             self.mark(yet, true)
-        }
-    }
-
-    /// Marks the file at `path` as viewed, and gives it to mark on the hosting service too, unless
-    /// it is already, or says why it can't be.
-    pub fn mark_viewed(&mut self, path: &str) -> Result<Option<Marked>, &'static str> {
-        match self.viewed.as_ref().ok_or(LOADING)?.get(path) {
-            None => Err(UNLISTED),
-            Some(ViewedState::Viewed) => Ok(None),
-            Some(_) => self.mark(vec![path.to_owned()], true).map(Some),
         }
     }
 
