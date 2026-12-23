@@ -291,6 +291,67 @@ pub enum Change {
     Undo { step: undo::Step, redo: bool },
 }
 
+impl Change {
+    /// What it does, worded as lazygit's `Actions` word it.
+    pub fn action(&self) -> &'static str {
+        match self {
+            // Lines of a diff, staged or unstaged, as lazygit's staging logs them.
+            Self::Stage(_) | Self::StageEntities { .. } => "Apply patch",
+            Self::ToggleStaged(_) => "Stage or unstage files",
+            Self::StageAll => "Stage all files",
+            Self::Discard { op, .. } => op.action(),
+            Self::Branch(op) | Self::Checkout(Checkout { op, .. }) => match op {
+                BranchOp::Checkout(_)
+                | BranchOp::CheckoutPrevious
+                | BranchOp::CheckoutRemote(_) => "Checkout branch",
+                BranchOp::Create { .. } => "Create branch",
+                BranchOp::Rename { .. } => "Rename branch",
+                BranchOp::SetUpstream { .. } => "Set branch upstream",
+                BranchOp::UnsetUpstream(_) => "Unset branch upstream",
+                BranchOp::Delete(_) => "Delete local branch",
+            },
+            Self::AddWorktree { .. } => "Add worktree",
+            Self::Rebase { op, .. } => op.action(),
+            Self::WriteFile { .. } | Self::MergeFile { .. } => "Resolve merge conflict",
+            Self::ResolveConflict { resolution, .. } => match resolution {
+                Resolution::Ours | Resolution::Theirs => "Resolve merge conflict",
+                Resolution::Keep => "Resolve by keeping file",
+                Resolution::Delete => "Resolve by deleting file",
+            },
+            Self::Sync(op) => match op {
+                SyncOp::Fetch | SyncOp::FetchRemote(_) => "Fetch",
+                SyncOp::Pull { .. } => "Pull",
+                SyncOp::Push { .. } => "Push",
+                SyncOp::PushTag { .. } => "Push tag",
+                SyncOp::FastForward(_) => "Fast forward branch",
+                SyncOp::DeleteRemoteBranches(_) => "Delete remote branch",
+                SyncOp::DeleteBranches(_) => "Delete local and remote branch",
+            },
+            Self::Stash { op, .. } => op.action(),
+            Self::Tag(op) => match op {
+                TagOp::Create { message, .. } if message.is_empty() => "Create lightweight tag",
+                TagOp::Create { .. } => "Create annotated tag",
+                TagOp::Delete(_) => "Delete local tag",
+            },
+            Self::Remote(op) => match op {
+                RemoteOp::Add { .. } => "Add remote",
+                RemoteOp::Edit { .. } => "Update remote",
+                RemoteOp::Remove(_) => "Remove remote",
+            },
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Self::SetGithubBaseRemote(_) => "Select base repository for pull requests",
+            Self::Commit(op) => match op {
+                CommitOp::Commit { .. } | CommitOp::InEditor => "Commit",
+                CommitOp::Amend => "Amend commit",
+                CommitOp::RewordHeadInEditor | CommitOp::RewordInEditor { .. } => "Reword commit",
+                CommitOp::MergeTool => "Open merge tool",
+            },
+            Self::Undo { redo: false, .. } => "Undo",
+            Self::Undo { redo: true, .. } => "Redo",
+        }
+    }
+}
+
 /// What a session tells its frontend.
 #[derive(Debug)]
 pub enum Event {
@@ -302,6 +363,10 @@ pub enum Event {
     ConflictsResolved(Operation),
     /// The background fetch finished, whether or not it succeeded, and its refresh follows.
     Fetched,
+    /// Which changes wait for those before them is different: these now do, in the order they will
+    /// start, by `Change::action`. Told while the queue is locked, so that the latest comes last:
+    /// a listener that sends a `Change` before it returns would wait forever.
+    QueueChanged(Vec<&'static str>),
     /// A command began changing the repository, as lazygit's command log words the action.
     Started(&'static str),
     /// Staging finished with the warnings it gave, or why it failed.
@@ -1387,7 +1452,7 @@ impl Shared {
 
     /// Makes `change` once those sent before it allow, and tells the frontend how it went.
     fn enqueue(self: &Arc<Self>, change: Change) {
-        lock(&self.changes).push(change);
+        self.update_queue(|queue| queue.push(change));
         self.make_changes();
     }
 
@@ -1397,18 +1462,30 @@ impl Shared {
         let shared = self.clone();
         self.runtime.spawn_blocking(move || {
             loop {
-                let Some((lane, change)) = lock(&shared.changes).start() else {
+                let Some((lane, change)) = shared.update_queue(Queue::start) else {
                     return;
                 };
                 // Another may be able to run beside it.
                 shared.make_changes();
                 let made = catch_unwind(AssertUnwindSafe(|| shared.tell(shared.change(change))));
-                lock(&shared.changes).finish(lane);
+                shared.update_queue(|queue| queue.finish(lane));
                 if made.is_err() {
                     // The panic hook has said why, and those waiting can still be made.
                 }
             }
         });
+    }
+
+    /// Does `update` to the queue, and tells the frontend if other changes wait after it.
+    fn update_queue<T>(&self, update: impl FnOnce(&mut Queue) -> T) -> T {
+        let mut queue = lock(&self.changes);
+        let before = queue.waiting();
+        let updated = update(&mut queue);
+        let waiting = queue.waiting();
+        if waiting != before {
+            (self.on_event)(Event::QueueChanged(waiting));
+        }
+        updated
     }
 
     /// As `spawn`, on a thread of its own, unlike tokio's blocking pool, which quitting would
@@ -2081,14 +2158,13 @@ mod tests {
         git(dir.path(), &["config", "remote.origin.uploadpack", slow])?;
         let runtime = tokio::runtime::Runtime::new()?;
         let _session = runtime.block_on(async {
-            let opened = open(dir.path(), auto_fetching(), FetchTimes::default());
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            opened
+            let opened = open(dir.path(), auto_fetching(), FetchTimes::default())?;
+            until_exists(&dir.path().join("fetching")).await?;
+            anyhow::Ok(opened)
         })?;
         let quitting = std::time::Instant::now();
         drop(runtime);
         assert!(quitting.elapsed() < Duration::from_secs(2));
-        assert!(dir.path().join("fetching").exists());
         Ok(())
     }
 
@@ -2912,6 +2988,14 @@ mod tests {
         Ok((remote, dir))
     }
 
+    /// Has fetches in `dir` make the file `fetching`, then wait for one called `go`.
+    fn hold_fetches(dir: &Path) -> Result<()> {
+        // Stops too once a failing test has removed the repository.
+        let slow = "touch fetching; while [ -e fetching -a ! -e go ]; do sleep 0.02; done; git-upload-pack";
+        git(dir, &["config", "remote.origin.uploadpack", slow])?;
+        Ok(())
+    }
+
     fn pull(branch: &str) -> Command {
         Command::Change(Change::Sync(SyncOp::Pull {
             branch: branch.into(),
@@ -2948,6 +3032,33 @@ mod tests {
             })
             .collect();
         assert_eq!(made, names);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tells_which_changes_wait_for_a_pull() -> Result<()> {
+        let (_remote, dir) = behind_its_remote()?;
+        hold_fetches(dir.path())?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(pull("main"));
+        until_exists(&dir.path().join("fetching")).await?;
+        session.send(create_tag("v1"));
+        session.send(Command::Change(Change::StageAll));
+        std::fs::write(dir.path().join("go"), "")?;
+
+        let mut told = Vec::new();
+        loop {
+            match next(&mut events).await? {
+                Event::QueueChanged(waiting) => told.push(waiting),
+                Event::StagedAll(result) => {
+                    assert_eq!(result, Ok(()));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (tag, stage) = ("Create lightweight tag", "Stage all files");
+        assert_eq!(told, [vec![tag], vec![tag, stage], vec![stage], vec![]]);
         Ok(())
     }
 
@@ -2997,9 +3108,7 @@ mod tests {
     #[tokio::test]
     async fn checks_out_only_once_a_pull_is_done() -> Result<()> {
         let (remote, dir) = behind_its_remote()?;
-        // Stops too once a failing test has removed the repository.
-        let slow = "touch fetching; while [ -e fetching -a ! -e go ]; do sleep 0.02; done; git-upload-pack";
-        git(dir.path(), &["config", "remote.origin.uploadpack", slow])?;
+        hold_fetches(dir.path())?;
         let before = git(dir.path(), &["rev-parse", "other"])?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 

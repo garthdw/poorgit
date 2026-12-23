@@ -402,13 +402,13 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             .spacing(1)
             .areas(area);
     let mut footer: Vec<Span> = Vec::new();
-    if let Some(shown) = app.statuses.shown() {
+    if let Some((message, kind)) = app.statuses.shown(std::time::Instant::now()) {
         let palette = app.theme.palette;
-        let (text, color) = match shown.kind {
-            status::Kind::Waiting => (format!("{} {}", shown.message, spinner()), palette.cyan),
-            status::Kind::Toast => (shown.message.clone(), palette.cyan),
-            status::Kind::SuccessToast => (shown.message.clone(), palette.green),
-            status::Kind::ErrorToast => (shown.message.clone(), palette.red),
+        let (text, color) = match kind {
+            status::Kind::Waiting => (format!("{message} {}", spinner()), palette.cyan),
+            status::Kind::Toast => (message.into_owned(), palette.cyan),
+            status::Kind::SuccessToast => (message.into_owned(), palette.green),
+            status::Kind::ErrorToast => (message.into_owned(), palette.red),
         };
         footer.extend([Span::styled(text, Style::new().fg(color)), Span::raw(" ")]);
     }

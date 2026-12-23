@@ -101,13 +101,28 @@ impl Queue {
     /// it.
     pub(crate) fn start(&mut self) -> Option<(Lane, Change)> {
         let &(lane, _) = self.waiting.front()?;
-        let may_start =
-            self.running.is_empty() || (lane == Lane::Local && self.running == [Lane::Remote]);
-        if !may_start {
+        if !self.may_start(lane) {
             return None;
         }
         self.running.push(lane);
         self.waiting.pop_front()
+    }
+
+    /// The changes that can't start yet, in the order they will, by `Change::action`.
+    pub(crate) fn waiting(&self) -> Vec<&'static str> {
+        let starting = self
+            .waiting
+            .front()
+            .is_some_and(|&(lane, _)| self.may_start(lane));
+        self.waiting
+            .iter()
+            .skip(usize::from(starting))
+            .map(|(_, change)| change.action())
+            .collect()
+    }
+
+    fn may_start(&self, lane: Lane) -> bool {
+        self.running.is_empty() || (lane == Lane::Local && self.running == [Lane::Remote])
     }
 
     /// Forgets the change running in `lane`: no two of the same lane run at once.
@@ -166,5 +181,19 @@ mod tests {
         assert_eq!(started(&mut queue), [Remote, Local], "one local at a time");
         queue.finish(Local);
         assert_eq!(started(&mut queue), [Local]);
+    }
+
+    #[test]
+    fn names_what_cannot_start_yet() {
+        use Lane::{Alone, Local, Remote};
+        let mut queue = queue(&[Remote, Local, Alone]);
+        assert_eq!(queue.waiting(), ["Stage all files", "Fast forward branch"]);
+        queue.start();
+        assert_eq!(queue.waiting(), ["Fast forward branch"]);
+        queue.start();
+        queue.finish(Remote);
+        assert_eq!(queue.waiting(), ["Fast forward branch"]);
+        queue.finish(Local);
+        assert!(queue.waiting().is_empty());
     }
 }

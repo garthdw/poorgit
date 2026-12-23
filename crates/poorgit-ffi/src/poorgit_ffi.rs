@@ -1434,6 +1434,10 @@ impl From<Command> for Answer {
 /// take a review or a comment for an agent through its steps itself.
 fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
     let failed = |message| Answer::from(FfiEvent::Failed { message });
+    // No change can start while this is told, so it doesn't wait for `state`.
+    if matches!(event, Event::QueueChanged(_)) {
+        return Answer::default();
+    }
     let mut guard = lock(state);
     match event {
         // There is nothing to ask the user with, and git waits for an answer. It fails without.
@@ -1774,6 +1778,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         } => Some(FfiEvent::Failed { message: error }),
         Event::ConflictsResolved(_)
         | Event::Fetched
+        | Event::QueueChanged(_)
         | Event::Discarded { .. }
         | Event::WorktreeAdded { .. }
         | Event::BranchCommitsLoaded { .. }

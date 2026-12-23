@@ -11,6 +11,10 @@ The log under the diff shows every git command that changes something, under the
 
 poorgit leaves out commands that only read, and the fetches that it makes in the background.
 
+## Changes that wait
+
+poorgit makes changes in the order that you ask for them. You can stage, commit and check out branches while a push or fetch runs, but other changes wait for it. The bottom line then names the next one, such as `Queued: Create lightweight tag`.
+
 ## Show, hide and scroll it
 
 Press `@` for a menu that hides the log, shows it, or focuses it. A focused log is taller, and scrolls with the keys of a list. Press `<esc>` to leave it.
