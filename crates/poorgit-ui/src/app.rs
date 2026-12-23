@@ -649,6 +649,9 @@ struct CarryOn {
     swaps: Option<[u64; 2]>,
 }
 
+/// Why a selected block can't be acted on: only a part of it would be.
+const STILL_READING: &str = "The selected lines are still being read";
+
 /// The waiting statuses, as lazygit words them.
 const CHECKING_OUT: &str = "Checking out";
 const COMMITTING: &str = "Committing";
@@ -2248,7 +2251,7 @@ impl App {
                 Some(_) => {
                     self.pane_mut(pane).once_read = once_read;
                     // A refresh's render replaces the one asked to read this far.
-                    effects.push(self.pane(pane).read_all());
+                    effects.push(self.pane_mut(pane).read_all());
                 }
                 None => {}
             }
@@ -2259,10 +2262,13 @@ impl App {
     }
 
     /// Reads further into each pane's rendering, for a pane that has grown.
-    fn read_to_pane_heights(&self) -> Vec<Effect> {
+    fn read_to_pane_heights(&mut self) -> Vec<Effect> {
         PaneId::ALL
             .into_iter()
-            .flat_map(|pane| self.pane(pane).read_more(self.page(pane)))
+            .flat_map(|pane| {
+                let page = self.page(pane);
+                self.pane_mut(pane).read_more(page)
+            })
             .collect()
     }
 
@@ -4381,6 +4387,9 @@ impl App {
         let Some(pull_request) = self.under_review(&shown.request.source) else {
             return vec![];
         };
+        if self.main.selects_unread() {
+            return self.refuse(STILL_READING);
+        }
         let lines = shown.diff_lines();
         let selected: Vec<_> = shown
             .selected_rows(selection)
@@ -6237,6 +6246,10 @@ impl App {
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return;
         };
+        if pane.selects_unread() {
+            self.notice = Some(STILL_READING.into());
+            return;
+        }
         let mut lines = CustomPatch::new(source.commit, source.can_rebase);
         for (path, changes) in shown.changes_by_file(selection) {
             lines.set_lines(&path, &changes, true);
@@ -6406,6 +6419,9 @@ impl App {
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return vec![];
         };
+        if pane.selects_unread() {
+            return self.refuse(STILL_READING);
+        }
         let files: Vec<PatchFile> = shown
             .changes_by_file(selection)
             .into_iter()
@@ -9095,6 +9111,9 @@ impl App {
         else {
             return Ok(Vec::new());
         };
+        if pane.selects_unread() {
+            return Err(STILL_READING.into());
+        }
         shown
             .changes_by_file(selection)
             .into_iter()
@@ -9289,7 +9308,7 @@ impl App {
                 self.load_all_commits(view, len).into_iter().collect()
             }
             Searched::Pane(id) => match &self.pane(id).shown {
-                Some(shown) if !shown.done => vec![self.pane(id).read_all()],
+                Some(shown) if !shown.done => vec![self.pane_mut(id).read_all()],
                 _ => vec![],
             },
             _ => self.filter_as_typed(),
@@ -10589,7 +10608,7 @@ impl App {
         if shown.shown.as_ref().is_some_and(|shown| shown.done) {
             return self.finish_jump(pane);
         }
-        vec![self.pane(pane).read_all()]
+        vec![self.pane_mut(pane).read_all()]
     }
 
     /// Opens the file of the selected row of the focused pane in the editor, at its line.
@@ -13442,6 +13461,68 @@ pub mod tests {
         let last = rows.len() - 1;
         assert_eq!(selected(&app, PaneId::Main), Some((last..last + 1, LINE)));
         assert!(app.main.offset + app.page(PaneId::Main) > last, "in view");
+    }
+
+    /// The main pane focused on `diff` when only its first 100 rows are read.
+    fn focused_when_partly_read(diff: &[Row]) -> (App, DiffRequest, Vec<Effect>) {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        let request = render_into(&effects, PaneId::Main);
+        rendered(&mut app, &request, 0, diff[..100].to_vec(), false);
+        let request = render_into(&key(&mut app, "0"), PaneId::Main);
+        let effects = app.update(Message::Rendered {
+            pane: PaneId::Main,
+            request: request.clone(),
+            update: Ok(Update {
+                from: 0,
+                rows: diff[..100].to_vec(),
+                images: Vec::new(),
+                done: false,
+            }),
+        });
+        (app, request, effects)
+    }
+
+    /// A diff of `file1` under the hunk header `hunk`, adding 300 lines, with `after` below them.
+    fn long_hunk(hunk: &str, after: &str) -> Vec<Row> {
+        let mut diff = String::from("diff --git a/file1 b/file1\n--- a/file1\n+++ b/file1\n");
+        diff.push_str(hunk);
+        diff.push_str(&"+line\n".repeat(300));
+        diff.push_str(after);
+        text_rows(&diff)
+    }
+
+    #[test]
+    fn selects_the_rest_of_a_hunk_once_it_is_read() {
+        let diff = long_hunk("@@ -1 +1,301 @@\n", " after\n");
+        let (mut app, request, effects) = focused_when_partly_read(&diff);
+        assert_eq!(selected(&app, PaneId::Main), Some((4..100, HUNK)));
+        assert!(
+            effects.contains(&Effect::ReadRender {
+                pane: PaneId::Main,
+                rows: 200
+            }),
+            "reads on to its end: {effects:?}"
+        );
+        key(&mut app, "<space>");
+        assert_eq!(
+            app.notice.take().as_deref(),
+            Some("The selected lines are still being read"),
+            "rather than staging a part"
+        );
+        rendered(&mut app, &request, 100, diff[100..200].to_vec(), false);
+        assert_eq!(selected(&app, PaneId::Main), Some((4..200, HUNK)));
+        rendered(&mut app, &request, 200, diff[200..].to_vec(), true);
+        assert_eq!(selected(&app, PaneId::Main), Some((4..304, HUNK)));
+        assert!(!key(&mut app, "<space>").is_empty());
+        assert_eq!(app.notice, None);
+    }
+
+    #[test]
+    fn selects_a_line_once_a_long_hunk_is_the_whole_file() {
+        let diff = long_hunk("@@ -0,0 +1,300 @@\n", "");
+        let (mut app, request, _) = focused_when_partly_read(&diff);
+        rendered(&mut app, &request, 100, diff[100..].to_vec(), true);
+        assert_eq!(selected(&app, PaneId::Main), Some((4..5, LINE)));
     }
 
     /// `speaking_renderers` showing `forty_hunks` with the main pane focused.

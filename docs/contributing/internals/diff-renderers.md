@@ -83,6 +83,7 @@ Under a renderer that sends `s` records, a hunk is a change unit:
 - Stepping by hunk, unit or entity (including `<left>` / `<right>` and extending with shift) fits the selected block in view and keeps `gui.scrollOffMargin` rows beyond it where there is room, honouring `gui.scrollOffBehavior`.
 - In a file shown without entities, such as a line diff, a hunk is a run of change rows, an edited line shown as one `e` row included.
 - Shift grows a range by a unit or an entity at a time.
+- A diff is read a part at a time, so a selected hunk, unit or entity can go on past what is read. The pane then reads on until it ends, and selects the rest. Until then, staging, discarding, adding to a custom patch and commenting are refused, as they would take only a part.
 - The focused pane's title names the entity of the selected unit or entity, from `b` records, but not of a selected line.
 - Switching panes keeps entity mode where the other pane's renderer states entities too.
 
