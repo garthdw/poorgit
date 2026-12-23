@@ -234,6 +234,12 @@ impl Selection {
         )
     }
 
+    /// Whether a block is selected that may go on past the last of the `read` rows, so that acting
+    /// on it now would act on a part of it, `complete` being whether that is the whole rendering.
+    pub fn may_go_on(&self, read: usize, complete: bool) -> bool {
+        !complete && self.selects_blocks() && self.rows().end >= read
+    }
+
     /// The mode the selection carries on in once what it selects is acted on: hunk mode stays,
     /// and anything else goes back to a line.
     pub fn carried_mode(&self) -> Mode {
@@ -761,9 +767,13 @@ pub fn change_ordinal(rows: &[Row], row: usize, mode: Mode) -> usize {
     steps(rows, mode).partition_point(|&step| step < row)
 }
 
-/// How many rows a selection in `mode` steps over.
-pub fn change_count(rows: &[Row], mode: Mode) -> usize {
-    steps(rows, mode).len()
+/// Whether enough of the rendering is read into `rows` for `at_change` to find the change with
+/// `ordinal`, rather than the last of those read so far.
+pub fn is_change_read(rows: &[Row], ordinal: usize, mode: Mode, complete: bool) -> bool {
+    // Whether a row starts a unit or an entity can hang on rows further down, such as those
+    // between an entity's header and its first unit, so blocks wait for the whole rendering.
+    let by_block = matches!(mode, Mode::Hunk { .. }) && has_entities(rows);
+    complete || !by_block && ordinal < steps(rows, mode).len()
 }
 
 /// The first row of what staging by entity from `row` acts on: its change unit `by_unit`, or its
@@ -1086,6 +1096,23 @@ mod tests {
         );
         assert_eq!(at_change(&rows(&KINDS), 1, HUNK_MODE), Some(hunk(3..5)));
         assert_eq!(at_change(&rows(&[Other, Context]), 0, LINE_MODE), None);
+    }
+
+    #[test]
+    fn waits_for_what_it_acts_on_to_be_read() {
+        assert!(is_change_read(&rows(&KINDS), 2, LINE_MODE, false));
+        assert!(!is_change_read(&rows(&KINDS), 3, LINE_MODE, false));
+        assert!(is_change_read(&rows(&KINDS), 3, LINE_MODE, true));
+        assert!(is_change_read(&rows(&KINDS), 0, HUNK_MODE, false));
+        assert!(
+            !is_change_read(&units(), 0, HUNK_MODE, false),
+            "units may yet turn out otherwise"
+        );
+
+        assert!(hunk(3..5).may_go_on(5, false));
+        assert!(!hunk(3..5).may_go_on(5, true));
+        assert!(!hunk(3..5).may_go_on(6, false));
+        assert!(!line(4).may_go_on(5, false));
     }
 
     #[test]

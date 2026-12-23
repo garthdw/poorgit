@@ -9569,11 +9569,7 @@ impl App {
             return vec![];
         };
         let rows = current.select_rows();
-        // Whether a row starts a unit or an entity can hang on rows further down, such as those
-        // between an entity's header and its first unit, so blocks wait for the whole rendering.
-        let by_block =
-            matches!(mode, selection::Mode::Hunk { .. }) && selection::has_entities(&rows);
-        if (by_block || selection::change_count(&rows, mode) <= ordinal) && !rendering.done {
+        if !selection::is_change_read(&rows, ordinal, mode, rendering.done) {
             let rows = 2 * rendering.height().max(page);
             return vec![Effect::ReadRender { pane, rows }];
         }

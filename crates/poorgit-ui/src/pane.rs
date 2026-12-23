@@ -417,7 +417,7 @@ impl DiffPane {
         let (Some(selection), Some(shown)) = (self.selection, &self.shown) else {
             return false;
         };
-        !shown.done && selection.selects_blocks() && selection.rows().end >= shown.rows.len()
+        selection.may_go_on(shown.rows.len(), shown.done)
     }
 
     /// Searches for `text`, or ends the search.
