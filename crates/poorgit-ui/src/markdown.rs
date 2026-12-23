@@ -11,6 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use regex::Regex;
 
+use crate::pictures::{Fit, Pictures};
 use crate::theme::Theme;
 use crate::view::{expand_tabs, wrapped_lines};
 
@@ -20,13 +21,17 @@ pub struct TextRow {
     pub line: Line<'static>,
     /// The columns of each link, and where it leads.
     links: Vec<(Range<usize>, Rc<str>)>,
+    /// Where the images are that it has the descriptions of.
+    pub images: Vec<Rc<str>>,
+    /// The image it shows a part of.
+    pub picture: Option<Rc<Fit>>,
 }
 
 impl From<Line<'static>> for TextRow {
     fn from(line: Line<'static>) -> Self {
         Self {
             line,
-            links: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -42,13 +47,20 @@ impl TextRow {
 
     fn append(&mut self, other: Self) {
         let start = self.line.width();
-        self.line.spans.extend(other.line.spans);
+        let style = other.line.style;
+        let spans = other.line.spans.into_iter();
+        self.line.spans.extend(spans.map(|span| Span {
+            style: style.patch(span.style),
+            ..span
+        }));
         self.links.extend(
             other
                 .links
                 .into_iter()
                 .map(|(columns, link)| (start + columns.start..start + columns.end, link)),
         );
+        self.images.extend(other.images);
+        self.picture = self.picture.take().or(other.picture);
     }
 }
 
@@ -57,6 +69,9 @@ impl TextRow {
 pub struct Look<'a> {
     pub theme: &'a Theme,
     pub tab_width: u16,
+    pub pictures: &'a Pictures,
+    /// How many rows an image takes at most.
+    pub picture_rows: usize,
 }
 
 /// The Markdown `text` in rows of at most `width` columns.
@@ -85,10 +100,31 @@ pub fn rows(text: &str, width: usize, look: Look) -> Vec<TextRow> {
     layout.rows
 }
 
+/// The title of a pull request in rows of at most `width` columns: GitHub formats only its code.
+pub fn title_rows(title: &str, width: usize, theme: &Theme) -> Vec<TextRow> {
+    let mut text = Text::default();
+    let mut rest = title;
+    let bold = |style: Style| Format {
+        style: style.bold(),
+        ..Format::default()
+    };
+    while let Some((before, after)) = rest.split_once('`')
+        && let Some((code, after)) = after.split_once('`')
+    {
+        text.push(before, bold(theme.default_text));
+        text.push(code, bold(theme.default_text.fg(theme.palette.cyan)));
+        rest = after;
+    }
+    text.push(rest, bold(theme.default_text));
+    text.rows(width)
+}
+
 #[derive(Debug, Clone, Default)]
 struct Format {
     style: Style,
     link: Option<Rc<str>>,
+    /// Where the image is that the text describes.
+    image: Option<Rc<str>>,
 }
 
 /// Text in several formats.
@@ -135,8 +171,12 @@ impl Text {
             let span = Span::styled(self.text[shown].to_owned(), format.style);
             let links = format.link.iter();
             let links = links.map(|link| (0..span.width(), link.clone())).collect();
-            let line = span.into();
-            row.append(TextRow { line, links });
+            row.append(TextRow {
+                line: span.into(),
+                links,
+                images: format.image.iter().cloned().collect(),
+                picture: None,
+            });
         }
         row
     }
@@ -161,6 +201,8 @@ struct Table {
     alignments: Vec<Alignment>,
     /// The header is the first.
     rows: Vec<Vec<Text>>,
+    /// The images in its cells, which go below it.
+    pictures: Vec<Vec<TextRow>>,
 }
 
 struct Layout<'a> {
@@ -228,7 +270,10 @@ impl Layout<'_> {
         match tag {
             Tag::Heading { .. } => {
                 let style = self.format().style.fg(palette.magenta).bold();
-                self.formats.push(Format { style, link: None });
+                self.formats.push(Format {
+                    style,
+                    ..Format::default()
+                });
             }
             Tag::BlockQuote(kind) => {
                 self.end_block();
@@ -366,7 +411,7 @@ impl Layout<'_> {
     fn format(&self) -> Format {
         self.formats.last().cloned().unwrap_or(Format {
             style: self.look.theme.default_text,
-            link: None,
+            ..Format::default()
         })
     }
 
@@ -405,17 +450,53 @@ impl Layout<'_> {
         self.inline.push(&text[start..], format);
     }
 
-    /// An image, as what describes it.
+    /// An image, or what describes it until it is loaded.
     fn image(&mut self, description: &str, url: &str) {
+        let is_in_table = !self.table.rows.is_empty();
+        let picture = self.picture(url);
+        if !is_in_table && let Some(picture) = picture {
+            self.lay_out_inline();
+            for row in picture {
+                self.push_row(row);
+            }
+            return;
+        }
+        self.table.pictures.extend(picture);
         let label = match description.trim() {
             "" => "[image]".to_owned(),
             description => format!("[image: {description}]"),
         };
-        let format = match self.format() {
+        let mut format = self.image_format(url);
+        format.image = format.link.is_some().then(|| url.into());
+        self.inline.push(&label, format);
+    }
+
+    /// The image leads where the link it is in does, or to itself.
+    fn image_format(&self, url: &str) -> Format {
+        match self.format() {
             format if format.link.is_some() => format,
             _ => self.link_format(url),
-        };
-        self.inline.push(&label, format);
+        }
+    }
+
+    /// The rows of the image at `url`, if it can be drawn.
+    fn picture(&self, url: &str) -> Option<Vec<TextRow>> {
+        let look = self.look;
+        let fit = look
+            .pictures
+            .fit(url, self.inner_width(), look.picture_rows)?;
+        let fit = Rc::new(fit);
+        let link = self.image_format(url).link;
+        let rows = fit.lines().into_iter().map(|line| TextRow {
+            links: link
+                .iter()
+                .map(|it| (0..line.width(), it.clone()))
+                .collect(),
+            line,
+            images: Vec::new(),
+            picture: Some(fit.clone()),
+        });
+        Some(rows.collect())
     }
 
     /// Adds the text and images of `html`, broken into lines where its elements are.
@@ -513,7 +594,11 @@ impl Layout<'_> {
             .map(|line| expand_tabs(line, self.look.tab_width))
             .collect();
         let mut text = Text::default();
-        text.push(&lines.join("\n"), Format { style, link: None });
+        let format = Format {
+            style,
+            ..Format::default()
+        };
+        text.push(&lines.join("\n"), format);
         for row in text.rows(self.inner_width()) {
             self.push_row(row);
         }
@@ -522,7 +607,11 @@ impl Layout<'_> {
 
     fn table(&mut self) {
         const SEPARATOR: &str = " │ ";
-        let Table { alignments, rows } = std::mem::take(&mut self.table);
+        let Table {
+            alignments,
+            rows,
+            pictures,
+        } = std::mem::take(&mut self.table);
         let columns = rows.iter().map(Vec::len).max().unwrap_or_default();
         let mut widths = vec![1; columns];
         for row in &rows {
@@ -570,11 +659,21 @@ impl Layout<'_> {
                 self.push_row(Line::styled(rule.join("─┼─"), grey).into());
             }
         }
+        for picture in pictures {
+            self.gap = true;
+            for row in picture {
+                self.push_row(row);
+            }
+        }
     }
 
     /// Lays out the text read since the last block, if there is any.
     fn end_block(&mut self) {
         self.formats.clear();
+        self.lay_out_inline();
+    }
+
+    fn lay_out_inline(&mut self) {
         let text = std::mem::take(&mut self.inline);
         let shown = text.text.trim_end().len();
         let start = shown - text.text[..shown].trim_start_matches(['\n', ' ']).len();
@@ -647,10 +746,16 @@ mod tests {
     static THEME: LazyLock<Theme> =
         LazyLock::new(|| Theme::new(&ThemeConfig::default(), Background::Dark));
 
+    thread_local! {
+        static NO_PICTURES: &'static Pictures = Box::leak(Box::default());
+    }
+
     fn look() -> Look<'static> {
         Look {
             theme: &THEME,
             tab_width: 4,
+            pictures: NO_PICTURES.with(|pictures| *pictures),
+            picture_rows: 10,
         }
     }
 
@@ -791,6 +896,62 @@ mod tests {
     }
 
     #[test]
+    fn shows_an_image_where_it_is_once_it_is_loaded() -> anyhow::Result<()> {
+        let url = "https://a.dev/cat";
+        let text = "- one ![A cat](https://a.dev/cat) two\n\n\
+                    | a |\n|---|\n| ![A cat](https://a.dev/cat) |\n\nend";
+        let kinds = |rows: &[TextRow]| -> Vec<String> {
+            let kind = |row: &TextRow| match row.picture {
+                Some(_) => format!("image, {} wide", row.line.width()),
+                None => row.line.to_string().trim_end().to_owned(),
+            };
+            rows.iter().map(kind).collect()
+        };
+        let waiting = rows(text, 40, look());
+        assert_eq!(waiting[0].images, [url.into()]);
+        assert_eq!(
+            kinds(&waiting),
+            [
+                "• one [image: A cat] two",
+                "",
+                "a",
+                "──────────────",
+                "[image: A cat]",
+                "",
+                "end",
+            ]
+        );
+        let pictures = crate::pictures::tests::pictures(url)?;
+        let look = Look {
+            pictures: &pictures,
+            ..look()
+        };
+        let shown = rows(text, 40, look);
+        assert_eq!(
+            kinds(&shown),
+            [
+                "• one",
+                "image, 12 wide",
+                "image, 12 wide",
+                "  two",
+                "",
+                "a",
+                "──────────────",
+                "[image: A cat]",
+                "",
+                "image, 10 wide",
+                "image, 10 wide",
+                "",
+                "end",
+            ]
+        );
+        assert_eq!(shown[1].link_at(1), None);
+        assert_eq!(shown[1].link_at(2), Some(url));
+        assert_eq!(shown[1].link_at(12), None);
+        Ok(())
+    }
+
+    #[test]
     fn only_links_to_web_pages() {
         for url in [
             "lazygit-edit:///etc/hosts",
@@ -800,6 +961,30 @@ mod tests {
             let rows = rows(&format!("[a]({url})"), 80, look());
             assert_eq!(rows[0].link_at(0), None, "{url}");
         }
+    }
+
+    #[test]
+    fn rules_and_the_lines_of_a_table_are_grey() {
+        let rows = rows("a | b\n--|--\n\n---", 10, look());
+        let grey = THEME.inactive_border;
+        for (row, column) in [(0, 1), (1, 0), (3, 0)] {
+            let spans = &rows[row].line.spans;
+            assert_eq!(spans[column].style, grey, "{:?}", rows[row].line);
+        }
+    }
+
+    #[test]
+    fn a_title_has_only_its_code_formatted() {
+        let title = |text| -> Vec<String> {
+            let rows = title_rows(text, 80, &THEME);
+            let spans = rows[0].line.spans.iter();
+            spans.map(|span| span.content.to_string()).collect()
+        };
+        assert_eq!(
+            title("Call it `dev`, *not* that"),
+            ["Call it ", "dev", ", *not* that"]
+        );
+        assert_eq!(title("Escape a ` in it"), ["Escape a ` in it"]);
     }
 
     #[test]

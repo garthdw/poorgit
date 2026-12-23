@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Place, Via};
@@ -52,6 +53,7 @@ use crate::list::{FilterOn, List, ListState, Listed, StashEntry, rebuild_tree};
 use crate::markdown::Look;
 use crate::merge_conflicts::{MergeView, Pick};
 use crate::pane::{DiffPane, PaneId, Rendering};
+use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
     Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
@@ -598,6 +600,11 @@ pub enum Message {
         pane: PaneId,
         request: DiffRequest,
     },
+    /// What draws an image in its cells, or why it can't be drawn.
+    PictureFitted {
+        fit: Fit,
+        image: Result<Image, String>,
+    },
     Notice(String),
     /// The command of an editor that needs the terminal.
     EditorFound(String),
@@ -921,6 +928,8 @@ pub enum Effect {
         path: String,
         diff: Option<OfDiff>,
     },
+    /// Fits an image to the cells it is drawn in, answered by `Message::PictureFitted`.
+    FitPicture(Fitting),
     /// Opens a link with the platform's opener.
     OpenLink(String),
     /// Copies `text`, which is `what`, such as `Pull request URL`, to the clipboard.
@@ -987,6 +996,7 @@ pub struct App {
     /// The hosting services whose pull requests and reviews are read.
     pub forges: Forges,
     pub capabilities: Capabilities,
+    pub pictures: Pictures,
     pub repo_name: String,
     pub head: Option<Head>,
     pub files: FileTree,
@@ -1118,6 +1128,7 @@ impl App {
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),
             forges,
             capabilities,
+            pictures: Pictures::default(),
             screen_mode: config.gui.screen_mode,
             diff_width: 0,
             config,
@@ -1271,6 +1282,9 @@ impl App {
             if !self.main_focused || self.focused_pane != id {
                 self.pane_mut(id).search = None;
             }
+        }
+        if self.pictures.cell.is_some() {
+            effects.extend(self.load_pictures());
         }
         for effect in &effects {
             if let Effect::Core(command) = effect
@@ -1460,6 +1474,8 @@ impl App {
                 self.reviews.viewed_loaded(&id, viewed.ok());
                 return self.load_review_files();
             }
+            Message::Core(Event::ImageLoaded { url, image }) => self.pictures.loaded(url, image),
+            Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
             Message::Core(Event::MarkedViewed { id, result }) => {
                 self.reviews.marked(&id, result.is_ok());
                 if let Err(error) = result {
@@ -2284,15 +2300,44 @@ impl App {
         Look {
             theme: &self.theme,
             tab_width: self.config.gui.tab_width,
+            pictures: &self.pictures,
+            picture_rows: self.picture_rows(),
         }
     }
 
-    /// The images of the diffs on screen.
-    pub fn shown_images(&self) -> impl Iterator<Item = &Image> {
+    /// As many as the main pane shows, so that an image can be seen whole.
+    fn picture_rows(&self) -> usize {
+        view::inner(self.areas().main).height.into()
+    }
+
+    /// The images of the diffs and text on screen.
+    pub fn shown_images(&self) -> Vec<&Image> {
+        let (_, in_view) = view::pictures_shown(self);
         PaneId::ALL
             .into_iter()
             .filter_map(|pane| self.pane(pane).shown.as_ref())
             .flat_map(|shown| &shown.images)
+            .chain(in_view.iter().filter_map(|fit| self.pictures.image(fit)))
+            .collect()
+    }
+
+    /// Loads the images in the text on screen, and fits those in view.
+    fn load_pictures(&mut self) -> Vec<Effect> {
+        let Some(repo) = self.reviews.list.selected().map(|it| it.repo.clone()) else {
+            return vec![];
+        };
+        let (described, in_view) = view::pictures_shown(self);
+        let in_view: Vec<_> = in_view.into_iter().map(Rc::unwrap_or_clone).collect();
+        let fitting = self.pictures.start_fitting(&in_view);
+        let loading = self.pictures.start_loading(described);
+        let load = |url| {
+            Effect::Core(Command::LoadImage {
+                repo: repo.clone(),
+                url,
+            })
+        };
+        let fit = fitting.into_iter().map(Effect::FitPicture);
+        loading.into_iter().map(load).chain(fit).collect()
     }
 
     fn pane_mut(&mut self, pane: PaneId) -> &mut DiffPane {
@@ -4259,6 +4304,7 @@ impl App {
         if !self.capabilities.reviews {
             return vec![];
         }
+        self.pictures.retry();
         let mut effects = Vec::new();
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
@@ -8846,6 +8892,7 @@ impl App {
     fn threads_key(&mut self, key: &Key) -> Vec<Effect> {
         let body = self.body_area();
         let keys = &self.config.keybinding.universal;
+        let picture_rows = self.picture_rows();
         let Some(Popup::Threads(reader)) = &mut self.popup else {
             return vec![];
         };
@@ -8860,6 +8907,8 @@ impl App {
         let look = Look {
             theme: &self.theme,
             tab_width: self.config.gui.tab_width,
+            pictures: &self.pictures,
+            picture_rows,
         };
         let (page, limit) = view::thread_page_and_limit(body, thread, look);
         // It may be past the end of a popup that has grown since.

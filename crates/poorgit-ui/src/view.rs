@@ -1,5 +1,6 @@
 use std::cell::LazyCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
@@ -33,6 +34,7 @@ use crate::list::{List, ListState, StashEntry};
 use crate::markdown::{self, Look, TextRow};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
+use crate::pictures::Fit;
 use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader, Written};
 use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
@@ -2280,6 +2282,10 @@ pub fn wrapped_lines(text: &str, width: usize) -> Vec<Range<usize>> {
                 lines.push(start..end);
                 start = end;
             }
+            if columns(start..end + word.len()) <= width {
+                end += word.len();
+                continue;
+            }
             for character in word.chars() {
                 let next = end + character.len_utf8();
                 if columns(start..end) + columns(end..next) > width {
@@ -2427,14 +2433,38 @@ fn draw_text(frame: &mut Frame, text: ShownText) {
     frame.render_widget(Paragraph::new(lines), text.area);
 }
 
+/// Where the images are that what is on screen of a pull request's description or comments has the
+/// descriptions of, whether in view or not, and those shown in view.
+pub fn pictures_shown(app: &App) -> (Vec<Rc<str>>, Vec<Rc<Fit>>) {
+    let page = app
+        .pane_area(PaneId::Main)
+        .map(|area| review_page_text(app, area));
+    let popup = match &app.popup {
+        Some(Popup::Threads(reader)) => threads_text(app, reader),
+        Some(Popup::TextBox(text_box)) => {
+            let (replied_to, _) = text_box_layout(app, text_box, app.body_area());
+            replied_to.map(|(thread, popup)| thread_text(app, thread, usize::MAX, popup))
+        }
+        _ => None,
+    };
+    let (mut described, mut shown) = (Vec::new(), Vec::new());
+    for text in page.into_iter().chain(popup) {
+        let in_view = text.offset..text.offset + usize::from(text.area.height);
+        for (index, row) in text.rows.into_iter().enumerate() {
+            described.extend(row.images);
+            shown.extend(row.picture.filter(|_| in_view.contains(&index)));
+        }
+    }
+    // Each row of an image has it.
+    shown.dedup();
+    (described, shown)
+}
+
 /// Where the link leads that is at `position` in what is on screen of a pull request's
 /// description or comments, if there is one.
 pub fn link_at(app: &App, position: Position) -> Option<String> {
     let text = match &app.popup {
-        Some(Popup::Threads(reader)) => {
-            let popup = threads_popup(app, reader.thread()?, app.body_area());
-            thread_text(app, reader.thread()?, reader.offset, popup)
-        }
+        Some(Popup::Threads(reader)) => threads_text(app, reader)?,
         Some(_) => return None,
         None => review_page_text(app, app.pane_area(PaneId::Main)?),
     };
@@ -2526,7 +2556,7 @@ fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<TextRow> {
 /// What `selected` is about: its title, who it is by and from which branch, and its description.
 fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextRow> {
     let pull_request = &selected.summary;
-    let title = wrap(&pull_request.title, width);
+    let title = markdown::title_rows(&pull_request.title, width, &app.theme);
     let mut by = vec![
         author_span(&selected.author, &app.theme),
         Span::styled(
@@ -2548,9 +2578,7 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
     }
     title
         .into_iter()
-        .map(|row| Line::styled(row, app.theme.default_text.bold()))
-        .chain([Line::from(by), Line::default()])
-        .map(TextRow::from)
+        .chain([Line::from(by).into(), TextRow::default()])
         .chain(body)
         .collect()
 }
@@ -2668,6 +2696,13 @@ fn thread_text(app: &App, thread: &Thread, offset: usize, popup: Rect) -> ShownT
     )
 }
 
+/// What is in view of the thread that `reader` shows.
+fn threads_text(app: &App, reader: &ThreadReader) -> Option<ShownText> {
+    let thread = reader.thread()?;
+    let popup = threads_popup(app, thread, app.body_area());
+    Some(thread_text(app, thread, reader.offset, popup))
+}
+
 /// The thread being read, and which of how many it is where there are more.
 fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
     let Some(thread) = reader.thread() else {
@@ -2698,9 +2733,13 @@ fn press_to(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
     (!keys.is_empty()).then(|| format!("Press {} to {does}", keys.join(" or ")))
 }
 
-/// A box of text to type, wrapped, over why it couldn't be sent if it was tried. A reply is under
-/// the thread it is to.
-fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
+/// Where `text_box` goes in `area`, with the thread it replies to above it, if there is one and
+/// room for it.
+fn text_box_layout<'a>(
+    app: &App,
+    text_box: &'a TextBox,
+    area: Rect,
+) -> (Option<(&'a Thread, Rect)>, Rect) {
     let height = 12.min(area.height);
     let replied_to = match &text_box.then {
         Written::Reply(reader) => reader.thread(),
@@ -2720,7 +2759,14 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     );
     let [above, popup] = Layout::vertical([Constraint::Length(above), Constraint::Length(height)])
         .areas(off_selection(app, both, area));
-    if let Some((thread, _)) = replied_to {
+    (replied_to.map(|(thread, _)| (thread, above)), popup)
+}
+
+/// A box of text to type, wrapped, over why it couldn't be sent if it was tried. A reply is under
+/// the thread it is to.
+fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
+    let (replied_to, popup) = text_box_layout(app, text_box, area);
+    if let Some((thread, above)) = replied_to {
         // Its end, as the latest comment is most likely the one being answered.
         draw_thread(frame, app, thread, usize::MAX, above);
     }
@@ -2883,7 +2929,7 @@ mod tests {
     use crate::list::RangeStart;
     use crate::reviews::Loaded;
     use poorgit_core::CommitsOf;
-    use poorgit_core::{Event, GraphedCommits, Snapshot};
+    use poorgit_core::{Command, Event, GraphedCommits, Snapshot};
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{
         Checks, Comment, Place, PullRequest, Remark, State, Threads,
@@ -3276,6 +3322,67 @@ mod tests {
                 "Adds it."
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn loads_and_draws_the_images_of_a_description() -> Result<(), Box<dyn std::error::Error>> {
+        let url = "https://a.dev/cat";
+        let mut app = app_reviewing()?;
+        let mut pull_request = reviewable()?;
+        pull_request.body = format!("A cat:\n\n![A cat]({url})");
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![pull_request.clone()],
+            }),
+            10,
+        );
+        let pictures = |effects: Vec<Effect>| -> Vec<Effect> {
+            let of_pictures = |effect: &Effect| {
+                matches!(
+                    effect,
+                    Effect::FitPicture(_) | Effect::Core(Command::LoadImage { .. })
+                )
+            };
+            effects.into_iter().filter(of_pictures).collect()
+        };
+        // Any message, as the terminal's not drawing images is what matters.
+        let nothing = || Message::PopupRead(0);
+        assert_eq!(pictures(app.update(nothing())), []);
+        app.pictures.cell = Some((10, 20));
+        assert_eq!(
+            pictures(app.update(nothing())),
+            [Effect::Core(Command::LoadImage {
+                repo: pull_request.repo.clone(),
+                url: url.into(),
+            })]
+        );
+        assert_eq!(pictures(app.update(nothing())), []);
+        assert!(screen(&app, 120, 40)?[6].contains("[image: A cat]"));
+
+        let effects = app.update(Message::Core(Event::ImageLoaded {
+            url: url.into(),
+            image: Ok(crate::pictures::tests::png(100, 40)?),
+        }));
+        let [Effect::FitPicture(fitting)] = &pictures(effects)[..] else {
+            panic!("expected the image to be fitted");
+        };
+        assert!(app.shown_images().is_empty());
+        let image = fitting.run()?;
+        app.update(Message::PictureFitted {
+            fit: fitting.fit.clone(),
+            image: Ok(image.clone()),
+        });
+        assert_eq!(app.shown_images(), [&image]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        terminal.draw(|frame| draw(frame, &app))?;
+        let cells = terminal.backend().buffer().content.iter();
+        let color = Color::from_u32(image.id);
+        assert_eq!(cells.filter(|cell| cell.fg == color).count(), 20);
+
+        app.reviews.show_tab(Tab::Comments);
+        assert!(app.shown_images().is_empty());
         Ok(())
     }
 

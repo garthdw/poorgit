@@ -47,6 +47,13 @@ The main pane has tabs over a pull request, `reviews::Tab`. The diff is rendered
 
 `markdown.rs` lays the description and the comments out from `pulldown-cmark`'s events, as rows that know where their links are. As on GitHub, a line break in the source breaks the line, HTML comments are left out, and a URL is a link. HTML elements aren't drawn, but their text is, broken into lines where the elements are. Only a link to a web page opens, as a `lazygit-edit://` one written by someone else would open any file in the editor.
 
+Where the terminal draws images, as it must for [a renderer's](diff-renderers.md#images), `pictures.rs` has those of the text on screen loaded, a few at a time, and fits the ones in view to their cells on a background thread. `images.rs` then sends them to the terminal as it does a diff's. Until an image is loaded, and if it can't be, its description shows.
+
+`Gh::image` first has GitHub render the image's address as Markdown, for the address that GitHub's own pages load it from:
+
+- **An attachment** in a private repository is only at an address that GitHub signs for whoever asks.
+- **An image on another site** comes through GitHub's proxy, so opening a pull request doesn't tell that site who reads it. An address that isn't GitHub's isn't loaded.
+
 The comments tab lists `reviews::items`: the remarks on the pull request as a whole, then the threads by path and line. Unlike the diff's marks, these include threads whose lines have changed since (`Thread::is_outdated`), and they show whatever commit the diff is of. Each thread is under the end of the hunk that GitHub keeps from when it was written. Going from one to its lines reads the diff as far as it has to. A remark can't be replied to: GitHub publishes it at once, and everything else here waits for the review to be submitted.
 
 ## A pull request's files

@@ -32,6 +32,7 @@ use tokio::time::MissedTickBehavior;
 use crate::app::{App, Effect, Message, Mouse, OfDiff, Panel, Version};
 use crate::images::Images;
 use crate::pane::PaneId;
+use crate::pictures::Pixels;
 use crate::popup::MessageFor;
 use crate::view;
 
@@ -136,7 +137,18 @@ async fn suspended<T>(
     Ok((EventStream::new(), result))
 }
 
+/// The size of a cell in pixels, if the terminal draws images and says.
+fn cell_size() -> Option<Pixels> {
+    let window = crossterm::terminal::window_size()
+        .ok()
+        .filter(|_| poorgit_renderer::terminal_places_images())?;
+    let cell = |pixels: u16, cells: u16| pixels.checked_div(cells).filter(|&side| side > 0);
+    let width = cell(window.width, window.columns)?;
+    Some((width.into(), cell(window.height, window.rows)?.into()))
+}
+
 fn start(app: &mut App, size: Size) -> Vec<Effect> {
+    app.pictures.cell = cell_size();
     let mut effects = app.update(Message::Resize {
         width: size.width,
         height: size.height,
@@ -242,10 +254,11 @@ async fn event_loop(
             continue;
         }
         if redraw || resumed {
-            images.send(&mut stdout(), app.shown_images())?;
+            let shown = app.shown_images();
+            images.send(&mut stdout(), shown.iter().copied())?;
             terminal.draw(|frame| view::draw(frame, &app))?;
             // Only once nothing on screen shows them, so that none is seen to go.
-            images.free_others(&mut stdout(), app.shown_images())?;
+            images.free_others(&mut stdout(), shown)?;
             redraw = false;
             resumed = false;
         }
@@ -293,6 +306,9 @@ async fn event_loop(
                 continue;
             }
         };
+        if matches!(message, Message::Resize { .. }) {
+            app.pictures.cell = cell_size();
+        }
         effects = app.update(message);
         redraw = true;
         // What else has arrived meanwhile, such as the rest of a render being read, is handled
@@ -509,6 +525,14 @@ impl Runner {
                     }
                     Err(error) => send(&self.sender, Message::Notice(error_text(error))),
                 }
+            }
+            Effect::FitPicture(fitting) => {
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let image = fitting.run().map_err(error_text);
+                    let fit = fitting.fit;
+                    send(&sender, Message::PictureFitted { fit, image });
+                });
             }
             Effect::OpenLink(link) => run_in_background(&self.sender, self.os.open_link(&link)),
             Effect::Copy { text, what } => {

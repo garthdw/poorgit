@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use anyhow::Result;
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_git::Repo;
+use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
     DiffLine, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState, Threads, ViewedState,
@@ -96,6 +97,11 @@ pub fn mark_viewed(
     forges
         .for_repo(&pull_request.repo)?
         .mark_viewed(pull_request, paths, viewed)
+}
+
+/// The file of the image at `url` in the text of a pull request into `repo`.
+pub fn image(forges: &Forges, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
+    forges.for_repo(repo)?.image(repo, url)
 }
 
 /// What a pull request's comments list holds.
