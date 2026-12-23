@@ -65,7 +65,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `gui.mouseEvents` | `true` | Makes clicks and the wheel work in poorgit. Turn it off to select text with the terminal. |
+| `gui.mouseEvents` | `true` | Makes clicks and the wheel work in poorgit, and shows a row too wide for its side panel in full under the pointer. Turn it off to select text with the terminal. |
 | `gui.scrollHeight` | `2` | Lines that the main pane scrolls at a time. |
 | `gui.scrollOffMargin` | `2` | Rows to keep in view beyond the selection. |
 | `gui.scrollOffBehavior` | `margin` | `jump` scrolls by half a screen once the selection leaves the view. |

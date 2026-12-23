@@ -24,7 +24,7 @@ use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
 use ratatui::DefaultTerminal;
-use ratatui::layout::Size;
+use ratatui::layout::{Position, Size};
 use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
@@ -258,6 +258,10 @@ async fn event_loop(
                 Some(Ok(Event::Resize(width, height))) => Message::Resize { width, height },
                 Some(Ok(Event::FocusGained)) => Message::Refresh,
                 Some(Ok(Event::Paste(text))) => Message::Paste(text),
+                Some(Ok(Event::Mouse(event))) if event.kind == MouseEventKind::Moved => {
+                    redraw = app.hover(Position::new(event.column, event.row));
+                    continue;
+                }
                 Some(Ok(Event::Mouse(event))) => match mouse(&event) {
                     Some(kind) => Message::Mouse { kind, column: event.column, row: event.row },
                     None => continue,
