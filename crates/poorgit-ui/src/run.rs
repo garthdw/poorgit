@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{Read as _, Seek as _, stdout};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,19 +17,21 @@ use crossterm::style::Stylize as _;
 use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_config::{self as config, AppState, Background};
-use poorgit_core::{Command, Event as CoreEvent, FetchTimes, Session, Settings};
+use poorgit_core::{
+    Command, Event as CoreEvent, FetchTimes, Session, Settings, edit_command, paths_to_open,
+};
 use poorgit_git::bstr::ByteSlice;
 use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
-use poorgit_platform::shell::{shell_command, user_shell};
+use poorgit_platform::shell::shell_command;
 use ratatui::DefaultTerminal;
 use ratatui::layout::{Position, Size};
 use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-use crate::app::{App, Effect, Going, Message, Mouse, OfDiff, Opening, Version};
+use crate::app::{App, Effect, Going, Message, Mouse, Opening};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pictures::Pixels;
@@ -562,24 +564,6 @@ async fn run_git_in_terminal(command: GitCommand, prompt_to_return: bool) -> Res
     .map_err(|error| error.to_string())?
 }
 
-/// The command that opens `paths`, which are relative to the working tree unless absolute. It is
-/// made without the repository, which is busy while a commit's hooks run.
-fn edit_command(
-    commands: &Commands,
-    os: &config::Os,
-    paths: &[String],
-    line: Option<u32>,
-    diff: Option<&OfDiff>,
-) -> Result<config::ShellCommand> {
-    let paths = paths_to_open(commands.workdir(), paths, diff)?;
-    let line = match (&paths[..], line, diff) {
-        ([path], Some(line), Some(diff)) => Some(line_now(commands, path, line, diff)),
-        _ => line,
-    };
-    let editor = config::guess_default_editor(commands.core_editor().as_deref());
-    Ok(os.edit(&user_shell(), &editor, &paths, line))
-}
-
 /// Runs `job` on a thread that quitting doesn't wait for, as it does for tokio's blocking ones: for
 /// what may be slow, such as the network, and loses nothing by being cut off.
 fn spawn_detached(job: impl FnOnce() + Send + 'static) {
@@ -744,54 +728,6 @@ fn send(sender: &Sender, message: Message) {
     }
 }
 
-/// `paths` in full, and if they are of a `diff`, only those that exist, as lazygit's
-/// `existingPathsInWorktreeOfDiff`: an editor would make the others as new files.
-fn paths_to_open(workdir: &Path, paths: &[String], diff: Option<&OfDiff>) -> Result<Vec<PathBuf>> {
-    let worktree = diff
-        .and_then(|diff| diff.worktree.as_deref())
-        .unwrap_or(workdir);
-    let full: Vec<PathBuf> = paths
-        .iter()
-        .map(|path| {
-            let path = Path::new(path);
-            // A renderer may state a diff's paths in full.
-            let full = worktree.join(path.strip_prefix(workdir).unwrap_or(path));
-            // Without the root's `.`.
-            full.components().collect()
-        })
-        .collect();
-    if diff.is_none() {
-        return Ok(full);
-    }
-    let existing: Vec<PathBuf> = full.iter().filter(|path| path.exists()).cloned().collect();
-    if existing.is_empty() {
-        match &full[..] {
-            [path] => anyhow::bail!("{} isn't in the working tree", path.display()),
-            _ => anyhow::bail!("None of the selected files are in the working tree"),
-        }
-    }
-    Ok(existing)
-}
-
-/// Where line `line` of `diff` is in the file at `path` now, as lazygit's `AdjustLineNumber`.
-fn line_now(commands: &Commands, path: &Path, line: u32, diff: &OfDiff) -> u32 {
-    let commit = match &diff.version {
-        // A line deleted from an emptied file is at line 0.
-        Version::WorkingTree => return line.max(1),
-        Version::Index => None,
-        Version::Commit(hash) => Some(hash.as_str()),
-    };
-    let worktree = diff
-        .worktree
-        .as_deref()
-        .unwrap_or_else(|| commands.workdir());
-    commands
-        .changes_since(commit, worktree, path)
-        // Where git can't say, such as in a submodule, the file opens all the same.
-        .map_or(line, |changes| poorgit_diff::line_after(&changes, line))
-        .max(1)
-}
-
 fn mouse(event: &MouseEvent) -> Option<Mouse> {
     match event.kind {
         MouseEventKind::Down(MouseButton::Left) => Some(Mouse::Click),
@@ -954,65 +890,6 @@ mod tests {
                 "{message:?}"
             );
         }
-    }
-
-    #[test]
-    fn opens_a_diffs_files_that_exist() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("a"), "")?;
-        let open = |paths: &[&str]| {
-            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
-            let diff = OfDiff {
-                worktree: None,
-                version: Version::WorkingTree,
-            };
-            paths_to_open(dir.path(), &paths, Some(&diff)).map_err(error_text)
-        };
-        assert_eq!(open(&["a", "gone"]), Ok(vec![dir.path().join("a")]));
-        let gone = dir.path().join("gone");
-        assert_eq!(
-            open(&["gone"]),
-            Err(format!("{} isn't in the working tree", gone.display()))
-        );
-        assert_eq!(
-            open(&["gone", "gone2"]),
-            Err("None of the selected files are in the working tree".into())
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn follows_a_diffs_line_to_where_it_is_now() -> Result<()> {
-        let (dir, repo) = repo_with("4\n5\n6\n", "1\n2\n3\n4\n5\n6\n")?;
-        let linked = tempfile::tempdir()?;
-        let other = linked.path().join("other");
-        git(dir.path(), &["branch", "feature"])?;
-        git(
-            dir.path(),
-            &["worktree", "add", "-q", &other.to_string_lossy(), "feature"],
-        )?;
-        std::fs::write(other.join("file1"), "3\n4\n5\n6\n")?;
-        let emptied = OfDiff {
-            worktree: None,
-            version: Version::WorkingTree,
-        };
-        let commands = repo.commands();
-        let path = dir.path().join("file1");
-        assert_eq!(line_now(&commands, &path, 0, &emptied), 1);
-        let line = |version, worktree: Option<&Path>| {
-            let diff = OfDiff {
-                worktree: worktree.map(Path::to_owned),
-                version,
-            };
-            let path = worktree.unwrap_or(repo.workdir()).join("file1");
-            line_now(&commands, &path, 2, &diff)
-        };
-        assert_eq!(line(Version::WorkingTree, None), 2);
-        assert_eq!(line(Version::Index, None), 5);
-        assert_eq!(line(Version::Commit("HEAD".into()), None), 5);
-        assert_eq!(line(Version::Commit("HEAD".into()), Some(&other)), 3);
-        assert_eq!(line(Version::Commit("gone".into()), None), 2, "unknown");
-        Ok(())
     }
 
     /// A repository whose `file1` each commit writes anew, so that they conflict once one below

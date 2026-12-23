@@ -19,9 +19,10 @@ use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
     Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, Destination, DiffRange,
-    DiscardOp, EntityStaging, Event, FixupsOf, GraphedCommits, LeftWorktrees, MergePlan, PaneFile,
-    PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review, SelectedLines, SentChange, Snapshot,
-    StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, refs_at, stash_label,
+    DiscardOp, EntityStaging, Event, FileVersion, FixupsOf, GraphedCommits, LeftWorktrees,
+    MergePlan, OfDiff, PaneFile, PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review,
+    SelectedLines, SentChange, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, Unfinished,
+    WantedOrder, refs_at, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_core::{CommitRules, rules, wording};
@@ -822,22 +823,6 @@ pub struct CommitFiles {
     /// As `CommitChanges` has them.
     pub versions: BTreeMap<BString, String>,
     pub list: ListState,
-}
-
-/// The diff that files to open are of, which the working tree may not have.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OfDiff {
-    /// The other worktree to open them from, if not this one.
-    pub worktree: Option<PathBuf>,
-    pub version: Version,
-}
-
-/// The version of a file a diff leads to, whose lines it numbers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Version {
-    WorkingTree,
-    Index,
-    Commit(String),
 }
 
 /// A repository to open in place of this one.
@@ -6683,10 +6668,10 @@ impl App {
             .commit_files
             .as_ref()
             .filter(|_| self.view(self.focused) == View::CommitFiles)?;
-        Some(self.of_diff(Version::Commit(commit_files.hash.clone())))
+        Some(self.of_diff(FileVersion::Commit(commit_files.hash.clone())))
     }
 
-    fn of_diff(&self, version: Version) -> OfDiff {
+    fn of_diff(&self, version: FileVersion) -> OfDiff {
         OfDiff {
             worktree: self
                 .other_worktree_of_diff()
@@ -9058,7 +9043,7 @@ impl App {
                     // A report may name a file deleted since.
                     diff: Some(OfDiff {
                         worktree: None,
-                        version: Version::WorkingTree,
+                        version: FileVersion::WorkingTree,
                     }),
                 }]
             }
@@ -10553,12 +10538,12 @@ impl App {
             return vec![];
         };
         let version = match &shown.diff.request.source {
-            Source::Side(DiffSide::Staged) => Version::Index,
-            Source::CommitRange { last, .. } => Version::Commit(last.clone()),
+            Source::Side(DiffSide::Staged) => FileVersion::Index,
+            Source::CommitRange { last, .. } => FileVersion::Commit(last.clone()),
             source => self
                 .patch_commit(source)
-                .map_or(Version::WorkingTree, |hash| {
-                    Version::Commit(hash.to_owned())
+                .map_or(FileVersion::WorkingTree, |hash| {
+                    FileVersion::Commit(hash.to_owned())
                 }),
         };
         vec![Effect::Edit {
@@ -12184,7 +12169,7 @@ pub mod tests {
                     line,
                     diff: Some(OfDiff {
                         worktree: None,
-                        version: Version::WorkingTree,
+                        version: FileVersion::WorkingTree,
                     }),
                 }],
                 "{link}"
@@ -12208,7 +12193,7 @@ pub mod tests {
                 line: Some(2),
                 diff: Some(OfDiff {
                     worktree: None,
-                    version: Version::Commit("c1".into()),
+                    version: FileVersion::Commit("c1".into()),
                 }),
             }]
         );
@@ -23083,7 +23068,7 @@ diff --git a/file1 b/file1
                 line: Some(33),
                 diff: Some(OfDiff {
                     worktree: None,
-                    version: Version::WorkingTree,
+                    version: FileVersion::WorkingTree,
                 }),
             }],
             "the possible caller at its one site, past the INCOMPLETE heading"
@@ -25777,7 +25762,7 @@ index 1111111..2222222 100644
                 line: None,
                 diff: Some(OfDiff {
                     worktree: None,
-                    version: Version::Commit("c1".into()),
+                    version: FileVersion::Commit("c1".into()),
                 }),
             }]
         };
@@ -25859,7 +25844,7 @@ index 1111111..2222222 100644
         let mut app = commit_files_app();
         let diff = OfDiff {
             worktree: None,
-            version: Version::Commit("c1".into()),
+            version: FileVersion::Commit("c1".into()),
         };
         assert_eq!(key(&mut app, "o"), open("file1", Some(diff)));
 
@@ -25900,7 +25885,7 @@ index 1111111..2222222 100644
                 line: None,
                 diff: Some(OfDiff {
                     worktree: Some("/code/linked".into()),
-                    version: Version::Commit("f1".into()),
+                    version: FileVersion::Commit("f1".into()),
                 }),
             }]
         );
@@ -25912,7 +25897,7 @@ index 1111111..2222222 100644
                 line: None,
                 diff: Some(OfDiff {
                     worktree: None,
-                    version: Version::Commit("f1".into()),
+                    version: FileVersion::Commit("f1".into()),
                 }),
             }]
         );
@@ -25928,7 +25913,7 @@ index 1111111..2222222 100644
                 line,
                 diff: Some(OfDiff {
                     worktree: None,
-                    version: Version::Commit("c1".into()),
+                    version: FileVersion::Commit("c1".into()),
                 }),
             }]
         };
