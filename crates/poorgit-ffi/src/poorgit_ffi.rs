@@ -735,17 +735,33 @@ impl BridgeState {
             None => self.review = Some(Review::new(pull_request.clone(), remote)),
         }
         let review = self.open_review()?;
-        Ok(vec![
+        let load = [
             Command::FetchReviewCommits(review.commits.clone()),
             Command::LoadReviewThreads(Box::new(pull_request)),
-            review.load_viewed(),
-        ])
+        ];
+        Ok(load.into_iter().chain(review.load_viewed()).collect())
     }
 
     fn open_review(&mut self) -> Result<&mut Review, String> {
         self.review
             .as_mut()
             .ok_or_else(|| "No pull request is open".into())
+    }
+
+    /// Tells of a change to the review, and loads its threads again if it may have changed.
+    fn review_changed(&self, failure: Option<String>, may_have_changed: bool) -> Answer {
+        // The list says how many comments are pending.
+        let commands = match (&self.review, self.load_pull_requests()) {
+            (Some(review), Ok(load)) if may_have_changed => vec![
+                Command::LoadReviewThreads(Box::new(review.pull_request.clone())),
+                load,
+            ],
+            _ => Vec::new(),
+        };
+        Answer {
+            event: Some(FfiEvent::ReviewChanged { failure }),
+            commands,
+        }
     }
 
     /// What to call the diff between the commits whose files are shown, unless it is one commit's.
@@ -813,7 +829,7 @@ impl BridgeState {
         let line_counts = self
             .commit_line_counts
             .as_ref()
-            .filter(|line_counts| line_counts.hash == commit_files.hash)
+            .filter(|counts| counts.of == commit_files.of && counts.hash == commit_files.hash)
             .map(|line_counts| &line_counts.counts);
         Some(project_commit_files(
             commit_files,
@@ -822,11 +838,13 @@ impl BridgeState {
         ))
     }
 
-    /// Whether the files shown are already those from `parent` to `hash`. Setting them again
+    /// Whether the files shown are already those wanted, from `parent` to `hash`. Setting them again
     /// would expand the directories collapsed.
     fn shows_files_between(&self, parent: &str, hash: &str) -> bool {
         self.commit_files.as_ref().is_some_and(|commit_files| {
-            commit_files.hash == hash && commit_files.parent.as_deref() == Some(parent)
+            commit_files.of == self.files_wanted
+                && commit_files.hash == hash
+                && commit_files.parent.as_deref() == Some(parent)
         })
     }
 
@@ -838,6 +856,7 @@ impl BridgeState {
         });
         tree.set_files(changes.files);
         self.commit_files = Some(CommitFiles {
+            of: self.files_wanted.clone(),
             hash,
             parent: changes.parent,
             tree,
@@ -881,6 +900,8 @@ impl BridgeState {
 }
 
 struct CommitFiles {
+    /// Whose they are, as a commit, a branch and a pull request can all end at the same commit.
+    of: Option<FilesWanted>,
     hash: String,
     /// What the files' diffs are against: the first parent, or nothing for a root commit.
     parent: Option<String>,
@@ -894,6 +915,7 @@ impl CommitFiles {
 }
 
 struct CommitLineCounts {
+    of: Option<FilesWanted>,
     hash: String,
     counts: BTreeMap<BString, Option<LineCounts>>,
 }
@@ -1125,9 +1147,14 @@ impl CoreSession {
                 self.session.send(submit);
             }
             FfiCommand::FindAgents => {
-                let snapshot = &lock(&self.state).snapshot;
-                let worktrees = snapshot.iter().flat_map(|snapshot| &snapshot.worktrees);
-                let worktrees = worktrees.map(|worktree| worktree.path.clone()).collect();
+                // Unlocked before the command is sent, as one for a feature that is off is answered
+                // at once.
+                let worktrees = {
+                    let guard = lock(&self.state);
+                    let snapshot = guard.snapshot.iter();
+                    let worktrees = snapshot.flat_map(|snapshot| &snapshot.worktrees);
+                    worktrees.map(|worktree| worktree.path.clone()).collect()
+                };
                 // The command gives back the comment to send, which isn't written yet.
                 let comment = Comment {
                     text: String::new(),
@@ -1328,6 +1355,7 @@ impl CoreSession {
         }
         self.session.send(Command::Render {
             slot: DIFF_SLOT,
+            id: view.id,
             request,
             rows_wanted: usize::from(rows) * 4,
         });
@@ -1484,6 +1512,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 guard.set_commit_files(comparison.tip.clone(), compared.changes)
             };
             guard.commit_line_counts = Some(CommitLineCounts {
+                of: guard.files_wanted.clone(),
                 hash: comparison.tip.clone(),
                 counts: compared.line_counts,
             });
@@ -1558,21 +1587,11 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 commands: reload.into_iter().collect(),
             }
         }
-        Event::CommentDeleted(result) | Event::Reviewed { result, .. } => {
-            // The list says how many comments are pending.
-            let commands = match (&result, &guard.review, guard.load_pull_requests()) {
-                (Ok(()), Some(review), Ok(load)) => vec![
-                    Command::LoadReviewThreads(Box::new(review.pull_request.clone())),
-                    load,
-                ],
-                _ => Vec::new(),
-            };
-            Answer {
-                event: Some(FfiEvent::ReviewChanged {
-                    failure: result.err(),
-                }),
-                commands,
-            }
+        // It may be gone already, or submitted.
+        Event::CommentDeleted(result) => guard.review_changed(result.err(), true),
+        Event::Reviewed { result, .. } => {
+            let has_changed = result.is_ok();
+            guard.review_changed(result.err(), has_changed)
         }
         Event::AgentsFound { found, .. } => {
             let agents = found.agents.iter().map(project_agent).collect();
@@ -1693,14 +1712,14 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             op,
             failure: result.err(),
         }),
-        Event::Rendered {
-            request,
-            update: Ok(update),
-            ..
-        } => {
+        Event::Rendered { id, update, .. } => {
             let mut guard = lock(state);
             let rendering = guard.rendering.as_mut();
-            let rendering = rendering.filter(|rendering| rendering.diff.request == request)?;
+            let rendering = rendering.filter(|rendering| rendering.id == id)?;
+            let update = match update {
+                Ok(update) => update,
+                Err(message) => return Some(FfiEvent::Failed { message }),
+            };
             let from = rendering.diff.update(&update);
             let threads = guard.thread_rows();
             let rendering = guard.rendering.as_ref()?;
@@ -1725,7 +1744,11 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                 .commit_files
                 .as_ref()
                 .is_some_and(|commit_files| commit_files.hash == hash);
-            guard.commit_line_counts = Some(CommitLineCounts { hash, counts });
+            guard.commit_line_counts = Some(CommitLineCounts {
+                of: guard.files_wanted.clone(),
+                hash,
+                counts,
+            });
             if shown {
                 guard.commit_files_loaded()
             } else {
@@ -1734,9 +1757,6 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         }
         Event::Refreshed(Err(error))
         | Event::Staged(Err(error))
-        | Event::Rendered {
-            update: Err(error), ..
-        }
         | Event::CommitMessageLoaded {
             result: Err(error), ..
         }
@@ -2102,7 +2122,7 @@ mod tests {
         Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), false))
     }
 
-    fn refreshed(head: &str, files: Vec<File>) -> Event {
+    pub(crate) fn refreshed(head: &str, files: Vec<File>) -> Event {
         Event::Refreshed(Ok(Box::new(Snapshot {
             head: Head::Branch(head.into()),
             files,

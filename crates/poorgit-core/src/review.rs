@@ -125,14 +125,22 @@ impl Review {
         self.load_viewed_if_wanted()
     }
 
-    pub fn load_viewed(&mut self) -> Command {
-        self.wants_viewed = false;
-        self.marks_as_asked = self.marks;
-        Command::LoadViewedFiles(Box::new(self.pull_request.clone()))
+    /// Asks which files are viewed, or has it asked once the marks on their way are made, which the
+    /// answer might lack.
+    pub fn load_viewed(&mut self) -> Option<Command> {
+        self.wants_viewed = true;
+        self.load_viewed_if_wanted()
     }
 
     fn load_viewed_if_wanted(&mut self) -> Option<Command> {
-        (self.wants_viewed && self.marking == 0).then(|| self.load_viewed())
+        if !self.wants_viewed || self.marking > 0 {
+            return None;
+        }
+        self.wants_viewed = false;
+        self.marks_as_asked = self.marks;
+        Some(Command::LoadViewedFiles(Box::new(
+            self.pull_request.clone(),
+        )))
     }
 
     /// Takes which files are viewed, or asks again if they may lack a mark made since.
@@ -438,6 +446,14 @@ mod tests {
         assert_eq!(review.viewed(&files), Some(ViewedState::Viewed));
         assert!(review.viewed_loaded(unviewed()).is_none());
         assert_eq!(review.viewed(&files), Some(ViewedState::Viewed));
+        assert!(matches!(
+            review.marked(true),
+            Some(Command::LoadViewedFiles(_))
+        ));
+
+        review.viewed_loaded(unviewed());
+        review.mark(&files, true)?;
+        assert!(review.load_viewed().is_none(), "a mark is on its way");
         assert!(matches!(
             review.marked(true),
             Some(Command::LoadViewedFiles(_))

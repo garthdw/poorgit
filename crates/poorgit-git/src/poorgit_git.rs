@@ -206,8 +206,8 @@ impl DiffOptions {
 
 static PROGRAM: OnceLock<OsString> = OnceLock::new();
 
-/// Runs `program`, a path or a name on `PATH`, as git from now on. For startup, before anything has
-/// run git.
+/// Runs `program`, a path or a name on `PATH`, as git from now on. For before anything has run git,
+/// or for the one that is run already, as a frontend that opens another repository chooses again.
 pub fn use_git(program: &str) -> Result<()> {
     let found = if program.contains('/') {
         // git runs in the repository, which a relative path would be looked for in.
@@ -219,9 +219,13 @@ pub fn use_git(program: &str) -> Result<()> {
         found,
         "`git.path` is '{program}', which isn't a program on PATH or the full path of one"
     );
-    PROGRAM
-        .set(program.into())
-        .map_err(|_| anyhow::anyhow!("git has been run already"))
+    let running = PROGRAM.get_or_init(|| program.into());
+    anyhow::ensure!(
+        running == program,
+        "`git.path` is '{program}', but git has been run as '{}' already: start again to change it",
+        running.display()
+    );
+    Ok(())
 }
 
 /// The git to run: the one `use_git` chose, or the one on `PATH` or `in_place_of` it.
@@ -2188,6 +2192,15 @@ mod tests {
         std::fs::write(&git, "")?;
         let found = in_place_of(shim, [Path::new("/nowhere"), homebrew.path()]);
         assert_eq!(found, Some(git.into()));
+        Ok(())
+    }
+
+    #[test]
+    fn takes_the_git_in_use_again_but_no_other() -> Result<()> {
+        let git = git_program().to_str().context("not UTF-8")?;
+        use_git(git)?;
+        use_git(git)?;
+        assert!(use_git("/bin/sh").is_err(), "git has been run already");
         Ok(())
     }
 
