@@ -19,6 +19,7 @@ use poorgit_core::{
     stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
+use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::{BStr, BString};
@@ -63,8 +64,8 @@ use crate::popup::{
     Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
 use crate::reviews::{self, Reviews};
+use crate::scrolling;
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
-use crate::selection::{self, Blocks, Row as SelectRow, Selection};
 use crate::status::{self, Item, Statuses};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
@@ -4765,7 +4766,7 @@ impl App {
         self.reviews.select_item(index);
         let rows = view::review_item_rows(self, self.reviews.item_index());
         let page = self.page(PaneId::Main);
-        self.reviews.offset = selection::scroll_into_view(self.reviews.offset, page, rows);
+        self.reviews.offset = scrolling::scroll_into_view(self.reviews.offset, page, rows);
     }
 
     /// The thread selected in the comments tab.
@@ -12389,7 +12390,6 @@ pub mod tests {
 
     use super::*;
     use crate::consumers::ConsumersRequest;
-    use crate::selection::Blocks;
     use poorgit_config::EnlargedSideViewLocation;
     use poorgit_git::RemoteTip;
     use poorgit_hosting::pull_request::{Remark, RemarkKind, ThreadState};

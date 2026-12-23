@@ -133,7 +133,7 @@ impl MergeView {
         let Some(lines) = self.selected_lines() else {
             return;
         };
-        self.offset = crate::selection::scroll_into_view(
+        self.offset = crate::scrolling::scroll_into_view(
             self.offset,
             height,
             *lines.start()..lines.end() + 1,

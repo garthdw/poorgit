@@ -2,6 +2,7 @@
 
 mod custom_patch;
 mod patch;
+pub mod selection;
 mod unified;
 
 use std::ops::RangeInclusive;

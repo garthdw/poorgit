@@ -4,10 +4,10 @@
 
 use std::collections::HashMap;
 
+use poorgit_diff::selection::{Mode, Selection};
 use poorgit_diff::{DiffLine, Place};
 
 use crate::pane::Rendering;
-use crate::selection::{Mode, Selection};
 
 #[derive(Debug)]
 pub struct Restore {

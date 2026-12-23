@@ -5,6 +5,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Arc;
 
+use poorgit_diff::selection::{self, Row as SelectRow, Selection};
 use poorgit_diff::{ChangeLine, DiffLine};
 use poorgit_renderer::Update;
 use poorgit_term::{Image, Row};
@@ -13,8 +14,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{DiffRequest, Effect, Move, Source};
 use crate::diffstat;
 use crate::restore::Restore;
+use crate::scrolling;
 use crate::search::{Match, Search};
-use crate::selection::{self, Row as SelectRow, Selection};
 
 /// A diff as its renderer has printed it so far.
 #[derive(Debug)]
@@ -491,7 +492,7 @@ impl DiffPane {
         let top = shown.top(row);
         let first = top + lines.partition_point(|line| line.end <= found.start);
         let end = top + lines.partition_point(|line| line.start < found.end);
-        self.offset = selection::centre_into_view(
+        self.offset = scrolling::centre_into_view(
             self.offset,
             page,
             shown.height(),
@@ -676,7 +677,7 @@ impl DiffPane {
             } else {
                 before.cursor..before.cursor + 1
             };
-            self.offset = selection::step_into_view(
+            self.offset = scrolling::step_into_view(
                 self.offset,
                 page,
                 shown.height(),
@@ -696,7 +697,7 @@ impl DiffPane {
             && let Some(rows) = selection.rows_moved(before)
         {
             let rows = shown.screen_rows(rows);
-            self.offset = selection::scroll_into_view(self.offset, page, rows);
+            self.offset = scrolling::scroll_into_view(self.offset, page, rows);
         }
         self.read_more(page)
     }
