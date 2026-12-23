@@ -1950,7 +1950,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
             inner(area),
             text,
             row,
-            app.theme.selected_line,
+            app.theme.selected_diff_line,
             blend,
         );
     }
@@ -3260,6 +3260,7 @@ mod tests {
     #[test]
     fn draws_the_selection_in_the_focused_pane_alone() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = empty_app();
+        app.theme.selected_diff_line = Style::new().bg(Color::Blue);
         let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
             empty_snapshot(vec![File {
                 path: "a".into(),
@@ -3298,7 +3299,7 @@ mod tests {
             let inner = inner(app.pane_area(pane).ok_or("a pane")?);
             Ok(terminal.backend().buffer()[(inner.right() - 1, inner.y + row)].bg)
         };
-        let selected = app.theme.selected_line.bg;
+        let selected = app.theme.selected_diff_line.bg;
         assert_eq!(Some(background(PaneId::Main, 4)?), selected, "the hunk");
         assert_eq!(Some(background(PaneId::Main, 5)?), selected);
         assert_ne!(Some(background(PaneId::Main, 3)?), selected);
@@ -4728,7 +4729,7 @@ mod tests {
             let plus = (main.x..main.right())
                 .find(|&x| buffer[(x, row)].symbol() == "+")
                 .ok_or("the plus")?;
-            let selected = app.theme.selected_line.bg;
+            let selected = app.theme.selected_diff_line.bg;
             assert_eq!(Some(buffer[(plus, row)].bg), selected, "{changed:?}");
             assert_eq!(buffer[(plus + 1, row)].bg, changed);
             assert_eq!(
