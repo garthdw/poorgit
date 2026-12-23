@@ -788,6 +788,41 @@ pub fn at_change(rows: &[Row], ordinal: usize, mode: Mode) -> Option<Selection> 
     })
 }
 
+/// Takes in the rest of a selected block, now that more of the rendering is read into `rows`. A
+/// hunk that turns out to be the whole file, once they are `complete`, becomes a line, as
+/// `hunk_mode_applies` has it.
+pub fn take_in_rest(selection: Selection, rows: &[Row], complete: bool) -> Selection {
+    if !selection.selects_blocks() {
+        return selection;
+    }
+    let last = selection.rows().end - 1;
+    let block = block_list(rows, selection.blocks())
+        .into_iter()
+        .find(|block| match selection.mode {
+            Mode::Hunk { .. } => block.extent.start == selection.cursor,
+            _ => block.holds(last),
+        });
+    match block {
+        Some(block) if block.extent.end - 1 > last => {
+            let by_itself = matches!(
+                selection.mode,
+                Mode::Hunk {
+                    user_enabled: false,
+                    ..
+                }
+            );
+            if by_itself && !hunk_mode_applies(rows, true, complete) {
+                return Selection::line(selection.cursor);
+            }
+            Selection {
+                anchor: block.extent.end - 1,
+                ..selection
+            }
+        }
+        _ => selection,
+    }
+}
+
 /// Keeps the selection within `rows` after they change under it.
 pub fn clamp_to(selection: Selection, len: usize) -> Selection {
     let last = len.saturating_sub(1);
@@ -1287,6 +1322,23 @@ mod tests {
             next_hunk(line(0), &rows, true),
             line(2),
             "a header is no stop"
+        );
+    }
+
+    #[test]
+    fn a_block_takes_in_its_rest_once_read() {
+        let read = |selection, rows: &[Row]| take_in_rest(selection, rows, false);
+        let rows = units();
+        assert_eq!(read(unit(2..3, true), &rows), unit(2..4, true));
+        assert_eq!(read(entity(1..3), &rows), entity(1..5));
+        assert_eq!(read(line(2), &rows), line(2));
+        let range = |end| extend(unit(4..5, false), &rows[..end], 1);
+        assert_eq!(range(7).rows(), 4..7);
+        assert_eq!(read(range(7), &rows), range(8));
+        assert_eq!(
+            read(unit(1..2, false), &unit_apart()),
+            unit(1..8, false),
+            "its other end, past another unit"
         );
     }
 

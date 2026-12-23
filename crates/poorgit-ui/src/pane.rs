@@ -24,6 +24,8 @@ pub struct Rendering {
     /// The images that placeholder cells in `rows` show.
     pub images: Vec<Image>,
     pub done: bool,
+    /// The rows of the screen that the render has been asked to read.
+    rows_wanted: usize,
     /// Where each row ends down the rendering, in rows of the screen: a wrapped one takes several.
     ends: Vec<usize>,
     /// The diff lines each row shows, read from `rows` once they change: each frame and each
@@ -183,8 +185,6 @@ struct Pending {
     rendering: Rendering,
     /// Where to put the view, for a re-render of the diff on screen whose rows can be told apart.
     restore: Option<Restore>,
-    /// The rows the render has been asked to read.
-    rows_wanted: usize,
 }
 
 /// What a pending rendering is ready for.
@@ -256,12 +256,12 @@ impl DiffPane {
                 rows: Vec::new(),
                 images: Vec::new(),
                 done: false,
+                rows_wanted,
                 ends: Vec::new(),
                 diff_lines: OnceCell::new(),
                 select_rows: OnceCell::new(),
             },
             restore: shown.and_then(|shown| Restore::new(shown, offset, page, self.selection)),
-            rows_wanted,
         });
         vec![Effect::Render {
             pane: self.id,
@@ -378,6 +378,7 @@ impl DiffPane {
         } else {
             return vec![];
         }
+        self.take_in_rest();
         self.clamp_left();
         self.find_matches(changed_from);
         // All of its matches are counted.
@@ -387,6 +388,24 @@ impl DiffPane {
         } else {
             vec![]
         }
+    }
+
+    /// Selects the rest of a selected block, looked for only as each batch asked for arrives, so
+    /// that a long diff isn't searched once per update.
+    fn take_in_rest(&mut self) {
+        if let (Some(selection), Some(shown)) = (&mut self.selection, &self.shown)
+            && (shown.done || shown.height() >= shown.rows_wanted)
+        {
+            *selection = selection::take_in_rest(*selection, &shown.select_rows(), shown.done);
+        }
+    }
+
+    /// Whether a block is selected that may go on past the last row read.
+    pub fn selects_unread(&self) -> bool {
+        let (Some(selection), Some(shown)) = (self.selection, &self.shown) else {
+            return false;
+        };
+        !shown.done && selection.selects_blocks() && selection.rows().end >= shown.rows.len()
     }
 
     /// Searches for `text`, or ends the search.
@@ -404,10 +423,19 @@ impl DiffPane {
         }
     }
 
-    pub fn read_all(&self) -> Effect {
+    pub fn read_all(&mut self) -> Effect {
+        self.read_until(usize::MAX)
+    }
+
+    /// Asks for the latest rendering to be read until it has `rows` rows, or to its end.
+    fn read_until(&mut self, rows: usize) -> Effect {
+        let pending = self.pending.as_mut().map(|pending| &mut pending.rendering);
+        if let Some(rendering) = pending.or(self.shown.as_mut()) {
+            rendering.rows_wanted = rendering.rows_wanted.max(rows);
+        }
         Effect::ReadRender {
             pane: self.id,
-            rows: usize::MAX,
+            rows,
         }
     }
 
@@ -482,20 +510,20 @@ impl DiffPane {
     }
 
     /// Reads further into the rendering as the view, `page` rows tall, nears the end of what is
-    /// read.
-    pub fn read_more(&self, page: usize) -> Vec<Effect> {
-        match &self.shown {
-            Some(shown)
-                if self.pending.is_none()
-                    && !shown.done
-                    && self.offset + 2 * page > shown.height() =>
-            {
-                vec![Effect::ReadRender {
-                    pane: self.id,
-                    rows: self.offset + 3 * page,
-                }]
-            }
-            _ => vec![],
+    /// read, or for the rest of the selected block.
+    pub fn read_more(&mut self, page: usize) -> Vec<Effect> {
+        let Some(shown) = (self.shown.as_ref()).filter(|shown| !shown.done) else {
+            return vec![];
+        };
+        let height = shown.height();
+        if self.pending.is_some() {
+            vec![]
+        } else if self.selects_unread() && height >= shown.rows_wanted {
+            vec![self.read_until((2 * height).max(self.offset + 3 * page))]
+        } else if self.offset + 2 * page > height {
+            vec![self.read_until(self.offset + 3 * page)]
+        } else {
+            vec![]
         }
     }
 
@@ -648,7 +676,7 @@ impl Pending {
             None => (row < rendering.rows.len()).then_some((offset, offset, None)),
             // Looked for only as each batch asked for arrives, so that a long diff isn't searched
             // once per update.
-            Some(_) if height < self.rows_wanted => None,
+            Some(_) if height < self.rendering.rows_wanted => None,
             Some(restore) => restore
                 .find_early(rendering)
                 .map(|(row, offset, selection)| {
@@ -661,10 +689,11 @@ impl Pending {
             Some((offset, lowest, selection)) if height >= lowest + page => {
                 Progress::Show { offset, selection }
             }
-            _ if height < self.rows_wanted => Progress::Wait,
+            _ if height < self.rendering.rows_wanted => Progress::Wait,
             found => {
-                self.rows_wanted = found.map_or(2 * height, |(_, lowest, _)| lowest + page);
-                Progress::Read(self.rows_wanted)
+                let rows_wanted = found.map_or(2 * height, |(_, lowest, _)| lowest + page);
+                self.rendering.rows_wanted = rows_wanted;
+                Progress::Read(rows_wanted)
             }
         }
     }
