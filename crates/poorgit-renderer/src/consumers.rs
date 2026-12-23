@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use poorgit_config::{DiffRenderer, quote};
 use serde::Deserialize;
 
-use crate::{resolve_entity_command, run_entity_command};
+use crate::{resolve_setting, run_json_command};
 
 /// What a renderer's `consumersCommand` is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub struct ConsumersValues<'a> {
 
 /// `renderer`'s `consumersCommand` with `values` filled in, the text ones quoted.
 pub fn consumers_command(renderer: &DiffRenderer, values: &ConsumersValues) -> Result<String> {
-    resolve_entity_command(
+    resolve_setting(
         "consumersCommand",
         &renderer.consumers_command,
         minijinja::context! {
@@ -34,11 +34,7 @@ pub fn consumers_command(renderer: &DiffRenderer, values: &ConsumersValues) -> R
 /// Runs `command`, a `consumersCommand` resolved, in `workdir`, the repo's root, and reads what it
 /// prints. A command that fails is reported with the first line of its stderr.
 pub fn run_consumers_command(command: &str, workdir: &Path) -> Result<Consumers> {
-    let output = run_entity_command("consumersCommand", command, workdir, |stderr| {
-        stderr.lines().next().unwrap_or_default()
-    })?;
-    serde_json::from_slice(&output.stdout)
-        .context("The consumersCommand didn't print the consumers as JSON")
+    run_json_command("consumersCommand", "consumers", command, workdir)
 }
 
 /// The depth after `depth` as it is cycled: 1, 2, all (0), and 1 again.

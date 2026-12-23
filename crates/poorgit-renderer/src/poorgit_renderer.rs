@@ -12,6 +12,7 @@ use poorgit_config::{
 use poorgit_git::{DiffOptions, GitCommand};
 use poorgit_term::{DiffTerminal, Image, Row};
 use portable_pty::{PtySize, native_pty_system};
+use serde::de::DeserializeOwned;
 
 pub use consumers::{
     Consumer, Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
@@ -232,7 +233,7 @@ fn template_environment() -> Environment<'static> {
 }
 
 /// The command `template`, the renderer's `name` setting, with `values` filled in.
-fn resolve_entity_command(name: &str, template: &str, values: minijinja::Value) -> Result<String> {
+fn resolve_setting(name: &str, template: &str, values: minijinja::Value) -> Result<String> {
     anyhow::ensure!(
         !template.trim().is_empty(),
         "The diff renderer has no {name}"
@@ -272,7 +273,7 @@ fn is_go_template(template: &str) -> bool {
 
 /// Runs `command`, a renderer's `name` setting resolved, in the user's shell in `workdir`, the
 /// repo's root. A command that fails is reported with `reason` of its stderr.
-fn run_entity_command(
+fn run_command(
     name: &str,
     command: &str,
     workdir: &Path,
@@ -294,10 +295,25 @@ fn run_entity_command(
     Ok(output)
 }
 
+/// Runs `command`, a renderer's `name` setting resolved, in `workdir`, the repo's root, and reads
+/// the `what` it prints as JSON. A command that fails is reported with the first line of its stderr.
+fn run_json_command<T: DeserializeOwned>(
+    name: &str,
+    what: &str,
+    command: &str,
+    workdir: &Path,
+) -> Result<T> {
+    let output = run_command(name, command, workdir, |stderr| {
+        stderr.lines().next().unwrap_or_default()
+    })?;
+    serde_json::from_slice(&output.stdout)
+        .with_context(|| format!("The {name} didn't print the {what} as JSON"))
+}
+
 /// Runs `command`, an `entityPatchCommand` resolved, in `workdir`, the repo's root. A command
 /// that fails is reported with what it says about it.
 pub fn run_entity_patch_command(command: &str, workdir: &Path) -> Result<EntityPatch> {
-    let output = run_entity_command("entityPatchCommand", command, workdir, |stderr| stderr)?;
+    let output = run_command("entityPatchCommand", command, workdir, |stderr| stderr)?;
     Ok(EntityPatch {
         patch: String::from_utf8(output.stdout)
             .context("The entityPatchCommand printed a patch that isn't UTF-8")?,
@@ -308,7 +324,7 @@ pub fn run_entity_patch_command(command: &str, workdir: &Path) -> Result<EntityP
 /// Runs `command`, an `entityStageCommand` resolved, in `workdir`, the repo's root, and gives
 /// the warnings it gave. A command that fails is reported with what it says about it.
 pub fn run_entity_stage_command(command: &str, workdir: &Path) -> Result<Vec<String>> {
-    let output = run_entity_command("entityStageCommand", command, workdir, |stderr| stderr)?;
+    let output = run_command("entityStageCommand", command, workdir, |stderr| stderr)?;
     Ok(warnings(&output.stderr))
 }
 
