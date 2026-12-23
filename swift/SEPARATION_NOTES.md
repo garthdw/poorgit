@@ -90,3 +90,26 @@ and `Snapshot` and `Update` are shaped for the TUI.
   Cargo turns those on for the whole workspace, so they share a wildcard arm.
 - `ToggleStaged`, `DiffFile`, `DiffCommitFile` and the tree toggles still read
   the bridge's `BridgeState`, until the core keeps file trees (#93).
+
+### 7. Reviewing diffs
+
+A row crosses with both its terminal styling and an `FfiRowPlace`, the file, kind
+and lines it shows. So one view draws a renderer's output as it is, and git's own
+diff natively, and takes comments on either. This answers the question in section
+5: neither payload alone is enough.
+
+Review state started in the bridge and moved to `poorgit-core` as `Review` and
+`ShownDiff`, since the TUI holds the same in `poorgit-ui/src/reviews.rs`. What is
+still written twice, or would be next:
+
+| What | Now in | Could go to |
+| --- | --- | --- |
+| Review state: threads, viewed marks, stale heads | `poorgit-ui` `reviews.rs`, and `Review` | The TUI adopts `Review` |
+| Which agent is offered first, and grouping agents | `poorgit-ui`, Swift | `poorgit_core::agents` |
+| Selecting lines, hunks and entities | `poorgit-ui` `selection.rs` | `poorgit-diff` |
+| File tree settings, and the paths a node diffs | `poorgit-ui`, the bridge | `poorgit-filetree`, or the session (#93) |
+| Planning commits and rebases | `poorgit-ui` `app.rs` | `poorgit_core::rebase` |
+| Wording of losses and failures | `poorgit-ui` | `poorgit-core` |
+
+`ShownDiff::update` works out every row's lines again for each update, which
+grows with the square of a diff's length.

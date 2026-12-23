@@ -133,13 +133,17 @@ struct BranchHeaderView: View {
     }
 }
 
-/// The files a commit or a branch changes, under a row for all of them.
+/// The files a commit, a branch or a pull request changes, under a row for all of them.
 struct CommitFilesView: View {
     let files: FfiCommitFiles?
     /// The file whose diff is shown, or `nil` for all of them.
     let selectedPath: Data?
     let onSelect: (Data?) -> Void
     let onToggleDirectory: (Data) -> Void
+    /// Marks a pull request's file or directory as viewed, or not.
+    var onMarkViewed: ((Data, Bool) -> Void)?
+    /// Whether it is a pane of its own, rather than above the diff.
+    var fillsHeight = false
     @State private var filesExpanded = true
 
     var body: some View {
@@ -156,6 +160,7 @@ struct CommitFilesView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 16)
                     Text(allChangesTitle)
+                } accessory: {
                 }
 
                 if filesExpanded {
@@ -173,8 +178,8 @@ struct CommitFilesView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
         }
-        .frame(maxHeight: 200)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: fillsHeight ? .infinity : 200)
+        .fixedSize(horizontal: false, vertical: !fillsHeight)
     }
 
     private var allChangesTitle: String {
@@ -197,6 +202,7 @@ struct CommitFilesView: View {
             Text(row.name)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .layoutPriority(1)
             if let previous = row.previousPath {
                 Text("from \(previous)")
                     .font(.caption)
@@ -204,7 +210,7 @@ struct CommitFilesView: View {
                     .lineLimit(1)
                     .truncationMode(.head)
             }
-            Spacer()
+            Spacer(minLength: 0)
             if let counts = row.lineCounts {
                 HStack(spacing: 6) {
                     if counts.added > 0 {
@@ -217,32 +223,44 @@ struct CommitFilesView: View {
                     }
                 }
                 .font(.system(.callout, design: .monospaced))
+                .fixedSize()
             }
             if !row.isDir {
                 StatusBadge(status: row.status)
             }
+        } accessory: {
+            if let onMarkViewed {
+                ViewedToggle(state: row.viewed) { onMarkViewed(row.path, $0) }
+            }
         }
+        .opacity(row.viewed == .viewed && selectedPath != row.path ? 0.55 : 1)
         .help(row.displayPath)
     }
 
-    private func rowButton<Label: View>(
+    /// The accessory is beside the button, as assistive technologies don't see a control in one.
+    private func rowButton<Label: View, Accessory: View>(
         isSelected: Bool,
         action: @escaping () -> Void,
-        @ViewBuilder label: () -> Label
+        @ViewBuilder label: () -> Label,
+        @ViewBuilder accessory: () -> Accessory
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                label()
+        HStack(spacing: 6) {
+            Button(action: action) {
+                HStack(spacing: 6) {
+                    label()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 10)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isSelected ? Color.primary.opacity(0.1) : .clear)
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            accessory()
         }
-        .buttonStyle(.plain)
+        .padding(.trailing, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isSelected ? Color.primary.opacity(0.1) : .clear)
+        )
     }
 }

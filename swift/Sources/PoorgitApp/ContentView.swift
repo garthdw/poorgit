@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Bindable var model: PoorgitModel
+    @State private var pullRequestsExpanded = true
     @State private var changesExpanded = true
     @State private var branchesExpanded = true
     @State private var commitsExpanded = true
@@ -28,6 +29,9 @@ struct ContentView: View {
                 }
         } detail: {
             VStack(spacing: 0) {
+                if let detail = model.pullRequestDetail {
+                    PullRequestView(model: model, detail: detail)
+                }
                 if let detail = model.commitDetail {
                     CommitHeaderView(detail: detail, onSelectParent: model.selectCommit(hash:))
                     CommitFilesView(
@@ -62,11 +66,13 @@ struct ContentView: View {
                         description: Text("This branch has no main branch to compare with.")
                     )
                     .frame(maxHeight: .infinity)
-                } else {
-                    diffView
+                } else if model.pullRequestDetail == nil {
+                    DiffView(model: model)
                 }
                 Divider()
-                commitBar
+                if case .file = model.selection {
+                    commitBar
+                }
                 statusBar
             }
         }
@@ -97,16 +103,6 @@ struct ContentView: View {
         URL(fileURLWithPath: model.repoPath).lastPathComponent
     }
 
-    private var diffView: some View {
-        DiffView(
-            title: model.diffTitle,
-            rows: model.diffRows,
-            done: model.diffDone,
-            loading: model.diffLoading,
-            onReachEnd: model.readMoreDiff
-        )
-    }
-
     private var sidebar: some View {
         ScrollViewReader { proxy in
             sidebarList
@@ -120,8 +116,9 @@ struct ContentView: View {
         }
     }
 
-    /// What the sidebar's selection can be: the file, branch or commit shown.
+    /// What the sidebar's selection can be: the pull request, file, branch or commit shown.
     private enum SidebarItem: Hashable {
+        case pullRequest(String)
         case file(Data)
         case branch(String)
         case commit(String)
@@ -131,6 +128,7 @@ struct ContentView: View {
         Binding(
             get: {
                 switch model.selection {
+                case .pullRequest(let id): .pullRequest(id)
                 case .file(let path, _): .file(path)
                 case .branch(let name): .branch(name)
                 case .commit(let hash): .commit(hash)
@@ -139,6 +137,8 @@ struct ContentView: View {
             },
             set: { item in
                 switch item {
+                case .pullRequest(let id):
+                    model.selectPullRequest(id: id)
                 case .file(let path):
                     guard let row = model.snapshot?.files.rows.first(where: { $0.path == path }) else { return }
                     selectFile(row)
@@ -156,6 +156,11 @@ struct ContentView: View {
     private var sidebarList: some View {
         List(selection: sidebarSelection) {
             if let snapshot = model.snapshot {
+                SidebarHeader(title: pullRequestsTitle, isExpanded: $pullRequestsExpanded)
+                if pullRequestsExpanded {
+                    pullRequestRows
+                }
+
                 // Headers are plain rows, as a sidebar `Section` header adds its own collapse
                 // chevron on hover beside the header's always-visible one.
                 SidebarHeader(title: "Changes (\(snapshot.files.fileCount))", isExpanded: $changesExpanded) {
@@ -167,6 +172,7 @@ struct ContentView: View {
                     Button("Stage All", action: model.stageAll)
                         .controlSize(.small)
                 }
+                .padding(.top, 10)
                 if changesExpanded {
                     ForEach(snapshot.files.rows, id: \.index) { row in
                         fileRowView(row)
@@ -232,6 +238,40 @@ struct ContentView: View {
             if items.count == 1, case .branch(let name)? = items.first, !isHead(name) {
                 model.checkoutBranch(name: name)
             }
+        }
+    }
+
+    private var pullRequestsTitle: String {
+        model.pullRequests.map { "Pull Requests (\($0.count))" } ?? "Pull Requests"
+    }
+
+    @ViewBuilder
+    private var pullRequestRows: some View {
+        if let problem = model.pullRequestsProblem {
+            Text(problem)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+                .help(problem)
+        } else if !model.baseRemotes.isEmpty {
+            Menu("Choose where pull requests go") {
+                ForEach(model.baseRemotes, id: \.self) { remote in
+                    Button(remote) { model.setBaseRemote(remote) }
+                }
+            }
+        } else if let pullRequests = model.pullRequests {
+            if pullRequests.isEmpty {
+                Text("None are open")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(pullRequests, id: \.id) { pullRequest in
+                PullRequestRow(pullRequest: pullRequest)
+                    .tag(SidebarItem.pullRequest(pullRequest.id))
+            }
+        } else {
+            ProgressView()
+                .controlSize(.small)
         }
     }
 

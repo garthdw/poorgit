@@ -1,61 +1,27 @@
 import SwiftUI
 
+/// The diff shown, with its threads under their lines. Clicking or dragging down the gutter
+/// comments on lines.
 struct DiffView: View {
-    let title: String
-    let rows: [FfiDiffRow]
-    let done: Bool
-    let loading: Bool
-    /// Asks for more rows once the last one read is scrolled into view.
-    let onReachEnd: () -> Void
+    @Bindable var model: PoorgitModel
+    /// The rows being dragged over, before they are commented on.
+    @State private var dragged: ClosedRange<Int>?
+    @State private var hovered: Int?
+    @State private var frames = RowFrames()
+
+    private static let space = "diff"
 
     var body: some View {
-        let lines = lines
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                if loading {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
+            titleBar
             Divider()
-
-            // A two-axis scroll view centres content narrower than itself, and an unbounded
-            // `maxWidth` inside it has no width to fill, so lines size to their text and the stack
-            // is pinned to the top leading corner at least as large as the viewport.
             GeometryReader { geometry in
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(lines, id: \.id) { item in
-                            Text(attributedLine(item.line))
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
-                                .fixedSize()
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 1)
-                                .frame(minWidth: geometry.size.width, alignment: .leading)
-                                .background(backgroundColor(for: item.line))
-                                .onAppear {
-                                    if !done && item.id == lines.last?.id {
-                                        onReachEnd()
-                                    }
-                                }
-                        }
+                rows(width: geometry.size.width)
+                    .onChange(of: geometry.size.width, initial: true) { _, width in
+                        // The gutter, the text's padding and the scroll bar take the rest.
+                        let text = width - DiffGutter.width(isNative: false) - 24
+                        model.fitDiff(columns: Int(text / CellStyle.cellWidth))
                     }
-                    .padding(.vertical, 6)
-                    .frame(
-                        minWidth: geometry.size.width,
-                        minHeight: geometry.size.height,
-                        alignment: .topLeading
-                    )
-                }
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
@@ -67,87 +33,295 @@ struct DiffView: View {
         .padding(12)
     }
 
-    /// Every row's lines in one list: a lazy stack flattens nested `ForEach`es, so ids must be
-    /// unique across rows, not only within one.
-    private var lines: [(id: String, line: FfiDiffLine)] {
-        rows.flatMap { row in
-            row.lines.enumerated().map { offset, line in ("\(row.index):\(offset)", line) }
+    private var titleBar: some View {
+        HStack(spacing: 6) {
+            Text(model.diffTitle)
+                .font(.callout.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            if model.diffLoading {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            if !model.renderers.isEmpty {
+                Picker("Renderer", selection: Binding(
+                    get: { model.renderer },
+                    set: { model.useRenderer($0) }
+                )) {
+                    Text("git").tag(Int?.none)
+                    ForEach(Array(model.renderers.enumerated()), id: \.offset) { index, name in
+                        Text(name).tag(Int?.some(index))
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+                .help("What draws the diff")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func rows(width: CGFloat) -> some View {
+        let threads = threadsByLastRow
+        let marks = threadMarks
+        let lastRow = model.diffSections.last?.rows.last?.id
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                    ForEach(model.diffSections) { section in
+                        Section {
+                            ForEach(section.rows) { row in
+                                VStack(alignment: .leading, spacing: 0) {
+                                    rowView(row, mark: marks[row.id])
+                                    ForEach(threads[row.id] ?? [], id: \.id) { thread in
+                                        ThreadCard(model: model, thread: thread)
+                                            .padding(8)
+                                    }
+                                    if model.draft?.rows.upperBound == row.id {
+                                        CommentComposer(model: model)
+                                            .padding(8)
+                                    }
+                                }
+                                .id(row.id)
+                                .onAppear {
+                                    if row.id == lastRow {
+                                        model.readMoreDiff()
+                                    }
+                                }
+                            }
+                        } header: {
+                            if let path = section.path {
+                                FileHeader(model: model, path: path)
+                            }
+                        }
+                    }
+                }
+                .frame(width: width, alignment: .topLeading)
+                .padding(.bottom, 12)
+            }
+            .coordinateSpace(.named(Self.space))
+            .onChange(of: model.scrollTarget, initial: true) { _, target in
+                guard let target else { return }
+                model.scrollTarget = nil
+                withAnimation { proxy.scrollTo(target, anchor: .center) }
+            }
         }
     }
 
-    private func attributedLine(_ line: FfiDiffLine) -> AttributedString {
-        var result = AttributedString()
-        for span in line.spans {
-            var part = AttributedString(span.text)
-            let fg = span.style.inverse ? span.style.bg : span.style.fg
-            let bg = span.style.inverse ? span.style.fg : span.style.bg
-
-            if let color = resolveColor(fg) {
-                part.foregroundColor = span.style.faint ? color.opacity(0.6) : color
-            } else if span.style.faint {
-                part.foregroundColor = .secondary
-            }
-            if let color = resolveColor(bg) {
-                part.backgroundColor = color
-            }
-            if span.style.bold {
-                part.inlinePresentationIntent = .stronglyEmphasized
-            }
-            if span.style.italic {
-                part.inlinePresentationIntent = (part.inlinePresentationIntent ?? []).union(.emphasized)
-            }
-            if span.style.underline {
-                part.underlineStyle = .single
-            }
-            if span.style.strikethrough {
-                part.strikethroughStyle = .single
-            }
-            if let linkString = span.link, let url = URL(string: linkString) {
-                part.link = url
-            }
-            result.append(part)
+    private func rowView(_ row: DiffRow, mark: ThreadState?) -> some View {
+        DiffRowView(
+            row: row,
+            isNative: model.isNativeDiff,
+            isSelected: (dragged ?? model.draft?.rows)?.contains(row.id) == true,
+            isHovered: hovered == row.id,
+            mark: mark,
+            onComment: { model.startComment(first: row.id, last: row.id) }
+        ) {
+            gutterDrag(from: row)
         }
-        return result
+        .onHover { isInside in
+            if isInside {
+                hovered = row.id
+            } else if hovered == row.id {
+                hovered = nil
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
+            frames.byRow[row.id] = $0
+        }
+        .onDisappear { frames.byRow[row.id] = nil }
     }
 
-    private func backgroundColor(for line: FfiDiffLine) -> Color {
-        if let restStyle = line.restStyle, let color = resolveColor(restStyle.bg) {
-            return color
-        }
-        return .clear
+    /// Selects the rows dragged over, or the one clicked, and comments on them.
+    private func gutterDrag(from row: DiffRow) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
+            .onChanged { drag in
+                let end = frames.row(at: drag.location.y) ?? row.id
+                dragged = min(row.id, end)...max(row.id, end)
+            }
+            .onEnded { _ in
+                guard let rows = dragged else { return }
+                dragged = nil
+                if NSEvent.modifierFlags.contains(.shift), let draft = model.draft {
+                    model.startComment(
+                        first: min(draft.rows.lowerBound, rows.lowerBound),
+                        last: max(draft.rows.upperBound, rows.upperBound)
+                    )
+                } else {
+                    model.startComment(first: rows.lowerBound, last: rows.upperBound)
+                }
+            }
     }
 
-    private func resolveColor(_ color: FfiColor) -> Color? {
-        switch color {
-        case .default:
-            return nil
-        case .rgb(let r, let g, let b):
-            return Color(red: Double(r) / 255.0, green: Double(g) / 255.0, blue: Double(b) / 255.0)
-        case .palette(let index):
-            return ansiColor(index)
+    private var threadsByLastRow: [Int: [FfiThread]] {
+        let threads = Dictionary(
+            (model.pullRequestDetail?.threads ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return Dictionary(grouping: model.threadRows) { Int($0.lastRow) }
+            .mapValues { $0.compactMap { threads[$0.thread] } }
+    }
+
+    /// The state of the threads on each row, where they are on several the one that matters most.
+    private var threadMarks: [Int: ThreadState] {
+        let states = (model.pullRequestDetail?.threads ?? []).reduce(into: [:]) { $0[$1.id] = $1.state }
+        return model.threadRows.reduce(into: [:]) { marks, rows in
+            guard let state = states[rows.thread] else { return }
+            for row in Int(rows.firstRow)...Int(rows.lastRow) {
+                marks[row] = marks[row].map { $0.priority > state.priority ? $0 : state } ?? state
+            }
+        }
+    }
+}
+
+/// Where the rows in view are, for a drag to find the one under it. Not observed, as it changes
+/// with each scroll and nothing is drawn from it.
+private final class RowFrames {
+    var byRow: [Int: CGRect] = [:]
+
+    func row(at y: CGFloat) -> Int? {
+        byRow.first { $0.value.minY <= y && y < $0.value.maxY }?.key
+    }
+}
+
+private enum DiffGutter {
+    /// Git's own diff has its line numbers here; renderers print their own.
+    static func width(isNative: Bool) -> CGFloat {
+        isNative ? 74 : 24
+    }
+}
+
+private struct DiffRowView<Drag: Gesture>: View {
+    let row: DiffRow
+    let isNative: Bool
+    let isSelected: Bool
+    let isHovered: Bool
+    let mark: ThreadState?
+    /// Comments on this row alone, for assistive technology, which can't drag.
+    let onComment: () -> Void
+    @ViewBuilder var drag: () -> Drag
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            if row.place != nil {
+                gutter
+                    .gesture(drag())
+                    .accessibilityElement()
+                    .accessibilityLabel("Comment on \(lineName)")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(.default, onComment)
+            } else {
+                gutter
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(row.lines.enumerated()), id: \.offset) { _, line in
+                    Text(line.text)
+                        .font(Font(CellStyle.font))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)
+                        .padding(.leading, 6)
+                        .background(line.background ?? .clear)
+                }
+            }
+            .foregroundStyle(isNative && row.place?.kind == .hunkHeader ? .secondary : .primary)
+        }
+        .background(isSelected ? Color.accentColor.opacity(0.22) : background)
+    }
+
+    private var gutter: some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(mark?.color ?? .clear)
+                .frame(width: 3)
+            if isNative {
+                Text(lineNumber)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                Text(sign)
+                    .foregroundStyle(signColor)
+                    .frame(width: 10)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .frame(width: DiffGutter.width(isNative: isNative))
+        .frame(minHeight: 17, maxHeight: .infinity)
+        .overlay(alignment: .leading) {
+            if isHovered, row.place != nil {
+                Image(systemName: "plus.bubble.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tint)
+                    .padding(.leading, 6)
+            }
+        }
+        .contentShape(Rectangle())
+        .help(row.place == nil ? "" : "Comment on this line, or drag over several")
+    }
+
+    /// A hunk's header is on no line, though it says which one the hunk starts at.
+    private var lineNumber: String {
+        guard let place = row.place, place.kind != .hunkHeader else { return "" }
+        return (place.newLine ?? place.oldLine).map(String.init) ?? ""
+    }
+
+    private var lineName: String {
+        if row.place?.kind == .hunkHeader, let line = row.place?.newLine {
+            return "the hunk at line \(line)"
+        }
+        if let line = row.place?.newLine { return "line \(line)" }
+        if let line = row.place?.oldLine { return "deleted line \(line)" }
+        return "the file"
+    }
+
+    private var sign: String {
+        switch row.place?.kind {
+        case .added: "+"
+        case .deleted: "−"
+        default: ""
         }
     }
 
-    private func ansiColor(_ index: UInt8) -> Color {
-        switch index {
-        case 0: return Color(red: 0.15, green: 0.16, blue: 0.21)
-        case 1: return Color(red: 1.0, green: 0.43, blue: 0.43)
-        case 2: return Color(red: 0.37, green: 0.94, blue: 0.54)
-        case 3: return Color(red: 0.95, green: 0.98, blue: 0.55)
-        case 4: return Color(red: 0.37, green: 0.68, blue: 1.0)
-        case 5: return Color(red: 0.74, green: 0.58, blue: 0.98)
-        case 6: return Color(red: 0.37, green: 0.94, blue: 1.0)
-        case 7: return Color(red: 0.93, green: 0.93, blue: 0.95)
-        case 8: return Color(red: 0.45, green: 0.47, blue: 0.55)
-        case 9: return Color(red: 1.0, green: 0.55, blue: 0.55)
-        case 10: return Color(red: 0.50, green: 0.98, blue: 0.65)
-        case 11: return Color(red: 1.0, green: 0.99, blue: 0.65)
-        case 12: return Color(red: 0.52, green: 0.77, blue: 1.0)
-        case 13: return Color(red: 0.84, green: 0.70, blue: 1.0)
-        case 14: return Color(red: 0.55, green: 0.98, blue: 1.0)
-        case 15: return .white
-        default:
-            return Color.primary
+    private var signColor: Color {
+        row.place?.kind == .added ? .green : .red
+    }
+
+    private var background: Color {
+        guard isNative else { return .clear }
+        switch row.place?.kind {
+        case .added: return .green.opacity(0.13)
+        case .deleted: return .red.opacity(0.13)
+        case .hunkHeader: return .blue.opacity(0.08)
+        default: return .clear
         }
+    }
+}
+
+/// A file's name over its rows, with a pull request's viewed mark.
+private struct FileHeader: View {
+    let model: PoorgitModel
+    let path: String
+
+    var body: some View {
+        let file = model.pullRequestDetail?.files?.rows.first { $0.displayPath == path && !$0.isDir }
+        HStack(spacing: 6) {
+            FileIcon(name: path)
+            Text(path)
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            if let file {
+                ViewedToggle(state: file.viewed) { model.markViewed(path: file.path, viewed: $0) }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
     }
 }
