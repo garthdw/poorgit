@@ -2258,28 +2258,42 @@ fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: u
 /// `text`'s lines, each broken at spaces to fit `width` columns, and mid-word where a word
 /// doesn't fit on a line of its own.
 fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrapped_lines(text, width)
+        .into_iter()
+        .map(|line| text[line].to_owned())
+        .collect()
+}
+
+/// Where in `text` each of the lines is that `wrap` breaks it into.
+pub fn wrapped_lines(text: &str, width: usize) -> Vec<Range<usize>> {
     let width = width.max(1);
-    let columns = |text: &str| Line::raw(text).width();
+    let columns = |range: Range<usize>| Line::raw(&text[range]).width();
     let mut lines = Vec::new();
+    let mut end = 0;
     for line in text.lines() {
-        let mut current = String::new();
+        // Past the line break, which `lines` leaves out.
+        end += text[end..].find(line).unwrap_or_default();
+        let mut start = end;
         for word in line.split_inclusive(' ') {
-            if !current.is_empty() && columns(&current) + columns(word.trim_end()) > width {
-                lines.push(current.trim_end().to_owned());
-                current.clear();
+            let trimmed = end + word.trim_end().len();
+            if start < end && columns(start..end) + columns(end..trimmed) > width {
+                lines.push(start..end);
+                start = end;
             }
             for character in word.chars() {
-                if columns(&current) + columns(character.encode_utf8(&mut [0; 4])) > width {
-                    lines.push(std::mem::take(&mut current));
+                let next = end + character.len_utf8();
+                if columns(start..end) + columns(end..next) > width {
+                    lines.push(start..end);
                     // The space a line breaks at ends it rather than starting the next.
-                    if character == ' ' {
-                        continue;
-                    }
+                    start = if character == ' ' { next } else { end };
                 }
-                current.push(character);
+                end = next;
             }
         }
-        lines.push(current.trim_end().to_owned());
+        lines.push(start..end);
+    }
+    for line in &mut lines {
+        line.end = line.start + text[line.clone()].trim_end().len();
     }
     lines
 }
