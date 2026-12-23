@@ -29,6 +29,11 @@ struct MarkdownText: View {
     }
 }
 
+extension String {
+    /// It without its HTML comments, which templates for pull requests are full of.
+    var withoutHTMLComments: String { replacing(#/<!--[\s\S]*?-->/#, with: "") }
+}
+
 private extension EnvironmentValues {
     @Entry var markdownFolder: URL?
 }
@@ -112,6 +117,7 @@ private struct MarkdownBlock {
     }
 
     private static func contents(ofHTML html: String, folder: URL?) -> [Content] {
+        let html = html.withoutHTMLComments
         let images = html.matches(of: #/<img\b[^>]*>/#.ignoresCase()).compactMap { tag -> Content? in
             guard let source = attribute("src", of: tag.output), let url = URL(string: source, relativeTo: folder) else {
                 return nil
@@ -119,7 +125,6 @@ private struct MarkdownBlock {
             return .image(url, alt: attribute("alt", of: tag.output) ?? "")
         }
         let text = html
-            .replacing(#/<!--[\s\S]*?-->/#, with: "")
             .replacing(#/<br\s*/?>/#.ignoresCase(), with: "\n")
             .replacing(#/<[^>]*>/#, with: "")
         let isBreak = html.contains(#/<br\b/#.ignoresCase())

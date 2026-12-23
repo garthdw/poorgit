@@ -174,7 +174,7 @@ private struct ConversationView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if detail.pullRequest.body.isBlank {
+                if detail.pullRequest.body.withoutHTMLComments.isBlank {
                     Text("No description")
                         .foregroundStyle(.secondary)
                 } else {

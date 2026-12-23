@@ -32,6 +32,12 @@ struct PoorgitModelTests {
     }
 }
 
+@Test func htmlCommentsAreLeftOut() {
+    #expect("<!-- What changes,\nand why. -->\n\n<!-- Checks -->\n".withoutHTMLComments.isBlank)
+    #expect("a <!-- b --> c".withoutHTMLComments == "a  c")
+    #expect("a <!-- b".withoutHTMLComments == "a <!-- b")
+}
+
 private func repository() throws -> String {
     let folder = FileManager.default.temporaryDirectory.appending(path: "poorgit-\(UUID().uuidString)").path
     let git = try Process.run(URL(fileURLWithPath: "/usr/bin/env"), arguments: ["git", "init", "--quiet", folder])
