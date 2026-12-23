@@ -51,8 +51,10 @@ pub fn write_comment(
             (format!("{of} changes"), diffs)
         }
         CommentOn::Commit { hash, files } => {
-            let diffs = repo.commit_plain_diffs(hash, &paths_of(files), &options)?;
-            (format!("commit {hash}"), files.iter().zip(diffs).collect())
+            let diffs = with_diffs(files, |paths| {
+                repo.commit_plain_diffs(hash, paths, &options)
+            })?;
+            (format!("commit {hash}"), diffs)
         }
         CommentOn::Range {
             name,
@@ -60,9 +62,11 @@ pub fn write_comment(
             last,
             files,
         } => {
-            let diffs = repo.range_plain_diffs(base, last, &paths_of(files), &options)?;
+            let diffs = with_diffs(files, |paths| {
+                repo.range_plain_diffs(base, last, paths, &options)
+            })?;
             let of = format!("{name} (git diff {base} {last})");
-            (of, files.iter().zip(diffs).collect())
+            (of, diffs)
         }
     };
     let files = diffs
@@ -85,9 +89,23 @@ pub fn write_comment(
     })
 }
 
-fn paths_of(files: &[FileLines]) -> Vec<&BStr> {
-    let paths = files.iter().map(|lines| lines.path.as_bytes().as_bstr());
-    paths.collect()
+/// Each of `files` with the diff that `read` gives for its path. One without lines needs none, and
+/// may not be in the diff any more, as the file of an outdated review comment.
+fn with_diffs(
+    files: &[FileLines],
+    read: impl FnOnce(&[&BStr]) -> Result<Vec<String>>,
+) -> Result<Vec<(&FileLines, String)>> {
+    let paths: Vec<_> = files
+        .iter()
+        .filter(|lines| lines.has_lines())
+        .map(|lines| lines.path.as_bytes().as_bstr())
+        .collect();
+    let mut diffs = read(&paths)?.into_iter();
+    let files = files.iter().map(|lines| {
+        let diff = lines.has_lines().then(|| diffs.next()).flatten();
+        (lines, diff.unwrap_or_default())
+    });
+    Ok(files.collect())
 }
 
 /// Finds running agents for `workdir` and `worktrees`, plus the configured agent commands.
@@ -200,6 +218,25 @@ mod tests {
                 lines: "lines 2-3".into(),
                 diff: "@@ -1,0 +2,2 @@\n+2\n+3\n".into(),
             }]
+        );
+        let gone = CommentOn::Range {
+            name: "pull request #7".into(),
+            base,
+            last,
+            files: vec![FileLines {
+                path: "gone".into(),
+                ..FileLines::default()
+            }],
+        };
+        let comment = write_comment(&repo, &config::Git::default(), &gone, "why".into())?;
+        assert_eq!(
+            comment.files,
+            [CommentedFile {
+                path: "gone".into(),
+                lines: String::new(),
+                diff: String::new(),
+            }],
+            "a file whose changes were taken back"
         );
         Ok(())
     }

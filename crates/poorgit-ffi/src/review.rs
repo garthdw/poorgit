@@ -343,7 +343,8 @@ mod tests {
 
     use super::*;
     use crate::{Answer, BridgeState, FfiEvent, FilesWanted, answer_event, lock};
-    use poorgit_git::CommitChanges;
+    use poorgit_core::BranchComparison;
+    use poorgit_git::{CommitChanges, LineCounts, MainComparison};
 
     const DIFF: [&str; 9] = [
         "diff --git a/a.rs b/a.rs",
@@ -597,5 +598,135 @@ mod tests {
         let answer = answer_event(ordered("b"), &state);
         assert_eq!(listed(&answer)?, (vec!["b.rs".into(), "a.rs".into()], true));
         Ok(())
+    }
+
+    fn select(state: &Mutex<BridgeState>, wanted: FilesWanted) {
+        lock(state).want_files(wanted);
+    }
+
+    fn compared(files: Vec<File>) -> Event {
+        Event::BranchCompared {
+            branch: "topic".into(),
+            result: Ok(Some(BranchComparison {
+                comparison: MainComparison {
+                    main: "refs/heads/main".into(),
+                    merge_base: "start".into(),
+                    tip: "head".into(),
+                    ahead: 1,
+                    behind: 0,
+                },
+                changes: CommitChanges {
+                    parent: Some("start".into()),
+                    files,
+                    versions: BTreeMap::new(),
+                },
+                line_counts: BTreeMap::new(),
+            })),
+        }
+    }
+
+    fn fetched() -> Event {
+        Event::ReviewCommitsFetched {
+            commits: review().commits,
+            merge_base: Ok("start".into()),
+        }
+    }
+
+    #[test]
+    fn lists_a_branchs_files_after_a_pull_request_of_it_that_had_none_yet() -> Result<(), String> {
+        let state = state_reviewing();
+        answer_event(fetched(), &state);
+        select(&state, FilesWanted::Branch("topic".into()));
+        let answer = answer_event(compared(vec![file("a.rs")]), &state);
+        let Some(FfiEvent::BranchCompared {
+            comparison: Some(comparison),
+            ..
+        }) = answer.event
+        else {
+            return Err("not compared".into());
+        };
+        assert_eq!(comparison.files.file_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn shows_a_commits_line_counts_only_with_its_own_files() -> Result<(), String> {
+        let state = Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), false));
+        select(&state, FilesWanted::Commit("head".into()));
+        let counts = BTreeMap::from([(
+            "a.rs".into(),
+            Some(LineCounts {
+                added: 1,
+                deleted: 0,
+            }),
+        )]);
+        answer_event(
+            Event::CommitLineCountsLoaded {
+                hash: "head".into(),
+                result: Ok(counts),
+            },
+            &state,
+        );
+        let has_counts = |event| match answer_event(event, &state).event {
+            Some(FfiEvent::CommitFilesLoaded { files }) => {
+                Ok(files.rows.iter().any(|row| row.line_counts.is_some()))
+            }
+            _ => Err("no files".to_owned()),
+        };
+        assert!(has_counts(Event::CommitFilesLoaded {
+            hash: "head".into(),
+            result: Ok(CommitChanges {
+                parent: Some("start".into()),
+                files: vec![file("a.rs")],
+                versions: BTreeMap::new(),
+            }),
+        })?);
+
+        select(&state, FilesWanted::PullRequest("PR".into()));
+        lock(&state).review = Some(review());
+        answer_event(fetched(), &state);
+        assert!(!has_counts(Event::ReviewFilesLoaded {
+            commits: review().commits,
+            files: Ok(vec![file("a.rs")]),
+        })?);
+        Ok(())
+    }
+
+    #[test]
+    fn loads_the_threads_again_when_a_comment_couldnt_be_deleted() {
+        let state = state_reviewing();
+        answer_event(crate::tests::refreshed("main", Vec::new()), &state);
+        let answer = answer_event(Event::CommentDeleted(Err("it is gone".into())), &state);
+        assert!(matches!(
+            answer.commands[..],
+            [Command::LoadReviewThreads(_), Command::LoadReviews(_)]
+        ));
+    }
+
+    #[test]
+    fn drops_what_is_left_of_an_earlier_render_of_the_same_diff() {
+        let state = state_reviewing();
+        let shown = review_rendering();
+        let request = shown.diff.request.clone();
+        lock(&state).rendering = Some(Rendering {
+            id: 2,
+            diff: ShownDiff::new(request.clone(), None),
+        });
+        let rendered = |id| Event::Rendered {
+            slot: 0,
+            id,
+            request: request.clone(),
+            update: Ok(Update {
+                from: 0,
+                rows: vec!["row".into()],
+                images: Vec::new(),
+                done: true,
+            }),
+        };
+        assert!(answer_event(rendered(1), &state).event.is_none());
+        assert!(matches!(
+            answer_event(rendered(2), &state).event,
+            Some(FfiEvent::Rendered { update }) if update.id == 2 && update.rows.len() == 1
+        ));
     }
 }

@@ -254,6 +254,11 @@ impl FileLines {
         files
     }
 
+    /// Whether it is of some lines, rather than the file alone.
+    pub fn has_lines(&self) -> bool {
+        !self.changes.is_empty() || !self.context.is_empty()
+    }
+
     /// The lines in words, such as `lines 3-5`: the new file's, or the old one's if all are
     /// deleted. Nothing for the file alone.
     pub fn describe(&self) -> String {
@@ -282,7 +287,7 @@ impl FileLines {
     /// The lines as `diff`, the file's as git prints it without colour, has them, with any
     /// between them. `None` when it has none of them, so isn't the one they are of.
     pub fn excerpt(&self, diff: &str) -> Option<String> {
-        if self.changes.is_empty() && self.context.is_empty() {
+        if !self.has_lines() {
             return Some(String::new());
         }
         let diff: Vec<&str> = diff.lines().collect();
