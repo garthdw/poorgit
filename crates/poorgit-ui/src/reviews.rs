@@ -116,7 +116,7 @@ impl Files {
     }
 
     /// Marks the files at `paths` as `toggle_selected` does.
-    fn toggle_viewed(&mut self, paths: Vec<String>) -> Result<Marked, &'static str> {
+    pub fn toggle_viewed(&mut self, paths: Vec<String>) -> Result<Marked, &'static str> {
         let states = self.viewed.as_ref().ok_or(LOADING)?;
         let (already, yet): (Vec<_>, Vec<_>) = paths
             .into_iter()
@@ -126,16 +126,6 @@ impl Files {
             self.mark(already, false)
         } else {
             self.mark(yet, true)
-        }
-    }
-
-    /// Marks the file at `path` as viewed, and gives it to mark on the hosting service too, unless
-    /// it is already, or says why it can't be.
-    pub fn mark_viewed(&mut self, path: &str) -> Result<Option<Marked>, &'static str> {
-        match self.viewed.as_ref().ok_or(LOADING)?.get(path) {
-            None => Err(UNLISTED),
-            Some(ViewedState::Viewed) => Ok(None),
-            Some(_) => self.mark(vec![path.to_owned()], true).map(Some),
         }
     }
 

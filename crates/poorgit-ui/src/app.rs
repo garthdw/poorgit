@@ -197,7 +197,7 @@ pub enum Action {
     /// Opens the selected pull request's files, to review their diffs.
     Review,
     ToggleViewed,
-    ViewNextFile,
+    ToggleFileViewed,
     NextUnviewed,
     /// Goes from the comment selected in the comments tab to its lines in the diff.
     GoToComment,
@@ -411,7 +411,7 @@ impl Action {
             Action::ReadComments => "Read comments",
             Action::Review => "Review",
             Action::ToggleViewed => "Toggle viewed",
-            Action::ViewNextFile => "Mark file viewed and go to next unviewed",
+            Action::ToggleFileViewed => "Toggle file viewed",
             Action::NextUnviewed => "Go to next unviewed file",
             Action::GoToComment => "Go to the comment's lines",
             Action::Comment => "Comment",
@@ -2905,7 +2905,7 @@ impl App {
                     (
                         &universal.select,
                         if self.view(self.focused) == View::ReviewFiles {
-                            Action::ViewNextFile
+                            Action::ToggleFileViewed
                         } else {
                             Action::Stage
                         },
@@ -3935,7 +3935,7 @@ impl App {
                 return self.show_in_order(View::ReviewFiles);
             }
             Action::ToggleViewed => return self.toggle_viewed(),
-            Action::ViewNextFile => return self.view_next_file(),
+            Action::ToggleFileViewed => return self.toggle_file_viewed(),
             Action::NextUnviewed => return self.select_next_unviewed(),
             Action::TogglePanel => self.switch_pane(),
             // As lazygit, escape ends a range before it leaves.
@@ -4687,26 +4687,35 @@ impl App {
         }
     }
 
-    /// Marks the selected files of the pull request as viewed, or as not. That shows at once, and
-    /// is taken back if it can't be sent.
+    /// Marks the selected files of the pull request as viewed, and shows the next one to view, or
+    /// marks them as not. That shows at once, and is taken back if it can't be sent.
     fn toggle_viewed(&mut self) -> Vec<Effect> {
         let Some(files) = self.reviews.files_mut() else {
             return vec![];
         };
-        match files.toggle_selected() {
-            Ok(marked) => self.send_marked(marked),
-            Err(refused) => self.refuse(refused),
+        let marked = match files.toggle_selected() {
+            Ok(marked) => marked,
+            Err(refused) => return self.refuse(refused),
+        };
+        let is_viewed = marked.viewed;
+        let mut effects = self.send_marked(marked);
+        if is_viewed {
+            effects.extend(self.select_next_unviewed());
         }
+        effects
     }
 
-    /// Marks the file of the diff that the selection is in as viewed, and shows the next one to
-    /// view.
-    fn view_next_file(&mut self) -> Vec<Effect> {
+    /// Does as `toggle_viewed`, for the file of the diff that the selection is in.
+    fn toggle_file_viewed(&mut self) -> Vec<Effect> {
         let height = self.panel_height(self.focused);
         let Some(shown) = &self.main.shown else {
             return vec![];
         };
-        // The diff on screen may still be that of the file before the one selected in the list.
+        // Until the next file's diff shows, pressing the key again would take the mark off the
+        // file just viewed.
+        if (self.main.pending_request()).is_some_and(|next| !next.same_content(&shown.request)) {
+            return vec![];
+        }
         let path = self
             .main
             .selection
@@ -4719,13 +4728,15 @@ impl App {
         let Some(files) = self.reviews.files_mut() else {
             return vec![];
         };
-        let marked = match files.mark_viewed(&path) {
+        let marked = match files.toggle_viewed(vec![path.clone()]) {
             Ok(marked) => marked,
             Err(refused) => return self.refuse(refused),
         };
-        let next = files.select_unviewed_after(&path, height);
-        let mut effects = marked.map_or_else(Vec::new, |marked| self.send_marked(marked));
-        effects.extend(self.show_unviewed(next));
+        let next = (marked.viewed).then(|| files.select_unviewed_after(&path, height));
+        let mut effects = self.send_marked(marked);
+        if let Some(next) = next {
+            effects.extend(self.show_unviewed(next));
+        }
         effects
     }
 
@@ -19400,14 +19411,17 @@ diff --git a/file1 b/file1
     fn marks_files_as_viewed_and_takes_it_back_if_that_fails() {
         let mut app = app_with_review_files(&UNVIEWED);
         assert_eq!(viewed_count(&app), Some((1, 4)));
-        assert_eq!(key(&mut app, "<space>"), [marks(&["src/a.rs"], true)(&app)]);
+        let sent = key(&mut app, "<space>");
+        assert!(sent.contains(&marks(&["src/a.rs"], true)(&app)), "{sent:?}");
         assert_eq!(viewed_count(&app), Some((2, 4)), "at once");
         assert_eq!(marked_viewed(&mut app, Ok(())), []);
 
+        key(&mut app, "k");
         assert_eq!(
             key(&mut app, "<space>"),
             [marks(&["src/a.rs"], false)(&app)]
         );
+        assert_eq!(selected_review_path(&app), "src/a.rs");
         assert_eq!(viewed_count(&app), Some((1, 4)));
         let refused = "#7 has new commits. Refresh to see them";
         let load = Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7))));
@@ -19418,6 +19432,34 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn goes_to_the_next_file_to_view_once_the_selected_ones_are_marked() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        key(&mut app, "<space>");
+        assert_eq!(selected_review_path(&app), "src/b.rs");
+        assert_eq!(pending_request(&app).paths[..], [BString::from("src/b.rs")]);
+
+        let mut app = app_with_review_files(&UNVIEWED);
+        key(&mut app, "k");
+        let sent = key(&mut app, "<space>");
+        let marked = marks(&["src/a.rs", "src/b.rs"], true)(&app);
+        assert!(sent.contains(&marked), "{sent:?}");
+        assert_eq!(selected_review_path(&app), "test.rs", "past the directory");
+
+        key(&mut app, "<space>");
+        assert_eq!(selected_review_path(&app), "test.rs");
+        assert_all_viewed(&app);
+
+        let mut app = app_with_review_files(&UNVIEWED);
+        key(&mut app, "j");
+        key(&mut app, "v");
+        key(&mut app, "k");
+        let sent = key(&mut app, "<space>");
+        assert!(sent.contains(&marked), "{sent:?}");
+        assert_eq!(selected_review_path(&app), "test.rs", "past the range");
+        assert_eq!(app.reviews.files().and_then(|it| it.list.range), None);
+    }
+
+    #[test]
     fn marks_the_files_of_a_directory_that_are_yet_to_be_viewed() {
         let mut app = app_with_review_files(&[
             ("README.md", ViewedState::Unviewed),
@@ -19425,7 +19467,11 @@ diff --git a/file1 b/file1
             ("src/b.rs", ViewedState::ChangedSince),
         ]);
         key(&mut app, "k");
-        assert_eq!(key(&mut app, "<space>"), [marks(&["src/b.rs"], true)(&app)]);
+        let sent = key(&mut app, "<space>");
+        assert!(sent.contains(&marks(&["src/b.rs"], true)(&app)), "{sent:?}");
+        assert_eq!(selected_review_path(&app), "README.md", "round again");
+        key(&mut app, "j");
+        assert_eq!(selected_review_path(&app), "src");
         assert_eq!(
             key(&mut app, "<space>"),
             [marks(&["src/a.rs", "src/b.rs"], false)(&app)]
@@ -19494,7 +19540,7 @@ diff --git a/file1 b/file1
         assert_eq!(pending_request(&app).paths[..], [BString::from("src/b.rs")]);
         assert_eq!(viewed_count(&app), Some((2, 4)));
 
-        key(&mut app, "<space>");
+        assert_eq!(key(&mut app, "<space>"), []);
         assert_eq!(
             viewed_count(&app),
             Some((2, 4)),
@@ -19511,6 +19557,11 @@ diff --git a/file1 b/file1
         assert_eq!(viewed_count(&app), Some((4, 4)));
         assert_eq!(selected_review_path(&app), "test.rs");
         assert_all_viewed(&app);
+
+        assert_eq!(key(&mut app, "<space>"), [marks(&["test.rs"], false)(&app)]);
+        assert_eq!(viewed_count(&app), Some((3, 4)));
+        assert_eq!(selected_review_path(&app), "test.rs");
+        assert!(app.main_focused);
     }
 
     #[test]
