@@ -16,7 +16,7 @@ use poorgit_core::{
     StashOp, SyncOp,
 };
 use poorgit_hosting::pull_request::{
-    Comment, Merge, MergeMethod, Place, Reviewable, Thread, Verdict,
+    Comment, Merge, Place, ReviewRequest, Reviewable, Thread, Verdict,
 };
 
 use crate::app::{Action, CommentOn, PatchToggle};
@@ -110,10 +110,11 @@ pub enum Written {
         pull_request: Reviewable,
         verdict: Verdict,
     },
-    /// Merges it, with the first line as the headline of the commit and the rest as its body.
+    /// Merges it by `merge`, whose message it replaces: the first line is the headline of the
+    /// commit, and the rest its body.
     Merge {
         pull_request: Reviewable,
-        method: MergeMethod,
+        merge: Merge,
     },
 }
 
@@ -351,8 +352,7 @@ pub enum Prompted {
 /// What confirming a `Popup::Confirm` goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmed {
-    /// Rebases a pull request onto the branch it goes into.
-    RebasePullRequest(Reviewable),
+    SendReview(Box<ReviewRequest>),
     /// Commits, once there is something staged to commit.
     Commit(Commit),
     /// Stages everything, then commits.

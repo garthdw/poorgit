@@ -4953,13 +4953,12 @@ impl App {
             .map(|(icon, words, _)| format!(" · {icon} {words}"))
             .unwrap_or_default();
         let title = format!("{what}{checks}");
-        let popup = match merge.message {
+        let popup = match &merge.message {
             Some(message) => {
                 let suggested = format!("{}\n\n{}", message.headline, message.body);
-                let method = merge.method;
                 let then = Written::Merge {
                     pull_request,
-                    method,
+                    merge,
                 };
                 self.text_box(title, suggested.trim_end(), then)
             }
@@ -4968,7 +4967,10 @@ impl App {
                 prompt: format!(
                     "Its commits will be added to {base} as they are, without a merge commit."
                 ),
-                then: Confirmed::RebasePullRequest(pull_request),
+                then: Confirmed::SendReview(Box::new(ReviewRequest {
+                    pull_request,
+                    change: ReviewChange::Merge(merge),
+                })),
             },
         };
         self.open(popup);
@@ -8859,13 +8861,7 @@ impl App {
                     id,
                 })]
             }
-            Confirmed::RebasePullRequest(pull_request) => self.send_review(ReviewRequest {
-                pull_request,
-                change: ReviewChange::Merge(Merge {
-                    method: MergeMethod::Rebase,
-                    message: None,
-                }),
-            }),
+            Confirmed::SendReview(request) => self.send_review(*request),
             Confirmed::DeleteTag(name) => {
                 self.start_on(DELETING, vec![Item::Tag(name.clone())]);
                 vec![Effect::Core(Command::Tag(TagOp::Delete(name)))]
@@ -9293,7 +9289,7 @@ impl App {
             ),
             Written::Merge {
                 pull_request,
-                method,
+                merge,
             } => {
                 let (headline, body) = text.split_once('\n').unwrap_or((&text, ""));
                 let message = MergeMessage {
@@ -9301,8 +9297,8 @@ impl App {
                     body: body.trim_start_matches('\n').to_owned(),
                 };
                 let merge = Merge {
-                    method: *method,
                     message: Some(message),
+                    ..merge.clone()
                 };
                 (pull_request, ReviewChange::Merge(merge))
             }
