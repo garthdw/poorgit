@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -10,7 +10,9 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     ScreenMode, SplitDiff,
 };
-use poorgit_core::choices::{self, DeletionChoices, LocalDeletion, PushChoice};
+use poorgit_core::choices::{
+    self, DeletionChoices, DiscardChoices, LocalDeletion, Nested, PushChoice,
+};
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
@@ -28,10 +30,10 @@ use poorgit_git::bstr::{BStr, BString};
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
-    Discards, FastForwardPreference, File, Head, MergeStrategy, MergeVariant, NewUpstream,
-    Operation, OperationStep, PushTarget, RebaseOnto, Reconcile, ReflogEntry, Remote, RemoteBranch,
-    RemoteTip, Reset, ResetMode, Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand,
-    TodoTarget, Worktree, short_hash, short_ref_name,
+    FastForwardPreference, File, Head, MergeStrategy, MergeVariant, NewUpstream, Operation,
+    OperationStep, PushTarget, RebaseOnto, Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip,
+    Reset, ResetMode, Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand, TodoTarget,
+    Worktree, short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -3674,31 +3676,8 @@ impl App {
             },
             Action::DiscardChanges => {
                 let nodes = self.selected_nodes();
-                let mut files: Vec<&File> = nodes.iter().flat_map(|node| node.files()).collect();
-                files.dedup_by_key(|file| &file.path);
-                // Drawing asks each time, for as many files as there may be.
-                let submodules = self.submodules.items.iter();
-                let submodules = submodules
-                    .filter_map(|submodule| self.in_open_worktree(&submodule.path))
-                    .collect();
-                let worktrees = self.worktrees.items.iter();
-                let worktrees = worktrees
-                    .filter_map(|worktree| self.in_open_worktree(&worktree.path))
-                    .collect();
-                let any_at = |paths: &HashSet<&[u8]>| {
-                    files
-                        .iter()
-                        .any(|file| paths.contains(file.path.as_slice()))
-                };
-                if files.len() <= 1 {
-                    None
-                } else if any_at(&submodules) {
-                    Some("Multiselection not supported for submodules")
-                } else if any_at(&worktrees) {
-                    Some("Multiselection not supported for worktrees")
-                } else {
-                    None
-                }
+                let files: Vec<&File> = nodes.iter().flat_map(|node| node.files()).collect();
+                self.nested().discard_refusal(&files)
             }
             Action::DiscardCommitFiles => {
                 let commit_files = self.commit_files.as_ref()?;
@@ -6455,7 +6434,7 @@ impl App {
             path: file.path.clone(),
             resolution,
         };
-        let is_submodule = self.is_submodule(file);
+        let is_submodule = self.nested().is_submodule(file);
         let both_have_it = matches!(&file.short_status, b"UU" | b"AA");
         let (keep, delete) = match (is_submodule, both_have_it) {
             (true, _) => ("Use the commit checked out", "Remove submodule"),
@@ -7466,28 +7445,6 @@ impl App {
         );
     }
 
-    /// The files whose unstaged changes have to go before git can abort `operation`, as
-    /// lazygit's `pathsToDiscardBeforeAbort`. git starts no merge, cherry-pick, revert or `git am`
-    /// over staged changes, nor over unstaged ones in a file it changes, so unstaged changes on
-    /// top of staged ones were made since it stopped; its abort keeps unstaged changes, but fails
-    /// where they are on top of staged ones it has to reset. A rebase's abort discards them all.
-    fn files_to_discard_before_abort(&self, operation: Operation) -> Vec<File> {
-        if operation == Operation::Rebase {
-            return Vec::new();
-        }
-        self.files
-            .files()
-            .iter()
-            .filter(|file| {
-                file.has_staged_changes()
-                    && file.has_unstaged_changes()
-                    && !file.has_merge_conflicts()
-                    && !self.is_submodule(file)
-            })
-            .cloned()
-            .collect()
-    }
-
     /// lazygit's `viewCommits`: loads the selected branch's or tag's commits, to show in place of
     /// the branches.
     fn open_branch_commits(&mut self) -> Vec<Effect> {
@@ -7527,59 +7484,33 @@ impl App {
             .flat_map(|node| node.files())
             .cloned()
             .collect();
-        if let Some(submodule) = files.iter().find(|file| self.is_submodule(file)) {
-            let submodule = submodule.path.to_string();
-            let reset = Chosen::Discard(DiscardOp::Submodule(submodule.clone()));
-            self.open_menu(
-                submodule,
-                [(
-                    "Stash uncommitted submodule changes and update",
-                    None,
-                    reset,
-                )],
-            );
-            return;
-        }
-        if let Some(worktree) = files.iter().find_map(|file| self.worktree_at(file)) {
-            let remove = Chosen::Discard(DiscardOp::Worktree(worktree.path.clone()));
-            self.open_menu(
-                format!("Remove worktree '{}'?", worktree.name),
-                [("Remove worktree", Some('w'), remove)],
-            );
-            return;
-        }
         let directories: Vec<BString> = nodes
             .iter()
             .filter(|node| !node.is_file())
             .map(|node| node.path().to_owned())
             .collect();
-        let discard = |discards| {
-            Chosen::Discard(DiscardOp::Files {
-                discards,
-                files: files.clone(),
-                directories: directories.clone(),
-            })
+        let (all, unstaged) = match self.nested().discards(files, directories) {
+            DiscardChoices::Submodule { path, reset } => {
+                let label = "Stash uncommitted submodule changes and update";
+                self.open_menu(path, [(label, None, Chosen::Discard(reset))]);
+                return;
+            }
+            DiscardChoices::Worktree(worktree, remove) => {
+                self.open_menu(
+                    format!("Remove worktree '{}'?", worktree.name),
+                    [("Remove worktree", Some('w'), Chosen::Discard(remove))],
+                );
+                return;
+            }
+            DiscardChoices::Files { all, unstaged } => (all, unstaged),
         };
-        let all = discard(Discards::All);
-        let only_unstaged = if files.iter().any(File::has_merge_conflicts) {
-            Chosen::Refused(
-                "Files with merge conflicts have no staged version to go back to.".into(),
-            )
-        } else if files.iter().any(File::has_staged_changes)
-            && files.iter().any(File::has_unstaged_changes)
-        {
-            discard(Discards::Unstaged)
-        } else {
-            Chosen::Refused(
-                "The selected items don't have both staged and unstaged changes.".into(),
-            )
-        };
+        let unstaged = unstaged.map_or_else(|why| Chosen::Refused(why.into()), Chosen::Discard);
         let confirm = menu_key(&self.config.keybinding.files.confirm_discard);
         self.open_menu(
             "Discard changes",
             [
-                ("Discard all changes", confirm, all),
-                ("Discard unstaged changes", Some('u'), only_unstaged),
+                ("Discard all changes", confirm, Chosen::Discard(all)),
+                ("Discard unstaged changes", Some('u'), unstaged),
             ],
         );
     }
@@ -7651,34 +7582,16 @@ impl App {
     /// the last refresh.
     fn has_changes_to_stash(&self, kind: StashKind) -> bool {
         let takes_untracked = matches!(kind, StashKind::IncludeUntracked | StashKind::Snapshot);
+        let nested = self.nested();
         let mut files = self.files.files().iter();
-        files.any(|file| (takes_untracked || !file.is_untracked()) && !self.is_submodule(file))
+        files.any(|file| (takes_untracked || !file.is_untracked()) && !nested.is_submodule(file))
     }
 
-    fn is_submodule(&self, file: &File) -> bool {
-        self.submodules
-            .items
-            .iter()
-            .any(|submodule| self.is_at(file, &submodule.path))
-    }
-
-    fn worktree_at(&self, file: &File) -> Option<&Worktree> {
-        self.worktrees
-            .items
-            .iter()
-            .find(|worktree| self.is_at(file, &worktree.path))
-    }
-
-    /// Whether `file`, in the open worktree, is at `path`, in full.
-    fn is_at(&self, file: &File, path: &Path) -> bool {
-        self.in_open_worktree(path) == Some(file.path.as_slice())
-    }
-
-    /// `path`, in full, as git has it in the open worktree, if it is in there.
-    fn in_open_worktree<'a>(&self, path: &'a Path) -> Option<&'a [u8]> {
-        let open = self.current_worktree()?;
-        let path = path.strip_prefix(&open.path).ok()?;
-        Some(path.as_os_str().as_encoded_bytes())
+    fn nested(&self) -> Nested<'_> {
+        Nested {
+            submodules: &self.submodules.items,
+            worktrees: &self.worktrees.items,
+        }
     }
 
     /// lazygit's amend attribute menu for the selected commits: resetting or setting their
@@ -8879,7 +8792,9 @@ impl App {
                 vec![]
             }
             Chosen::Step(operation, OperationStep::Abort) => {
-                let files = self.files_to_discard_before_abort(operation);
+                let files = self
+                    .nested()
+                    .files_to_discard_before_abort(operation, self.files.files());
                 if files.is_empty() {
                     return self.start_rebase(RebaseOp::Step(operation, OperationStep::Abort));
                 }
@@ -12149,7 +12064,7 @@ pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::MoveTo;
     use poorgit_core::pull_requests::Fetch;
-    use poorgit_git::{Credential, UpstreamStatus};
+    use poorgit_git::{Credential, Discards, UpstreamStatus};
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
 

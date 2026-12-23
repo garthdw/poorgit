@@ -3,9 +3,16 @@
 //!
 //! Like `rules`, these only look at what a `Snapshot` has.
 
-use poorgit_git::{Branch, NewUpstream, PushTarget, RemoteTip, UpstreamStatus, Worktree};
+use std::collections::HashSet;
+use std::path::Path;
 
-use crate::{BranchDeletion, BranchOp, LeftWorktrees};
+use poorgit_git::bstr::BString;
+use poorgit_git::{
+    Branch, Discards, File, NewUpstream, Operation, PushTarget, RemoteTip, Submodule,
+    UpstreamStatus, Worktree,
+};
+
+use crate::{BranchDeletion, BranchOp, DiscardOp, LeftWorktrees};
 
 /// How a branch is pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +160,137 @@ pub fn local_deletion<'snapshot>(
     LocalDeletion::CheckedOut { by, remove, detach }
 }
 
+/// What there is to discard of some files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscardChoices<'snapshot> {
+    /// The uncommitted changes of the submodule at `path`.
+    Submodule { path: String, reset: DiscardOp },
+    /// All of a linked worktree.
+    Worktree(&'snapshot Worktree, DiscardOp),
+    Files {
+        all: DiscardOp,
+        unstaged: Result<DiscardOp, &'static str>,
+    },
+}
+
+/// The submodules and worktrees of a `Snapshot`, for those in the open worktree, which are among
+/// its files with changes, to be told from the rest.
+#[derive(Debug, Clone, Copy)]
+pub struct Nested<'snapshot> {
+    pub submodules: &'snapshot [Submodule],
+    pub worktrees: &'snapshot [Worktree],
+}
+
+impl<'snapshot> Nested<'snapshot> {
+    /// `path`, in full, as git has it in the open worktree, if it is in there.
+    fn in_open_worktree<'a>(&self, path: &'a Path) -> Option<&'a [u8]> {
+        let open = self.worktrees.iter().find(|worktree| worktree.current)?;
+        let path = path.strip_prefix(&open.path).ok()?;
+        Some(path.as_os_str().as_encoded_bytes())
+    }
+
+    fn is_at(&self, file: &File, path: &Path) -> bool {
+        self.in_open_worktree(path) == Some(file.path.as_slice())
+    }
+
+    pub fn is_submodule(&self, file: &File) -> bool {
+        self.submodules
+            .iter()
+            .any(|submodule| self.is_at(file, &submodule.path))
+    }
+
+    fn worktree_at(&self, file: &File) -> Option<&'snapshot Worktree> {
+        self.worktrees
+            .iter()
+            .find(|worktree| self.is_at(file, &worktree.path))
+    }
+
+    /// Why `files` can't be discarded together. It can be asked for every frame drawn, however
+    /// many files there are.
+    pub fn discard_refusal(&self, files: &[&File]) -> Option<&'static str> {
+        let first = files.first()?;
+        if files.iter().all(|file| file.path == first.path) {
+            return None;
+        }
+        let submodules = self.submodules.iter().map(|submodule| &submodule.path);
+        let worktrees = self.worktrees.iter().map(|worktree| &worktree.path);
+        let submodules: HashSet<&[u8]> = submodules
+            .filter_map(|path| self.in_open_worktree(path))
+            .collect();
+        let worktrees: HashSet<&[u8]> = worktrees
+            .filter_map(|path| self.in_open_worktree(path))
+            .collect();
+        let any_at = |paths: &HashSet<&[u8]>| {
+            files
+                .iter()
+                .any(|file| paths.contains(file.path.as_slice()))
+        };
+        if any_at(&submodules) {
+            Some("Multiselection not supported for submodules")
+        } else if any_at(&worktrees) {
+            Some("Multiselection not supported for worktrees")
+        } else {
+            None
+        }
+    }
+
+    /// What there is to discard of `files`, and of the `directories` they were chosen by.
+    pub fn discards(
+        &self,
+        files: Vec<File>,
+        directories: Vec<BString>,
+    ) -> DiscardChoices<'snapshot> {
+        if let Some(submodule) = files.iter().find(|file| self.is_submodule(file)) {
+            let path = submodule.path.to_string();
+            let reset = DiscardOp::Submodule(path.clone());
+            return DiscardChoices::Submodule { path, reset };
+        }
+        if let Some(worktree) = files.iter().find_map(|file| self.worktree_at(file)) {
+            let remove = DiscardOp::Worktree(worktree.path.clone());
+            return DiscardChoices::Worktree(worktree, remove);
+        }
+        let refused = if files.iter().any(File::has_merge_conflicts) {
+            Some("Files with merge conflicts have no staged version to go back to.")
+        } else if files.iter().any(File::has_staged_changes)
+            && files.iter().any(File::has_unstaged_changes)
+        {
+            None
+        } else {
+            Some("The selected items don't have both staged and unstaged changes.")
+        };
+        let discard = |discards| DiscardOp::Files {
+            discards,
+            files: files.clone(),
+            directories: directories.clone(),
+        };
+        DiscardChoices::Files {
+            all: discard(Discards::All),
+            unstaged: refused.map_or_else(|| Ok(discard(Discards::Unstaged)), Err),
+        }
+    }
+
+    /// Those of `files` whose unstaged changes have to go before git can abort `operation`, as
+    /// lazygit's `pathsToDiscardBeforeAbort`. git starts no merge, cherry-pick, revert or `git am`
+    /// over staged changes, nor over unstaged ones in a file it changes, so unstaged changes on
+    /// top of staged ones were made since it stopped; its abort keeps unstaged changes, but fails
+    /// where they are on top of staged ones it has to reset. A rebase's abort discards them all.
+    pub fn files_to_discard_before_abort(&self, operation: Operation, files: &[File]) -> Vec<File> {
+        if operation == Operation::Rebase {
+            return Vec::new();
+        }
+        files
+            .iter()
+            .filter(|file| {
+                file.has_staged_changes()
+                    && file.has_unstaged_changes()
+                    && !file.has_merge_conflicts()
+                    && !self.is_submodule(file)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use poorgit_git::Upstream;
@@ -256,19 +394,124 @@ mod tests {
         }
     }
 
-    #[test]
-    fn leaves_the_worktrees_that_have_deleted_branches() {
-        let worktree = |name: &str, rebasing_or_bisecting| Worktree {
+    fn worktree(name: &str, path: &str) -> Worktree {
+        Worktree {
             name: name.into(),
-            path: format!("/{name}").into(),
+            path: path.into(),
             branch: Some(name.into()),
-            rebasing_or_bisecting,
+            rebasing_or_bisecting: false,
             head: String::new(),
             main: false,
             current: false,
             missing: false,
+        }
+    }
+
+    fn file(status: &[u8; 2], path: &str) -> File {
+        File {
+            path: path.into(),
+            previous_path: None,
+            short_status: *status,
+            conflict_marker_size: 7,
+        }
+    }
+
+    #[test]
+    fn discards_a_submodule_or_worktree_by_itself() {
+        let nested = Nested {
+            submodules: &[Submodule {
+                name: "module".into(),
+                path: "/open/module".into(),
+            }],
+            worktrees: &[
+                Worktree {
+                    current: true,
+                    ..worktree("open", "/open")
+                },
+                worktree("linked", "/open/linked"),
+                worktree("elsewhere", "/elsewhere"),
+            ],
         };
-        let worktrees = [worktree("idle", false), worktree("busy", true)];
+        let (module, linked) = (file(b" M", "module"), file(b"??", "linked"));
+        let plain = file(b" M", "plain");
+        assert_eq!(nested.discard_refusal(&[]), None);
+        assert_eq!(nested.discard_refusal(&[&module]), None);
+        assert_eq!(nested.discard_refusal(&[&plain, &plain]), None);
+        assert_eq!(nested.discard_refusal(&[&plain, &file(b" M", "b")]), None);
+        for alone in [&module, &linked] {
+            assert!(nested.discard_refusal(&[&plain, alone]).is_some());
+        }
+        assert_eq!(
+            nested.discards(vec![module], Vec::new()),
+            DiscardChoices::Submodule {
+                path: "module".into(),
+                reset: DiscardOp::Submodule("module".into()),
+            }
+        );
+        assert_eq!(
+            nested.discards(vec![linked], Vec::new()),
+            DiscardChoices::Worktree(
+                &nested.worktrees[1],
+                DiscardOp::Worktree("/open/linked".into())
+            )
+        );
+    }
+
+    const NOTHING_NESTED: Nested<'static> = Nested {
+        submodules: &[],
+        worktrees: &[],
+    };
+
+    #[test]
+    fn discards_only_unstaged_changes_where_there_are_staged_ones() {
+        let can_keep_staged = |files: &[File]| match NOTHING_NESTED
+            .discards(files.to_vec(), vec!["directory".into()])
+        {
+            DiscardChoices::Files { all, unstaged } => {
+                let expected = |discards| DiscardOp::Files {
+                    discards,
+                    files: files.to_vec(),
+                    directories: vec!["directory".into()],
+                };
+                assert_eq!(all, expected(Discards::All));
+                if let Ok(unstaged) = &unstaged {
+                    assert_eq!(unstaged, &expected(Discards::Unstaged));
+                }
+                unstaged.is_ok()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(can_keep_staged(&[file(b"MM", "a")]));
+        assert!(can_keep_staged(&[file(b"M ", "a"), file(b" M", "b")]));
+        assert!(!can_keep_staged(&[file(b" M", "a")]));
+        assert!(!can_keep_staged(&[file(b"M ", "a")]));
+        assert!(!can_keep_staged(&[file(b"MM", "a"), file(b"UU", "b")]));
+    }
+
+    #[test]
+    fn aborts_over_unstaged_changes_only_on_top_of_staged_ones() {
+        let both = file(b"MM", "both");
+        let files = [
+            both.clone(),
+            file(b"M ", "staged"),
+            file(b" M", "unstaged"),
+            file(b"UU", "conflicted"),
+        ];
+        let in_the_way =
+            |operation| NOTHING_NESTED.files_to_discard_before_abort(operation, &files);
+        assert_eq!(in_the_way(Operation::Merge), [both]);
+        assert_eq!(in_the_way(Operation::Rebase), []);
+    }
+
+    #[test]
+    fn leaves_the_worktrees_that_have_deleted_branches() {
+        let worktrees = [
+            worktree("idle", "/idle"),
+            Worktree {
+                rebasing_or_bisecting: true,
+                ..worktree("busy", "/busy")
+            },
+        ];
         let (free, idle, busy) = (branch("free"), branch("idle"), branch("busy"));
         let deleting = |names: &[&str], worktrees| BranchDeletion {
             names: names.iter().map(|&name| name.into()).collect(),
