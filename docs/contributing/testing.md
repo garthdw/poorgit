@@ -49,6 +49,17 @@ Tests don't show how a screen looks, so also run a change to what poorgit draws:
 
 3. Check the change with git's own diff and with each renderer that it affects, with the diff focused and not.
 
+## Try the desktop app
+
+A test of the desktop app must never take the focus from whoever is using the computer. Start the app only with `swift/test-in-background.swift`, which gives the command that drives it the app's process ID in `POORGIT_PID`:
+
+```sh
+swift/build.sh
+swift/test-in-background.swift <repository> <command>
+```
+
+The app opens behind the other windows. If it comes to the front, takes the keyboard or opens a menu, it quits at once and the script exits with 3. So press its controls through the Accessibility API, not with the mouse, and don't open its menus: give it a `config.yml` whose first renderer is the one to test, through `XDG_CONFIG_HOME`.
+
 ## Take a screenshot
 
 A pull request that changes what poorgit draws needs a screenshot from before and one from after. Use the same made-up repository and terminal size for both. With poorgit running as in the previous section, run this from another terminal:

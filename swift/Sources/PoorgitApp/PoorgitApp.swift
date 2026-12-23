@@ -1,8 +1,42 @@
 import AppKit
 import SwiftUI
 
+/// The app's arguments: the repository to open, and `--background` to open it behind other apps'
+/// windows without taking the focus, for `test-in-background.swift`.
+private enum Arguments {
+    static let inBackground = CommandLine.arguments.contains("--background")
+    static let repoPath = CommandLine.arguments.dropFirst().first { $0 != "--background" }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if Arguments.inBackground {
+            NSApp.setActivationPolicy(.prohibited)
+            quitOnTakingFocus()
+        }
+    }
+
+    /// A popover's window can take the keyboard while another app is in front, and an open menu
+    /// does, so staying behind isn't enough to leave the user alone.
+    private func quitOnTakingFocus() {
+        let thefts: [(Notification.Name, String)] = [
+            (NSApplication.didBecomeActiveNotification, "came to the front"),
+            (NSWindow.didBecomeKeyNotification, "took the keyboard"),
+            (NSMenu.didBeginTrackingNotification, "opened a menu"),
+        ]
+        for (name, theft) in thefts {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+                FileHandle.standardError.write(Data("STOLE THE FOCUS: the app \(theft)\n".utf8))
+                exit(3)
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Arguments.inBackground {
+            NSApp.windows.forEach { $0.orderBack(nil) }
+            return
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -18,9 +52,7 @@ struct PoorgitApp: App {
             ContentView(model: model)
                 .frame(minWidth: 960, minHeight: 620)
                 .onAppear {
-                    let args = CommandLine.arguments.dropFirst()
-                    let repoPath = args.first ?? FileManager.default.currentDirectoryPath
-                    model.open(repoPath: repoPath)
+                    model.open(repoPath: Arguments.repoPath ?? FileManager.default.currentDirectoryPath)
                 }
         }
         .commands {
