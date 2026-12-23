@@ -317,6 +317,7 @@ pub struct BranchesKeys {
     /// Opens the selected branch's pull request, fetched from GitHub.
     pub open_pull_request_in_browser: Keybinding,
     pub submit_review: Keybinding,
+    pub merge_pull_request: Keybinding,
     /// Selects the next file of a pull request that the user has yet to view.
     pub next_unviewed_file: Keybinding,
 }
@@ -338,6 +339,7 @@ impl Default for BranchesKeys {
             copy_pull_request_url: keys(&["<ctrl+y>"]),
             open_pull_request_in_browser: keys(&["G"]),
             submit_review: keys(&["S"]),
+            merge_pull_request: keys(&["m"]),
             next_unviewed_file: keys(&["u"]),
         }
     }

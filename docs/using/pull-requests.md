@@ -141,3 +141,19 @@ Press `S`, in the list or in the diff, and choose how to submit your pending rev
 | `r` | Request changes. |
 
 Then type a summary. You can leave it empty, unless you request changes or have no pending comments. GitHub doesn't let you approve your own pull request, or request changes to it.
+
+### Merge it
+
+Press `m`, in the list or in the diff. poorgit asks GitHub whether the pull request can be merged, and tells you why if it can't, such as conflicts or a check that the branch requires.
+
+If the repository allows several ways to merge, choose one:
+
+| Key | Merge |
+|-----|-------|
+| `m` | Create a merge commit. |
+| `s` | Squash the commits into one. |
+| `r` | Rebase the commits onto the branch, without a merge commit. |
+
+Then edit the commit's message, which starts as the one that GitHub suggests. The first line is the summary, and the rest is the description. The box's title shows the checks if they haven't all passed. Press `<cmd+enter>` or `<ctrl+s>` to merge, or `<esc>` to close the box without merging.
+
+poorgit only merges the commits that you have loaded. If there are newer ones, press `R` to see them first. Whether the pull request's branch is deleted afterwards is up to the repository's settings on GitHub.
