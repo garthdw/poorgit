@@ -13,9 +13,10 @@ use poorgit_config::{
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Checkout,
-    Command, CommitOp, CommitsOf, DiscardOp, EntityStaging, Event, GraphedCommits, IntoBranch,
-    LeftWorktrees, MergePlan, PaneFile, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, Snapshot,
-    StashOp, SyncFailure, SyncOp, TagOp, stash_label,
+    Command, CommitOp, CommitsOf, DiffRange, DiscardOp, EntityStaging, Event, FileOrders,
+    GraphedCommits, IntoBranch, LeftWorktrees, MergePlan, PaneFile, RebaseFailure, RebaseOp,
+    RemoteOp, SelectedLines, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, WantedOrder,
+    stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
@@ -860,9 +861,6 @@ fn without_merge_prompt(merge: &str) -> String {
     )
 }
 
-/// The commits that files change between, the first being `None` where they are from nothing.
-type DiffRange = (Option<String>, String);
-
 /// The files a commit changes, shown in place of the commits.
 #[derive(Debug)]
 pub struct CommitFiles {
@@ -1031,9 +1029,7 @@ pub struct App {
     pub commit_files: Option<CommitFiles>,
     /// What the user last chose to lay out the files of a commit or a pull request as.
     pub commit_layout: Option<Layout>,
-    /// The order of the files that change between commits, or `None` while it is asked for. It is
-    /// fixed by their hashes.
-    file_orders: HashMap<DiffRange, Option<Vec<BString>>>,
+    file_orders: FileOrders,
     pub branches: Listed<Branch>,
     pub branches_tab: BranchesTab,
     pub remotes: Listed<Remote>,
@@ -1171,7 +1167,7 @@ impl App {
             commit_graph: Graph::default(),
             commit_files: None,
             commit_layout: None,
-            file_orders: HashMap::new(),
+            file_orders: FileOrders::default(),
             branches: Listed::default(),
             branches_tab: BranchesTab::Local,
             remotes: Listed::default(),
@@ -11119,14 +11115,13 @@ impl App {
             });
         let mut ordering = None;
         if let Some(range) = range {
-            match self.file_orders.get(&range) {
-                Some(Some(paths)) => self.put_in_order(view, paths.clone()),
-                Some(None) => {}
-                None => {
-                    let (from, to) = range.clone();
-                    self.file_orders.insert(range, None);
-                    ordering = Some(Effect::Core(Command::OrderFiles { from, to }));
+            match self.file_orders.want(&range) {
+                WantedOrder::Known(paths) => {
+                    let paths = paths.to_vec();
+                    self.put_in_order(view, paths);
                 }
+                WantedOrder::Ask(command) => ordering = Some(Effect::Core(*command)),
+                WantedOrder::Asked => {}
             }
         }
         let shown = self.show_selected_diff();
@@ -11157,11 +11152,9 @@ impl App {
         range: DiffRange,
         paths: Result<Vec<String>, String>,
     ) -> Vec<Effect> {
-        let paths = match paths {
-            Ok(paths) => paths.into_iter().map(BString::from).collect::<Vec<_>>(),
+        let paths = match self.file_orders.answered(range.clone(), paths) {
+            Ok(paths) => paths,
             Err(error) => {
-                // It is asked for again the next time that it is wanted.
-                self.file_orders.remove(&range);
                 self.notice = Some(error);
                 return vec![];
             }
@@ -11171,7 +11164,6 @@ impl App {
                 self.put_in_order(view, paths.clone());
             }
         }
-        self.file_orders.insert(range, Some(paths));
         if self.range_of(self.view(self.focused)).is_some() {
             self.show_selected_diff()
         } else {
