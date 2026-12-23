@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn finds_a_file_however_its_name_is_spelled() -> Result<()> {
-        if !cfg!(target_os = "macos") {
+        if !poorgit_platform::git::CAN_COMPOSE_ACCENTS {
             return Ok(());
         }
         let changed = Changed::new()?;

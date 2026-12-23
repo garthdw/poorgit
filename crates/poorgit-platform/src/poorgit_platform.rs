@@ -1,24 +1,30 @@
 //! What differs between the systems poorgit runs on, behind one interface, so that the other crates
 //! don't have to ask which one it is.
 
-use std::fs::{DirEntry, Metadata};
+use std::ffi::OsStr;
 use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _, PermissionsExt as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub mod desktop;
 pub mod git;
 pub mod pty;
 pub mod shell;
 
-/// Whether the file with `metadata` can be run.
-pub fn is_executable(metadata: &Metadata) -> bool {
-    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+/// Whether `path` is a file that can be run.
+pub fn is_executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-/// Whether `entry` is the file with `metadata`, where both are on one file system. Hard links are the
-/// same file.
-pub fn is_same_file(entry: &DirEntry, metadata: &Metadata) -> bool {
-    entry.ino() == metadata.ino()
+/// The path of the file that `parent` has as `name`, spelled as it is on disk: a file system may
+/// ignore case, or how a letter's accents are encoded. A link isn't followed.
+pub fn spelled_on_disk(parent: &Path, name: &OsStr) -> Option<PathBuf> {
+    let found = parent.join(name).symlink_metadata().ok()?;
+    let entries = std::fs::read_dir(parent).ok()?.filter_map(Result::ok);
+    // Hard links are the same file too.
+    let same = entries.filter(|entry| entry.ino() == found.ino());
+    same.max_by_key(|entry| entry.file_name() == name)
+        .map(|entry| entry.path())
 }
 
 /// The first file called `program` in the directories of `PATH`.

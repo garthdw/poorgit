@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use poorgit_git::test_support::{ISOLATED, git};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use poorgit_platform::pty::{CommandBuilder, Pty};
 
 /// git runs an alias in a linked worktree with `GIT_DIR` set, which the git that poorgit runs in
 /// other repositories isn't to take for theirs.
@@ -28,20 +28,13 @@ fn shows_a_nested_repository_when_run_by_git() -> Result<()> {
     for (name, value) in ISOLATED {
         command.env(name, value);
     }
-    let size = PtySize {
-        rows: 40,
-        cols: 150,
-        ..PtySize::default()
-    };
-    let pty = native_pty_system().openpty(size)?;
-    let mut child = pty.slave.spawn_command(command)?;
-    drop(pty.slave);
-    let mut reader = pty.master.try_clone_reader()?;
+    let mut pty = Pty::spawn(command, 40, 150)?;
+    let process_group = pty.process_group();
     let (sender, received) = mpsc::channel();
     std::thread::spawn(move || {
         let mut screen = Vec::new();
         let mut buffer = [0; 4096];
-        while let Ok(read @ 1..) = reader.read(&mut buffer) {
+        while let Ok(read @ 1..) = pty.read(&mut buffer) {
             screen.extend(buffer.iter().take(read));
             if sender
                 .send(String::from_utf8_lossy(&screen).into_owned())
@@ -58,7 +51,7 @@ fn shows_a_nested_repository_when_run_by_git() -> Result<()> {
             screen = shown;
         }
     }
-    child.kill()?;
+    process_group.hang_up();
     assert!(screen.contains("inner-branch"), "{screen:?}");
     Ok(())
 }

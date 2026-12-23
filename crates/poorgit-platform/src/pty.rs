@@ -3,9 +3,9 @@
 use std::io::{Read, Write};
 
 use anyhow::{Context as _, Result};
-use portable_pty::{Child, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, ExitStatus, MasterPty, PtySize, native_pty_system};
 
-pub use portable_pty::{CommandBuilder, ExitStatus};
+pub use portable_pty::CommandBuilder;
 
 /// A program running in a pty, whose output is read from this. Reading ends once nothing holds the
 /// pty's other side any more.
@@ -80,12 +80,12 @@ impl Read for Pty {
 }
 
 /// A program running in a pty and what it has started.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct ProcessGroup(Option<u32>);
 
 impl ProcessGroup {
     /// Tells the processes that their terminal has gone, which stops those that don't ignore it.
-    pub fn hang_up(self) {
+    pub fn hang_up(&self) {
         if let Some(group) = self.0.and_then(|pid| i32::try_from(pid).ok()) {
             // SAFETY: killpg only sends a signal; a group that has exited already is an error
             // there is nothing to do about.

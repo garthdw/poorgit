@@ -16,8 +16,7 @@ pub const OPEN_LINK: &str = if cfg!(target_os = "macos") {
     "xdg-open {{link}} >/dev/null"
 };
 
-/// The clipboard tools lazygit's clipboard library tries away from macOS, in its order; the
-/// first, Wayland's, only under Wayland.
+/// The clipboard tools lazygit's clipboard library tries away from macOS, in its order.
 const CLIPBOARD_TOOLS: [&[&str]; 4] = [
     &["wl-copy"],
     &["xclip", "-in", "-selection", "clipboard"],

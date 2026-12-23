@@ -628,8 +628,7 @@ impl Repo {
                 let path = format!("hooks/{event}");
                 let path = self.git_stdout(&["rev-parse", "--git-path", &path])?;
                 let path = self.workdir.join(path.trim().to_path()?);
-                Ok(std::fs::metadata(path)
-                    .is_ok_and(|metadata| poorgit_platform::is_executable(&metadata)))
+                Ok(poorgit_platform::is_executable(&path))
             }
         }
     }

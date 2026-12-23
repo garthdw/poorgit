@@ -1358,7 +1358,7 @@ fn finds_all_that_a_rebase_would_overwrite() -> Result<()> {
             "{script}"
         );
     }
-    if cfg!(target_os = "macos") {
+    if poorgit_platform::git::CAN_COMPOSE_ACCENTS {
         let decomposed =
             format!("{ignore_all} git config core.precomposeUnicode true; echo > cafe\u{301}");
         assert_eq!(losses_after(&decomposed)?, [ignored(&["caf\u{e9}"])]);
