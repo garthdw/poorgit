@@ -51,7 +51,9 @@ pub use render::{DiffRequest, Source};
 #[cfg(feature = "reviews")]
 pub use review::Review;
 pub use rules::CommitRules;
-pub use session::{Cancelled, Capabilities, Change, Command, Event, FetchTimes, Session, Settings};
+pub use session::{
+    Cancelled, Capabilities, Change, Command, Event, FetchTimes, Session, Settings, load_config,
+};
 pub use shown_diff::{ShownDiff, diff_lines};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 pub use stash::{StashOp, stash_label};

@@ -76,16 +76,9 @@ fn main() -> Result<()> {
         screen_mode,
         path,
     } = parse_args(first.into_iter().chain(args))?;
-    let mut config = match poorgit_config::config_path(config_dir.as_deref()) {
-        Some(config_path) => poorgit_config::load(&config_path)?,
-        None => poorgit_ui::Loaded::default(),
-    };
+    let mut config: poorgit_ui::Loaded = poorgit_core::load_config(config_dir.as_deref())?;
     if let Some(screen_mode) = screen_mode {
         config.config.gui.screen_mode = screen_mode;
-    }
-    let git = &config.config.git.path;
-    if !git.is_empty() {
-        poorgit_git::use_git(git)?;
     }
     run(
         Repo::open(&path)?,

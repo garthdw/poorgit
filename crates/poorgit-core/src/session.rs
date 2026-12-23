@@ -31,6 +31,7 @@ use poorgit_hosting::pull_request::{MergeOffer, ReviewRequest, Reviewable, Threa
 #[cfg(feature = "consumers")]
 use poorgit_renderer::Consumers;
 use poorgit_renderer::{Update, Values, file_order, speaks_osc1717};
+use serde::de::DeserializeOwned;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
@@ -933,6 +934,40 @@ impl Default for Settings {
             sequence_editor: None,
         }
     }
+}
+
+impl Settings {
+    /// The settings that `config` has, and the defaults of what it doesn't say.
+    pub fn from_config<K>(config: &config::Config<K>) -> Self {
+        Self {
+            git: config.git.clone(),
+            refresher: config.refresher.clone(),
+            features: config.features,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            services: config.services.clone(),
+            #[cfg(feature = "agents")]
+            agents: config.agents.clone(),
+            tab_width: config.gui.tab_width,
+            wrap_diffs: config.gui.wrap_lines_in_diff_view,
+            ..Self::default()
+        }
+    }
+}
+
+/// Loads `config.yml` from `config_dir`, or without one from where `config::config_path` finds it,
+/// and has its `git.path` be the git that is run, so before anything runs git.
+pub fn load_config<K: DeserializeOwned + Default>(
+    config_dir: Option<&Path>,
+) -> anyhow::Result<config::Loaded<K>> {
+    let loaded = match config::config_path(config_dir) {
+        Some(path) => config::load(&path)?,
+        None => config::Loaded::default(),
+    };
+    let git = &loaded.config.git.path;
+    if !git.is_empty() {
+        poorgit_git::use_git(git)?;
+    }
+    Ok(loaded)
 }
 
 /// When each working tree was last fetched in the background, shared by the sessions of one

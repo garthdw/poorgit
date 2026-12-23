@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 poorgit-config.workspace = true
+poorgit-core.workspace = true
 poorgit-git.workspace = true
 poorgit-ui.workspace = true
 tokio.workspace = true

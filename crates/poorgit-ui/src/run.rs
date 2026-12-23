@@ -389,17 +389,11 @@ impl Runner {
         let sequence_editor =
             std::env::current_exe().context("couldn't find poorgit's executable for git to run")?;
         let settings = Settings {
-            git: config.git.clone(),
-            refresher: config.refresher.clone(),
-            features: config.features,
             forges,
-            services: config.services.clone(),
             pull_request_cache: pull_request::Cache::new(),
-            agents: config.agents.clone(),
             background,
-            tab_width: config.gui.tab_width,
-            wrap_diffs: config.gui.wrap_lines_in_diff_view,
             sequence_editor: Some(sequence_editor),
+            ..Settings::from_config(config)
         };
         let fetched = FetchTimes::default();
         let os = Arc::new(config.os.clone());

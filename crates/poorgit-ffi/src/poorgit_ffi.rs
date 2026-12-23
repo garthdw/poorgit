@@ -955,10 +955,7 @@ impl CoreSession {
         is_dark: bool,
         listener: Box<dyn SessionListener>,
     ) -> Result<Arc<Self>, FfiError> {
-        let config = match config::config_path(None) {
-            Some(path) => config::load(&path).map_err(ffi_error)?.config,
-            None => config::Config::default(),
-        };
+        let config = poorgit_core::load_config(None).map_err(ffi_error)?.config;
         Self::open_with(config, repo_path, sequence_editor, is_dark, listener)
     }
 
@@ -1006,35 +1003,22 @@ impl CoreSession {
             .enable_time()
             .build()
             .map_err(|error| FfiError::Message(format!("failed to start runtime: {error}")))?;
-        if !config.git.path.is_empty() {
-            poorgit_git::use_git(&config.git.path).map_err(ffi_error)?;
-        }
         let repo = Repo::open(Path::new(&repo_path)).map_err(ffi_error)?;
 
-        let settings = Settings {
-            git: config::Git {
-                // There is no terminal for gpg to ask in, so an agent has to have the passphrase.
-                override_gpg: true,
-                ..config.git
-            },
-            refresher: config.refresher,
-            features: config::Features {
-                pull_requests: false,
-                consumers: false,
-                ..config.features
-            },
-            agents: config.agents,
+        let mut settings = Settings {
             background: if is_dark {
                 config::Background::Dark
             } else {
                 config::Background::Light
             },
-            tab_width: config.gui.tab_width,
             wrap_diffs: false,
-            services: config.services,
             sequence_editor: sequence_editor.map(PathBuf::from),
-            ..Settings::default()
+            ..Settings::from_config(&config)
         };
+        // There is no terminal for gpg to ask in, so an agent has to have the passphrase.
+        settings.git.override_gpg = true;
+        settings.features.pull_requests = false;
+        settings.features.consumers = false;
 
         let can_order_files = settings.git.file_orderer().is_some();
         let listener: Arc<dyn SessionListener> = Arc::from(listener);
