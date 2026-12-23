@@ -486,19 +486,18 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
 pub const SPINNER_RATE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// What is under way on an item of a list, as lazygit's `ItemOperationToString`, with a spinner.
-fn operation_span(app: &App, operation: &str) -> Span<'static> {
-    Span::styled(
-        format!("{operation} {}", spinner()),
-        Style::new().fg(app.theme.palette.cyan),
-    )
+fn operation_on(app: &App, item: &status::Item) -> Option<Span<'static>> {
+    let operation = app.statuses.shown_on(item, std::time::Instant::now())?;
+    let text = match operation {
+        status::QUEUED => operation.to_owned(),
+        operation => format!("{operation} {}", spinner()),
+    };
+    Some(Span::styled(text, Style::new().fg(app.theme.palette.cyan)))
 }
 
 /// A space and what is under way on `item`, if anything is.
 fn operation_after(app: &App, item: &status::Item) -> Vec<Span<'static>> {
-    let operation = app.statuses.on(item);
-    operation.map_or_else(Vec::new, |operation| {
-        vec![Span::raw(" "), operation_span(app, operation)]
-    })
+    operation_on(app, item).map_or_else(Vec::new, |operation| vec![Span::raw(" "), operation])
 }
 
 /// lazygit's default `gui.spinner` frame for now.
@@ -1507,8 +1506,7 @@ fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
                         &app.worktrees.items,
                         pull_request,
                         width,
-                        app.branch_operation(&branch.name)
-                            .map(|operation| operation_span(app, operation)),
+                        operation_on(app, &status::Item::Branch(branch.name.clone())),
                         app.branch_look(),
                     )
                 })

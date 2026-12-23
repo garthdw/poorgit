@@ -1113,8 +1113,11 @@ pub struct App {
     pub submodules: Listed<Submodule>,
     /// The repositories a submodule was entered from, to return to, the nearest last.
     pub parent_repos: Vec<PathBuf>,
-    /// The status of the fetch, pull or push under way.
-    syncing: Option<u64>,
+    /// The fetches, pulls and pushes under way or queued, oldest first, with their statuses.
+    syncing: Vec<(SyncOp, u64)>,
+    /// Whether another change was sent since the last of `syncing`, which could then do more if
+    /// it were sent again.
+    changed_since_sync: bool,
     /// The question of the event being handled, until a popup is to ask it.
     asked: Option<u64>,
     questions: Vec<Question>,
@@ -1233,7 +1236,8 @@ impl App {
             worktrees: Listed::default(),
             submodules: Listed::default(),
             parent_repos: Vec::new(),
-            syncing: None,
+            syncing: Vec::new(),
+            changed_since_sync: false,
             asked: None,
             questions: Vec::new(),
             commit_limit: None,
@@ -1322,6 +1326,10 @@ impl App {
         let unexpected = std::mem::take(&mut self.popup_arrived) && !typed && !self.is_expected();
         let free = self.popup.is_none();
         effects.extend(self.open_waiting());
+        self.changed_since_sync |= effects.iter().any(|effect| {
+            matches!(effect, Effect::Core(Command::Change(change))
+                if !matches!(change, Change::Sync(_)))
+        });
         self.answer_questions(&mut effects, typed);
         if unexpected || (free && self.popup.is_some()) {
             self.popups_opened += 1;
@@ -1523,8 +1531,7 @@ impl App {
             Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(waiting)) => {
-                self.statuses
-                    .queue(waiting.iter().map(Change::action).collect());
+                self.queue_changed(&waiting);
             }
             Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
             Message::Core(Event::PullRequestsCached(cached)) => {
@@ -1982,7 +1989,7 @@ impl App {
                     self.stop_branch_status(op);
                 }
                 Change::Rebase { op, .. } => self.stop_rebase_status(op),
-                Change::Sync(_) => self.stop_sync_status(),
+                Change::Sync(op) => self.stop_sync_status(op),
                 Change::Stash { op, .. } => self.statuses.stop(stash_status(op)),
                 Change::Tag(op) => self.stop_tag_status(op),
                 Change::Commit(op) => self.stop_commit_status(op),
@@ -2036,9 +2043,48 @@ impl App {
         }
     }
 
-    fn stop_sync_status(&mut self) {
-        if let Some(status) = self.syncing.take() {
+    fn stop_sync_status(&mut self, op: &SyncOp) {
+        if let Some(index) = self.syncing.iter().position(|(syncing, _)| syncing == op) {
+            let (_, status) = self.syncing.remove(index);
             self.statuses.expire(status);
+        }
+    }
+
+    /// Takes in which changes `wait` for those before them, to show it on what they are about.
+    fn queue_changed(&mut self, waiting: &[Change]) {
+        self.statuses
+            .queue(waiting.iter().map(Change::action).collect());
+        let mut syncing: Vec<_> = self.syncing.iter().collect();
+        for change in waiting.iter().rev() {
+            match change {
+                Change::Sync(op) => {
+                    // Newest first, as an older one just like it may be under way.
+                    if let Some(index) = syncing.iter().rposition(|(syncing, _)| syncing == op) {
+                        let (_, status) = syncing.remove(index);
+                        self.statuses.mark_queued(*status);
+                    }
+                }
+                Change::Branch(BranchOp::Delete(deletion)) => self
+                    .statuses
+                    .mark_queued_on(DELETING, &deletion_items(deletion)),
+                Change::Branch(BranchOp::Checkout(name))
+                | Change::Checkout(Checkout {
+                    op: BranchOp::Checkout(name),
+                    ..
+                }) => self
+                    .statuses
+                    .mark_queued_on(CHECKING_OUT, &[Item::Branch(name.clone())]),
+                Change::Tag(TagOp::Delete(name)) => self
+                    .statuses
+                    .mark_queued_on(DELETING, &[Item::Tag(name.clone())]),
+                Change::Discard {
+                    op: DiscardOp::Worktree(path),
+                    ..
+                } => self
+                    .statuses
+                    .mark_queued_on(DELETING, &[Item::Worktree(path.clone())]),
+                _ => {}
+            }
         }
     }
 
@@ -2049,7 +2095,7 @@ impl App {
     }
 
     fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
-        self.stop_sync_status();
+        self.stop_sync_status(&op);
         // As lazygit's `PostFetchRefresh`, whatever the sync did.
         self.pull_requests.want();
         self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
@@ -8458,12 +8504,12 @@ impl App {
         self.sync(SyncOp::FastForward(names))
     }
 
-    /// Starts `op`, unless a fetch, pull or push is under way already.
+    /// Sends `op`, unless it was the last change sent and isn't done, as if a key was pressed
+    /// twice.
     fn sync(&mut self, op: SyncOp) -> Vec<Effect> {
-        if self.syncing.is_some() {
-            return self.refuse(
-                "You cannot push or pull a branch while it is already being pushed or pulled",
-            );
+        let repeats = (self.syncing.last()).is_some_and(|(last, _)| *last == op);
+        if repeats && !self.changed_since_sync {
+            return self.refuse("That is already under way or queued");
         }
         let items = match &op {
             SyncOp::Pull { .. } => self
@@ -8481,7 +8527,9 @@ impl App {
                 .collect(),
             _ => Vec::new(),
         };
-        self.syncing = Some(self.start_on(sync_status(&op), items));
+        let status = self.start_on(sync_status(&op), items);
+        self.syncing.push((op.clone(), status));
+        self.changed_since_sync = false;
         vec![Effect::Core(Command::Change(Change::Sync(op)))]
     }
 
@@ -18137,7 +18185,6 @@ diff --git a/file1 b/file1
                 SyncOp::FastForward(vec!["a".into(), "b".into()])
             )))]
         );
-        app.syncing = None;
         key(&mut app, "<shift+down>");
         assert_eq!(key(&mut app, "f"), []);
         assert!(matches!(
@@ -21610,12 +21657,14 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn pushes_to_the_upstream_and_once_at_a_time() {
+    fn pushes_to_the_upstream_and_not_twice() {
         let mut app = app_on_branch(tracking(1, 0), false);
         assert_eq!(key(&mut app, "P"), push_effect(None, PushTarget::Upstream));
         assert_eq!(app.branch_operation("topic"), Some("Pushing"));
         assert_eq!(shown_status(&app), None, "shown on the branch instead");
-        assert_eq!(key(&mut app, "p"), [], "not while pushing");
+        assert_eq!(key(&mut app, "P"), [], "nothing has changed since");
+        app.update(Message::Core(Event::QueueChanged(vec![Change::StageAll])));
+        assert_eq!(app.branch_operation("topic"), Some("Pushing"));
         let push = SyncOp::Push {
             branch: "topic".into(),
             lease: None,
@@ -21638,6 +21687,71 @@ diff --git a/file1 b/file1
             })))]
         );
         assert_eq!(app.branch_operation("topic"), Some("Pulling"));
+    }
+
+    #[test]
+    fn queues_syncs_behind_one_another() {
+        let shown = |app: &App, name: &str| {
+            let later = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let item = Item::Branch(name.into());
+            app.statuses.shown_on(&item, later).map(str::to_owned)
+        };
+        let push = |name: &str| SyncOp::Push {
+            branch: name.into(),
+            lease: None,
+            target: PushTarget::Upstream,
+        };
+        let mut app = app_with_local_branches(vec![branch("main", true), branch("topic", false)]);
+        app.focus_side_panel(Panel::Branches);
+        for name in ["main", "topic"] {
+            assert_eq!(app.sync(push(name)).len(), 1);
+        }
+        assert_eq!(app.sync(push("topic")), [], "a key pressed twice");
+        app.changed_since_sync = true;
+        assert_eq!(app.sync(push("topic")).len(), 1, "it may have more to push");
+
+        let waiting = vec![Change::Sync(push("topic")), Change::Sync(push("topic"))];
+        app.update(Message::Core(Event::QueueChanged(waiting)));
+        assert_eq!(shown(&app, "main").as_deref(), Some("Pushing"));
+        assert_eq!(shown(&app, "topic").as_deref(), Some("Queued"));
+
+        app.update(Message::Core(Event::QueueChanged(vec![Change::Sync(
+            push("topic"),
+        )])));
+        app.update(Message::Core(Event::Synced {
+            op: push("main"),
+            result: Ok(()),
+        }));
+        assert_eq!(shown(&app, "main"), None);
+        assert_eq!(shown(&app, "topic").as_deref(), Some("Pushing"));
+
+        app.update(Message::Core(Event::Cancelled(Cancelled {
+            after: "Push",
+            changes: vec![Change::Sync(push("topic")), Change::Sync(push("topic"))],
+        })));
+        assert_eq!(shown(&app, "topic"), None);
+    }
+
+    #[test]
+    fn shows_that_deletions_and_checkouts_wait() {
+        let mut app = app_with_branches();
+        app.focus_side_panel(Panel::Branches);
+        let feature = Item::Branch("feature".into());
+        let deletion = BranchDeletion {
+            names: vec!["feature".into()],
+            force: false,
+            worktrees: LeftWorktrees::default(),
+            upstreams: Vec::new(),
+        };
+        app.delete(deletion.clone());
+        for (waiting, expected) in [
+            (vec![Change::Branch(BranchOp::Delete(deletion))], "Queued"),
+            (vec![], "Deleting"),
+        ] {
+            app.update(Message::Core(Event::QueueChanged(waiting)));
+            let later = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            assert_eq!(app.statuses.shown_on(&feature, later), Some(expected));
+        }
     }
 
     #[test]
