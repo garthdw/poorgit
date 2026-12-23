@@ -5177,9 +5177,12 @@ impl App {
     }
 
     /// The branch that `merge` brings `pull_request` into, and whose it is if it is that of
-    /// another open one.
+    /// another one, open or merged.
     fn merged_into(&self, pull_request: &Reviewable, merge: &Merge) -> String {
         let base = &merge.base;
+        if let Some(number) = merge.base_merged {
+            return format!("{base} (the branch of #{number}, already merged)");
+        }
         let based_on = self
             .lowest_merged(pull_request, merge)
             .filter(|lowest| lowest.base_ref_name == *base)
@@ -20223,6 +20226,7 @@ diff --git a/file1 b/file1
         Merge {
             method: MergeMethod::Merge,
             base: "main".into(),
+            base_merged: None,
             message: Some(MergeMessage {
                 headline: "Merge pull request #7 from fork/topic".into(),
                 body: "PR 7".into(),
@@ -20456,6 +20460,7 @@ diff --git a/file1 b/file1
             let merge = Merge {
                 method,
                 base: if stack.is_some() { "trunk" } else { "main" }.into(),
+                base_merged: None,
                 message: None,
                 stack,
                 when_ready,
@@ -20490,6 +20495,15 @@ diff --git a/file1 b/file1
         };
         for (pull_request, merge, expected) in [
             (based.clone(), merge_commit(), "Merge #7 into main"),
+            (
+                based.clone(),
+                Merge {
+                    base: "fix".into(),
+                    base_merged: Some(5),
+                    ..merge_commit()
+                },
+                "Merge #7 into fix (the branch of #5, already merged)",
+            ),
             (
                 based,
                 waiting,
@@ -20583,6 +20597,7 @@ diff --git a/file1 b/file1
         let rebase = Merge {
             method: MergeMethod::Rebase,
             base: "main".into(),
+            base_merged: None,
             message: None,
             stack: None,
             when_ready: false,

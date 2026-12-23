@@ -3678,6 +3678,7 @@ mod tests {
         Merge {
             method: MergeMethod::Squash,
             base: "main".into(),
+            base_merged: None,
             message: None,
             stack: Some(Stack {
                 below: below.map(member).collect(),
