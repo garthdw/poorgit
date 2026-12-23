@@ -75,7 +75,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `D` | Reset |
 | `M` | View merge conflict options |
 | `o` | Open file |
-| `` ` `` | Toggle file tree view |
+| `` ` `` | Switch between file tree and flat list |
 | `-` | Collapse all files |
 | `=` | Expand all files |
 | `<enter>` | Toggle directory |
@@ -189,10 +189,10 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 |-----|--------|
 | `<space>` | Toggle viewed |
 | `u` | Go to next unviewed file |
+| `` ` `` | Switch between file tree and flat list |
 | `S` | Submit review |
 | `G` | Open pull request in browser |
 | `<esc>` | Cancel |
-| `` ` `` | Toggle file tree view |
 | `-` | Collapse all files |
 | `=` | Expand all files |
 | `<enter>` | Toggle directory |
@@ -258,7 +258,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<space>` | Toggle file included in patch |
 | `o` | Open file |
 | `<esc>` | Cancel |
-| `` ` `` | Toggle file tree view |
+| `` ` `` | Switch between file tree and flat list |
 | `-` | Collapse all files |
 | `=` | Expand all files |
 | `<enter>` | Toggle directory |

@@ -422,7 +422,7 @@ impl Action {
             Action::ToggleDirectory => "Toggle directory",
             Action::CollapseAll => "Collapse all files",
             Action::ExpandAll => "Expand all files",
-            Action::ToggleTreeView => "Toggle file tree view",
+            Action::ToggleTreeView => "Switch between file tree and flat list",
             Action::Refresh => "Refresh",
             Action::FocusMainView => "Focus main view",
             Action::Return
@@ -2689,6 +2689,11 @@ impl App {
             Action::DiscardLines if !self.diffs_files() => Some("Remove lines from commit"),
             Action::StageEntity if staged => Some("Unstage entity"),
             Action::StageChangeUnit if staged => Some("Unstage change unit"),
+            Action::ToggleTreeView => match self.tree(self.view(self.focused)) {
+                Some((files, _)) if files.show_tree() => Some("Show flat list"),
+                Some(_) => Some("Show file tree"),
+                None => action.description(),
+            },
             Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
                 Some("Filter the current view by text")
             }
@@ -3023,6 +3028,11 @@ impl App {
                     Some("Next unviewed"),
                 ),
                 (
+                    &keys.files.toggle_tree_view,
+                    Action::ToggleTreeView,
+                    self.describe(Action::ToggleTreeView),
+                ),
+                (
                     &keys.branches.submit_review,
                     Action::SubmitReview,
                     Some("Submit review"),
@@ -3033,7 +3043,6 @@ impl App {
                     Some("Open in browser"),
                 ),
                 (&universal.return_, Action::CloseFiles, None),
-                (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
                 (&keys.files.collapse_all, Action::CollapseAll, None),
                 (&keys.files.expand_all, Action::ExpandAll, None),
                 (&universal.go_into, Action::ToggleDirectory, None),
@@ -18066,11 +18075,15 @@ diff --git a/file1 b/file1
             [
                 "Toggle viewed",
                 "Next unviewed",
+                "Show flat list",
                 "Submit review",
                 "Open in browser",
                 "Exit subview"
             ]
         );
+        key(&mut app, "`");
+        assert!(hint_names(&app).contains(&"Show file tree"));
+        key(&mut app, "`");
         key(&mut app, "j");
         rendered(
             &mut app,
