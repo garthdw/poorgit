@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
-use poorgit_agents::{Agent, Comment, Delivery};
+use poorgit_agents::{Agent, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
     Change, Command, CommitLayout, DiffRange, DiffRequest, Event, FetchTimes, FileTree, Pipe,
@@ -664,7 +664,6 @@ struct BridgeState {
     files_wanted: Option<FilesWanted>,
     rendering: Option<Rendering>,
     forges: Forges,
-    services: BTreeMap<String, String>,
     /// The open pull requests listed last, and the remote they go into.
     pull_requests: Vec<Reviewable>,
     pull_requests_remote: String,
@@ -683,7 +682,7 @@ enum FilesWanted {
 }
 
 impl BridgeState {
-    fn new(forges: Forges, services: BTreeMap<String, String>, can_order_files: bool) -> Self {
+    fn new(forges: Forges, can_order_files: bool) -> Self {
         Self {
             snapshot: None,
             working_tree: WorkingTreeFiles::new(tree_options()),
@@ -694,7 +693,6 @@ impl BridgeState {
             files_wanted: None,
             rendering: None,
             forges,
-            services,
             pull_requests: Vec::new(),
             pull_requests_remote: String::new(),
             review: None,
@@ -708,14 +706,6 @@ impl BridgeState {
             self.review = None;
         }
         self.files_wanted = Some(wanted);
-    }
-
-    fn load_pull_requests(&self) -> Result<Command, String> {
-        let snapshot = self.snapshot.as_ref().ok_or(NOT_LOADED)?;
-        let remotes = snapshot.remotes.iter();
-        let remotes = remotes.map(|remote| (remote.name.as_str(), remote.url.as_str()));
-        let hosted = self.forges.remotes(remotes, &self.services);
-        Ok(Command::LoadReviews(hosted))
     }
 
     fn open_pull_request(&mut self, id: &str) -> Result<Vec<Command>, String> {
@@ -746,10 +736,10 @@ impl BridgeState {
     /// Tells of a change to the review, and loads its threads again if it may have changed.
     fn review_changed(&self, failure: Option<String>, may_have_changed: bool) -> Answer {
         // The list says how many comments are pending.
-        let commands = match (&self.review, self.load_pull_requests()) {
-            (Some(review), Ok(load)) if may_have_changed => vec![
+        let commands = match &self.review {
+            Some(review) if may_have_changed => vec![
                 Command::LoadReviewThreads(Box::new(review.pull_request.clone())),
-                load,
+                Command::LoadReviews,
             ],
             _ => Vec::new(),
         };
@@ -933,7 +923,6 @@ pub struct CoreSession {
     ignore_whitespace: bool,
     renderers: Vec<String>,
     can_order_files: bool,
-    workdir: PathBuf,
 }
 
 impl Drop for CoreSession {
@@ -1009,7 +998,6 @@ impl CoreSession {
             poorgit_git::use_git(&config.git.path).map_err(ffi_error)?;
         }
         let repo = Repo::open(Path::new(&repo_path)).map_err(ffi_error)?;
-        let workdir = repo.workdir().to_owned();
 
         let settings = Settings {
             git: config::Git {
@@ -1031,6 +1019,7 @@ impl CoreSession {
             },
             tab_width: config.gui.tab_width,
             wrap_diffs: false,
+            services: config.services,
             ..Settings::default()
         };
 
@@ -1038,7 +1027,6 @@ impl CoreSession {
         let listener: Arc<dyn SessionListener> = Arc::from(listener);
         let state = Arc::new(Mutex::new(BridgeState::new(
             settings.forges.clone(),
-            config.services,
             can_order_files,
         )));
         let diff_context = settings.git.diff_context_size;
@@ -1079,7 +1067,6 @@ impl CoreSession {
             ignore_whitespace,
             renderers,
             can_order_files,
-            workdir,
         }))
     }
 
@@ -1135,10 +1122,7 @@ impl CoreSession {
             FfiCommand::LayOutCommitFiles { layout } => self.lay_out_commit_files(layout),
             FfiCommand::ToggleDirectory { path } => self.toggle_directory(path),
             FfiCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
-            FfiCommand::LoadPullRequests => {
-                let load = lock(&self.state).load_pull_requests()?;
-                self.session.send(load);
-            }
+            FfiCommand::LoadPullRequests => self.session.send(Command::LoadReviews),
             FfiCommand::SetBaseRemote { name } => self
                 .session
                 .send(Command::Change(Change::SetGithubBaseRemote(name))),
@@ -1182,25 +1166,7 @@ impl CoreSession {
                 let submit = lock(&self.state).open_review()?.submit(verdict, summary);
                 self.session.send(submit);
             }
-            FfiCommand::FindAgents => {
-                // Unlocked before the command is sent, as one for a feature that is off is answered
-                // at once.
-                let worktrees = {
-                    let guard = lock(&self.state);
-                    let snapshot = guard.snapshot.iter();
-                    let worktrees = snapshot.flat_map(|snapshot| &snapshot.worktrees);
-                    worktrees.map(|worktree| worktree.path.clone()).collect()
-                };
-                // The command gives back the comment to send, which isn't written yet.
-                let comment = Comment {
-                    text: String::new(),
-                    workdir: self.workdir.clone(),
-                    of: String::new(),
-                    files: Vec::new(),
-                };
-                self.session
-                    .send(Command::FindAgents { comment, worktrees });
-            }
+            FfiCommand::FindAgents => self.session.send(Command::FindAgents),
             FfiCommand::SendToAgent {
                 agent,
                 target,
@@ -1476,9 +1442,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 problem: Some(error),
             }),
         },
-        Event::GithubBaseRemoteSet(Ok(())) => {
-            guard.load_pull_requests().map_or_else(failed, Answer::from)
-        }
+        Event::GithubBaseRemoteSet(Ok(())) => Command::LoadReviews.into(),
         Event::ReviewCommitsFetched {
             commits,
             merge_base,
@@ -1661,7 +1625,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             let has_changed = result.is_ok();
             guard.review_changed(result.err(), has_changed)
         }
-        Event::AgentsFound { found, .. } => {
+        Event::AgentsFound(found) => {
             let agents = found.agents.iter().map(project_agent).collect();
             guard.agents = found.agents;
             FfiEvent::AgentsFound {
@@ -2474,7 +2438,7 @@ mod tests {
     }
 
     fn state() -> Mutex<BridgeState> {
-        Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), false))
+        Mutex::new(BridgeState::new(Forges::none(), false))
     }
 
     #[test]

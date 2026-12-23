@@ -28,7 +28,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `AnswerCredential` | Delivers the answer to the latest `CredentialRequested` |
 | `LoadCachedPullRequests` | `PullRequestsCached`, reading pull requests cached by an earlier run |
 | `FetchPullRequests` | `PullRequestsFetched`, fetching the branches' pull requests from their forge and caching them |
-| `LoadReviews` | `ReviewsLoaded`, listing the open pull requests to review |
+| `LoadReviews` | `ReviewsLoaded`, listing the open pull requests to review, of the remotes the repository has then |
 | `FetchReviewCommits` | `ReviewCommitsFetched`, fetching a pull request's commits and finding their merge base, with `CredentialRequested` if needed |
 | `LoadReviewThreads` | `ReviewThreadsLoaded`, reading the threads and remarks on a pull request |
 | `DeleteComment` | `CommentDeleted`, deleting a pending review comment one at a time |
@@ -48,7 +48,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `Render`, `ReadRender`, `StopRender` | `Rendered` updates for a render slot, and `RenderNotice` if a configured renderer falls back to git's diff. `OrderReady` follows a render that went ahead without [the order of its files](commit-files.md#the-diff-of-every-file) |
 | `ProbeRenderer` | `RendererProbed`, checking whether a diff renderer speaks OSC 1717 |
 | `FindConsumers` | `ConsumersFound`, listing what depends on an entity via `consumersCommand` |
-| `WriteComment`, `FindAgents`, `SendComment` | `CommentWritten`, `AgentsFound` and `CommentSent`, building and sending diff comments to coding agents |
+| `WriteComment`, `FindAgents`, `SendComment` | `CommentWritten`, `AgentsFound` and `CommentSent`, building and sending diff comments to coding agents. The frontend keeps the comment while it asks who to send it to |
 
 A callback, rather than a channel, lets each frontend choose where events go. The TUI's sends them to its run loop as messages, tagged with the repository open, so that those of a repository switched away from are dropped. Tests send them to a channel.
 

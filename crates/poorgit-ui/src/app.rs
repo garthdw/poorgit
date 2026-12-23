@@ -1119,6 +1119,8 @@ pub struct App {
     /// What was typed in a box closed without sending it, to go on with. A comment to an agent is
     /// kept until one has it, or it is copied.
     unsent: Option<TextBox>,
+    /// The comment that agents are being looked for to send to.
+    unaddressed: Option<AgentComment>,
     /// The boxes of reviews being sent, to open again with the error if sending fails.
     sending_reviews: Vec<(ReviewRequest, TextBox)>,
     /// The rebase, merge or the like under way.
@@ -1257,6 +1259,7 @@ impl App {
             tags: Listed::default(),
             reviews: Reviews::default(),
             unsent: None,
+            unaddressed: None,
             sending_reviews: Vec::new(),
             operation: None,
             rebased_branch: None,
@@ -1517,9 +1520,11 @@ impl App {
                     None => self.alert(error),
                 }
             }
-            Message::Core(Event::AgentsFound { comment, found }) => {
+            Message::Core(Event::AgentsFound(found)) => {
                 self.statuses.stop(FINDING_AGENTS);
-                self.open_agents_menu(comment, found.agents);
+                if let Some(comment) = self.unaddressed.take() {
+                    self.open_agents_menu(comment, found.agents);
+                }
                 if !found.problems.is_empty() {
                     self.notice = Some(found.problems.join("; "));
                 }
@@ -4558,25 +4563,17 @@ impl App {
         let mut effects = Vec::new();
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
-            effects.push(self.list_reviews());
+            effects.push(Effect::Core(Command::LoadReviews));
         }
         effects.extend(self.load_review_threads());
         effects.extend(self.load_review_files());
         effects
     }
 
-    fn list_reviews(&self) -> Effect {
-        let remotes = self.remotes.items.iter();
-        Effect::Core(Command::LoadReviews(self.forges.remotes(
-            remotes.map(|remote| (remote.name.as_str(), remote.url.as_str())),
-            &self.config.services,
-        )))
-    }
-
     /// Loads the open pull requests again without saying so, as the user didn't ask for it.
     fn recheck_reviews(&mut self) -> Vec<Effect> {
         if self.reviews.start_listing() {
-            vec![self.list_reviews()]
+            vec![Effect::Core(Command::LoadReviews)]
         } else {
             vec![]
         }
@@ -8380,11 +8377,8 @@ impl App {
 
     fn find_agents(&mut self, comment: AgentComment) -> Effect {
         self.statuses.start(FINDING_AGENTS);
-        let worktrees = self.worktrees.items.iter();
-        Effect::Core(Command::FindAgents {
-            comment,
-            worktrees: worktrees.map(|worktree| worktree.path.clone()).collect(),
-        })
+        self.unaddressed = Some(comment);
+        Effect::Core(Command::FindAgents)
     }
 
     /// Offers the `agents`, with none selected that may have nothing to do with the repository:
@@ -15896,10 +15890,7 @@ diff --git a/file1 b/file1
         };
         assert_eq!(
             app.update(Message::Core(Event::CommentWritten(Ok(comment.clone())))),
-            [Effect::Core(Command::FindAgents {
-                comment: comment.clone(),
-                worktrees: Vec::new()
-            })]
+            [Effect::Core(Command::FindAgents)]
         );
         let agent = Agent {
             name: "fix the bug".into(),
@@ -15908,13 +15899,10 @@ diff --git a/file1 b/file1
             status: Some("busy".into()),
             via: Via::ClaudeInbox(7),
         };
-        app.update(Message::Core(Event::AgentsFound {
-            comment: comment.clone(),
-            found: Found {
-                agents: vec![agent.clone()],
-                problems: Vec::new(),
-            },
-        }));
+        app.update(Message::Core(Event::AgentsFound(Found {
+            agents: vec![agent.clone()],
+            problems: Vec::new(),
+        })));
         let send = key(&mut app, "<enter>");
         assert_eq!(
             send,
@@ -15929,10 +15917,7 @@ diff --git a/file1 b/file1
             result: Err("gone".into()),
         }));
         assert!(
-            failed.contains(&Effect::Core(Command::FindAgents {
-                comment,
-                worktrees: Vec::new()
-            })),
+            failed.contains(&Effect::Core(Command::FindAgents)),
             "offered again, not lost"
         );
         assert!(matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "gone"));
@@ -15968,10 +15953,8 @@ diff --git a/file1 b/file1
             ],
             problems: vec!["Couldn't look in tmux".into()],
         };
-        app.update(Message::Core(Event::AgentsFound {
-            comment: comment_why(),
-            found: found.clone(),
-        }));
+        app.find_agents(comment_why());
+        app.update(Message::Core(Event::AgentsFound(found.clone())));
         assert_eq!(
             menu_labels(&app),
             [
@@ -15986,10 +15969,8 @@ diff --git a/file1 b/file1
             [Effect::Copy { .. }]
         ));
 
-        app.update(Message::Core(Event::AgentsFound {
-            comment: comment_why(),
-            found,
-        }));
+        app.find_agents(comment_why());
+        app.update(Message::Core(Event::AgentsFound(found)));
         assert_eq!(key(&mut app, "o"), []);
         assert_eq!(menu_labels(&app), [(None, "other in other".into())]);
         assert_eq!(
@@ -18235,6 +18216,12 @@ diff --git a/file1 b/file1
         assert_eq!(app.popup, None);
     }
 
+    fn hosted_remotes(app: &App) -> Vec<HostedRemote> {
+        let remotes = app.remotes.items.iter();
+        let remotes = remotes.map(|remote| (remote.name.as_str(), remote.url.as_str()));
+        app.forges.remotes(remotes, &app.config.services)
+    }
+
     /// Open pull request `number`, between commits `base` and `head` followed by its number.
     fn reviewable(app: &App, number: u64) -> Reviewable {
         let remotes = [("upstream", app.remotes.items[1].url.as_str())];
@@ -18303,11 +18290,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_pull_requests();
         let effects = key(&mut app, "[");
         assert_eq!(app.view(Panel::Branches), View::PullRequests);
-        let Some(Effect::Core(Command::LoadReviews(remotes))) = effects.last() else {
-            panic!("{effects:?}");
-        };
-        let remotes: Vec<_> = remotes.iter().map(|remote| &remote.name).collect();
-        assert_eq!(remotes, ["origin", "upstream"]);
+        assert_eq!(effects.last(), Some(&Effect::Core(Command::LoadReviews)));
         app
     }
 
@@ -18385,7 +18368,7 @@ diff --git a/file1 b/file1
             &effects[..],
             [
                 Effect::Core(Command::Refresh),
-                Effect::Core(Command::LoadReviews(_))
+                Effect::Core(Command::LoadReviews)
             ]
         ));
         assert_eq!(
@@ -18396,7 +18379,7 @@ diff --git a/file1 b/file1
         assert!(
             matches!(
                 &load_reviews(&mut app, &[7, 6])[..],
-                [Effect::Core(Command::LoadReviews(_)), Effect::Core(Command::FetchReviewCommits(commits))]
+                [Effect::Core(Command::LoadReviews), Effect::Core(Command::FetchReviewCommits(commits))]
                     if *commits == review_commits(7)
             ),
             "they are loaded again, for the second time asked"
@@ -18432,10 +18415,7 @@ diff --git a/file1 b/file1
             let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
             assert!(effects.contains(&Effect::WaitForService), "{effects:?}");
             let effects = app.update(Message::RecheckReviews);
-            assert!(matches!(
-                &effects[..],
-                [Effect::Core(Command::LoadReviews(_))]
-            ));
+            assert!(matches!(&effects[..], [Effect::Core(Command::LoadReviews)]));
             assert_eq!(shown_status(&app), None, "nobody asked for it");
             assert_eq!(app.update(Message::RecheckReviews), [], "it is loading");
         }
@@ -18458,11 +18438,12 @@ diff --git a/file1 b/file1
             app.notice.as_deref(),
             Some("No remote is on GitHub with gh logged in to its host")
         );
-        let Some(Effect::Core(Command::LoadReviews(remotes))) = key(&mut app, "R").pop() else {
-            panic!("not loaded again");
-        };
+        assert_eq!(
+            key(&mut app, "R").pop(),
+            Some(Effect::Core(Command::LoadReviews))
+        );
         app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::AskBase(
-            remotes,
+            hosted_remotes(&app),
         )))));
         assert!(matches!(
             &app.popup,
@@ -18473,7 +18454,7 @@ diff --git a/file1 b/file1
             &app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(()))))[..],
             [
                 Effect::Core(Command::Refresh),
-                Effect::Core(Command::LoadReviews(_))
+                Effect::Core(Command::LoadReviews)
             ]
         ));
     }
@@ -19109,7 +19090,7 @@ diff --git a/file1 b/file1
             request,
             result: Ok(()),
         }));
-        assert!(matches!(effects[0], Effect::Core(Command::LoadReviews(_))));
+        assert!(matches!(effects[0], Effect::Core(Command::LoadReviews)));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("Added to your pending review of #7")
@@ -19680,7 +19661,7 @@ diff --git a/file1 b/file1
         assert!(
             effects
                 .iter()
-                .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews(_)))),
+                .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews))),
             "for it to leave the list"
         );
     }
@@ -19698,7 +19679,7 @@ diff --git a/file1 b/file1
                 merges: Ok(MergeOffer::Ways(vec![merge])),
             }));
             assert_eq!(
-                (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews(_)))),
+                (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews))),
                 is_listed_again,
                 "{effects:?}"
             );
@@ -19924,7 +19905,7 @@ diff --git a/file1 b/file1
         }));
         assert_eq!(shown_status(&app).as_deref(), Some("#7 goes into main now"));
         assert!(
-            (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews(_)))),
+            (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews))),
             "{effects:?}"
         );
     }

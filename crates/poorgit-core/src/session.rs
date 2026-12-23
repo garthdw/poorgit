@@ -114,7 +114,7 @@ pub enum Command {
     /// Lists the open pull requests into the base remote's repository, answered by
     /// `Event::ReviewsLoaded`.
     #[cfg(feature = "reviews")]
-    LoadReviews(Vec<HostedRemote>),
+    LoadReviews,
     /// Fetches the commits of a pull request to find their merge base, asking for credentials
     /// with `Event::CredentialRequested` if needed, answered by `Event::ReviewCommitsFetched`.
     #[cfg(feature = "reviews")]
@@ -211,13 +211,9 @@ pub enum Command {
     /// `Event::CommentWritten`.
     #[cfg(feature = "agents")]
     WriteComment { on: CommentOn, text: String },
-    /// Finds coding agents for `comment`'s workdir and `worktrees`, answered by
-    /// `Event::AgentsFound`.
+    /// Finds the coding agents that could be sent a comment, answered by `Event::AgentsFound`.
     #[cfg(feature = "agents")]
-    FindAgents {
-        comment: Comment,
-        worktrees: Vec<PathBuf>,
-    },
+    FindAgents,
     /// Sends `comment` to `agent`, answered by `Event::CommentSent`.
     #[cfg(feature = "agents")]
     SendComment { agent: Agent, comment: Comment },
@@ -679,9 +675,9 @@ pub enum Event {
     /// A diff comment was built, or why it couldn't be.
     #[cfg(feature = "agents")]
     CommentWritten(Result<Comment, String>),
-    /// Coding agents found for `comment`.
+    /// The coding agents found, those in this repository's worktrees first.
     #[cfg(feature = "agents")]
-    AgentsFound { comment: Comment, found: Found },
+    AgentsFound(Found),
     /// `comment` was sent to agent `to`, or why it couldn't be.
     #[cfg(feature = "agents")]
     CommentSent {
@@ -893,6 +889,9 @@ pub struct Settings {
     pub features: config::Features,
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     pub forges: Forges,
+    /// The hosting service of each domain that its name doesn't tell, as lazygit's `services`.
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    pub services: BTreeMap<String, String>,
     /// Where pull requests are cached between runs, or `None` to cache nothing.
     #[cfg(feature = "pull-requests")]
     pub pull_request_cache: Option<Cache>,
@@ -911,6 +910,8 @@ impl Default for Settings {
             features: config::Features::default(),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges: Forges::default(),
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            services: BTreeMap::new(),
             #[cfg(feature = "pull-requests")]
             pull_request_cache: None,
             #[cfg(feature = "agents")]
@@ -978,6 +979,8 @@ struct Shared {
     capabilities: Capabilities,
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     forges: Forges,
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    services: BTreeMap<String, String>,
     #[cfg(feature = "pull-requests")]
     pull_request_cache: Option<Cache>,
     #[cfg(feature = "agents")]
@@ -990,7 +993,8 @@ struct Shared {
     fetching: Mutex<Option<Arc<Stopper>>>,
     /// Told once `fetching` is none.
     fetch_ended: Condvar,
-    /// To read what is checked out as a change starts, since `repo` is held across commands.
+    /// To read what is checked out as a change starts, and what else can't wait for a command to
+    /// end, since `repo` is held across them.
     head_repo: Mutex<Repo>,
     renders: Mutex<Renders>,
     orders: Mutex<HashMap<DiffRange, Order>>,
@@ -1028,6 +1032,8 @@ impl Session {
             features,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            services,
             #[cfg(feature = "pull-requests")]
             pull_request_cache,
             #[cfg(feature = "agents")]
@@ -1057,6 +1063,8 @@ impl Session {
             capabilities,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            services,
             #[cfg(feature = "pull-requests")]
             pull_request_cache,
             #[cfg(feature = "agents")]
@@ -1202,10 +1210,11 @@ impl Session {
                 Event::PullRequestsFetched(fetched)
             }),
             #[cfg(feature = "reviews")]
-            Command::LoadReviews(remotes) => self.shared.spawn_detached(move |shared| {
-                let loaded =
-                    reviews::load(&shared.repo, &shared.forges, remotes).map_err(error_text);
-                Event::ReviewsLoaded(loaded)
+            Command::LoadReviews => self.shared.spawn_detached(|shared| {
+                let loaded = shared
+                    .hosted_remotes()
+                    .and_then(|remotes| reviews::load(&shared.repo, &shared.forges, remotes));
+                Event::ReviewsLoaded(loaded.map_err(error_text))
             }),
             #[cfg(feature = "reviews")]
             Command::FetchReviewCommits(commits) => {
@@ -1396,12 +1405,20 @@ impl Session {
                 Event::CommentWritten(result)
             }),
             #[cfg(feature = "agents")]
-            Command::FindAgents { comment, worktrees } => {
-                self.shared.spawn_detached(move |shared| {
-                    let found = agents::find_agents(&comment.workdir, &worktrees, &shared.agents);
-                    Event::AgentsFound { comment, found }
-                });
-            }
+            Command::FindAgents => self.shared.spawn_detached(|shared| {
+                let worktrees = lock(&shared.head_repo).worktrees();
+                let (worktrees, problem) = match worktrees {
+                    Ok(worktrees) => (worktrees, None),
+                    Err(error) => (Vec::new(), Some(error_text(error))),
+                };
+                let worktrees: Vec<PathBuf> = worktrees
+                    .into_iter()
+                    .map(|worktree| worktree.path)
+                    .collect();
+                let mut found = agents::find_agents(shared.workdir(), &worktrees, &shared.agents);
+                found.problems.extend(problem);
+                Event::AgentsFound(found)
+            }),
             #[cfg(feature = "agents")]
             Command::SendComment { agent, comment } => self.shared.spawn(move |_| {
                 let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
@@ -1435,7 +1452,7 @@ impl Session {
                 )))
             }
             #[cfg(feature = "reviews")]
-            Command::LoadReviews(_) if !self.shared.capabilities.reviews => {
+            Command::LoadReviews if !self.shared.capabilities.reviews => {
                 Err(Event::ReviewsLoaded(Err("Reviews are disabled".into())))
             }
             #[cfg(feature = "reviews")]
@@ -1508,11 +1525,8 @@ impl Session {
                 Err(Event::CommentWritten(Err("Agents are disabled".into())))
             }
             #[cfg(feature = "agents")]
-            Command::FindAgents { comment, .. } if !self.shared.capabilities.agents => {
-                Err(Event::AgentsFound {
-                    comment,
-                    found: Found::default(),
-                })
+            Command::FindAgents if !self.shared.capabilities.agents => {
+                Err(Event::AgentsFound(Found::default()))
             }
             #[cfg(feature = "agents")]
             Command::SendComment { agent, comment } if !self.shared.capabilities.agents => {
@@ -1689,6 +1703,18 @@ impl Shared {
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
         std::thread::spawn(move || shared.tell(job(&shared)));
+    }
+
+    /// The remotes on an enabled forge.
+    #[cfg(feature = "reviews")]
+    fn hosted_remotes(&self) -> anyhow::Result<Vec<HostedRemote>> {
+        let mut repo = lock(&self.head_repo);
+        repo.reopen()?;
+        let remotes = repo.remotes(&repo.refs()?)?;
+        let remotes = remotes
+            .iter()
+            .map(|remote| (remote.name.as_str(), remote.url.as_str()));
+        Ok(self.forges.remotes(remotes, &self.services))
     }
 
     /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
@@ -4256,7 +4282,8 @@ mod tests {
     #[tokio::test]
     async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
         let dir = repo_with_commits(1)?;
-        let origin = hosted_remote("origin", "git@github.com:me/repo.git")?;
+        let url = "git@github.com:me/repo.git";
+        let origin = hosted_remote("origin", url)?;
         let pr = Reviewable {
             repo: origin.repo.clone(),
             id: "PR_1".into(),
@@ -4300,7 +4327,14 @@ mod tests {
         };
         let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
 
-        session.send(Command::LoadReviews(vec![origin]));
+        session.send(Command::LoadReviews);
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ReviewsLoaded(Ok(Fetched::NoRemotes))
+        ));
+
+        git(dir.path(), &["remote", "add", "origin", url])?;
+        session.send(Command::LoadReviews);
         assert!(matches!(
             next(&mut events).await?,
             Event::ReviewsLoaded(Ok(Fetched::Found(loaded)))
@@ -4781,13 +4815,10 @@ mod tests {
             };
             assert_eq!(comment.text, "note");
 
-            session.send(Command::FindAgents {
-                comment: comment.clone(),
-                worktrees: Vec::new(),
-            });
+            session.send(Command::FindAgents);
             assert!(matches!(
                 next(&mut events).await?,
-                Event::AgentsFound { found, .. }
+                Event::AgentsFound(found)
                     if found.agents.iter().any(|agent| agent.name == "custom")
             ));
         }
@@ -5007,7 +5038,7 @@ mod tests {
         }
         #[cfg(feature = "reviews")]
         {
-            session.send(Command::LoadReviews(Vec::new()));
+            session.send(Command::LoadReviews);
             assert!(matches!(
                 next(&mut events).await?,
                 Event::ReviewsLoaded(Err(error)) if error.contains("disabled")
