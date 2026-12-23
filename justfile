@@ -18,9 +18,27 @@ fmt:
 test *args:
     cargo test "$@"
 
-# Run poorgit, such as `just run <repository>`
+# Build poorgit, or the desktop app and its bindings with `just build mac`
+build *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "${1:-}" = mac ]; then
+        swift/build.sh
+    else
+        cargo build "$@"
+    fi
+
+# Run poorgit, or the desktop app with `mac` first, such as `just run <repository>` or `just run mac <repository>`
 run *args:
-    cargo run -- "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "${1:-}" = mac ]; then
+        shift
+        swift/build.sh
+        swift run --package-path swift PoorgitApp "$@"
+    else
+        cargo run -- "$@"
+    fi
 
 # Lint the docs, check their links and build the site
 docs:
@@ -64,12 +82,3 @@ profile *args:
 # Install poorgit from this checkout
 install:
     cargo install --path crates/poorgit --locked
-
-# Build poorgit-ffi, generate Swift bindings, and build the SwiftUI app
-swift:
-    swift/build.sh
-
-# Build and run the SwiftUI app, such as `just swift-run <repository>`
-swift-run *args:
-    swift/build.sh
-    swift run --package-path swift PoorgitApp "$@"
