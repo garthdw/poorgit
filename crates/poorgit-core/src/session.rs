@@ -754,7 +754,7 @@ impl FetchTimes {
     }
 }
 
-type Answer<T> = Arc<Mutex<Option<Sender<T>>>>;
+type Answer<T> = Mutex<Option<Sender<T>>>;
 
 /// One repository open in a frontend. It refreshes and fetches in the background as its
 /// settings say, on the tokio runtime it was opened on, until it is dropped.
@@ -762,9 +762,9 @@ pub struct Session {
     shared: Arc<Shared>,
     timers: Vec<JoinHandle<()>>,
     /// Where the answer to what a fetch, pull or push asked for goes.
-    credential_answer: Answer<String>,
+    credential_answer: Arc<Answer<String>>,
     /// Where the outcome of a command run in the frontend's terminal goes.
-    terminal_answer: Answer<Result<(), String>>,
+    terminal_answer: Arc<Answer<Result<(), String>>>,
 }
 
 /// The order to read files in, or why there is none, once whoever asked for it first has found it.
@@ -814,6 +814,9 @@ struct Shared {
     refresh_queued: AtomicBool,
     /// Never locked while waiting for `repo`, which is held across commands.
     workflow: Mutex<Workflow>,
+    /// The session's, weak for dropping it to drop the senders of answers that will never come.
+    credential_answer: Weak<Answer<String>>,
+    terminal_answer: Weak<Answer<Result<(), String>>>,
 }
 
 impl Session {
@@ -849,6 +852,8 @@ impl Session {
             .then(|| Duration::from_secs(refresher.fetch_interval));
         let commands = repo.commands();
         let workdir = repo.workdir().to_owned();
+        let credential_answer = Arc::default();
+        let terminal_answer = Arc::default();
         let shared = Arc::new(Shared {
             repo: Mutex::new(repo),
             commands,
@@ -873,6 +878,8 @@ impl Session {
             limit_commits: AtomicBool::new(true),
             refresh_queued: AtomicBool::new(false),
             workflow: Mutex::default(),
+            credential_answer: Arc::downgrade(&credential_answer),
+            terminal_answer: Arc::downgrade(&terminal_answer),
         });
         let mut timers = Vec::new();
         if let Some(period) = refresh_every {
@@ -900,8 +907,8 @@ impl Session {
         Self {
             shared,
             timers,
-            credential_answer: Arc::default(),
-            terminal_answer: Arc::default(),
+            credential_answer,
+            terminal_answer,
         }
     }
 
@@ -920,12 +927,7 @@ impl Session {
                 self.shared.limit_commits.store(false, Ordering::Relaxed);
                 self.shared.refresh();
             }
-            Command::Change(change) => {
-                let ask = self.ask_for_credentials();
-                let terminal = self.ask_for_terminal();
-                self.shared
-                    .spawn(move |shared| shared.change(change, ask, terminal));
-            }
+            Command::Change(change) => self.shared.spawn(move |shared| shared.change(change)),
             Command::LoadBranchCommits { of, limit, reload } => {
                 self.shared.run(move |shared, repo| {
                     let result = branches::read_commits(repo, &shared.git(), &of, limit);
@@ -1005,12 +1007,13 @@ impl Session {
             }),
             #[cfg(feature = "reviews")]
             Command::FetchReviewCommits(commits) => {
-                let ask = self.ask_for_credentials();
                 self.shared.spawn_detached(move |shared| {
                     let reviews::Commits { remote, base, head } = &commits;
                     let merge_base = shared
                         .commands
-                        .fetch_merge_base(remote, base, head, ask)
+                        .fetch_merge_base(remote, base, head, |credential| {
+                            shared.ask_for_credential(credential)
+                        })
                         .map_err(error_text);
                     Event::ReviewCommitsFetched {
                         commits,
@@ -1209,26 +1212,6 @@ impl Session {
         }
     }
 
-    /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
-    /// `Command::AnswerCredential`, or for nothing if another command asks meanwhile or the
-    /// session is dropped.
-    fn ask_for_credentials(&self) -> impl FnMut(Credential) -> Option<String> + Send + 'static {
-        let answers = Arc::downgrade(&self.credential_answer);
-        let shared = self.shared.clone();
-        move |credential| ask(&answers, &shared, Event::CredentialRequested(credential))
-    }
-
-    /// Asks the frontend to run `command` in its terminal through `Event::TerminalRequested`, and
-    /// waits for `Command::TerminalFinished`, or fails if the session is dropped meanwhile.
-    fn ask_for_terminal(&self) -> impl FnOnce(GitCommand) -> Result<(), String> + Send + 'static {
-        let answers = Arc::downgrade(&self.terminal_answer);
-        let shared = self.shared.clone();
-        move |command| {
-            ask(&answers, &shared, Event::TerminalRequested(command))
-                .unwrap_or_else(|| Err("the session closed".into()))
-        }
-    }
-
     /// `command`, unless it needs a subsystem that is off: then the frontend is told so instead.
     fn unless_disabled(&self, command: Command) -> Option<Command> {
         let checked: Result<Command, Event> = match command {
@@ -1345,16 +1328,6 @@ impl Session {
     }
 }
 
-/// Tells the frontend `question`, and waits for its answer through `answers`, or for nothing if
-/// the session is dropped or another question replaces this one meanwhile. `answers` is weak, for
-/// dropping the session to drop the sender of an answer that will never come.
-fn ask<T>(answers: &Weak<Mutex<Option<Sender<T>>>>, shared: &Shared, question: Event) -> Option<T> {
-    let (answer, answered) = std::sync::mpsc::channel();
-    *lock(&*answers.upgrade()?) = Some(answer);
-    (shared.on_event)(question);
-    answered.recv().ok()
-}
-
 fn answer<T>(answers: &Answer<T>, value: T) {
     if let Some(answers) = lock(answers).take()
         && answers.send(value).is_err()
@@ -1415,14 +1388,34 @@ impl Shared {
         std::thread::spawn(move || shared.tell(job(&shared)));
     }
 
-    /// Makes `change`, asking `ask` for the credentials and `terminal` to run the command that it
-    /// needs, and gives the event that answers it.
-    fn change(
-        &self,
-        change: Change,
-        ask: impl FnMut(Credential) -> Option<String>,
-        terminal: impl FnOnce(GitCommand) -> Result<(), String>,
-    ) -> Event {
+    /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
+    /// `Command::AnswerCredential`, or for nothing if another command asks meanwhile or the
+    /// session is dropped.
+    fn ask_for_credential(&self, credential: Credential) -> Option<String> {
+        self.ask(
+            &self.credential_answer,
+            Event::CredentialRequested(credential),
+        )
+    }
+
+    /// Asks the frontend to run `command` in its terminal through `Event::TerminalRequested`, and
+    /// waits for `Command::TerminalFinished`, or fails if the session is dropped meanwhile.
+    fn run_in_terminal(&self, command: GitCommand) -> Result<(), String> {
+        self.ask(&self.terminal_answer, Event::TerminalRequested(command))
+            .unwrap_or_else(|| Err("the session closed".into()))
+    }
+
+    /// Tells the frontend `question`, and waits for its answer through `answers`, or for nothing
+    /// if the session is dropped or another question replaces this one meanwhile.
+    fn ask<T>(&self, answers: &Weak<Answer<T>>, question: Event) -> Option<T> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        *lock(&*answers.upgrade()?) = Some(answer);
+        (self.on_event)(question);
+        answered.recv().ok()
+    }
+
+    /// Makes `change`, and gives the event that answers it.
+    fn change(&self, change: Change) -> Event {
         match change {
             Change::Stage(files) => {
                 let repo = &lock(&self.repo);
@@ -1501,7 +1494,7 @@ impl Shared {
                     ) => {
                         started();
                         let command = repo.reword_head_command(summary, description);
-                        terminal(command).map_err(RebaseFailure::Failed)
+                        self.run_in_terminal(command).map_err(RebaseFailure::Failed)
                     }
                     _ => match lock(&self.workflow).resume(&op) {
                         Ok(resumed) => {
@@ -1535,7 +1528,11 @@ impl Shared {
             Change::Sync(op) => {
                 let hooked = op.runs_pre_push_hook() && has_hook(&lock(&self.repo), "pre-push");
                 let fetch_all = lock(&self.git).fetch_all;
-                let result = self.with_hook(hooked, || sync::sync(&self.repo, &op, fetch_all, ask));
+                let result = self.with_hook(hooked, || {
+                    sync::sync(&self.repo, &op, fetch_all, |credential| {
+                        self.ask_for_credential(credential)
+                    })
+                });
                 Event::Synced { op, result }
             }
             Change::Stash { op, accepted } => {
@@ -1555,7 +1552,7 @@ impl Shared {
                 let result = match (&op, in_terminal) {
                     (_, Err(error)) => Err(error_text(error)),
                     (TagOp::Create { name, at, message }, Ok(true)) => {
-                        terminal(repo.create_tag_command(name, at.as_deref(), message))
+                        self.run_in_terminal(repo.create_tag_command(name, at.as_deref(), message))
                     }
                     _ => sync::change_tag(repo, &op).map_err(error_text),
                 };
@@ -1575,7 +1572,7 @@ impl Shared {
             Change::Commit(op) => {
                 let repo = &lock(&self.repo);
                 let result = match commits::commit_command(repo, &self.git(), &op) {
-                    Ok((command, true)) => terminal(command),
+                    Ok((command, true)) => self.run_in_terminal(command),
                     Ok((command, false)) => {
                         let hooked = op.runs_pre_commit_hook() && has_hook(repo, "pre-commit");
                         self.with_hook(hooked, || command.run().map_err(error_text))
@@ -2761,11 +2758,14 @@ mod tests {
     async fn answers_and_cancels_credential_requests() -> Result<()> {
         let dir = repo_with_commits(1)?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        let mut ask = session.ask_for_credentials();
+        let shared = session.shared.clone();
         let (answered, answers) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for _ in 0..3 {
-                if answered.send(ask(Credential::Password)).is_err() {
+                if answered
+                    .send(shared.ask_for_credential(Credential::Password))
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -2804,10 +2804,8 @@ mod tests {
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
             let hook = dir.path().join(".git/hooks/pre-push");
-            std::fs::write(&hook, "#!/bin/sh\nexit 0\n")?;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+            poorgit_git::test_support::write_executable(&hook, "#!/bin/sh\nexit 0\n")?;
         }
 
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
