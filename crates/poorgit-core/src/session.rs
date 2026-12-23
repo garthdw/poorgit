@@ -2775,6 +2775,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checks_out_over_what_is_in_the_way_once_accepted() -> Result<()> {
+        let dir = repo_with_file("1\n2\n3\n4\n5\n", "1\n2\n3\n4\n5\n")?;
+        let write = |name: &str, content: &str| std::fs::write(dir.path().join(name), content);
+        git(dir.path(), &["switch", "-q", "-c", "topic"])?;
+        write("file1", "topic\n2\n3\n4\n5\n")?;
+        write("local.conf", "theirs\n")?;
+        git(dir.path(), &["add", "."])?;
+        git(dir.path(), &["commit", "-q", "-m", "topic"])?;
+        git(dir.path(), &["switch", "-q", "main"])?;
+        write(".git/info/exclude", "local.conf\n")?;
+        write("local.conf", "mine\n")?;
+        write("file1", "1\n2\n3\n4\nmine\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let checkout = BranchOp::Checkout("topic".into());
+        let accepted = vec![DiscardLoss::Ignored(vec!["local.conf".into()])];
+        let answered = |stashes| {
+            Change::Checkout(Checkout {
+                op: checkout.clone(),
+                stashes,
+                accepted: accepted.clone(),
+            })
+        };
+
+        for (change, expected) in [
+            (
+                Change::Branch(checkout.clone()),
+                Err(BranchFailure::Losing(accepted.clone())),
+            ),
+            (
+                answered(false),
+                Err(BranchFailure::ChangesInTheWay {
+                    accepted: accepted.clone(),
+                }),
+            ),
+            (answered(true), Ok(())),
+        ] {
+            session.send(Command::Change(change));
+            assert_eq!(branch_done(&mut events).await?, expected);
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("file1"))?,
+            "topic\n2\n3\n4\nmine\n"
+        );
+        assert_eq!(git(dir.path(), &["stash", "list"])?, "");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn adds_a_worktree() -> Result<()> {
         let dir = repo_with_commits(1)?;
         let worktree = tempfile::tempdir()?;
@@ -3158,6 +3207,102 @@ mod tests {
             next(&mut events).await?,
             Event::ConflictsResolved(Operation::Merge)
         ));
+        Ok(())
+    }
+
+    /// Has a session make the change that `start` readies, which stops for conflicts in `file1`
+    /// that `topic` has with `main`, resolves them beside an untracked file, changes `file1` to
+    /// `fixed`, if given, and continues with what is unstaged. Gives that, `git status` and the
+    /// file committed.
+    async fn continued(
+        start: fn(&Path) -> Result<RebaseOp>,
+        fixed: Option<&str>,
+    ) -> Result<(Vec<BString>, String, String)> {
+        let dir = repo_with_file("base", "base")?;
+        let write = |name: &str, content: &str| std::fs::write(dir.path().join(name), content);
+        git(dir.path(), &["switch", "-q", "-c", "topic"])?;
+        write("file1", "theirs")?;
+        git(dir.path(), &["commit", "-q", "-am", "theirs"])?;
+        git(dir.path(), &["switch", "-q", "main"])?;
+        write("file1", "ours")?;
+        git(dir.path(), &["commit", "-q", "-am", "ours"])?;
+        let op = start(dir.path())?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let rebase = |op| {
+            session.send(Command::Change(Change::Rebase {
+                op,
+                accepted: Vec::new(),
+                head: None,
+            }));
+        };
+        rebase(op);
+        assert!(matches!(
+            done(&mut events).await?,
+            Event::Rebased {
+                result: Err(RebaseFailure::Conflicts { .. }),
+                ..
+            }
+        ));
+        refreshed(&mut events).await?;
+
+        write("untracked", "precious")?;
+        write("file1", "resolved")?;
+        session.send(Command::Refresh);
+        let operation = match done(&mut events).await? {
+            Event::ConflictsResolved(operation) => operation,
+            event => anyhow::bail!("{event:?} rather than resolved conflicts"),
+        };
+        if let Some(fixed) = fixed {
+            write("file1", fixed)?;
+        }
+        session.send(Command::FindUnstaged(operation));
+        let stage = match done(&mut events).await? {
+            Event::UnstagedFound { result, .. } => result.map_err(anyhow::Error::msg)?,
+            event => anyhow::bail!("{event:?} rather than unstaged files"),
+        };
+        rebase(RebaseOp::StageAndContinue {
+            operation,
+            stage: stage.clone(),
+        });
+        assert!(matches!(
+            done(&mut events).await?,
+            Event::Rebased { result: Ok(()), .. }
+        ));
+        Ok((
+            stage,
+            git(dir.path(), &["status", "--porcelain"])?,
+            git(dir.path(), &["show", "HEAD:file1"])?,
+        ))
+    }
+
+    #[tokio::test]
+    async fn continues_without_committing_untracked_files() -> Result<()> {
+        let merge: fn(&Path) -> Result<RebaseOp> = |_| {
+            Ok(RebaseOp::Merge {
+                branch: "topic".into(),
+                variant: poorgit_git::MergeVariant::Regular,
+            })
+        };
+        // Continuing past the first of two commits that conflict.
+        let rebase: fn(&Path) -> Result<RebaseOp> = |path| {
+            std::fs::write(path.join("file1"), "ours again")?;
+            git(path, &["commit", "-q", "-am", "ours again"])?;
+            assert!(git(path, &["rebase", "topic"]).is_err());
+            std::fs::write(path.join("file1"), "first")?;
+            git(path, &["add", "file1"])?;
+            Ok(RebaseOp::Step(Operation::Rebase, OperationStep::Continue))
+        };
+        for start in [merge, rebase] {
+            let (staged, status, committed) = continued(start, None).await?;
+            assert_eq!(staged, [""; 0]);
+            assert_eq!(status, "?? untracked\n");
+            assert_eq!(committed, "resolved");
+
+            let (staged, status, committed) = continued(start, Some("fixed")).await?;
+            assert_eq!(staged, ["file1"]);
+            assert_eq!(status, "?? untracked\n");
+            assert_eq!(committed, "fixed");
+        }
         Ok(())
     }
 
@@ -4970,47 +5115,111 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn renders_a_directorys_untracked_files_with_its_changes() -> Result<()> {
-        let dir = repo_with_commits(1)?;
-        std::fs::create_dir(dir.path().join("dir"))?;
-        std::fs::write(dir.path().join("dir/new"), "untracked line\n")?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        let request = DiffRequest {
-            path: "dir".into(),
-            paths: ["dir".into()].into(),
-            source: render::Source::Side(DiffSide::Unstaged),
+    /// A request for git's own diff of `path` in `source`, 40 columns wide.
+    fn plain_diff(source: render::Source, path: &str) -> DiffRequest {
+        DiffRequest {
+            path: path.into(),
+            paths: [path.into()].into(),
+            source,
             renderer: None,
-            columns: 80,
+            columns: 40,
             rows: 20,
             context: 3,
             ignore_whitespace: false,
             in_order: false,
-        };
+        }
+    }
+
+    /// Each row of the diff that `request` asks for, and how many lines it takes on screen.
+    async fn rendered(
+        session: &Session,
+        events: &mut UnboundedReceiver<Event>,
+        request: DiffRequest,
+    ) -> Result<Vec<(String, usize)>> {
         session.send(Command::Render {
             slot: 0,
             id: 0,
             request: request.clone(),
             rows_wanted: usize::MAX,
         });
-        let mut text = String::new();
+        let mut rows = Vec::new();
         loop {
             if let Event::Rendered {
-                slot: 0,
                 request: of,
                 update,
                 ..
-            } = next(&mut events).await?
+            } = next(events).await?
                 && of == request
             {
                 let update = update.map_err(anyhow::Error::msg)?;
-                text.extend(update.rows.iter().map(|row| format!("{}\n", row.text)));
+                rows.extend(
+                    update
+                        .rows
+                        .iter()
+                        .map(|row| (row.text.clone(), row.height())),
+                );
                 if update.done {
-                    break;
+                    return Ok(rows);
                 }
             }
         }
-        assert!(text.contains("+untracked line"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn renders_a_directorys_untracked_files_with_its_changes() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        std::fs::create_dir(dir.path().join("dir"))?;
+        std::fs::write(dir.path().join("dir/new"), "untracked line\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let request = plain_diff(render::Source::Side(DiffSide::Unstaged), "dir");
+        let rows = rendered(&session, &mut events, request).await?;
+        assert!(
+            rows.iter()
+                .any(|(text, _)| text.contains("+untracked line")),
+            "{rows:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wraps_a_branchs_log_whether_or_not_diffs_wrap() -> Result<()> {
+        let long = "word ".repeat(50);
+        let dir = repo_with_file("one\n", &long)?;
+        git(dir.path(), &["commit", "-q", "--allow-empty", "-m", &long])?;
+        let settings = Settings {
+            wrap_diffs: false,
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        let log = render::Source::Log {
+            branch: "main".into(),
+            header: None,
+        };
+        let unstaged = render::Source::Side(DiffSide::Unstaged);
+        for (source, path, wraps) in [(log, "", true), (unstaged, "file1", false)] {
+            let request = plain_diff(source, path);
+            let rows = rendered(&session, &mut events, request).await?;
+            let wrapped = rows.iter().any(|(_, height)| *height > 1);
+            assert_eq!(wrapped, wraps, "{rows:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn renders_with_the_context_the_request_asks_for() -> Result<()> {
+        let before: String = (1..=9).map(|line| format!("{line}\n")).collect();
+        let dir = repo_with_file(&before, &before.replace("5\n", "five\n"))?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let request = DiffRequest {
+            context: 1,
+            ..plain_diff(render::Source::Side(DiffSide::Unstaged), "file1")
+        };
+        let rows = rendered(&session, &mut events, request).await?;
+        assert!(
+            rows.iter()
+                .any(|(text, _)| text.starts_with("@@ -4,3 +4,3 @@")),
+            "{rows:?}"
+        );
         Ok(())
     }
 

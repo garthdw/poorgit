@@ -773,15 +773,11 @@ fn key(event: &KeyEvent) -> Option<Key> {
 mod tests {
     use std::time::Instant;
 
-    use poorgit_core::{
-        BranchFailure, BranchOp, Change, Checkout, CommitOp, DiffRequest, RebaseOp, Source,
-    };
-    use poorgit_git::test_support::{git, repo_with};
-    use poorgit_git::{DiffSide, DiscardLoss, MergeVariant, Operation, OperationStep};
+    use poorgit_core::{Change, CommitOp};
+    use poorgit_git::test_support::repo_with;
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::popup::Popup;
 
     fn test_sender(channel: UnboundedSender<(u64, Message)>) -> Sender {
         Sender {
@@ -886,42 +882,10 @@ mod tests {
         }
     }
 
-    /// A repository whose `file1` each commit writes anew, so that they conflict once one below
-    /// them changes.
-    struct Conflicting {
-        dir: tempfile::TempDir,
-    }
-
-    impl Conflicting {
-        fn new() -> Result<Self> {
-            let (dir, _) = repo_with("base\n", "base\n")?;
-            git(dir.path(), &["config", "user.name", "poorgit"])?;
-            git(dir.path(), &["config", "user.email", "poorgit@example.com"])?;
-            Ok(Self { dir })
-        }
-
-        fn git(&self, args: &[&str]) -> Result<String> {
-            git(self.dir.path(), args)
-        }
-
-        fn commit(&self, name: &str) -> Result<()> {
-            std::fs::write(self.dir.path().join("file1"), name)?;
-            self.git(&["commit", "-q", "-am", name])?;
-            Ok(())
-        }
-    }
-
     /// A runner of `repo` with the default config, whose messages go to `channel`.
     fn runner_sending(repo: Repo, channel: UnboundedSender<(u64, Message)>) -> Runner {
-        runner_with_settings(repo, channel, Settings::default())
-    }
-
-    fn runner_with_settings(
-        repo: Repo,
-        channel: UnboundedSender<(u64, Message)>,
-        mut settings: Settings,
-    ) -> Runner {
         let sender = test_sender(channel);
+        let mut settings = Settings::default();
         // Without timers, which would need a runtime.
         settings.git.auto_refresh = false;
         settings.git.auto_fetch = false;
@@ -943,162 +907,6 @@ mod tests {
         }
     }
 
-    /// Has the session do what `start` readies, which stops for conflicts in `file1` that `topic`
-    /// has with `main`, resolves them beside an untracked file, changes `file1` to `fixed`, if
-    /// given, while poorgit asks whether to continue, says yes to all it asks, and gives what it
-    /// asked and `git status` after.
-    async fn continued(
-        start: fn(&Conflicting) -> Result<RebaseOp>,
-        fixed: Option<&str>,
-    ) -> Result<(Vec<String>, String)> {
-        let stopped = Conflicting::new()?;
-        stopped.git(&["switch", "-q", "-c", "topic"])?;
-        stopped.commit("theirs")?;
-        stopped.git(&["switch", "-q", "main"])?;
-        stopped.commit("ours")?;
-        let op = start(&stopped)?;
-
-        let (channel, mut messages) = mpsc::unbounded_channel();
-        let mut runner = runner_sending(Repo::open(stopped.dir.path())?, channel);
-        let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-        let mut effects = vec![Effect::Core(Command::Change(Change::Rebase {
-            op,
-            accepted: Vec::new(),
-            head: None,
-        }))];
-        let mut asked = Vec::new();
-        let mut resolved = false;
-        loop {
-            for effect in effects.drain(..) {
-                runner.run(effect);
-            }
-            if !resolved && app.operation.is_some() {
-                // The menu of what to do about the conflicts.
-                app.popup = None;
-                std::fs::write(stopped.dir.path().join("untracked"), "precious")?;
-                std::fs::write(stopped.dir.path().join("file1"), "resolved")?;
-                runner.run(Effect::Core(Command::Refresh));
-                resolved = true;
-            }
-            if let Some(Popup::Confirm { prompt, .. }) = &app.popup {
-                let prompt = prompt.clone();
-                if let (true, Some(fixed)) = (asked.is_empty(), fixed) {
-                    std::fs::write(stopped.dir.path().join("file1"), fixed)?;
-                }
-                effects = app.update(Message::Key(Key::parse("<enter>").context("no key")?));
-                // It takes keys only once it has been shown for a moment.
-                if app.popup.is_none() {
-                    asked.push(prompt);
-                    continue;
-                }
-            }
-            if resolved && app.operation.is_none() {
-                return Ok((asked, stopped.git(&["status", "--porcelain"])?));
-            }
-            let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
-            let (_, message) = message.await?.context("the runner went away")?;
-            effects = app.update(message);
-        }
-    }
-
-    #[tokio::test]
-    async fn continues_without_committing_untracked_files() -> Result<()> {
-        let unstaged = "These files have unstaged changes. Stage them and continue?\n\n- file1";
-        let merge: fn(&Conflicting) -> Result<RebaseOp> = |_| {
-            Ok(RebaseOp::Merge {
-                branch: "topic".into(),
-                variant: MergeVariant::Regular,
-            })
-        };
-        // Continuing past the first of two commits that conflict, as the session can't start a
-        // rebase without poorgit as git's sequence editor.
-        let rebase: fn(&Conflicting) -> Result<RebaseOp> = |stopped| {
-            stopped.commit("ours again")?;
-            assert!(stopped.git(&["rebase", "topic"]).is_err());
-            std::fs::write(stopped.dir.path().join("file1"), "first")?;
-            stopped.git(&["add", "file1"])?;
-            Ok(RebaseOp::Step(Operation::Rebase, OperationStep::Continue))
-        };
-        for (start, go_on) in [
-            (merge, "All merge conflicts resolved. Continue the merge?"),
-            (rebase, "All merge conflicts resolved. Continue the rebase?"),
-        ] {
-            let (asked, status) = continued(start, None).await?;
-            assert_eq!(status.trim(), "?? untracked");
-            assert_eq!(asked, [go_on]);
-
-            let (asked, status) = continued(start, Some("fixed")).await?;
-            assert_eq!(status.trim(), "?? untracked");
-            assert_eq!(asked, [go_on, unstaged]);
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn checks_out_over_what_is_in_the_way_once_asked() -> Result<()> {
-        let (dir, repo) = repo_with("1\n2\n3\n4\n5\n", "1\n2\n3\n4\n5\n")?;
-        let path = dir.path();
-        git(path, &["switch", "-q", "-c", "topic"])?;
-        std::fs::write(path.join("file1"), "topic\n2\n3\n4\n5\n")?;
-        std::fs::write(path.join("local.conf"), "theirs\n")?;
-        git(path, &["add", "."])?;
-        git(path, &["commit", "-q", "-m", "two"])?;
-        git(path, &["switch", "-q", "main"])?;
-        std::fs::write(path.join(".git/info/exclude"), "local.conf\n")?;
-        std::fs::write(path.join("local.conf"), "mine\n")?;
-        std::fs::write(path.join("file1"), "1\n2\n3\n4\nmine\n")?;
-        let (channel, mut messages) = mpsc::unbounded_channel();
-        let mut runner = runner_sending(repo, channel);
-        let checkout = BranchOp::Checkout("topic".into());
-        let ignored = DiscardLoss::Ignored(vec!["local.conf".into()]);
-        let answered = |stashes| {
-            Effect::Core(Command::Change(Change::Checkout(Checkout {
-                op: checkout.clone(),
-                stashes,
-                accepted: vec![ignored.clone()],
-            })))
-        };
-        for (effect, expected) in [
-            (
-                Effect::Core(Command::Change(Change::Branch(checkout.clone()))),
-                Err(BranchFailure::Losing(vec![ignored.clone()])),
-            ),
-            (
-                answered(false),
-                Err(BranchFailure::ChangesInTheWay {
-                    accepted: vec![ignored.clone()],
-                }),
-            ),
-            (answered(true), Ok(())),
-        ] {
-            runner.run(effect);
-            let message = loop {
-                let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
-                match message.await?.context("the runner went away")? {
-                    (
-                        _,
-                        Message::Core(
-                            CoreEvent::Refreshed(_)
-                            | CoreEvent::Started(_)
-                            | CoreEvent::QueueChanged(_),
-                        ),
-                    ) => {}
-                    (_, message) => break message,
-                }
-            };
-            assert!(
-                matches!(&message, Message::Core(CoreEvent::BranchDone { op, result }) if *op == checkout && *result == expected),
-                "{message:?}"
-            );
-        }
-        assert_eq!(
-            std::fs::read_to_string(path.join("file1"))?,
-            "topic\n2\n3\n4\nmine\n"
-        );
-        assert_eq!(git(path, &["stash", "list"])?, "");
-        Ok(())
-    }
-
     #[tokio::test]
     async fn tells_of_a_state_it_cannot_save() -> Result<()> {
         let (dir, repo) = repo_with("one\n", "one")?;
@@ -1113,119 +921,6 @@ mod tests {
         assert!(
             matches!(&message, Message::Notice(notice) if notice.contains("state.yml")),
             "{message:?}"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn wraps_a_branchs_log_whether_or_not_diffs_wrap() -> Result<()> {
-        let long = "word ".repeat(50);
-        let (dir, repo) = repo_with("one\n", &long)?;
-        git(dir.path(), &["commit", "-q", "--allow-empty", "-m", &long])?;
-        let (channel, mut messages) = mpsc::unbounded_channel();
-        let mut runner = runner_with_settings(
-            repo,
-            channel,
-            Settings {
-                wrap_diffs: false,
-                ..Settings::default()
-            },
-        );
-        for (source, path, wraps) in [
-            (
-                Source::Log {
-                    branch: "main".into(),
-                    header: None,
-                },
-                "",
-                true,
-            ),
-            (Source::Side(DiffSide::Unstaged), "file1", false),
-        ] {
-            let request = DiffRequest {
-                path: path.into(),
-                paths: [path.into()].into(),
-                source,
-                renderer: None,
-                columns: 40,
-                rows: 20,
-                context: 3,
-                ignore_whitespace: false,
-                in_order: false,
-            };
-            runner.run(Effect::Render {
-                pane: PaneId::Main,
-                request: request.clone(),
-                rows_wanted: usize::MAX,
-            });
-            let mut wrapped = false;
-            loop {
-                let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
-                let (_, message) = message.await?.context("the runner went away")?;
-                if let Message::Rendered {
-                    request: of,
-                    update,
-                    ..
-                } = message
-                    && of == request
-                {
-                    let update = update.map_err(anyhow::Error::msg)?;
-                    wrapped |= update.rows.iter().any(|row| row.height() > 1);
-                    if update.done {
-                        break;
-                    }
-                }
-            }
-            assert_eq!(wrapped, wraps, "{:?}", request.source);
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn renders_with_the_context_the_request_asks_for() -> Result<()> {
-        let before: String = (1..=9).map(|line| format!("{line}\n")).collect();
-        let after = before.replace("5\n", "five\n");
-        let (_dir, repo) = repo_with(&before, &after)?;
-        let (channel, mut messages) = mpsc::unbounded_channel();
-        let mut runner = runner_sending(repo, channel);
-
-        let request = DiffRequest {
-            path: "file1".into(),
-            paths: ["file1".into()].into(),
-            source: Source::Side(DiffSide::Unstaged),
-            renderer: None,
-            columns: 40,
-            rows: 20,
-            context: 1,
-            ignore_whitespace: false,
-            in_order: false,
-        };
-        runner.run(Effect::Render {
-            pane: PaneId::Main,
-            request: request.clone(),
-            rows_wanted: usize::MAX,
-        });
-        let mut rows = Vec::new();
-        loop {
-            let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
-            let (_, message) = message.await?.context("the runner went away")?;
-            if let Message::Rendered {
-                request: of,
-                update,
-                ..
-            } = message
-                && of == request
-            {
-                let update = update.map_err(anyhow::Error::msg)?;
-                rows.extend(update.rows.into_iter().map(|row| row.text));
-                if update.done {
-                    break;
-                }
-            }
-        }
-        assert!(
-            rows.iter().any(|row| row.starts_with("@@ -4,3 +4,3 @@")),
-            "{rows:#?}"
         );
         Ok(())
     }
