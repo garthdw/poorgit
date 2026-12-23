@@ -38,7 +38,7 @@ struct SessionTests {
         }
         #expect(!staged.hasUnstagedChanges)
 
-        let view = FfiDiffView(id: 7, renderer: nil, columns: 80, rows: 40)
+        let view = FfiDiffView(id: 7, renderer: nil, columns: 80, rows: 40, rowsWanted: 40)
         session.send(command: .diffFile(path: staged.path, staged: true, view: view))
         _ = try await iterator.first { event in
             guard case .rendered(let update) = event, update.id == view.id else { return nil as FfiSpan? }
