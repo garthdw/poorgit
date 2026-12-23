@@ -766,6 +766,7 @@ fn open_session(
                 update,
             },
             CoreEvent::RenderNotice(notice) => Message::Notice(notice),
+            CoreEvent::OrderReady { slot, .. } => Message::OrderReady(slot_pane(slot)),
             event => Message::Core(event),
         };
         send(&sender, message);
@@ -1321,6 +1322,7 @@ mod tests {
                 rows: 20,
                 context: 3,
                 ignore_whitespace: false,
+                in_order: false,
             };
             runner.run(Effect::Render {
                 pane: PaneId::Main,
@@ -1367,6 +1369,7 @@ mod tests {
             rows: 20,
             context: 1,
             ignore_whitespace: false,
+            in_order: false,
         };
         runner.run(Effect::Render {
             pane: PaneId::Main,

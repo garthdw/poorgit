@@ -11,14 +11,14 @@ use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::Commands;
 use poorgit_git::bstr::{BStr, BString};
-use poorgit_git::{DiffOptions, DiffSide, IndexCopy};
+use poorgit_git::{DiffOptions, DiffSide, IndexCopy, OrderFile};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::{
     Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
 };
 use poorgit_renderer::{Render, Update, Values, diff_options};
 
-use crate::error_text;
+use crate::{DiffRange, error_text};
 
 /// What a diff is of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +49,17 @@ pub enum Source {
     },
 }
 
+impl Source {
+    /// The commits it is the changes between, which fix the order to read its files in.
+    pub(crate) fn range(&self) -> Option<DiffRange> {
+        match self {
+            Self::CommitFile { hash, parent } => Some((parent.clone(), hash.clone())),
+            Self::CommitRange { parent, last, .. } => Some((parent.clone(), last.clone())),
+            Self::Side(_) | Self::Commit(_) | Self::Log { .. } | Self::Stash(_) => None,
+        }
+    }
+}
+
 /// What a render is asked to show and at what size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRequest {
@@ -66,6 +77,9 @@ pub struct DiffRequest {
     /// the diff again.
     pub context: u32,
     pub ignore_whitespace: bool,
+    /// Whether its files are in the order that a renderer's `fileOrderCommand` gives, rather than
+    /// by path.
+    pub in_order: bool,
 }
 
 impl DiffRequest {
@@ -73,7 +87,7 @@ impl DiffRequest {
     /// the line it showed, wherever another layout puts it, or failing that its offset, which
     /// still lands nearer that line than the top does.
     pub fn same_content(&self, other: &DiffRequest) -> bool {
-        self.path == other.path && self.source == other.source
+        self.path == other.path && self.source == other.source && self.in_order == other.in_order
     }
 
     /// Whether it opens with a diffstat: what `git show` and `git stash show` give, and the whole
@@ -131,10 +145,11 @@ struct RenderSlot {
     current: Option<Running>,
 }
 
-/// A render, and the index copy its git command reads, if any, which goes once it stops.
+/// A render, and the files its git command reads, if any, which go once it stops.
 pub(crate) struct Running {
     render: Render,
     _index: Option<IndexCopy>,
+    _order: Option<Arc<OrderFile>>,
 }
 
 impl Renders {
@@ -178,17 +193,26 @@ impl Renders {
     }
 }
 
-/// Starts rendering `request`, falling back to git's own diff if a configured renderer fails to
+/// What a render is to show.
+pub(crate) struct Wanted<'a> {
+    pub request: &'a DiffRequest,
+    /// The paths of its files in the order to show them, any others after them.
+    pub order: Option<&'a [String]>,
+    pub rows: usize,
+}
+
+/// Starts rendering what is `wanted`, falling back to git's own diff if a configured renderer fails to
 /// start, reporting that fallback through `on_notice`.
 pub(crate) fn start_render(
     commands: &Commands,
     git: &config::Git,
     values: &Values,
-    request: &DiffRequest,
-    rows_wanted: usize,
+    wanted: &Wanted,
     on_update: impl Fn(Result<Update, String>) + Clone + Send + 'static,
     on_notice: impl FnOnce(String),
 ) -> Result<Running> {
+    let request = wanted.request;
+    let order = wanted.order.map(OrderFile::new).transpose()?.map(Arc::new);
     let renderer = request
         .renderer
         .and_then(|index| git.diff_renderers.get(index));
@@ -197,6 +221,7 @@ pub(crate) fn start_render(
         let options = DiffOptions {
             context: request.context,
             ignore_whitespace: request.ignore_whitespace,
+            order: order.clone(),
             ..diff_options(renderer, git)
         };
         let command = match &request.source {
@@ -242,12 +267,13 @@ pub(crate) fn start_render(
             prefix.clone(),
             renderer,
             values,
-            rows_wanted,
+            wanted.rows,
             move |update: Result<Update>| on_update(update.map_err(error_text)),
         )?;
         Ok(Running {
             render,
             _index: index,
+            _order: order.clone(),
         })
     };
     match start(command(renderer)?, renderer) {

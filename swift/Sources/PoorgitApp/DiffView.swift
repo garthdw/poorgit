@@ -100,6 +100,9 @@ struct DiffView: View {
                 }
                 .frame(width: width, alignment: .topLeading)
                 .padding(.bottom, 12)
+                .onGeometryChange(for: Bool.self) { $0.frame(in: .named(Self.space)).minY >= 0 } action: {
+                    model.isDiffAtTop = $0
+                }
             }
             .coordinateSpace(.named(Self.space))
             .onChange(of: model.scrollTarget, initial: true) { _, target in

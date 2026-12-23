@@ -54,6 +54,7 @@ pub fn diff_options(renderer: Option<&DiffRenderer>, git: &Git) -> DiffOptions {
             Some(renderer) if renderer.kind == DiffRendererKind::RawGit => renderer.args.clone(),
             _ => Vec::new(),
         },
+        order: None,
     }
 }
 

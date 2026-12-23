@@ -131,6 +131,7 @@ mod tests {
             rows: 40,
             context: 3,
             ignore_whitespace: false,
+            in_order: false,
         };
         let mut diff = ShownDiff::new(request, None);
         let mut read = |from, rows: &[&str], done| {

@@ -86,7 +86,7 @@ In a file's diff, press `<space>` once you have read it. poorgit marks it as vie
 
 Press `R` to load the marks and any new commits. poorgit doesn't mark files while the pull request has commits that you haven't loaded, as you would mark changes you haven't seen.
 
-With [semdiff](../semdiff.md) and its `fileOrderCommand`, the files open in dependency order: the code that the rest of the pull request builds on comes first, then what uses it, then the tests. They are in path order until semdiff has read the code. Press `` ` `` for the tree, and twice for a flat list in path order. poorgit opens the next pull request or commit in the view you chose last. The diff of a directory is always in path order.
+With [semdiff](../semdiff.md) and its `fileOrderCommand`, the files open in dependency order: the code that the rest of the pull request builds on comes first, then what uses it, then the tests. They are in path order until semdiff has read the code. Press `` ` `` for the tree, and twice for a flat list in path order. poorgit opens the next pull request or commit in the view you chose last. The diff of the whole pull request is in dependency order too, unless you chose another view. The diff of a directory is always in path order.
 
 ### Comment on it
 

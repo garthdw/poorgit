@@ -129,7 +129,9 @@ final class PoorgitModel {
     private var styledRows: [DiffRow] = []
     /// The rows of a diff drawn again, until there are enough to put in place of those shown.
     private var redrawnRows: [FfiDiffRow]?
-    private var diffID: UInt32 = 0
+    private(set) var diffID: UInt32 = 0
+    /// Not observed, as scrolling draws nothing from it.
+    @ObservationIgnored var isDiffAtTop = true
     private var diffCommand: ((FfiDiffView) -> FfiCommand)?
     /// How wide the diff's view is, in characters.
     private var diffColumns: UInt16 = 100
@@ -189,7 +191,11 @@ final class PoorgitModel {
 
     /// Lays out the files of the commit, branch or pull request shown, and of those shown next.
     func layOutCommitFiles(_ layout: Layout) {
+        let reorders = (changedFiles?.layout == .ordered) != (layout == .ordered)
         session?.send(command: .layOutCommitFiles(layout: layout))
+        if reorders, selectedChange == nil {
+            redrawDiff()
+        }
     }
 
     func toggleDirectory(path: Data) {
@@ -700,9 +706,15 @@ final class PoorgitModel {
                 }
             }
         case .filesChanged(let files):
+            let mayReorder = files.layout == .ordered || snapshot?.files.layout == .ordered
             snapshot?.files = files
-            if case .file(let path) = selection, !files.rows.contains(where: { $0.path == path }) {
+            switch selection {
+            case .file(let path) where !files.rows.contains(where: { $0.path == path }):
                 refreshUncommitted()
+            case .files where mayReorder:
+                refreshUncommitted()
+            default:
+                break
             }
         case .started(let action):
             statusMessage = action
@@ -732,6 +744,13 @@ final class PoorgitModel {
             applyRendered(update)
         case .renderNotice(let message):
             statusMessage = message
+        case .diffOrderReady(let id):
+            // Drawing it again would move what is being read or commented on.
+            let isUntouched = isDiffAtTop && threadWanted == nil && scrollTarget == nil
+                && commentRows == nil && rowsToComment == nil
+            if id == diffID, isUntouched {
+                redrawDiff()
+            }
         case .commitMessageLoaded(let hash, let message):
             guard commitDetail?.commit.hash == hash else { return }
             commitDetail?.message = message

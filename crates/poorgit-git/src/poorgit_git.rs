@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
@@ -187,6 +187,8 @@ pub struct DiffOptions {
     pub ignore_whitespace: bool,
     /// More arguments, such as a `rawGit` renderer's `--color-words`.
     pub extra_args: Vec<String>,
+    /// The order to show the files in, rather than by path.
+    pub order: Option<Arc<OrderFile>>,
 }
 
 impl DiffOptions {
@@ -294,6 +296,41 @@ impl IndexCopy {
         self.directory.path().join("index")
     }
 }
+
+/// Paths for git to show the files of a diff in the order of, deleted when dropped, which has to be
+/// after the diff's command has run.
+#[derive(Debug)]
+pub struct OrderFile(tempfile::NamedTempFile);
+
+impl OrderFile {
+    pub fn new(paths: &[impl AsRef<[u8]>]) -> Result<Self> {
+        let mut patterns = Vec::new();
+        for path in paths {
+            for &byte in path.as_ref() {
+                match byte {
+                    // A line is a pattern, or a comment if it starts with `#`.
+                    b'\\' | b'*' | b'?' | b'[' | b'#' => patterns.extend([b'\\', byte]),
+                    // It would end the pattern, and has no escape.
+                    b'\n' => patterns.push(b'?'),
+                    _ => patterns.push(byte),
+                }
+            }
+            patterns.push(b'\n');
+        }
+        let mut file = tempfile::NamedTempFile::new().context("couldn't make an order file")?;
+        file.write_all(&patterns)
+            .context("couldn't write an order file")?;
+        Ok(Self(file))
+    }
+}
+
+impl PartialEq for OrderFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.path() == other.0.path()
+    }
+}
+
+impl Eq for OrderFile {}
 
 /// A git command to run in the working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1725,6 +1762,11 @@ fn diff_args(subcommand: &[&str], options: &DiffOptions) -> Vec<OsString> {
     if options.ignore_whitespace {
         args.push("--ignore-all-space".into());
     }
+    if let Some(order) = &options.order {
+        let mut arg = OsString::from("-O");
+        arg.push(order.0.path());
+        args.push(arg);
+    }
     args.extend(options.extra_args.iter().map(OsString::from));
     args
 }
@@ -1935,6 +1977,7 @@ mod tests {
             rename_threshold: RENAME_THRESHOLD,
             ignore_whitespace: false,
             extra_args: Vec::new(),
+            order: None,
         };
         let diff = repo.plain_diff(&[chosen], DiffSide::Unstaged, &options)?;
         assert!(
@@ -2729,6 +2772,7 @@ mod tests {
             rename_threshold: 50,
             ignore_whitespace: false,
             extra_args: Vec::new(),
+            order: None,
         }
     }
 
@@ -2771,6 +2815,44 @@ mod tests {
         assert!(diff.contains("rename from old\nrename to new\n"), "{diff}");
         assert!(diff.contains("+changed\n"), "{diff}");
         assert!(!diff.contains("hidden"), "{diff}");
+        Ok(())
+    }
+
+    #[test]
+    fn shows_the_files_in_the_order_given_then_the_rest_by_path() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        // Unescaped, each of the first would also match the one after it, which comes later.
+        let order = [
+            "z[b]",
+            "zb",
+            "y*",
+            "yellow",
+            "x?",
+            "xx",
+            "#w",
+            "v\\v",
+            "new\nline",
+            " u ",
+            "dir/t",
+            "é",
+        ];
+        for path in order.iter().chain(&["b", "a"]) {
+            scratch.write(path, "1\n")?;
+        }
+        scratch.git(&["add", "."])?;
+        let mut reversed = order;
+        reversed.reverse();
+        let repo = Repo::open(scratch.path())?;
+        for order in [order, reversed] {
+            let options = DiffOptions {
+                order: Some(Arc::new(OrderFile::new(&order)?)),
+                extra_args: vec!["--name-only".into(), "-z".into()],
+                ..diff_options()
+            };
+            let names = run_diff(&repo, &[], DiffSide::Staged, &options)?;
+            let names: Vec<_> = names.split_terminator('\0').collect();
+            assert_eq!(names, [&order[..], &["a", "b"]].concat());
+        }
         Ok(())
     }
 

@@ -178,6 +178,8 @@ struct Pending {
     rendering: Rendering,
     /// Where to put the view, for a re-render of the diff on screen whose rows can be told apart.
     restore: Option<Restore>,
+    /// Whether it is shown from the top without the selection, though it is of the same content.
+    starts_over: bool,
 }
 
 /// What a pending rendering is ready for.
@@ -246,6 +248,28 @@ impl DiffPane {
         self.start(request, restore, offset + 2 * page)
     }
 
+    /// Renders the diff again now that the order of its files is known, unless it is being read:
+    /// that would move what is on screen. `initial` is the selection the pane takes focus with.
+    pub fn order_ready(&mut self, initial: Option<Selection>, page: usize) -> Vec<Effect> {
+        let is_untouched = self.offset == 0
+            && (self.selection.is_none() || self.selection == initial)
+            && self.search.is_none()
+            && self.once_read.is_none()
+            && self.jump_to.is_none();
+        let shown = self.shown.as_ref().map(|shown| &shown.request);
+        let request = self.pending_request().or(shown);
+        match request.filter(|request| is_untouched && request.in_order) {
+            Some(request) => {
+                let effects = self.start(request.clone(), None, 2 * page);
+                if let Some(pending) = &mut self.pending {
+                    pending.starts_over = true;
+                }
+                effects
+            }
+            None => vec![],
+        }
+    }
+
     fn start(
         &mut self,
         request: DiffRequest,
@@ -264,6 +288,7 @@ impl DiffPane {
                 select_rows: OnceCell::new(),
             },
             restore,
+            starts_over: false,
         });
         vec![Effect::Render {
             pane: self.id,
@@ -326,7 +351,8 @@ impl DiffPane {
         let same_content = self
             .shown
             .as_ref()
-            .is_some_and(|shown| shown.request.same_content(request));
+            .is_some_and(|shown| shown.request.same_content(request))
+            && !self.pending.as_ref().is_some_and(|it| it.starts_over);
         let top = self
             .shown
             .as_ref()

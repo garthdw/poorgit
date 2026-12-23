@@ -559,6 +559,7 @@ mod tests {
             rename_threshold: 50,
             ignore_whitespace: false,
             extra_args: Vec::new(),
+            order: None,
         };
         let diff = repo
             .commit_plain_diffs(&head, &[b"a".as_bstr()], &options)?
@@ -597,6 +598,7 @@ mod tests {
             rename_threshold: 50,
             ignore_whitespace: false,
             extra_args: Vec::new(),
+            order: None,
         };
         let head = repo.head_hash()?;
         let diffs = repo.commit_plain_diffs(&head, &[b"b".as_bstr()], &options)?;
