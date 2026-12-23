@@ -116,6 +116,14 @@ impl View {
         !matches!(self, View::CommitFiles | View::ReviewFiles | View::Stash)
     }
 
+    /// Whether it is opened from another view, in its place.
+    fn is_subview(self) -> bool {
+        matches!(
+            self,
+            View::RemoteBranches | View::BranchCommits | View::CommitFiles | View::ReviewFiles
+        )
+    }
+
     fn is_of_reviews(self) -> bool {
         matches!(self, View::PullRequests | View::ReviewFiles)
     }
@@ -2838,15 +2846,26 @@ impl App {
             return Some(DISMISS_RANGE);
         }
         match self.view(self.focused) {
-            View::RemoteBranches | View::BranchCommits | View::CommitFiles | View::ReviewFiles => {
-                Some("Exit subview")
-            }
+            view if view.is_subview() => Some("Exit subview"),
             _ => match self.mode() {
                 Some(Mode::MarkedBase) => Some("Cancel marked base commit"),
                 Some(Mode::Copied) => Some("Reset copied commits"),
                 None => (!self.parent_repos.is_empty()).then_some("Back to parent repo"),
             },
         }
+    }
+
+    /// Whether escape goes back from what `panel` shows to what that was opened from.
+    pub fn goes_back(&self, panel: Panel) -> bool {
+        let view = self.view(panel);
+        let searched = Searched::View(view);
+        view.is_subview()
+            && self.focused == panel
+            && !self.main_focused
+            && !self.command_log.focused
+            && self.list(panel).is_none_or(|list| list.range.is_none())
+            && self.filter(searched).is_none()
+            && self.search(searched).is_none()
     }
 
     /// The keys committing the staged changes take, the first named in the options bar.

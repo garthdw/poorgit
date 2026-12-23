@@ -365,6 +365,9 @@ fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     }
     if let Some(count) = count {
         draw_list_footer(frame, area, &count, border);
+        if app.goes_back(panel) {
+            draw_go_back(frame, app, area, count.len(), border);
+        }
     }
     if let Some(list) = app.list(panel) {
         let rows = (app.commit_rows(panel)).map_or(app.list_len(panel), |rows| rows.len());
@@ -990,6 +993,22 @@ fn draw_list_footer(frame: &mut Frame, area: Rect, footer: &str, border: Style) 
     };
     let row = Rect::new(x, area.bottom().saturating_sub(1), width, 1);
     frame.render_widget(Paragraph::new(footer).style(border), row);
+}
+
+/// Says how to leave a view opened in a panel, on the start of `area`'s bottom border, if there is
+/// room beside the list's footer of `footer` columns.
+fn draw_go_back(frame: &mut Frame, app: &App, area: Rect, footer: usize, border: Style) {
+    let Some(key) = first(&app.config.keybinding.universal.return_) else {
+        return;
+    };
+    let hint = format!("Go back: {key}");
+    // Each corner and a line beside it, and a line between the two.
+    let width = u16::try_from(hint.width()).unwrap_or(u16::MAX);
+    if area.height < 2 || usize::from(width) + footer + 5 > area.width.into() {
+        return;
+    }
+    let row = Rect::new(area.x + 2, area.bottom() - 1, width, 1);
+    frame.render_widget(Paragraph::new(hint).style(border), row);
 }
 
 /// gocui's `calcScrollbar`: where the thumb starts in a scroll area `area` rows tall, and how
@@ -3808,6 +3827,45 @@ mod tests {
             .skip(usize::from(area.x))
             .take(usize::from(area.width))
             .collect()
+    }
+
+    #[test]
+    fn says_how_to_go_back_from_what_was_opened_in_a_panel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        let border = |app: &App, width| -> Result<String, Box<dyn std::error::Error>> {
+            let rows = screen(app, width, 40)?;
+            Ok(bottom_border(&rows, app.areas().panel(Panel::Branches)))
+        };
+        let press = |app: &mut App, keys: &[&str]| -> Result<(), &'static str> {
+            for key in keys {
+                app.update(Message::Key(Key::parse(key).ok_or("a key")?));
+            }
+            Ok(())
+        };
+        const HINT: &str = "Go back: <esc>";
+        assert!(!border(&app, 120)?.contains(HINT), "a list of its own");
+        press(&mut app, &["<enter>"])?;
+        let shown = border(&app, 120)?;
+        assert!(shown.starts_with("╰─Go back: <esc>──"), "{shown}");
+        assert!(shown.ends_with("─0 of 0─╯"), "{shown}");
+
+        press(&mut app, &["2"])?;
+        assert!(!border(&app, 120)?.contains(HINT), "without focus");
+        press(&mut app, &["3", "/", "a", "<enter>"])?;
+        assert!(!border(&app, 120)?.contains(HINT), "it ends the filter");
+        press(&mut app, &["<esc>"])?;
+        assert!(border(&app, 120)?.contains(HINT));
+
+        app.update(Message::Resize {
+            width: 60,
+            height: 40,
+        });
+        assert!(
+            !border(&app, 60)?.contains(HINT),
+            "no room beside the count"
+        );
+        Ok(())
     }
 
     #[test]
