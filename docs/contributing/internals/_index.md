@@ -10,6 +10,7 @@ weight: 100
 These notes are for people who change poorgit. They record why each area works as it does, the cases that are easy to get wrong, and where poorgit differs from lazygit. The pages under [Using poorgit](../../using/_index.md) are the place to learn what poorgit does.
 
 - [The core](core.md): sessions, their commands and events, and their timers.
+- [The desktop app](desktop-app.md): the macOS app, and its bridge to the core.
 - [Diff renderers](diff-renderers.md): probing renderers, wrapping their rows, and staging entities.
 - [The files panel](files.md): staging, stashing and discarding.
 - [Interactive rebase](rebase.md): poorgit as git's sequence editor.

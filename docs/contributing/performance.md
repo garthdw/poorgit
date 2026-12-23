@@ -26,7 +26,7 @@ tracking its main branch and thousands of commits behind it. Delete it to make i
 
 | Benchmark | Crate | What it measures |
 | --- | --- | --- |
-| `refresh/*` | `poorgit-git` | Each read a refresh makes, and `refresh/snapshot`: all of them, one after the other, as the UI's `read_snapshot` does every `refresher.refreshInterval` |
+| `refresh/*` | `poorgit-git` | Each read a refresh makes, and `refresh/snapshot`: all of them, the status beside the rest, as the core's `read_snapshot` does every `refresher.refreshInterval` |
 | `render/large_diff` | `poorgit-renderer` | Rendering the diff of twenty commits through the pty and libghostty to its last row, as reading to the bottom of a diff does |
 | `graph/*` | `poorgit-graph` | The pipes of the commit graph of every commit, which a refresh works out, and drawing the rows a frame shows at the bottom of them |
 | `stage/line` | `poorgit-ui` | Staging one line of the largest changed file: its diff, the patch, and `git apply --cached` |
@@ -83,8 +83,9 @@ sums away. Measure in the bench repository, never in a real checkout.
 
 ## What profiles found
 
-Whole refresh on the bench repository: 159 ms, now 19 ms. Startup to the first files: 171 ms,
-now 77 ms, against the lazygit fork's 148 ms.
+Together, these took a whole refresh on the bench repository from 159 ms to 19 ms, and startup to
+the first files from 171 ms to 77 ms, against the lazygit fork's 148 ms. The times are from when
+each was fixed; the budgets have the current limits.
 
 - Status took half a refresh, waited on by the reads of refs, commits, branches and tags that
   don't need it. It runs beside them on a repository of its own (36 ms, now 19 ms).
