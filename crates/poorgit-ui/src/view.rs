@@ -312,15 +312,29 @@ fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
         .collect();
     let text = Paragraph::new(scrolled_lines).style(app.theme.default_text);
     frame.render_widget(text.block(panel_block(border, area.height)), area);
-    draw_title(frame, area, panel_title(app, panel), border);
+    let count = app.list(panel).map(|list| {
+        let len = app.list_len(panel);
+        let index = if len == 0 { 0 } else { list.selected + 1 };
+        format!("{index} of {len}")
+    });
+    // On a squashed panel's only row, the count is over the end of the title.
+    let covered = (count.as_ref())
+        .filter(|_| area.height == 1)
+        .map_or(0, |count| count.len() + 1);
+    let title = panel_title(
+        app,
+        panel,
+        usize::from(area.width).saturating_sub(4 + covered),
+    );
+    draw_title(frame, area, title, border);
     if app.view(panel) == View::Files && app.files.shown_only().is_some() {
         draw_subtitle(frame, area, "(only conflicting)", border);
     }
+    if let Some(count) = count {
+        draw_list_footer(frame, area, &count, border);
+    }
     if let Some(list) = app.list(panel) {
-        let len = app.list_len(panel);
-        let index = if len == 0 { 0 } else { list.selected + 1 };
-        draw_list_footer(frame, area, &format!("{index} of {len}"), border);
-        let rows = app.commit_rows(panel).map_or(len, |rows| rows.len());
+        let rows = (app.commit_rows(panel)).map_or(app.list_len(panel), |rows| rows.len());
         draw_scrollbar(frame, area, rows, list.offset, border);
         if has_rows(app, panel) {
             highlight_selected(frame, app, panel, list, inner(area));
@@ -1060,8 +1074,22 @@ fn tab_spans(app: &App, tabs: Vec<(String, bool)>) -> Vec<Span<'static>> {
     spans
 }
 
-/// The panel's jump label and title, or its tabs.
-fn panel_title(app: &App, panel: Panel) -> Line<'static> {
+/// The `spans` of tabs, scrolled if need be for `room` columns to have the one at `shown` in view:
+/// its end, or its start if there isn't room for all of it.
+fn scrolled_to_tab(spans: Vec<Span<'static>>, shown: usize, room: usize) -> Vec<Span<'static>> {
+    let start: usize = spans[..shown].iter().map(Span::width).sum();
+    let end = start + spans[shown].width();
+    if end <= room || start == 0 {
+        return spans;
+    }
+    let room = room.saturating_sub(1);
+    let left = end.saturating_sub(room).min(start);
+    let scrolled = scrolled(&Line::from(spans), left, room).spans;
+    std::iter::once(Span::raw("…")).chain(scrolled).collect()
+}
+
+/// The panel's jump label and title, or its tabs, with the one shown in view in `width` columns.
+fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
     let number = jump_label(
         app,
         app.config
@@ -1114,7 +1142,14 @@ fn panel_title(app: &App, panel: Panel) -> Line<'static> {
         ],
         (None, _) => vec![(app.panel_title(panel).to_owned(), false)],
     };
-    Line::from_iter(number.into_iter().chain(tab_spans(app, tabs)))
+    let shown = tabs.iter().position(|(_, shown)| *shown);
+    let mut spans = tab_spans(app, tabs);
+    if let Some(shown) = shown {
+        let room = width.saturating_sub(number.as_ref().map_or(0, Span::width));
+        // The spans between the tabs are separators.
+        spans = scrolled_to_tab(spans, 2 * shown, room);
+    }
+    Line::from_iter(number.into_iter().chain(spans))
 }
 
 /// The worktrees, as lazygit's `GetWorktreeDisplayString`: `*` by the one open, then each
@@ -4826,6 +4861,34 @@ mod tests {
         assert!(title.ends_with("─╮"), "{title}");
         assert!(!title.ends_with("──╮"), "cut, not ended early: {title}");
         Ok(())
+    }
+
+    #[test]
+    fn scrolls_a_panels_tabs_to_the_one_shown() -> Result<(), Box<dyn std::error::Error>> {
+        use BranchesTab::{Local, PullRequests, Tags};
+        for (height, tab, expected) in [
+            (40, Local, "╭─[3]─Local branches - Remotes - Tags ─╮"),
+            (40, Tags, "╭─[3]─Local branches - Remotes - Tags ─╮"),
+            (40, PullRequests, "╭─[3]─… Remotes - Tags - Pull requests─╮"),
+            // So low, the panel is a line, whose end the count takes.
+            (20, Local, "╶─[3]─Local branches - Remotes -0 of 0─╴"),
+            (20, Tags, "╶─[3]─…ranches - Remotes - Tags─0 of 0─╴"),
+        ] {
+            let mut app = app_with_file(*b" M", 120, height);
+            app.branches_tab = tab;
+            let area = app.areas().panel(Panel::Branches);
+            let row = &screen(&app, 120, height)?[usize::from(area.y)];
+            let title: String = row.chars().take(area.width.into()).collect();
+            assert_eq!(title, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_the_start_of_a_tab_too_wide_for_its_panel() {
+        let spans = ["One", " - ", "Remote branches (origin)", " - ", "Three"];
+        let scrolled = scrolled_to_tab(spans.map(Span::raw).into(), 2, 10);
+        assert_eq!(Line::from(scrolled).to_string(), "…Remote br");
     }
 
     #[test]
