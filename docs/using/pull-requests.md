@@ -162,4 +162,6 @@ If the repository allows several ways to merge, choose one:
 
 Then edit the commit's message, which starts as the one that GitHub suggests. The first line is the summary, and the rest is the description. The box's title shows the checks if they haven't all passed. Press `<cmd+enter>` or `<ctrl+s>` to merge, or `<esc>` to close the box without merging.
 
+A pull request in a [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) merges together with the open ones under it, into the branch that the stack goes into. poorgit names them all and asks you to confirm. GitHub writes the messages of their commits.
+
 poorgit only merges the commits that you have loaded. If there are newer ones, press `R` to see them first. Whether the pull request's branch is deleted afterwards is up to the repository's settings on GitHub.

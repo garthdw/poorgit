@@ -112,6 +112,16 @@ impl Gh {
         parse_response(&output_within(command, self.timeout)?)
     }
 
+    /// The answer of GitHub's REST API at `path`, asked with gh's `arguments`.
+    fn rest<T: DeserializeOwned>(&self, host: &str, path: &str, arguments: &[&str]) -> Result<T> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["api", path, "--hostname", host])
+            .args(arguments);
+        serde_json::from_slice(&output_within(command, self.timeout)?)
+            .context("reading GitHub's response")
+    }
+
     /// The image at `url` as GitHub's pages show it: one attached to a private repository is only
     /// at an address made for whoever asks, and any other site's comes through GitHub, so that the
     /// site doesn't learn who reads the text.

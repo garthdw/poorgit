@@ -2886,6 +2886,7 @@ mod tests {
             Ok(vec![poorgit_hosting::pull_request::Merge {
                 method: poorgit_hosting::pull_request::MergeMethod::Rebase,
                 message: None,
+                stack: None,
             }])
         }
 

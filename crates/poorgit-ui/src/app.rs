@@ -4923,6 +4923,10 @@ impl App {
         if let [merge] = &merges[..] {
             return self.ask_to_merge(pull_request.clone(), merge.clone());
         }
+        let title = merges.first().map(|merge| {
+            let numbers = listed(&merge.numbers(pull_request));
+            format!("Merge {numbers} into {}", merge.base(pull_request))
+        });
         let items = merges.into_iter().map(|merge| {
             let (label, key) = match merge.method {
                 MergeMethod::Merge => ("Create a merge commit", 'm'),
@@ -4932,19 +4936,17 @@ impl App {
             let then = Chosen::MergePullRequest(pull_request.clone(), merge);
             (label, Some(key), then)
         });
-        let number = pull_request.summary.number;
-        let title = format!("Merge #{number} into {}", pull_request.base_ref_name);
-        self.open_menu(title, items.collect::<Vec<_>>());
+        self.open_menu(title.unwrap_or_default(), items.collect::<Vec<_>>());
     }
 
     /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
     fn ask_to_merge(&mut self, pull_request: Reviewable, merge: Merge) {
-        let number = pull_request.summary.number;
-        let base = &pull_request.base_ref_name;
+        let numbers = listed(&merge.numbers(&pull_request));
+        let base = merge.base(&pull_request);
         let what = match merge.method {
-            MergeMethod::Merge => format!("Merge #{number} into {base}"),
-            MergeMethod::Squash => format!("Squash #{number} into {base}"),
-            MergeMethod::Rebase => format!("Rebase #{number} onto {base}"),
+            MergeMethod::Merge => format!("Merge {numbers} into {base}"),
+            MergeMethod::Squash => format!("Squash {numbers} into {base}"),
+            MergeMethod::Rebase => format!("Rebase {numbers} onto {base}"),
         };
         // Those that `base` requires have passed, or the merge wouldn't be offered.
         let checks = (pull_request.summary.checks)
@@ -4953,22 +4955,22 @@ impl App {
             .map(|(icon, words, _)| format!(" · {icon} {words}"))
             .unwrap_or_default();
         let title = format!("{what}{checks}");
-        let popup = match merge.message {
+        let popup = match &merge.message {
             Some(message) => {
                 let suggested = format!("{}\n\n{}", message.headline, message.body);
-                let method = merge.method;
                 let then = Written::Merge {
                     pull_request,
-                    method,
+                    merge,
                 };
                 self.text_box(title, suggested.trim_end(), then)
             }
             None => Popup::Confirm {
                 title,
-                prompt: format!(
-                    "Its commits will be added to {base} as they are, without a merge commit."
-                ),
-                then: Confirmed::RebasePullRequest(pull_request),
+                prompt: merge_prompt(&pull_request, &merge),
+                then: Confirmed::SendReview(Box::new(ReviewRequest {
+                    pull_request,
+                    change: ReviewChange::Merge(merge),
+                })),
             },
         };
         self.open(popup);
@@ -5002,9 +5004,12 @@ impl App {
                 Verdict::Approve => format!("Approved #{number}"),
                 Verdict::RequestChanges => format!("Requested changes to #{number}"),
             },
-            ReviewChange::Merge(_) => {
-                let base = &request.pull_request.base_ref_name;
-                format!("Merged #{number} into {base}")
+            ReviewChange::Merge(merge) => {
+                let numbers = listed(&merge.numbers(&request.pull_request));
+                format!(
+                    "Merged {numbers} into {}",
+                    merge.base(&request.pull_request)
+                )
             }
         };
         let mut effects = Vec::new();
@@ -8859,13 +8864,7 @@ impl App {
                     id,
                 })]
             }
-            Confirmed::RebasePullRequest(pull_request) => self.send_review(ReviewRequest {
-                pull_request,
-                change: ReviewChange::Merge(Merge {
-                    method: MergeMethod::Rebase,
-                    message: None,
-                }),
-            }),
+            Confirmed::SendReview(request) => self.send_review(*request),
             Confirmed::DeleteTag(name) => {
                 self.start_on(DELETING, vec![Item::Tag(name.clone())]);
                 vec![Effect::Core(Command::Tag(TagOp::Delete(name)))]
@@ -9293,7 +9292,7 @@ impl App {
             ),
             Written::Merge {
                 pull_request,
-                method,
+                merge,
             } => {
                 let (headline, body) = text.split_once('\n').unwrap_or((&text, ""));
                 let message = MergeMessage {
@@ -9301,8 +9300,8 @@ impl App {
                     body: body.trim_start_matches('\n').to_owned(),
                 };
                 let merge = Merge {
-                    method: *method,
                     message: Some(message),
+                    ..merge.clone()
                 };
                 (pull_request, ReviewChange::Merge(merge))
             }
@@ -11818,6 +11817,35 @@ impl BranchCommits {
     }
 }
 
+/// Pull requests by their numbers, such as `#1, #2 and #3`.
+fn listed(numbers: &[u64]) -> String {
+    let numbers: Vec<_> = numbers.iter().map(|number| format!("#{number}")).collect();
+    match &numbers[..] {
+        [others @ .., last] if !others.is_empty() => format!("{} and {last}", others.join(", ")),
+        _ => numbers.concat(),
+    }
+}
+
+/// What `merge` does to `pull_request` where there is no message to write.
+fn merge_prompt(pull_request: &Reviewable, merge: &Merge) -> String {
+    let below = merge.stack.iter().flat_map(|stack| &stack.below);
+    let below: Vec<_> = below.copied().collect();
+    let base = merge.base(pull_request);
+    let as_they_are =
+        format!("commits will be added to {base} as they are, without a merge commit.");
+    if below.is_empty() {
+        return format!("Its {as_they_are}");
+    }
+    let (number, below) = (pull_request.summary.number, listed(&below));
+    let together = format!("#{number} is stacked on {below}, so they merge with it");
+    match merge.method {
+        MergeMethod::Rebase => format!("{together}. Their {as_they_are}"),
+        MergeMethod::Merge | MergeMethod::Squash => {
+            format!("{together}, each by a commit of its own.")
+        }
+    }
+}
+
 /// The command `action` gives a commit's todo.
 fn rebase_command(action: Action) -> TodoCommand {
     match action {
@@ -12355,7 +12383,7 @@ pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::pull_requests::Fetch;
     use poorgit_git::Credential;
-    use poorgit_hosting::pull_request::{Threads, ViewedState};
+    use poorgit_hosting::pull_request::{Stack, Threads, ViewedState};
     use poorgit_renderer::Consumers;
 
     use super::*;
@@ -19616,6 +19644,7 @@ diff --git a/file1 b/file1
                 headline: "Merge pull request #7 from fork/topic".into(),
                 body: "PR 7".into(),
             }),
+            stack: None,
         }
     }
 
@@ -19661,11 +19690,50 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn says_which_pull_requests_merge_with_one_in_a_stack() {
+        let mut app = app_reviewing(&[7]);
+        let merge = Merge {
+            message: None,
+            stack: Some(Stack {
+                base: "trunk".into(),
+                below: vec![5, 6],
+            }),
+            ..merge_commit()
+        };
+        key(&mut app, "m");
+        merges_loaded(&mut app, Ok(vec![merge.clone()]));
+        let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
+            panic!("{:?}", app.popup);
+        };
+        assert!(
+            title.starts_with("Merge #5, #6 and #7 into trunk"),
+            "{title}"
+        );
+        assert_eq!(
+            prompt,
+            "#7 is stacked on #5 and #6, so they merge with it, each by a commit of its own."
+        );
+        let [Effect::Core(Command::Review(request))] = &key(&mut app, "<enter>")[..] else {
+            panic!("nothing was sent");
+        };
+        assert_eq!(request.change, ReviewChange::Merge(merge));
+        app.update(Message::Core(Event::Reviewed {
+            request: request.clone(),
+            result: Ok(()),
+        }));
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("Merged #5, #6 and #7 into trunk")
+        );
+    }
+
+    #[test]
     fn asks_how_to_merge_where_there_are_several_ways() {
         let mut app = app_reviewing(&[7]);
         let rebase = Merge {
             method: MergeMethod::Rebase,
             message: None,
+            stack: None,
         };
         key(&mut app, "m");
         merges_loaded(&mut app, Ok(vec![merge_commit(), rebase.clone()]));

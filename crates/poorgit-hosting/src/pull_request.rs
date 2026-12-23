@@ -209,8 +209,37 @@ pub enum MergeMethod {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merge {
     pub method: MergeMethod,
-    /// That of the commit it makes: none for a rebase, whose commits keep theirs.
+    /// That of the commit it makes: none for a rebase, whose commits keep theirs, or where others
+    /// merge with it, each by a commit of its own.
     pub message: Option<MergeMessage>,
+    pub stack: Option<Stack>,
+}
+
+impl Merge {
+    /// The numbers of `pull_request` and those that merge with it, the lowest in its stack first.
+    pub fn numbers(&self, pull_request: &Reviewable) -> Vec<u64> {
+        let below = self.stack.iter().flat_map(|stack| &stack.below);
+        below
+            .copied()
+            .chain([pull_request.summary.number])
+            .collect()
+    }
+
+    /// The branch that they all go into.
+    pub fn base<'a>(&'a self, pull_request: &'a Reviewable) -> &'a str {
+        let stack = self.stack.as_ref();
+        stack.map_or(&pull_request.base_ref_name, |stack| &stack.base)
+    }
+}
+
+/// Pull requests that each go into the branch of the one below, as their hosting service keeps
+/// them together. One merges with all of those below it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stack {
+    /// The branch that the lowest goes into, and so all of them.
+    pub base: String,
+    /// The numbers of the open ones below a pull request, the lowest first.
+    pub below: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
