@@ -17,6 +17,8 @@ The files of a commit or a pull request have a third layout, `Layout::Ordered`, 
 
 `OrderFiles` asks for the order only once it is to be shown, as it can take far longer than listing the files. Until `FilesOrdered` answers, the files are in path order and the title doesn't say "by dependency". `FileOrders`, in the core, keeps each order by the hashes it is between, which fix it. The selected path stays selected, but a selection still on the first row stays there, so that reading starts from the first file. If the command fails, its error shows and the files stay in path order.
 
+The desktop app also has this layout for uncommitted changes. No hashes fix their order, so it isn't in `FileOrders`: the bridge asks for it on every refresh, and once more if a refresh comes while it waits. The TUI leaves it out, as rows would move while files are edited.
+
 ## Checking out
 
 `c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `Repo::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.

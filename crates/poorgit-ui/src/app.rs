@@ -1732,9 +1732,13 @@ impl App {
                 | Event::Rendered { .. }
                 | Event::RenderNotice(_),
             ) => {}
-            // It shows a branch's log rather than its changes, and its commit files no line
-            // counts, so it never asks for either.
-            Message::Core(Event::CommitLineCountsLoaded { .. } | Event::BranchCompared { .. }) => {}
+            // It shows a branch's log rather than its changes, its commit files no line counts and
+            // uncommitted changes by path, so it never asks for any of them.
+            Message::Core(
+                Event::CommitLineCountsLoaded { .. }
+                | Event::BranchCompared { .. }
+                | Event::UncommittedFilesOrdered(_),
+            ) => {}
             Message::Core(Event::Committed { op, result }) => {
                 if let Some(status) = commit_status(&op) {
                     self.statuses.stop(status);
@@ -11140,7 +11144,9 @@ impl App {
             return;
         };
         let is_untouched = !is_reading && list.selected == 0 && list.range.is_none();
-        rebuild_tree_in_view(tree, list, height, |tree| tree.set_order(paths));
+        rebuild_tree_in_view(tree, list, height, |tree| {
+            tree.set_order(paths);
+        });
         if is_untouched {
             list.selected = 0;
             list.scroll_to_selection(tree.rows().len(), height);

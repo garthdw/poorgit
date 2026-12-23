@@ -229,6 +229,9 @@ pub enum Command {
     /// Asks the first renderer with a `fileOrderCommand` for the order to read the files that
     /// change from commit `from`, or from nothing, to `to` in, answered by `Event::FilesOrdered`.
     OrderFiles { from: Option<String>, to: String },
+    /// Asks it for the order to read the uncommitted changes in, answered by
+    /// `Event::UncommittedFilesOrdered`.
+    OrderUncommittedFiles,
     /// Reads the files commit `hash` changes, answered by `Event::CommitFilesLoaded`.
     LoadCommitFiles(String),
     /// Counts the lines commit `hash` changes in each of its files, answered by
@@ -475,6 +478,8 @@ pub enum Event {
         to: String,
         paths: Result<Vec<String>, String>,
     },
+    /// The order to read the uncommitted changes in, by path, or why there is none.
+    UncommittedFilesOrdered(Result<Vec<String>, String>),
     /// The files changed by commit `hash`, or why they couldn't be read.
     CommitFilesLoaded {
         hash: String,
@@ -1222,13 +1227,13 @@ impl Session {
                 let start = from
                     .clone()
                     .unwrap_or_else(|| lock(&shared.repo).empty_tree());
-                let paths = shared
-                    .git()
-                    .file_orderer()
-                    .ok_or_else(|| anyhow::anyhow!("No diff renderer has a fileOrderCommand"))
-                    .and_then(|renderer| file_order(renderer, shared.workdir(), &start, &to))
-                    .map_err(error_text);
+                let paths = shared.order_files(&start, Some(&to)).map_err(error_text);
                 Event::FilesOrdered { from, to, paths }
+            }),
+            Command::OrderUncommittedFiles => self.shared.spawn_detached(|shared| {
+                let head = lock(&shared.repo).head_or_empty_tree();
+                let paths = head.and_then(|head| shared.order_files(&head, None));
+                Event::UncommittedFilesOrdered(paths.map_err(error_text))
             }),
             Command::LoadCommitFiles(hash) => self.shared.run(move |shared, repo| {
                 let result = repo
@@ -1555,6 +1560,14 @@ impl Shared {
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
         std::thread::spawn(move || shared.tell(job(&shared)));
+    }
+
+    fn order_files(&self, from: &str, to: Option<&str>) -> anyhow::Result<Vec<String>> {
+        let git = self.git();
+        let renderer = git
+            .file_orderer()
+            .ok_or_else(|| anyhow::anyhow!("No diff renderer has a fileOrderCommand"))?;
+        file_order(renderer, self.workdir(), from, to)
     }
 
     /// Tells the frontend `event`, then what the repository has become if it changed.
@@ -3173,6 +3186,29 @@ mod tests {
             Event::FilesOrdered { paths: Err(error), .. }
                 if error == "No diff renderer has a fileOrderCommand"
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn orders_uncommitted_files_against_head_or_nothing() -> Result<()> {
+        let committed = repo_with_commits(1)?;
+        let head = Repo::open(committed.path())?.head_hash()?;
+        let unborn = repo_with_commits(0)?;
+        let empty_tree = Repo::open(unborn.path())?.empty_tree();
+        for (dir, start) in [(&committed, head), (&unborn, empty_tree)] {
+            let mut settings = quiet();
+            settings.git.diff_renderers = vec![config::DiffRenderer {
+                file_order_command:
+                    r#"echo '{"files": [{"path": "'{{ from }}{% if to %}..{% endif %}'"}]}'"#.into(),
+                ..config::DiffRenderer::default()
+            }];
+            let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+            session.send(Command::OrderUncommittedFiles);
+            assert!(matches!(
+                next(&mut events).await?,
+                Event::UncommittedFilesOrdered(Ok(paths)) if paths == [start]
+            ));
+        }
         Ok(())
     }
 

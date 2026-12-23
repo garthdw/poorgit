@@ -207,8 +207,12 @@ pub struct FfiBranchComparison {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiFiles {
+    pub layout: Layout,
     /// How many files have changes, collapsed directories' included.
     pub file_count: u32,
+    /// Whether any file has staged changes, for `DiffFiles` to have some to show.
+    pub has_staged_changes: bool,
+    pub has_unstaged_changes: bool,
     pub rows: Vec<FfiFileRow>,
 }
 
@@ -455,6 +459,11 @@ pub enum FfiCommand {
         staged: bool,
         view: FfiDiffView,
     },
+    /// Diffs the staged changes of every file, or else the unstaged ones, untracked files' included.
+    DiffFiles {
+        staged: bool,
+        view: FfiDiffView,
+    },
     /// Diffs every file of commit `hash` against its first parent, `None` for a root commit,
     /// without `git show`'s header, which the frontend shows itself.
     DiffCommit {
@@ -473,12 +482,12 @@ pub enum FfiCommand {
         rows: u32,
     },
     StopDiff,
-    /// Toggles the tree view of the working tree's files and the commit's files together, as
-    /// the frontend has one control for both.
-    /// Switches the files with changes between a tree and a flat list.
-    ToggleTreeView,
+    /// Lays out the files with uncommitted changes. `Layout::Ordered`, here and in
+    /// `LayOutCommitFiles`, is only for where `CoreSession::can_order_files`.
+    LayOutFiles {
+        layout: Layout,
+    },
     /// Lays out the files of a commit, a branch or a pull request, and of those shown next.
-    /// `Layout::Ordered` is only for where `CoreSession::can_order_files`.
     LayOutCommitFiles {
         layout: Layout,
     },
@@ -632,6 +641,7 @@ struct BridgeState {
     /// The latest refresh's, but for its files, which `tree` holds.
     snapshot: Option<Snapshot>,
     tree: FileTree,
+    tree_ordering: TreeOrdering,
     /// The latest commit whose files were loaded.
     commit_files: Option<CommitFiles>,
     /// The latest commit whose line counts were loaded, which may come before or after its files.
@@ -655,6 +665,16 @@ struct BridgeState {
     writing_to: Option<Agent>,
 }
 
+/// Whether the order of `BridgeState::tree` is asked for. Only one ask runs at a time, as an older
+/// answer could come after a newer one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeOrdering {
+    Idle,
+    Asked,
+    /// The files may have changed since it was asked for.
+    Outdated,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FilesWanted {
     Commit(String),
@@ -667,6 +687,7 @@ impl BridgeState {
         Self {
             snapshot: None,
             tree: FileTree::new(tree_options()),
+            tree_ordering: TreeOrdering::Idle,
             commit_files: None,
             commit_line_counts: None,
             commit_layout: if can_order_files {
@@ -765,6 +786,37 @@ impl BridgeState {
         self.snapshot.as_ref().map(|_| FfiEvent::FilesChanged {
             files: project_files(&self.tree),
         })
+    }
+
+    /// Gives the command for the order of the files with changes, if they are laid out by it. Unlike
+    /// a commit's, it changes as they are edited.
+    fn order_tree(&mut self) -> Option<Command> {
+        if self.tree.layout() != Layout::Ordered || self.tree.files().is_empty() {
+            return None;
+        }
+        if self.tree_ordering != TreeOrdering::Idle {
+            self.tree_ordering = TreeOrdering::Outdated;
+            return None;
+        }
+        self.tree_ordering = TreeOrdering::Asked;
+        Some(Command::OrderUncommittedFiles)
+    }
+
+    fn tree_ordered(&mut self, paths: Result<Vec<String>, String>) -> Answer {
+        let ordering = std::mem::replace(&mut self.tree_ordering, TreeOrdering::Idle);
+        let again = (ordering == TreeOrdering::Outdated).then(|| self.order_tree());
+        let event = match paths {
+            Ok(paths) => {
+                let paths = paths.into_iter().map(BString::from).collect();
+                let is_new = self.tree.set_order(paths);
+                self.files_changed().filter(|_| is_new)
+            }
+            Err(message) => Some(FfiEvent::RenderNotice { message }),
+        };
+        Answer {
+            event: event.filter(|_| self.tree.layout() == Layout::Ordered),
+            commands: again.flatten().into_iter().collect(),
+        }
     }
 
     fn commit_files_loaded(&self) -> Option<FfiEvent> {
@@ -1019,6 +1071,16 @@ impl CoreSession {
                 self.session.send(Command::LoadCommitLineCounts(hash))
             }
             FfiCommand::DiffFile { path, staged, view } => self.diff_file(path, staged, view)?,
+            FfiCommand::DiffFiles { staged, view } => {
+                let side = if staged {
+                    DiffSide::Staged
+                } else {
+                    DiffSide::Unstaged
+                };
+                // Untracked files are shown only for a directory given.
+                let root = BString::from(".");
+                self.render(root.clone(), Arc::from([root]), Source::Side(side), view)
+            }
             FfiCommand::DiffCommit { hash, parent, view } => self.render(
                 BString::default(),
                 Arc::from([]),
@@ -1033,7 +1095,7 @@ impl CoreSession {
                 rows: rows as usize,
             }),
             FfiCommand::StopDiff => self.session.send(Command::StopRender(DIFF_SLOT)),
-            FfiCommand::ToggleTreeView => self.toggle_tree_view(),
+            FfiCommand::LayOutFiles { layout } => self.lay_out_files(layout),
             FfiCommand::LayOutCommitFiles { layout } => self.lay_out_commit_files(layout),
             FfiCommand::ToggleDirectory { path } => self.toggle_directory(path),
             FfiCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
@@ -1183,15 +1245,18 @@ impl CoreSession {
         Ok(())
     }
 
-    fn toggle_tree_view(&self) {
-        let event = {
+    fn lay_out_files(&self, layout: Layout) {
+        let (event, command) = {
             let mut guard = lock(&self.state);
-            let layout = guard.tree.layout().toggled();
             guard.tree.set_layout(layout);
-            guard.files_changed()
+            let command = guard.order_tree();
+            (guard.files_changed(), command)
         };
         if let Some(event) = event {
             self.listener.on_event(event);
+        }
+        if let Some(command) = command {
+            self.session.send(command);
         }
     }
 
@@ -1473,6 +1538,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             event: guard.files_ordered((from, to), paths),
             commands: Vec::new(),
         },
+        Event::UncommittedFilesOrdered(paths) => guard.tree_ordered(paths),
         Event::ReviewThreadsLoaded { id, threads } => {
             let state = &mut *guard;
             let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
@@ -1555,9 +1621,15 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::GithubBaseRemoteSet(Err(error)) => failed(error),
         event => {
             drop(guard);
+            let is_refresh = matches!(event, Event::Refreshed(Ok(_)));
             Answer {
                 event: convert_event(event, state),
-                ..Answer::default()
+                // Even one that finds the same files, as what is in them may have changed.
+                commands: is_refresh
+                    .then(|| lock(state).order_tree())
+                    .flatten()
+                    .into_iter()
+                    .collect(),
             }
         }
     }
@@ -1894,7 +1966,10 @@ fn project_files(tree: &FileTree) -> FfiFiles {
         })
         .collect();
     FfiFiles {
+        layout: tree.layout(),
         file_count: tree.files().len() as u32,
+        has_staged_changes: tree.files().iter().any(File::has_staged_changes),
+        has_unstaged_changes: tree.files().iter().any(File::has_unstaged_changes),
         rows,
     }
 }
@@ -2082,6 +2157,39 @@ mod tests {
     }
 
     #[test]
+    fn orders_the_changed_files_again_on_every_refresh_one_ask_at_a_time() -> Result<(), String> {
+        let state = state();
+        let refresh = || refreshed("main", vec![file(b" M", "a"), file(b" M", "b")]);
+        assert!(answer_event(refresh(), &state).commands.is_empty());
+
+        lock(&state).tree.set_layout(Layout::Ordered);
+        let asks =
+            |answer: &Answer| matches!(answer.commands[..], [Command::OrderUncommittedFiles]);
+        assert!(asks(&answer_event(refresh(), &state)), "nothing changed");
+        assert!(!asks(&answer_event(refresh(), &state)), "one is running");
+        let ordered = |paths: [&str; 2]| {
+            let paths = paths.map(String::from).to_vec();
+            answer_event(Event::UncommittedFilesOrdered(Ok(paths)), &state)
+        };
+        let answer = ordered(["b", "a"]);
+        assert!(asks(&answer), "a refresh came while it ran");
+        let Some(FfiEvent::FilesChanged { files }) = answer.event else {
+            return Err("no files".into());
+        };
+        let names: Vec<_> = files.rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["b", "a"]);
+
+        let answer = ordered(["b", "a"]);
+        assert!(answer.event.is_none(), "the order is the same");
+        assert!(!asks(&answer));
+
+        assert!(asks(&answer_event(refresh(), &state)));
+        lock(&state).tree.set_layout(Layout::Tree);
+        assert!(ordered(["a", "b"]).event.is_none(), "no longer shown");
+        Ok(())
+    }
+
+    #[test]
     fn keeps_the_files_asked_for_last_when_an_earlier_ask_answers_after_it() {
         let state = state();
         let loaded = |hash: &str, path: &str| Event::CommitFilesLoaded {
@@ -2100,6 +2208,21 @@ mod tests {
         assert_eq!(
             commit_files.map(|files| files.hash.as_str()),
             Some("second")
+        );
+    }
+
+    #[test]
+    fn says_which_sides_have_changes() {
+        let sides = |files| {
+            let files = project_files(&tree(files));
+            (files.has_staged_changes, files.has_unstaged_changes)
+        };
+        assert_eq!(sides(vec![]), (false, false));
+        assert_eq!(sides(vec![file(b"M ", "a")]), (true, false));
+        assert_eq!(sides(vec![file(b"??", "a")]), (false, true));
+        assert_eq!(
+            sides(vec![file(b"M ", "a"), file(b" M", "b")]),
+            (true, true)
         );
     }
 
