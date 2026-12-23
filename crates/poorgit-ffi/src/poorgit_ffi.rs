@@ -281,6 +281,8 @@ pub struct FfiDiffView {
     pub renderer: Option<u32>,
     pub columns: u16,
     pub rows: u16,
+    /// How many rows to read before waiting to be asked for more.
+    pub rows_wanted: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1395,7 +1397,7 @@ impl CoreSession {
             slot: DIFF_SLOT,
             id: view.id,
             request,
-            rows_wanted: usize::from(rows) * 4,
+            rows_wanted: view.rows_wanted as usize,
         });
     }
 }
@@ -2274,6 +2276,32 @@ mod tests {
                 _ => None,
             })?;
             assert_eq!(failure.as_deref(), Some("No pull request is open"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_as_many_rows_of_a_diff_as_are_wanted() -> anyhow::Result<()> {
+        let dir = repository()?;
+        std::fs::write(dir.path().join("a"), "line\n".repeat(2000))?;
+        let (session, events) = open(dir.path())?;
+        session.send(FfiCommand::DiffFiles {
+            staged: false,
+            view: FfiDiffView {
+                id: 1,
+                renderer: None,
+                columns: 80,
+                rows: 40,
+                rows_wanted: 1000,
+            },
+        });
+        let mut rows = 0;
+        while rows < 1000 {
+            let (from, more) = wait_for(&events, |event| match event {
+                FfiEvent::Rendered { update } => Some((update.from as usize, update.rows.len())),
+                _ => None,
+            })?;
+            rows = from + more;
         }
         Ok(())
     }
