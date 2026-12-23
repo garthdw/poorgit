@@ -28,9 +28,7 @@ struct ReadmeView: View {
     var body: some View {
         ScrollView {
             MarkdownText(readme.text, folder: readme.folder)
-                .frame(maxWidth: 820, alignment: .leading)
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .readableColumn()
         }
     }
 }

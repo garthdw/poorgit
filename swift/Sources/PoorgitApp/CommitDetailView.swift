@@ -66,10 +66,7 @@ struct CommitHeaderView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .detailHeader()
     }
 
     /// A message's inline Markdown, such as `code`, emphasis and links, keeping its line breaks:
@@ -122,10 +119,7 @@ struct BranchHeaderView: View {
             .font(.callout)
             .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .detailHeader()
     }
 
     private static func commits(_ count: UInt32) -> String {

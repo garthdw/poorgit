@@ -114,9 +114,7 @@ struct PullRequestView: View {
             .font(.callout)
             .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .detailHeader()
     }
 
     private var submitTitle: String {
@@ -145,10 +143,7 @@ private struct SubmitReview: View {
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
-            CommentEditor(text: $summary, placeholder: "Summary")
-            if let failure = model.sendingFailure {
-                FailureText(failure)
-            }
+            CommentEditor(text: $summary, placeholder: "Summary", failure: model.sendingFailure)
             HStack {
                 Text("Everyone who can see the pull request will see this.")
                     .font(.caption)
@@ -222,9 +217,7 @@ private struct ConversationView: View {
                         .controlSize(.small)
                 }
             }
-            .frame(maxWidth: 820, alignment: .leading)
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .readableColumn()
         }
     }
 }
@@ -247,8 +240,8 @@ private struct CodeExcerpt: View {
 
     private func background(_ line: String) -> Color {
         switch line.first {
-        case "+": .green.opacity(0.13)
-        case "-": .red.opacity(0.13)
+        case "+": CellStyle.added
+        case "-": CellStyle.deleted
         default: .clear
         }
     }
@@ -305,11 +298,9 @@ struct ThreadCard: View {
                     get: { model.replies[thread.id] ?? "" },
                     set: { model.replies[thread.id] = $0 }
                 ),
-                placeholder: "Reply, or say what the agent should do"
+                placeholder: "Reply, or say what the agent should do",
+                failure: model.sendingFailure
             )
-            if let failure = model.sendingFailure {
-                FailureText(failure)
-            }
             HStack {
                 Button("Cancel") { model.replies[thread.id] = nil }
                     .keyboardShortcut(.cancelAction)
@@ -349,11 +340,9 @@ struct CommentComposer: View {
                     get: { model.draft?.text ?? "" },
                     set: { model.draft?.text = $0 }
                 ),
-                placeholder: isReview ? "Comment for the review, or for an agent" : "Comment for an agent"
+                placeholder: isReview ? "Comment for the review, or for an agent" : "Comment for an agent",
+                failure: model.sendingFailure
             )
-            if let failure = model.sendingFailure {
-                FailureText(failure)
-            }
             HStack {
                 Button("Cancel") { model.draft = nil }
                     .keyboardShortcut(.cancelAction)
@@ -490,6 +479,8 @@ struct ViewedToggle: View {
 private struct CommentEditor: View {
     @Binding var text: String
     let placeholder: String
+    /// Why what was written last couldn't be sent.
+    let failure: String?
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -511,6 +502,12 @@ private struct CommentEditor: View {
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
             .onAppear { isFocused = true }
+        if let failure {
+            Label(failure, systemImage: "exclamationmark.triangle.fill")
+                .font(.callout)
+                .foregroundStyle(.red)
+                .textSelection(.enabled)
+        }
     }
 }
 
@@ -533,25 +530,10 @@ private struct CommentByline<Notes: View>: View {
     }
 }
 
-private struct FailureText: View {
-    let failure: String
-
-    init(_ failure: String) {
-        self.failure = failure
-    }
-
-    var body: some View {
-        Label(failure, systemImage: "exclamationmark.triangle.fill")
-            .font(.callout)
-            .foregroundStyle(.red)
-            .textSelection(.enabled)
-    }
-}
-
 private extension View {
     func card(border: Color = Color(nsColor: .separatorColor)) -> some View {
         padding(12)
-            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: readableWidth, alignment: .leading)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(border.opacity(0.6)))
     }

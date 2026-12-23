@@ -293,8 +293,8 @@ private struct DiffRowView<Drag: Gesture>: View {
     private var background: Color {
         guard isNative else { return .clear }
         switch row.place?.kind {
-        case .added: return .green.opacity(0.13)
-        case .deleted: return .red.opacity(0.13)
+        case .added: return CellStyle.added
+        case .deleted: return CellStyle.deleted
         case .hunkHeader: return .blue.opacity(0.08)
         default: return .clear
         }

@@ -78,6 +78,10 @@ enum CellStyle {
         return NSFont(descriptor: descriptor, size: font.pointSize) ?? font
     }()
 
+    /// Behind the lines that git's own diff adds and deletes.
+    static let added = Color.green.opacity(0.13)
+    static let deleted = Color.red.opacity(0.13)
+
     static let cellWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
 
     static func text(_ spans: [FfiSpan]) -> AttributedString {

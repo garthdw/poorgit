@@ -70,3 +70,22 @@ struct TreeDisclosure: View {
         }
     }
 }
+
+/// How wide text is at most, for its lines to be easy to read.
+let readableWidth: CGFloat = 820
+
+extension View {
+    func readableColumn() -> some View {
+        frame(maxWidth: readableWidth, alignment: .leading)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The place of what is shown's title and details, over its files and diff.
+    func detailHeader() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+    }
+}
