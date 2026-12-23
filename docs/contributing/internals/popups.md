@@ -15,4 +15,4 @@ A popup that opens on its own, such as an error, a menu that took time to work o
 
 A key pressed as a popup opens may have been meant for what was there before, so for half a second such a popup takes no keys (`Effect::GiveTimeToRead`). One the last key asked for, such as the rebase menu after `r`, takes them at once.
 
-A popup that answers a key directly is set without `App::open`, as no other can be in use.
+A confirmation or prompt that answers a key directly may be set without `App::open`, as no other can be in use. Menus go through it, and still take keys at once.

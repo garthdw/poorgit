@@ -58,7 +58,7 @@ The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its 
 
 ## Changes
 
-Whatever changes the repository is a `Change`, sent as `Command::Change`. No other command changes its branches, index or files. `Shared::change` makes a change and gives the event that answers it.
+Whatever changes the repository is a `Change`, sent as `Command::Change`. No other command changes its branches, index or files, except that a refresh stages resolved conflicts under `git.autoStageResolvedConflicts`. `Shared::change` makes a change and gives the event that answers it.
 
 Changes start in the order they are sent, each once the event of the one before is out (`poorgit_core::queue`). Only one kind runs beside another: a change to the working tree, the index, the stash or what is checked out may start while a fetch, a push or a deletion on a remote is running, as a push can take minutes in its `pre-push` hook. Nothing overtakes a change that waits, or a commit could end up in a push queued before it. `Lane::of` says which kind each change is.
 
@@ -74,7 +74,7 @@ A change that stops to ask the user something, such as a rejected push, holds ev
 
 A pull names the branch it is for, and is refused if another is checked out by the time it runs. A `Rebase`, an `Undo` and a `Reset::To` carry the commit `HEAD` was at when they were planned (`head`), and fail without changing anything if it has moved by the time they run (`Repo::check_head_is_still`). A `Rebase` that acts on what is under way, such as continuing it, isn't checked, nor is a custom patch applied to the working tree (`RebaseOp::plans_on_head`). The TUI takes `head` for an undo or a reset when it asks about it, and for a rebase when it sends it: a rebase names its commits, so it still changes the one asked about if others came above it meanwhile. The background fetch isn't queued, and runs beside any change but a `Sync`, which stops it as it starts ([Timers](#timers)). Closing a session waits for every change already sent, unless `DropWaiting` drops those that haven't started. They get no events, so it is only for a frontend about to close the session. The TUI asks first (`App::leave`) when it quits or opens another repository or worktree while changes wait, and sends it if the user goes on.
 
-Every change starts with `Started`, but for a `Commit` with `RewordInEditor`, whose rebase has said so already. One that may stop to ask, or says which of two things it does, sends it only once it knows, as the table says.
+Every change starts with `Started`, but for a `Commit` with `RewordInEditor`, whose rebase has said so already. `ToggleStaged`, `Discard`, `Rebase` and `Stash` send it only once they go ahead, as they may not. A checkout, a branch deletion or a sync sends it at once, even if it then stops to ask.
 
 | Change | Event |
 | --- | --- |
@@ -90,7 +90,7 @@ Every change starts with `Started`, but for a `Commit` with `RewordInEditor`, wh
 | `MergeFile`, `ResolveConflict` | `ConflictResolved`, resolving a conflicted file as a whole |
 | `Sync` | `Synced`, with `CredentialRequested` when git asks for credentials and `HookStarted` / `HookFinished` around a `pre-push` hook |
 | `Stash` | `StashDone`, after `Started` if it went ahead, or with what applying or popping would lose |
-| `Tag` | `TagDone` |
+| `Tag` | `TagDone`, asking for the terminal with `TerminalRequested` to sign a tag |
 | `Remote` | `RemoteDone` |
 | `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
 | `Commit` | `Committed`, asking for the terminal with `TerminalRequested` when needed and reporting `pre-commit` hooks with `HookStarted` / `HookFinished` |
@@ -98,11 +98,11 @@ Every change starts with `Started`, but for a `Commit` with `RewordInEditor`, wh
 
 ## Losses to accept
 
-`Change::Discard` carries a `DiscardOp` and the `DiscardLoss`es already `accepted`. When the op would lose more than that, the session does nothing and answers `Discarded` with what it would lose. The frontend asks the user, then sends the same op again with those losses accepted. The session keeps no state between the two, so a frontend that drops the question loses nothing. Discarding lines asks first whenever `ask` says so, and refuses to go ahead if the lines are no longer those that were accepted.
+`Change::Discard` carries a `DiscardOp` and the `DiscardLoss`es already `accepted`. When the op would lose more than that, the session does nothing and answers `Discarded` with what it would lose. The frontend asks the user, then sends the same op again with those losses accepted. The session keeps nothing of the op between the two. A frontend can drop the question, unless changes wait behind it: then it is an `Asked`, which [has to be answered](#changes). Discarding lines asks first whenever `ask` says so, and refuses to go ahead if the lines are no longer those that were accepted.
 
 A checkout, a branch deletion, a rebase or a stash works the same way. `BranchDone` fails with `BranchFailure::Losing` or `ChangesInTheWay`, `Rebased` with `RebaseFailure::WouldLose`, and `StashDone` answers with what applying or popping would lose; the frontend sends the `Checkout`, `BranchDeletion`, `Rebase` or `Stash` again with what the user accepted.
 
-Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, rebasing, merging and custom patches in `poorgit_core::rebase`, syncing, remotes and tags in `poorgit_core::sync`, stashing in `poorgit_core::stash`, pull requests in `poorgit_core::pull_requests`, and reviews in `poorgit_core::reviews`. A frontend can also call them directly with a `Repo`. The TUI does that to copy a custom patch to the clipboard.
+Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, rebasing, merging and custom patches in `poorgit_core::rebase`, syncing, remotes and tags in `poorgit_core::sync`, stashing in `poorgit_core::stash`, pull requests in `poorgit_core::pull_requests`, and reviews in `poorgit_core::reviews`.
 
 ## Reviewing a diff
 
@@ -132,7 +132,7 @@ Each frontend keeps the trees of files that it shows and gives them what the eve
 
 ## Refreshing
 
-After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend never has to ask. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place, for every command.
+After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend doesn't have to ask. The exception is `SetGithubBaseRemote`, after which each frontend asks for what it needs. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place.
 
 ## Workflows
 
@@ -159,7 +159,7 @@ Dropping a session stops its timers and renders, even one waiting to read more r
 
 ## Capabilities and optional features
 
-Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`pull-requests`, `reviews`, `agents` and `consumers`, all on by default) and a runtime switch in `config.yml`'s `features` section. `Session::capabilities()` reports which are active, also turning `pull_requests` and `reviews` off when no forge is registered. Commands sent to a disabled subsystem answer with an error event rather than running.
+Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`pull-requests`, `reviews`, `agents` and `consumers`, all on by default) and a runtime switch in `config.yml`'s `features` section. `Session::capabilities()` reports which are active, also turning `pull_requests` and `reviews` off when no forge is registered. The `reviews` Cargo feature turns on `pull-requests` too. Commands sent to a disabled subsystem answer with an error event rather than running, but for `FindAgents`, which finds none.
 
 ## What the TUI still does
 

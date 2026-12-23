@@ -11,16 +11,17 @@ As in lazygit, `/` (`universal.startSearch`) filters the focused list, or search
 
 | What has focus | `/` |
 | --- | --- |
-| files, a commit's files | filters by path |
+| files, a commit's or pull request's files | filters by path |
 | worktrees | filters by name and branch |
 | submodules, local branches, remotes, a remote's branches | filters by name |
 | tags, the stash | filters by name and message, and by message |
 | reflog | filters by short hash and message |
-| a menu | filters by label |
+| pull requests | filters by title, author and number |
+| a menu | filters by label, or in the keybindings menu by key after `@` |
 | commits, a branch's commits | searches the hash, subject and tags |
 | a diff, with focus | searches its lines, as drawn |
 
-The status panel, the merge conflicts view and the command log have neither. `poorgit-search` does the matching:
+The status panel, the merge conflicts view, the command log and a pull request's tabs other than its diff have neither. `poorgit-search` does the matching:
 
 - A filter's words must all be in an item, or with `gui.filterMode: fuzzy`, its letters in their order, the best match first (a port of the `sahilm/fuzzy` that lazygit uses). A search is for its whole text.
 - Case matters for a word, or a search's text, only if it has a capital.

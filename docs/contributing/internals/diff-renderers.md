@@ -26,7 +26,7 @@ A pane that grows, as the staged pane's fit or the focus changes, reads on to it
 A renderer sends an image with the kitty graphics protocol, and prints placeholder cells that name it by their colour and say which part of it each shows. The cells are ordinary text to poorgit, so scrolling, popups and the edge of the pane need nothing special.
 
 - `poorgit-term` takes the graphics commands out of the output before libghostty-vt, which drops them. A diff can hold any bytes, so it keeps only an image whose data is in the command, that placeholders show and that the terminal doesn't answer.
-- `poorgit-renderer` sets `SEMDIFF_GRAPHICS=kitty` going by `TERM`, since only some terminals with the protocol draw placeholders. `TERM_PROGRAM` doesn't do, as an editor's terminal inherits it.
+- `poorgit-renderer` sets `SEMDIFF_GRAPHICS=kitty` going by `TERM`, since only some terminals with the protocol draw placeholders, and never inside tmux, Zellij or screen. `TERM_PROGRAM` doesn't do, as an editor's terminal inherits it.
 - `poorgit-ui` sends an image before the first frame that shows its diff, and frees it after the first frame that doesn't. It sends them again after a command has had the terminal.
 
 ## The selection over a renderer's colours
@@ -41,7 +41,7 @@ To stage from a rendering, poorgit must know what each row shows, so it asks eac
 
 - A `stdinFilter` is run as a shell command.
 - An `extDiff` is given git's seven positional arguments over two empty files.
-- A `rawGit` is run as `git diff --no-index` over two empty files.
+- A `rawGit` is run as `git diff --no-index`, with its `args`, over two empty files. One without `args` is git's own diff, which needs no probe.
 
 An `extDiff` without a command is assumed not to speak the protocol. Results are cached per renderer.
 
@@ -56,7 +56,7 @@ A renderer can make any text a link with OSC 8. With `gui.mouseEvents` on, click
 
 The `lazygit-` prefix keeps delta's `--hyperlinks-file-link-format` set up for lazygit working.
 
-Commands run in the user's shell (`$SHELL`), with values quoted as lazygit quotes them. `lazygit-diff-file://path` and `poorgit-diff-file://path` links, which a commit's diffstat makes, jump to that file's diff.
+The `os` commands that open these run in the user's shell (`$SHELL`), as entity and consumers commands do, with values quoted as lazygit quotes them. A renderer's own command runs in `sh`, as git runs the programs that it is configured with. `lazygit-diff-file://path` and `poorgit-diff-file://path` links, which a commit's diffstat makes, jump to that file's diff.
 
 ## Entity staging
 
@@ -76,7 +76,7 @@ In a diff pane, `stageEntity` (`s`) stages the entities of the selected rows, an
 
 Under a renderer that sends `s` records, a hunk is a change unit:
 
-- Focusing a diff pane selects the first unit on screen, whatever `gui.useHunkModeInDiffView` says.
+- Focusing a diff pane selects the first unit on screen, whatever `gui.useHunkModeInDiffView` says. In a file wholly added or deleted it selects a line, as the one hunk is the whole file.
 - The select toggle (`a`) steps line → change unit → entity, and the options bar names the mode. Without `s` records it switches between line and hunk, as before.
 - Up and down step from unit to unit, or entity to entity, a unit that is only a span included. An entity's header is no stop of its own in unit mode while it has units below it.
 - A unit's rows can lie apart, around another unit's, as when a moved statement's two ends are one unit. Selecting it highlights, stages and comments on its own rows only, and stepping goes to the unit between them before the one below. A range of units still takes every row from its first to its last.
