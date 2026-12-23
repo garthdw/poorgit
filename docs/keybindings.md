@@ -179,6 +179,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 |-----|--------|
 | `<enter>` | Review |
 | `S` | Submit review |
+| `m` | Merge pull request |
 | `G` | Open pull request in browser |
 | `]` | Next tab |
 | `[` | Previous tab |
@@ -190,6 +191,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<space>` | Toggle viewed |
 | `u` | Go to next unviewed file |
 | `S` | Submit review |
+| `m` | Merge pull request |
 | `G` | Open pull request in browser |
 | `<esc>` | Cancel |
 | `` ` `` | Toggle file tree view |
@@ -317,6 +319,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<enter>` | Read comments |
 | `d` | Delete pending comment |
 | `S` | Submit review |
+| `m` | Merge pull request |
 | `]` | Next tab |
 | `[` | Previous tab |
 
@@ -330,6 +333,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `]` | Next tab |
 | `[` | Previous tab |
 | `S` | Submit review |
+| `m` | Merge pull request |
 | `G` | Open pull request in browser |
 
 ## Merge conflicts

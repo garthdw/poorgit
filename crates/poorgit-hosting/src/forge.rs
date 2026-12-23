@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 
-use crate::pull_request::{DiffLine, PullRequest, ReviewRequest, Reviewable, Threads, ViewedState};
+use crate::pull_request::{
+    DiffLine, Merge, PullRequest, ReviewRequest, Reviewable, Threads, ViewedState,
+};
 use crate::{HostedRepo, Provider};
 
 /// A remote whose repository is on an enabled forge.
@@ -52,6 +54,10 @@ pub trait Forge: Send + Sync {
     fn delete_pending_comment(&self, pull_request: &Reviewable, id: &str) -> Result<()>;
 
     fn review(&self, request: &ReviewRequest) -> Result<()>;
+
+    /// The ways its repository allows to merge `pull_request`, the user's usual one first, each
+    /// with the message suggested for it. Fails with why it can't be merged as it is, if so.
+    fn merges(&self, pull_request: &Reviewable) -> Result<Vec<Merge>>;
 
     /// Which files of `pull_request` the user has viewed, by path.
     fn viewed_files(&self, pull_request: &Reviewable) -> Result<BTreeMap<String, ViewedState>>;

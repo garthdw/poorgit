@@ -659,6 +659,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             let on_page = [
                 ("Next tab", first(&universal.next_tab)),
                 ("Submit review", first(&keys.branches.submit_review)),
+                ("Merge", first(&keys.branches.merge_pull_request)),
                 (
                     "Open in browser",
                     first(&keys.branches.open_pull_request_in_browser),
@@ -2645,7 +2646,10 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
     let mut by = vec![
         author_span(&selected.author, &app.theme),
         Span::styled(
-            format!(" · {}", pull_request.head_ref_name),
+            format!(
+                " · {} → {}",
+                pull_request.head_ref_name, selected.base_ref_name
+            ),
             app.theme.inactive_border,
         ),
     ];
@@ -2828,7 +2832,10 @@ fn text_box_layout<'a>(
     let height = 12.min(area.height);
     let replied_to = match &text_box.then {
         Written::Reply(reader) => reader.thread(),
-        Written::AgentComment(_) | Written::ReviewComment { .. } | Written::Review { .. } => None,
+        Written::AgentComment(_)
+        | Written::ReviewComment { .. }
+        | Written::Review { .. }
+        | Written::Merge { .. } => None,
     };
     let replied_to = replied_to
         .map(|thread| {
@@ -3282,6 +3289,7 @@ mod tests {
             },
             author: "contributor".into(),
             body: "Adds <!-- a hint -->it.".into(),
+            base_ref_name: "main".into(),
             base: "base".into(),
             head: "head".into(),
             pending: 2,
@@ -3437,7 +3445,7 @@ mod tests {
             rows[1..5],
             [
                 "Add feature",
-                "contributor · topic · ✓ Passing",
+                "contributor · topic → main · ✓ Passing",
                 "",
                 "Adds it."
             ]

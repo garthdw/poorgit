@@ -32,7 +32,8 @@ use poorgit_git::{
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    Comment, PullRequest, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
+    Checks, Comment, Merge, MergeMessage, MergeMethod, PullRequest, ReviewChange, ReviewRequest,
+    Reviewable, Thread, Verdict,
 };
 use poorgit_renderer::Update;
 use poorgit_search::Filter;
@@ -197,6 +198,7 @@ pub enum Action {
     Comment,
     DeleteComment,
     SubmitReview,
+    MergePullRequest,
     Select(Move),
     ScrollUpMain,
     ScrollDownMain,
@@ -406,6 +408,7 @@ impl Action {
             Action::Comment => "Comment",
             Action::DeleteComment => "Delete pending comment",
             Action::SubmitReview => "Submit review",
+            Action::MergePullRequest => "Merge pull request",
             Action::Select(Move::PrevHunk) => "Go to previous hunk",
             Action::Select(Move::NextHunk) => "Go to next hunk",
             Action::Select(Move::PrevFile) => "Go to previous file",
@@ -678,6 +681,7 @@ const FINDING_AGENTS: &str = "Finding agents";
 const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected rows belong to";
 const FETCHING: &str = "Fetching";
 const LOADING_REVIEWS: &str = "Loading pull requests";
+const LOADING_MERGES: &str = "Checking whether it can be merged";
 const SENDING: &str = "Sending to GitHub";
 const PULLING: &str = "Pulling";
 const PUSHING: &str = "Pushing";
@@ -971,6 +975,7 @@ impl Effect {
                     | Command::FindBaseBranch(_)
                     | Command::StageAll
                     | Command::FindConsumers(_)
+                    | Command::LoadMerges(_)
             ) | Self::LoadCommitMessage { .. }
         )
     }
@@ -1483,6 +1488,16 @@ impl App {
                 self.reviews.fetched(commits, merge_base);
                 if self.is_reviewing() {
                     return self.show_selected_diff();
+                }
+            }
+            Message::Core(Event::MergesLoaded {
+                pull_request,
+                merges,
+            }) => {
+                self.statuses.stop(LOADING_MERGES);
+                match merges {
+                    Ok(merges) => self.offer_merges(&pull_request, merges),
+                    Err(error) => self.alert(error),
                 }
             }
             Message::Core(Event::ReviewFilesLoaded { commits, files }) => {
@@ -2600,7 +2615,7 @@ impl App {
             (&universal.next_tab, Action::NextTab),
             (&universal.prev_tab, Action::PrevTab),
         ];
-        let focused: Bindings = if self.command_log.focused {
+        let mut focused: Bindings = if self.command_log.focused {
             [
                 (&universal.prev_item, LogMove::Up),
                 (&universal.next_item, LogMove::Down),
@@ -2625,6 +2640,7 @@ impl App {
                 .chain(review_tabs)
                 .chain([
                     (&keys.branches.submit_review, Action::SubmitReview),
+                    (&keys.branches.merge_pull_request, Action::MergePullRequest),
                     (
                         &keys.branches.open_pull_request_in_browser,
                         Action::OpenPullRequest,
@@ -2672,6 +2688,7 @@ impl App {
                             (&universal.go_into, Action::ReadComments),
                             (&universal.remove, Action::DeleteComment),
                             (&keys.branches.submit_review, Action::SubmitReview),
+                            (&keys.branches.merge_pull_request, Action::MergePullRequest),
                         ])
                         .into_iter()
                         .flatten()
@@ -2688,6 +2705,7 @@ impl App {
                 .map(|(binding, action, _)| (binding, action))
                 .collect()
         };
+        focused.retain(|(_, action)| self.offers(*action));
         let universal = &keys.universal;
         let universal = [
             (&universal.quit, Action::Quit),
@@ -2737,6 +2755,12 @@ impl App {
         ];
         let jumps = universal_jumps(&keys.universal.jump_to_block);
         (focused, universal.into_iter().chain(jumps).collect())
+    }
+
+    /// Whether the key of `action` is for it: with a rebase or merge under way, the one that merges
+    /// a pull request is for the options of that.
+    fn offers(&self, action: Action) -> bool {
+        action != Action::MergePullRequest || self.operation.is_none()
     }
 
     /// What the keybindings menu calls `action` where focus is now.
@@ -2816,7 +2840,7 @@ impl App {
             .into_iter()
             .filter_map(|(binding, action, hint)| Some((hint?, binding, action)))
             .filter(|(_, _, action)| !(selects_nothing && action.needs_selection()))
-            .filter(|(_, _, action)| self.refusal(*action).is_none())
+            .filter(|(_, _, action)| self.offers(*action) && self.refusal(*action).is_none())
             .map(|(hint, binding, _)| (hint, binding))
             .chain(
                 self.escape_hint()
@@ -3082,6 +3106,11 @@ impl App {
                     Some("Submit review"),
                 ),
                 (
+                    &keys.branches.merge_pull_request,
+                    Action::MergePullRequest,
+                    Some("Merge"),
+                ),
+                (
                     &keys.branches.open_pull_request_in_browser,
                     Action::OpenPullRequest,
                     Some("Open in browser"),
@@ -3102,6 +3131,11 @@ impl App {
                     &keys.branches.submit_review,
                     Action::SubmitReview,
                     Some("Submit review"),
+                ),
+                (
+                    &keys.branches.merge_pull_request,
+                    Action::MergePullRequest,
+                    Some("Merge"),
                 ),
                 (
                     &keys.branches.open_pull_request_in_browser,
@@ -3608,6 +3642,7 @@ impl App {
             Action::GoToComment => return self.go_to_selected_item(),
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
+            Action::MergePullRequest => return self.load_merges(),
             Action::PrevItem | Action::NextItem => {
                 let scroll_off = self.config.gui.scroll_off();
                 return self.focus_side_panel_at(self.focused, |list, len, height| {
@@ -4504,17 +4539,22 @@ impl App {
     /// sending it. A comment to an agent goes on wherever it is on now, as the agent's changes
     /// since can have moved its lines.
     fn write(&mut self, title: String, then: Written) {
+        self.popup = Some(self.text_box(title, "", then));
+    }
+
+    /// The box that `write` opens, which otherwise starts with `suggested` in it.
+    fn text_box(&mut self, title: String, suggested: &str, then: Written) -> Popup {
         let unsent = self.unsent.take_if(|unsent| {
             // Several threads may be on the same lines.
             (unsent.title == title && unsent.then.thread() == then.thread())
                 || (unsent.then.is_for_agent() && then.is_for_agent())
         });
-        self.popup = Some(Popup::TextBox(TextBox {
+        Popup::TextBox(TextBox {
             title,
-            input: unsent.map_or_else(|| TextInput::new("", true), |unsent| unsent.input),
+            input: unsent.map_or_else(|| TextInput::new(suggested, true), |unsent| unsent.input),
             then,
             failed: None,
-        }));
+        })
     }
 
     /// The pull request whose diff `source` is, if it is the one selected to review. New commits
@@ -4770,6 +4810,70 @@ impl App {
         );
     }
 
+    fn load_merges(&mut self) -> Vec<Effect> {
+        let Some(selected) = self.reviews.list.selected().cloned() else {
+            return vec![];
+        };
+        self.statuses.start(LOADING_MERGES);
+        vec![Effect::Core(Command::LoadMerges(Box::new(selected)))]
+    }
+
+    /// Asks which of `merges` to merge `pull_request` by, if there are several.
+    fn offer_merges(&mut self, pull_request: &Reviewable, merges: Vec<Merge>) {
+        if let [merge] = &merges[..] {
+            return self.ask_to_merge(pull_request.clone(), merge.clone());
+        }
+        let items = merges.into_iter().map(|merge| {
+            let (label, key) = match merge.method {
+                MergeMethod::Merge => ("Create a merge commit", 'm'),
+                MergeMethod::Squash => ("Squash and merge", 's'),
+                MergeMethod::Rebase => ("Rebase and merge", 'r'),
+            };
+            let then = Chosen::MergePullRequest(pull_request.clone(), merge);
+            (label, Some(key), then)
+        });
+        let number = pull_request.summary.number;
+        let title = format!("Merge #{number} into {}", pull_request.base_ref_name);
+        self.open_menu(title, items.collect::<Vec<_>>());
+    }
+
+    /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
+    fn ask_to_merge(&mut self, pull_request: Reviewable, merge: Merge) {
+        let number = pull_request.summary.number;
+        let base = &pull_request.base_ref_name;
+        let what = match merge.method {
+            MergeMethod::Merge => format!("Merge #{number} into {base}"),
+            MergeMethod::Squash => format!("Squash #{number} into {base}"),
+            MergeMethod::Rebase => format!("Rebase #{number} onto {base}"),
+        };
+        // Those that `base` requires have passed, or the merge wouldn't be offered.
+        let checks = (pull_request.summary.checks)
+            .filter(|checks| *checks != Checks::Success)
+            .map(|checks| branches::checks_presentation(checks, &self.theme.palette))
+            .map(|(icon, words, _)| format!(" · {icon} {words}"))
+            .unwrap_or_default();
+        let title = format!("{what}{checks}");
+        let popup = match merge.message {
+            Some(message) => {
+                let suggested = format!("{}\n\n{}", message.headline, message.body);
+                let method = merge.method;
+                let then = Written::Merge {
+                    pull_request,
+                    method,
+                };
+                self.text_box(title, suggested.trim_end(), then)
+            }
+            None => Popup::Confirm {
+                title,
+                prompt: format!(
+                    "Its commits will be added to {base} as they are, without a merge commit."
+                ),
+                then: Confirmed::RebasePullRequest(pull_request),
+            },
+        };
+        self.open(popup);
+    }
+
     fn reviewed(&mut self, request: &ReviewRequest, result: Result<(), String>) -> Vec<Effect> {
         self.statuses.stop(SENDING);
         let written = self
@@ -4798,9 +4902,20 @@ impl App {
                 Verdict::Approve => format!("Approved #{number}"),
                 Verdict::RequestChanges => format!("Requested changes to #{number}"),
             },
+            ReviewChange::Merge(_) => {
+                let base = &request.pull_request.base_ref_name;
+                format!("Merged #{number} into {base}")
+            }
         };
+        let mut effects = Vec::new();
+        // Before the list loads without it, which would close them as if someone else merged it.
+        if matches!(request.change, ReviewChange::Merge(_))
+            && self.reviews.close_files_of(&request.pull_request.id)
+        {
+            effects.extend(self.show_selected_diff());
+        }
         // The newest status shows, so the toast comes after the one for loading.
-        let mut effects = self.load_reviews();
+        effects.extend(self.load_reviews());
         effects.push(self.toast(toast, status::Kind::Toast));
         effects
     }
@@ -8644,6 +8759,13 @@ impl App {
                     id,
                 })]
             }
+            Confirmed::RebasePullRequest(pull_request) => self.send_review(ReviewRequest {
+                pull_request,
+                change: ReviewChange::Merge(Merge {
+                    method: MergeMethod::Rebase,
+                    message: None,
+                }),
+            }),
             Confirmed::DeleteTag(name) => {
                 self.start_on(DELETING, vec![Item::Tag(name.clone())]);
                 vec![Effect::Core(Command::Tag(TagOp::Delete(name)))]
@@ -8775,6 +8897,10 @@ impl App {
                         verdict,
                     },
                 );
+                vec![]
+            }
+            Chosen::MergePullRequest(pull_request, merge) => {
+                self.ask_to_merge(pull_request, merge);
                 vec![]
             }
             Chosen::PickPullRequestRemote { from } => self.pick_pull_request_remote(from),
@@ -9065,12 +9191,31 @@ impl App {
                     summary: text,
                 },
             ),
+            Written::Merge {
+                pull_request,
+                method,
+            } => {
+                let (headline, body) = text.split_once('\n').unwrap_or((&text, ""));
+                let message = MergeMessage {
+                    headline: headline.trim_end().to_owned(),
+                    body: body.trim_start_matches('\n').to_owned(),
+                };
+                let merge = Merge {
+                    method: *method,
+                    message: Some(message),
+                };
+                (pull_request, ReviewChange::Merge(merge))
+            }
         };
         let request = ReviewRequest {
             pull_request: pull_request.clone(),
             change,
         };
         self.sending_reviews.push((request.clone(), text_box));
+        self.send_review(request)
+    }
+
+    fn send_review(&mut self, request: ReviewRequest) -> Vec<Effect> {
         self.statuses.start(SENDING);
         vec![Effect::Core(Command::Review(Box::new(request)))]
     }
@@ -17953,6 +18098,7 @@ diff --git a/file1 b/file1
             summary: fetched_pull_request("topic", "fork", number),
             author: "contributor".into(),
             body: String::new(),
+            base_ref_name: "main".into(),
             base: "base".into(),
             head: format!("head{number}"),
             pending: 0,
@@ -18155,7 +18301,7 @@ diff --git a/file1 b/file1
         let mut app = app_reviewing(&[7, 6]);
         assert_eq!(
             hint_names(&app),
-            ["Review", "Submit review", "Open in browser"]
+            ["Review", "Submit review", "Merge", "Open in browser"]
         );
         assert_eq!(app.pane_title(PaneId::Main), "#7 · PR 7");
         assert_eq!(
@@ -18273,6 +18419,7 @@ diff --git a/file1 b/file1
                 "Toggle viewed",
                 "Next unviewed",
                 "Submit review",
+                "Merge",
                 "Open in browser",
                 "Exit subview"
             ]
@@ -18444,6 +18591,23 @@ diff --git a/file1 b/file1
         load_reviews(&mut app, &[6]);
         assert_eq!(app.view(Panel::Branches), View::PullRequests);
         assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn says_a_pull_request_was_merged_from_its_files_and_not_that_it_is_gone() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let request = Box::new(ReviewRequest {
+            pull_request: reviewable(&app, 7),
+            change: ReviewChange::Merge(merge_commit()),
+        });
+        app.update(Message::Core(Event::Reviewed {
+            request,
+            result: Ok(()),
+        }));
+        assert_eq!(app.view(Panel::Branches), View::PullRequests);
+        load_reviews(&mut app, &[6]);
+        assert_eq!(app.notice, None);
+        assert_eq!(shown_status(&app).as_deref(), Some("Merged #7 into main"));
     }
 
     fn text_box(app: &App) -> &TextBox {
@@ -18987,6 +19151,101 @@ diff --git a/file1 b/file1
             assert_eq!(shown_status(&app).as_deref(), Some(toast));
             load_reviews(&mut app, &[7]);
         }
+    }
+
+    fn merges_loaded(app: &mut App, merges: Result<Vec<Merge>, String>) {
+        app.update(Message::Core(Event::MergesLoaded {
+            pull_request: Box::new(reviewable(app, 7)),
+            merges,
+        }));
+    }
+
+    fn merge_commit() -> Merge {
+        Merge {
+            method: MergeMethod::Merge,
+            message: Some(MergeMessage {
+                headline: "Merge pull request #7 from fork/topic".into(),
+                body: "PR 7".into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn merges_a_pull_request_with_the_message_as_it_was_edited() {
+        let mut app = app_reviewing(&[7]);
+        let load = Effect::Core(Command::LoadMerges(Box::new(reviewable(&app, 7))));
+        assert_eq!(key(&mut app, "m"), [load]);
+        merges_loaded(&mut app, Ok(vec![merge_commit()]));
+        assert!(text_box(&app).title.starts_with("Merge #7 into main"));
+        assert_eq!(
+            text_box(&app).input.text(),
+            "Merge pull request #7 from fork/topic\n\nPR 7"
+        );
+        type_text(&mut app, "!");
+        let request = sent(&mut app);
+        let edited = Merge {
+            message: merge_commit().message.map(|message| MergeMessage {
+                body: "PR 7!".into(),
+                ..message
+            }),
+            ..merge_commit()
+        };
+        assert_eq!(request.change, ReviewChange::Merge(edited));
+
+        app.update(Message::Core(Event::Reviewed {
+            request: request.clone(),
+            result: Err("GitHub is down".into()),
+        }));
+        assert_eq!(text_box(&app).failed.as_deref(), Some("GitHub is down"));
+        let request = sent(&mut app);
+        let effects = app.update(Message::Core(Event::Reviewed {
+            request,
+            result: Ok(()),
+        }));
+        assert_eq!(shown_status(&app).as_deref(), Some("Merged #7 into main"));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews(_)))),
+            "for it to leave the list"
+        );
+    }
+
+    #[test]
+    fn asks_how_to_merge_where_there_are_several_ways() {
+        let mut app = app_reviewing(&[7]);
+        let rebase = Merge {
+            method: MergeMethod::Rebase,
+            message: None,
+        };
+        key(&mut app, "m");
+        merges_loaded(&mut app, Ok(vec![merge_commit(), rebase.clone()]));
+        assert_eq!(menu_title(&app), Some("Merge #7 into main"));
+        key(&mut app, "r");
+        assert!(matches!(&app.popup, Some(Popup::Confirm { .. })));
+        let [Effect::Core(Command::Review(request))] = &key(&mut app, "<enter>")[..] else {
+            panic!("nothing was sent");
+        };
+        assert_eq!(request.change, ReviewChange::Merge(rebase));
+    }
+
+    #[test]
+    fn says_why_a_pull_request_cant_be_merged() {
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "m");
+        merges_loaded(&mut app, Err("#7 has conflicts with main".into()));
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Alert { message, .. }) if message == "#7 has conflicts with main"
+        ));
+    }
+
+    #[test]
+    fn leaves_the_merge_key_to_a_rebase_under_way() {
+        let mut app = app_reviewing(&[7]);
+        app.operation = Some(Operation::Rebase);
+        key(&mut app, "m");
+        assert_eq!(menu_title(&app), Some("Rebase options"));
     }
 
     #[test]

@@ -15,7 +15,9 @@ use poorgit_core::{
     AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp,
     StashOp, SyncOp,
 };
-use poorgit_hosting::pull_request::{Comment, Place, Reviewable, Thread, Verdict};
+use poorgit_hosting::pull_request::{
+    Comment, Merge, MergeMethod, Place, Reviewable, Thread, Verdict,
+};
 
 use crate::app::{Action, CommentOn, PatchToggle};
 use crate::consumers::ConsumersPopup;
@@ -108,6 +110,11 @@ pub enum Written {
         pull_request: Reviewable,
         verdict: Verdict,
     },
+    /// Merges it, with the first line as the headline of the commit and the rest as its body.
+    Merge {
+        pull_request: Reviewable,
+        method: MergeMethod,
+    },
 }
 
 impl Written {
@@ -119,9 +126,10 @@ impl Written {
     pub fn thread(&self) -> Option<&str> {
         match self {
             Written::Reply(reader) => Some(&reader.thread()?.id),
-            Written::AgentComment(_) | Written::ReviewComment { .. } | Written::Review { .. } => {
-                None
-            }
+            Written::AgentComment(_)
+            | Written::ReviewComment { .. }
+            | Written::Review { .. }
+            | Written::Merge { .. } => None,
         }
     }
 
@@ -132,6 +140,7 @@ impl Written {
             Written::ReviewComment { .. } => "Add comment",
             Written::Reply(_) => "Add reply",
             Written::Review { .. } => "Submit review",
+            Written::Merge { .. } => "Merge",
         }
     }
 
@@ -146,6 +155,7 @@ impl Written {
                 ..
             } => Some("Say which changes you request"),
             Written::Review { .. } => None,
+            Written::Merge { .. } => Some("The commit needs a message"),
         }
     }
 }
@@ -260,6 +270,7 @@ pub enum Chosen {
     },
     /// Asks for the summary to submit the pending review with.
     SubmitReview(Reviewable, Verdict),
+    MergePullRequest(Reviewable, Merge),
     /// Offers to reset the checked-out branch to `reference`, shown as `name`.
     ResetTo {
         name: String,
@@ -340,6 +351,8 @@ pub enum Prompted {
 /// What confirming a `Popup::Confirm` goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmed {
+    /// Rebases a pull request onto the branch it goes into.
+    RebasePullRequest(Reviewable),
     /// Commits, once there is something staged to commit.
     Commit(Commit),
     /// Stages everything, then commits.

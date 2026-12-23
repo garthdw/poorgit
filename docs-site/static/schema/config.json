@@ -73,6 +73,9 @@
         "mergeIntoCurrentBranch": {
           "$ref": "#/$defs/Keybinding"
         },
+        "mergePullRequest": {
+          "$ref": "#/$defs/Keybinding"
+        },
         "moveCommitsToNewBranch": {
           "deprecated": true,
           "deprecationMessage": "A lazygit setting that poorgit skips.",

@@ -361,6 +361,15 @@ impl Reviews {
         }
     }
 
+    /// Closes the files if they are of the pull request with `id`, and says whether it did.
+    pub fn close_files_of(&mut self, id: &str) -> bool {
+        let of_it = self.files().is_some_and(|files| files.of == id);
+        if of_it {
+            self.close_files();
+        }
+        of_it
+    }
+
     /// Closes the files if their pull request is no longer the one selected, as once it is merged,
     /// and says whether it did.
     pub fn close_files_of_others(&mut self) -> bool {

@@ -97,3 +97,11 @@ In `poorgit-hosting`, `pull_request.rs` holds what is the same on any service: t
 `poorgit-hosting` ports lazygit's `hosting_service`. It finds the service by the first domain the remote's URL contains: those lazygit knows (`github.com`, `bitbucket.org`, `gitlab.com`, `dev.azure.com`, `try.gitea.io`, `codeberg.org`), then those of `services`. `services` maps a domain in remote URLs, such as an SSH alias, to `provider:webDomain`. The provider is one of `github`, `bitbucket`, `gitlab`, `azuredevops`, `bitbucketServer`, `gitea` and `codeberg`, and the web domain may have a port. Branch names are escaped as Go's `url.QueryEscape` escapes them, so the URLs match lazygit's.
 
 lazygit logs a malformed `services` entry and goes on without it. poorgit also goes on without it, and names it in the error when no service matches the remote, as the entry may be the one meant for it.
+
+## Merging
+
+`branches.mergePullRequest` (`m`) merges the selected pull request. `Gh::merges` first asks GitHub for its state, the methods that the repository allows and the message it suggests for each, as all of them can have changed since the list was loaded. `App::ask_to_merge` then opens a box with the message, or a yes or no for a rebase, which has none. The merge is sent as a `ReviewChange`, so it goes one at a time with comments and reviews, and the box opens again with the error if it fails.
+
+- **Blocked:** GitHub lets an administrator merge a pull request through its API without the checks and reviews that its branch requires. `Gh::merges` refuses one, as `gh pr merge` does without `--admin`.
+- **New commits:** the merge names the head that the user has loaded, `expectedHeadOid`, so GitHub refuses it if there is a newer one.
+- **A rebase or merge under way:** `m` stays the key for its options.
