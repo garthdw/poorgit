@@ -9,8 +9,11 @@ pub mod pull_requests;
 mod rebase;
 mod render;
 #[cfg(feature = "reviews")]
+mod review;
+#[cfg(feature = "reviews")]
 pub mod reviews;
 mod session;
+mod shown_diff;
 mod staging;
 mod stash;
 mod sync;
@@ -28,7 +31,10 @@ pub use rebase::{AmendTarget, IntoBranch, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 pub use render::ConsumersRequest;
 pub use render::{DiffRequest, Source};
+#[cfg(feature = "reviews")]
+pub use review::Review;
 pub use session::{Capabilities, Command, Event, FetchTimes, Session, Settings};
+pub use shown_diff::{ShownDiff, diff_lines};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 pub use stash::{StashOp, stash_label};
 pub use sync::{RemoteOp, SyncFailure, SyncOp, TagOp};

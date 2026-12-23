@@ -38,7 +38,7 @@ The binary is a thin `poorgit` crate. Everything it does lives in library crates
 | `poorgit-claude` | Sending messages to running Claude Code sessions ([notes](internals/claude-sessions.md)). |
 | `poorgit-agents` | Finding the coding agents running on this machine, and giving them a comment on a diff ([notes](internals/agents.md)). |
 
-Dependencies point one way: `poorgit` → `poorgit-ui` → everything else. `poorgit-core` depends on `poorgit-git`, `poorgit-config`, `poorgit-diff`, `poorgit-graph`, `poorgit-hosting` and `poorgit-renderer`, and never on ratatui or crossterm, so that another frontend can use it. `poorgit-filetree` depends on `poorgit-git` and `poorgit-search`, and nothing depends on `poorgit-ui`.
+Dependencies point one way: `poorgit` → `poorgit-ui` → everything else. `poorgit-core` depends on `poorgit-git`, `poorgit-config`, `poorgit-diff`, `poorgit-graph`, `poorgit-hosting`, `poorgit-renderer` and `poorgit-term`, and never on ratatui or crossterm, so that another frontend can use it. `poorgit-filetree` depends on `poorgit-git` and `poorgit-search`, and nothing depends on `poorgit-ui`.
 
 Library crates name their root after the crate (`[lib] path = "src/poorgit_term.rs"`).
 

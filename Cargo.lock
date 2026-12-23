@@ -3033,6 +3033,7 @@ dependencies = [
  "poorgit-graph",
  "poorgit-hosting",
  "poorgit-renderer",
+ "poorgit-term",
  "pretty_assertions",
  "tempfile",
  "tokio",

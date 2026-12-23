@@ -12336,23 +12336,11 @@ fn universal_jumps(keys: &[Keybinding]) -> impl Iterator<Item = (&Keybinding, Ac
 
 /// The file at `path` in `node`, on the side of its diff that `pane` shows.
 fn pane_file(node: &Node, pane: PaneId, path: &str) -> Result<PaneFile, String> {
-    let mut files = node.files().filter(|file| file.path == path.as_bytes());
-    // An untracked file comes after the deleted one it replaces.
-    let file = match pane {
-        PaneId::Secondary => files.next(),
-        PaneId::Main => files.last(),
-    }
-    .ok_or_else(|| format!("{path} isn't a file of the files panel"))?;
     let side = match pane {
-        PaneId::Secondary => DiffSide::Staged,
-        PaneId::Main if file.is_untracked() => DiffSide::Untracked,
         PaneId::Main => DiffSide::Unstaged,
+        PaneId::Secondary => DiffSide::Staged,
     };
-    Ok(PaneFile {
-        path: file.path.clone(),
-        previous_path: file.previous_path.clone(),
-        side,
-    })
+    PaneFile::find(node.files(), side, path)
 }
 
 /// Offers to give `agent` the comment.

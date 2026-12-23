@@ -78,6 +78,13 @@ A checkout, a branch deletion, a rebase or a stash works the same way. `BranchDo
 
 Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, rebasing, merging and custom patches in `poorgit_core::rebase`, syncing, remotes and tags in `poorgit_core::sync`, stashing in `poorgit_core::stash`, pull requests in `poorgit_core::pull_requests`, and reviews in `poorgit_core::reviews`. A frontend can also call them directly with a `Repo`. The TUI does that to copy a custom patch to the clipboard.
 
+## Reviewing a diff
+
+Two types hold what a frontend needs to comment on a diff, so that it only draws rows and passes on which are selected. The desktop app uses both. The TUI still keeps its own state for a review.
+
+- `ShownDiff` is a rendering as far as it has been read, with the diff lines that each row shows. `update` gives the first row that changed, which can be before the update's own: whether a blank row at the end is a line of the file shows only once more is read. `comment_on` says what a comment for an agent is on.
+- `Review` is an open pull request: its files' viewed states, its threads and the rows they are on. It makes the commands for comments, replies, viewed marks and the review itself, and refuses those that [the head has moved on from](pull-requests.md#a-pull-requests-files).
+
 ## Refreshing
 
 After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend never has to ask. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place, for every command.
