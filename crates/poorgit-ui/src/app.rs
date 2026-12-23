@@ -1210,6 +1210,14 @@ pub struct App {
 }
 
 impl App {
+    /// The app for another repository, with what lasts as long as poorgit runs.
+    pub fn switched_to(self, repo_name: String) -> Self {
+        Self {
+            commit_layout: self.commit_layout,
+            ..Self::new(repo_name, self.config, self.background)
+        }
+    }
+
     pub fn new(repo_name: String, config: Config, background: Background) -> Self {
         let files = FileTree::new(tree_options(&config));
         let forges = Forges::default();
