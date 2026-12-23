@@ -2433,16 +2433,11 @@ mod tests {
             remote: "origin".into(),
             tag: "v1".into(),
         })));
-        loop {
-            match next(&mut events).await? {
-                Event::Started(_) | Event::Refreshed(_) => {}
-                Event::Synced { result, .. } => {
-                    assert_eq!(result, Ok(()));
-                    break;
-                }
-                event => anyhow::bail!("{event:?} rather than the push"),
-            }
-        }
+        let pushed = done(&mut events).await?;
+        assert!(
+            matches!(pushed, Event::Synced { result: Ok(()), .. }),
+            "{pushed:?}"
+        );
         assert!(!is_fetching(), "nothing let it finish");
         Ok(())
     }
@@ -3396,12 +3391,28 @@ mod tests {
         Ok((remote, dir))
     }
 
-    /// Has fetches in `dir` make the file `fetching`, then wait for one called `go`.
+    /// Has fetches in `dir` make the file `fetching`, then wait for `let_go`.
     fn hold_fetches(dir: &Path) -> Result<()> {
         // Stops too once a failing test has removed the repository.
         let slow = "touch fetching; while [ -e fetching -a ! -e go ]; do sleep 0.02; done; git-upload-pack";
         git(dir, &["config", "remote.origin.uploadpack", slow])?;
         Ok(())
+    }
+
+    fn let_go(dir: &Path) -> Result<()> {
+        Ok(std::fs::write(dir.join("go"), "")?)
+    }
+
+    /// A session of `dir` where `fetching` runs until `let_go`.
+    async fn open_held(
+        dir: &Path,
+        fetching: Command,
+    ) -> Result<(Session, UnboundedReceiver<Event>)> {
+        hold_fetches(dir)?;
+        let (session, events) = open(dir, quiet(), FetchTimes::default())?;
+        session.send(fetching);
+        until_exists(&dir.join("fetching")).await?;
+        Ok((session, events))
     }
 
     fn pull(branch: &str) -> Command {
@@ -3446,13 +3457,10 @@ mod tests {
     #[tokio::test]
     async fn tells_which_changes_wait_for_a_pull() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(create_tag("v1"));
         session.send(Command::Change(Change::StageAll));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         let mut told = Vec::new();
         loop {
@@ -3489,12 +3497,9 @@ mod tests {
     #[tokio::test]
     async fn says_that_a_change_started_once_those_before_it_are_done() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(create_tag("v1"));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         let mut told = Vec::new();
         loop {
@@ -3557,14 +3562,11 @@ mod tests {
     #[tokio::test]
     async fn cancels_the_push_of_a_commit_that_fails_but_not_of_another_branch() -> Result<()> {
         let (remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(commit("with nothing staged"));
         session.send(push_to_origin("main"));
         session.send(push_to_origin("other"));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         assert_eq!(
             outcomes(&mut events, 4).await?,
@@ -3583,18 +3585,15 @@ mod tests {
     #[tokio::test]
     async fn commits_nothing_on_the_branch_that_a_checkout_failed_to_leave() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
         std::fs::write(dir.path().join("new"), "new\n")?;
         git(dir.path(), &["add", "new"])?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(Command::Change(Change::Branch(BranchOp::Create {
             name: "other".into(),
             base: None,
         })));
         session.send(commit("on the other branch"));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         assert_eq!(
             outcomes(&mut events, 3).await?,
@@ -3624,10 +3623,8 @@ mod tests {
     #[tokio::test]
     async fn stops_a_fetch_and_goes_on_to_what_waited() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) =
+            open_held(dir.path(), Command::Change(Change::Sync(SyncOp::Fetch))).await?;
         session.send(create_tag("v1"));
         let [fetch, _] = unfinished(&mut events, 2).await?[..] else {
             anyhow::bail!("two were sent");
@@ -3654,10 +3651,8 @@ mod tests {
     #[tokio::test]
     async fn starts_what_waited_only_for_a_change_cancelled() -> Result<()> {
         let (_remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) =
+            open_held(dir.path(), Command::Change(Change::Sync(SyncOp::Fetch))).await?;
         session.send(create_tag("v1"));
         session.send(Command::Change(Change::StageAll));
         let [_, tag, _] = unfinished(&mut events, 3).await?[..] else {
@@ -3671,7 +3666,7 @@ mod tests {
             [format!("{tag} cancelled {tag}"), "done".into()],
             "while the fetch is held"
         );
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
         assert_eq!(outcomes(&mut events, 1).await?, ["done"]);
         assert_eq!(git(dir.path(), &["tag"])?, "");
         Ok(())
@@ -3694,17 +3689,15 @@ mod tests {
         write("changed\n")?;
         std::fs::write(dir.path().join("staged"), "staged\n")?;
         git(dir.path(), &["add", "staged"])?;
-        hold_fetches(dir.path())?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) =
+            open_held(dir.path(), Command::Change(Change::Sync(SyncOp::Fetch))).await?;
         session.send(create_tag("first"));
         session.send(Command::Change(Change::Branch(BranchOp::Checkout(
             "other".into(),
         ))));
         session.send(commit("meant for the other branch"));
         session.send(create_tag("v1"));
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
         loop {
             if let Event::Asked { question, event } = next(&mut events).await? {
                 assert!(
@@ -3863,19 +3856,15 @@ mod tests {
     #[tokio::test]
     async fn checks_out_only_once_a_pull_is_done() -> Result<()> {
         let (remote, dir) = behind_its_remote()?;
-        hold_fetches(dir.path())?;
         let before = git(dir.path(), &["rev-parse", "other"])?;
-        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-
-        session.send(pull("main"));
-        until_exists(&dir.path().join("fetching")).await?;
+        let (session, mut events) = open_held(dir.path(), pull("main")).await?;
         session.send(Command::Change(Change::Branch(BranchOp::Checkout(
             "other".into(),
         ))));
         // Long enough for a checkout that doesn't wait.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(head(&dir)?, "main");
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
 
         let done = answers(&mut events, 2).await?;
         assert!(
@@ -3929,21 +3918,10 @@ mod tests {
         std::fs::write(dir.path().join("new"), "new\n")?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-        session.send(Command::Change(Change::Sync(SyncOp::Push {
-            branch: "other".into(),
-            lease: None,
-            target: poorgit_git::PushTarget::New(poorgit_git::NewUpstream {
-                remote: "origin".into(),
-                branch: "other".into(),
-            }),
-        })));
+        session.send(push_to_origin("other"));
         until_exists(&dir.path().join("pushing")).await?;
         session.send(Command::Change(Change::StageAll));
-        session.send(Command::Change(Change::Commit(CommitOp::Commit {
-            summary: "meanwhile".into(),
-            description: String::new(),
-            skip_hooks: false,
-        })));
+        session.send(commit("meanwhile"));
         let local = answers(&mut events, 2).await?;
         assert!(
             matches!(
@@ -3955,7 +3933,7 @@ mod tests {
             ),
             "{local:?}"
         );
-        std::fs::write(dir.path().join("go"), "")?;
+        let_go(dir.path())?;
         let pushed = answers(&mut events, 1).await?;
         assert!(
             matches!(&pushed[..], [Event::Synced { result: Ok(()), .. }]),
