@@ -7,7 +7,7 @@ weight: 0
 
 # poorgit
 
-poorgit is a terminal UI for git. It is a poor man's Rust implementation of [lazygit](https://github.com/jesseduffield/lazygit), written to support [semdiff](https://github.com/garthdw/semdiff) and [osc1717e](https://github.com/garthdw/osc1717e).
+poorgit is a terminal UI for git, in which you can review and stage changes by what they mean. It began as a poor man's Rust implementation of [lazygit](https://github.com/jesseduffield/lazygit), written to support [semdiff](https://github.com/garthdw/semdiff) and [osc1717e](https://github.com/garthdw/osc1717e).
 
 ![poorgit with a semantic diff of a shopping cart beside its files, branches and commits](media/main.png)
 
