@@ -72,6 +72,7 @@ Library crates name their root after the crate (`[lib] path = "src/poorgit_term.
 - `poorgit-core` never depends on ratatui or crossterm. `crates/poorgit/tests/dependencies.rs` fails if any crate but `poorgit` and `poorgit-ui` is built from either.
 - `poorgit-core` depends on `poorgit-hosting` and `poorgit-agents` only with the [features](internals/core.md#capabilities-and-optional-features) that need them.
 - `poorgit-platform` depends on no other poorgit crate, so that any of them can use it.
+- Start other programs with `poorgit_platform::command`, or `pty::command` for a pty, never `Command::new`. They leave out `GIT_DIR` and the other variables of a repository that git started poorgit for, such as from an alias or a hook.
 
 ## The terminal app
 

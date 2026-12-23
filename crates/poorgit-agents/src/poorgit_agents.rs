@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use poorgit_claude::Registry;
-use poorgit_platform::shell::shell_command;
+use poorgit_platform::{command, shell::shell_command};
 use serde::Deserialize;
 
 /// A comment on some lines of a diff.
@@ -256,7 +256,7 @@ fn claude_sessions(place: &impl Fn(&Path) -> Place) -> Result<Vec<Agent>> {
         status: Option<String>,
     }
     let listed = run(
-        Command::new("claude").args(["agents", "--json"]),
+        command("claude").args(["agents", "--json"]),
         "",
         Some(LIMIT),
     )?;
@@ -277,7 +277,7 @@ fn claude_sessions(place: &impl Fn(&Path) -> Place) -> Result<Vec<Agent>> {
 fn tmux_panes(place: &impl Fn(&Path) -> Place) -> Result<Vec<Agent>> {
     const FORMAT: &str = "#{pane_id}\t#{pane_current_command}\t#{pane_current_path}";
     let listed = run(
-        Command::new("tmux").args(["list-panes", "-a", "-F", FORMAT]),
+        command("tmux").args(["list-panes", "-a", "-F", FORMAT]),
         "",
         Some(LIMIT),
     );
@@ -312,12 +312,12 @@ fn parse_pane(line: &str, place: &impl Fn(&Path) -> Place) -> Option<Agent> {
 fn paste_in_tmux(pane: &str, text: &str) -> Result<()> {
     const BUFFER: &str = "poorgit-comment";
     run(
-        Command::new("tmux").args(["load-buffer", "-b", BUFFER, "-"]),
+        command("tmux").args(["load-buffer", "-b", BUFFER, "-"]),
         text,
         Some(LIMIT),
     )?;
     run(
-        Command::new("tmux").args(["paste-buffer", "-p", "-d", "-b", BUFFER, "-t", pane]),
+        command("tmux").args(["paste-buffer", "-p", "-d", "-b", BUFFER, "-t", pane]),
         "",
         Some(LIMIT),
     )?;
@@ -327,14 +327,14 @@ fn paste_in_tmux(pane: &str, text: &str) -> Result<()> {
 /// opencode's API, if its server runs: asking the API anything would start the server otherwise.
 fn opencode_api() -> Result<Option<Command>> {
     let status = run(
-        Command::new("opencode").args(["service", "status"]),
+        command("opencode").args(["service", "status"]),
         "",
         Some(LIMIT),
     )?;
     Ok(status.starts_with("http").then(|| {
-        let mut command = Command::new("opencode");
-        command.arg("api");
-        command
+        let mut api = command("opencode");
+        api.arg("api");
+        api
     }))
 }
 

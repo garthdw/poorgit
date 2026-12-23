@@ -12,14 +12,14 @@ pub fn user_shell() -> String {
 
 /// `command` run by the user's shell.
 pub fn shell_command(command: &str) -> Command {
-    let mut shell = Command::new(user_shell());
+    let mut shell = crate::command(user_shell());
     shell.arg("-c").arg(command);
     shell
 }
 
 /// `script` run by `sh`, as git runs the programs it is configured with.
 pub fn sh_command(script: &str) -> Command {
-    let mut shell = Command::new("sh");
+    let mut shell = crate::command("sh");
     shell.arg("-c").arg(script);
     shell
 }

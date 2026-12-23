@@ -44,7 +44,7 @@ impl Gh {
     /// Whether gh is installed and logged in to `host`. Neither is an error: without them there
     /// are just no pull requests to show.
     fn is_logged_in(&self, host: &str) -> bool {
-        Command::new(&self.program)
+        poorgit_platform::command(&self.program)
             .args(["auth", "token", "--hostname", host])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -102,7 +102,7 @@ impl Gh {
         query: &str,
         variables: &[(&str, &str)],
     ) -> Result<T> {
-        let mut command = Command::new(&self.program);
+        let mut command = poorgit_platform::command(&self.program);
         command
             .args(["api", "graphql", "--hostname", host])
             .arg("-f")
@@ -115,7 +115,7 @@ impl Gh {
 
     /// The answer of GitHub's REST API at `path`, asked with gh's `arguments`.
     fn rest<T: DeserializeOwned>(&self, host: &str, path: &str, arguments: &[&str]) -> Result<T> {
-        let mut command = Command::new(&self.program);
+        let mut command = poorgit_platform::command(&self.program);
         command
             .args(["api", path, "--hostname", host])
             .args(arguments);
@@ -134,7 +134,7 @@ impl Gh {
             "{url} isn't the address of an image"
         );
         let host = &repo.web_domain;
-        let mut command = Command::new(&self.program);
+        let mut command = poorgit_platform::command(&self.program);
         command
             .args(["api", "markdown", "--hostname", host, "-f", "mode=gfm"])
             .arg("-f")
@@ -154,7 +154,7 @@ impl Gh {
                     .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
             });
         ensure!(is_github, "{url} isn't served by GitHub");
-        let mut command = Command::new(&self.program);
+        let mut command = poorgit_platform::command(&self.program);
         command.args(["api", &source.replace("&amp;", "&")]);
         output_within(command, self.timeout)
     }

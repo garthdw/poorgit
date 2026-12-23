@@ -625,7 +625,7 @@ fn copy_to_clipboard(os: &config::Os, text: &str) -> Result<()> {
         config::Clipboard::Shell(command) => (shell_command(&command), ""),
         config::Clipboard::Tool(tool) => {
             let (program, args) = tool.split_first().context("no clipboard tool")?;
-            let mut command = std::process::Command::new(program);
+            let mut command = poorgit_platform::command(program);
             command.args(args);
             (command, text)
         }

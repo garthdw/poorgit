@@ -2,7 +2,6 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::Command;
 
 /// Whether git has `core.precomposeUnicode`, which composes the accents of the names it finds on
 /// disk.
@@ -33,7 +32,7 @@ fn in_place_of<'a>(
 }
 
 fn git_behind_shim() -> Option<OsString> {
-    let found = Command::new("xcrun")
+    let found = crate::command("xcrun")
         .args(["--find", "git"])
         .output()
         .ok()?;
@@ -43,6 +42,8 @@ fn git_behind_shim() -> Option<OsString> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
     use anyhow::{Context as _, Result};
     use pretty_assertions::assert_eq;

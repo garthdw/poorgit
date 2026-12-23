@@ -39,6 +39,7 @@ pub mod test_support {
     use std::sync::Once;
 
     use anyhow::{Result, ensure};
+    use poorgit_platform::command;
 
     use crate::git_program;
 
@@ -66,7 +67,7 @@ pub mod test_support {
 
     /// git in `dir`, isolated, with local submodules allowed.
     pub fn git_command(dir: &Path) -> Command {
-        let mut command = Command::new(git_program());
+        let mut command = command(git_program());
         command
             .current_dir(dir)
             .args(["-c", "protocol.file.allow=always"])
@@ -358,7 +359,7 @@ impl GitCommand {
 
     /// The command to run with the standard library.
     pub fn std_command(&self) -> Command {
-        let mut command = Command::new(git_program());
+        let mut command = poorgit_platform::command(git_program());
         command
             .current_dir(&self.workdir)
             .args(&self.args)
@@ -504,8 +505,13 @@ impl File {
 
 impl Repo {
     pub fn open(path: &Path) -> Result<Self> {
-        let repo = gix::discover(path)
-            .with_context(|| format!("{} is not in a git repository", path.display()))?;
+        // These options leave out `GIT_INDEX_FILE` and the like, which name the repository that git
+        // may have started poorgit for. The trust is still what gix found, as none is set.
+        let options = |options: gix::open::Options, _| options.clone_without_trust();
+        let repo: gix::Repository =
+            gix::ThreadSafeRepository::discover_opts(path, Default::default(), options)
+                .with_context(|| format!("{} is not in a git repository", path.display()))?
+                .into();
         let Some(workdir) = repo.workdir() else {
             bail!(
                 "{} is a bare repository, which has no files to show",
@@ -1322,7 +1328,7 @@ impl Repo {
     fn git_with(&self, args: &[impl AsRef<OsStr>], env: &[(&str, &str)]) -> Result<Output> {
         command_log::command(args);
         lock_errors::retrying_output(|| {
-            Command::new(git_program())
+            poorgit_platform::command(git_program())
                 .current_dir(&self.workdir)
                 .args(args)
                 .envs(env.iter().copied())
@@ -1358,7 +1364,7 @@ impl Repo {
         env: &[(&str, &str)],
     ) -> Result<Vec<u8>> {
         command_log::command(args);
-        let mut child = Command::new(git_program())
+        let mut child = poorgit_platform::command(git_program())
             .current_dir(&self.workdir)
             .args(args)
             .envs(env.iter().copied())

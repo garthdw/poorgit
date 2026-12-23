@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gix::bstr::ByteSlice as _;
-use poorgit_platform::pty::{CommandBuilder, ProcessGroup, Pty};
+use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
 
 use crate::history::RefMap;
@@ -738,7 +738,7 @@ impl FastForward {
 impl GitCommand {
     /// The command to run in a pty.
     pub fn pty_command(&self) -> CommandBuilder {
-        let mut command = CommandBuilder::new(git_program());
+        let mut command = pty::command(git_program());
         command.args(&self.args);
         command.cwd(&self.workdir);
         for (name, value) in &self.env {
