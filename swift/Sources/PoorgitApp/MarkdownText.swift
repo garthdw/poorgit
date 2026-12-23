@@ -85,9 +85,6 @@ private struct MarkdownBlock {
             let html = String(text.characters)
             return contents(ofHTML: intent.contains(.blockHTML) ? html.trimmingCharacters(in: .newlines) : html)
         }
-        if intent.contains(.code) {
-            text.swiftUI.backgroundColor = .primary.opacity(0.15)
-        }
         return [.text(text)]
     }
 
@@ -181,7 +178,7 @@ private struct MarkdownBlockView: View {
                 switch content {
                 case .text(let text):
                     if !String(text.characters).isBlank {
-                        Text(text)
+                        InlineText(text: text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 case .image(let url, let alt):
@@ -246,6 +243,89 @@ private struct MarkdownBlockView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 }
+
+/// Text with its inline code shaded. Before macOS 15 the shade has square corners and no padding.
+private struct InlineText: View {
+    private static let padding: CGFloat = 2
+
+    let text: AttributedString
+
+    var body: some View {
+        if #available(macOS 15, *) {
+            spaced.runs.reduce(Text(verbatim: "")) { joined, run in
+                let part = Text(AttributedString(spaced[run.range]))
+                return joined + (run.isCode ? part.customAttribute(InlineCode()) : part)
+            }
+            // Text that can be selected isn't drawn by a `TextRenderer`.
+            .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+                GeometryReader { geometry in
+                    ForEach(Array(layouts.flatMap { shades(of: $0, in: geometry) }.enumerated()), id: \.offset) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(.primary.opacity(0.15))
+                            .frame(width: $1.width, height: $1.height)
+                            .offset(x: $1.minX, y: $1.minY)
+                    }
+                }
+            }
+        } else {
+            Text(shaded)
+        }
+    }
+
+    /// With room for the padding on both sides of each piece of code, made by kerning the character
+    /// before it and its last.
+    private var spaced: AttributedString {
+        var spaced = text
+        for run in text.runs where run.isCode {
+            for end in [run.range.lowerBound, run.range.upperBound] where end > text.startIndex {
+                spaced[text.characters.index(before: end)..<end].swiftUI.kern = Self.padding
+            }
+        }
+        return spaced
+    }
+
+    /// One for each piece of code in a line, which is several runs where its font or style changes.
+    @available(macOS 15, *)
+    private func shades(of text: Text.LayoutKey.AnchoredLayout, in geometry: GeometryProxy) -> [CGRect] {
+        let origin = geometry[text.origin]
+        return text.layout.flatMap { line in
+            var shades: [CGRect] = []
+            var isInCode = false
+            for run in line {
+                let isCode = run[InlineCode.self] != nil
+                if isCode {
+                    let bounds = run.typographicBounds.rect
+                    shades.append(isInCode ? shades.removeLast().union(bounds) : bounds)
+                }
+                isInCode = isCode
+            }
+            // The kerning of the last character is already in the bounds.
+            return shades.map { shade in
+                CGRect(
+                    x: origin.x + shade.minX - Self.padding,
+                    y: origin.y + shade.minY,
+                    width: shade.width + Self.padding,
+                    height: shade.height
+                )
+            }
+        }
+    }
+
+    private var shaded: AttributedString {
+        var shaded = text
+        for run in text.runs where run.isCode {
+            shaded[run.range].swiftUI.backgroundColor = .primary.opacity(0.15)
+        }
+        return shaded
+    }
+}
+
+private extension AttributedString.Runs.Run {
+    var isCode: Bool { self.inlinePresentationIntent?.contains(.code) == true }
+}
+
+@available(macOS 15, *)
+private struct InlineCode: TextAttribute {}
 
 private extension PresentationIntent.TableColumn.Alignment {
     var horizontal: HorizontalAlignment {
