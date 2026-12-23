@@ -27,7 +27,7 @@ Check these and stop if any is missing; the user sets them up, not you:
 1. **Confirm the working tree is clean, on `main`, and pushed** (`git status -sb`), then run the
    checks:
    ```sh
-   cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+   just check && just swift-check
    ```
 
 2. **Find the last release tag and the commits since it:**

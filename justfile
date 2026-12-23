@@ -6,9 +6,7 @@ default:
 
 # Run what CI runs on the code
 check:
-    cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    cargo test --no-fail-fast
+    scripts/check rust
 
 # Format the code
 fmt:
@@ -68,6 +66,10 @@ install:
 # Build poorgit-ffi, generate Swift bindings, and build the SwiftUI app
 swift:
     swift/build.sh
+
+# Build the SwiftUI app and test its bindings, as the pre-push hook does
+swift-check:
+    scripts/check swift
 
 # Build and run the SwiftUI app, such as `just swift-run <repository>`
 swift-run *args:

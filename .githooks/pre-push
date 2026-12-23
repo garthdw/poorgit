@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Runs the checks that the pushed commits need, as CI has no Mac to run them on. A check is skipped
+# when the files it reads are the same as on the remote's `main`, or as when it last passed here.
+# `cargo build` turns this on, through crates/poorgit-git-hooks.
+set -euo pipefail
+
+remote=$1
+
+# Git points these at this repository, and the tests run git in repositories of their own.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
+commits=$(while read -r _ commit _ _; do
+  # A deleted branch has an all-zero commit.
+  [[ ! $commit =~ [^0] ]] || echo "$commit"
+done)
+
+needs() {
+  local base passed
+  passed=$(cat "$(git rev-parse --git-path "checked-$1")" 2>/dev/null || true)
+  for commit in $commits; do
+    base=$(git merge-base "refs/remotes/$remote/main" "$commit" 2>/dev/null || true)
+    for known in $base $passed; do
+      scripts/changed "$1" "$known" "$commit" 2>/dev/null || continue 2
+    done
+    return 0
+  done
+  return 1
+}
+
+checks=
+# First, as it is the quicker to fail. Only a Mac can build the app.
+[ "$(uname)" != Darwin ] || ! needs swift || checks=swift
+! needs rust || checks="$checks rust"
+[ -n "$checks" ] || exit 0
+
+for commit in $commits; do
+  [ "$(git rev-parse "$commit^{commit}")" = "$(git rev-parse HEAD)" ] ||
+    echo "pre-push: checking the files on disk, which aren't at the pushed commit" >&2
+done
+[ -z "$(git status --porcelain)" ] ||
+  echo "pre-push: the checks include uncommitted changes" >&2
+
+for check in $checks; do
+  echo "pre-push: running scripts/check $check; git push --no-verify skips it" >&2
+  scripts/check "$check" </dev/null >&2
+done

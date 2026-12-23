@@ -40,7 +40,7 @@ Ask with the question tool which new capabilities to take on. Implement them aft
 
 ## 4. Verify
 
-- `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`, and `scripts/docs` if docs-kit moved.
+- `just check` and `just swift-check`, and `scripts/docs` if docs-kit moved.
 - `cargo insta review` for snapshots that changed; explain each one from the report.
 - `scripts/bench.sh`, compared with phase 1's run.
 - Run poorgit as the `verify-tui` skill says, through staging, the diff pane and a renderer. Say what couldn't be checked.
