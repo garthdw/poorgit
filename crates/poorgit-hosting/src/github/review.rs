@@ -1,7 +1,7 @@
 //! Reviewing a repository's open pull requests on GitHub. Comments are collected in a pending
 //! review, which only its author sees until it is submitted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -27,7 +27,14 @@ struct Found {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Repository {
+    /// None in an empty repository.
+    default_branch_ref: Option<Branch>,
     pull_requests: Nodes<Node>,
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +222,7 @@ impl Gh {
             &format!(
                 "query($owner: String!, $repo: String!) {{
   repository(owner: $owner, name: $repo) {{
+    defaultBranchRef {{ name }}
     pullRequests(first: 50, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{
         {NODE_FIELDS} id body baseRefName baseRefOid headRefOid mergeable
@@ -227,8 +235,9 @@ impl Gh {
             ),
             &[("owner", &repo.owner), ("repo", &repo.name)],
         )?;
+        let default_branch = found.repository.default_branch_ref.map(|it| it.name);
         let nodes = found.repository.pull_requests.nodes.into_iter();
-        Ok(nodes
+        let mut pull_requests: Vec<_> = nodes
             .map(|node| Reviewable {
                 repo: repo.clone(),
                 id: node.id,
@@ -236,6 +245,7 @@ impl Gh {
                 author: login(node.author),
                 body: node.body,
                 base_ref_name: node.base_ref_name,
+                stacked_on: None,
                 base: node.base_ref_oid,
                 head: node.head_ref_oid,
                 conflicts: match node.mergeable {
@@ -249,7 +259,19 @@ impl Gh {
                     .first()
                     .map_or(0, |review| review.comments.total_count),
             })
-            .collect())
+            .collect();
+        let branches: HashMap<_, _> = pull_requests
+            .iter()
+            .map(|it| &it.summary)
+            .filter(|it| it.head_owner == repo.owner)
+            // One that brings the default branch into a release isn't what the others wait for.
+            .filter(|it| Some(&it.head_ref_name) != default_branch.as_ref())
+            .map(|it| (it.head_ref_name.clone(), it.number))
+            .collect();
+        for pull_request in &mut pull_requests {
+            pull_request.stacked_on = branches.get(&pull_request.base_ref_name).copied();
+        }
+        Ok(pull_requests)
     }
 
     /// The newest 100 threads of `pull_request`, each with its first 100 comments, and its newest
@@ -1011,6 +1033,7 @@ JSON"#,
             author: "contributor".into(),
             body: "Adds it.".into(),
             base_ref_name: "main".into(),
+            stacked_on: None,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(true),
@@ -1031,12 +1054,53 @@ JSON"#,
             author: String::new(),
             body: String::new(),
             base_ref_name: "feature".into(),
+            stacked_on: None,
             head: "other".into(),
             conflicts: None,
             pending: 0,
             ..add_feature.clone()
         };
         assert_eq!(gh.reviewable(&repo)?, [add_feature, draft]);
+        Ok(())
+    }
+
+    #[test]
+    fn finds_which_pull_request_each_is_stacked_on() -> Result<()> {
+        let node = |number: u64, owner: &str, head: &str, base: &str| {
+            format!(
+                r#"{{"id": "PR", "number": {number}, "title": "", "headRefName": "{head}",
+                    "state": "OPEN", "isDraft": false, "url": "", "headRef": null,
+                    "headRepositoryOwner": {{"login": "{owner}"}}, "body": "",
+                    "baseRefName": "{base}", "baseRefOid": "", "headRefOid": "", "author": null,
+                    "mergeable": "MERGEABLE", "reviews": {{"nodes": []}}}}"#
+            )
+        };
+        let nodes = [
+            node(5, "me", "main", "release"),
+            node(4, "me", "top", "bottom"),
+            node(3, "fork", "bottom", "main"),
+            node(2, "me", "bottom", "main"),
+            node(1, "me", "other", "merged"),
+        ];
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(
+            dir.path(),
+            &format!(
+                r#"cat <<'JSON'
+{{"data": {{"repository": {{
+  "defaultBranchRef": {{"name": "main"}}, "pullRequests": {{"nodes": [{}]}}
+}}}}}}
+JSON"#,
+                nodes.join(",")
+            ),
+        )?;
+        let repo = HostedRepo::of_remote("git@github.com:me/repo.git", &BTreeMap::new())?;
+        let found = gh.reviewable(&repo)?;
+        let stacked: Vec<_> = found
+            .iter()
+            .filter_map(|it| Some((it.summary.number, it.stacked_on?)))
+            .collect();
+        assert_eq!(stacked, [(4, 2)]);
         Ok(())
     }
 
@@ -1057,6 +1121,7 @@ JSON"#,
             author: "contributor".into(),
             body: String::new(),
             base_ref_name: "main".into(),
+            stacked_on: None,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(false),

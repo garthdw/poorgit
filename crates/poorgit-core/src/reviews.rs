@@ -25,6 +25,49 @@ pub struct Loaded {
     pub pull_requests: Vec<Reviewable>,
 }
 
+/// `pull_requests` with each stack together, from the lowest up, where the first of it was.
+fn in_stacks(pull_requests: Vec<Reviewable>) -> Vec<Reviewable> {
+    let on = |number| {
+        let pull_requests = pull_requests.iter().enumerate().rev();
+        pull_requests.filter(move |(_, it)| it.stacked_on == Some(number))
+    };
+    let mut order = Vec::new();
+    for (index, pull_request) in pull_requests.iter().enumerate() {
+        let lowest = below(&pull_requests, pull_request).last();
+        let mut next = vec![lowest.unwrap_or((index, pull_request))];
+        while let Some((index, pull_request)) = next.pop() {
+            if !order.contains(&index) {
+                order.push(index);
+                next.extend(on(pull_request.summary.number));
+            }
+        }
+    }
+    let mut pull_requests: Vec<_> = pull_requests.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|index| pull_requests[index].take())
+        .collect()
+}
+
+/// Those of `pull_requests` below `pull_request` in its stack, down to the lowest, each with its
+/// index. Two may each go into the other's branch, so it ends after as many as there are.
+fn below<'a>(
+    pull_requests: &'a [Reviewable],
+    pull_request: &'a Reviewable,
+) -> impl Iterator<Item = (usize, &'a Reviewable)> {
+    let next = |it: &Reviewable| {
+        let number = it.stacked_on?;
+        let mut pull_requests = pull_requests.iter().enumerate();
+        pull_requests.find(|(_, it)| it.summary.number == number)
+    };
+    std::iter::successors(next(pull_request), move |(_, it)| next(it)).take(pull_requests.len())
+}
+
+/// How many of `pull_requests` are below `pull_request` in its stack.
+pub fn stack_depth(pull_requests: &[Reviewable], pull_request: &Reviewable) -> usize {
+    below(pull_requests, pull_request).count()
+}
+
 /// The tips of a pull request's branches, and the remote to fetch them from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Commits {
@@ -45,7 +88,7 @@ pub fn load(
         |forge, base| {
             Ok(Loaded {
                 remote: base.name.clone(),
-                pull_requests: forge.reviewable(&base.repo)?,
+                pull_requests: in_stacks(forge.reviewable(&base.repo)?),
             })
         },
     )
@@ -306,6 +349,7 @@ pub fn place_name(place: &Place) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use poorgit_hosting::pull_request::{PullRequest, State};
     use pretty_assertions::assert_eq;
 
     fn line(path: &str, kind: Kind) -> Shown {
@@ -314,6 +358,62 @@ mod tests {
             kind,
             entity: None,
         }
+    }
+
+    #[test]
+    fn lists_a_stack_together_from_the_lowest_up() -> Result<()> {
+        let pull_requests = |stacks: &[(u64, Option<u64>)]| -> Result<Vec<Reviewable>> {
+            let remote = "git@github.com:me/repo.git";
+            let repo = poorgit_hosting::HostedRepo::of_remote(remote, &BTreeMap::new())?;
+            let pull_request = |&(number, stacked_on)| Reviewable {
+                repo: repo.clone(),
+                id: String::new(),
+                summary: PullRequest {
+                    head_ref_name: String::new(),
+                    head_owner: String::new(),
+                    number,
+                    title: String::new(),
+                    state: State::Open,
+                    checks: None,
+                    url: String::new(),
+                    provider: poorgit_hosting::Provider::GitHub,
+                },
+                author: String::new(),
+                body: String::new(),
+                base_ref_name: String::new(),
+                stacked_on,
+                base: String::new(),
+                head: String::new(),
+                conflicts: None,
+                pending: 0,
+            };
+            Ok(stacks.iter().map(pull_request).collect())
+        };
+        let listed = |stacks: &[(u64, Option<u64>)]| -> Result<Vec<(u64, usize)>> {
+            let listed = in_stacks(pull_requests(stacks)?);
+            Ok(listed
+                .iter()
+                .map(|it| (it.summary.number, stack_depth(&listed, it)))
+                .collect())
+        };
+        assert_eq!(
+            listed(&[
+                (9, None),
+                (3, Some(2)),
+                (8, None),
+                (1, None),
+                (4, Some(1)),
+                (2, Some(1)),
+            ])?,
+            [(9, 0), (1, 0), (4, 1), (2, 1), (3, 2), (8, 0)],
+            "where the one updated last was"
+        );
+        let numbers: Vec<_> = listed(&[(1, Some(2)), (2, Some(1)), (3, None)])?
+            .into_iter()
+            .map(|(number, _)| number)
+            .collect();
+        assert_eq!(numbers.len(), 3, "each once, even of two on each other");
+        Ok(())
     }
 
     #[test]

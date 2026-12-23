@@ -3032,6 +3032,7 @@ mod tests {
             author: "me".into(),
             body: String::new(),
             base_ref_name: "main".into(),
+            stacked_on: None,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(false),
