@@ -3,7 +3,7 @@
 
 use crate::Config;
 use crate::keybindings::Keybinding;
-use poorgit_core::{BranchOp, Checkout, Command, CommitOp, RemoteOp, SyncOp, TagOp};
+use poorgit_core::{BranchOp, Change, Checkout, Command, CommitOp, RemoteOp, SyncOp, TagOp};
 use poorgit_git::Resolution;
 use poorgit_git::command_log::Logged;
 
@@ -183,7 +183,8 @@ impl CommandLog {
 /// no git command that changes anything.
 pub fn action(command: &Command) -> Option<String> {
     let label = match command {
-        Command::Branch(op) | Command::Checkout(Checkout { op, .. }) => match op {
+        Command::Change(Change::Branch(op))
+        | Command::Change(Change::Checkout(Checkout { op, .. })) => match op {
             BranchOp::Checkout(_) | BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) => {
                 "Checkout branch"
             }
@@ -193,20 +194,20 @@ pub fn action(command: &Command) -> Option<String> {
             BranchOp::UnsetUpstream(_) => "Unset branch upstream",
             BranchOp::Delete { .. } => "Delete local branch",
         },
-        Command::Tag(TagOp::Create { message, .. }) if message.is_empty() => {
+        Command::Change(Change::Tag(TagOp::Create { message, .. })) if message.is_empty() => {
             "Create lightweight tag"
         }
-        Command::Tag(TagOp::Create { .. }) => "Create annotated tag",
-        Command::Tag(TagOp::Delete(_)) => "Delete local tag",
-        Command::Remote(op) => match op {
+        Command::Change(Change::Tag(TagOp::Create { .. })) => "Create annotated tag",
+        Command::Change(Change::Tag(TagOp::Delete(_))) => "Delete local tag",
+        Command::Change(Change::Remote(op)) => match op {
             RemoteOp::Add { .. } => "Add remote",
             RemoteOp::Edit { .. } => "Update remote",
             RemoteOp::Remove(_) => "Remove remote",
         },
-        Command::Undo { redo: false, .. } => "Undo",
-        Command::Undo { redo: true, .. } => "Redo",
-        Command::AddWorktree { .. } => "Add worktree",
-        Command::Sync(op) => match op {
+        Command::Change(Change::Undo { redo: false, .. }) => "Undo",
+        Command::Change(Change::Undo { redo: true, .. }) => "Redo",
+        Command::Change(Change::AddWorktree { .. }) => "Add worktree",
+        Command::Change(Change::Sync(op)) => match op {
             SyncOp::Fetch | SyncOp::FetchRemote(_) => "Fetch",
             SyncOp::Pull { .. } => "Pull",
             SyncOp::Push { .. } => "Push",
@@ -216,20 +217,27 @@ pub fn action(command: &Command) -> Option<String> {
             SyncOp::DeleteBranches(_) => "Delete local and remote branch",
         },
         Command::BuildPatch(_) => "Copy patch to clipboard",
-        Command::SetGithubBaseRemote(_) => "Select base repository for pull requests",
+        Command::Change(Change::SetGithubBaseRemote(_)) => {
+            "Select base repository for pull requests"
+        }
         // Lines of a diff, staged or unstaged, as lazygit's staging logs them.
-        Command::Stage(_) | Command::StageEntities { .. } => "Apply patch",
-        Command::StageAll => "Stage all files",
-        Command::Commit(CommitOp::Commit { .. }) | Command::Commit(CommitOp::InEditor) => "Commit",
-        Command::Commit(CommitOp::Amend) => "Amend commit",
-        Command::Commit(CommitOp::RewordHeadInEditor) => "Reword commit",
-        Command::ResolveConflict { resolution, .. } => match resolution {
+        Command::Change(Change::Stage(_)) | Command::Change(Change::StageEntities { .. }) => {
+            "Apply patch"
+        }
+        Command::Change(Change::StageAll) => "Stage all files",
+        Command::Change(Change::Commit(CommitOp::Commit { .. }))
+        | Command::Change(Change::Commit(CommitOp::InEditor)) => "Commit",
+        Command::Change(Change::Commit(CommitOp::Amend)) => "Amend commit",
+        Command::Change(Change::Commit(CommitOp::RewordHeadInEditor)) => "Reword commit",
+        Command::Change(Change::ResolveConflict { resolution, .. }) => match resolution {
             Resolution::Ours | Resolution::Theirs => "Resolve merge conflict",
             Resolution::Keep => "Resolve by keeping file",
             Resolution::Delete => "Resolve by deleting file",
         },
-        Command::WriteFile { .. } | Command::MergeFile { .. } => "Resolve merge conflict",
-        Command::Commit(CommitOp::MergeTool) => "Open merge tool",
+        Command::Change(Change::WriteFile { .. }) | Command::Change(Change::MergeFile { .. }) => {
+            "Resolve merge conflict"
+        }
+        Command::Change(Change::Commit(CommitOp::MergeTool)) => "Open merge tool",
         _ => return None,
     };
     Some(label.to_owned())
@@ -416,11 +424,11 @@ mod tests {
     fn words_actions_as_lazygit_does() {
         let action = |command: Command| action(&command);
         assert_eq!(
-            action(Command::Commit(CommitOp::Commit {
+            action(Command::Change(Change::Commit(CommitOp::Commit {
                 summary: "fix".into(),
                 description: String::new(),
                 skip_hooks: false,
-            }))
+            })))
             .as_deref(),
             Some("Commit")
         );
@@ -449,11 +457,11 @@ mod tests {
             assert_eq!(past_branch.action(), action);
         }
         assert_eq!(
-            action(Command::Tag(TagOp::Create {
+            action(Command::Change(Change::Tag(TagOp::Create {
                 name: "v1".into(),
                 at: None,
                 message: String::new(),
-            }))
+            })))
             .as_deref(),
             Some("Create lightweight tag")
         );
