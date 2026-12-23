@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 
 use crate::pull_request::{
-    DiffLine, Merge, PullRequest, ReviewRequest, Reviewable, Threads, ViewedState,
+    DiffLine, MergeOffer, PullRequest, ReviewRequest, Reviewable, Threads, ViewedState,
 };
 use crate::{HostedRepo, Provider};
 
@@ -55,9 +55,10 @@ pub trait Forge: Send + Sync {
 
     fn review(&self, request: &ReviewRequest) -> Result<()>;
 
-    /// The ways its repository allows to merge `pull_request`, the user's usual one first, each
-    /// with the message suggested for it. Fails with why it can't be merged as it is, if so.
-    fn merges(&self, pull_request: &Reviewable) -> Result<Vec<Merge>>;
+    /// The ways its repository allows to merge `pull_request`, now or once it is ready, each with
+    /// the message suggested for it, or turning off its auto-merge. Fails with why it can't be
+    /// merged as it is, if so.
+    fn merges(&self, pull_request: &Reviewable) -> Result<MergeOffer>;
 
     /// Which files of `pull_request` the user has viewed, by path.
     fn viewed_files(&self, pull_request: &Reviewable) -> Result<BTreeMap<String, ViewedState>>;

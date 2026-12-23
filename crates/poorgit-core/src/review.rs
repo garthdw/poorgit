@@ -363,6 +363,7 @@ mod tests {
             stacked_on: None,
             base: "base".into(),
             conflicts: Some(false),
+            auto_merge: false,
             head: "head".into(),
             pending: 0,
         };

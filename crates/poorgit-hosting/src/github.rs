@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 
 use crate::forge::Forge;
 use crate::pull_request::{
-    Checks, DiffLine, Merge, PullRequest, ReviewRequest, Reviewable, State, Threads, ViewedState,
+    Checks, DiffLine, MergeOffer, PullRequest, ReviewRequest, Reviewable, State, Threads,
+    ViewedState,
 };
 use crate::{HostedRepo, Provider};
 
@@ -378,7 +379,7 @@ impl Forge for Gh {
         Gh::review(self, request)
     }
 
-    fn merges(&self, pull_request: &Reviewable) -> Result<Vec<Merge>> {
+    fn merges(&self, pull_request: &Reviewable) -> Result<MergeOffer> {
         Gh::merges(self, pull_request)
     }
 

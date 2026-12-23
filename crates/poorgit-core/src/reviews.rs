@@ -11,7 +11,7 @@ use poorgit_git::Repo;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    DiffLine, Merge, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState, Threads,
+    DiffLine, MergeOffer, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState, Threads,
     ViewedState,
 };
 
@@ -118,8 +118,8 @@ pub fn review(reviewing: &Mutex<()>, forges: &Forges, request: &ReviewRequest) -
     forges.for_repo(&request.pull_request.repo)?.review(request)
 }
 
-/// The ways to merge `pull_request`, or why it can't be merged as it is.
-pub fn merges(forges: &Forges, pull_request: &Reviewable) -> Result<Vec<Merge>> {
+/// What can be done about merging `pull_request`, or why it can't be merged as it is.
+pub fn merges(forges: &Forges, pull_request: &Reviewable) -> Result<MergeOffer> {
     forges.for_repo(&pull_request.repo)?.merges(pull_request)
 }
 
@@ -385,6 +385,7 @@ mod tests {
                 base: String::new(),
                 head: String::new(),
                 conflicts: None,
+                auto_merge: false,
                 pending: 0,
             };
             Ok(stacks.iter().map(pull_request).collect())

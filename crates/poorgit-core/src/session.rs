@@ -26,7 +26,7 @@ use poorgit_hosting::forge::{Fetched, Forges};
 #[cfg(feature = "pull-requests")]
 use poorgit_hosting::pull_request::{Cache, PullRequest};
 #[cfg(feature = "reviews")]
-use poorgit_hosting::pull_request::{Merge, ReviewRequest, Reviewable, Threads, ViewedState};
+use poorgit_hosting::pull_request::{MergeOffer, ReviewRequest, Reviewable, Threads, ViewedState};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::Consumers;
 use poorgit_renderer::{Update, Values, file_order, speaks_osc1717};
@@ -178,7 +178,7 @@ pub enum Command {
         pull_request: Box<Reviewable>,
         id: String,
     },
-    /// Reads the ways to merge a pull request, answered by `Event::MergesLoaded`.
+    /// Reads what can be done about merging a pull request, answered by `Event::MergesLoaded`.
     #[cfg(feature = "reviews")]
     LoadMerges(Box<Reviewable>),
     /// Sends a comment, reply, review or merge to its forge, answered by `Event::Reviewed`.
@@ -441,11 +441,11 @@ pub enum Event {
     /// A comment of the pending review was deleted, or why it couldn't be.
     #[cfg(feature = "reviews")]
     CommentDeleted(Result<(), String>),
-    /// The ways to merge `pull_request`, or why it can't be merged as it is.
+    /// What can be done about merging `pull_request`, or why it can't be merged as it is.
     #[cfg(feature = "reviews")]
     MergesLoaded {
         pull_request: Box<Reviewable>,
-        merges: Result<Vec<Merge>, String>,
+        merges: Result<MergeOffer, String>,
     },
     /// `request` was sent to its forge, or why it couldn't be.
     #[cfg(feature = "reviews")]
@@ -3021,12 +3021,8 @@ mod tests {
         fn merges(
             &self,
             _pull_request: &poorgit_hosting::pull_request::Reviewable,
-        ) -> Result<Vec<poorgit_hosting::pull_request::Merge>> {
-            Ok(vec![poorgit_hosting::pull_request::Merge {
-                method: poorgit_hosting::pull_request::MergeMethod::Rebase,
-                message: None,
-                stack: None,
-            }])
+        ) -> Result<MergeOffer> {
+            Ok(MergeOffer::Ways(Vec::new()))
         }
 
         fn viewed_files(
@@ -3175,6 +3171,7 @@ mod tests {
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(false),
+            auto_merge: false,
             pending: 1,
         };
         let threads = Threads {
@@ -3227,8 +3224,8 @@ mod tests {
         session.send(Command::LoadMerges(Box::new(pr.clone())));
         assert!(matches!(
             next(&mut events).await?,
-            Event::MergesLoaded { pull_request, merges: Ok(merges) }
-                if *pull_request == pr && merges.len() == 1
+            Event::MergesLoaded { pull_request, merges: Ok(MergeOffer::Ways(_)) }
+                if *pull_request == pr
         ));
 
         session.send(Command::MarkViewed {

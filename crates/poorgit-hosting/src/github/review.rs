@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
-    Comment, DiffLine, Merge, MergeMessage, MergeMethod, Place, Remark, RemarkKind, ReviewChange,
-    ReviewRequest, Reviewable, Stack, Thread, Threads, Verdict, ViewedState,
+    AutoMerge, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer, Place, Remark,
+    RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, Thread, Threads, Verdict,
+    ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
@@ -53,6 +55,8 @@ struct Node {
     base_ref_oid: String,
     head_ref_oid: String,
     mergeable: MergeableState,
+    auto_merge_request: Option<AutoMergeRequest>,
+    stack_auto_merge_request: Option<AutoMergeRequest>,
     author: Option<Login>,
     reviews: Nodes<PendingReview>,
 }
@@ -63,6 +67,18 @@ enum MergeableState {
     Conflicting,
     Mergeable,
     Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoMergeRequest {
+    /// The one it was turned on for: in a stack, those below are covered too.
+    pull_request: Numbered,
+}
+
+#[derive(Deserialize)]
+struct Numbered {
+    number: u64,
 }
 
 #[derive(Deserialize)]
@@ -102,35 +118,47 @@ struct Stacked {
 }
 
 impl GitHubStack {
-    /// Those that merge with `pull_request`, whose stack this is. Fails if one can't be merged.
-    fn merging_with(&self, pull_request: &Reviewable) -> Result<Stack> {
+    /// Those that merge with `pull_request`, whose stack this is, and why GitHub blocks one of
+    /// them for now, if it does. Fails if one can't be merged.
+    fn merging_with(&self, pull_request: &Reviewable) -> Result<(Stack, Option<String>)> {
         let number = pull_request.summary.number;
         let entries = self.entries.iter();
         let below = entries.take_while(|it| it.position < self.position);
-        let below = below.map(
-            |Entry {
-                 pull_request: it, ..
-             }| {
-                let refuse =
-                    |why| format!("#{number} merges with those under it in its stack, and {why}");
-                ensure!(
-                    it.state != "CLOSED",
-                    refuse(format!("#{} is closed", it.number))
-                );
-                ensure_mergeable(
-                    it.number,
-                    &it.base_ref_name,
-                    it.is_draft,
-                    &it.merge_state_status,
-                )
-                .map_err(|error| anyhow!(refuse(error.to_string())))?;
-                Ok(it.number)
-            },
-        );
-        Ok(Stack {
+        let below: Vec<_> = below.map(|it| &it.pull_request).collect();
+        let refuse = |why| format!("#{number} merges with those under it in its stack, and {why}");
+        let mut first_blocked = None;
+        for it in &below {
+            ensure!(
+                it.state != "CLOSED",
+                refuse(format!("#{} is closed", it.number))
+            );
+            let blocked = blocked(
+                it.number,
+                &it.base_ref_name,
+                it.is_draft,
+                &it.merge_state_status,
+            )
+            .map_err(|error| anyhow!(refuse(error.to_string())))?;
+            first_blocked = first_blocked.or(blocked.map(refuse));
+        }
+        let stack = Stack {
             base: self.base.clone(),
-            below: below.collect::<Result<_>>()?,
-        })
+            below: below.iter().map(|it| it.number).collect(),
+        };
+        Ok((stack, first_blocked))
+    }
+
+    /// The numbers of those from the lowest up to pull request `number`.
+    fn up_to(&self, number: u64) -> Vec<u64> {
+        let mut numbers: Vec<_> = self
+            .entries
+            .iter()
+            .map(|it| it.pull_request.number)
+            .collect();
+        if let Some(index) = numbers.iter().position(|it| *it == number) {
+            numbers.truncate(index + 1);
+        }
+        numbers
     }
 }
 
@@ -275,22 +303,28 @@ impl From<ThreadNode> for Thread {
 impl Gh {
     /// The open pull requests into `repo`, the last updated first, as many as 50.
     pub(super) fn reviewable(&self, repo: &HostedRepo) -> Result<Vec<Reviewable>> {
-        let found: Found = self.graphql(
+        let found: Found = self.graphql_of_stacks(
             &repo.web_domain,
-            &format!(
-                "query($owner: String!, $repo: String!) {{
+            "stackAutoMergeRequest: autoMergeRequest(includeStack: true) {
+          pullRequest { number }
+        }",
+            |stack_fields| {
+                format!(
+                    "query($owner: String!, $repo: String!) {{
   repository(owner: $owner, name: $repo) {{
     defaultBranchRef {{ name }}
     pullRequests(first: 50, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{
         {NODE_FIELDS} id body baseRefName baseRefOid headRefOid mergeable
+        autoMergeRequest {{ pullRequest {{ number }} }} {stack_fields}
         author {{ login }}
         reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}
       }}
     }}
   }}
 }}"
-            ),
+                )
+            },
             &[("owner", &repo.owner), ("repo", &repo.name)],
         )?;
         let default_branch = found.repository.default_branch_ref.map(|it| it.name);
@@ -311,6 +345,8 @@ impl Gh {
                     MergeableState::Mergeable => Some(false),
                     MergeableState::Unknown => None,
                 },
+                auto_merge: node.auto_merge_request.is_some()
+                    || node.stack_auto_merge_request.is_some(),
                 pending: node
                     .reviews
                     .nodes
@@ -330,6 +366,27 @@ impl Gh {
             pull_request.stacked_on = branches.get(&pull_request.base_ref_name).copied();
         }
         Ok(pull_requests)
+    }
+
+    /// The answer to the query that `query` makes with `stack_fields`, which ask about the
+    /// auto-merge of a stack, or without them on an older GitHub Enterprise Server, which has none.
+    fn graphql_of_stacks<T: DeserializeOwned>(
+        &self,
+        host: &str,
+        stack_fields: &str,
+        query: impl Fn(&str) -> String,
+        variables: &[(&str, &str)],
+    ) -> Result<T> {
+        match self.graphql(host, &query(stack_fields), variables) {
+            Err(error)
+                if error
+                    .to_string()
+                    .contains("doesn't accept argument 'includeStack'") =>
+            {
+                self.graphql(host, &query(""), variables)
+            }
+            answer => answer,
+        }
     }
 
     /// The newest 100 threads of `pull_request`, each with its first 100 comments, and its newest
@@ -544,13 +601,16 @@ impl Gh {
                 self.submit_review(pull_request, *verdict, summary)
             }
             ReviewChange::Merge(merge) => self.merge(pull_request, merge),
+            ReviewChange::TurnOffAutoMerge(auto_merge) => {
+                self.turn_off_auto_merge(pull_request, auto_merge)
+            }
         }
     }
 
-    /// The ways its repository allows to merge `pull_request`, the user's usual one first. Fails
-    /// if it can't be merged. GitHub lets administrators merge a blocked one through its API, so
-    /// it wouldn't refuse them that.
-    pub(super) fn merges(&self, pull_request: &Reviewable) -> Result<Vec<Merge>> {
+    /// The ways its repository allows to merge `pull_request`, or turning off its auto-merge.
+    /// Fails if it can't be merged. GitHub lets administrators merge a blocked one through its
+    /// API, so it wouldn't refuse them that.
+    pub(super) fn merges(&self, pull_request: &Reviewable) -> Result<MergeOffer> {
         #[derive(Deserialize)]
         struct Data {
             node: Node,
@@ -562,6 +622,14 @@ impl Gh {
             is_draft: bool,
             head_ref_oid: String,
             merge_state_status: String,
+            is_merge_queue_enabled: bool,
+            is_in_merge_queue: bool,
+            auto_merge_request: Option<AutoMergeRequest>,
+            stack_auto_merge_request: Option<AutoMergeRequest>,
+            viewer_can_enable_auto_merge: bool,
+            viewer_can_enable_stack_auto_merge: Option<bool>,
+            viewer_can_disable_auto_merge: bool,
+            viewer_can_disable_stack_auto_merge: Option<bool>,
             merge_headline: String,
             merge_body: String,
             squash_headline: String,
@@ -575,48 +643,111 @@ impl Gh {
             squash_merge_allowed: bool,
             rebase_merge_allowed: bool,
             viewer_default_merge_method: MergeMethod,
+            auto_merge_allowed: bool,
         }
-        let Data { node } = self.graphql(
+        let Data { node } = self.graphql_of_stacks(
             &pull_request.repo.web_domain,
-            "query($id: ID!) {
-  node(id: $id) { ... on PullRequest {
-    state isDraft headRefOid mergeStateStatus
+            "stackAutoMergeRequest: autoMergeRequest(includeStack: true) { pullRequest { number } }
+    viewerCanEnableStackAutoMerge: viewerCanEnableAutoMerge(includeStack: true)
+    viewerCanDisableStackAutoMerge: viewerCanDisableAutoMerge(includeStack: true)",
+            |stack_fields| {
+                format!(
+                    "query($id: ID!) {{
+  node(id: $id) {{ ... on PullRequest {{
+    state isDraft headRefOid mergeStateStatus isMergeQueueEnabled isInMergeQueue
+    autoMergeRequest {{ pullRequest {{ number }} }}
+    viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+    {stack_fields}
     mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
     mergeBody: viewerMergeBodyText(mergeType: MERGE)
     squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
     squashBody: viewerMergeBodyText(mergeType: SQUASH)
-    repository {
+    repository {{
       mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
-    }
-  } }
-}",
+      autoMergeAllowed
+    }}
+  }} }}
+}}"
+                )
+            },
             &[("id", &pull_request.id)],
         )?;
         let number = pull_request.summary.number;
         let base = &pull_request.base_ref_name;
         ensure!(node.state != "MERGED", "#{number} is already merged");
         ensure!(node.state != "CLOSED", "#{number} is closed");
+        if let Some(request) = &node.stack_auto_merge_request {
+            ensure!(
+                node.viewer_can_disable_stack_auto_merge == Some(true),
+                cant_turn_off(number)
+            );
+            let stack = self.stack(pull_request)?;
+            let covers = stack.map_or_else(
+                || vec![number],
+                |stack| stack.up_to(request.pull_request.number),
+            );
+            return Ok(MergeOffer::TurnOffAutoMerge(AutoMerge {
+                covers,
+                is_stack: true,
+            }));
+        }
+        if node.auto_merge_request.is_some() {
+            ensure!(node.viewer_can_disable_auto_merge, cant_turn_off(number));
+            return Ok(MergeOffer::TurnOffAutoMerge(AutoMerge {
+                covers: vec![number],
+                is_stack: false,
+            }));
+        }
         ensure_head(pull_request, &node.head_ref_oid)?;
-        ensure_mergeable(number, base, node.is_draft, &node.merge_state_status)?;
-        let stack = self.stack(pull_request)?;
-        let stack = stack
-            .map(|stack| stack.merging_with(pull_request))
-            .transpose()?;
-        let is_alone = stack.as_ref().is_none_or(|stack| stack.below.is_empty());
+        let blocked = blocked(number, base, node.is_draft, &node.merge_state_status)?;
+        let (stack, blocked) = match self.stack(pull_request)? {
+            None => (None, blocked),
+            Some(stack) => {
+                let (stack, blocked_below) = stack.merging_with(pull_request)?;
+                (Some(stack), blocked.or(blocked_below))
+            }
+        };
+        let has_queue = node.is_merge_queue_enabled;
+        ensure!(
+            !node.is_in_merge_queue,
+            "#{number} is already in the merge queue of {}",
+            stack.as_ref().map_or(base, |stack| &stack.base)
+        );
         let allowed = node.repository;
+        if let Some(blocked) = &blocked {
+            // A merge queue takes it regardless.
+            ensure!(
+                allowed.auto_merge_allowed || has_queue,
+                "{blocked}. Its repository doesn't allow auto-merge"
+            );
+            let can_enable = match &stack {
+                None => node.viewer_can_enable_auto_merge,
+                Some(_) => node.viewer_can_enable_stack_auto_merge == Some(true),
+            };
+            ensure!(
+                can_enable,
+                "{blocked}. It doesn't let you turn on auto-merge"
+            );
+        }
+        let is_alone = stack.as_ref().is_none_or(|stack| stack.below.is_empty());
         let message = |headline, body| is_alone.then_some(MergeMessage { headline, body });
         let mut merges: Vec<_> = [
+            (has_queue, MergeMethod::Queue, None),
             (
-                allowed.merge_commit_allowed,
+                !has_queue && allowed.merge_commit_allowed,
                 MergeMethod::Merge,
                 message(node.merge_headline, node.merge_body),
             ),
             (
-                allowed.squash_merge_allowed,
+                !has_queue && allowed.squash_merge_allowed,
                 MergeMethod::Squash,
                 message(node.squash_headline, node.squash_body),
             ),
-            (allowed.rebase_merge_allowed, MergeMethod::Rebase, None),
+            (
+                !has_queue && allowed.rebase_merge_allowed,
+                MergeMethod::Rebase,
+                None,
+            ),
         ]
         .into_iter()
         .filter(|(is_allowed, ..)| *is_allowed)
@@ -624,10 +755,11 @@ impl Gh {
             method,
             message,
             stack: stack.clone(),
+            when_ready: blocked.is_some(),
         })
         .collect();
         merges.sort_by_key(|merge| merge.method != allowed.viewer_default_merge_method);
-        Ok(merges)
+        Ok(MergeOffer::Ways(merges))
     }
 
     /// The stack that `pull_request` is in, if it is in one.
@@ -684,8 +816,8 @@ impl Gh {
         }))
     }
 
-    /// Merges `pull_request` and those below it in its stack, which GitHub does in the background,
-    /// and waits until it has.
+    /// Merges `pull_request` and those below it in its stack, or adds them to a merge queue, which
+    /// GitHub does in the background, and waits until it has.
     fn merge_stack(&self, pull_request: &Reviewable, merge: &Merge) -> Result<()> {
         const PAUSE: Duration = Duration::from_secs(1);
         #[derive(Deserialize)]
@@ -710,11 +842,14 @@ impl Gh {
         let host = &pull_request.repo.web_domain;
         let number = pull_request.summary.number;
         let path = format!("repos/{owner}/{name}/pulls/{number}/merge-async");
-        let mut fields = vec![
-            format!("sha={}", pull_request.head),
-            format!("merge_method={}", method_name(merge.method)),
-            "merge_action=direct_merge".to_owned(),
-        ];
+        let mut fields = vec![format!("sha={}", pull_request.head)];
+        match method_name(merge.method) {
+            None => fields.push("merge_action=merge_queue".to_owned()),
+            Some(method) => fields.extend([
+                format!("merge_method={method}"),
+                "merge_action=direct_merge".to_owned(),
+            ]),
+        }
         if let Some(MergeMessage { headline, body }) = &merge.message {
             fields.push(format!("commit_title={headline}"));
             fields.push(format!("commit_message={body}"));
@@ -738,39 +873,73 @@ impl Gh {
         }
     }
 
-    /// Merges `pull_request`, unless it isn't at the commit whose diff the user sees.
+    /// Merges `pull_request` as `merge` says, unless it isn't at the commit whose diff the user
+    /// sees.
     fn merge(&self, pull_request: &Reviewable, merge: &Merge) -> Result<()> {
-        if merge.stack.is_some() {
-            return self.merge_stack(pull_request, merge);
-        }
-        let method = method_name(merge.method).to_uppercase();
+        let mutation = match (merge.when_ready, merge.method) {
+            (true, _) => "enablePullRequestAutoMerge",
+            (false, _) if merge.stack.is_some() => return self.merge_stack(pull_request, merge),
+            (false, MergeMethod::Queue) => "enqueuePullRequest",
+            (false, _) => "mergePullRequest",
+        };
         let mut variables = vec![
             ("id", pull_request.id.as_str()),
             ("head", &pull_request.head),
         ];
-        let (declarations, message) = match &merge.message {
-            None => ("", ""),
-            Some(message) => {
-                variables.extend([
-                    ("headline", message.headline.as_str()),
-                    ("body", &message.body),
-                ]);
-                (
-                    ", $headline: String!, $body: String!",
-                    ", commitHeadline: $headline, commitBody: $body",
-                )
-            }
-        };
-        self.graphql::<serde_json::Value>(
+        let mut declarations = String::new();
+        let mut input = String::new();
+        if let Some(method) = method_name(merge.method) {
+            input.push_str(&format!(", mergeMethod: {}", method.to_uppercase()));
+        }
+        if let Some(message) = &merge.message {
+            variables.extend([
+                ("headline", message.headline.as_str()),
+                ("body", &message.body),
+            ]);
+            declarations.push_str(", $headline: String!, $body: String!");
+            input.push_str(", commitHeadline: $headline, commitBody: $body");
+        }
+        // GitHub refuses the auto-merge of one in a stack alone.
+        if merge.stack.is_some() {
+            input.push_str(", includeStack: true");
+        }
+        let result = self.graphql::<serde_json::Value>(
             &pull_request.repo.web_domain,
             &format!(
                 "mutation($id: ID!, $head: GitObjectID!{declarations}) {{
-  mergePullRequest(input: {{
-    pullRequestId: $id, expectedHeadOid: $head, mergeMethod: {method}{message}
+  {mutation}(input: {{
+    pullRequestId: $id, expectedHeadOid: $head{input}
   }}) {{ clientMutationId }}
 }}"
             ),
             &variables,
+        );
+        match result {
+            Err(error) if merge.when_ready && has_become_ready(&error) => self.merge(
+                pull_request,
+                &Merge {
+                    when_ready: false,
+                    ..merge.clone()
+                },
+            ),
+            result => result.map(|_| ()),
+        }
+    }
+
+    fn turn_off_auto_merge(&self, pull_request: &Reviewable, auto_merge: &AutoMerge) -> Result<()> {
+        let include_stack = if auto_merge.is_stack {
+            ", includeStack: true"
+        } else {
+            ""
+        };
+        self.graphql::<serde_json::Value>(
+            &pull_request.repo.web_domain,
+            &format!(
+                "mutation($id: ID!) {{
+  disablePullRequestAutoMerge(input: {{pullRequestId: $id{include_stack}}}) {{ clientMutationId }}
+}}"
+            ),
+            &[("id", &pull_request.id)],
         )?;
         Ok(())
     }
@@ -973,23 +1142,45 @@ impl Gh {
     }
 }
 
-fn method_name(method: MergeMethod) -> &'static str {
+/// GitHub's name for `method`, which it isn't given for a merge queue.
+fn method_name(method: MergeMethod) -> Option<&'static str> {
     match method {
-        MergeMethod::Merge => "merge",
-        MergeMethod::Squash => "squash",
-        MergeMethod::Rebase => "rebase",
+        MergeMethod::Merge => Some("merge"),
+        MergeMethod::Squash => Some("squash"),
+        MergeMethod::Rebase => Some("rebase"),
+        MergeMethod::Queue => None,
     }
 }
 
-fn ensure_mergeable(number: u64, base: &str, is_draft: bool, status: &str) -> Result<()> {
+/// Whether GitHub refused to turn on auto-merge with `error` as nothing is left to wait for.
+fn has_become_ready(error: &anyhow::Error) -> bool {
+    let error = error.to_string();
+    [
+        "is in clean status",
+        "is in unstable status",
+        "is in has_hooks status",
+        // In a stack.
+        "requested pull requests are already mergeable",
+    ]
+    .iter()
+    .any(|refusal| error.contains(refusal))
+}
+
+fn cant_turn_off(number: u64) -> String {
+    format!("GitHub merges #{number} once it is ready, and doesn't let you turn that off")
+}
+
+/// Why GitHub blocks merging pull request `number` for now, if it does. Fails if waiting won't
+/// change that it can't be merged.
+fn blocked(number: u64, base: &str, is_draft: bool, status: &str) -> Result<Option<String>> {
     ensure!(!is_draft, "#{number} is a draft");
     match status {
         "DIRTY" => bail!("#{number} has conflicts with {base}"),
         "BEHIND" => bail!("#{number} has to be brought up to date with {base} first"),
-        "BLOCKED" => bail!(
+        "BLOCKED" => Ok(Some(format!(
             "GitHub blocks merging #{number} until it has the checks and reviews that {base} requires"
-        ),
-        _ => Ok(()),
+        ))),
+        _ => Ok(None),
     }
 }
 
@@ -1034,12 +1225,13 @@ mod tests {
    "headRepositoryOwner": {"login": "contributor"},
    "body": "Adds it.", "baseRefName": "main", "baseRefOid": "base", "headRefOid": "head",
    "author": {"login": "contributor"}, "mergeable": "CONFLICTING",
+   "autoMergeRequest": null, "stackAutoMergeRequest": {"pullRequest": {"number": 3}},
    "reviews": {"nodes": [{"comments": {"totalCount": 3}}]}},
   {"id": "PR_1", "number": 1, "title": "Draft", "headRefName": "draft",
    "state": "OPEN", "isDraft": true, "url": "https://github.com/me/repo/pull/1",
    "headRef": null, "headRepositoryOwner": null,
    "body": "", "baseRefName": "feature", "baseRefOid": "base", "headRefOid": "other", "author": null,
-   "mergeable": "UNKNOWN", "reviews": {"nodes": []}}
+   "mergeable": "UNKNOWN", "autoMergeRequest": null, "reviews": {"nodes": []}}
 ]}}}}
 JSON"#,
         )?;
@@ -1064,6 +1256,7 @@ JSON"#,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(true),
+            auto_merge: true,
             pending: 3,
         };
         let draft = Reviewable {
@@ -1084,6 +1277,7 @@ JSON"#,
             stacked_on: None,
             head: "other".into(),
             conflicts: None,
+            auto_merge: false,
             pending: 0,
             ..add_feature.clone()
         };
@@ -1099,7 +1293,7 @@ JSON"#,
                     "state": "OPEN", "isDraft": false, "url": "", "headRef": null,
                     "headRepositoryOwner": {{"login": "{owner}"}}, "body": "",
                     "baseRefName": "{base}", "baseRefOid": "", "headRefOid": "", "author": null,
-                    "mergeable": "MERGEABLE", "reviews": {{"nodes": []}}}}"#
+                    "mergeable": "MERGEABLE", "autoMergeRequest": null, "reviews": {{"nodes": []}}}}"#
             )
         };
         let nodes = [
@@ -1152,6 +1346,7 @@ JSON"#,
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(false),
+            auto_merge: false,
             pending: 0,
         })
     }
@@ -1262,64 +1457,152 @@ esac"#;
         Ok(())
     }
 
-    #[test]
-    fn offers_the_ways_to_merge_that_the_repository_allows() -> Result<()> {
-        let merges = |state: &str, head: &str, status: &str| -> Result<Vec<Merge>> {
+    /// What `merges` answers for pull request 2 with `fields`, where they differ from those of one
+    /// that can be merged now.
+    fn merges(fields: &[(&str, serde_json::Value)]) -> Result<MergeOffer, String> {
+        let mut node = mergeable();
+        for (field, value) in fields {
+            node[field] = value.clone();
+        }
+        let answer = serde_json::json!({"data": {"node": node}});
+        let offer = || {
             let dir = tempfile::tempdir()?;
-            let gh = fake_gh(
-                dir.path(),
-                &format!(
-                    r#"cat <<'JSON'
-{{"data": {{"node": {{
-  "state": "{state}", "isDraft": false, "headRefOid": "{head}", "mergeStateStatus": "{status}",
-  "mergeHeadline": "Merge pull request #2 from contributor/feature", "mergeBody": "Add feature",
-  "squashHeadline": "Add feature (#2)", "squashBody": "",
-  "repository": {{"mergeCommitAllowed": true, "squashMergeAllowed": false,
-    "rebaseMergeAllowed": true, "viewerDefaultMergeMethod": "REBASE"}}
-}}}}}}
-JSON"#
-                ),
-            )?;
-            gh.merges(&reviewed()?)
+            fake_gh(dir.path(), &format!("cat <<'JSON'\n{answer}\nJSON"))?.merges(&reviewed()?)
         };
+        offer().map_err(|error| error.to_string())
+    }
+
+    fn mergeable() -> serde_json::Value {
+        serde_json::json!({
+            "state": "OPEN", "isDraft": false, "headRefOid": "head", "mergeStateStatus": "CLEAN",
+            "isMergeQueueEnabled": false, "isInMergeQueue": false,
+            "autoMergeRequest": null, "stackAutoMergeRequest": null,
+            "viewerCanEnableAutoMerge": true, "viewerCanEnableStackAutoMerge": false,
+            "viewerCanDisableAutoMerge": true, "viewerCanDisableStackAutoMerge": false,
+            "mergeHeadline": "Merge pull request #2 from contributor/feature",
+            "mergeBody": "Add feature",
+            "squashHeadline": "Add feature (#2)", "squashBody": "",
+            "repository": {"mergeCommitAllowed": true, "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true, "viewerDefaultMergeMethod": "REBASE",
+                "autoMergeAllowed": true}
+        })
+    }
+
+    fn ways(when_ready: bool) -> MergeOffer {
+        MergeOffer::Ways(vec![
+            Merge {
+                method: MergeMethod::Rebase,
+                message: None,
+                stack: None,
+                when_ready,
+            },
+            Merge {
+                method: MergeMethod::Merge,
+                message: Some(MergeMessage {
+                    headline: "Merge pull request #2 from contributor/feature".into(),
+                    body: "Add feature".into(),
+                }),
+                stack: None,
+                when_ready,
+            },
+        ])
+    }
+
+    #[test]
+    fn offers_the_ways_to_merge_that_the_repository_allows() {
         assert_eq!(
-            merges("OPEN", "head", "UNSTABLE")?,
-            [
-                Merge {
-                    method: MergeMethod::Rebase,
-                    message: None,
-                    stack: None,
-                },
-                Merge {
-                    method: MergeMethod::Merge,
-                    message: Some(MergeMessage {
-                        headline: "Merge pull request #2 from contributor/feature".into(),
-                        body: "Add feature".into(),
-                    }),
-                    stack: None,
-                },
-            ]
+            merges(&[("mergeStateStatus", "UNSTABLE".into())]),
+            Ok(ways(false))
         );
-        for (state, head, status, refused) in [
-            ("MERGED", "head", "UNKNOWN", "#2 is already merged"),
+        for (field, value, refused) in [
+            ("state", "MERGED", "#2 is already merged"),
             (
-                "OPEN",
+                "headRefOid",
                 "newer",
-                "CLEAN",
                 "#2 has new commits. Refresh to see them",
             ),
-            ("OPEN", "head", "DIRTY", "#2 has conflicts with main"),
+            ("mergeStateStatus", "DIRTY", "#2 has conflicts with main"),
             (
-                "OPEN",
-                "head",
-                "BLOCKED",
-                "GitHub blocks merging #2 until it has the checks and reviews that main requires",
+                "mergeStateStatus",
+                "BEHIND",
+                "#2 has to be brought up to date with main first",
             ),
         ] {
-            let result = merges(state, head, status).map_err(|error| error.to_string());
-            assert_eq!(result, Err(refused.into()));
+            assert_eq!(merges(&[(field, value.into())]), Err(refused.into()));
         }
-        Ok(())
+    }
+
+    #[test]
+    fn offers_to_merge_a_blocked_pull_request_once_it_is_ready() {
+        let blocked = ("mergeStateStatus", "BLOCKED".into());
+        assert_eq!(merges(std::slice::from_ref(&blocked)), Ok(ways(true)));
+
+        let mut repository = mergeable()["repository"].clone();
+        repository["autoMergeAllowed"] = false.into();
+        for (field, value, why) in [
+            (
+                "repository",
+                repository,
+                "Its repository doesn't allow auto-merge",
+            ),
+            (
+                "viewerCanEnableAutoMerge",
+                false.into(),
+                "It doesn't let you turn on auto-merge",
+            ),
+        ] {
+            assert_eq!(
+                merges(&[blocked.clone(), (field, value)]),
+                Err(format!(
+                    "GitHub blocks merging #2 until it has the checks and reviews that main \
+                     requires. {why}"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_the_way_to_merge_to_a_merge_queue() {
+        let queue = ("isMergeQueueEnabled", true.into());
+        // A queue takes one that isn't ready whatever the repository says of auto-merge.
+        let mut repository = mergeable()["repository"].clone();
+        repository["autoMergeAllowed"] = false.into();
+        for (status, when_ready) in [("CLEAN", false), ("BLOCKED", true)] {
+            assert_eq!(
+                merges(&[
+                    queue.clone(),
+                    ("mergeStateStatus", status.into()),
+                    ("repository", repository.clone()),
+                ]),
+                Ok(MergeOffer::Ways(vec![Merge {
+                    method: MergeMethod::Queue,
+                    message: None,
+                    stack: None,
+                    when_ready,
+                }]))
+            );
+        }
+        assert_eq!(
+            merges(&[queue, ("isInMergeQueue", true.into())]),
+            Err("#2 is already in the merge queue of main".into())
+        );
+    }
+
+    #[test]
+    fn offers_to_turn_off_auto_merge() {
+        let request = serde_json::json!({"pullRequest": {"number": 2}});
+        let on = ("autoMergeRequest", request);
+        assert_eq!(
+            merges(&[on.clone(), ("headRefOid", "newer".into())]),
+            Ok(MergeOffer::TurnOffAutoMerge(AutoMerge {
+                covers: vec![2],
+                is_stack: false,
+            }))
+        );
+        assert_eq!(
+            merges(&[on, ("viewerCanDisableAutoMerge", false.into())]),
+            Err("GitHub merges #2 once it is ready, and doesn't let you turn that off".into())
+        );
     }
 
     #[test]
@@ -1328,10 +1611,18 @@ JSON"#
             headline: "Merge it".into(),
             body: "Why".into(),
         };
-        for (method, message, expected) in [
+        let stack = || {
+            Some(Stack {
+                base: "main".into(),
+                below: vec![1],
+            })
+        };
+        for (method, message, stack, when_ready, expected) in [
             (
                 MergeMethod::Squash,
-                Some(message),
+                Some(message.clone()),
+                None,
+                false,
                 "mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, \
                  mergeMethod: SQUASH, commitHeadline: $headline, commitBody: $body }) id=PR_2 -f \
                  head=head -f headline=Merge it -f body=Why",
@@ -1339,28 +1630,137 @@ JSON"#
             (
                 MergeMethod::Rebase,
                 None,
+                None,
+                false,
                 "mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, \
                  mergeMethod: REBASE }) id=PR_2 -f head=head",
             ),
+            (
+                MergeMethod::Squash,
+                Some(message),
+                None,
+                true,
+                "enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $head, \
+                 mergeMethod: SQUASH, commitHeadline: $headline, commitBody: $body }) id=PR_2 -f \
+                 head=head -f headline=Merge it -f body=Why",
+            ),
+            (
+                MergeMethod::Merge,
+                None,
+                stack(),
+                true,
+                "enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $head, \
+                 mergeMethod: MERGE, includeStack: true }) id=PR_2 -f head=head",
+            ),
+            (
+                MergeMethod::Queue,
+                None,
+                None,
+                true,
+                "enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $head \
+                 }) id=PR_2 -f head=head",
+            ),
+            (
+                MergeMethod::Queue,
+                None,
+                None,
+                false,
+                "enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) \
+                 id=PR_2 -f head=head",
+            ),
         ] {
-            let dir = tempfile::tempdir()?;
-            let gh = reviewing_gh(dir.path(), "head", PENDING, THREAD, 1)?;
-            gh.review(&ReviewRequest {
-                pull_request: reviewed()?,
-                change: ReviewChange::Merge(Merge {
-                    method,
-                    message,
-                    stack: None,
-                }),
-            })?;
-            assert_eq!(changes(dir.path())?, [expected]);
+            let merge = Merge {
+                method,
+                message,
+                stack,
+                when_ready,
+            };
+            assert_eq!(changed(ReviewChange::Merge(merge))?, [expected]);
         }
+        Ok(())
+    }
+
+    /// What `change` to pull request 2 has GitHub change.
+    fn changed(change: ReviewChange) -> Result<Vec<String>> {
+        let dir = tempfile::tempdir()?;
+        let gh = reviewing_gh(dir.path(), "head", PENDING, THREAD, 1)?;
+        gh.review(&ReviewRequest {
+            pull_request: reviewed()?,
+            change,
+        })?;
+        changes(dir.path())
+    }
+
+    #[test]
+    fn turns_off_the_auto_merge_of_all_that_it_covers() -> Result<()> {
+        for (is_stack, include_stack) in [(false, ""), (true, ", includeStack: true")] {
+            let auto_merge = AutoMerge {
+                covers: vec![2],
+                is_stack,
+            };
+            assert_eq!(
+                changed(ReviewChange::TurnOffAutoMerge(auto_merge))?,
+                [format!(
+                    "disablePullRequestAutoMerge(input: {{pullRequestId: $id{include_stack}}}) \
+                     id=PR_2"
+                )]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn merges_one_that_became_ready_while_it_was_asked_about() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let asked = dir.path().join("asked");
+        let gh = fake_gh(
+            dir.path(),
+            &format!(
+                r#"case "$*" in
+  *enablePullRequestAutoMerge*)
+    echo 'gh: Pull request Pull request is in clean status' >&2; exit 1 ;;
+  *mergePullRequest*) echo "$*" > '{}'; echo '{{"data": {{}}}}' ;;
+esac"#,
+                asked.display()
+            ),
+        )?;
+        gh.review(&ReviewRequest {
+            pull_request: reviewed()?,
+            change: ReviewChange::Merge(Merge {
+                method: MergeMethod::Rebase,
+                message: None,
+                stack: None,
+                when_ready: true,
+            }),
+        })?;
+        assert!(asked.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn asks_an_older_server_nothing_of_a_stacks_auto_merge() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(
+            dir.path(),
+            r#"case "$*" in
+  *includeStack*)
+    echo "gh: Field 'autoMergeRequest' doesn't accept argument 'includeStack'" >&2; exit 1 ;;
+  *) echo '{"data": {"repository": {"defaultBranchRef": null, "pullRequests": {"nodes": []}}}}' ;;
+esac"#,
+        )?;
+        assert_eq!(gh.reviewable(&reviewed()?.repo)?, []);
         Ok(())
     }
 
     /// A `gh` for pull request 2, open in a stack on 1 and 3, whose merge has the `answers`, one
     /// after another.
-    fn stacked_gh(dir: &Path, below: &str, answers: &[&str]) -> Result<Gh> {
+    /// `node` is what GitHub says of 2 itself.
+    fn stacked_gh(
+        dir: &Path,
+        node: &serde_json::Value,
+        below: &str,
+        answers: &[&str],
+    ) -> Result<Gh> {
         for (index, answer) in answers.iter().enumerate() {
             std::fs::write(dir.join(format!("answer{index}")), answer)?;
         }
@@ -1379,57 +1779,115 @@ case "$*" in
       {"position": 4, "pullRequest": {"number": 8, "state": "OPEN", "isDraft": true,
         "mergeStateStatus": "DIRTY", "baseRefName": "feature"}}
     ]}}}}}' ;;
-  *) echo '{"data": {"node": {
-    "state": "OPEN", "isDraft": false, "headRefOid": "head", "mergeStateStatus": "CLEAN",
-    "mergeHeadline": "Merge pull request #2 from contributor/feature", "mergeBody": "Add feature",
-    "squashHeadline": "Add feature (#2)", "squashBody": "",
-    "repository": {"mergeCommitAllowed": true, "squashMergeAllowed": false,
-      "rebaseMergeAllowed": false, "viewerDefaultMergeMethod": "MERGE"}}}}' ;;
+  *) echo '{"data": {"node": NODE}}' ;;
 esac"#;
         let script = script
             .replace("DIR", &dir.display().to_string())
-            .replace("BELOW", below);
+            .replace("BELOW", below)
+            .replace("NODE", &node.to_string());
         fake_gh(dir, &script)
     }
 
-    #[test]
-    fn says_what_merges_with_a_pull_request_in_a_stack() -> Result<()> {
-        let merges = |below: &str| -> Result<Vec<Merge>> {
+    /// What `merges` answers for pull request 2, in a stack on 1, which is `below`.
+    fn stacked_merges(node: &serde_json::Value, below: &str) -> Result<MergeOffer, String> {
+        let offer = || {
             let dir = tempfile::tempdir()?;
-            stacked_gh(dir.path(), below, &[])?.merges(&reviewed()?)
+            stacked_gh(dir.path(), node, below, &[])?.merges(&reviewed()?)
         };
+        offer().map_err(|error| error.to_string())
+    }
+
+    /// That of pull request 1, with 2 on it.
+    fn below(state: &str, is_draft: bool, status: &str) -> String {
+        format!(
+            r#"{{"number": 1, "state": "{state}", "isDraft": {is_draft},
+                "mergeStateStatus": "{status}", "baseRefName": "main"}}"#
+        )
+    }
+
+    fn only_merge_commits() -> serde_json::Value {
+        let mut node = mergeable();
+        node["repository"]["rebaseMergeAllowed"] = false.into();
+        node
+    }
+
+    #[test]
+    fn says_what_merges_with_a_pull_request_in_a_stack() {
+        let node = only_merge_commits();
         assert_eq!(
-            merges(
-                r#"{"number": 1, "state": "OPEN", "isDraft": false, "mergeStateStatus": "CLEAN",
-                    "baseRefName": "main"}"#
-            )?,
-            [Merge {
+            stacked_merges(&node, &below("OPEN", false, "CLEAN")),
+            Ok(MergeOffer::Ways(vec![Merge {
                 method: MergeMethod::Merge,
                 message: None,
                 stack: Some(Stack {
                     base: "main".into(),
                     below: vec![1],
                 }),
-            }]
+                when_ready: false,
+            }]))
         );
-        let alone = merges(
-            r#"{"number": 1, "state": "MERGED", "isDraft": false, "mergeStateStatus": "UNKNOWN",
-                "baseRefName": "main"}"#,
-        )?;
+        let alone = stacked_merges(&node, &below("MERGED", false, "UNKNOWN"));
+        assert!(
+            matches!(
+                &alone,
+                Ok(MergeOffer::Ways(ways)) if matches!(
+                    &ways[..],
+                    [Merge { message: Some(_), stack: Some(stack), .. }] if stack.below.is_empty()
+                )
+            ),
+            "{alone:?}"
+        );
         assert_eq!(
-            alone[0].stack.as_ref().map(|it| &it.below[..]),
-            Some(&[][..])
-        );
-        assert!(alone[0].message.is_some());
-        let refused = merges(
-            r#"{"number": 1, "state": "OPEN", "isDraft": true, "mergeStateStatus": "CLEAN",
-                "baseRefName": "main"}"#,
-        );
-        assert_eq!(
-            refused.map_err(|error| error.to_string()),
+            stacked_merges(&node, &below("OPEN", true, "CLEAN")),
             Err("#2 merges with those under it in its stack, and #1 is a draft".into())
         );
-        Ok(())
+    }
+
+    #[test]
+    fn offers_to_merge_a_stack_once_all_of_it_is_ready() {
+        let blocked = below("OPEN", false, "BLOCKED");
+        let mut node = only_merge_commits();
+        node["viewerCanEnableAutoMerge"] = false.into();
+        node["viewerCanEnableStackAutoMerge"] = true.into();
+        assert_eq!(
+            stacked_merges(&node, &blocked),
+            Ok(MergeOffer::Ways(vec![Merge {
+                method: MergeMethod::Merge,
+                message: None,
+                stack: Some(Stack {
+                    base: "main".into(),
+                    below: vec![1],
+                }),
+                when_ready: true,
+            }]))
+        );
+        // As an older server answers, which can't say.
+        node["viewerCanEnableStackAutoMerge"] = serde_json::Value::Null;
+        assert_eq!(
+            stacked_merges(&node, &blocked),
+            Err(
+                "#2 merges with those under it in its stack, and GitHub blocks merging #1 until \
+                 it has the checks and reviews that main requires. It doesn't let you turn on \
+                 auto-merge"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn names_all_that_the_auto_merge_of_a_stack_covers() {
+        let mut node = only_merge_commits();
+        node["viewerCanDisableAutoMerge"] = false.into();
+        node["viewerCanDisableStackAutoMerge"] = true.into();
+        // It is held by the pull request on 2.
+        node["stackAutoMergeRequest"] = serde_json::json!({"pullRequest": {"number": 8}});
+        assert_eq!(
+            stacked_merges(&node, &below("OPEN", false, "BLOCKED")),
+            Ok(MergeOffer::TurnOffAutoMerge(AutoMerge {
+                covers: vec![1, 2, 8],
+                is_stack: true,
+            }))
+        );
     }
 
     #[test]
@@ -1449,7 +1907,7 @@ esac"#;
             r#"{"status": "pending", "details": {"message": "Pending", "uuid": "u1"}}"#;
         let merge = |answers: &[&str]| -> Result<(Result<(), String>, String)> {
             let dir = tempfile::tempdir()?;
-            let gh = stacked_gh(dir.path(), "null", answers)?;
+            let gh = stacked_gh(dir.path(), &mergeable(), "null", answers)?;
             let result = gh.review(&ReviewRequest {
                 pull_request: reviewed()?,
                 change: ReviewChange::Merge(Merge {
@@ -1462,6 +1920,7 @@ esac"#;
                         base: "main".into(),
                         below: vec![],
                     }),
+                    when_ready: false,
                 }),
             });
             let asked = std::fs::read_to_string(dir.path().join("asked"))?;

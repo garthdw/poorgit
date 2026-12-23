@@ -1307,7 +1307,7 @@ fn icon_before(icon: Option<&'static str>, style: Style) -> Vec<Span<'static>> {
 }
 
 /// An open pull request: how far up its stack it is, the branches' mark for one, and its number in the colour of its state,
-/// whether it conflicts, its title and its author, then how many comments the user has yet to submit.
+/// whether it conflicts or merges by itself once it is ready, its title and its author, then how many comments the user has yet to submit.
 fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
     let pull_request = &review.summary;
     let pending = (review.pending > 0).then(|| {
@@ -1338,6 +1338,8 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
     // Before the title, which often leaves no room in the panel for what is after it.
     let conflicts = (review.conflicts == Some(true))
         .then(|| Span::styled("conflicts ", Style::new().fg(app.theme.palette.red)));
+    let auto_merge = (review.auto_merge)
+        .then(|| Span::styled("auto-merge ", Style::new().fg(app.theme.palette.magenta)));
     let about = [
         Span::styled(pull_request.title.clone(), app.theme.default_text),
         Span::styled(
@@ -1349,6 +1351,7 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
         .into_iter()
         .chain(mark)
         .chain(conflicts)
+        .chain(auto_merge)
         .chain(about)
         .chain(pending)
         .collect()
@@ -2707,12 +2710,15 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
             Style::new().fg(color),
         ));
     }
-    if selected.conflicts == Some(true) {
-        by.push(Span::styled(" · ", app.theme.inactive_border));
-        by.push(Span::styled(
-            "Conflicts",
-            Style::new().fg(app.theme.palette.red),
-        ));
+    let palette = &app.theme.palette;
+    for (holds, label, color) in [
+        (selected.conflicts == Some(true), "Conflicts", palette.red),
+        (selected.auto_merge, "Auto-merge", palette.magenta),
+    ] {
+        if holds {
+            by.push(Span::styled(" · ", app.theme.inactive_border));
+            by.push(Span::styled(label, Style::new().fg(color)));
+        }
     }
     let mut body = markdown::rows(&selected.body, width, app.look());
     if body.is_empty() {
@@ -3347,6 +3353,7 @@ mod tests {
             base: "base".into(),
             head: "head".into(),
             conflicts: Some(false),
+            auto_merge: false,
             pending: 2,
         })
     }
@@ -3393,6 +3400,9 @@ mod tests {
         assert_eq!(panel(&app)?, "✓ #7 Add feature contributor 2 pending");
         app.reviews.list.items[0].conflicts = Some(true);
         assert_eq!(panel(&app)?, "✓ #7 conflicts Add feature contributor");
+        app.reviews.list.items[0].conflicts = Some(false);
+        app.reviews.list.items[0].auto_merge = true;
+        assert!(panel(&app)?.starts_with("✓ #7 auto-merge Add feature"));
         Ok(())
     }
 
@@ -3518,15 +3528,16 @@ mod tests {
     }
 
     #[test]
-    fn describes_a_pull_request_as_conflicting_with_the_branch_it_goes_into()
+    fn describes_whether_a_pull_request_conflicts_and_merges_by_itself()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_reviewing()?;
         app.reviews.list.items[0].conflicts = Some(true);
+        app.reviews.list.items[0].auto_merge = true;
         let shown = screen(&app, 120, 40)?;
         assert!(
             shown
                 .iter()
-                .any(|row| row.contains("topic → main · ✓ Passing · Conflicts")),
+                .any(|row| row.contains("topic → main · ✓ Passing · Conflicts · Auto-merge")),
             "{shown:#?}"
         );
         Ok(())

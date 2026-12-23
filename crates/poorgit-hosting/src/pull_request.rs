@@ -84,6 +84,8 @@ pub struct Reviewable {
     /// Whether it can't be merged as both branches changed the same lines: none while its hosting
     /// service works that out, as after a push to either.
     pub conflicts: Option<bool>,
+    /// Whether its hosting service will merge it by itself once it is ready.
+    pub auto_merge: bool,
     /// How many comments the user's pending review of it has.
     pub pending: usize,
 }
@@ -205,19 +207,46 @@ pub enum MergeMethod {
     Merge,
     Squash,
     Rebase,
+    /// That of the merge queue of its branch, which merges it in turn.
+    Queue,
+}
+
+/// What can be done about merging a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOffer {
+    /// Merging it in one of these ways, the user's usual one first.
+    Ways(Vec<Merge>),
+    /// Having it no longer merged by itself.
+    TurnOffAutoMerge(AutoMerge),
+}
+
+/// Pull requests that their hosting service will merge by itself once they are all ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoMerge {
+    /// Their numbers, the lowest in their stack first.
+    pub covers: Vec<u64>,
+    pub is_stack: bool,
 }
 
 /// A way to merge a pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merge {
     pub method: MergeMethod,
-    /// That of the commit it makes: none for a rebase, whose commits keep theirs, or where others
-    /// merge with it, each by a commit of its own.
+    /// That of the commit it makes: none for a rebase, whose commits keep theirs, for a queue,
+    /// which writes its own, or where others merge with it, each by a commit of its own.
     pub message: Option<MergeMessage>,
     pub stack: Option<Stack>,
+    /// Whether it waits for the checks and reviews that the branch requires, rather than being
+    /// done at once.
+    pub when_ready: bool,
 }
 
 impl Merge {
+    /// Whether the pull request is merged once this is done, not some time later.
+    pub fn is_immediate(&self) -> bool {
+        !self.when_ready && self.method != MergeMethod::Queue
+    }
+
     /// The numbers of `pull_request` and those that merge with it, the lowest in its stack first.
     pub fn numbers(&self, pull_request: &Reviewable) -> Vec<u64> {
         let below = self.stack.iter().flat_map(|stack| &stack.below);
@@ -252,7 +281,7 @@ pub struct MergeMessage {
 }
 
 /// A change to a pull request: to the user's pending review of it, which is started if there is
-/// none, or merging it.
+/// none, or merging it now or later.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewRequest {
     pub pull_request: Reviewable,
@@ -276,6 +305,7 @@ pub enum ReviewChange {
         summary: String,
     },
     Merge(Merge),
+    TurnOffAutoMerge(AutoMerge),
 }
 
 /// A local branch's upstream, as its config names it.
