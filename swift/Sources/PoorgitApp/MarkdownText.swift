@@ -1,20 +1,36 @@
 import AppKit
 import SwiftUI
 
-/// Markdown as GitHub shows a pull request's description and comments: each line break is kept,
-/// images are loaded, and of HTML only the images and text show. Text that isn't valid shows as
-/// it is.
+/// Markdown as GitHub shows it: images are loaded, and of HTML only the images and text show. Each
+/// line break is kept in a pull request's description and comments, but not in a file. Text that
+/// isn't valid shows as it is.
 struct MarkdownText: View {
     let text: String
+    /// The folder of the file it is from, which its links and images are relative to.
+    let folder: URL?
 
-    init(_ text: String) {
+    init(_ text: String, folder: URL? = nil) {
         self.text = text
+        self.folder = folder
     }
 
     var body: some View {
-        MarkdownBlocks(blocks: MarkdownBlock.parse(text))
+        MarkdownBlocks(blocks: MarkdownBlock.parse(text, folder: folder))
             .textSelection(.enabled)
+            .environment(\.markdownFolder, folder)
+            .environment(\.openURL, OpenURLAction { url in
+                guard url.isFileURL else { return .systemAction }
+                // Others write these, and opening a file could run it.
+                if let folder, url.isInside(folder) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url.absoluteURL])
+                }
+                return .handled
+            })
     }
+}
+
+private extension EnvironmentValues {
+    @Entry var markdownFolder: URL?
 }
 
 /// A block of Markdown, with the blocks in it or, at the innermost, what it says.
@@ -29,12 +45,12 @@ private struct MarkdownBlock {
     var blocks: [MarkdownBlock] = []
     var contents: [Content] = []
 
-    static func parse(_ text: String) -> [MarkdownBlock] {
+    static func parse(_ text: String, folder: URL?) -> [MarkdownBlock] {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
-        guard let parsed = try? AttributedString(markdown: text, options: options) else {
+        guard let parsed = try? AttributedString(markdown: text, options: options, baseURL: folder) else {
             return [MarkdownBlock(kind: .paragraph, identity: 0, contents: [.text(AttributedString(text))])]
         }
         var blocks: [MarkdownBlock] = []
@@ -42,7 +58,7 @@ private struct MarkdownBlock {
             // HTML outside a paragraph is in no block, and those that are count from 1.
             let path = run.presentationIntent?.components.reversed().map { ($0.kind, $0.identity) }
                 ?? [(.paragraph, -blocks.count)]
-            for content in contents(of: run, in: parsed) {
+            for content in contents(of: run, in: parsed, folder: folder) {
                 add(content, at: path[...], to: &blocks)
             }
         }
@@ -70,7 +86,8 @@ private struct MarkdownBlock {
 
     private static func contents(
         of run: AttributedString.Runs.Run,
-        in parsed: AttributedString
+        in parsed: AttributedString,
+        folder: URL?
     ) -> [Content] {
         var text = AttributedString(parsed[run.range])
         text.presentationIntent = nil
@@ -78,19 +95,25 @@ private struct MarkdownBlock {
             return [.image(url, alt: String(text.characters))]
         }
         let intent = run.inlinePresentationIntent ?? []
+        if folder != nil, intent.contains(.softBreak) {
+            return [.text(" ")]
+        }
         if !intent.isDisjoint(with: [.softBreak, .lineBreak]) {
             return [.text("\n")]
         }
         if !intent.isDisjoint(with: [.inlineHTML, .blockHTML]) {
             let html = String(text.characters)
-            return contents(ofHTML: intent.contains(.blockHTML) ? html.trimmingCharacters(in: .newlines) : html)
+            return contents(
+                ofHTML: intent.contains(.blockHTML) ? html.trimmingCharacters(in: .newlines) : html,
+                folder: folder
+            )
         }
         return [.text(text)]
     }
 
-    private static func contents(ofHTML html: String) -> [Content] {
+    private static func contents(ofHTML html: String, folder: URL?) -> [Content] {
         let images = html.matches(of: #/<img\b[^>]*>/#.ignoresCase()).compactMap { tag -> Content? in
-            guard let source = attribute("src", of: tag.output), let url = URL(string: source) else {
+            guard let source = attribute("src", of: tag.output), let url = URL(string: source, relativeTo: folder) else {
                 return nil
             }
             return .image(url, alt: attribute("alt", of: tag.output) ?? "")
@@ -342,6 +365,7 @@ private extension PresentationIntent.TableColumn.Alignment {
 private struct MarkdownImage: View {
     let url: URL
     let alt: String
+    @Environment(\.markdownFolder) private var folder
     @State private var image: NSImage?
     @State private var hasFailed = false
 
@@ -373,8 +397,8 @@ private struct MarkdownImage: View {
     private func load() async {
         image = Self.loaded.object(forKey: url as NSURL)
         guard image == nil else { return }
-        // Others write these, so one mustn't read a local file or use a plain connection.
-        guard url.scheme == "https",
+        // Others write these, so one mustn't read a file elsewhere or use a plain connection.
+        guard url.scheme == "https" || folder.map(url.isInside) == true,
             let (data, _) = try? await URLSession.shared.data(from: url),
             let read = NSImage(data: data)
         else {

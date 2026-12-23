@@ -56,7 +56,9 @@ struct ContentView: View {
                         )
                     }
                 }
-                if model.selection == nil {
+                if model.selection == nil, let readme = model.readme {
+                    ReadmeView(readme: readme)
+                } else if model.selection == nil {
                     ContentUnavailableView(
                         "Nothing Selected",
                         systemImage: "doc.text.magnifyingglass",

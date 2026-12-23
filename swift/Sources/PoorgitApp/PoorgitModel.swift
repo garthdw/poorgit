@@ -66,6 +66,8 @@ enum Sending: Equatable {
 @MainActor
 final class PoorgitModel {
     var repoPath: String = ""
+    /// Shown while nothing is selected.
+    private(set) var readme: Readme?
     var snapshot: FfiSnapshot?
     private(set) var diffSections: [DiffSection] = []
     var diffTitle: String = ""
@@ -133,6 +135,7 @@ final class PoorgitModel {
 
     func open(repoPath: String) {
         self.repoPath = repoPath
+        self.readme = Readme(repositoryAt: repoPath)
         self.errorMessage = nil
         self.statusMessage = "Opening \(repoPath)…"
         clearDiff()
@@ -171,6 +174,7 @@ final class PoorgitModel {
     }
 
     func refresh() {
+        readme = Readme(repositoryAt: repoPath)
         session?.send(command: .refresh)
         loadPullRequests()
         if let detail = pullRequestDetail {
