@@ -17,7 +17,7 @@ Where git refuses a checkout as it would overwrite changes to tracked files, poo
 
 git overwrites ignored files in the way of a checkout without a word. poorgit gives it `--no-overwrite-ignore`, so that it refuses and nothing is lost between looking and checking out. Only then does it find which files those are (`Repo::losses_checking_out`), to ask, and the answer checks out again with `--overwrite-ignore` if no more would be lost by now. git says everything that is in the way at once, so ignored files are asked about first, then changes to tracked files. Creating a branch from another does the same. Undoing a checkout doesn't ask, but fails with git's error.
 
-Space refuses to check out another local branch while the checked-out one is pulled or fast-forwarded, as lazygit's `notPulling` does.
+Unlike lazygit, whose `notPulling` refuses it, space can check out another local branch while the checked-out one is pulled or fast-forwarded. The checkout [waits](core.md#changes) for the pull.
 
 git refuses to check out a branch another worktree has checked out, so space on one offers to switch to that worktree instead, as lazygit does, or switches without asking with `gui.skipSwitchWorktreeOnCheckoutWarning`.
 

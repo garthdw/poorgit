@@ -344,8 +344,8 @@ impl Queue {
         cancelled
     }
 
-    /// The changes that can't start yet, in the order they will, by `Change::action`.
-    pub(crate) fn waiting(&self) -> Vec<&'static str> {
+    /// The changes that can't start yet, in the order they will.
+    pub(crate) fn waiting(&self) -> Vec<Change> {
         let mut running = self.running.clone();
         running.retain(|lane| !self.made.contains(lane));
         let starting = (self.waiting.front())
@@ -353,7 +353,7 @@ impl Queue {
         self.waiting
             .iter()
             .skip(usize::from(starting))
-            .map(|(_, change)| change.action())
+            .map(|(_, change)| change.clone())
             .collect()
     }
 
@@ -435,6 +435,10 @@ mod tests {
         Some(running)
     }
 
+    fn waiting(queue: &Queue) -> Vec<&'static str> {
+        queue.waiting().iter().map(Change::action).collect()
+    }
+
     /// The lanes of the changes that start one after the other without any finishing.
     fn started(queue: &mut Queue) -> Vec<Lane> {
         std::iter::from_fn(|| start(queue).map(|running| running.lane)).collect()
@@ -476,12 +480,12 @@ mod tests {
     fn names_what_cannot_start_yet() {
         use Lane::{Alone, Local, Remote};
         let mut queue = queue(&[Remote, Local, Alone]);
-        assert_eq!(queue.waiting(), ["Stage all files", "Fast forward branch"]);
+        assert_eq!(waiting(&queue), ["Stage all files", "Fast forward branch"]);
         let remote = start(&mut queue).expect("nothing runs");
-        assert_eq!(queue.waiting(), ["Fast forward branch"]);
+        assert_eq!(waiting(&queue), ["Fast forward branch"]);
         let local = start(&mut queue).expect("only a remote one runs");
         queue.finish(&remote);
-        assert_eq!(queue.waiting(), ["Fast forward branch"]);
+        assert_eq!(waiting(&queue), ["Fast forward branch"]);
         queue.finish(&local);
         assert!(queue.waiting().is_empty());
     }
@@ -491,7 +495,7 @@ mod tests {
         use Lane::{Alone, Local};
         let mut queue = queue(&[Alone, Local]);
         let running = start(&mut queue).expect("nothing runs");
-        assert_eq!(queue.waiting(), ["Stage all files"]);
+        assert_eq!(waiting(&queue), ["Stage all files"]);
         queue.made(&running);
         assert!(queue.waiting().is_empty());
         assert!(start(&mut queue).is_none());
@@ -623,7 +627,7 @@ mod tests {
         let question = queue.hold(&running, "Checkout branch").expect("some wait");
         queue.finish(&running);
         assert!(start(&mut queue).is_none(), "held");
-        assert_eq!(queue.waiting(), ["Amend commit", "Push", "Push"]);
+        assert_eq!(waiting(&queue), ["Amend commit", "Push", "Push"]);
         (queue, question)
     }
 
@@ -633,7 +637,7 @@ mod tests {
         queue.answer(question, checkout("other"));
         let next = queue.start(Branches::default).map(|(_, change)| change);
         assert_eq!(next, Some(checkout("other")));
-        assert_eq!(queue.waiting(), ["Amend commit", "Push", "Push"]);
+        assert_eq!(waiting(&queue), ["Amend commit", "Push", "Push"]);
     }
 
     #[test]

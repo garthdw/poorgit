@@ -15,6 +15,8 @@ pub struct Status {
     items: Vec<Item>,
     /// Whether it shows on its items in place of the footer.
     inline: bool,
+    /// Whether it waits for others before it.
+    queued: bool,
 }
 
 /// An item of a list that a waiting status can show on, as lazygit's `HasUrn`.
@@ -45,7 +47,10 @@ pub enum Kind {
     ErrorToast,
 }
 
-/// How long changes wait before the footer says so, as most start sooner than it could be read.
+/// What shows on an item whose change waits for those before it.
+pub const QUEUED: &str = "Queued";
+
+/// How long changes wait before poorgit says so, as most start sooner than it could be read.
 const QUEUED_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Default)]
@@ -124,11 +129,36 @@ impl Statuses {
             self.queued_at.get_or_insert_with(Instant::now);
         }
         self.queued = waiting;
+        for status in &mut self.list {
+            status.queued = false;
+        }
     }
 
-    /// What has waited long enough by `now` to say so.
+    /// Marks the status with `id` as queued, until the next `queue`.
+    pub fn mark_queued(&mut self, id: u64) {
+        if let Some(status) = self.list.iter_mut().find(|status| status.id == id) {
+            status.queued = true;
+        }
+    }
+
+    /// Marks the newest status with `message` about `items` as queued, until the next `queue`.
+    pub fn mark_queued_on(&mut self, message: &str, items: &[Item]) {
+        let newest = (self.list.iter_mut().rev())
+            .find(|status| !status.queued && status.message == message && status.items == items);
+        if let Some(status) = newest {
+            status.queued = true;
+        }
+    }
+
+    /// Whether changes have waited long enough by `now` to say so.
+    fn has_waited(&self, now: Instant) -> bool {
+        self.queued_at
+            .is_some_and(|since| now.saturating_duration_since(since) >= QUEUED_DELAY)
+    }
+
+    /// What to say has waited by `now`, if anything.
     fn queued(&self, now: Instant) -> Option<String> {
-        if now.saturating_duration_since(self.queued_at?) < QUEUED_DELAY {
+        if !self.has_waited(now) {
             return None;
         }
         let (next, more) = self.queued.split_first()?;
@@ -138,12 +168,25 @@ impl Statuses {
         })
     }
 
-    /// What is under way, shown on `item`.
+    /// What is under way or queued, shown on `item`.
+    #[cfg(test)]
     pub fn on(&self, item: &Item) -> Option<&str> {
         self.list
             .iter()
             .find(|status| status.inline && status.items.contains(item))
             .map(|status| status.message.as_str())
+    }
+
+    /// What to show on `item` at `now`: what is under way, or `QUEUED` if it all waits.
+    pub fn shown_on(&self, item: &Item, now: Instant) -> Option<&str> {
+        let mut on_item =
+            (self.list.iter()).filter(|status| status.inline && status.items.contains(item));
+        let first = on_item.clone().next()?;
+        Some(match on_item.find(|status| !status.queued) {
+            Some(running) => &running.message,
+            None if self.has_waited(now) => QUEUED,
+            None => &first.message,
+        })
     }
 
     /// Whether something is under way, for the spinner to turn.
@@ -160,6 +203,7 @@ impl Statuses {
             kind,
             items,
             inline,
+            queued: false,
         });
         id
     }
@@ -231,6 +275,25 @@ mod tests {
         assert!(statuses.waiting(), "for the spinner on the branch");
         statuses.stop("Pushing");
         assert_eq!(statuses.on(&main), None);
+    }
+
+    #[test]
+    fn shows_on_an_item_that_all_about_it_waits() {
+        let mut statuses = Statuses::default();
+        let main = Item::Branch("main".into());
+        let items = || vec![main.clone()];
+        let pushing = statuses.start_on("Pushing", items(), true);
+        statuses.start_on("Deleting", items(), true);
+        statuses.queue(vec!["Push", "Delete local branch"]);
+        let now = Instant::now();
+        let later = now + QUEUED_DELAY;
+        statuses.mark_queued_on("Deleting", &items());
+        assert_eq!(statuses.shown_on(&main, later), Some("Pushing"));
+        statuses.mark_queued(pushing);
+        assert_eq!(statuses.shown_on(&main, later), Some(QUEUED));
+        assert_eq!(statuses.shown_on(&main, now), Some("Pushing"), "not yet");
+        statuses.queue(Vec::new());
+        assert_eq!(statuses.shown_on(&main, later), Some("Pushing"));
     }
 
     #[test]
