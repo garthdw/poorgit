@@ -28,8 +28,12 @@ pub enum ResetMode {
 /// What lazygit's reset menus do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reset {
-    /// Moves `HEAD` to `to`.
-    To { to: String, mode: ResetMode },
+    /// Moves `HEAD` to `to`, if it is still at the commit `head`, if any.
+    To {
+        to: String,
+        mode: ResetMode,
+        head: Option<String>,
+    },
     /// Discards every change, stashing those in submodules, as lazygit's `ResetAndClean`.
     Everything,
     /// Discards the unstaged changes to tracked files.
@@ -73,7 +77,8 @@ impl Repo {
         let mut discards = DiscardPlan::default();
         let mut losses = Vec::new();
         match reset {
-            Reset::To { to, mode } => {
+            Reset::To { to, mode, head } => {
+                self.check_head_is_still(head.as_deref())?;
                 losses.extend(self.operation_ended_by(*mode));
                 match mode {
                     ResetMode::Soft => {}
@@ -146,7 +151,7 @@ impl Repo {
         // Before a reset, which can put a file where an untracked one was.
         self.carry_out(&plan.discards)?;
         match &plan.reset {
-            Reset::To { to, mode } => self.reset(to, *mode, None),
+            Reset::To { to, mode, .. } => self.reset(to, *mode, None),
             Reset::Everything => {
                 self.reset("HEAD", ResetMode::Hard, None)?;
                 for path in self.modes_in_head(&plan.submodules)?.keys() {
@@ -541,7 +546,14 @@ mod tests {
         ] {
             let (_dir, repo) = repo_after(script)?;
             let to = "refs/tags/old".to_owned();
-            let outcome = outcome(&repo, &Reset::To { to, mode })?;
+            let outcome = outcome(
+                &repo,
+                &Reset::To {
+                    to,
+                    mode,
+                    head: None,
+                },
+            )?;
             assert_eq!(outcome, (losses, left), "{mode:?}");
             assert_eq!(
                 repo.head_hash()?,
@@ -558,7 +570,14 @@ mod tests {
         let to = "HEAD".to_owned();
         let mode = ResetMode::Mixed;
         assert_eq!(
-            outcome(&repo, &Reset::To { to, mode })?,
+            outcome(
+                &repo,
+                &Reset::To {
+                    to,
+                    mode,
+                    head: None
+                }
+            )?,
             (
                 vec![DiscardLoss::Uncommitted(names(&["gone"]))],
                 names(&["?? added"])
@@ -583,7 +602,14 @@ mod tests {
             let to = "HEAD".to_owned();
             let mode = ResetMode::Mixed;
             let before = repo.operation();
-            let (losses, _) = outcome(&repo, &Reset::To { to, mode })?;
+            let (losses, _) = outcome(
+                &repo,
+                &Reset::To {
+                    to,
+                    mode,
+                    head: None,
+                },
+            )?;
             let expected: Vec<DiscardLoss> =
                 ended.map(DiscardLoss::Operation).into_iter().collect();
             assert_eq!(losses, expected, "{command}");
@@ -606,6 +632,7 @@ mod tests {
         let to = |mode| Reset::To {
             to: "HEAD".into(),
             mode,
+            head: None,
         };
         assert_eq!(outcome(&repo, &to(ResetMode::Mixed))?.1, ["?? new"]);
         git(dir.path(), &["add", "."])?;
@@ -629,6 +656,7 @@ mod tests {
         let hard = Reset::To {
             to: "HEAD".into(),
             mode: ResetMode::Hard,
+            head: None,
         };
         git(dir.path(), &["config", "submodule.recurse", "true"])?;
         assert_eq!(outcome(&repo, &hard)?, (vec![], names(&[" M lib"])));

@@ -395,10 +395,11 @@ pub enum Confirmed {
     /// Opens the worktree at the path.
     SwitchWorktree(PathBuf),
     Branch(BranchOp),
-    /// Undoes, or redoes, as `step` says.
+    /// Undoes, or redoes, as `step` says, if `HEAD` is still at commit `head`.
     Undo {
         step: undo::Step,
         redo: bool,
+        head: Option<String>,
     },
     /// Starts a rebase that drops or squashes commits.
     Rebase(RebaseOp),

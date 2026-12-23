@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use gix::bstr::ByteSlice as _;
 use poorgit_platform::shell::quote_for_sh;
 use serde::{Deserialize, Serialize};
@@ -465,6 +465,19 @@ impl Repo {
     pub fn head_hash(&self) -> Result<String> {
         let id = self.head_id()?.context("there are no commits yet")?;
         Ok(id.to_string())
+    }
+
+    /// Fails if `HEAD` has moved from the commit `head`, if any, that something was planned on.
+    pub fn check_head_is_still(&self, head: Option<&str>) -> Result<()> {
+        if head.is_some() {
+            let now = self.head_id()?.map(|id| id.to_string());
+            ensure!(
+                now.as_deref() == head,
+                "HEAD has moved since you chose this, so nothing was done. Look at the commits \
+                 again before you retry."
+            );
+        }
+        Ok(())
     }
 
     /// Commit `hash`'s whole message, with its line breaks as `\n`.
