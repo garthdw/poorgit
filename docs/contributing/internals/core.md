@@ -165,6 +165,10 @@ Dropping a session stops its timers and renders, even one waiting to read more r
 
 `choices` gives the ways to do something that has several: pushing, deleting branches, discarding files, merging, resolving a conflict without markers. Each comes as the change that does it, or as why it can't be chosen, with the likeliest first where the order matters. The frontend words them, gives them keys and asks. The choices only look at what a `Snapshot` has, so one made from an old snapshot can still fail when the change is made.
 
+## Commits that are amended
+
+`amended` says what a commit has become, from git's reflog of `HEAD`, for a frontend that goes on showing one after a refresh: the version of it that is now in the branch, where the marked base of a rebase has gone, and whether a custom patch is still of the same changes. [Commit files](commit-files.md) has when the TUI follows one.
+
 ## Capabilities and optional features
 
 Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`pull-requests`, `reviews`, `agents` and `consumers`, all on by default) and a runtime switch in `config.yml`'s `features` section. `Session::capabilities()` reports which are active, also turning `pull_requests` and `reviews` off when no forge is registered. The `reviews` Cargo feature turns on `pull-requests` too. Commands sent to a disabled subsystem answer with an error event rather than running, but for `FindAgents`, which finds none.

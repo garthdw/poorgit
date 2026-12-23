@@ -2,6 +2,7 @@
 
 #[cfg(feature = "agents")]
 mod agents;
+pub mod amended;
 mod branches;
 mod change_names;
 pub mod choices;

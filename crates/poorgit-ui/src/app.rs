@@ -10,6 +10,7 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     ScreenMode, SplitDiff,
 };
+use poorgit_core::amended::{self, MarkedBase};
 use poorgit_core::choices::{
     self, DeletionChoices, DiscardChoices, LocalDeletion, MergeKind, Nested, PushChoice,
     UnmarkedConflict,
@@ -27,7 +28,7 @@ use poorgit_core::{CommitRules, rules};
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
-use poorgit_git::bstr::{BStr, BString};
+use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
@@ -6536,48 +6537,33 @@ impl App {
         });
     }
 
-    /// The one of `hash` and what it was amended to or from that is among the commits.
-    fn amended_among_commits(&self, hash: &str) -> Option<String> {
-        let versions: Vec<&str> = poorgit_git::amended_versions(&self.reflog.items, hash)
-            .into_iter()
-            .filter(|hash| self.position_of(hash).is_some())
-            .collect();
-        match versions[..] {
-            [hash] => Some(hash.to_owned()),
-            _ => None,
-        }
-    }
-
     /// Marks what the marked base was amended to, or finds whether it is still in the branch where
     /// it isn't among the commits, which may not all be loaded.
     fn follow_marked_base(&mut self) -> Option<Effect> {
-        // Aborting a rebase brings back the commits it has rewritten.
-        if self.operation.is_some() {
-            return None;
-        }
         let marked = self.marked_base.as_ref()?;
-        if self.position_of(marked).is_some() {
-            return None;
-        }
-        match self.amended_among_commits(marked) {
-            Some(hash) => {
+        match amended::marked_base(
+            &self.commits.items,
+            &self.reflog.items,
+            self.operation,
+            marked,
+        ) {
+            MarkedBase::Stays => None,
+            MarkedBase::Became(hash) => {
                 self.marked_base = Some(hash);
                 None
             }
-            None => Some(Effect::Core(Command::CheckMarkedBase(marked.clone()))),
+            MarkedBase::NotListed => Some(Effect::Core(Command::CheckMarkedBase(marked.clone()))),
         }
     }
 
     /// Reads the files of what the commit whose files are shown was amended to, if it is no longer
-    /// among the commits, or of what it was before, if that was undone. Only git's own record of it
-    /// is followed, on the same branch: commits that look alike may be others, and discarding
-    /// changes the one shown.
+    /// among the commits, or of what it was before, if that was undone. It is followed only on the
+    /// same branch, as discarding changes the one shown.
     fn follow_amended_commit(&mut self) -> Option<Effect> {
         let shown = self.commit_files.as_ref()?;
         let branch = self.branch_worked_on();
         let is_followed = shown.can_rebase && branch.is_some() && branch == shown.branch.as_deref();
-        let becomes = self
-            .amended_among_commits(&shown.hash)
+        let becomes = amended::version_among(&self.commits.items, &self.reflog.items, &shown.hash)
             .filter(|hash| is_followed && *hash != shown.hash);
         let shown = self.commit_files.as_mut()?;
         shown.becomes.clone_from(&becomes);
@@ -6619,11 +6605,7 @@ impl App {
             .as_mut()
             .filter(|patch| patch.commit == shown.hash)
         {
-            let is_same = |path: &str| {
-                let path: &BStr = path.into();
-                versions.contains_key(path) && versions.get(path) == shown.versions.get(path)
-            };
-            if patch.files().all(is_same) {
+            if amended::patch_holds(patch, &shown.versions, &versions) {
                 patch.commit.clone_from(&hash);
             } else {
                 self.patch = None;
