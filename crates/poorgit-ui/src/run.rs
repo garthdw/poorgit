@@ -214,11 +214,15 @@ async fn event_loop(
                     resumed = true;
                     runner.run(Effect::Core(Command::Refresh));
                 }
-                Effect::OpenRepo(Opening {
-                    path,
-                    going,
-                    open_on,
-                }) => match Repo::open(&path) {
+                Effect::OpenRepo {
+                    opening:
+                        Opening {
+                            path,
+                            going,
+                            open_on,
+                        },
+                    drop_waiting,
+                } => match Repo::open(&path) {
                     Ok(opened) => {
                         let mut parents = app.parent_repos.clone();
                         match going {
@@ -227,6 +231,9 @@ async fn event_loop(
                                 parents.pop();
                             }
                             Going::Across => {}
+                        }
+                        if drop_waiting {
+                            runner.session.send(Command::DropWaiting);
                         }
                         let name = repo_name(&opened);
                         runner.open(opened, &app.config.git);
@@ -574,7 +581,7 @@ impl Runner {
                 });
             }
             // Run by the event loop, which can hand them the terminal or replace the repository.
-            Effect::RunEditor(_) | Effect::OpenRepo(_) => {}
+            Effect::RunEditor(_) | Effect::OpenRepo { .. } => {}
         }
     }
 }

@@ -61,8 +61,8 @@ use crate::merge_conflicts::MergeView;
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{
-    Chosen, Commit, CommitMessage, Confirmed, Menu, MenuItem, MessageFor, PatchAction, Popup,
-    Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
+    Chosen, Commit, CommitMessage, Confirmed, Leaving, Menu, MenuItem, MessageFor, PatchAction,
+    Popup, Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
 use crate::reviews::{self, Reviews};
 use crate::scrolling;
@@ -924,7 +924,11 @@ pub enum Going {
 pub enum Effect {
     /// Asks the repository's session.
     Core(Command),
-    OpenRepo(Opening),
+    OpenRepo {
+        opening: Opening,
+        /// Whether to drop the changes waiting in this one, once the other has opened.
+        drop_waiting: bool,
+    },
     /// Takes toast `id` away after a while.
     ExpireStatus {
         id: u64,
@@ -1721,11 +1725,11 @@ impl App {
                         vec![self.toast(toast, status::Kind::Toast)]
                     }
                     // As lazygit, a new worktree is switched to.
-                    Ok(()) => vec![Effect::OpenRepo(Opening {
+                    Ok(()) => self.leave(Leaving::Open(Opening {
                         path: path.into(),
                         going: Going::Across,
                         open_on: Some(OpenOn::Worktrees),
-                    })],
+                    })),
                     Err(error) => {
                         self.alert(error);
                         vec![]
@@ -2067,6 +2071,14 @@ impl App {
     fn queue_changed(&mut self, waiting: &[Change]) {
         self.statuses
             .queue(waiting.iter().map(Change::action).collect());
+        if let Some(Popup::Confirm {
+            prompt,
+            then: Confirmed::Leave(_),
+            ..
+        }) = &mut self.popup
+        {
+            *prompt = leaving_prompt(self.statuses.queued_changes());
+        }
         let mut syncing: Vec<_> = self.syncing.iter().collect();
         for change in waiting.iter().rev() {
             match change {
@@ -2098,6 +2110,33 @@ impl App {
                     .mark_queued_on(DELETING, &[Item::Worktree(path.clone())]),
                 _ => {}
             }
+        }
+    }
+
+    /// Leaves the repository, asking first if that would drop changes that wait.
+    fn leave(&mut self, leaving: Leaving) -> Vec<Effect> {
+        let waiting = self.statuses.queued_changes();
+        if !waiting.is_empty() {
+            let title = match leaving {
+                Leaving::Quit => "Quit",
+                Leaving::Open(_) => "Leave repository",
+            };
+            self.open(Popup::Confirm {
+                title: title.into(),
+                prompt: leaving_prompt(waiting),
+                then: Confirmed::Leave(leaving),
+            });
+            return vec![];
+        }
+        match leaving {
+            Leaving::Quit => {
+                self.quit = true;
+                vec![]
+            }
+            Leaving::Open(opening) => vec![Effect::OpenRepo {
+                opening,
+                drop_waiting: false,
+            }],
         }
     }
 
@@ -3809,7 +3848,7 @@ impl App {
             return vec![];
         }
         match action {
-            Action::Quit => self.quit = true,
+            Action::Quit => return self.leave(Leaving::Quit),
             Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
                 if self.main_focused && self.review_page() == Some(reviews::Tab::Comments) =>
             {
@@ -3932,11 +3971,11 @@ impl App {
             // As lazygit, escape in a submodule goes back to the repository it was entered from.
             Action::Return if !self.main_focused => {
                 if let Some(parent) = self.parent_repos.last() {
-                    return vec![Effect::OpenRepo(Opening {
+                    return self.leave(Leaving::Open(Opening {
                         path: parent.clone(),
                         going: Going::Back,
                         open_on: None,
-                    })];
+                    }));
                 }
             }
             Action::Return if self.review_page().is_some() => return self.leave_main(),
@@ -4115,11 +4154,11 @@ impl App {
                     return self.refuse("You are already in the selected worktree");
                 }
                 Some(worktree) => {
-                    return vec![Effect::OpenRepo(Opening {
+                    return self.leave(Leaving::Open(Opening {
                         path: worktree.path.clone(),
                         going: Going::Across,
                         open_on: Some(OpenOn::Worktrees),
-                    })];
+                    }));
                 }
                 None => {}
             },
@@ -4141,11 +4180,11 @@ impl App {
             },
             Action::EnterSubmodule => {
                 if let Some(submodule) = self.submodules.selected() {
-                    return vec![Effect::OpenRepo(Opening {
+                    return self.leave(Leaving::Open(Opening {
                         path: submodule.path.clone(),
                         going: Going::Into,
                         open_on: None,
-                    })];
+                    }));
                 }
             }
             Action::CheckoutReflogCommit => {
@@ -4528,11 +4567,11 @@ impl App {
                 if let Some(worktree) = branch.other_worktree(&self.worktrees.items) {
                     let path = worktree.path.clone();
                     if self.config.gui.skip_switch_worktree_on_checkout_warning {
-                        return vec![Effect::OpenRepo(Opening {
+                        return self.leave(Leaving::Open(Opening {
                             path,
                             going: Going::Across,
                             open_on: Some(OpenOn::LocalBranches),
-                        })];
+                        }));
                     }
                     self.confirm(
                         "Switch to worktree",
@@ -9132,12 +9171,20 @@ impl App {
                 )))]
             }
             Confirmed::Sync(op) => self.sync(op),
+            Confirmed::Leave(Leaving::Quit) => {
+                self.quit = true;
+                vec![Effect::Core(Command::DropWaiting)]
+            }
+            Confirmed::Leave(Leaving::Open(opening)) => vec![Effect::OpenRepo {
+                opening,
+                drop_waiting: true,
+            }],
             Confirmed::Branch(op) => vec![Effect::Core(Command::Change(Change::Branch(op)))],
-            Confirmed::SwitchWorktree(path) => vec![Effect::OpenRepo(Opening {
+            Confirmed::SwitchWorktree(path) => self.leave(Leaving::Open(Opening {
                 path,
                 going: Going::Across,
                 open_on: Some(OpenOn::LocalBranches),
-            })],
+            })),
             Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
             Confirmed::Rebase(op) => self.start_rebase(op),
             Confirmed::RewordInEditor(hash) => self.reword_in_editor(hash),
@@ -12272,6 +12319,19 @@ fn losing_popup(then: Confirmed) -> Popup {
         prompt: format!("{loses} Are you sure?\n\n{lost}"),
         then,
     }
+}
+
+/// Asks whether to leave while the changes of `waiting` are queued.
+fn leaving_prompt(waiting: &[&str]) -> String {
+    if waiting.is_empty() {
+        return "Nothing is queued any more. Do you still want to leave?".into();
+    }
+    let waiting: Vec<_> = waiting.iter().map(|action| format!("- {action}")).collect();
+    format!(
+        "These changes are queued, and won't be made if you leave now. What is already running \
+         will finish. Are you sure?\n\n{}",
+        first_of(&waiting, "\n")
+    )
 }
 
 /// As many of `items` as a popup has room for, and how many more there are.
@@ -17851,11 +17911,14 @@ diff --git a/file1 b/file1
                 && prompt == "This branch is checked out by worktree linked. Do you want to \
                     switch to that worktree?"
         ));
-        let switch = [Effect::OpenRepo(Opening {
-            path: "/code/linked".into(),
-            going: Going::Across,
-            open_on: Some(OpenOn::LocalBranches),
-        })];
+        let switch = [Effect::OpenRepo {
+            opening: Opening {
+                path: "/code/linked".into(),
+                going: Going::Across,
+                open_on: Some(OpenOn::LocalBranches),
+            },
+            drop_waiting: false,
+        }];
         assert_eq!(key(&mut app, "<enter>"), switch);
 
         app.config.gui.skip_switch_worktree_on_checkout_warning = true;
@@ -20532,7 +20595,7 @@ diff --git a/file1 b/file1
             })
         };
         let mut app = app_with_branches();
-        assert!(matches!(app.update(added())[..], [Effect::OpenRepo(_)]));
+        assert!(matches!(app.update(added())[..], [Effect::OpenRepo { .. }]));
         key(&mut app, "n");
         let effects = app.update(added());
         assert!(
@@ -23011,11 +23074,14 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::OpenRepo(Opening {
-                path: "/code/linked".into(),
-                going: Going::Across,
-                open_on: Some(OpenOn::Worktrees)
-            })]
+            [Effect::OpenRepo {
+                opening: Opening {
+                    path: "/code/linked".into(),
+                    going: Going::Across,
+                    open_on: Some(OpenOn::Worktrees)
+                },
+                drop_waiting: false,
+            }]
         );
         let remove = DiscardOp::Worktree("/code/linked".into());
         assert_eq!(key(&mut app, "d"), [discard(remove.clone())]);
@@ -23070,11 +23136,14 @@ diff --git a/file1 b/file1
                 path: "/code/existing".into(),
                 result: Ok(())
             })),
-            [Effect::OpenRepo(Opening {
-                path: "/code/existing".into(),
-                going: Going::Across,
-                open_on: Some(OpenOn::Worktrees)
-            })]
+            [Effect::OpenRepo {
+                opening: Opening {
+                    path: "/code/existing".into(),
+                    going: Going::Across,
+                    open_on: Some(OpenOn::Worktrees)
+                },
+                drop_waiting: false,
+            }]
         );
         key(&mut app, "n");
         type_text(&mut app, "new idea");
@@ -23129,23 +23198,76 @@ diff --git a/file1 b/file1
         assert_eq!(app.files_tab, FilesTab::Submodules);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::OpenRepo(Opening {
-                path: "/code/repo/lib".into(),
-                going: Going::Into,
-                open_on: None
-            })]
+            [Effect::OpenRepo {
+                opening: Opening {
+                    path: "/code/repo/lib".into(),
+                    going: Going::Into,
+                    open_on: None
+                },
+                drop_waiting: false,
+            }]
         );
         let mut inside = App::new("lib".into(), Config::default(), Background::Dark);
         inside.parent_repos = vec!["/code/repo".into()];
         assert_eq!(
             key(&mut inside, "<esc>"),
-            [Effect::OpenRepo(Opening {
-                path: "/code/repo".into(),
-                going: Going::Back,
-                open_on: None
-            })]
+            [Effect::OpenRepo {
+                opening: Opening {
+                    path: "/code/repo".into(),
+                    going: Going::Back,
+                    open_on: None
+                },
+                drop_waiting: false,
+            }]
         );
         assert_eq!(key(&mut app, "<esc>"), [], "nowhere to go back to");
+    }
+
+    #[test]
+    fn asks_before_leaving_changes_that_wait() {
+        let prompt = |app: &App| match &app.popup {
+            Some(Popup::Confirm { prompt, .. }) => Some(prompt.clone()),
+            _ => None,
+        };
+        let queue = |app: &mut App, waiting| {
+            app.update(Message::Core(Event::QueueChanged(waiting)));
+        };
+        let mut app = app_with_worktrees();
+        app.parent_repos = vec!["/code/parent".into()];
+        queue(&mut app, vec![Change::StageAll]);
+
+        assert_eq!(key(&mut app, "q"), []);
+        assert!(!app.quit);
+        assert!(prompt(&app).is_some_and(|prompt| prompt.ends_with("\n\n- Stage all files")));
+        queue(&mut app, vec![]);
+        assert!(prompt(&app).is_some_and(|prompt| prompt.starts_with("Nothing is queued")));
+        queue(&mut app, vec![Change::StageAll]);
+        key(&mut app, "<esc>");
+        assert_eq!(app.popup, None);
+        assert!(!app.quit);
+
+        assert_eq!(key(&mut app, "<esc>"), []);
+        assert_eq!(confirm_title(&app), Some("Leave repository"));
+        key(&mut app, "<esc>");
+        assert_eq!(key(&mut app, "<esc>"), [], "still has where to go back to");
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::OpenRepo {
+                opening: Opening {
+                    path: "/code/parent".into(),
+                    going: Going::Back,
+                    open_on: None,
+                },
+                drop_waiting: true,
+            }]
+        );
+
+        key(&mut app, "q");
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::DropWaiting)]
+        );
+        assert!(app.quit);
     }
 
     #[test]
