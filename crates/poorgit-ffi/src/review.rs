@@ -241,7 +241,14 @@ pub(crate) fn write_comment(
 ) -> Result<Command, String> {
     let (lines, text) = match target {
         FfiCommentTarget::Rows { first, last } => {
-            let rows = first as usize..=last as usize;
+            let mut last = last as usize;
+            // A hunk's header is no line of the file, so its first line says which hunk it is.
+            if let Some([line, ..]) = shown.lines().get(last).map(Vec::as_slice)
+                && matches!(line.kind, Kind::HunkHeader { .. })
+            {
+                last += 1;
+            }
+            let rows = first as usize..=last;
             (FileLines::of(shown.lines_of(rows)), text)
         }
         FfiCommentTarget::Thread { id } => {
@@ -496,6 +503,12 @@ mod tests {
         };
         assert_eq!(files[0].0.side, DiffSide::Unstaged);
         assert_eq!(files[0].1.describe(), "line 2");
+
+        let hunk = FfiCommentTarget::Rows { first: 4, last: 4 };
+        let CommentOn::Changes(files) = write(hunk, &unstaged, None)?.0 else {
+            return Err("not on the working tree's changes".into());
+        };
+        assert_eq!(files[0].1.describe(), "line 1", "the hunk's first");
 
         let (on, _) = write(rows, &review_rendering(), Some(&review))?;
         assert!(matches!(
