@@ -13598,6 +13598,36 @@ pub mod tests {
         );
     }
 
+    #[test]
+    fn stays_at_the_end_of_a_tall_hunk_with_none_after_it() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        let mut diff = String::from("diff --git a/file1 b/file1\n--- a/file1\n+++ b/file1\n");
+        diff.push_str("@@ -1 +1,101 @@\n");
+        diff.push_str(&"+line\n".repeat(100));
+        diff.push_str(" after\n");
+        let diff = text_rows(&diff);
+        let request = render_into(&effects, PaneId::Main);
+        rendered(&mut app, &request, 0, diff.clone(), true);
+        let request = render_into(&key(&mut app, "0"), PaneId::Main);
+        rendered(&mut app, &request, 0, diff, true);
+        let page = app.page(PaneId::Main);
+        let hunk = 4..104;
+
+        app.main.offset = hunk.end - page;
+        key(&mut app, "j");
+        assert_eq!(app.main.offset, hunk.end - page, "at its end");
+        app.main.offset = hunk.end - 1;
+        key(&mut app, "j");
+        assert_eq!(app.main.offset, hunk.end - 1, "scrolled past its end");
+        app.main.offset = 0;
+        key(&mut app, "k");
+        assert_eq!(app.main.offset, 0, "with the header above it in view");
+        app.main.offset = hunk.end;
+        key(&mut app, "j");
+        assert_eq!(app.main.offset, hunk.start, "back to it from out of view");
+        assert_eq!(selected(&app, PaneId::Main), Some((hunk, HUNK)));
+    }
+
     /// `speaking_renderers` showing `forty_hunks` with the main pane focused.
     fn focused_renderers(configure: impl FnOnce(&mut App)) -> App {
         let mut app = speaking_renderers();
