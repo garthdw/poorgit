@@ -799,6 +799,7 @@ impl GitCommand {
                 }
                 None => {
                     pty.kill()?;
+                    pty.close()?;
                     bail!("{} needs credentials to run", self.display());
                 }
             }
