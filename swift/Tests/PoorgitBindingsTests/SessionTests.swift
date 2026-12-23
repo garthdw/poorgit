@@ -17,6 +17,10 @@ struct SessionTests {
         Self.isolated
     }
 
+    private func open(_ path: String, listener: Listener) throws -> CoreSession {
+        try CoreSession.open(repoPath: path, sequenceEditor: nil, isDark: true, listener: listener)
+    }
+
     @Test
     func stagesAndDiffsAFile() async throws {
         let repository = try ScratchRepository()
@@ -24,7 +28,7 @@ struct SessionTests {
         try repository.write("hello\n", to: name)
 
         let (events, listener) = Listener.make()
-        let session = try CoreSession.open(repoPath: repository.path, isDark: true, listener: listener)
+        let session = try open(repository.path, listener: listener)
         session.send(command: .refresh)
         var iterator = events.makeAsyncIterator()
 
@@ -51,7 +55,7 @@ struct SessionTests {
     func reportsACommandThatFails() async throws {
         let repository = try ScratchRepository()
         let (events, listener) = Listener.make()
-        let session = try CoreSession.open(repoPath: repository.path, isDark: true, listener: listener)
+        let session = try open(repository.path, listener: listener)
         var iterator = events.makeAsyncIterator()
 
         session.send(command: .toggleStaged(path: Data("missing".utf8)))
@@ -65,7 +69,7 @@ struct SessionTests {
     func throwsWhenThereIsNoRepository() throws {
         let (_, listener) = Listener.make()
         #expect(throws: FfiError.self) {
-            try CoreSession.open(repoPath: "/nonexistent", isDark: true, listener: listener)
+            try open("/nonexistent", listener: listener)
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Rebasing, merging, cherry-picking, reverting and applying custom patches.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use poorgit_config as config;
@@ -261,11 +261,6 @@ pub fn signs_in_terminal(git: &config::Git, signs: impl FnOnce() -> Result<bool>
     Ok(!git.override_gpg && signs()?)
 }
 
-/// What git runs as the sequence editor: poorgit itself.
-pub fn sequence_editor() -> Result<PathBuf> {
-    std::env::current_exe().context("couldn't find poorgit's executable for git to run")
-}
-
 /// How `branch` would merge into the checked-out one.
 pub fn plan_merge(repo: &Repo, git: &config::Git, branch: &str) -> Result<MergePlan> {
     Ok(MergePlan {
@@ -372,20 +367,24 @@ impl RebaseOp {
 }
 
 /// Does `op`, saying so with `started`, unless it would lose more than is `accepted`, and running
-/// what needs the terminal with `run_in_terminal`.
+/// what needs the terminal with `run_in_terminal`. Git runs `sequence_editor` to change the todos,
+/// as `Settings::sequence_editor`.
 pub fn rebase(
     repo: &Repo,
     git: &config::Git,
+    sequence_editor: Option<&Path>,
     op: &RebaseOp,
     accepted: &[DiscardLoss],
     started: impl FnOnce(),
     run_in_terminal: impl FnOnce(GitCommand) -> Result<(), String>,
 ) -> Result<(), RebaseFailure> {
+    let sequence_editor =
+        || sequence_editor.context("poorgit has no sequence editor to give git for a rebase");
     let start = |stop: &RebaseStop| -> Result<(), RebaseFailure> {
         let base = stop.base.as_deref();
         run_through(
             repo,
-            repo.rebase_command(&sequence_editor()?, base, &stop.edit)?,
+            repo.rebase_command(sequence_editor()?, base, &stop.edit)?,
         )
     };
     let commits = &mut Commits::new(repo, git);
@@ -415,7 +414,7 @@ pub fn rebase(
         RebaseOp::EditBranch => start(&commits.edit_branch()?),
         RebaseOp::Move { hashes, to, .. } => start(&commits.move_to(hashes, to)?),
         RebaseOp::Onto(rebase) => {
-            run_through(repo, repo.rebase_onto_command(&sequence_editor()?, rebase)?)
+            run_through(repo, repo.rebase_onto_command(sequence_editor()?, rebase)?)
         }
         RebaseOp::ChangeTodos(changes) => Ok(repo.change_rebase_todos(changes)?),
         RebaseOp::MoveTodos { targets, by } => Ok(repo.move_rebase_todos(targets, *by)?),
@@ -478,11 +477,19 @@ pub fn rebase(
             let forward = custom_patch_text(patch, &diffs, false)?;
             let reverse = custom_patch_text(patch, &diffs, true)?;
             let op = commits.patch(op, &patch.commit)?;
-            run_patch_steps(repo, op.steps(&patch.commit, forward, reverse))
+            run_patch_steps(
+                repo,
+                sequence_editor,
+                op.steps(&patch.commit, forward, reverse),
+            )
         }
         RebaseOp::DiscardFromCommit { hash, paths } => {
             let stop = commits.stop_at(hash)?;
-            run_patch_steps(repo, Repo::discard_steps(hash, &stop, paths))
+            run_patch_steps(
+                repo,
+                sequence_editor,
+                Repo::discard_steps(hash, &stop, paths),
+            )
         }
         RebaseOp::Resume { stage, steps } => {
             repo.stage_unstaged(stage)
@@ -490,7 +497,7 @@ pub fn rebase(
                     error: error_text(error),
                     left: steps.clone(),
                 })?;
-            run_patch_steps(repo, steps.clone())
+            run_patch_steps(repo, sequence_editor, steps.clone())
         }
         RebaseOp::StageAndContinue { operation, stage } => {
             repo.stage_unstaged(stage)?;
@@ -519,7 +526,7 @@ pub fn rebase(
                 let editor = sequence_editor()?;
                 return ended(
                     repo,
-                    repo.reword_commit(&editor, &stop, summary, description),
+                    repo.reword_commit(editor, &stop, summary, description),
                 );
             }
             let command = repo.reword_head_command(summary, description);
@@ -533,14 +540,14 @@ pub fn rebase(
             let base = commits.base_of(hash)?;
             let reword = TodoEdit::Change(vec![TodoChange::new(hash, TodoCommand::Reword)]);
             let command =
-                repo.rebase_in_editor_command(&sequence_editor()?, base.as_deref(), &reword)?;
+                repo.rebase_in_editor_command(sequence_editor()?, base.as_deref(), &reword)?;
             run_in_terminal(command).map_err(RebaseFailure::Failed)
         }
         RebaseOp::AmendTo(hash) => {
             let base = commits.base_of(hash)?;
             ended(
                 repo,
-                repo.amend_into_commit(&sequence_editor()?, base.as_deref(), hash),
+                repo.amend_into_commit(sequence_editor()?, base.as_deref(), hash),
             )
         }
         RebaseOp::Autosquash(of) => {
@@ -551,7 +558,7 @@ pub fn rebase(
             references,
             changes,
         } => Ok(repo
-            .delete_update_ref_todos_command(&sequence_editor()?, references, changes)?
+            .delete_update_ref_todos_command(sequence_editor()?, references, changes)?
             .run()?),
         RebaseOp::CreateFixup(hash) => {
             let into_branch = commits.fixup_into_branch(hash)?;
@@ -640,7 +647,11 @@ fn move_into_branch(
     })
 }
 
-fn run_patch_steps(repo: &Repo, mut steps: Vec<PatchStep>) -> Result<(), RebaseFailure> {
+fn run_patch_steps<'editor>(
+    repo: &Repo,
+    sequence_editor: impl Fn() -> Result<&'editor Path>,
+    mut steps: Vec<PatchStep>,
+) -> Result<(), RebaseFailure> {
     match repo.run_patch_steps(sequence_editor, &mut steps) {
         Ok(Ran::Done) => Ok(()),
         Ok(Ran::Conflicts) => Err(stopped_for_conflicts(repo, steps)),
@@ -714,7 +725,15 @@ mod tests {
     }
 
     fn run(repo: &Repo, op: &RebaseOp) -> Result<(), RebaseFailure> {
-        rebase(repo, &config::Git::default(), op, &[], || (), no_terminal)
+        rebase(
+            repo,
+            &config::Git::default(),
+            None,
+            op,
+            &[],
+            || (),
+            no_terminal,
+        )
     }
 
     /// A repository whose `file1` each commit writes anew, so that they conflict once one below
@@ -944,6 +963,7 @@ mod tests {
         let rewords_head_in_terminal = rebase(
             &repo,
             &config::Git::default(),
+            None,
             &reword_head,
             &[],
             || (),
@@ -955,7 +975,7 @@ mod tests {
             ..config::Git::default()
         };
         assert_ne!(
-            rebase(&repo, &override_gpg, &reword, &[], || (), no_terminal),
+            rebase(&repo, &override_gpg, None, &reword, &[], || (), no_terminal),
             refused,
             "with git.overrideGpg, git is left to sign it"
         );
@@ -983,7 +1003,15 @@ mod tests {
                 paths: vec!["ignored".into()],
             };
             let git = config::Git::default();
-            let result = rebase(&repo, &git, &op, accepted, || started = true, no_terminal);
+            let result = rebase(
+                &repo,
+                &git,
+                None,
+                &op,
+                accepted,
+                || started = true,
+                no_terminal,
+            );
             (result, started)
         };
         let would_lose = Err(RebaseFailure::WouldLose(losses.clone()));

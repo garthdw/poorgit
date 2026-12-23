@@ -907,6 +907,10 @@ pub struct Settings {
     pub background: config::Background,
     pub tab_width: u16,
     pub wrap_diffs: bool,
+    /// The program git runs as the sequence editor of a rebase: one that hands what follows
+    /// `poorgit_git::EDIT_TODO_ARG` to `poorgit_git::edit_todo_file`. Without it, what needs a
+    /// rebase fails.
+    pub sequence_editor: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -926,6 +930,7 @@ impl Default for Settings {
             background: config::Background::Dark,
             tab_width: 4,
             wrap_diffs: true,
+            sequence_editor: None,
         }
     }
 }
@@ -1002,6 +1007,7 @@ struct Shared {
     background: config::Background,
     tab_width: u16,
     wrap_diffs: bool,
+    sequence_editor: Option<PathBuf>,
     changes: Mutex<Queue>,
     /// What stops the background fetch under way, if any.
     fetching: Mutex<Option<Arc<Stopper>>>,
@@ -1055,6 +1061,7 @@ impl Session {
             background,
             tab_width,
             wrap_diffs,
+            sequence_editor,
         } = settings;
         #[cfg(any(feature = "pull-requests", feature = "reviews"))]
         let has_forges = !forges.is_empty();
@@ -1090,6 +1097,7 @@ impl Session {
             background,
             tab_width,
             wrap_diffs,
+            sequence_editor,
             changes: Mutex::default(),
             fetching: Mutex::default(),
             fetch_ended: Condvar::new(),
@@ -1814,7 +1822,15 @@ impl Shared {
                 let result = resumed.and_then(|resumed| {
                     let run = resumed.as_ref().unwrap_or(&op);
                     let run_in_terminal = |command| self.run_in_terminal(command);
-                    rebase::rebase(repo, &git, run, &accepted, started, run_in_terminal)
+                    rebase::rebase(
+                        repo,
+                        &git,
+                        self.sequence_editor.as_deref(),
+                        run,
+                        &accepted,
+                        started,
+                        run_in_terminal,
+                    )
                 });
                 Event::Rebased { op, result }
             }

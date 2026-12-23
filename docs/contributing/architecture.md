@@ -48,7 +48,7 @@ Everything poorgit does lives in library crates under `crates/`, each owning one
 | --- | --- |
 | `poorgit` | The binary: argument parsing and wiring the crates together. It is also [git's sequence editor](internals/rebase.md#poorgit-as-the-sequence-editor) in a rebase. No logic. |
 | `poorgit-ui` | The ratatui app: state, `update(Message) -> Vec<Effect>`, the view, and the tokio/crossterm run loop. |
-| `poorgit-ffi` | The bridge to the desktop app: the core's commands and events restated for UniFFI, and the state that turns them into rows to draw ([notes](internals/desktop-app.md)). |
+| `poorgit-ffi` | The bridge to the desktop app: the core's commands and events restated for UniFFI, and the state that turns them into rows to draw. It also builds the desktop app's sequence editor ([notes](internals/desktop-app.md)). |
 | `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state, refreshes and fetches it on timers, makes changes to it in the order they are sent, renders diffs, and reads and writes pull requests and reviews ([notes](internals/core.md)). |
 | `poorgit-git` | Repository access: gix reads, git CLI writes. |
 | `poorgit-diff` | What a row of a diff stands for (from records, or by parsing a unified diff), selecting its lines, hunks, change units and entities, and building the patches that stage them. |

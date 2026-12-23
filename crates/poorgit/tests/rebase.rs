@@ -297,7 +297,7 @@ fn deletes_an_update_ref_leaving_its_branch_where_it_was() -> Result<()> {
 fn run_steps(repo: &Repo, steps: &[PatchStep]) -> Result<Vec<PatchStep>> {
     isolate();
     let mut left = steps.to_vec();
-    repo.run_patch_steps(|| Ok(POORGIT.into()), &mut left)?;
+    repo.run_patch_steps(|| Ok(POORGIT.as_ref()), &mut left)?;
     Ok(left)
 }
 
@@ -918,7 +918,7 @@ fn takes_a_patchs_steps_once_a_pick_that_couldnt_be_committed_can_be() -> Result
     let mut run = || {
         rewritten
             .repo
-            .run_patch_steps(|| Ok(POORGIT.into()), &mut steps)
+            .run_patch_steps(|| Ok(POORGIT.as_ref()), &mut steps)
     };
     assert!(run().is_err());
     std::fs::remove_file(hook)?;
@@ -988,7 +988,7 @@ fn move_into_conflicting(resolve: impl Fn(&Rewritten) -> Result<()>) -> Result<R
     let mut run = || {
         rewritten
             .repo
-            .run_patch_steps(|| Ok(POORGIT.into()), &mut steps)
+            .run_patch_steps(|| Ok(POORGIT.as_ref()), &mut steps)
     };
     assert_eq!(run()?, Ran::Conflicts);
     assert!(run().is_err(), "its conflicts aren't resolved");

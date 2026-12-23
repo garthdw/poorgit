@@ -185,7 +185,7 @@ async fn event_loop(
         app.forges.clone(),
         app.background,
         state_path,
-    );
+    )?;
     app.capabilities = runner.session.capabilities();
     let mut events = EventStream::new();
     let mut spinner = tokio::time::interval(view::SPINNER_RATE);
@@ -383,7 +383,9 @@ impl Runner {
         forges: Forges,
         background: Background,
         state_path: Option<PathBuf>,
-    ) -> Self {
+    ) -> Result<Self> {
+        let sequence_editor =
+            std::env::current_exe().context("couldn't find poorgit's executable for git to run")?;
         let settings = Settings {
             git: config.git.clone(),
             refresher: config.refresher.clone(),
@@ -395,10 +397,11 @@ impl Runner {
             background,
             tab_width: config.gui.tab_width,
             wrap_diffs: config.gui.wrap_lines_in_diff_view,
+            sequence_editor: Some(sequence_editor),
         };
         let fetched = FetchTimes::default();
         let os = Arc::new(config.os.clone());
-        Self {
+        Ok(Self {
             commands: repo.commands(),
             session: open_session(repo, settings.clone(), fetched.clone(), &sender, os.clone()),
             settings,
@@ -406,7 +409,7 @@ impl Runner {
             sender,
             os,
             state_path,
-        }
+        })
     }
 
     /// Puts `repo` in place of the repository open, whose late messages are dropped. Its session
@@ -901,7 +904,7 @@ mod tests {
             Forges::default(),
             Background::Dark,
             None,
-        );
+        )?;
         // Holds the session's repository lock until TerminalFinished arrives.
         runner.run(Effect::Core(Command::Change(Change::Commit(
             CommitOp::InEditor,

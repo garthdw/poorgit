@@ -11,7 +11,7 @@ weight: 5
 
 ## Sessions
 
-A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git`, `refresher`, `features` and `agents` sections of `config.yml`, the enabled `Forges`, the pull request cache and render defaults), the process's `FetchTimes` and a callback for its events. The frontend sends it a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
+A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git`, `refresher`, `features` and `agents` sections of `config.yml`, the enabled `Forges`, the pull request cache, render defaults and the program git runs as its [sequence editor](rebase.md#poorgit-as-the-sequence-editor)), the process's `FetchTimes` and a callback for its events. The frontend sends it a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
 
 | Command | Event |
 | --- | --- |
