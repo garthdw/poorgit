@@ -134,6 +134,11 @@ impl Statuses {
         }
     }
 
+    /// The changes that `queue` was last given.
+    pub fn queued_changes(&self) -> &[&'static str] {
+        &self.queued
+    }
+
     /// Marks the status with `id` as queued, until the next `queue`.
     pub fn mark_queued(&mut self, id: u64) {
         if let Some(status) = self.list.iter_mut().find(|status| status.id == id) {

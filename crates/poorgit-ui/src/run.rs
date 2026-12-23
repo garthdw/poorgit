@@ -30,7 +30,7 @@ use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-use crate::app::{App, Effect, Message, Mouse, OfDiff, Panel, Version};
+use crate::app::{App, Effect, Going, Message, Mouse, OfDiff, Opening, Panel, Version};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pictures::Pixels;
@@ -215,14 +215,25 @@ async fn event_loop(
                     runner.run(Effect::Core(Command::Refresh));
                 }
                 Effect::OpenRepo {
-                    path,
-                    return_here,
-                    open_on,
+                    opening:
+                        Opening {
+                            path,
+                            going,
+                            open_on,
+                        },
+                    drop_waiting,
                 } => match Repo::open(&path) {
                     Ok(opened) => {
                         let mut parents = app.parent_repos.clone();
-                        if return_here {
-                            parents.push(runner.commands.workdir().to_owned());
+                        match going {
+                            Going::Into => parents.push(runner.commands.workdir().to_owned()),
+                            Going::Back => {
+                                parents.pop();
+                            }
+                            Going::Across => {}
+                        }
+                        if drop_waiting {
+                            runner.session.send(Command::DropWaiting);
                         }
                         let name = repo_name(&opened);
                         runner.open(opened, &app.config.git);

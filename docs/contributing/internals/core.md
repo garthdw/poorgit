@@ -70,7 +70,7 @@ A change that stops to ask the user something, such as a rejected push, holds ev
 
 `QueueChanged` lists the changes that can't start yet, whenever that list changes. A change counts as waiting only until the one before it is made, though it starts once that one's event is out. So a change sent in answer to an event isn't listed. The TUI's footer shows the first and how many follow, such as `Queued: Push and 2 more`, once they have waited 300 ms. By then, a branch, tag, remote or worktree whose changes all wait shows `Queued` in place of what is under way on it (`Statuses::shown_on`). The TUI refuses only a sync that is the same as the last one sent and still pending, with no other change sent since, as a key pressed twice would send. The desktop app doesn't show it yet.
 
-A pull names the branch it is for, and is refused if another is checked out by the time it runs. The background fetch isn't queued. Quitting waits for every change already sent.
+A pull names the branch it is for, and is refused if another is checked out by the time it runs. The background fetch isn't queued. Closing a session waits for every change already sent, unless `DropWaiting` drops those that haven't started. They get no events, so it is only for a frontend about to close the session. The TUI asks first (`App::leave`) when it quits or opens another repository or worktree while changes wait, and sends it if the user goes on.
 
 Every change starts with `Started`, but for a `Commit` with `RewordInEditor`, whose rebase has said so already. One that may stop to ask, or says which of two things it does, sends it only once it knows, as the table says.
 

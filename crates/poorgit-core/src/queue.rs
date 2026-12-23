@@ -388,6 +388,12 @@ impl Queue {
         self.waiting.push_front((Lane::of(&change), change));
     }
 
+    /// Forgets the changes that haven't started.
+    pub(crate) fn drop_waiting(&mut self) {
+        self.waiting.clear();
+        self.asking.clear();
+    }
+
     /// Lets those waiting go on without the change that asked `question`, but for those that
     /// depend on it, which it takes out.
     pub(crate) fn decline(&mut self, question: u64) -> Option<Cancelled> {

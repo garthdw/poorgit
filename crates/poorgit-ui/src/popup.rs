@@ -19,7 +19,7 @@ use poorgit_hosting::pull_request::{
     Comment, Merge, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
 };
 
-use crate::app::{Action, CommentOn, PatchToggle};
+use crate::app::{Action, CommentOn, Opening, PatchToggle};
 use crate::consumers::ConsumersPopup;
 use crate::list::Listed;
 use crate::pane;
@@ -358,6 +358,13 @@ pub enum Prompted {
     },
 }
 
+/// What to leave the repository for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leaving {
+    Quit,
+    Open(Opening),
+}
+
 /// What confirming a `Popup::Confirm` goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmed {
@@ -383,6 +390,8 @@ pub enum Confirmed {
     },
     RemoveRemote(String),
     Sync(SyncOp),
+    /// Leaves the repository, dropping the changes that wait.
+    Leave(Leaving),
     /// Opens the worktree at the path.
     SwitchWorktree(PathBuf),
     Branch(BranchOp),

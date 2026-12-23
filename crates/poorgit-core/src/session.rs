@@ -69,6 +69,9 @@ pub enum Command {
         question: u64,
         change: Option<Change>,
     },
+    /// Drops the changes that haven't started, as the user leaves the repository. They get no
+    /// events.
+    DropWaiting,
     /// Reads the commits `of` a branch or tag, the first `limit` of them unless it is `None`,
     /// answered by `Event::BranchCommitsLoaded`, which gives back `reload`: whether the frontend
     /// is reading them again to refresh what it shows.
@@ -1093,6 +1096,7 @@ impl Session {
             }
             Command::Change(change) => self.shared.enqueue(change),
             Command::Answer { question, change } => self.shared.answer(question, change),
+            Command::DropWaiting => self.shared.update_queue(Queue::drop_waiting),
             Command::LoadBranchCommits { of, limit, reload } => {
                 self.shared.run(move |shared, repo| {
                     let result = branches::read_commits(repo, &shared.git(), &of, limit);
@@ -3483,8 +3487,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn quits_once_the_changes_sent_are_made() -> Result<()> {
+    /// The tags made of two sent while everything is being staged, once the session is closed, by
+    /// `leave` first.
+    fn tags_made_once_left(leave: impl FnOnce(&Session)) -> Result<String> {
         let dir = repo_with_commits(1)?;
         let runtime = tokio::runtime::Runtime::new()?;
         let (started, has_started) = std::sync::mpsc::channel();
@@ -3503,9 +3508,24 @@ mod tests {
             anyhow::Ok((session, events))
         })?;
         has_started.recv_timeout(Duration::from_secs(60))?;
+        leave(&session);
         drop(session);
         drop(runtime);
-        assert_eq!(git(dir.path(), &["tag"])?, "v1\nv2\n");
+        git(dir.path(), &["tag"])
+    }
+
+    #[test]
+    fn quits_once_the_changes_sent_are_made() -> Result<()> {
+        assert_eq!(tags_made_once_left(|_| {})?, "v1\nv2\n");
+        Ok(())
+    }
+
+    #[test]
+    fn quits_without_the_changes_dropped() -> Result<()> {
+        assert_eq!(
+            tags_made_once_left(|session| session.send(Command::DropWaiting))?,
+            ""
+        );
         Ok(())
     }
 
