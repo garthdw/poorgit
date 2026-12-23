@@ -23,6 +23,8 @@ Nor does git put markers in a file both sides changed but that it doesn't merge 
 
 Of a submodule's conflict, the menu stages the commit checked out in it.
 
+`ConflictPicker`, in `poorgit-core`, holds the file's conflicts, the hunk selected and what each pick replaced, for any frontend. `MergeView` adds where the TUI has scrolled to.
+
 ## Only the conflicted files
 
 When a refresh first finds files with conflicts, the files panel shows only those, saying "(only conflicting)" on its top border, as lazygit's `DisplayConflicted` filter does. The desktop app's sidebar does the same, with a line above the files, and turns off Stage All, which would also stage the files left out and those still in conflict. A file whose conflicts are resolved stays shown, so that its diff can be checked while the others are worked on, and the filter goes once no file has conflicts. The file tree does this in `FileTree::refresh`. It keeps every file (`FileTree::files`); the filter only leaves some out of its rows.

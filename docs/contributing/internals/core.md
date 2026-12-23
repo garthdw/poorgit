@@ -94,7 +94,7 @@ Two types hold what a frontend needs to comment on a diff, so that it only draws
 - `Selection::lines` gives the diff lines selected. `SelectedLines::of` and `EntityStaging::of` turn them into what `Command::Stage`, `Command::StageEntities` and `DiscardOp::Lines` take.
 - After staging, the selected lines are gone from the diff. `change_ordinal` gives their place among the changes beforehand, and `at_change` selects the change that has taken it.
 
-Each frontend scrolls to the selection itself.
+Each frontend scrolls to the selection itself. [Resolving conflicts](conflicts.md#the-merge-conflicts-view) has a shared `ConflictPicker` in the same way.
 
 ## Trees of files
 
