@@ -383,8 +383,8 @@ impl Change {
 /// Changes that will not be made, as one before them failed or was declined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cancelled {
-    /// The one that failed, by `Change::action`.
-    pub after: &'static str,
+    /// The one that failed, by `Change::name`.
+    pub after: String,
     pub changes: Vec<Change>,
 }
 
@@ -397,7 +397,7 @@ impl Cancelled {
         );
         for change in &self.changes {
             message.push_str("\n- ");
-            message.push_str(change.action());
+            message.push_str(&change.name());
         }
         message
     }
@@ -1608,13 +1608,13 @@ impl Shared {
     /// on it are cancelled first, as what the frontend sends once it knows doesn't. If it asks
     /// something, those waiting are held instead.
     fn make(self: &Arc<Self>, running: &Running, change: Change) {
-        let after = change.action();
+        let after = change.name();
         let made = catch_unwind(AssertUnwindSafe(|| self.change(change)));
         let asks = made.as_ref().is_ok_and(Event::is_question);
         let failed = made.as_ref().map_or(true, Event::is_failure);
         let (question, changes) = self.update_queue(|queue| {
             queue.made(running);
-            let question = asks.then(|| queue.hold(running, after)).flatten();
+            let question = asks.then(|| queue.hold(running, after.clone())).flatten();
             let cancels = failed && question.is_none();
             let changes = cancels.then(|| queue.cancel_after(running));
             (question, changes.unwrap_or_default())
@@ -3478,7 +3478,7 @@ mod tests {
         }))
     }
 
-    /// What answered or cancelled each change until `count` are, by `Change::action`, those
+    /// What answered or cancelled each change until `count` are, by `Change::name`, those
     /// cancelled together in one.
     async fn outcomes(events: &mut UnboundedReceiver<Event>, count: usize) -> Result<Vec<String>> {
         let mut outcomes = Vec::new();
@@ -3487,8 +3487,8 @@ mod tests {
             let event = next(events).await?;
             if let Event::Cancelled(Cancelled { after, changes }) = &event {
                 seen += changes.len();
-                let actions: Vec<_> = changes.iter().map(Change::action).collect();
-                outcomes.push(format!("{after} cancelled {}", actions.join(", ")));
+                let names: Vec<_> = changes.iter().map(Change::name).collect();
+                outcomes.push(format!("{after} cancelled {}", names.join(", ")));
             } else if event.changed_repository() {
                 seen += 1;
                 let went = if event.is_failure() { "failed" } else { "done" };
@@ -3512,7 +3512,12 @@ mod tests {
 
         assert_eq!(
             outcomes(&mut events, 4).await?,
-            ["done", "failed", "Commit cancelled Push", "done"]
+            [
+                "done",
+                "failed",
+                "Commit \"with nothing staged\" cancelled Push main",
+                "done"
+            ]
         );
         let pushed = git(remote.path(), &["branch", "--list", "other"])?;
         assert_eq!(pushed.trim(), "other");
@@ -3537,7 +3542,11 @@ mod tests {
 
         assert_eq!(
             outcomes(&mut events, 3).await?,
-            ["done", "failed", "Create branch cancelled Commit"]
+            [
+                "done",
+                "failed",
+                "Create branch other cancelled Commit \"on the other branch\""
+            ]
         );
         let subject = git(dir.path(), &["log", "-1", "--format=%s"])?;
         assert_eq!(subject.trim(), "new");
@@ -3617,7 +3626,10 @@ mod tests {
         });
         assert_eq!(
             outcomes(&mut events, 2).await?,
-            ["Checkout branch cancelled Commit", "done"]
+            [
+                "Checkout branch other cancelled Commit \"meant for the other branch\"",
+                "done"
+            ]
         );
         assert_eq!(git(dir.path(), &["rev-parse", "main"])?, main);
         assert_eq!(git(dir.path(), &["tag"])?, "first\nv1\n");

@@ -58,7 +58,7 @@ pub struct Statuses {
     list: Vec<Status>,
     next_id: u64,
     /// The changes that wait for those before them, the next first.
-    queued: Vec<&'static str>,
+    queued: Vec<String>,
     /// When changes last began to wait.
     queued_at: Option<Instant>,
 }
@@ -122,7 +122,7 @@ impl Statuses {
     }
 
     /// Takes in which changes `wait` for those before them, the next first.
-    pub fn queue(&mut self, waiting: Vec<&'static str>) {
+    pub fn queue(&mut self, waiting: Vec<String>) {
         if waiting.is_empty() {
             self.queued_at = None;
         } else {
@@ -135,7 +135,7 @@ impl Statuses {
     }
 
     /// The changes that `queue` was last given.
-    pub fn queued_changes(&self) -> &[&'static str] {
+    pub fn queued_changes(&self) -> &[String] {
         &self.queued
     }
 
@@ -250,13 +250,16 @@ mod tests {
         let later = |statuses: &Statuses| {
             shown_at(statuses, Instant::now() + QUEUED_DELAY).map(Cow::into_owned)
         };
-        statuses.queue(vec!["Push"]);
+        statuses.queue(vec!["Push main".into()]);
         assert_eq!(shown(&statuses), None, "not at once");
         assert!(statuses.waiting(), "for it to be drawn in a moment");
-        assert_eq!(later(&statuses).as_deref(), Some("Queued: Push"));
-        statuses.queue(vec!["Push", "Commit", "Fetch"]);
+        assert_eq!(later(&statuses).as_deref(), Some("Queued: Push main"));
+        statuses.queue(["Push main", "Commit", "Fetch"].map(String::from).into());
         statuses.start("Committing");
-        assert_eq!(later(&statuses).as_deref(), Some("Queued: Push and 2 more"));
+        assert_eq!(
+            later(&statuses).as_deref(),
+            Some("Queued: Push main and 2 more")
+        );
         statuses.toast("Copied".into(), Kind::Toast);
         assert_eq!(later(&statuses).as_deref(), Some("Copied"));
 
@@ -289,7 +292,11 @@ mod tests {
         let items = || vec![main.clone()];
         let pushing = statuses.start_on("Pushing", items(), true);
         statuses.start_on("Deleting", items(), true);
-        statuses.queue(vec!["Push", "Delete local branch"]);
+        statuses.queue(
+            ["Push main", "Delete local branch topic"]
+                .map(String::from)
+                .into(),
+        );
         let now = Instant::now();
         let later = now + QUEUED_DELAY;
         statuses.mark_queued_on("Deleting", &items());
