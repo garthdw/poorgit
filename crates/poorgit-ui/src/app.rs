@@ -4693,7 +4693,7 @@ impl App {
         let Some(files) = self.reviews.files_mut() else {
             return vec![];
         };
-        match files.toggle_viewed() {
+        match files.toggle_selected() {
             Ok(marked) => self.send_marked(marked),
             Err(refused) => self.refuse(refused),
         }

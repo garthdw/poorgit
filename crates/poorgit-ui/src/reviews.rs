@@ -109,13 +109,17 @@ impl Files {
 
     /// Marks the selected files as viewed, or if they all are, as not, and gives those to mark on
     /// the hosting service too, or why there are none.
-    pub fn toggle_viewed(&mut self) -> Result<Marked, &'static str> {
-        let states = self.viewed.as_ref().ok_or(LOADING)?;
+    pub fn toggle_selected(&mut self) -> Result<Marked, &'static str> {
         let nodes = self.tree.nodes(self.list.selected_range());
-        let (already, yet): (Vec<_>, Vec<_>) = nodes
+        let paths = nodes.into_iter().flat_map(Node::files);
+        self.toggle_viewed(paths.map(|file| file.path.to_string()).collect())
+    }
+
+    /// Marks the files at `paths` as `toggle_selected` does.
+    fn toggle_viewed(&mut self, paths: Vec<String>) -> Result<Marked, &'static str> {
+        let states = self.viewed.as_ref().ok_or(LOADING)?;
+        let (already, yet): (Vec<_>, Vec<_>) = paths
             .into_iter()
-            .flat_map(Node::files)
-            .map(|file| file.path.to_string())
             .filter(|path| states.contains_key(path))
             .partition(|path| states[path] == ViewedState::Viewed);
         if yet.is_empty() {
