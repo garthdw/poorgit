@@ -130,7 +130,7 @@ pub use rebase::{
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use sync::{
-    Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
+    Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip, Stopper,
 };
 pub use worktrees::{Submodule, Worktree};
 
