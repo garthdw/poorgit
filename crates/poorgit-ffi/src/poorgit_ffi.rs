@@ -845,12 +845,14 @@ impl BridgeState {
         })
     }
 
+    fn commit_tree_options(&self) -> TreeOptions {
+        self.commit_layout
+            .options(tree_options(), self.can_order_files)
+    }
+
     /// Gives the command for their order, if they are laid out by one that isn't known.
     fn set_commit_files(&mut self, hash: String, changes: CommitChanges) -> Option<Command> {
-        let options = self
-            .commit_layout
-            .options(tree_options(), self.can_order_files);
-        let mut tree = FileTree::new(options);
+        let mut tree = FileTree::new(self.commit_tree_options());
         tree.set_files(changes.files);
         self.commit_files = Some(CommitFiles {
             of: self.files_wanted.clone(),
@@ -1110,12 +1112,12 @@ impl CoreSession {
                 };
                 // Untracked files are shown only for a directory given.
                 let root = BString::from(".");
-                let in_order = lock(&self.state).tree.layout() == Layout::Ordered;
+                let in_order = lock(&self.state).working_tree.tree.layout() == Layout::Ordered;
                 let paths = Arc::from([root.clone()]);
                 self.render(root, paths, Source::Side(side), in_order, view)
             }
             FfiCommand::DiffCommit { hash, parent, view } => {
-                let in_order = lock(&self.state).commit_layout == Layout::Ordered;
+                let in_order = lock(&self.state).commit_tree_options().layout == Layout::Ordered;
                 let source = Source::CommitFile { hash, parent };
                 self.render(BString::default(), Arc::from([]), source, in_order, view)
             }
