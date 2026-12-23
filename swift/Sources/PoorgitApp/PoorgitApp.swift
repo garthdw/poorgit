@@ -66,7 +66,8 @@ struct PoorgitApp: App {
                     Color.clear
                 }
             }
-            .frame(minWidth: 960, minHeight: 620)
+            // Room for the sidebar, a pull request's files and their diff side by side.
+            .frame(minWidth: 1120, minHeight: 620)
             .onAppear {
                 guard model == nil else { return }
                 do {
