@@ -7,7 +7,7 @@ use gix::ObjectId;
 use gix::bstr::{BString, ByteSlice};
 
 use crate::discard::nul_separated;
-use crate::{File, Head, Repo, TodoCommand, Worktree};
+use crate::{File, Head, RemoteTip, Repo, TodoCommand, Worktree};
 
 /// A commit of the commits panel, as lazygit's `models.Commit` has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +122,9 @@ pub struct Upstream {
     /// Its name on that remote, such as `main`.
     pub branch: String,
     pub status: UpstreamStatus,
+    /// The commit that a push has to be forced over if the branch is behind, on the upstream or
+    /// wherever else the branch is pushed, if it is stored here.
+    pub push_replaces: Option<RemoteTip>,
 }
 
 impl Upstream {
@@ -408,7 +411,7 @@ impl Refs {
     }
 }
 
-type RefMap = HashMap<BString, ObjectId>;
+pub(crate) type RefMap = HashMap<BString, ObjectId>;
 
 impl Repo {
     /// Up to `limit` commits of `HEAD`, newest first as `git log` lists them, each with its
@@ -772,6 +775,12 @@ impl Repo {
                     reference: upstream.to_string(),
                     remote,
                     branch: short_ref_name(&merge).to_owned(),
+                    push_replaces: match status {
+                        UpstreamStatus::Tracking { behind, .. } if behind > 0 => {
+                            self.stored_push_tip(&short, refs)
+                        }
+                        _ => None,
+                    },
                     status,
                 })
             });
@@ -1170,6 +1179,7 @@ impl Repo {
             reference,
             remote,
             status: UpstreamStatus::NotStored,
+            push_replaces: None,
         })
     }
 
@@ -1394,6 +1404,7 @@ mod tests {
                         remote: "origin".into(),
                         branch: "main".into(),
                         status: UpstreamStatus::Gone,
+                        push_replaces: None,
                     }),
                 }],
                 "{init_args:?}"

@@ -19,7 +19,9 @@ In the local branches tab, `P` pushes the selected branch, and `p` pulls it, unl
 
 An upstream that isn't stored here is pushed to by its remote and full name, as `git push` refuses where the names differ; with `push.default=current`, or where the branch is pushed to another remote than it is pulled from, git decides. One that isn't a branch, such as `refs/pull/1/head`, takes no pushes, so poorgit asks for another.
 
-Whether such an upstream, or one just entered, has moved on is known only once it rejects a push. poorgit then asks, as lazygit does, before forcing it. Where lazygit uses plain `--force`, since a lease on a branch that isn't stored is always stale, poorgit finds the commit there with `git ls-remote` and leases that (`Repo::push`), so what is pushed there meanwhile isn't lost.
+Where the branch is behind its upstream, poorgit asks before it pushes, and forces the push only over the commit it had stored when it asked (`Upstream::push_replaces`). A plain `--force-with-lease`, as lazygit uses, takes whatever was fetched last, so a fetch in the background while the question is open would let the push replace commits nobody has seen. That commit is the one where the branch is pushed, which may not be its upstream, such as with `branch.<name>.pushRemote`. If none is stored there, the push isn't forced. If the remote has moved on by the time of the push, it is rejected, and poorgit asks again about what is there now.
+
+Whether an upstream that isn't stored, or one just entered, has moved on is known only once it rejects a push. poorgit then asks, as lazygit does, before forcing it. Where lazygit uses plain `--force`, since a lease on a branch that isn't stored is always stale, poorgit finds the commit there with `git ls-remote` and leases that (`Repo::push`), so what is pushed there meanwhile isn't lost.
 
 ## Upstream options
 
