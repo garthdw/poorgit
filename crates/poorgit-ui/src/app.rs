@@ -4875,8 +4875,15 @@ impl App {
                 format!("Merged #{number} into {base}")
             }
         };
+        let mut effects = Vec::new();
+        // Before the list loads without it, which would close them as if someone else merged it.
+        if matches!(request.change, ReviewChange::Merge(_))
+            && self.reviews.close_files_of(&request.pull_request.id)
+        {
+            effects.extend(self.show_selected_diff());
+        }
         // The newest status shows, so the toast comes after the one for loading.
-        let mut effects = self.load_reviews();
+        effects.extend(self.load_reviews());
         effects.push(self.toast(toast, status::Kind::Toast));
         effects
     }
@@ -18538,6 +18545,23 @@ diff --git a/file1 b/file1
         load_reviews(&mut app, &[6]);
         assert_eq!(app.view(Panel::Branches), View::PullRequests);
         assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn says_a_pull_request_was_merged_from_its_files_and_not_that_it_is_gone() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let request = Box::new(ReviewRequest {
+            pull_request: reviewable(&app, 7),
+            change: ReviewChange::Merge(merge_commit()),
+        });
+        app.update(Message::Core(Event::Reviewed {
+            request,
+            result: Ok(()),
+        }));
+        assert_eq!(app.view(Panel::Branches), View::PullRequests);
+        load_reviews(&mut app, &[6]);
+        assert_eq!(app.notice, None);
+        assert_eq!(shown_status(&app).as_deref(), Some("Merged #7 into main"));
     }
 
     fn text_box(app: &App) -> &TextBox {
