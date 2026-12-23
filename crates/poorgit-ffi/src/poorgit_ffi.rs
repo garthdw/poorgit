@@ -920,6 +920,10 @@ struct CommitLineCounts {
     counts: BTreeMap<BString, Option<LineCounts>>,
 }
 
+fn ffi_error(error: anyhow::Error) -> FfiError {
+    FfiError::Message(format!("{error:#}"))
+}
+
 #[derive(uniffi::Object)]
 pub struct CoreSession {
     // Keep the Tokio runtime alive: the session runs its timers and commands on it.
@@ -944,22 +948,47 @@ impl CoreSession {
         is_dark: bool,
         listener: Box<dyn SessionListener>,
     ) -> Result<Arc<Self>, FfiError> {
+        let config = match config::config_path(None) {
+            Some(path) => config::load(&path).map_err(ffi_error)?.config,
+            None => config::Config::default(),
+        };
+        Self::open_with(config, repo_path, is_dark, listener)
+    }
+
+    /// The names of the diff renderers in the user's config, which `FfiDiffView` picks from.
+    pub fn renderers(&self) -> Vec<String> {
+        self.renderers.clone()
+    }
+
+    /// Whether a diff renderer has a `fileOrderCommand`, for `Layout::Ordered`.
+    pub fn can_order_files(&self) -> bool {
+        self.can_order_files
+    }
+
+    pub fn send(&self, command: FfiCommand) {
+        if let Err(message) = self.dispatch(command) {
+            self.listener.on_event(FfiEvent::Failed { message });
+        }
+    }
+}
+
+impl CoreSession {
+    fn open_with(
+        config: config::Config,
+        repo_path: String,
+        is_dark: bool,
+        listener: Box<dyn SessionListener>,
+    ) -> Result<Arc<Self>, FfiError> {
         // One worker drives the session's timers; its git work runs on the blocking pool.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_time()
             .build()
             .map_err(|error| FfiError::Message(format!("failed to start runtime: {error}")))?;
-
-        let message = |error| FfiError::Message(format!("{error:#}"));
-        let config: config::Config = match config::config_path(None) {
-            Some(path) => config::load(&path).map_err(message)?.config,
-            None => config::Config::default(),
-        };
         if !config.git.path.is_empty() {
-            poorgit_git::use_git(&config.git.path).map_err(message)?;
+            poorgit_git::use_git(&config.git.path).map_err(ffi_error)?;
         }
-        let repo = Repo::open(Path::new(&repo_path)).map_err(message)?;
+        let repo = Repo::open(Path::new(&repo_path)).map_err(ffi_error)?;
         let workdir = repo.workdir().to_owned();
 
         let settings = Settings {
@@ -1030,24 +1059,6 @@ impl CoreSession {
         }))
     }
 
-    /// The names of the diff renderers in the user's config, which `FfiDiffView` picks from.
-    pub fn renderers(&self) -> Vec<String> {
-        self.renderers.clone()
-    }
-
-    /// Whether a diff renderer has a `fileOrderCommand`, for `Layout::Ordered`.
-    pub fn can_order_files(&self) -> bool {
-        self.can_order_files
-    }
-
-    pub fn send(&self, command: FfiCommand) {
-        if let Err(message) = self.dispatch(command) {
-            self.listener.on_event(FfiEvent::Failed { message });
-        }
-    }
-}
-
-impl CoreSession {
     fn dispatch(&self, command: FfiCommand) -> Result<(), String> {
         match command {
             FfiCommand::Refresh => self.session.send(Command::Refresh),
