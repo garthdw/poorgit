@@ -10,7 +10,7 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     ScreenMode, SplitDiff,
 };
-use poorgit_core::choices::{self, PushChoice};
+use poorgit_core::choices::{self, DeletionChoices, LocalDeletion, PushChoice};
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
@@ -31,7 +31,7 @@ use poorgit_git::{
     Discards, FastForwardPreference, File, Head, MergeStrategy, MergeVariant, NewUpstream,
     Operation, OperationStep, PushTarget, RebaseOnto, Reconcile, ReflogEntry, Remote, RemoteBranch,
     RemoteTip, Reset, ResetMode, Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand,
-    TodoTarget, UpstreamStatus, Worktree, short_hash, short_ref_name,
+    TodoTarget, Worktree, short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -8011,32 +8011,15 @@ impl App {
             [branch] => (format!("Delete branch '{}'?", branch.name), false),
             _ => ("Delete selected branches?".into(), true),
         };
-        let checked_out = branches
-            .iter()
-            .any(|branch| branch.head)
-            .then_some("You cannot delete the checked out branch!");
-        let no_upstream = if several {
-            "Some of the selected branches have no upstream (or the upstream is not stored locally)"
-        } else {
-            "The selected branch has no upstream (or the upstream is not stored locally)"
-        };
-        let upstreams: Option<Vec<NewUpstream>> = branches
-            .iter()
-            .map(|branch| remote_upstream(branch))
-            .collect();
-        let local = match checked_out {
-            Some(why) => Chosen::Refused(why.into()),
-            None => Chosen::DeleteBranches(Vec::new()),
-        };
-        let remote = match &upstreams {
-            Some(upstreams) => Chosen::DeleteRemoteBranches(upstreams.clone()),
-            None => Chosen::Refused(no_upstream.into()),
-        };
-        let both = match (checked_out, upstreams) {
-            (Some(why), _) => Chosen::Refused(why.into()),
-            (None, None) => Chosen::Refused(no_upstream.into()),
-            (None, Some(upstreams)) => Chosen::DeleteBranches(upstreams),
-        };
+        let DeletionChoices {
+            local,
+            remote,
+            both,
+        } = choices::deletions(&branches);
+        let refused = |why: &str| Chosen::Refused(why.into());
+        let local = local.map_or_else(refused, |()| Chosen::DeleteBranches(Vec::new()));
+        let remote = remote.map_or_else(refused, Chosen::DeleteRemoteBranches);
+        let both = both.map_or_else(refused, Chosen::DeleteBranches);
         let branches = if several { "branches" } else { "branch" };
         self.open_menu(
             title,
@@ -8058,41 +8041,29 @@ impl App {
     /// several at a time.
     fn delete_branches(&mut self, upstreams: Vec<NewUpstream>) -> Vec<Effect> {
         let branches = self.branches.selected_items();
-        let names: Vec<String> = branches.iter().map(|branch| branch.name.clone()).collect();
-        let (checked_out, worktrees): (Vec<&str>, Vec<&Worktree>) = branches
-            .iter()
-            .filter_map(|branch| {
-                let worktree = branch.other_worktree(&self.worktrees.items)?;
-                Some((branch.name.as_str(), worktree))
-            })
-            .unzip();
-        let deletion = |worktrees| BranchDeletion {
-            names: names.clone(),
-            force: false,
-            worktrees,
-            upstreams: upstreams.clone(),
-        };
-        if worktrees.is_empty() {
-            let deletion = deletion(LeftWorktrees::None);
-            if upstreams.is_empty() {
-                return self.delete(deletion);
+        let deletion = choices::local_deletion(&branches, upstreams, &self.worktrees.items);
+        let (by, remove, detach) = match deletion {
+            LocalDeletion::Free(deletion) => {
+                let prompt = match (deletion.names.as_slice(), deletion.upstreams.as_slice()) {
+                    (_, []) => return self.delete(deletion),
+                    ([name], [NewUpstream { remote, branch }]) => format!(
+                        "Are you sure you want to delete both '{name}' from your machine, and \
+                         '{branch}' from '{remote}'?"
+                    ),
+                    _ => "Are you sure you want to delete both the selected branches from your \
+                          machine, and their remote branches from their respective remotes?"
+                        .into(),
+                };
+                self.confirm(
+                    "Delete local and remote branch",
+                    prompt,
+                    Confirmed::DeleteBranches(deletion),
+                );
+                return vec![];
             }
-            let prompt = match (names.as_slice(), upstreams.as_slice()) {
-                ([name], [NewUpstream { remote, branch }]) => format!(
-                    "Are you sure you want to delete both '{name}' from your machine, and \
-                     '{branch}' from '{remote}'?"
-                ),
-                _ => "Are you sure you want to delete both the selected branches from your \
-                      machine, and their remote branches from their respective remotes?"
-                    .into(),
-            };
-            self.confirm(
-                "Delete local and remote branch",
-                prompt,
-                Confirmed::DeleteBranches(deletion),
-            );
-            return vec![];
-        }
+            LocalDeletion::CheckedOut { by, remove, detach } => (by, remove, detach),
+        };
+        let (checked_out, worktrees): (Vec<&str>, Vec<&Worktree>) = by.into_iter().unzip();
         let worktree_names: Vec<&str> = worktrees
             .iter()
             .map(|worktree| worktree.name.as_str())
@@ -8107,56 +8078,34 @@ impl App {
                 worktree_names.join(", ")
             ),
         };
-        // Detaching would move the detached `HEAD` that belongs to the rebase or bisect.
-        let detach_refused = checked_out
-            .iter()
-            .zip(&worktrees)
-            .find(|(_, worktree)| worktree.rebasing_or_bisecting)
-            .map(|(branch, worktree)| {
-                format!(
-                    "Cannot detach worktree {} while '{branch}' is being rebased or bisected there",
-                    worktree.name
-                )
-            });
-        let paths: Vec<PathBuf> = worktrees
-            .iter()
-            .map(|worktree| worktree.path.clone())
-            .collect();
-        let worktrees = if paths.len() == 1 {
+        let worktrees = if worktrees.len() == 1 {
             "worktree"
         } else {
             "worktrees"
         };
-        let branches = if names.len() == 1 {
+        let branches = if remove.names.len() == 1 {
             "branch"
         } else {
             "branches"
         };
-        let branches = if upstreams.is_empty() {
+        let branches = if remove.upstreams.is_empty() {
             branches.to_owned()
         } else {
             format!("local and remote {branches}")
         };
-        let remove = deletion(LeftWorktrees::Remove {
-            paths: paths.clone(),
-            accepted: Vec::new(),
-        });
-        let detach = match detach_refused {
-            Some(why) => Chosen::Refused(why),
-            None => Chosen::Branch(BranchOp::Delete(deletion(LeftWorktrees::Detach(paths)))),
-        };
+        let delete = |deletion| Chosen::Branch(BranchOp::Delete(deletion));
         self.open_menu(
             title,
             [
                 (
                     format!("Remove {worktrees} and delete {branches}"),
                     Some('r'),
-                    Chosen::Branch(BranchOp::Delete(remove)),
+                    delete(remove),
                 ),
                 (
                     format!("Detach {worktrees} and delete {branches}"),
                     Some('d'),
-                    detach,
+                    detach.map_or_else(Chosen::Refused, delete),
                 ),
             ],
         );
@@ -12122,16 +12071,6 @@ fn sync_status(op: &SyncOp) -> (&'static str, Vec<Item>) {
     }
 }
 
-/// Where `branch`'s upstream is on a remote, unless it is gone or is another local branch,
-/// which a push of `--delete` to `.` would delete.
-fn remote_upstream(branch: &Branch) -> Option<NewUpstream> {
-    let upstream = branch.upstream.as_ref()?;
-    (!upstream.is_local() && upstream.status != UpstreamStatus::Gone).then(|| NewUpstream {
-        remote: upstream.remote.clone(),
-        branch: upstream.branch.clone(),
-    })
-}
-
 /// An upstream typed as lazygit's `ParseUpstream` reads it: a remote and a branch.
 fn parse_upstream(text: &str) -> Option<NewUpstream> {
     match text.split_whitespace().collect::<Vec<_>>()[..] {
@@ -12210,7 +12149,7 @@ pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::MoveTo;
     use poorgit_core::pull_requests::Fetch;
-    use poorgit_git::Credential;
+    use poorgit_git::{Credential, UpstreamStatus};
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
 

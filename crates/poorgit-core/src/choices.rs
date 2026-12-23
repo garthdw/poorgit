@@ -3,9 +3,9 @@
 //!
 //! Like `rules`, these only look at what a `Snapshot` has.
 
-use poorgit_git::{Branch, NewUpstream, PushTarget, RemoteTip, UpstreamStatus};
+use poorgit_git::{Branch, NewUpstream, PushTarget, RemoteTip, UpstreamStatus, Worktree};
 
-use crate::BranchOp;
+use crate::{BranchDeletion, BranchOp, LeftWorktrees};
 
 /// How a branch is pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,109 @@ pub fn checkout_remote(branches: &[Branch], branch: NewUpstream) -> BranchOp {
     } else {
         BranchOp::CheckoutRemote(branch.name())
     }
+}
+
+/// Whether branches can be deleted here, on their remotes, or both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletionChoices {
+    pub local: Result<(), &'static str>,
+    /// The branches to delete from remotes.
+    pub remote: Result<Vec<NewUpstream>, &'static str>,
+    /// Those to delete from remotes along with the local ones.
+    pub both: Result<Vec<NewUpstream>, &'static str>,
+}
+
+/// Which of `branches` and their remote branches can be deleted.
+pub fn deletions(branches: &[&Branch]) -> DeletionChoices {
+    let local = if branches.iter().any(|branch| branch.head) {
+        Err("You cannot delete the checked out branch!")
+    } else {
+        Ok(())
+    };
+    let upstreams: Option<Vec<NewUpstream>> = branches
+        .iter()
+        .map(|branch| remote_upstream(branch))
+        .collect();
+    let remote = upstreams.ok_or(if branches.len() > 1 {
+        "Some of the selected branches have no upstream (or the upstream is not stored locally)"
+    } else {
+        "The selected branch has no upstream (or the upstream is not stored locally)"
+    });
+    DeletionChoices {
+        local,
+        both: local.and_then(|()| remote.clone()),
+        remote,
+    }
+}
+
+/// Where `branch`'s upstream is on a remote, unless it is gone or is another local branch,
+/// which a push of `--delete` to `.` would delete.
+fn remote_upstream(branch: &Branch) -> Option<NewUpstream> {
+    let upstream = branch.upstream.as_ref()?;
+    (!upstream.is_local() && upstream.status != UpstreamStatus::Gone).then(|| NewUpstream {
+        remote: upstream.remote.clone(),
+        branch: upstream.branch.clone(),
+    })
+}
+
+/// How local branches are deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalDeletion<'snapshot> {
+    Free(BranchDeletion),
+    /// Other worktrees have some of them checked out, which have to be left first.
+    CheckedOut {
+        /// Those branches, each with the worktree that has it.
+        by: Vec<(&'snapshot str, &'snapshot Worktree)>,
+        remove: BranchDeletion,
+        detach: Result<BranchDeletion, String>,
+    },
+}
+
+/// How to delete `branches`, and `upstreams` from their remotes. Unlike in lazygit, branches
+/// checked out in other worktrees can be deleted several at a time.
+pub fn local_deletion<'snapshot>(
+    branches: &[&'snapshot Branch],
+    upstreams: Vec<NewUpstream>,
+    worktrees: &'snapshot [Worktree],
+) -> LocalDeletion<'snapshot> {
+    let by: Vec<(&str, &Worktree)> = branches
+        .iter()
+        .filter_map(|branch| Some((branch.name.as_str(), branch.other_worktree(worktrees)?)))
+        .collect();
+    let deletion = BranchDeletion {
+        names: branches.iter().map(|branch| branch.name.clone()).collect(),
+        force: false,
+        worktrees: LeftWorktrees::None,
+        upstreams,
+    };
+    if by.is_empty() {
+        return LocalDeletion::Free(deletion);
+    }
+    let leaving = |worktrees| BranchDeletion {
+        worktrees,
+        ..deletion.clone()
+    };
+    let paths = || {
+        by.iter()
+            .map(|(_, worktree)| worktree.path.clone())
+            .collect()
+    };
+    // Detaching would move the detached `HEAD` that belongs to the rebase or bisect.
+    let busy = by
+        .iter()
+        .find(|(_, worktree)| worktree.rebasing_or_bisecting);
+    let detach = match busy {
+        Some((branch, worktree)) => Err(format!(
+            "Cannot detach worktree {} while '{branch}' is being rebased or bisected there",
+            worktree.name
+        )),
+        None => Ok(leaving(LeftWorktrees::Detach(paths()))),
+    };
+    let remove = leaving(LeftWorktrees::Remove {
+        paths: paths(),
+        accepted: Vec::new(),
+    });
+    LocalDeletion::CheckedOut { by, remove, detach }
 }
 
 #[cfg(test)]
@@ -122,6 +225,91 @@ mod tests {
             upstream.reference = "refs/heads/topic".into();
         }
         assert_eq!(push(&by_url, false), to_upstream);
+    }
+
+    #[test]
+    fn deletes_what_isnt_checked_out_and_has_a_remote_branch() {
+        let topic = tracking("topic", "origin", LEVEL);
+        let choices = deletions(&[&topic]);
+        assert_eq!(choices.local, Ok(()));
+        assert_eq!(choices.remote, Ok(vec![on_origin("topic")]));
+        assert_eq!(choices.both, choices.remote);
+
+        let head = Branch {
+            head: true,
+            ..topic.clone()
+        };
+        let choices = deletions(&[&head]);
+        assert!(choices.local.is_err());
+        assert!(choices.remote.is_ok());
+        assert_eq!(choices.both, choices.local.map(|()| Vec::new()));
+
+        for without in [
+            branch("new"),
+            tracking("local", ".", LEVEL),
+            tracking("gone", "origin", UpstreamStatus::Gone),
+        ] {
+            let choices = deletions(&[&topic, &without]);
+            assert_eq!(choices.local, Ok(()));
+            assert!(choices.remote.is_err(), "{without:?}");
+            assert_eq!(choices.both, choices.remote);
+        }
+    }
+
+    #[test]
+    fn leaves_the_worktrees_that_have_deleted_branches() {
+        let worktree = |name: &str, rebasing_or_bisecting| Worktree {
+            name: name.into(),
+            path: format!("/{name}").into(),
+            branch: Some(name.into()),
+            rebasing_or_bisecting,
+            head: String::new(),
+            main: false,
+            current: false,
+            missing: false,
+        };
+        let worktrees = [worktree("idle", false), worktree("busy", true)];
+        let (free, idle, busy) = (branch("free"), branch("idle"), branch("busy"));
+        let deleting = |names: &[&str], worktrees| BranchDeletion {
+            names: names.iter().map(|&name| name.into()).collect(),
+            force: false,
+            worktrees,
+            upstreams: vec![on_origin("free")],
+        };
+        let upstreams = || vec![on_origin("free")];
+        let expected = LocalDeletion::Free(deleting(&["free"], LeftWorktrees::None));
+        assert_eq!(local_deletion(&[&free], upstreams(), &worktrees), expected);
+
+        let removing = |names: &[&str], path: &str| {
+            let worktrees = LeftWorktrees::Remove {
+                paths: vec![path.into()],
+                accepted: Vec::new(),
+            };
+            deleting(names, worktrees)
+        };
+        let names = ["free", "idle"];
+        let expected = LocalDeletion::CheckedOut {
+            by: vec![("idle", &worktrees[0])],
+            remove: removing(&names, "/idle"),
+            detach: Ok(deleting(
+                &names,
+                LeftWorktrees::Detach(vec!["/idle".into()]),
+            )),
+        };
+        assert_eq!(
+            local_deletion(&[&free, &idle], upstreams(), &worktrees),
+            expected
+        );
+
+        let expected = LocalDeletion::CheckedOut {
+            by: vec![("busy", &worktrees[1])],
+            remove: removing(&["busy"], "/busy"),
+            detach: Err(
+                "Cannot detach worktree busy while 'busy' is being rebased or bisected there"
+                    .into(),
+            ),
+        };
+        assert_eq!(local_deletion(&[&busy], upstreams(), &worktrees), expected);
     }
 
     #[test]
