@@ -67,7 +67,7 @@ The list groups pull requests that build on each other:
 ```
 
 - **A line joins a GitHub [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs)**, from the lowest pull request to the highest. When you merge one, the open ones above it in the list merge too, all into the branch that the stack goes into.
-- **`↳` marks a pull request based on another's branch** that isn't in a stack with it. It merges alone, into that branch. Where the rest of a stack comes between the two, it names the other one, such as `on #7`.
+- **`↳` marks a pull request based on another's branch** that isn't in a stack with it. It merges alone, into that branch, unless you [stack them](#stack-it-with-others). Where the rest of a stack comes between the two, it names the other one, such as `on #7`.
 
 Review either from its first row down. The list shows neither mark while you filter it.
 
@@ -166,6 +166,25 @@ Press `S`, in the list or in the diff, and choose how to submit your pending rev
 | `r` | Request changes. |
 
 Then type a summary. You can leave it empty, unless you request changes or have no pending comments. GitHub doesn't let you approve your own pull request, or request changes to it.
+
+### Stack it with others
+
+If pull requests build on each other but aren't in a GitHub [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs), you can put them in one, so that they merge together. In the list, select the highest one to stack and press `s`. poorgit shows the stack from the lowest up, and asks you to confirm:
+
+```text
+Stack 2 pull requests into main
+
+1. #11 Fix crash
+2. #12 Test the crash  ← selected
+
+Merging one will also merge those that it builds on.
+```
+
+If the pull request builds on the highest one of a stack, `s` adds it to that stack, with any between the two. It leaves out those that build on the selected one.
+
+GitHub can't stack a pull request from a fork, or one set to [merge when it is ready](#merge-it-when-it-is-ready). A new one can only go on top of a stack. If `s` can't stack the selected pull request, poorgit tells you why.
+
+To take a stack apart, press `G` to open the pull request on GitHub.
 
 ### Merge it
 

@@ -24,8 +24,8 @@ use poorgit_core::{
 };
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
-    Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Stack, Thread,
-    Verdict,
+    Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Stack, StackLink,
+    Thread, Verdict,
 };
 
 use crate::app::{Action, PatchToggle};
@@ -308,6 +308,18 @@ pub fn merge_order(
         .filter(|rows| !rows.is_empty())
         .flat_map(|rows| rows.into_iter().chain([Line::default()]))
         .collect()
+}
+
+/// The pull requests that `link` puts in a stack, by their places there, and an empty row, at most
+/// `width` columns wide and `room` rows high.
+fn stacking_order(link: &StackLink, width: usize, room: usize) -> Vec<Line<'static>> {
+    let first = link.on.as_ref().map_or(0, |top| top.position) + 1;
+    let members = link.pull_requests.iter();
+    let members: Vec<_> = members.map(|it| (it.number, it.title.as_str())).collect();
+    let mut rows = numbered(first, &members, width);
+    shorten_rows(&mut rows, room.saturating_sub(1));
+    rows.push(Line::default());
+    rows
 }
 
 /// A row for each pull request, by its number and title, counting from `first`, at most `width`
@@ -631,7 +643,8 @@ pub enum Confirmed {
 }
 
 impl Confirmed {
-    /// The rows shown before `prompt`, over `body`: which pull requests it merges, if it does.
+    /// The rows shown before `prompt`, over `body`: which pull requests it merges or stacks, if it
+    /// does.
     pub fn rows_above(&self, prompt: &str, body: Rect) -> Vec<Line<'static>> {
         let Confirmed::SendReview(request) = self else {
             return Vec::new();
@@ -640,6 +653,7 @@ impl Confirmed {
         let room = layout::popup_rows(body).saturating_sub(wrap(prompt, width).len());
         match &request.change {
             ReviewChange::Merge(merge) => merge_order(&request.pull_request, merge, width, room),
+            ReviewChange::LinkStack(link) => stacking_order(link, width, room),
             _ => Vec::new(),
         }
     }
@@ -653,6 +667,7 @@ impl Confirmed {
                 ReviewChange::Merge(merge) if merge.when_ready => "merge when ready",
                 ReviewChange::Merge(_) => "merge",
                 ReviewChange::TurnOffAutoMerge(_) => "turn off",
+                ReviewChange::LinkStack(_) => "stack",
                 _ => "send",
             },
             Self::StageAllThen(_) => "commit all",

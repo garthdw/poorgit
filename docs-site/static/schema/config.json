@@ -121,6 +121,10 @@
           "deprecationMessage": "A lazygit setting that poorgit skips.",
           "description": "A lazygit setting that poorgit skips."
         },
+        "stackPullRequest": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Puts the selected pull request in a GitHub stack with those that it builds on."
+        },
         "submitReview": {
           "$ref": "#/$defs/Keybinding"
         },

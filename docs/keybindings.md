@@ -194,6 +194,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `S` | Submit review |
 | `m` | Merge pull request |
 | `G` | Open pull request in browser |
+| `s` | Stack pull request |
 | `]` | Next tab |
 | `[` | Previous tab |
 

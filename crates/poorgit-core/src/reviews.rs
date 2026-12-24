@@ -13,8 +13,8 @@ use poorgit_git::Repo;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    Cache, DiffLine, MergeOffer, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState,
-    Threads, ViewedState,
+    Cache, DiffLine, MergeOffer, Place, Remark, ReviewRequest, Reviewable, StackLink, StackMember,
+    StackTop, Thread, ThreadState, Threads, ViewedState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -137,6 +137,74 @@ pub fn place_in_list(pull_requests: &[Reviewable], pull_request: &Reviewable) ->
             () => Rail::Middle,
         }),
     }
+}
+
+/// How to put `pull_request` in a stack with those of `pull_requests` that it builds on, down to
+/// the lowest, or to the stack that they build on. Fails with why its hosting service wouldn't.
+pub fn stack_link(
+    pull_requests: &[Reviewable],
+    pull_request: &Reviewable,
+) -> Result<StackLink, String> {
+    let number = pull_request.summary.number;
+    if pull_request.stack.is_some() {
+        return Err(format!("#{number} is in a stack already"));
+    }
+    let mut linked = vec![pull_request];
+    let mut lowest = pull_request;
+    let mut top = None;
+    while let Some(on) = lowest.based_on
+        && let Some(below) = pull_requests.iter().find(|it| it.summary.number == on)
+    {
+        if let Some(entry) = &below.stack {
+            if entry.position < entry.size {
+                return Err(format!(
+                    "#{} builds on #{on}, and only the highest of a stack can be built on",
+                    lowest.summary.number
+                ));
+            }
+            top = Some((on, entry));
+            break;
+        }
+        if linked.contains(&below) {
+            return Err(format!("#{on} builds on itself"));
+        }
+        linked.push(below);
+        lowest = below;
+    }
+    if linked.len() == 1 && top.is_none() {
+        return Err(format!(
+            "#{number} doesn't build on another open pull request. Select the highest one to stack"
+        ));
+    }
+    for it in &linked {
+        let number = it.summary.number;
+        if !(it.summary.head_owner).eq_ignore_ascii_case(&it.repo.owner) {
+            return Err(format!(
+                "#{number} is from a fork, which can't be in a stack"
+            ));
+        }
+        if it.auto_merge {
+            return Err(format!(
+                "#{number} is set to merge when it is ready. Turn that off to stack it"
+            ));
+        }
+    }
+    Ok(StackLink {
+        base: top
+            .map_or(&lowest.base_ref_name, |(_, entry)| &entry.base)
+            .clone(),
+        on: top.map(|(pull_request, entry)| StackTop {
+            stack: entry.number,
+            pull_request,
+            position: entry.position,
+        }),
+        pull_requests: (linked.iter().rev())
+            .map(|it| StackMember {
+                number: it.summary.number,
+                title: it.summary.title.clone(),
+            })
+            .collect(),
+    })
 }
 
 /// The tips of a pull request's branches, and the remote to fetch them from.
@@ -484,8 +552,7 @@ mod tests {
     /// position there.
     type Given = (u64, Option<u64>, Option<(u64, usize)>);
 
-    /// The list of `pull_requests`, each as its marks and its number.
-    fn rows(pull_requests: &[Given]) -> Result<Vec<String>> {
+    fn listed(pull_requests: &[Given]) -> Result<Vec<Reviewable>> {
         let remote = "git@github.com:me/repo.git";
         let repo = poorgit_hosting::HostedRepo::of_remote(remote, &BTreeMap::new())?;
         let pull_request = |&(number, based_on, stack): &Given| Reviewable {
@@ -493,7 +560,7 @@ mod tests {
             id: String::new(),
             summary: PullRequest {
                 head_ref_name: String::new(),
-                head_owner: String::new(),
+                head_owner: "me".into(),
                 number,
                 title: String::new(),
                 state: State::Open,
@@ -503,7 +570,7 @@ mod tests {
             },
             author: String::new(),
             body: String::new(),
-            base_ref_name: String::new(),
+            base_ref_name: "main".into(),
             based_on,
             stack: stack.map(|(number, position)| StackEntry {
                 number,
@@ -518,7 +585,12 @@ mod tests {
             auto_merge: false,
             pending: 0,
         };
-        let listed = in_stacks(pull_requests.iter().map(pull_request).collect());
+        Ok(in_stacks(pull_requests.iter().map(pull_request).collect()))
+    }
+
+    /// The list of `pull_requests`, each as its marks and its number.
+    fn rows(pull_requests: &[Given]) -> Result<Vec<String>> {
+        let listed = listed(pull_requests)?;
         let row = |it| {
             let place = place_in_list(&listed, it);
             let rail = place.rail.map_or("", |rail| match rail {
@@ -594,6 +666,72 @@ mod tests {
             rows(&[(5, Some(9), None), (9, None, Some((1, 4)))])?,
             ["9", "↳5"],
             "without a rail for one alone"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn links_a_pull_request_with_those_that_it_builds_on() -> Result<()> {
+        let mut pull_requests = listed(&[
+            (1, None, None),
+            (2, Some(1), None),
+            (3, Some(2), None),
+            (4, None, Some((9, 3))),
+            (5, None, Some((9, 4))),
+            (6, Some(5), None),
+            (7, Some(6), None),
+            (8, Some(4), None),
+            (10, Some(11), None),
+            (11, Some(10), None),
+        ])?;
+        let link = |pull_requests: &[Reviewable], number| {
+            let selected = pull_requests.iter().find(|it| it.summary.number == number);
+            let selected = selected.ok_or("not listed")?;
+            stack_link(pull_requests, selected).map(|link| {
+                let numbers = link.pull_requests.iter().map(|it| it.number);
+                let on = link.on.map(|top| (top.stack, top.pull_request));
+                (numbers.collect::<Vec<_>>(), on)
+            })
+        };
+        assert_eq!(link(&pull_requests, 3), Ok((vec![1, 2, 3], None)));
+        assert_eq!(
+            link(&pull_requests, 2),
+            Ok((vec![1, 2], None)),
+            "without those on it"
+        );
+        assert_eq!(link(&pull_requests, 7), Ok((vec![6, 7], Some((9, 5)))));
+        for (number, why) in [
+            (
+                1,
+                "#1 doesn't build on another open pull request. Select the highest one to stack",
+            ),
+            (5, "#5 is in a stack already"),
+            (
+                8,
+                "#8 builds on #4, and only the highest of a stack can be built on",
+            ),
+            (10, "#10 builds on itself"),
+        ] {
+            assert_eq!(link(&pull_requests, number), Err(why.into()));
+        }
+
+        for it in &mut pull_requests {
+            it.auto_merge = matches!(it.summary.number, 1 | 5);
+        }
+        assert_eq!(
+            link(&pull_requests, 3),
+            Err("#1 is set to merge when it is ready. Turn that off to stack it".into())
+        );
+        assert!(
+            link(&pull_requests, 6).is_ok(),
+            "#5 is in the stack already"
+        );
+        for it in &mut pull_requests {
+            it.summary.head_owner = if it.summary.number == 6 { "fork" } else { "ME" }.into();
+        }
+        assert_eq!(
+            link(&pull_requests, 6),
+            Err("#6 is from a fork, which can't be in a stack".into())
         );
         Ok(())
     }
