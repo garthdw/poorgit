@@ -1042,6 +1042,7 @@ impl Repo {
                     status,
                     action,
                     off_head: false,
+                    renamed_paths: Vec::new(),
                 }));
             }
             _ if todo.commit.is_empty() => return Ok(None),
@@ -1064,6 +1065,7 @@ impl Repo {
             status,
             action,
             off_head: false,
+            renamed_paths: Vec::new(),
         }))
     }
 

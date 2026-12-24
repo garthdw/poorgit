@@ -75,8 +75,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::{
-    Branch, Commit, File, Head, LogOptions, Operation, ReflogEntry, Refs, Remote, Repo, Stop,
-    Submodule, Tag, Worktree,
+    Branch, Commit, File, Head, LogFilter, LogOptions, Operation, ReflogEntry, Refs, Remote, Repo,
+    Stop, Submodule, Tag, Worktree,
 };
 use poorgit_graph::Graph;
 
@@ -132,6 +132,14 @@ pub struct GraphedCommits {
 }
 
 impl GraphedCommits {
+    /// Commits of a filtered log, whose parents mostly aren't among them for a graph to join.
+    fn without_graph(commits: Vec<Commit>) -> Self {
+        Self {
+            commits,
+            ..Self::default()
+        }
+    }
+
     /// The commits that only the remote side of two branches has, and then those that only the
     /// local side has, each with its own graph.
     pub fn diverged(remote: Self, local: Self) -> Self {
@@ -175,30 +183,48 @@ pub fn todo_count(commits: &[Commit]) -> usize {
         .unwrap_or(commits.len())
 }
 
-fn log_options(git: &config::Git) -> LogOptions<'static> {
+fn log_options<'a>(git: &config::Git, filter: Option<&'a LogFilter>) -> LogOptions<'a> {
     LogOptions {
         order: git.log.order.flag(),
         whole_graph: git.log.show_whole_graph,
+        filter,
     }
 }
 
-/// Reads the todos of what is under way, then the first `limit` commits, or all of them without
-/// one.
+/// Reads the todos of what is under way, then the first `limit` commits that `filter` leaves, or
+/// all of them without one.
 fn read_log(
     repo: &Repo,
     refs: &Refs,
     git: &config::Git,
+    filter: Option<&LogFilter>,
     limit: Option<usize>,
 ) -> Result<Vec<Commit>> {
-    let mut commits = repo.sequencer_commits()?;
-    commits.extend(repo.rebasing_commits()?);
+    let mut commits = Vec::new();
+    // Todos aren't filtered, so as in lazygit, a filter by path leaves them out.
+    if !matches!(filter, Some(LogFilter::Path(_))) {
+        commits.extend(repo.sequencer_commits()?);
+        commits.extend(repo.rebasing_commits()?);
+    }
     commits.extend(repo.log(
         refs,
-        log_options(git),
+        log_options(git, filter),
         limit.unwrap_or(usize::MAX),
         &git.main_branches,
     )?);
     Ok(commits)
+}
+
+/// Reads the first `limit` commits that `filter` leaves of those a refresh shows, or all of them
+/// without one.
+fn read_filtered_commits(
+    repo: &Repo,
+    git: &config::Git,
+    filter: &LogFilter,
+    limit: Option<usize>,
+) -> Result<GraphedCommits> {
+    let commits = read_log(repo, &repo.refs()?, git, Some(filter), limit)?;
+    Ok(GraphedCommits::without_graph(commits))
 }
 
 /// Reads what a refresh shows, the first `commit_limit` commits, or all of them without one.
@@ -221,7 +247,7 @@ pub fn read_snapshot(
             Ok(files)
         });
         let refs = repo.refs()?;
-        let commits = read_log(&repo, &refs, git, commit_limit)?;
+        let commits = read_log(&repo, &refs, git, None, commit_limit)?;
         let stop = repo.stop();
         let snapshot = Snapshot {
             head: refs.head().clone(),

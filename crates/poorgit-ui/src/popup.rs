@@ -12,8 +12,8 @@ use poorgit_agents::{Agent, Comment as AgentComment};
 use poorgit_config::Log;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    Credential, DiscardLoss, IgnoreIn, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
-    Resolution, StashKind, Stop, body_with_co_author,
+    Credential, DiscardLoss, IgnoreIn, LogFilter, MergeStrategy, NewUpstream, Operation,
+    OperationStep, Reset, Resolution, StashKind, Stop, body_with_co_author,
 };
 
 use poorgit_core::choices::WorktreeBranch;
@@ -401,6 +401,8 @@ pub enum Chosen {
     OpenRepository(RecentRepository),
     /// Compares what is selected with this from now on, or no longer compares it.
     CompareWith(Option<Comparison>),
+    /// Lists only the commits that this leaves, or all of them again.
+    FilterLog(Option<LogFilter>),
     /// Cancels the change with this `SentChange::id`, called `name`.
     CancelChange {
         id: u64,
@@ -523,6 +525,10 @@ pub enum MessageAction {
 pub enum Prompted {
     /// Compares what is selected with the commit it names.
     CompareWith,
+    /// Lists only the commits that change the file or directory there.
+    FilterByPath,
+    /// Lists only the commits of that author.
+    FilterByAuthor,
     /// Runs it in the shell.
     ShellCommand,
     /// Creates a branch of that name at `base`, or at `HEAD`.
@@ -597,6 +603,8 @@ pub enum Confirmed {
     SendReview(Box<ReviewRequest>),
     /// Stages everything, then commits.
     StageAllThen(Commit),
+    /// Lists every commit again, not only those that the filter leaves.
+    StopFiltering,
     DeleteBranches(BranchDeletion),
     /// Changes the stash, losing what is `accepted`.
     Stash {
@@ -690,6 +698,7 @@ impl Confirmed {
                 _ => "send",
             },
             Self::StageAllThen(_) => "commit all",
+            Self::StopFiltering => "stop filtering",
             Self::DeleteBranches(BranchDeletion { force: true, .. }) => "force delete",
             Self::DeleteBranches(_) | Self::DeleteTag(_) | Self::DeleteComment { .. } => "delete",
             Self::Stash { op, .. } => match op {

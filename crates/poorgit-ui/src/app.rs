@@ -4,6 +4,7 @@ mod committing;
 mod comparing;
 mod copying;
 mod files;
+mod filtering;
 mod keys;
 mod mouse;
 mod panes;
@@ -39,6 +40,7 @@ use poorgit_term::Image;
 use ratatui::layout::{Position, Rect};
 
 pub use comparing::Comparison;
+pub use filtering::Filtering;
 
 use crate::autoscroll::Tick;
 use crate::branches::BranchColors;
@@ -134,6 +136,8 @@ impl View {
 pub enum Action {
     Quit,
     CompareOptions,
+    /// Lists only the commits of a path or an author.
+    FilterLogOptions,
     /// Offers the repositories opened before, to switch to one.
     RecentRepositories,
     ShellCommand,
@@ -394,6 +398,7 @@ impl Action {
             Action::FindFixupBase => FIND_FIXUP_BASE,
             Action::Quit => "Quit",
             Action::CompareOptions => "View diffing options",
+            Action::FilterLogOptions => "View filter options",
             Action::RecentRepositories => "Switch to a recent repo",
             Action::ShellCommand => "Execute shell command",
             Action::Suspend => "Suspend the application",
@@ -644,6 +649,8 @@ const STILL_READING: &str = "The selected lines are still being read";
 const CHECKING_OUT: &str = "Checking out";
 
 const COMMITTING: &str = "Committing";
+
+const APPLYING_FILTER: &str = "Applying filter";
 
 const AMENDING: &str = "Amending";
 
@@ -1011,6 +1018,8 @@ pub struct App {
     pub comparison: Option<Comparison>,
     /// The comparison to start once the commit it is with is known.
     asked_comparison: Option<Comparison>,
+    /// What the commits are filtered by, if anything.
+    pub filtering: Option<Filtering>,
     pub files_tab: FilesTab,
     pub worktrees: Listed<Worktree>,
     pub submodules: Listed<Submodule>,
@@ -1137,6 +1146,7 @@ impl App {
             patch: None,
             comparison: None,
             asked_comparison: None,
+            filtering: None,
             files_tab: FilesTab::Files,
             worktrees: Listed::default(),
             submodules: Listed::default(),
@@ -1460,6 +1470,11 @@ impl App {
                     self.alert(error);
                 }
             }
+            Message::Core(Event::FilteredCommitsLoaded {
+                filter,
+                limit,
+                result,
+            }) => return self.filtered_commits_loaded(&filter, limit, result),
             Message::Core(Event::BranchCommitsLoaded {
                 of,
                 limit,
@@ -1585,9 +1600,9 @@ impl App {
         let [files_height, branches_height, commits_height, stash_height] =
             [Panel::Files, Panel::Branches, Panel::Commits, Panel::Stash]
                 .map(|panel| self.panel_height(panel));
-        if !self.commits.has_more_than(snapshot.commit_limit) {
-            self.commits
-                .set(snapshot.commits, snapshot.commit_limit, commits_height);
+        let commits = self.all_commits_mut();
+        if !commits.has_more_than(snapshot.commit_limit) {
+            commits.set(snapshot.commits, snapshot.commit_limit, commits_height);
         }
         self.branches.set(snapshot.branches, branches_height);
         self.remotes.set(snapshot.remotes, branches_height);
@@ -1603,8 +1618,9 @@ impl App {
         self.aborted_merge = snapshot.aborted_merge;
         self.worktrees.set(snapshot.worktrees, files_height);
         self.submodules.set(snapshot.submodules, files_height);
-        self.commits.stack_branch_heads =
-            self.stack_branch_heads_in(&self.commits.listed.items, self.current_branch());
+        let commits = &self.all_commits().listed.items;
+        self.all_commits_mut().stack_branch_heads =
+            self.stack_branch_heads_in(commits, self.current_branch());
         if let Some(open) = &mut self.remote_branches {
             let mut remotes = self.remotes.items.iter();
             match remotes.find(|remote| remote.name == open.remote) {
@@ -1623,7 +1639,10 @@ impl App {
         effects.extend(self.comparison.as_ref().map(Comparison::find_commit));
         effects.extend(self.follow_amended_commit());
         effects.extend(self.follow_marked_base());
-        effects.extend(self.go_to_awaited_match(View::Commits));
+        match self.filtering {
+            Some(_) => effects.extend(self.refresh_filtered()),
+            None => effects.extend(self.go_to_awaited_match(View::Commits)),
+        }
         // As lazygit refreshes its sub-commits.
         effects.extend(self.branch_commits.as_ref().map(BranchCommits::reload));
         effects
@@ -1674,6 +1693,9 @@ impl App {
     }
 
     fn act(&mut self, action: Action) -> Vec<Effect> {
+        if self.needs_every_commit(action) {
+            return vec![];
+        }
         if let Some(refused) = self.refusal(action) {
             return self.refuse(refused);
         }
@@ -1694,6 +1716,7 @@ impl App {
         match action {
             Action::Quit => return self.leave(Leaving::Quit),
             Action::CompareOptions => self.open_compare_menu(),
+            Action::FilterLogOptions => self.open_filter_menu(),
             Action::RecentRepositories => return vec![Effect::FindRecentRepositories],
             Action::ShellCommand => self.ask("Shell command:", "", Prompted::ShellCommand),
             Action::Suspend => {
@@ -2330,6 +2353,8 @@ pub enum Mode {
     Comparing,
     /// A custom patch is being built.
     Patch,
+    /// Only the commits of a path or an author are listed.
+    Filtering,
     /// A commit is marked as the base of the next rebase.
     MarkedBase,
     /// Commits are copied.

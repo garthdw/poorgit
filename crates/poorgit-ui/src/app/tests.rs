@@ -859,6 +859,7 @@ pub(super) fn git_commit(hash: &str, parents: &[&str]) -> GitCommit {
         status: poorgit_git::CommitStatus::Pushed,
         action: None,
         off_head: false,
+        renamed_paths: Vec::new(),
     }
 }
 

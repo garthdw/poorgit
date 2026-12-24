@@ -1595,9 +1595,8 @@
           "description": "Opens the command log's menu."
         },
         "filteringMenu": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Lists only the commits of a path or an author."
         },
         "focusMainView": {
           "$ref": "#/$defs/Keybinding"

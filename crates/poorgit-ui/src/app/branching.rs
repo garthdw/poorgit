@@ -338,6 +338,10 @@ impl App {
         // The range whose diff is shown, else the commit at the cursor, as `show_selected_commit`
         // has them.
         let (commits, ranged, listed) = if of_branch {
+            // Which branch of a stack a commit is on shows only among all of its commits.
+            if self.filtering.is_some() {
+                return None;
+            }
             let branch_commits = self.branch_commits.as_ref()?;
             let ranged = commit_range(&branch_commits.commits.listed).is_some()
                 && !branch_commits.selects_both_sides();
@@ -356,8 +360,18 @@ impl App {
         } else {
             commits.list.selected..=commits.list.selected
         };
-        self.pull_requests
-            .diff(&commits.items, range, listed, &self.branches.items)
+        if self.filtering.is_none() {
+            return self
+                .pull_requests
+                .diff(&commits.items, range, listed, &self.branches.items);
+        }
+        let all = &self.all_commits().listed.items;
+        let place = |index: usize| {
+            let hash = &commits.items.get(index)?.hash;
+            all.iter().position(|commit| commit.hash == *hash)
+        };
+        let range = place(*range.start())?..=place(*range.end())?;
+        (self.pull_requests).diff(all, range, listed, &self.branches.items)
     }
 
     /// The page of the pull request that shows the main pane's diff, at its selected line.
@@ -665,7 +679,7 @@ impl App {
     /// the branches.
     pub(super) fn open_branch_commits(&mut self) -> Vec<Effect> {
         self.selected_ref()
-            .map(|(reference, _)| open_commits(CommitsOf::new(reference)))
+            .map(|(reference, _)| self.open_commits(CommitsOf::new(reference)))
             .into_iter()
             .collect()
     }
@@ -688,6 +702,18 @@ impl App {
                 .map(|tag| (format!("refs/tags/{}", tag.name), tag.name.clone())),
             _ => None,
         }
+    }
+
+    /// Shows the first commits `of` a branch or tag that the filter of the log leaves.
+    pub(super) fn open_commits(&self, of: CommitsOf) -> Effect {
+        Effect::Core(Command::LoadBranchCommits {
+            of: CommitsOf {
+                filter: self.log_filter().cloned(),
+                ..of
+            },
+            limit: Some(COMMIT_LIMIT),
+            reload: false,
+        })
     }
 
     /// lazygit's `CreateGitResetMenu`, for resets to `reference`, shown as `name`.
@@ -795,6 +821,7 @@ impl App {
             Chosen::ViewCommits(CommitsOf {
                 reference: format!("refs/heads/{name}"),
                 diverged_from: Some(from),
+                filter: None,
             })
         };
         let upstream_name = stored.map_or_else(
@@ -1624,15 +1651,6 @@ impl App {
 
 pub(super) fn new_branch_prompt(from: &str) -> String {
     format!("New branch name (branch is off of '{from}')")
-}
-
-/// Shows the first commits `of` a branch or tag.
-pub(super) fn open_commits(of: CommitsOf) -> Effect {
-    Effect::Core(Command::LoadBranchCommits {
-        of,
-        limit: Some(COMMIT_LIMIT),
-        reload: false,
-    })
 }
 
 #[cfg(test)]
@@ -3296,6 +3314,7 @@ mod tests {
                 of: CommitsOf {
                     reference: "refs/heads/feature".into(),
                     diverged_from: Some("refs/remotes/origin/feature".into()),
+                    filter: None,
                 },
                 limit: Some(300),
                 reload,

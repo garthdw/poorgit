@@ -72,6 +72,7 @@ impl App {
             (&universal.queue_menu, Action::QueueMenu),
             (&universal.start_search, Action::StartSearch),
             (&universal.create_patch_options_menu, Action::PatchOptions),
+            (&universal.filtering_menu, Action::FilterLogOptions),
             (&universal.diffing_menu, Action::CompareOptions),
             (&universal.return_, Action::Return),
             (&universal.option_menu, Action::KeybindingsMenu),
@@ -258,6 +259,7 @@ impl App {
             _ => match self.mode() {
                 Some(Mode::Comparing) => Some("Exit diff mode"),
                 Some(Mode::Patch) => Some("Reset custom patch"),
+                Some(Mode::Filtering) => Some("Stop filtering"),
                 Some(Mode::MarkedBase) => Some("Cancel marked base commit"),
                 Some(Mode::Copied) => Some("Reset copied commits"),
                 Some(Mode::Stopped(operation)) => Some(abort_title(operation)),

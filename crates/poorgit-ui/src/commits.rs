@@ -410,6 +410,7 @@ mod tests {
             status: CommitStatus::Pushed,
             action: None,
             off_head: false,
+            renamed_paths: Vec::new(),
         }
     }
 
