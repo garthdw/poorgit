@@ -43,7 +43,7 @@ use crate::commits::{self, CommitOp};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests::{self, PullRequests};
 use crate::queue::{Branches, Queue, Running, Unfinished};
-use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
+use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp, Runner};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
 use crate::render::{
@@ -1881,16 +1881,13 @@ impl Shared {
                 let resumed = lock(&self.workflow).resume(&op);
                 let result = resumed.and_then(|resumed| {
                     let run = resumed.as_ref().unwrap_or(&op);
-                    let run_in_terminal = |command| self.run_in_terminal(command);
-                    rebase::rebase(
+                    let runner = Runner {
                         repo,
-                        &git,
-                        self.sequence_editor.as_deref(),
-                        run,
-                        &accepted,
-                        started,
-                        run_in_terminal,
-                    )
+                        git: &git,
+                        sequence_editor: self.sequence_editor.as_deref(),
+                        run_in_terminal: &|command| self.run_in_terminal(command),
+                    };
+                    runner.rebase(run, &accepted, started)
                 });
                 Event::Rebased { op, result }
             }
