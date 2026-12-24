@@ -47,6 +47,8 @@ In a focused diff, the working tree's or a commit's, `e` opens the selected row'
 
 Applying or popping an entry first asks about the ignored files that it would overwrite, as [merges](merges.md) do (`Repo::stash_losses`): the files the entry changed. git itself refuses to put its untracked files over others.
 
+Stashing ends in a hard reset, so it first asks about what that overwrites and the entry doesn't keep (`Repo::stash_push_losses`): edits to `assume-unchanged` files, and what has taken the place of a tracked file, such as an ignored directory. A snapshot resets nothing.
+
 Its staged-only and unstaged-only stashes aren't ported. Unlike lazygit's, `s` is refused where only untracked files have changed, which git would stash nothing of.
 
 ## Discarding changes

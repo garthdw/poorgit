@@ -13,7 +13,8 @@ use regex::Regex;
 
 use crate::history::RefMap;
 use crate::{
-    Commands, ENGLISH, GitCommand, Head, Refs, Repo, command_log, git_program, short_ref_name,
+    Commands, DiscardLoss, ENGLISH, GitCommand, Head, Refs, Repo, command_log, git_program,
+    short_ref_name,
 };
 
 /// What git, or ssh under it, asks for.
@@ -614,13 +615,23 @@ impl Repo {
                      its remote branch"
                 );
             }
-            if let Some(worktree) = worktree
-                && Repo::open(worktree)?.has_changes_to_tracked_files()?
-            {
-                bail!(
-                    "Cannot fast-forward '{branch}' because the worktree it is checked out in \
-                     has uncommitted changes"
-                );
+            if let Some(worktree) = worktree {
+                let worktree = Repo::open(worktree)?;
+                if worktree.has_changes_to_tracked_files()? {
+                    bail!(
+                        "Cannot fast-forward '{branch}' because the worktree it is checked out in \
+                         has uncommitted changes"
+                    );
+                }
+                for loss in worktree.losses_restoring(&upstream)? {
+                    if let DiscardLoss::Ignored(paths) = loss {
+                        bail!(
+                            "Cannot fast-forward '{branch}' because it would overwrite {}, which \
+                             git ignores",
+                            paths.join(", ")
+                        );
+                    }
+                }
             }
         }
         Ok(behind)

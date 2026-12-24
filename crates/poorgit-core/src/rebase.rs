@@ -8,7 +8,7 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::{
     AuthorChange, DiscardLoss, Discards, FastForwardPreference, File, GitCommand, MergeVariant,
-    Operation, OperationStep, PatchStep, Ran, RebaseOnto, RebaseStop, Repo, StashKind, TodoChange,
+    Operation, OperationStep, PatchStep, Ran, RebaseOnto, RebaseStop, Repo, TodoChange,
     TodoCommand, TodoEdit, TodoTarget, loses_more,
 };
 use poorgit_renderer::diff_options;
@@ -423,30 +423,49 @@ impl<'run> Runner<'run> {
                     .run()?;
                 Ok(())
             }),
-            RebaseOp::Step(operation, OperationStep::Continue) => {
-                Plan::losing_nothing(move || continue_operation(repo, *operation))
+            RebaseOp::Step(operation, step) => {
+                Plan::new(repo.step_losses(*operation, *step)?, move || match step {
+                    OperationStep::Continue => continue_operation(repo, *operation),
+                    OperationStep::Skip | OperationStep::Abort => {
+                        run_through(repo, repo.operation_command(*operation, *step))
+                    }
+                })
             }
-            RebaseOp::Step(operation, step) => Plan::losing_nothing(move || {
-                run_through(repo, repo.operation_command(*operation, *step))
-            }),
-            RebaseOp::StageAndContinue { operation, stage } => Plan::losing_nothing(move || {
-                repo.stage_unstaged(stage)?;
-                continue_operation(repo, *operation)
-            }),
-            RebaseOp::DiscardAndAbort { operation, files } => Plan::losing_nothing(move || {
-                let plan = repo.plan_discard(Discards::Unstaged, files, &[])?;
-                repo.carry_out(&plan)?;
-                let abort = repo.operation_command(*operation, OperationStep::Abort);
-                run_through(repo, abort)
-            }),
-            RebaseOp::Resume { stage, steps } => Plan::losing_nothing(move || {
-                repo.stage_unstaged(stage)
-                    .map_err(|error| RebaseFailure::StepFailed {
-                        error: error_text(error),
-                        left: steps.clone(),
-                    })?;
-                self.run_patch_steps(steps.clone())
-            }),
+            RebaseOp::StageAndContinue { operation, stage } => {
+                let losses = repo.step_losses(*operation, OperationStep::Continue)?;
+                Plan::new(losses, move || {
+                    repo.stage_unstaged(stage)?;
+                    continue_operation(repo, *operation)
+                })
+            }
+            RebaseOp::DiscardAndAbort { operation, files } => {
+                let losses = repo.step_losses(*operation, OperationStep::Abort)?;
+                Plan::new(losses, move || {
+                    let plan = repo.plan_discard(Discards::Unstaged, files, &[])?;
+                    repo.carry_out(&plan)?;
+                    let abort = repo.operation_command(*operation, OperationStep::Abort);
+                    run_through(repo, abort)
+                })
+            }
+            RebaseOp::Resume { stage, steps } => {
+                let step = steps.iter().find_map(|step| match step {
+                    PatchStep::Continue => Some(OperationStep::Continue),
+                    PatchStep::Skip => Some(OperationStep::Skip),
+                    _ => None,
+                });
+                let losses = step.map_or_else(
+                    || Ok(Vec::new()),
+                    |step| repo.step_losses(Operation::Rebase, step),
+                )?;
+                Plan::new(losses, move || {
+                    repo.stage_unstaged(stage)
+                        .map_err(|error| RebaseFailure::StepFailed {
+                            error: error_text(error),
+                            left: steps.clone(),
+                        })?;
+                    self.run_patch_steps(steps.clone())
+                })
+            }
             RebaseOp::CherryPick(hashes) => {
                 Plan::new(repo.cherry_pick_losses(hashes)?, move || {
                     let message = "Auto-stashing changes for cherry-picking commits";
@@ -699,7 +718,7 @@ fn stashed_around(
     if !repo.has_changes_to_tracked_files()? {
         return run();
     }
-    repo.stash_push(StashKind::Tracked, message)?;
+    repo.stash_tracked(message)?;
     run()?;
     repo.unstash(message)
         .map_err(|error| RebaseFailure::NotPutBack(error_text(error)))
@@ -857,6 +876,122 @@ mod tests {
         };
         assert!(run(&repo, &abort).is_err());
         assert!(path.join("merged/mine").exists());
+        Ok(())
+    }
+
+    /// `main`, which has another `file1` than `topic`, whose next commit adds `conf`, and `drops`,
+    /// which deletes it from `topic`. `conf` is ignored.
+    fn beside_ignored() -> Result<Conflicting> {
+        let stopped = Conflicting::new()?;
+        stopped.git(&["switch", "-q", "-c", "topic"])?;
+        stopped.commit("topic")?;
+        std::fs::write(stopped.dir.path().join("conf"), "theirs\n")?;
+        stopped.git(&["add", "conf"])?;
+        stopped.git(&["commit", "-q", "-m", "conf"])?;
+        stopped.git(&["switch", "-q", "-c", "drops"])?;
+        stopped.git(&["rm", "-q", "conf"])?;
+        stopped.commit("drops")?;
+        stopped.git(&["switch", "-q", "main"])?;
+        stopped.commit("main")?;
+        std::fs::write(stopped.dir.path().join(".git/info/exclude"), "conf\n")?;
+        Ok(stopped)
+    }
+
+    #[test]
+    fn asks_before_a_step_overwrites_an_ignored_file() -> Result<()> {
+        use OperationStep::{Abort, Continue, Skip};
+        for (checked_out, start, operation, step) in [
+            ("topic", "rebase main", Operation::Rebase, Abort),
+            ("topic", "rebase main", Operation::Rebase, Skip),
+            ("topic", "rebase main", Operation::Rebase, Continue),
+            (
+                "main",
+                "cherry-pick main..topic",
+                Operation::CherryPick,
+                Skip,
+            ),
+            (
+                "main",
+                "cherry-pick main..topic",
+                Operation::CherryPick,
+                Continue,
+            ),
+        ] {
+            let stopped = beside_ignored()?;
+            stopped.git(&["switch", "-q", checked_out])?;
+            let args: Vec<&str> = start.split(' ').collect();
+            assert!(stopped.git(&args).is_err(), "{start} conflicts");
+            check_asks(&stopped, operation, step)?;
+        }
+        for (start, operation) in [
+            ("merge drops", Operation::Merge),
+            ("cherry-pick drops", Operation::CherryPick),
+        ] {
+            let stopped = beside_ignored()?;
+            stopped.git(&["switch", "-q", "topic"])?;
+            stopped.commit("changed")?;
+            let args: Vec<&str> = start.split(' ').collect();
+            assert!(stopped.git(&args).is_err(), "{start} conflicts");
+            check_asks(&stopped, operation, Abort)?;
+        }
+        Ok(())
+    }
+
+    /// Checks that `step` of `operation`, which has stopped over `file1`, asks before it overwrites
+    /// `conf`, and does once that is accepted.
+    fn check_asks(stopped: &Conflicting, operation: Operation, step: OperationStep) -> Result<()> {
+        let conf = stopped.dir.path().join("conf");
+        assert!(!conf.exists());
+        std::fs::write(&conf, "mine\n")?;
+        if step == OperationStep::Continue {
+            stopped.git(&["add", "file1"])?;
+        }
+        let what = format!("{operation:?}, {step:?}");
+        let Err(RebaseFailure::WouldLose(losses)) = stopped.step(operation, step) else {
+            anyhow::bail!("{what} didn't ask");
+        };
+        assert!(format!("{losses:?}").contains("\"conf\""), "{losses:?}");
+        assert_eq!(std::fs::read_to_string(&conf)?, "mine\n", "{what}");
+        let op = RebaseOp::Step(operation, step);
+        let done = runner(&stopped.repo, &config::Git::default()).rebase(&op, &losses, || ());
+        assert_eq!(done, Ok(()), "{what}");
+        assert_eq!(std::fs::read_to_string(&conf)?, "theirs\n", "{what}");
+        Ok(())
+    }
+
+    #[test]
+    fn asks_before_a_step_resets_edits_git_doesnt_show() -> Result<()> {
+        for step in [OperationStep::Abort, OperationStep::Skip] {
+            let stopped = beside_ignored()?;
+            let path = stopped.dir.path();
+            std::fs::write(path.join("hidden"), "committed\n")?;
+            stopped.git(&["add", "hidden"])?;
+            stopped.git(&["commit", "-q", "-m", "hidden"])?;
+            stopped.git(&["switch", "-q", "-c", "mine"])?;
+            stopped.commit("mine")?;
+            stopped.git(&["switch", "-q", "main"])?;
+            stopped.commit("main again")?;
+            stopped.git(&["switch", "-q", "mine"])?;
+            assert!(stopped.git(&["rebase", "main"]).is_err());
+            stopped.git(&["update-index", "--assume-unchanged", "hidden"])?;
+            std::fs::write(path.join("hidden"), "edited\n")?;
+            assert_eq!(
+                stopped.step(Operation::Rebase, step),
+                Err(RebaseFailure::WouldLose(vec![DiscardLoss::Overwritten(
+                    vec!["hidden".into()]
+                )]))
+            );
+
+            stopped.git(&["update-index", "--no-assume-unchanged", "hidden"])?;
+            std::fs::remove_file(path.join("hidden"))?;
+            stopped.git(&["init", "-q", "hidden"])?;
+            let refused = stopped.step(Operation::Rebase, step);
+            assert!(
+                matches!(refused, Err(RebaseFailure::Failed(_))),
+                "{refused:?}"
+            );
+            assert!(path.join("hidden/.git").exists());
+        }
         Ok(())
     }
 

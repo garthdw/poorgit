@@ -1,8 +1,10 @@
 //! Merging a branch into the checked-out one, as lazygit's merge menu does.
 
 use anyhow::{Context as _, Result};
+use gix::ObjectId;
 use gix::bstr::ByteSlice as _;
 
+use crate::commit_files::Written;
 use crate::{DiscardLoss, GitCommand, LockRecovery, Repo};
 
 /// How a merge goes, as lazygit's `MergeVariant`.
@@ -107,27 +109,54 @@ impl Repo {
     /// the ignored files in its way, which git overwrites.
     pub fn merge_losses(&self, branch: &str) -> Result<Vec<DiscardLoss>> {
         let (_, tip) = self.find_branch(branch)?;
-        let bases = match self.head_id()? {
+        self.losses_merging(tip)
+    }
+
+    fn losses_merging(&self, tip: ObjectId) -> Result<Vec<DiscardLoss>> {
+        let head = self.head_id()?;
+        let bases = match head {
             Some(head) => self.repo.merge_bases_many(head, &[tip])?,
             None => Vec::new(),
         };
         let mut bases: Vec<String> = bases.iter().map(ToString::to_string).collect();
+        let has_diverged = head.is_some_and(|head| !bases.contains(&head.to_string()));
         if bases.is_empty() {
             bases.push(self.empty_tree());
         }
-        let changes = bases.into_iter().map(|base| (base, tip.to_string()));
-        self.losses_applying(changes)
+        let tip = tip.to_string();
+        let elsewhere = if has_diverged {
+            self.written_elsewhere(&tip)?
+        } else {
+            Vec::new()
+        };
+        let changes = bases.into_iter().map(|base| (base, tip.clone()));
+        self.losses_applying_to(changes, elsewhere)
+    }
+
+    /// The files that merging `tip` writes where it doesn't have them, as `HEAD` renamed their
+    /// directory. None where git can't merge without a working tree, as before 2.38, or for
+    /// unrelated histories.
+    fn written_elsewhere(&self, tip: &str) -> Result<Vec<Written>> {
+        let args = ["merge-tree", "--write-tree", "--no-messages", "HEAD", tip];
+        let merged = self.git(&args)?;
+        // git exits with 1 for conflicts, having written the tree with them.
+        if !matches!(merged.status.code(), Some(0 | 1)) {
+            return Ok(Vec::new());
+        }
+        match merged.stdout.lines().next() {
+            Some(tree) => self.deleted_between(tree.to_str()?, "HEAD"),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// What cherry-picking `hashes` would lose for good, as `merge_losses`.
     pub fn cherry_pick_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        self.losses_applying(self.changes_of(hashes)?)
+        self.losses_replaying(hashes, false)
     }
 
     /// What reverting `hashes` would lose for good, as `merge_losses`.
     pub fn revert_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        let changes = self.changes_of(hashes)?.into_iter();
-        self.losses_applying(changes.map(|(parent, hash)| (hash, parent)))
+        self.losses_replaying(hashes, true)
     }
 
     /// What applying stash entry `index` would lose for good, as `merge_losses`. git refuses to
@@ -135,17 +164,6 @@ impl Repo {
     pub fn stash_losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
         let entry = crate::stash_ref(index);
         self.losses_applying([(format!("{entry}^1"), entry)])
-    }
-
-    /// Each of `hashes`, after the first parent it changes.
-    fn changes_of(&self, hashes: &[String]) -> Result<Vec<(String, String)>> {
-        hashes
-            .iter()
-            .map(|hash| {
-                let parent = self.first_parent(hash)?;
-                Ok((parent.unwrap_or_else(|| self.empty_tree()), hash.clone()))
-            })
-            .collect()
     }
 
     /// The tree with no files, which a root commit's changes are from.
@@ -330,6 +348,35 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn says_what_a_merge_overwrites_in_a_renamed_directory() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        git(path, &["init", "-q", "-b", "main"])?;
+        std::fs::create_dir(path.join("old"))?;
+        for file in ["a", "b", "c"] {
+            std::fs::write(path.join("old").join(file), format!("{file}\n").repeat(9))?;
+        }
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "base"])?;
+        git(path, &["checkout", "-q", "-b", "topic"])?;
+        std::fs::write(path.join("old/conf"), "theirs\n")?;
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "conf"])?;
+        git(path, &["checkout", "-q", "main"])?;
+        git(path, &["mv", "old", "new"])?;
+        git(path, &["commit", "-q", "-m", "rename"])?;
+        git(path, &["config", "merge.directoryRenames", "true"])?;
+        std::fs::write(path.join(".git/info/exclude"), "conf\n")?;
+        std::fs::write(path.join("new/conf"), "mine\n")?;
+        let repo = Repo::open(path)?;
+        assert_eq!(
+            repo.merge_losses("topic")?,
+            [DiscardLoss::Ignored(vec!["new/conf".into()])]
+        );
         Ok(())
     }
 

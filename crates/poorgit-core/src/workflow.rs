@@ -62,6 +62,16 @@ impl Workflow {
         Ok(Some(RebaseOp::Resume { stage, steps }))
     }
 
+    /// Takes back `steps`, which `resume` gave and weren't started.
+    pub(crate) fn not_resumed(&mut self, mut steps: Vec<PatchStep>) {
+        if let Some(step) = steps.first_mut()
+            && *step == PatchStep::Skip
+        {
+            *step = PatchStep::Continue;
+        }
+        self.steps_left = steps;
+    }
+
     /// Takes in what `event` says the operation under way has become.
     pub(crate) fn saw(&mut self, event: &Event) {
         match event {
@@ -177,6 +187,18 @@ mod tests {
             "aborting forgets them"
         );
         Ok(())
+    }
+
+    #[test]
+    fn takes_back_what_wasnt_resumed() {
+        let mut workflow = Workflow::default();
+        let left = vec![PatchStep::Continue, PatchStep::StashPop(None)];
+        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
+        let Ok(Some(RebaseOp::Resume { steps, .. })) = workflow.resume(&SKIP) else {
+            panic!("nothing to resume");
+        };
+        workflow.not_resumed(steps);
+        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left)));
     }
 
     #[test]

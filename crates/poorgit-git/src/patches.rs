@@ -7,8 +7,8 @@ use gix::bstr::{BStr, BString, ByteSlice as _};
 use std::path::Path;
 
 use crate::{
-    CommitChanges, DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit,
-    short_hash, with_temporary_index,
+    CommitChanges, DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, TodoEdit, short_hash,
+    with_temporary_index,
 };
 
 /// A step of moving a custom patch between commits, as lazygit's `PatchCommands` take them.
@@ -402,7 +402,7 @@ impl Repo {
         match step {
             PatchStep::Stash(message) => {
                 if self.has_changes_to_tracked_files()? {
-                    self.stash_push(StashKind::Tracked, message)?;
+                    self.stash_tracked(message)?;
                     let stashed = self.git_stdout(&["rev-parse", "--verify", "refs/stash"])?;
                     let stashed = stashed.to_str()?.trim();
                     for step in later {

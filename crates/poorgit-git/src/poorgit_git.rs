@@ -768,9 +768,7 @@ impl Repo {
         if !self.has_changes_to_tracked_files()? {
             return change();
         }
-        // git does a hard reset once it has stashed them.
-        self.check_overwrites_nothing("HEAD")?;
-        self.stash_push(StashKind::Tracked, message)?;
+        self.stash_tracked(message)?;
         let changed = change();
         let Err(kept) = self.unstash(message) else {
             return changed;
@@ -960,6 +958,35 @@ impl Repo {
     /// `git push` of tag `name` to `remote`.
     pub fn push_tag_command(&self, remote: &str, name: &str) -> GitCommand {
         GitCommand::new(&self.workdir, ["push", remote, "tag", name])
+    }
+
+    /// Stashes the changes to tracked files as `message`, failing where that would lose anything.
+    pub fn stash_tracked(&self, message: &str) -> Result<()> {
+        // git does a hard reset once it has stashed them.
+        self.check_overwrites_nothing("HEAD")?;
+        self.stash_push(StashKind::Tracked, message)
+    }
+
+    /// What stashing the changes `kind` takes would lose for good: git does a hard reset once it has
+    /// stashed them.
+    pub fn stash_push_losses(&self, kind: StashKind) -> Result<Vec<DiscardLoss>> {
+        let takes_untracked = kind == StashKind::IncludeUntracked;
+        let resets = kind != StashKind::Snapshot
+            && (takes_untracked || self.has_changes_to_tracked_files()?);
+        if !resets {
+            return Ok(Vec::new());
+        }
+        let mut overwritten = self.overwritten_by_reset("HEAD")?;
+        if takes_untracked {
+            let untracked = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
+            let untracked = self.git_on_paths(&untracked, &overwritten)?;
+            let stashed: HashSet<&[u8]> = discard::nul_separated(&untracked).collect();
+            overwritten.retain(|path| !stashed.contains(path.as_slice()));
+        }
+        Ok(Vec::from_iter(discard::loss(
+            DiscardLoss::Overwritten,
+            &overwritten,
+        )))
     }
 
     /// Stashes the changes `kind` takes, with `message` if there is one.
@@ -5251,6 +5278,60 @@ mod tests {
             assert_eq!(subjects(local.path(), "feature")?, ["three", "two", "one"]);
             assert_eq!(head_name(local.path())?, "main");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn fast_forwards_to_a_rewritten_upstream_over_no_ignored_file() -> Result<()> {
+        let (_upstream, local) = rewritten_upstream(no_setup)?;
+        local.git(&["switch", "-q", "--detach", "origin/feature"])?;
+        local.write("conf", "theirs")?;
+        local.git(&["add", "conf"])?;
+        local.git(&["commit", "-q", "-m", "conf"])?;
+        local.git(&["push", "-q", "origin", "HEAD:refs/heads/feature"])?;
+        local.git(&["switch", "-q", "feature"])?;
+        local.write(".git/info/exclude", "conf")?;
+        local.write("conf", "mine")?;
+        let repo = Repo::open(local.path())?;
+        let error = fast_forward(&repo, &["feature"])
+            .err()
+            .context("fast-forwarded")?;
+        assert_eq!(
+            error.to_string(),
+            "Cannot fast-forward 'feature' because it would overwrite conf, which git ignores"
+        );
+        assert_eq!(std::fs::read_to_string(local.path().join("conf"))?, "mine");
+        std::fs::remove_file(local.path().join("conf"))?;
+        fast_forward(&repo, &["feature"])?;
+        assert_eq!(
+            std::fs::read_to_string(local.path().join("conf"))?,
+            "theirs"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn says_what_stashing_overwrites() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        for file in ["file", "hidden"] {
+            scratch.write(file, "base")?;
+        }
+        scratch.git(&["add", "."])?;
+        scratch.git(&["commit", "-q", "-m", "base"])?;
+        scratch.git(&["update-index", "--assume-unchanged", "hidden"])?;
+        scratch.write("hidden", "mine")?;
+        let losses = |kind| Repo::open(scratch.path())?.stash_push_losses(kind);
+        assert_eq!(losses(StashKind::Tracked)?, [], "there is nothing to stash");
+        scratch.write("file", "changed")?;
+        let overwritten = [DiscardLoss::Overwritten(vec!["hidden".into()])];
+        for kind in [
+            StashKind::Tracked,
+            StashKind::KeepIndex,
+            StashKind::IncludeUntracked,
+        ] {
+            assert_eq!(losses(kind)?, overwritten, "{kind:?}");
+        }
+        assert_eq!(losses(StashKind::Snapshot)?, [], "it resets nothing");
         Ok(())
     }
 
