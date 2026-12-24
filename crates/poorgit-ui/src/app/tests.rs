@@ -65,7 +65,7 @@ pub fn configured_app(config: Config) -> App {
     app
 }
 
-fn app_with(files: Vec<File>) -> (App, Vec<Effect>) {
+pub(super) fn app_with(files: Vec<File>) -> (App, Vec<Effect>) {
     let mut app = empty_app();
     let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
         empty_snapshot(files),
@@ -74,18 +74,18 @@ fn app_with(files: Vec<File>) -> (App, Vec<Effect>) {
 }
 
 /// Presses a key, once what opened unexpectedly has been shown long enough to read.
-fn key(app: &mut App, label: &str) -> Vec<Effect> {
+pub(super) fn key(app: &mut App, label: &str) -> Vec<Effect> {
     without_heads(key_with_heads(app, label))
 }
 
 /// As `key`, keeping the `HEAD` that changes were planned on.
-fn key_with_heads(app: &mut App, label: &str) -> Vec<Effect> {
+pub(super) fn key_with_heads(app: &mut App, label: &str) -> Vec<Effect> {
     app.popups.read_all();
     key_at_once(app, label)
 }
 
 /// `effects` without the `HEAD` they were planned on, which few tests are about.
-fn without_heads(mut effects: Vec<Effect>) -> Vec<Effect> {
+pub(super) fn without_heads(mut effects: Vec<Effect>) -> Vec<Effect> {
     for effect in &mut effects {
         if let Effect::Core(Command::Change(
             Change::Rebase { head, .. }
@@ -102,13 +102,13 @@ fn without_heads(mut effects: Vec<Effect>) -> Vec<Effect> {
     effects
 }
 
-fn key_at_once(app: &mut App, label: &str) -> Vec<Effect> {
+pub(super) fn key_at_once(app: &mut App, label: &str) -> Vec<Effect> {
     let key = Key::parse(label).unwrap_or_else(|| panic!("{label} isn't a key"));
     app.update(Message::Key(key))
 }
 
 /// The path and side of each render the effects start.
-fn renders(effects: &[Effect]) -> Vec<(String, DiffSide)> {
+pub(super) fn renders(effects: &[Effect]) -> Vec<(String, DiffSide)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
@@ -118,7 +118,7 @@ fn renders(effects: &[Effect]) -> Vec<(String, DiffSide)> {
         .collect()
 }
 
-fn side_of(request: &DiffRequest) -> DiffSide {
+pub(super) fn side_of(request: &DiffRequest) -> DiffSide {
     match request.source {
         Source::Side(side) => side,
         Source::Commit(_)
@@ -136,7 +136,7 @@ fn diff_request(path: &str, side: DiffSide) -> (String, DiffSide) {
 }
 
 /// The request of the render the effects start.
-fn render_request(effects: &[Effect]) -> DiffRequest {
+pub(super) fn render_request(effects: &[Effect]) -> DiffRequest {
     let renders: Vec<&DiffRequest> = effects
         .iter()
         .filter_map(|effect| match effect {
@@ -174,18 +174,24 @@ fn shown_status(app: &App) -> Option<String> {
     shown.map(|(message, _)| message.into_owned())
 }
 
-fn rows(count: usize, text: &str) -> Vec<Row> {
+pub(super) fn rows(count: usize, text: &str) -> Vec<Row> {
     vec![text_row(text, Vec::new()); count]
 }
 
-fn pane_of(request: &DiffRequest) -> PaneId {
+pub(super) fn pane_of(request: &DiffRequest) -> PaneId {
     match request.source {
         Source::Side(DiffSide::Staged) => PaneId::Secondary,
         _ => PaneId::Main,
     }
 }
 
-fn rendered(app: &mut App, request: &DiffRequest, from: usize, rows: Vec<Row>, done: bool) {
+pub(super) fn rendered(
+    app: &mut App,
+    request: &DiffRequest,
+    from: usize,
+    rows: Vec<Row>,
+    done: bool,
+) {
     app.update(Message::Rendered {
         pane: pane_of(request),
         request: request.clone(),
@@ -526,7 +532,7 @@ fn says_it_is_loading_a_slow_new_diff() {
 /// `git diff` of a 400-line `file1` with every tenth line from the 5th uppercased: a header of
 /// 4 rows, then 40 hunks of 9 rows, the 5th and 6th of each its deletion and addition. Each
 /// row comes with the OSC 1717 record a renderer would give it. `staged` hunks are left out.
-fn forty_hunks(staged: &[usize]) -> Vec<(String, String)> {
+pub(super) fn forty_hunks(staged: &[usize]) -> Vec<(String, String)> {
     let mut rows = vec![
         ("diff --git a/file1 b/file1".into(), "1;f;;;file1".into()),
         ("index 1111111..2222222 100644".into(), "1;f;;;file1".into()),
@@ -558,14 +564,14 @@ fn forty_hunks(staged: &[usize]) -> Vec<(String, String)> {
     rows
 }
 
-fn text_row(text: &str, records: Vec<osc1717e::Record>) -> Row {
+pub(super) fn text_row(text: &str, records: Vec<osc1717e::Record>) -> Row {
     let mut row = Row::from(text);
     row.records = records;
     row
 }
 
 /// Git's own diff, or a renderer passing it through, below `banner` rows of its own.
-fn plain_rows(diff: &[(String, String)], banner: usize) -> Vec<Row> {
+pub(super) fn plain_rows(diff: &[(String, String)], banner: usize) -> Vec<Row> {
     let banner = (0..banner).map(|_| text_row("rendered for you", Vec::new()));
     banner
         .chain(diff.iter().map(|(text, _)| text_row(text, Vec::new())))
@@ -589,13 +595,13 @@ fn row_text(app: &App, row: usize) -> Option<String> {
     Some(main.diff.rows().get(row)?.text.clone())
 }
 
-fn refresh(app: &mut App) -> DiffRequest {
+pub(super) fn refresh(app: &mut App) -> DiffRequest {
     render_request(&app.update(Message::Core(Event::Refreshed(Ok(Box::new(
         empty_snapshot(vec![file(b" M", "file1")]),
     ))))))
 }
 
-fn pending_request(app: &App) -> DiffRequest {
+pub(super) fn pending_request(app: &App) -> DiffRequest {
     app.main
         .pending_request()
         .expect("a render under way")
@@ -726,7 +732,13 @@ fn switch_to_banner(banner: usize) -> (App, DiffRequest, usize, Vec<Row>) {
     (app, request, rows_wanted, record_rows(&diff, banner))
 }
 
-fn read(app: &mut App, request: &DiffRequest, rows: &[Row], from: usize, to: usize) -> Vec<Effect> {
+pub(super) fn read(
+    app: &mut App,
+    request: &DiffRequest,
+    rows: &[Row],
+    from: usize,
+    to: usize,
+) -> Vec<Effect> {
     app.update(Message::Rendered {
         pane: PaneId::Main,
         request: request.clone(),
@@ -792,7 +804,7 @@ fn reads_on_until_a_screenful_below_the_line_arrives() {
 }
 
 /// The request of the render the effects start into `pane`.
-fn render_into(effects: &[Effect], pane: PaneId) -> DiffRequest {
+pub(super) fn render_into(effects: &[Effect], pane: PaneId) -> DiffRequest {
     effects
         .iter()
         .find_map(|effect| match effect {
@@ -806,7 +818,7 @@ fn render_into(effects: &[Effect], pane: PaneId) -> DiffRequest {
         .unwrap_or_else(|| panic!("expected a render into {pane:?}, got {effects:?}"))
 }
 
-fn snapshot(app: &mut App, files: Vec<File>) -> Vec<Effect> {
+pub(super) fn snapshot(app: &mut App, files: Vec<File>) -> Vec<Effect> {
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(
         empty_snapshot(files),
     )))))
@@ -1220,7 +1232,7 @@ fn scrolls_and_focuses_the_pane_under_the_pointer() {
 }
 
 /// An app showing git's diff of `forty_hunks` for a modified file, with `configure`'s config.
-fn diff_app(configure: impl FnOnce(&mut Config)) -> App {
+pub(super) fn diff_app(configure: impl FnOnce(&mut Config)) -> App {
     let mut config = Config::default();
     configure(&mut config);
     let mut app = configured_app(config);
@@ -1236,7 +1248,7 @@ fn diff_app(configure: impl FnOnce(&mut Config)) -> App {
     app
 }
 
-fn selected(app: &App, pane: PaneId) -> Option<(Range<usize>, selection::Mode)> {
+pub(super) fn selected(app: &App, pane: PaneId) -> Option<(Range<usize>, selection::Mode)> {
     let selection = app.pane(pane).selection?;
     Some((selection.rows(), selection.mode))
 }
@@ -1993,7 +2005,7 @@ fn keeps_the_staged_panes_selection_too() {
     assert_eq!(selected(&app, PaneId::Secondary), Some((8..10, HUNK)));
 }
 
-fn text_rows(text: &str) -> Vec<Row> {
+pub(super) fn text_rows(text: &str) -> Vec<Row> {
     text.lines()
         .map(|line| text_row(line, Vec::new()))
         .collect()
@@ -2058,7 +2070,7 @@ diff --git a/file2 b/file2
 ";
 
 /// The main pane focused on `rows` of a diff in line mode, its first change selected.
-fn focused_on(rows: Vec<Row>, complete: bool) -> App {
+pub(super) fn focused_on(rows: Vec<Row>, complete: bool) -> App {
     let mut config = Config::default();
     config.gui.use_hunk_mode_in_diff_view = false;
     let mut app = configured_app(config);
@@ -2082,7 +2094,7 @@ fn focused_on(rows: Vec<Row>, complete: bool) -> App {
 }
 
 /// `text` as a terminal `columns` wide lays it out.
-fn wrapped_rows(text: &str, columns: u16) -> Vec<Row> {
+pub(super) fn wrapped_rows(text: &str, columns: u16) -> Vec<Row> {
     let mut terminal =
         poorgit_term::DiffTerminal::new(columns, 4, true).expect("a terminal for the rows");
     terminal.write(text.as_bytes()).expect("written");
@@ -3946,7 +3958,7 @@ fn stages_a_file_summary_of_no_entity_by_its_lines() {
 
 /// The fork's stand-in reports: at depth 1 an incomplete one with a possible caller, at
 /// depth 2 a complete one, and for all depths one found by name.
-fn type_text(app: &mut App, text: &str) {
+pub(super) fn type_text(app: &mut App, text: &str) {
     for character in text.chars() {
         app.update(Message::Key(Key::new(KeyCode::Char(character))));
     }
@@ -4598,7 +4610,7 @@ fn scrolls_a_long_error_to_its_end_and_no_further() {
     assert!(matches!(app.popups.shown(), Some(Popup::Alert { offset, .. }) if *offset == above));
 }
 
-fn git_commit(hash: &str, parents: &[&str]) -> GitCommit {
+pub(super) fn git_commit(hash: &str, parents: &[&str]) -> GitCommit {
     GitCommit {
         hash: hash.into(),
         parents: parents.iter().map(|&parent| parent.to_owned()).collect(),
@@ -4612,7 +4624,7 @@ fn git_commit(hash: &str, parents: &[&str]) -> GitCommit {
     }
 }
 
-fn app_with_commits(count: usize, commit_limit: Option<usize>) -> App {
+pub(super) fn app_with_commits(count: usize, commit_limit: Option<usize>) -> App {
     let commits: Vec<GitCommit> = (0..count)
         .map(|index| git_commit(&format!("c{index}"), &[&format!("c{}", index + 1)]))
         .collect();
@@ -4625,7 +4637,7 @@ fn app_with_commits(count: usize, commit_limit: Option<usize>) -> App {
     app
 }
 
-fn commit_render(effects: &[Effect]) -> Option<String> {
+pub(super) fn commit_render(effects: &[Effect]) -> Option<String> {
     effects.iter().find_map(|effect| match effect {
         Effect::Render {
             pane: PaneId::Main,
@@ -4894,7 +4906,11 @@ fn drops_the_files_of_a_commit_no_longer_selected() {
 }
 
 /// Answers the last request for a commit's files, those of `hash`.
-fn files_read(app: &mut App, hash: &str, result: Result<CommitChanges, String>) -> Vec<Effect> {
+pub(super) fn files_read(
+    app: &mut App,
+    hash: &str,
+    result: Result<CommitChanges, String>,
+) -> Vec<Effect> {
     app.update(Message::Core(Event::CommitFilesLoaded {
         id: app.asked_files.last_id,
         hash: hash.into(),
@@ -4903,7 +4919,7 @@ fn files_read(app: &mut App, hash: &str, result: Result<CommitChanges, String>) 
 }
 
 /// The files of a commit with first parent `parent`.
-fn changes(parent: &str, files: Vec<File>) -> CommitChanges {
+pub(super) fn changes(parent: &str, files: Vec<File>) -> CommitChanges {
     CommitChanges {
         parent: Some(parent.into()),
         versions: files
@@ -4984,7 +5000,7 @@ fn jumps_to_the_file_a_diffstat_entry_names() {
     assert_eq!(app.main.offset, b_starts);
 }
 
-fn branch(name: &str, head: bool) -> Branch {
+pub(super) fn branch(name: &str, head: bool) -> Branch {
     Branch {
         name: name.into(),
         hash: format!("{name}-hash"),
@@ -4995,11 +5011,11 @@ fn branch(name: &str, head: bool) -> Branch {
     }
 }
 
-fn app_with_branches() -> App {
+pub(super) fn app_with_branches() -> App {
     app_with_local_branches(vec![branch("main", true), branch("feature", false)])
 }
 
-fn app_with_local_branches(branches: Vec<Branch>) -> App {
+pub(super) fn app_with_local_branches(branches: Vec<Branch>) -> App {
     let mut app = empty_app();
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
         branches,
@@ -10320,9 +10336,9 @@ fn shows_what_is_under_way_until_it_finishes_and_toasts_for_a_while() {
 
 const NEWEST_STASH: &str = "On main: newest-hash";
 
-const OLDER_STASH: &str = "On main: older-hash";
+pub(super) const OLDER_STASH: &str = "On main: older-hash";
 
-fn app_with_stash() -> App {
+pub(super) fn app_with_stash() -> App {
     let mut app = empty_app();
     let entry = |message: &str| ReflogEntry {
         hash: format!("{message}-hash"),
@@ -10339,7 +10355,7 @@ fn app_with_stash() -> App {
     app
 }
 
-fn stash_effect(op: StashOp) -> Effect {
+pub(super) fn stash_effect(op: StashOp) -> Effect {
     Effect::Core(Command::Change(Change::Stash {
         op,
         accepted: Vec::new(),
@@ -10490,7 +10506,7 @@ fn refuses_to_stash_only_untracked_files_without_including_them() {
     ));
 }
 
-fn app_with_reflog_and_tags() -> App {
+pub(super) fn app_with_reflog_and_tags() -> App {
     let mut app = empty_app();
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
         commits: vec![git_commit("c0", &["c1"]), git_commit("c1", &[])].into(),
@@ -11606,7 +11622,7 @@ fn todo_change(hash: &str, command: TodoCommand, flag: &str) -> TodoChange {
 }
 
 /// Commits `c0` (the newest) to the root `c{count - 1}`, with the commits panel focused.
-fn commits_panel(count: usize) -> App {
+pub(super) fn commits_panel(count: usize) -> App {
     let mut app = app_with_commits(count, None);
     if let Some(root) = app.commits.listed.items.last_mut() {
         root.parents.clear();
@@ -13859,7 +13875,7 @@ fn commit_files_app() -> App {
     app
 }
 
-fn patch_status(app: &App, path: &str) -> FileInPatch {
+pub(super) fn patch_status(app: &App, path: &str) -> FileInPatch {
     app.patch
         .as_ref()
         .map_or(FileInPatch::None, |patch| patch.file_status(path))
@@ -15199,15 +15215,7 @@ fn is_done_with_a_moved_patch_that_stopped_for_conflicts() {
     assert_eq!(app.patch, None);
 }
 
-/// Filters or searches what has focus for `text`.
-fn search_for(app: &mut App, text: &str) -> Vec<Effect> {
-    let mut effects = key(app, "/");
-    type_text(app, text);
-    effects.extend(key(app, "<enter>"));
-    effects
-}
-
-fn file_rows(app: &App) -> Vec<String> {
+pub(super) fn file_rows(app: &App) -> Vec<String> {
     let tree = app.tree(app.view(app.focused)).map(|(tree, _)| tree.rows());
     tree.into_iter()
         .flatten()
@@ -15271,477 +15279,8 @@ fn acts_only_on_the_files_a_filter_shows() {
     );
 }
 
-/// lazygit's `ClearFilter` expands to the selected path.
-#[test]
-fn keeps_the_file_selected_that_a_filter_showed_in_a_collapsed_directory() {
-    let files = ["a/b/x", "a/c", "z"].map(|path| file(b" M", path)).to_vec();
-    let (mut app, _) = app_with(files.clone());
-    let mut commit = app_with_commits(3, None);
-    key(&mut commit, "4");
-    key(&mut commit, "<enter>");
-    files_read(&mut commit, "c0", Ok(changes("c1", files)));
-    for app in [&mut app, &mut commit] {
-        let selected = |app: &App| {
-            let (tree, list) = app.tree(app.view(app.focused))?;
-            let rows = tree.rows();
-            Some(rows.get(list.selected)?.node.path().to_string())
-        };
-        key(app, "j");
-        assert_eq!(selected(app).as_deref(), Some("a"));
-        key(app, "<enter>");
-        search_for(app, "x");
-        key(app, ">");
-        assert_eq!(selected(app).as_deref(), Some("a/b/x"));
-        key(app, "<esc>");
-        assert_eq!(selected(app).as_deref(), Some("a/b/x"));
-    }
-}
-
-#[test]
-fn limits_a_directorys_diff_to_the_files_a_filter_shows() {
-    let (mut app, _) = app_with(vec![
-        file(b" M", "dir/apple"),
-        file(b" M", "dir/banana"),
-        file(b" M", "dir/pineapple"),
-    ]);
-    key(&mut app, "/");
-    let mut paths = Arc::default();
-    for letter in "apple".chars() {
-        for effect in key(&mut app, &letter.to_string()) {
-            if let Effect::Render { request, .. } = effect {
-                paths = request.paths;
-            }
-        }
-    }
-    assert_eq!(*paths, ["dir/apple", "dir/pineapple"]);
-}
-
-/// Whatever is selected is found by its place among the items shown, not among them all.
-#[test]
-fn acts_on_the_item_selected_in_a_filtered_list() {
-    let mut app = app_with_stash();
-    key(&mut app, "5");
-    search_for(&mut app, "older");
-    assert_eq!(key(&mut app, "d"), []);
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [stash_effect(StashOp::Drop(OLDER_STASH.into()))],
-        "its index in the stash"
-    );
-    assert!(
-        app.pane(PaneId::Main)
-            .pending_request()
-            .is_some_and(|request| { request.source == Source::Stash(1) })
-    );
-
-    let mut app = app_with_reflog_and_tags();
-    key(&mut app, "4");
-    key(&mut app, "]");
-    search_for(&mut app, "topic");
-    key(&mut app, "C");
-    assert_eq!(app.copied.hashes, ["r1"]);
-
-    let mut app = app_with_branches();
-    search_for(&mut app, "FEATURE");
-    assert_eq!(
-        app.list_len(Panel::Branches),
-        0,
-        "capitals match only capitals"
-    );
-    assert_eq!(key(&mut app, "<space>"), []);
-    search_for(&mut app, "feature");
-    let effects = key(&mut app, "<space>");
-    assert!(
-        effects.contains(&Effect::Core(Command::Change(Change::Branch(
-            BranchOp::Checkout("feature".into())
-        )))),
-        "{effects:?}"
-    );
-}
-
-/// lazygit's `FilterUpdatesWhenModelChanges` and `FilterPreservesSelectionOnModelChange`.
-#[test]
-fn filters_what_a_refresh_finds() {
-    let mut app = app_with_branches();
-    let names = |app: &App| -> Vec<String> {
-        let shown = app.branches.shown_from(0);
-        shown.map(|branch| branch.name.clone()).collect()
-    };
-    let refresh = |app: &mut App, branches: &[&str]| {
-        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-            branches: branches.iter().map(|name| branch(name, false)).collect(),
-            ..empty_snapshot(Vec::new())
-        })))));
-    };
-    refresh(&mut app, &["main", "to-a", "to-b"]);
-    search_for(&mut app, "to-");
-    key(&mut app, "j");
-    refresh(&mut app, &["main", "to-a", "to-b", "other", "to-c"]);
-    assert_eq!(names(&app), ["to-a", "to-b", "to-c"]);
-    let selected = |app: &App| app.branches.selected().map(|branch| branch.name.clone());
-    assert_eq!(selected(&app), Some("to-b".into()));
-    refresh(&mut app, &["main", "to-a"]);
-    assert_eq!(selected(&app), Some("to-a".into()));
-    refresh(&mut app, &["main"]);
-    assert_eq!(selected(&app), None);
-    key(&mut app, "<esc>");
-    assert_eq!(names(&app), ["main"]);
-}
-
-/// lazygit's `NestedFilter` and `FilterRemoteBranches`.
-#[test]
-fn keeps_a_lists_filter_under_a_subview() {
-    let mut app = app_with_branches();
-    key(&mut app, "]");
-    search_for(&mut app, "orig");
-    key(&mut app, "<enter>");
-    assert_eq!(app.view(Panel::Branches), View::RemoteBranches);
-    search_for(&mut app, "nothing");
-    assert_eq!(app.list_len(Panel::Branches), 0);
-    key(&mut app, "<esc>");
-    assert_eq!(
-        app.list_len(Panel::Branches),
-        1,
-        "escape ends the filter first"
-    );
-    key(&mut app, "<esc>");
-    assert_eq!(app.view(Panel::Branches), View::Remotes);
-    assert!(app.filter(Searched::View(View::Remotes)).is_some());
-    key(&mut app, "2");
-    key(&mut app, "3");
-    assert!(app.filter(Searched::View(View::Remotes)).is_some());
-    key(&mut app, "<esc>");
-    assert!(app.filter(Searched::View(View::Remotes)).is_none());
-}
-
-/// lazygit's `FilterCommitFiles` and `FilterCommitFilesToggleDirectory`.
-#[test]
-fn acts_only_on_the_files_of_a_commit_a_filter_shows() {
-    let mut app = commits_panel(3);
-    key(&mut app, "<enter>");
-    files_read(
-        &mut app,
-        "c0",
-        Ok(changes(
-            "c1",
-            ["dir/apple", "dir/banana", "orange"]
-                .map(|path| file(b"M ", path))
-                .to_vec(),
-        )),
-    );
-    search_for(&mut app, "apple");
-    assert_eq!(file_rows(&app), ["dir", "dir/apple"]);
-    assert_eq!(key(&mut app, "c"), []);
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("A directory can't be checked out while its files are filtered")
-    );
-    for toggle in ["<space>", "a"] {
-        key(&mut app, toggle);
-        assert_eq!(patch_status(&app, "dir/apple"), FileInPatch::Whole);
-        assert_eq!(patch_status(&app, "dir/banana"), FileInPatch::None);
-        key(&mut app, toggle);
-        assert!(app.patch.is_none());
-    }
-    key(&mut app, "<esc>");
-    assert!(app.commit_files.is_some(), "only the filter ends");
-    assert_eq!(file_rows(&app).len(), 5);
-}
-
-/// lazygit's `FilterSearchHistory`.
-#[test]
-fn goes_through_what_was_searched_for_before() {
-    let mut app = app_with_branches();
-    search_for(&mut app, "main");
-    search_for(&mut app, "feature");
-    key(&mut app, "/");
-    let text = |app: &App| {
-        let prompt = app.prompt.as_ref();
-        prompt.map_or(String::new(), |prompt| prompt.input.text().to_owned())
-    };
-    for (label, expected) in [
-        ("<up>", "feature"),
-        ("<up>", "main"),
-        ("<up>", "main"),
-        ("<down>", "feature"),
-        ("<down>", ""),
-        ("<down>", ""),
-        ("<up>", "feature"),
-    ] {
-        key(&mut app, label);
-        assert_eq!(text(&app), expected, "{label}");
-    }
-    assert_eq!(app.list_len(Panel::Branches), 1, "filtered by it");
-    key(&mut app, "<esc>");
-    assert_eq!(app.list_len(Panel::Branches), 2);
-    key(&mut app, "2");
-    key(&mut app, "/");
-    key(&mut app, "<up>");
-    assert_eq!(text(&app), "", "each list has its own");
-}
-
-/// lazygit's `PasteIntoSearchPrompt`.
-#[test]
-fn pastes_into_the_search_prompt() {
-    let mut app = app_with_branches();
-    key(&mut app, "/");
-    app.update(Message::Paste("\nfeat\nure\n".into()));
-    assert_eq!(app.list_len(Panel::Branches), 1, "filtered by both words");
-    let pasted = app.prompt.as_ref().map(|prompt| prompt.input.text());
-    assert_eq!(pasted, Some("feat ure"));
-}
-
-#[test]
-fn has_popups_wait_for_the_search_prompt() {
-    let mut app = app_with_branches();
-    key(&mut app, "/");
-    app.alert("late".into());
-    app.update(Message::Refresh);
-    assert!(app.popups.shown().is_none());
-    type_text(&mut app, "q");
-    key(&mut app, "<esc>");
-    assert!(matches!(app.popups.shown(), Some(Popup::Alert { .. })));
-    assert!(!app.quit);
-}
-
-#[test]
-fn searches_commits() {
-    let mut app = app_with_commits(400, None);
-    key(&mut app, "4");
-    key(&mut app, "j");
-    search_for(&mut app, "c1");
-    let selected = |app: &App| app.commits.listed.list.selected;
-    assert_eq!(selected(&app), 1, "the first from the selected one on");
-    assert_eq!(app.list_len(Panel::Commits), 400, "all still listed");
-    let shown = key(&mut app, "n");
-    assert_eq!(commit_render(&shown), Some("c10".into()));
-    key(&mut app, "N");
-    key(&mut app, "N");
-    assert_eq!(selected(&app), 199, "round to the last");
-    key(&mut app, "<esc>");
-    assert!(app.search(Searched::View(View::Commits)).is_none());
-    assert_eq!(selected(&app), 199);
-
-    key(&mut app, "v");
-    key(&mut app, "j");
-    search_for(&mut app, "SUBJECT");
-    assert_eq!(selected(&app), 200, "nothing has it in capitals");
-    search_for(&mut app, "subject c5");
-    assert_eq!(app.commits.listed.list.selected_range(), 5..=5);
-}
-
-#[test]
-fn goes_to_a_match_among_the_commits_read_since() {
-    let load = |app: &mut App| {
-        let commits = (0..6000).map(|index| git_commit(&format!("c{index}"), &[]));
-        let mut snapshot = empty_snapshot(Vec::new());
-        snapshot.commits = commits.collect::<Vec<_>>().into();
-        snapshot.commit_limit = None;
-        app.update(Message::Core(Event::Refreshed(Ok(Box::new(snapshot)))))
-    };
-    let started = |text: &str| {
-        let mut app = app_with_commits(300, Some(300));
-        key(&mut app, "4");
-        app.commits.listed.list.selected = 150;
-        let effects = search_for(&mut app, text);
-        assert_eq!(
-            effects.first(),
-            Some(&Effect::Core(Command::LoadAllCommits))
-        );
-        app
-    };
-    let mut app = started("c10");
-    assert_eq!(
-        app.commits.listed.list.selected, 150,
-        "it may not be the next"
-    );
-    load(&mut app);
-    assert_eq!(app.commits.listed.list.selected, 1000);
-    load(&mut app);
-    assert_eq!(app.commits.listed.list.selected, 1000, "only once");
-
-    let mut app = started("c5000");
-    load(&mut app);
-    assert_eq!(app.commits.listed.list.selected, 5000);
-    assert_eq!(pending_request(&app).source, Source::Commit("c5000".into()));
-
-    let app = started("c200");
-    assert_eq!(app.commits.listed.list.selected, 200, "found already");
-
-    for (done, selected) in [("j", 151), ("<esc>", 150), ("v", 150), ("d", 150)] {
-        let mut app = started("c5000");
-        key(&mut app, done);
-        load(&mut app);
-        assert_eq!(app.commits.listed.list.selected, selected, "after {done}");
-    }
-}
-
-#[test]
-fn draws_a_match_far_off_screen() {
-    let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
-    let request = refresh(&mut app);
-    let line = format!("needle{}", " needle".repeat(30_000));
-    rendered(&mut app, &request, 0, text_rows(&line), true);
-    key(&mut app, "0");
-    search_for(&mut app, "needle");
-    let mut terminal =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).expect("a terminal");
-
-    terminal
-        .draw(|frame| view::draw(frame, &app))
-        .expect("drawn");
-}
-
-/// lazygit's `SearchALongDiff` and `RerenderTheSearchedMainView`.
-#[test]
-fn searches_the_whole_of_a_focused_diff() {
-    let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
-    let request = render_request(&effects);
-    let diff: Vec<Row> = (0..300)
-        .map(|row| text_row(&format!("line {row}"), Vec::new()))
-        .collect();
-    key(&mut app, "0");
-    rendered(&mut app, &request, 0, diff[..100].to_vec(), false);
-    assert_eq!(
-        search_for(&mut app, "line 25"),
-        [app.main.read_all(), app.main.read_all()]
-    );
-    rendered(&mut app, &request, 100, diff[100..].to_vec(), true);
-    let current = |app: &App| {
-        let (search, cursor) = app.search(Searched::Pane(PaneId::Main))?;
-        Some((search.place(search.current(cursor))?.0, search.len()))
-    };
-    assert_eq!(current(&app), Some((25, 11)));
-    assert!(app.main.visible_rows(app.page(PaneId::Main)).contains(&25));
-    key(&mut app, "n");
-    assert_eq!(current(&app), Some((250, 11)));
-    assert!(app.main.visible_rows(app.page(PaneId::Main)).contains(&250));
-
-    let offset = app.main.offset;
-    let request = refresh(&mut app);
-    rendered(&mut app, &request, 0, diff[..260].to_vec(), true);
-    assert_eq!(current(&app).map(|(_, count)| count), Some(11));
-    assert_eq!(app.main.offset, offset, "searched where it is");
-
-    key(&mut app, "<esc>");
-    assert!(app.main_focused, "the search ends first");
-    assert_eq!(current(&app), None);
-
-    search_for(&mut app, "line");
-    key(&mut app, "<esc>");
-    search_for(&mut app, "line");
-    assert!(current(&app).is_some());
-    app.main.clear();
-    assert_eq!(current(&app), None, "nothing is shown to match");
-    key(&mut app, "1");
-    assert!(app.main.search.is_none(), "it ends with the focus");
-}
-
-#[test]
-fn shows_the_line_of_a_match_in_a_row_taller_than_the_pane() {
-    let text = format!("{}needle{}", "word ".repeat(900), " word".repeat(900));
-    let mut app = focused_on(wrapped_rows(&text, 20), true);
-    search_for(&mut app, "needle");
-    let page = app.page(PaneId::Main);
-    let shown = (0..page).filter_map(|y| {
-        let (row, line) = app.main.line_at(y)?;
-        row.text.get(row.lines.get(line)?.clone())
-    });
-    assert!(shown.collect::<String>().contains("needle"));
-}
-
-#[test]
-fn goes_to_a_match_once_a_diff_being_loaded_arrives() {
-    for slow in [true, false] {
-        let (mut app, effects) = app_with(vec![file(b" M", "a"), file(b" M", "b")]);
-        let request = render_request(&effects);
-        rendered(&mut app, &request, 0, text_rows("one\ntwo\nneedle"), true);
-        let request = render_request(&key(&mut app, ">"));
-        if slow {
-            app.update(Message::RenderSlow {
-                pane: PaneId::Main,
-                request: request.clone(),
-            });
-        }
-        key(&mut app, "0");
-        search_for(&mut app, "needle");
-        let rows: Vec<Row> = (0..200)
-            .map(|row| text_row(if row == 150 { "needle" } else { "line" }, Vec::new()))
-            .collect();
-        rendered(&mut app, &request, 0, rows[..100].to_vec(), false);
-        rendered(&mut app, &request, 100, rows[100..].to_vec(), true);
-        let visible = app.main.visible_rows(app.page(PaneId::Main));
-        assert!(visible.contains(&150), "{visible:?}");
-    }
-}
-
-#[test]
-fn scrolls_sideways_to_a_match() {
-    let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
-    let request = refresh(&mut app);
-    let long = format!("{}needle{}", " ".repeat(200), " ".repeat(200));
-    rendered(
-        &mut app,
-        &request,
-        0,
-        text_rows(&format!("{long}\nneedle")),
-        true,
-    );
-    key(&mut app, "0");
-    let columns = app
-        .diff_area(PaneId::Main)
-        .map_or(0, |area| usize::from(area.width));
-    search_for(&mut app, "needle");
-    assert_eq!(app.main.left, 200 - columns / 3);
-    key(&mut app, "n");
-    assert_eq!(app.main.left, 0);
-}
-
-/// lazygit's `FilterMenu` and `FilterMenuCancelFilterWithEscape`.
-#[test]
-fn filters_a_menu() {
-    let mut app = commits_panel(3);
-    key(&mut app, "g");
-    search_for(&mut app, "hard");
-    let menu = |app: &App| match app.popups.shown() {
-        Some(Popup::Menu(menu)) => menu
-            .items
-            .shown_from(0)
-            .map(|item| item.label.clone())
-            .collect(),
-        _ => Vec::new(),
-    };
-    assert_eq!(menu(&app), ["Hard reset"]);
-    key(&mut app, "<esc>");
-    assert_eq!(menu(&app).len(), 3);
-    search_for(&mut app, "hard");
-    let effects = key(&mut app, "<enter>");
-    assert!(
-        matches!(
-            &effects[..],
-            [Effect::Core(Command::Change(Change::Discard {
-                op: DiscardOp::Reset(Reset::To {
-                    mode: ResetMode::Hard,
-                    ..
-                }),
-                ..
-            }))]
-        ),
-        "{effects:?}"
-    );
-    assert!(app.popups.shown().is_none());
-}
-
-#[test]
-fn searches_neither_the_status_nor_the_command_log() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    key(&mut app, "1");
-    key(&mut app, "/");
-    assert!(app.prompt.is_none());
-}
-
 /// The section, key and label of each item the keybindings menu shows.
-fn keybindings(app: &App) -> Vec<(&'static str, String, String)> {
+pub(super) fn keybindings(app: &App) -> Vec<(&'static str, String, String)> {
     let Some(Popup::Menu(menu)) = app.popups.shown() else {
         return Vec::new();
     };
@@ -15757,33 +15296,6 @@ fn keybindings(app: &App) -> Vec<(&'static str, String, String)> {
             (item.section.unwrap_or_default(), key, item.label.clone())
         })
         .collect()
-}
-
-/// lazygit's `OptionsMenuAction`.
-#[test]
-fn lists_the_keys_that_work_where_focus_is() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    assert_eq!(key(&mut app, "?"), []);
-    let items = keybindings(&app);
-    for item in [
-        ("Local", "<space>", "Stage"),
-        ("Local", "a", "Stage all"),
-        ("Local", "c", "Commit"),
-        ("Global", "q", "Quit"),
-        ("Global", "?", "Open keybindings menu"),
-        ("Navigation", ".", "Next page"),
-    ] {
-        let (section, key, label) = item;
-        assert!(
-            items.contains(&(section, key.into(), label.into())),
-            "{item:?} in {items:?}"
-        );
-    }
-    let mut sections: Vec<_> = items.iter().map(|(section, ..)| *section).collect();
-    sections.dedup();
-    assert_eq!(sections, ["Local", "Global", "Navigation"]);
-    let labels: Vec<_> = items.iter().map(|(_, _, label)| label).collect();
-    assert!(!labels.iter().any(|label| label.is_empty()), "{labels:?}");
 }
 
 /// A table of `bindings` for `docs/keybindings.md`, each description once.

@@ -1,3 +1,5 @@
+mod searching;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Range, RangeInclusive};
@@ -7,8 +9,7 @@ use std::sync::Arc;
 
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{
-    Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, ScreenMode,
-    SplitDiff,
+    Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, ScreenMode, SplitDiff,
 };
 use poorgit_core::amended::{self, MarkedBase};
 use poorgit_core::choices::{
@@ -42,7 +43,6 @@ use poorgit_hosting::pull_request::{
     PullRequest, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
 };
 use poorgit_renderer::Update;
-use poorgit_search::Filter;
 use poorgit_term::Image;
 use ratatui::layout::{Direction, Position, Rect};
 use unicode_width::UnicodeWidthStr;
@@ -55,9 +55,7 @@ use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::icons::Icons;
 use crate::keybindings::{Key, KeyCode, Keybinding};
 use crate::layout::{self, Panel, Size};
-use crate::list::{
-    FilterOn, List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view,
-};
+use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view};
 use crate::markdown::Look;
 use crate::merge_conflicts::MergeView;
 use crate::pane::{DiffPane, PaneId, Rendering};
@@ -69,7 +67,7 @@ use crate::popup::{
 use crate::popups::{Popups, Waiting};
 use crate::reviews::{self, Reviews};
 use crate::scrolling::{self, Scroll};
-use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
+use crate::search::{Match, SearchPrompt, Searched};
 use crate::status::{self, Item, Statuses};
 use crate::task::{Commit, Leaving, MessageFor, PatchAction, Task};
 use crate::text::shorten;
@@ -9000,258 +8998,6 @@ impl App {
                 shown.read_more(page)
             }
         }
-    }
-
-    /// What `/` filters or searches.
-    pub fn searched(&self) -> Option<Searched> {
-        match self.popups.shown() {
-            Some(Popup::Menu(_)) => return Some(Searched::Menu),
-            Some(_) => return None,
-            None => {}
-        }
-        if self.command_log.focused {
-            return None;
-        }
-        if self.main_focused {
-            return (self.shown_merge().is_none() && self.review_page().is_none())
-                .then_some(Searched::Pane(self.focused_pane));
-        }
-        let view = self.view(self.focused);
-        (view != View::Status).then_some(Searched::View(view))
-    }
-
-    /// What the list `searched` is filtered by.
-    pub fn filter(&self, searched: Searched) -> Option<&Filter> {
-        match (searched, self.popups.shown()) {
-            (Searched::View(view), _) => match self.tree(view) {
-                Some((tree, _)) => tree.filter(),
-                None => self.listed(view)?.filter(),
-            },
-            (Searched::Menu, Some(Popup::Menu(menu))) => menu.items.filter(),
-            _ => None,
-        }
-    }
-
-    /// What `searched` is searched for, and the row of its selection.
-    pub fn search(&self, searched: Searched) -> Option<(&Search, Option<usize>)> {
-        match searched {
-            Searched::View(view) => {
-                let listed = self.listed(view)?;
-                Some((listed.search()?, Some(listed.state().selected)))
-            }
-            Searched::Pane(id) => {
-                let pane = self.pane(id);
-                let cursor = pane.selection.map(|selection| selection.cursor);
-                Some((pane.search.as_ref()?, cursor))
-            }
-            Searched::Menu => None,
-        }
-    }
-
-    /// Opens the prompt, as lazygit starting a filter afresh, and reading all there is to search.
-    fn start_search(&mut self) -> Vec<Effect> {
-        let Some(searched) = self.searched() else {
-            return vec![];
-        };
-        // With the mouse ignored, they wouldn't see the button let go.
-        self.commit_drag = None;
-        self.pane_drag = None;
-        self.prompt = Some(SearchPrompt::new(searched));
-        match searched {
-            Searched::View(view) if !searched.is_filtered() => {
-                let len = self.list_len(self.focused);
-                self.load_all_commits(view, len).into_iter().collect()
-            }
-            Searched::Pane(id) => match &self.pane(id).shown {
-                Some(shown) if !shown.done => vec![self.pane_mut(id).read_all()],
-                _ => vec![],
-            },
-            _ => self.filter_as_typed(),
-        }
-    }
-
-    fn prompt_key(&mut self, key: &Key) -> Vec<Effect> {
-        if self.drives_filtered_menu(key) {
-            return self.menu_key(key);
-        }
-        let Some(prompt) = &mut self.prompt else {
-            return vec![];
-        };
-        let searched = prompt.searched;
-        let history = self.search_history.entry(searched).or_default();
-        let before = prompt.input.text().to_owned();
-        let answer = prompt.key(key, &self.config.keybinding.universal, history);
-        let text = prompt.input.text().to_owned();
-        match answer {
-            Answer::Typed if text == before => vec![],
-            Answer::Typed => self.filter_as_typed(),
-            Answer::Confirm if !text.is_empty() => {
-                history.push(text.clone());
-                self.prompt = None;
-                if searched.is_filtered() {
-                    vec![]
-                } else {
-                    self.set_search(searched, Some(&text));
-                    self.go_to_match(searched, Match::Nearest)
-                }
-            }
-            Answer::Confirm | Answer::Cancel => {
-                self.prompt = None;
-                if searched.is_filtered() {
-                    self.set_filter(searched, "", false)
-                } else {
-                    self.set_search(searched, None);
-                    vec![]
-                }
-            }
-        }
-    }
-
-    /// Filters the list by what is in the prompt, from its first match.
-    fn filter_as_typed(&mut self) -> Vec<Effect> {
-        let Some(prompt) = self.prompt.as_ref().filter(|it| it.searched.is_filtered()) else {
-            return vec![];
-        };
-        let (searched, text) = (prompt.searched, prompt.input.text().to_owned());
-        self.set_filter(searched, &text, true)
-    }
-
-    /// Shows only what matches `text` in the list `searched`, or everything if it is empty,
-    /// selecting the first row, or keeping the selected item selected.
-    fn set_filter(&mut self, searched: Searched, text: &str, first: bool) -> Vec<Effect> {
-        let filter = (!text.is_empty()).then(|| Filter {
-            text: text.to_owned(),
-            fuzzy: self.config.gui.filter_mode == FilterMode::Fuzzy,
-        });
-        let view = match (searched, self.popups.shown_mut()) {
-            (Searched::View(view), _) => view,
-            (Searched::Menu, Some(Popup::Menu(menu))) => {
-                // As the fork's keybindings menu, `@` filters by the items' keys.
-                let by_keys =
-                    filter
-                        .as_ref()
-                        .filter(|_| menu.filters_as_typed)
-                        .and_then(|filter| {
-                            Some(Filter {
-                                text: filter.text.strip_prefix('@')?.to_owned(),
-                                fuzzy: filter.fuzzy,
-                            })
-                        });
-                match by_keys {
-                    Some(by_keys) => menu.items.set_filter_on(Some(by_keys), FilterOn::Keys),
-                    None => menu.items.set_filter(filter),
-                }
-                if first {
-                    menu.items.list = ListState::default();
-                }
-                return vec![];
-            }
-            _ => return vec![],
-        };
-        if let Some((tree, list)) = self.tree_mut(view) {
-            if first {
-                tree.set_filter(filter);
-            } else {
-                rebuild_tree(tree, list, |tree| tree.set_filter(filter));
-            }
-        } else if let Some(listed) = self.listed_mut(view) {
-            listed.set_filter(filter);
-        }
-        if let Some(panel) = Panel::ALL
-            .into_iter()
-            .find(|&panel| self.view(panel) == view)
-        {
-            let (len, height) = (self.list_len(panel), self.panel_height(panel));
-            if let Some(list) = self.list_mut(panel) {
-                if first {
-                    *list = ListState::default();
-                }
-                list.scroll_to_selection(len, height);
-            }
-        }
-        self.show_selected_diff()
-    }
-
-    /// Searches `searched` for `text`, or ends its search.
-    fn set_search(&mut self, searched: Searched, text: Option<&str>) {
-        match searched {
-            Searched::View(view) => {
-                if let Some(listed) = self.listed_mut(view) {
-                    listed.set_search(text);
-                }
-            }
-            Searched::Pane(id) => self.pane_mut(id).set_search(text),
-            Searched::Menu => {}
-        }
-    }
-
-    /// A key that a search takes before what it is otherwise bound to, as gocui's
-    /// `execKeybindings`.
-    fn search_key(&mut self, key: &Key) -> Option<Vec<Effect>> {
-        let searched = self.searched()?;
-        self.search(searched)?;
-        let keys = &self.config.keybinding.universal;
-        if keys.next_match.contains(key) {
-            Some(self.go_to_match(searched, Match::Next))
-        } else if keys.prev_match.contains(key) {
-            Some(self.go_to_match(searched, Match::Previous))
-        } else if keys.return_.contains(key) {
-            self.set_search(searched, None);
-            Some(vec![])
-        } else {
-            None
-        }
-    }
-
-    fn go_to_match(&mut self, searched: Searched, to: Match) -> Vec<Effect> {
-        // Focus may have moved on its own while the prompt was open.
-        if self.searched() != Some(searched) {
-            return vec![];
-        }
-        match searched {
-            Searched::View(view) => {
-                let Some(listed) = self.listed_mut(view) else {
-                    return vec![];
-                };
-                let Some(row) = listed.go_to_match(to) else {
-                    if listed.is_reading() {
-                        self.awaited_match = Some((view, to));
-                    }
-                    return vec![];
-                };
-                self.focus_side_panel_at(self.focused, |list, len, height| {
-                    list.range = None;
-                    list.select(row, len, height);
-                })
-            }
-            Searched::Pane(_) => self.select_in_pane(Move::Match(to)),
-            Searched::Menu => vec![],
-        }
-    }
-
-    /// Goes to the match that was looked for in `view` before all of its commits were read.
-    fn go_to_awaited_match(&mut self, view: View) -> Vec<Effect> {
-        match self.awaited_match.take_if(|(awaited, _)| *awaited == view) {
-            // What is open may be about the selected commit.
-            Some((_, to)) if !self.in_use() => self.go_to_match(Searched::View(view), to),
-            _ => vec![],
-        }
-    }
-
-    /// Goes to a match in the focused pane, once its diff is read to the end.
-    fn go_to_match_in_pane(&mut self, to: Match) -> Vec<Effect> {
-        let id = self.focused_pane;
-        let page = self.page(id);
-        let wrap_diffs = self.config.gui.wrap_lines_in_diff_view;
-        let columns = self.diff_area(id).map(|area| usize::from(area.width));
-        let pane = self.pane_mut(id);
-        if !pane.is_read() {
-            pane.once_read = Some(Move::Match(to));
-            return vec![pane.read_all()];
-        }
-        let wraps = (pane.shown.as_ref()).is_some_and(|shown| shown.diff.request.wraps(wrap_diffs));
-        pane.once_read = None;
-        pane.go_to_match(to, page, columns.filter(|_| !wraps))
     }
 
     fn select_in_pane(&mut self, to: Move) -> Vec<Effect> {
