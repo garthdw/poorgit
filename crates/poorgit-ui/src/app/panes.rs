@@ -3715,6 +3715,18 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn shows_what_the_panel_that_takes_focus_has_selected() {
+        let mut app = commits_panel(3);
+        app.branches.items = vec![branch("main", true)];
+        let log = render_into(&key(&mut app, "3"), PaneId::Main).source;
+        assert!(matches!(log, Source::Log { .. }), "{log:?}");
+        let commit = render_into(&key(&mut app, "4"), PaneId::Main).source;
+        assert_eq!(commit, Source::Commit("c0".into()));
+        key(&mut app, "2");
+        assert_eq!(key(&mut app, "1"), [], "both show the files' changes");
+    }
+
+    #[test]
     fn opens_the_diff_shown_in_the_diff_tool() {
         let opened = |app: &mut App| match &key(app, "<c-t>")[..] {
             [

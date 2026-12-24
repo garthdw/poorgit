@@ -2142,7 +2142,7 @@ impl App {
         panel: Panel,
         change: impl FnOnce(&mut ListState, usize, usize),
     ) -> Vec<Effect> {
-        let diffed_files = self.diffs_files();
+        let (left, diffed_files) = (self.view(self.focused), self.diffs_files());
         let left_main = self.release_main();
         self.leave_command_log();
         self.focused = panel;
@@ -2152,7 +2152,9 @@ impl App {
             change(list, len, height);
             list.selected_range() != before
         });
-        let mut effects = if left_main || selected || diffed_files != self.diffs_files() {
+        // The panels that show the files' changes show the same ones.
+        let shows_another = left != self.view(panel) && !(diffed_files && self.diffs_files());
+        let mut effects = if left_main || selected || shows_another {
             self.show_selected_diff()
         } else {
             vec![]
