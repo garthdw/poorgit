@@ -22,8 +22,8 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
-    Action, App, BranchesTab, CommitFiles, CommitRow, CommitsTab, FilesTab, Mode, View,
-    first_row_shown, options_titles,
+    App, BranchesTab, CommitFiles, CommitRow, CommitsTab, FilesTab, Mode, View, first_row_shown,
+    options_titles,
 };
 use crate::branches;
 use crate::command_log::Entry;
@@ -404,8 +404,8 @@ fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
             ("Toggle focus", first(&keys.universal.toggle_panel)),
             ("Close", first(&keys.universal.return_)),
         ],
-        None => focused_hints(app)
-            .into_iter()
+        None => (app.focused_hints().into_iter())
+            .map(|(hint, binding)| (hint, first(binding)))
             .chain([("Keybindings", first(&keys.universal.option_menu))])
             .collect(),
     };
@@ -480,130 +480,6 @@ fn fit_hints(hints: Vec<Span<'static>>, style: Style, width: usize) -> Vec<Span<
         fitted.push(hint);
     }
     fitted
-}
-
-/// The bindings lazygit shows on screen for the focused panel or diff, those poorgit has, in
-/// lazygit's order; left out where they wouldn't do anything, as lazygit leaves out disabled
-/// ones.
-fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
-    let keys = &app.config.keybinding;
-    let universal = &keys.universal;
-    if app.main_focused {
-        if app.shown_merge().is_some() {
-            return vec![
-                ("Pick hunk", first(&universal.select)),
-                ("Pick both hunks", first(&keys.main.pick_both_hunks)),
-                ("Previous hunk", first(&universal.prev_item)),
-                ("Next hunk", first(&universal.next_item)),
-                ("Previous conflict", first(&keys.main.prev_hunk)),
-                ("Next conflict", first(&keys.main.next_hunk)),
-                ("Undo", first(&universal.undo)),
-                ("Edit file", first(&universal.edit)),
-                (
-                    "View merge conflict options",
-                    first(&keys.files.open_merge_options),
-                ),
-            ];
-        }
-        if app.review_page().is_some() {
-            let on_item = |action, label, binding| {
-                let offered = app.review_page() == Some(Tab::Comments);
-                (offered && app.refusal(action).is_none()).then(|| (label, first(binding)))
-            };
-            let on_item = [
-                on_item(Action::Comment, "Reply", &keys.main.comment),
-                on_item(Action::GoToComment, "Go to lines", &universal.go_into),
-                on_item(Action::DeleteComment, "Delete comment", &universal.remove),
-            ];
-            let on_page = [
-                ("Next tab", first(&universal.next_tab)),
-                ("Submit review", first(&keys.branches.submit_review)),
-                ("Merge", first(&keys.branches.merge_pull_request)),
-                (
-                    "Open in browser",
-                    first(&keys.branches.open_pull_request_in_browser),
-                ),
-                ("Exit back to side panel", first(&universal.return_)),
-            ];
-            return on_item.into_iter().flatten().chain(on_page).collect();
-        }
-        let pane = app.pane(app.focused_pane);
-        let staging = app.diffs_files();
-        let reviewing = app.is_reviewing() && pane.selection.is_some();
-        let has_entities = poorgit_diff::selection::has_entities(&pane.select_rows());
-        let entities = staging && has_entities;
-        let consumers = has_entities
-            && pane
-                .shown
-                .as_ref()
-                .and_then(|shown| shown.diff.request.renderer)
-                .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
-                .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty());
-        let stage = (staging || app.patch_source(PaneId::Main).is_some())
-            .then(|| app.describe(Action::Stage))
-            .flatten();
-        // In the staged pane it does what staging's key does.
-        let discards =
-            app.focused_pane == PaneId::Main && app.refusal(Action::DiscardLines).is_none();
-        let entity_hint = |action| entities.then(|| app.describe(action)).flatten();
-        return [
-            (
-                app.shows(PaneId::Secondary).then_some("Switch diff pane"),
-                first(&universal.toggle_panel),
-            ),
-            (
-                (reviewing && app.refusal(Action::ReadComments).is_none())
-                    .then_some("Read comments"),
-                first(&universal.go_into),
-            ),
-            (
-                (app.view(app.focused) == View::ReviewFiles).then_some("Toggle viewed"),
-                first(&universal.select),
-            ),
-            (reviewing.then_some("Comment"), first(&keys.main.comment)),
-            (
-                (reviewing && app.refusal(Action::DeleteComment).is_none())
-                    .then_some("Delete comment"),
-                first(&universal.remove),
-            ),
-            (app.select_mode_hint(), first(&keys.main.toggle_select_hunk)),
-            (
-                reviewing.then_some("Submit review"),
-                first(&keys.branches.submit_review),
-            ),
-            (stage, first(&universal.select)),
-            (
-                discards
-                    .then(|| app.describe(Action::DiscardLines))
-                    .flatten(),
-                first(&universal.remove),
-            ),
-            (
-                entity_hint(Action::StageEntity),
-                first(&keys.main.stage_entity),
-            ),
-            (
-                entity_hint(Action::StageChangeUnit),
-                first(&keys.main.stage_change_unit),
-            ),
-            (
-                consumers.then_some("Show consumers"),
-                first(&keys.main.show_consumers),
-            ),
-            (
-                (!reviewing).then_some("Comment to agent"),
-                first(&keys.main.comment),
-            ),
-            (app.escape_hint(), first(&universal.return_)),
-        ]
-        .into_iter()
-        .filter_map(|(action, key)| Some((action?, key)))
-        .collect();
-    }
-    app.view_hints()
-        .into_iter()
-        .map(|(hint, binding)| (hint, first(binding)))
-        .collect()
 }
 
 fn panel_border(app: &App, panel: Panel) -> Style {
