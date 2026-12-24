@@ -12,8 +12,8 @@ use poorgit_git::{
 };
 
 use poorgit_core::{
-    AmendTarget, BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp,
-    StashOp, SyncOp,
+    BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
+    SyncOp,
 };
 use poorgit_hosting::pull_request::{
     Comment, Merge, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
@@ -357,11 +357,11 @@ pub enum Prompted {
         base: String,
         branch: Option<String>,
     },
-    /// Makes it, `Name <email>`, the author of `target`'s commits, or a co-author if
-    /// `co_author`.
+    /// Makes it, `Name <email>`, the author of the commits of `hashes`, oldest first, or a
+    /// co-author if `co_author`.
     Author {
         co_author: bool,
-        target: AmendTarget,
+        hashes: Vec<String>,
     },
 }
 

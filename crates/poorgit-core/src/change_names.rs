@@ -1,11 +1,11 @@
 //! What each change is called where several are listed, as `Change::action` alone doesn't tell two
 //! pushes apart.
 
-use poorgit_git::{Reset, TodoEdit, TodoTarget, short_hash, short_ref_name, undo};
+use poorgit_git::{Reset, TodoTarget, short_hash, short_ref_name, undo};
 
 use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
-use crate::rebase::{AmendTarget, RebaseOp};
+use crate::rebase::RebaseOp;
 use crate::session::Change;
 use crate::staging::DiscardOp;
 use crate::stash::StashOp;
@@ -86,7 +86,6 @@ impl Change {
             Self::SetGithubBaseRemote(_) => None,
             Self::Commit(op) => match op {
                 CommitOp::Commit { summary, .. } => quoted(summary),
-                CommitOp::RewordInEditor { hash, .. } => Some(revision(hash)),
                 CommitOp::Amend
                 | CommitOp::InEditor
                 | CommitOp::RewordHeadInEditor
@@ -103,17 +102,7 @@ impl Change {
 }
 
 fn rebase_object(op: &RebaseOp) -> Option<String> {
-    let commits = |hashes: &[String]| some_of(hashes.iter().map(|hash| revision(hash)));
     match op {
-        RebaseOp::Start { edit, .. } | RebaseOp::Move { edit, .. } => match edit {
-            TodoEdit::Change(changes) | TodoEdit::Break(changes) => {
-                some_of(changes.iter().map(|change| revision(&change.hash)))
-            }
-            TodoEdit::DropMerge(hash) => Some(revision(hash)),
-            TodoEdit::MoveCommits { hashes, .. } => commits(hashes),
-            TodoEdit::MoveFixupDown { original, .. } => Some(format!("for {}", revision(original))),
-            TodoEdit::Write(_) => None,
-        },
         RebaseOp::Onto(rebase) => Some(format!("onto {}", revision(&rebase.branch))),
         RebaseOp::ChangeTodos(changes) | RebaseOp::DeleteUpdateRefs { changes, .. } => {
             some_of(changes.iter().map(|change| revision(&change.hash)))
@@ -124,25 +113,22 @@ fn rebase_object(op: &RebaseOp) -> Option<String> {
         RebaseOp::Merge { branch, .. } | RebaseOp::SquashMerge { branch, .. } => {
             Some(revision(branch))
         }
-        RebaseOp::CherryPick(hashes)
+        RebaseOp::Edit { hashes, .. }
+        | RebaseOp::Move { hashes, .. }
+        | RebaseOp::CherryPick(hashes)
         | RebaseOp::Revert(hashes)
-        | RebaseOp::AmendAttribute {
-            target: AmendTarget::Range { hashes, .. },
-            ..
-        } => commits(hashes),
-        RebaseOp::AmendAttribute {
-            target: AmendTarget::Head(hash),
-            ..
+        | RebaseOp::AmendAttribute { hashes, .. } => {
+            some_of(hashes.iter().map(|hash| revision(hash)))
         }
-        | RebaseOp::RewordHead { hash, .. }
-        | RebaseOp::Reword { hash, .. }
-        | RebaseOp::RewordInEditor { hash, .. }
-        | RebaseOp::AmendTo { hash, .. } => Some(revision(hash)),
+        RebaseOp::Reword { hash, .. }
+        | RebaseOp::RewordInEditor(hash)
+        | RebaseOp::AmendTo(hash) => Some(revision(hash)),
         RebaseOp::DiscardFromCommit { hash, .. } => Some(format!("from {}", revision(hash))),
-        RebaseOp::CreateFixup { hash, .. } | RebaseOp::CreateAmend { hash, .. } => {
+        RebaseOp::CreateFixup(hash) | RebaseOp::CreateAmend { hash, .. } => {
             Some(format!("for {}", revision(hash)))
         }
-        RebaseOp::Step(..)
+        RebaseOp::EditBranch
+        | RebaseOp::Step(..)
         | RebaseOp::DiscardAndAbort { .. }
         | RebaseOp::Autosquash(_)
         | RebaseOp::StageAndContinue { .. }
@@ -191,7 +177,7 @@ fn quoted(message: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use poorgit_git::{PushTarget, TodoChange, TodoCommand};
+    use poorgit_git::{PushTarget, TodoCommand};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -241,9 +227,10 @@ mod tests {
             ),
             (Change::Commit(CommitOp::Amend), "Amend commit"),
             (
-                rebase(RebaseOp::Start {
-                    base: None,
-                    edit: TodoEdit::Change(vec![TodoChange::new(hash.clone(), TodoCommand::Drop)]),
+                rebase(RebaseOp::Edit {
+                    hashes: vec![hash.clone()],
+                    command: TodoCommand::Drop,
+                    flag: String::new(),
                 }),
                 "Drop commit 01234567",
             ),

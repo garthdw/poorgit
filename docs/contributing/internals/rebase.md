@@ -22,6 +22,12 @@ The rebase starts with `--autostash --keep-empty --no-autosquash --rebase-merges
 
 While a rebase is stopped, its todos are changed in `rebase-merge/git-rebase-todo` directly (`Repo::change_rebase_todos`), as lazygit's `EditRebaseTodo`.
 
+## What the user chose, and its plan
+
+A `RebaseOp` says what the user chose, by the hashes of commits: drop these, move those below that one, reword this. The session works out the rebase as it makes it (`rebase_plan.rs` in `poorgit-core`): the commit it is onto, what its todos become, or that `HEAD` alone can be amended without one. A frontend doesn't plan, so it needn't have loaded the commit below the last it lists. `Commits` reads as many as the plan needs, in the order they are listed.
+
+Where commits can be dropped is asked at each move of the pointer, so that is worked out from what the frontend lists instead (`Destination` in `commit_moves.rs`), and sent by the names of what is there (`MoveTo`).
+
 ## Staged changes
 
 `--autostash` puts back only the files on disk. Staged changes come back unstaged, and those that the file on disk is without, such as a line staged and then changed again, would be lost. lazygit loses them; poorgit asks before any rebase that would (`Repo::staged_losses`), whether it is to reword, move, squash, fix up, drop or edit commits, or to move a custom patch. A file staged in part isn't asked about, as all of it is on disk. Neither is what starts no rebase, such as rewording `HEAD` or changing the todos of one under way, nor amending staged changes into a commit, which commits them first.
@@ -52,7 +58,7 @@ Some actions take more than one git command, as lazygit's do:
 
 - Rewording a commit other than `HEAD` starts a rebase that stops at it (`edit`), amends its message with `git commit --amend --only`, and continues (`Repo::reword_commit`). A merge, which git won't `edit`, it stops at by a `break` first thing in a rebase onto it.
 - Amending staged changes into an older commit makes a `fixup!` commit, then starts a rebase whose todo moves it after its commit as a `fixup` (`Repo::amend_into_commit`).
-- Rewording in the editor runs the rebase in the terminal with git's editor left open, rather than `GIT_EDITOR=true`. A merge is given `merge -c`, as git refuses to `reword` it; lazygit doesn't, and leaves the rebase stopped over it.
+- Rewording in the editor asks about what the rebase would lose, then runs it in the terminal with git's editor left open, rather than `GIT_EDITOR=true`. A merge is given `merge -c`, as git refuses to `reword` it; lazygit doesn't, and leaves the rebase stopped over it.
 - Deleting an update-ref mid-rebase goes through `git rebase --edit-todo` (`TodoEdit::Write`), so that git forgets the branch it was to move.
 - A new `fixup!` or `amend!` commit of a commit in a stacked branch is made on top, then moved to the end of that branch (`TodoEdit::MoveFixupDown`), so that it stays in the branch it fixes, as the fork of lazygit's `moveFixupCommitToOwnerStackedBranch`. This needs `rebase.updateRefs`, without which the move would leave the branch behind.
 - Amending an attribute of commits (`a`: reset the author, set it, or add a `Co-authored-by:` trailer) amends `HEAD` alone directly, and otherwise starts a rebase that stops at each selected commit, amends it and continues, as lazygit's `GenericAmend`. Like rewording an older commit, it is refused where git signs commits and `git.overrideGpg` is off.

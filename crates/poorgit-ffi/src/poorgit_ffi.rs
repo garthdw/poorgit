@@ -313,10 +313,6 @@ pub enum CommitOp {
     Amend,
     InEditor,
     RewordHeadInEditor,
-    RewordInEditor {
-        base: Option<String>,
-        hash: String,
-    },
     MergeTool,
 }
 

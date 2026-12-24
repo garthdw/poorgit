@@ -45,7 +45,8 @@ impl Lane {
             | Change::WriteFile { .. }
             | Change::MergeFile { .. }
             | Change::ResolveConflict { .. }
-            | Change::Stash { .. } => Self::Local,
+            | Change::Stash { .. }
+            | Change::Commit(_) => Self::Local,
             Change::Branch(op) => match op {
                 BranchOp::Checkout(_) | BranchOp::CheckoutPrevious => Self::Local,
                 // These write to git's config, as a push that sets an upstream does, or delete
@@ -56,14 +57,6 @@ impl Lane {
                 | BranchOp::SetUpstream { .. }
                 | BranchOp::UnsetUpstream(_)
                 | BranchOp::Delete(_) => Self::Alone,
-            },
-            Change::Commit(op) => match op {
-                CommitOp::Commit { .. }
-                | CommitOp::Amend
-                | CommitOp::InEditor
-                | CommitOp::RewordHeadInEditor
-                | CommitOp::MergeTool => Self::Local,
-                CommitOp::RewordInEditor { .. } => Self::Alone,
             },
             Change::Discard { op, .. } => match op {
                 DiscardOp::Files { .. }
@@ -220,8 +213,7 @@ impl Touched {
                 CommitOp::Commit { .. }
                 | CommitOp::Amend
                 | CommitOp::InEditor
-                | CommitOp::RewordHeadInEditor
-                | CommitOp::RewordInEditor { .. } => checked_out_branch(),
+                | CommitOp::RewordHeadInEditor => checked_out_branch(),
                 CommitOp::MergeTool => working_tree(),
             },
             Change::Discard { op, .. } => match op {

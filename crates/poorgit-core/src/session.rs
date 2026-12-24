@@ -366,7 +366,7 @@ impl Change {
             Self::Commit(op) => match op {
                 CommitOp::Commit { .. } | CommitOp::InEditor => "Commit",
                 CommitOp::Amend => "Amend commit",
-                CommitOp::RewordHeadInEditor | CommitOp::RewordInEditor { .. } => "Reword commit",
+                CommitOp::RewordHeadInEditor => "Reword commit",
                 CommitOp::MergeTool => "Open merge tool",
             },
             Self::Undo { redo: false, .. } => "Undo",
@@ -385,8 +385,6 @@ impl Change {
             self,
             // These say so themselves once they go ahead, as they may not.
             Self::ToggleStaged(_) | Self::Discard { .. } | Self::Rebase { .. } | Self::Stash { .. }
-            // The rebase that stops at the commit is said to be this.
-            | Self::Commit(CommitOp::RewordInEditor { .. })
         )
     }
 }
@@ -1791,34 +1789,12 @@ impl Shared {
                 }
                 let git = self.git();
                 let started = || (self.on_event)(Event::Started(op.action()));
-                let in_terminal = match &op {
-                    RebaseOp::RewordHead { .. } => {
-                        rebase::signs_in_terminal(&git, || repo.signs_commits())
-                    }
-                    _ => Ok(false),
-                };
-                let result = match (&op, in_terminal) {
-                    (_, Err(error)) => Err(error.into()),
-                    (
-                        RebaseOp::RewordHead {
-                            summary,
-                            description,
-                            ..
-                        },
-                        Ok(true),
-                    ) => {
-                        started();
-                        let command = repo.reword_head_command(summary, description);
-                        self.run_in_terminal(command).map_err(RebaseFailure::Failed)
-                    }
-                    _ => match lock(&self.workflow).resume(&op) {
-                        Ok(resumed) => {
-                            let run = resumed.as_ref().unwrap_or(&op);
-                            rebase::rebase(repo, &git, run, &accepted, started)
-                        }
-                        Err(failure) => Err(failure),
-                    },
-                };
+                let resumed = lock(&self.workflow).resume(&op);
+                let result = resumed.and_then(|resumed| {
+                    let run = resumed.as_ref().unwrap_or(&op);
+                    let run_in_terminal = |command| self.run_in_terminal(command);
+                    rebase::rebase(repo, &git, run, &accepted, started, run_in_terminal)
+                });
                 Event::Rebased { op, result }
             }
             Change::WriteFile { path, content } => {
@@ -2757,7 +2733,7 @@ mod tests {
             let head = Some(head.to_owned());
             [
                 Change::Rebase {
-                    op: RebaseOp::RewordHead {
+                    op: RebaseOp::Reword {
                         hash: moved_to.trim().to_owned(),
                         summary: "reworded".into(),
                         description: String::new(),
@@ -4600,7 +4576,7 @@ mod tests {
 
         git(dir.path(), &["config", "commit.gpgSign", "true"])?;
         let head = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
-        let reword = RebaseOp::RewordHead {
+        let reword = RebaseOp::Reword {
             hash: head,
             summary: "reworded".into(),
             description: String::new(),

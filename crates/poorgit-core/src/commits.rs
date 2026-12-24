@@ -2,9 +2,9 @@
 
 use anyhow::Result;
 use poorgit_config as config;
-use poorgit_git::{GitCommand, Repo, TodoChange, TodoCommand, TodoEdit};
+use poorgit_git::{GitCommand, Repo};
 
-use crate::rebase::{sequence_editor, signs_in_terminal};
+use crate::rebase::signs_in_terminal;
 
 /// A commit, amend, reword in an editor or merge tool invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +21,6 @@ pub enum CommitOp {
     InEditor,
     /// Rewords `HEAD` in git's editor.
     RewordHeadInEditor,
-    /// Rewords commit `hash` in git's editor, in a rebase onto `base` or from the root.
-    RewordInEditor { base: Option<String>, hash: String },
     /// Runs `git mergetool` in the terminal.
     MergeTool,
 }
@@ -56,13 +54,6 @@ pub fn commit_command(repo: &Repo, git: &config::Git, op: &CommitOp) -> Result<(
         CommitOp::Amend => (repo.amend_command(), signs()?),
         CommitOp::InEditor => (repo.commit_in_editor_command(), true),
         CommitOp::RewordHeadInEditor => (repo.reword_head_in_editor_command(), true),
-        CommitOp::RewordInEditor { base, hash } => {
-            let reword = TodoEdit::Change(vec![TodoChange::new(hash.clone(), TodoCommand::Reword)]);
-            (
-                repo.rebase_in_editor_command(&sequence_editor()?, base.as_deref(), &reword)?,
-                true,
-            )
-        }
         CommitOp::MergeTool => (repo.mergetool_command(), true),
     })
 }
