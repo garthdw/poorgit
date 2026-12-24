@@ -977,6 +977,8 @@ pub struct App {
     pub remote_branches: Option<RemoteBranches>,
     /// The commits of a branch or tag the branches panel shows in place of the branches.
     pub branch_commits: Option<BranchCommits>,
+    /// Those asked for last to show there. Others asked for before can take longer to read.
+    branch_commits_wanted: Option<CommitsOf>,
     pushes_to_current: bool,
     updates_refs: bool,
     /// Whether a popup opened by `open` since the last message.
@@ -1125,6 +1127,7 @@ impl App {
             remotes: Listed::default(),
             remote_branches: None,
             branch_commits: None,
+            branch_commits_wanted: None,
             pushes_to_current: false,
             updates_refs: false,
             popup_arrived: false,
