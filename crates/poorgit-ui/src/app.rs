@@ -62,7 +62,7 @@ use crate::reviews::{self, Reviews};
 use crate::scrolling::Scroll;
 use crate::search::{Match, SearchPrompt, Searched};
 use crate::status::{self, Statuses};
-use crate::task::{Commit, Leaving, MessageFor, OpenOn, Opening};
+use crate::task::{Commit, EndIn, Leaving, MessageFor, OpenOn, Opening};
 use crate::theme::Theme;
 use crate::{Config, view};
 use changes::{Syncing, tag_status, undo_status};
@@ -137,6 +137,7 @@ impl View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Quit,
+    QuitInStartingDirectory,
     CompareOptions,
     /// Lists only the commits of a path or an author.
     FilterLogOptions,
@@ -407,6 +408,7 @@ impl Action {
             Action::CommitInEditor => "Commit changes using git editor",
             Action::FindFixupBase => FIND_FIXUP_BASE,
             Action::Quit => "Quit",
+            Action::QuitInStartingDirectory => "Quit without changing directory",
             Action::CompareOptions => "View diffing options",
             Action::FilterLogOptions => "View filter options",
             Action::RecentRepositories => "Switch to a recent repo",
@@ -1100,7 +1102,7 @@ pub struct App {
     /// The summary and description of a commit message popup closed without committing, to
     /// open with next time.
     preserved_message: (String, String),
-    pub quit: bool,
+    pub quit: Option<EndIn>,
     pub width: u16,
     pub height: u16,
 }
@@ -1202,7 +1204,7 @@ impl App {
             commit_once_staged: None,
             planned: None,
             preserved_message: (String::new(), String::new()),
-            quit: false,
+            quit: None,
             width: 0,
             height: 0,
         }
@@ -1745,7 +1747,10 @@ impl App {
             }
         }
         match action {
-            Action::Quit => return self.leave(Leaving::Quit),
+            Action::Quit => return self.leave(Leaving::Quit(EndIn::OpenRepository)),
+            Action::QuitInStartingDirectory => {
+                return self.leave(Leaving::Quit(EndIn::StartingDirectory));
+            }
             Action::CompareOptions => self.open_compare_menu(),
             Action::FilterLogOptions => self.open_filter_menu(),
             Action::RecentRepositories => return vec![Effect::FindRecentRepositories],

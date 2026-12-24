@@ -46,6 +46,10 @@ impl App {
         let universal = &self.config.keybinding.universal;
         let universal = [
             (&universal.quit, Action::Quit),
+            (
+                &universal.quit_without_changing_directory,
+                Action::QuitInStartingDirectory,
+            ),
             (&universal.prev_item, Action::PrevItem),
             (&universal.next_item, Action::NextItem),
             (&universal.prev_page, Action::Select(Move::PrevPage)),

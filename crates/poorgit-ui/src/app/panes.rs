@@ -4120,9 +4120,16 @@ diff --git a/file1 b/file1
 
     #[test]
     fn quits() {
-        let (mut app, _) = app_with(vec![]);
-        key(&mut app, "q");
-        assert!(app.quit);
+        use crate::task::EndIn;
+
+        for (pressed, end_in) in [
+            ("q", EndIn::OpenRepository),
+            ("Q", EndIn::StartingDirectory),
+        ] {
+            let (mut app, _) = app_with(vec![]);
+            key(&mut app, pressed);
+            assert_eq!(app.quit, Some(end_in));
+        }
     }
 
     const ENTITY: selection::Mode = selection::Mode::Hunk {
@@ -4789,7 +4796,7 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b"A ", "myfile"), file(b"??", "other")]);
         assert_eq!(key(&mut app, "c"), []);
         type_text(&mut app, "my commit message q");
-        assert!(!app.quit, "q is typed, not quitting");
+        assert_eq!(app.quit, None, "q is typed, not quitting");
         assert_eq!(
             key(&mut app, "<enter>"),
             [commit_effect("my commit message q", "", false)]

@@ -1772,9 +1772,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "quitWithoutChangingDirectory": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Quits, leaving the shell where it is."
         },
         "rangeSelectDown": {
           "$ref": "#/$defs/Keybinding"

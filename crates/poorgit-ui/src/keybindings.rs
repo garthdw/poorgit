@@ -89,6 +89,8 @@ pub struct UniversalKeys {
     pub quit: Keybinding,
     #[serde(rename = "quit-alt1")]
     quit_alt1: Keybinding,
+    /// Quits, leaving the shell where it is.
+    pub quit_without_changing_directory: Keybinding,
     pub prev_item: Keybinding,
     pub next_item: Keybinding,
     #[serde(rename = "prevItem-alt")]
@@ -207,6 +209,7 @@ impl UniversalKeys {
         Self {
             quit: keys(&["q"]),
             quit_alt1: keys(&["<ctrl+c>"]),
+            quit_without_changing_directory: keys(&["Q"]),
             prev_item: keys(&["<up>"]),
             next_item: keys(&["<down>"]),
             prev_item_alt: keys(&["k"]),

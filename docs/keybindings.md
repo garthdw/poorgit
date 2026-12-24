@@ -29,6 +29,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | Key | Action |
 |-----|--------|
 | `q`, `<ctrl+c>` | Quit |
+| `Q` | Quit without changing directory |
 | `,` | Previous page |
 | `.` | Next page |
 | `<`, `<home>` | Scroll to top |

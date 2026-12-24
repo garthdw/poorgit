@@ -33,7 +33,7 @@ use crate::layout::{self, Panel};
 use crate::pane::PaneId;
 use crate::popup::{CommitMessage, Popup, TextBox};
 use crate::status::Item;
-use crate::task::{Going, OpenOn, Opening};
+use crate::task::{EndIn, Going, OpenOn, Opening};
 use crate::{Config, reviews, view};
 
 pub fn file(status: &[u8; 2], path: &str) -> File {
@@ -1890,14 +1890,14 @@ fn asks_before_leaving_changes_that_wait() {
     queue(&mut app, vec![Change::StageAll]);
 
     assert_eq!(key(&mut app, "q"), []);
-    assert!(!app.quit);
+    assert_eq!(app.quit, None);
     assert!(prompt(&app).is_some_and(|prompt| prompt.ends_with("\n\n- Stage all files")));
     queue(&mut app, vec![]);
     assert!(prompt(&app).is_some_and(|prompt| prompt.starts_with("Nothing is queued")));
     queue(&mut app, vec![Change::StageAll]);
     key(&mut app, "<esc>");
     assert_eq!(app.popups.shown(), None);
-    assert!(!app.quit);
+    assert_eq!(app.quit, None);
 
     assert_eq!(key(&mut app, "<esc>"), []);
     assert_eq!(confirm_title(&app), Some("Leave repository"));
@@ -1915,12 +1915,12 @@ fn asks_before_leaving_changes_that_wait() {
         }]
     );
 
-    key(&mut app, "q");
+    key(&mut app, "Q");
     assert_eq!(
         key(&mut app, "<enter>"),
         [Effect::Core(Command::DropWaiting)]
     );
-    assert!(app.quit);
+    assert_eq!(app.quit, Some(EndIn::StartingDirectory));
 }
 
 #[test]

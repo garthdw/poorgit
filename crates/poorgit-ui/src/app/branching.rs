@@ -3946,7 +3946,7 @@ mod tests {
             Credential::Password,
         )));
         type_text(&mut app, "q secret");
-        assert!(!app.quit);
+        assert_eq!(app.quit, None);
         assert_eq!(
             key(&mut app, "<enter>"),
             [Effect::Core(Command::AnswerCredential("q secret".into()))]

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::io::stdout;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ use crate::app::{App, Effect, Message, Mouse, TerminalUser};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pictures::Pixels;
-use crate::task::{Going, Opening};
+use crate::task::{EndIn, Going, Opening};
 use crate::view;
 
 /// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.
@@ -66,8 +66,18 @@ pub async fn run(repo: Repo, loaded: Loaded, state_path: Option<PathBuf>) -> Res
     let mut terminal = enter_terminal(mouse)?;
     let result = event_loop(&mut terminal, app, repo, state_path).await;
     let left = leave_terminal(mouse);
-    result?;
-    left
+    result.and(left)
+}
+
+/// Writes `directory` to the file that a shell function names in `POORGIT_NEW_DIR_FILE`, to go
+/// there once poorgit has quit.
+fn tell_shell(directory: &Path) -> Result<()> {
+    let Some(file) = std::env::var_os("POORGIT_NEW_DIR_FILE").filter(|file| !file.is_empty())
+    else {
+        return Ok(());
+    };
+    std::fs::write(&file, directory.as_os_str().as_encoded_bytes())
+        .with_context(|| format!("couldn't write {}", Path::new(&file).display()))
 }
 
 /// The working tree's directory name, as the status panel shows it.
@@ -267,9 +277,12 @@ async fn event_loop(
             // It may have cleared the images too, so they are sent again.
             images.free_others(&mut stdout(), [])?;
         }
-        if app.quit {
+        if let Some(end_in) = app.quit {
             images.free_others(&mut stdout(), [])?;
-            return Ok(());
+            return match end_in {
+                EndIn::OpenRepository => tell_shell(runner.commands.workdir()),
+                EndIn::StartingDirectory => tell_shell(&std::env::current_dir()?),
+            };
         }
         if !following.is_empty() {
             effects = following;
