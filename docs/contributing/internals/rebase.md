@@ -72,6 +72,12 @@ Some actions take more than one git command, as lazygit's do:
 
 Where git signs commits (`commit.gpgSign`) and `git.overrideGpg` is off, the actions that stop a rebase to commit and then continue it, such as rewording an older commit, moving a custom patch and discarding a commit's changes, are refused before they start, as lazygit refuses them (`DisabledForGPG`): they run without the terminal, so gpg couldn't ask for a passphrase, and the rebase would stop partway. Other rebases are left to git, as in lazygit.
 
+## Finding the commit to fix up
+
+`Repo::fixup_base` finds the commit that the uncommitted changes belong to, as lazygit's `HandleFindBaseCommitForFixupPress`: the one that `git blame` says last changed the lines they take out. It looks at the staged changes, or at every change to a tracked file where none is staged. Changes that only add lines are looked at only if there are no others, and go by the newer of the commits of the lines around them.
+
+Commits on a main branch don't count. If several others are left, the error lists them, without the `fixup!` commits of the oldest. lazygit looks for the commits among those its panel has read, so it may say that one isn't in view; poorgit reads the branch's commits itself.
+
 ## Locks held by other git processes
 
 A git command that fails because another git process holds `index.lock` or a ref's lock runs up to 7 times in all, waiting 20 ms before the first retry and twice as long before each one after, as lazygit's command runner does (`GitCommand::run`, and every git `Repo` runs itself). Those that can be stopped, such as a fetch or push (`GitCommand::run_stoppable`), don't. Running a command that does several steps again could go wrong where the lock stopped it partway through, so it says what to run instead (`LockRecovery`), as lazygit's `RecoverFromLockErrorWith`:
@@ -85,6 +91,8 @@ A rebase a lock stopped after it applied a pick, before it committed it, leaves 
 ## The commits panel
 
 During a rebase, `Repo::rebasing_commits` reads the todos, the last first, and the commit git stopped at for conflicts below them (lazygit's `getConflictedCommitImpl`), and the refresh puts them above the commits. Todos get no graph. `Repo::operation` tells a rebase from a merge, cherry-pick, revert or `git am` by the files git leaves in the git dir; when two are under way, the one to finish first wins.
+
+With the whole graph shown, as `git log --all`, the panel has other branches' commits too, marked `Commit::off_head`. `CommitRules` lets them be copied, reverted and reset to, but refuses to change them or to move a commit past one. lazygit doesn't tell them apart, and takes the first commit listed for `HEAD`.
 
 As in lazygit, `v` or shift and an arrow selects a range of commits, which drop, squash, fixup, edit, pick and moving up or down act on at once, as one rebase or one change of the todos. The actions that need a single commit, such as reword, refuse a range. While a range is selected, the main pane shows one diff across it, from the parent of its first commit, unless either end is a todo.
 

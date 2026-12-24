@@ -1411,7 +1411,7 @@ impl App {
             // The event loop answers these itself, as messages of its own.
             Message::Core(
                 Event::TerminalRequested(_)
-                | Event::PatchBuilt(_)
+                | Event::TextRead { .. }
                 | Event::Rendered { .. }
                 | Event::RenderNotice(_)
                 | Event::OrderReady { .. },
@@ -1421,6 +1421,7 @@ impl App {
             Message::Core(
                 Event::CommitLineCountsLoaded { .. }
                 | Event::BranchCompared { .. }
+                | Event::FixupBaseFound(_)
                 | Event::UncommittedFilesOrdered(_),
             ) => {}
             Message::Core(Event::Committed { op, result }) => self.committed(&op, result),

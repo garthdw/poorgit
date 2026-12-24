@@ -3550,6 +3550,7 @@ mod tests {
                 tags: Vec::new(),
                 status: poorgit_git::CommitStatus::Pushed,
                 action: None,
+                off_head: false,
             })
             .collect();
         commits.into()
@@ -3733,6 +3734,7 @@ mod tests {
             tags: Vec::new(),
             status: poorgit_git::CommitStatus::Pushed,
             action: None,
+            off_head: false,
         };
         let branch = |name: &str, hash: &str, head: bool| poorgit_git::Branch {
             name: name.into(),

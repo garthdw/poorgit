@@ -90,6 +90,8 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | `git.mainBranches` | `[master, main]` | Branches whose commits count as merged, and that you rebase onto. |
 | `git.skipHookPrefix` | `WIP` | A commit whose summary starts with this skips its hooks. |
 | `git.overrideGpg` | `false` | Runs signed commits without the terminal. Set it if your signing never asks for a passphrase. |
+| `git.log.order` | `default` | The order of commits: `default` for the newest first, `topo-order`, `date-order` or `author-date-order`. All but `default` read the whole history, which is slow in a large repository. |
+| `git.log.showWholeGraph` | `false` | Lists the commits of every branch, not only the one you are on. |
 | `git.parseEmoji` | `false` | Shows codes such as `:rocket:` in commit subjects as emoji. |
 | `git.merging.args` | empty | More arguments for `git merge`, such as `--no-ff`. |
 | `git.merging.squashMergeMessage` | `Squash merge {{selectedRef}} into {{currentBranch}}` | The message of a squash merge that commits. |

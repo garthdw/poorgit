@@ -1027,6 +1027,7 @@ impl Repo {
                     tags: Vec::new(),
                     status,
                     action,
+                    off_head: false,
                 }));
             }
             _ if todo.commit.is_empty() => return Ok(None),
@@ -1048,6 +1049,7 @@ impl Repo {
             tags: Vec::new(),
             status,
             action,
+            off_head: false,
         }))
     }
 

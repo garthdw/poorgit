@@ -92,12 +92,27 @@ pub fn page_to_create(
         PullRequestInto::UpstreamOf(branch) => Some(upstream_of(branches, branch)?),
         PullRequestInto::Branch(branch) => Some(branch.as_str()),
     };
+    Ok(hosted_origin(remotes, services)?.pull_request_url(from, to))
+}
+
+/// The page of the commit whose whole hash is `hash` on `origin`'s hosting service. `services` is
+/// as `HostedRepo::of_remote` has it.
+pub fn commit_page(
+    hash: &str,
+    remotes: &[Remote],
+    services: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    Ok(hosted_origin(remotes, services)?.commit_url(hash))
+}
+
+fn hosted_origin(
+    remotes: &[Remote],
+    services: &BTreeMap<String, String>,
+) -> Result<HostedRepo, String> {
     let origin = (remotes.iter())
         .find(|remote| remote.name == "origin")
         .ok_or("A remote named 'origin' does not exist")?;
-    let repo =
-        HostedRepo::of_remote(&origin.url, services).map_err(|error| format!("{error:#}"))?;
-    Ok(repo.pull_request_url(from, to))
+    HostedRepo::of_remote(&origin.url, services).map_err(|error| format!("{error:#}"))
 }
 
 /// What the branches' pull requests follow from: each local branch's upstream, as its name,
@@ -267,11 +282,15 @@ impl PullRequests {
                 .iter()
                 .take(index + 1)
                 .rev()
-                .filter(|commit| commit.status != CommitStatus::Merged)
+                .filter(|commit| commit.status != CommitStatus::Merged && !commit.off_head)
                 .find_map(|commit| heads.get(commit.hash.as_str()).copied())
                 .unwrap_or(listed)
         };
+        // Another branch's, listed in the whole graph, are of none of these.
         let shown = commits.get(range.clone())?;
+        if shown.iter().any(|commit| commit.off_head) {
+            return None;
+        }
         let branch = branch_at(*range.start());
         let base = shown.last()?.parents.first().filter(|parent| {
             commits
@@ -518,6 +537,27 @@ mod tests {
         );
         assert_eq!(range(&commits, None).as_deref(), Some("BASE..newest"));
         assert_eq!(range(&[], None), None);
+    }
+
+    #[test]
+    fn leaves_out_the_other_branches_of_the_whole_graph() {
+        let commits = [
+            commit("own", Some("base"), CommitStatus::Pushed),
+            Commit {
+                off_head: true,
+                ..commit("other", Some("base"), CommitStatus::Pushed)
+            },
+            commit("base", None, CommitStatus::Pushed),
+        ];
+        let branches = [branch("topic", "own"), branch("elsewhere", "other")];
+        let pull_requests = PullRequests(
+            ["topic", "elsewhere"]
+                .map(|branch| (branch.to_owned(), pull_request(branch)))
+                .into(),
+        );
+        let diff = |index| pull_requests.diff(&commits, index..=index, "topic", &branches);
+        assert_eq!(diff(2).map(|diff| diff.branch), Some("topic"));
+        assert!(diff(1).is_none());
     }
 
     /// lazygit's `TestPullRequestDiff`.

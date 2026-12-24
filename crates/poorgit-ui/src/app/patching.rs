@@ -1,6 +1,8 @@
 //! The files of a commit, and the custom patch built from them.
 
-use poorgit_core::{Change, Command, DiscardOp, PatchOp, RebaseOp, Source, amended, choices};
+use poorgit_core::{
+    Change, Command, DiscardOp, PatchOp, RebaseOp, Source, TextToCopy, amended, choices,
+};
 use poorgit_diff::{CustomPatch, FileLines, ToggledFile, selection};
 use poorgit_filetree::{FileTree, Node};
 use poorgit_git::bstr::BString;
@@ -445,7 +447,9 @@ impl App {
                 return self.show_selected_diff();
             }
             PatchAction::Copy => {
-                return vec![Effect::Core(Command::BuildPatch(patch.clone()))];
+                return vec![Effect::Core(Command::ReadText(TextToCopy::Patch(
+                    patch.clone(),
+                )))];
             }
             PatchAction::Apply { reverse } => {
                 let stage = choices::files_to_stage_for(patch, self.files.files());
@@ -1388,7 +1392,7 @@ mod tests {
         let patch = app.patch.clone().expect("c1's file1 is in it");
         assert_eq!(
             key(&mut app, "y"),
-            [Effect::Core(Command::BuildPatch(patch))]
+            [Effect::Core(Command::ReadText(TextToCopy::Patch(patch)))]
         );
         let effects = app.update(Message::Copied {
             what: "Patch",
