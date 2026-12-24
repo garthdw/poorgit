@@ -1,3 +1,4 @@
+mod branching;
 mod changes;
 mod committing;
 mod keys;
@@ -17,17 +18,13 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, ScreenMode, SplitDiff,
 };
 use poorgit_core::amended;
-use poorgit_core::choices::{
-    self, DeletionChoices, DiscardChoices, LocalDeletion, MergeKind, Nested, PushChoice,
-    UnmarkedConflict,
-};
-use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequestInto, PullRequests};
+use poorgit_core::choices::{self, DiscardChoices, Nested, UnmarkedConflict};
+use poorgit_core::pull_requests::{PullRequestInto, PullRequests};
 use poorgit_core::{
-    Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Change, Checkout,
-    Command, CommitLayout, CommitsOf, ConflictPicker, CountedLines, DiffRange, DiscardOp,
-    EntityStaging, Event, FileVersion, GraphedCommits, LeftWorktrees, MergePlan, OfDiff, PatchOp,
-    Pick, RebaseOp, RemoteOp, Review, SelectedLines, Snapshot, Source, StashOp, SyncFailure,
-    SyncOp, Unfinished, WantedOrder, rules, stash_label, wording,
+    Agents, BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, ConflictPicker,
+    CountedLines, DiffRange, DiscardOp, EntityStaging, Event, FileVersion, OfDiff, PatchOp, Pick,
+    RebaseOp, RemoteOp, Review, SelectedLines, Snapshot, Source, StashOp, SyncOp, Unfinished,
+    WantedOrder, stash_label, wording,
 };
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{CustomPatch, FileLines, ToggledFile};
@@ -36,26 +33,25 @@ use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     Branch, Commit as GitCommit, CommitChanges, DiffSide, DiscardLoss, File, Head, LineCounts,
-    MergeStrategy, NewUpstream, Operation, OperationStep, PushTarget, RebaseOnto, Reconcile,
-    ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution, StashKind,
-    Submodule, Tag, Worktree, short_hash, short_ref_name,
+    MergeStrategy, NewUpstream, Operation, OperationStep, ReflogEntry, Remote, RemoteBranch, Reset,
+    ResetMode, Resolution, StashKind, Submodule, Tag, Worktree, short_hash,
 };
-use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
+use poorgit_hosting::forge::{Fetched, Forges};
 use poorgit_hosting::pull_request::{
-    AutoMerge, Checks, Comment, Merge, MergeMethod, MergeOffer, MergedBase, PullRequest,
-    ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
+    AutoMerge, Checks, Comment, Merge, MergeMethod, MergeOffer, MergedBase, ReviewChange,
+    ReviewRequest, Reviewable, Thread, Verdict,
 };
 use poorgit_renderer::Update;
 use poorgit_term::Image;
 use ratatui::layout::{Direction, Position, Rect};
 
 use crate::autoscroll::Tick;
-use crate::branches::{self, BranchColors, BranchLook};
+use crate::branches::{self, BranchColors};
 use crate::command_log::CommandLog;
 use crate::commits::CommitList;
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::icons::Icons;
-use crate::keybindings::{Key, KeyCode, Keybinding};
+use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel, Size};
 use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view};
 use crate::markdown::Look;
@@ -77,10 +73,9 @@ use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::{Config, diffstat, view};
 use changes::{
-    Syncing, branch_status, commit_status, discard_status, in_footer, stash_status, sync_status,
-    tag_status, undo_status,
+    Syncing, commit_status, discard_status, in_footer, stash_status, tag_status, undo_status,
 };
-use committing::{CommitDrag, commit_range, is_conflicts_menu, menu_key};
+use committing::{CommitDrag, is_conflicts_menu, menu_key};
 use mouse::PaneDrag;
 
 pub use poorgit_core::{CommentOn, DiffRequest};
@@ -1775,42 +1770,6 @@ impl App {
         vec![]
     }
 
-    fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
-        self.stop_status(Some(sync_status(&op)));
-        self.forget_sync(&op);
-        self.popups
-            .close_if(|popup| matches!(popup, Popup::Credential { .. }));
-        match (result, op) {
-            (Ok(()), SyncOp::DeleteBranches(_)) => self.branches.list.collapse_to_top(),
-            (Ok(()), _) => {}
-            (Err(SyncFailure::Deleting(failure)), SyncOp::DeleteBranches(deletion)) => {
-                self.deletion_failed(failure, deletion);
-            }
-            (Err(SyncFailure::Rejected(tip)), SyncOp::Push { branch, target, .. }) => {
-                let replaced = format!(
-                    "'{branch}' has diverged from '{}' of {}, which may have commits that \
-                     aren't here.",
-                    short_ref_name(&tip.of.branch),
-                    tip.of.remote
-                );
-                self.open(self.force_push_popup(&replaced, branch, tip, target));
-            }
-            (Err(SyncFailure::Diverged), SyncOp::Pull { branch, .. }) => {
-                self.offer_to_reconcile(&branch);
-            }
-            (
-                Err(SyncFailure::Rejected(_) | SyncFailure::Deleting(_) | SyncFailure::Diverged),
-                _,
-            ) => {}
-            (Err(SyncFailure::Failed(error)), _) => self.alert(error),
-            (Err(SyncFailure::Stopped), op) => {
-                let toast = format!("Stopped: {}", Change::Sync(op).name());
-                return vec![self.toast(toast, status::Kind::Toast)];
-            }
-        }
-        vec![]
-    }
-
     fn discarded(
         &mut self,
         op: DiscardOp,
@@ -1852,64 +1811,6 @@ impl App {
         vec![]
     }
 
-    fn branch_commits_loaded(
-        &mut self,
-        of: CommitsOf,
-        limit: Option<usize>,
-        reload: bool,
-        result: Result<GraphedCommits, String>,
-    ) -> Vec<Effect> {
-        let height = self.branch_commits_height(of.diverged_from.is_some());
-        let stack_branch_heads = match &result {
-            Ok(read) if of.diverged_from.is_none() => {
-                self.stack_branch_heads_in(&read.commits, Some(of.name()))
-            }
-            _ => HashSet::new(),
-        };
-        let shown = self.branch_commits.as_mut().filter(|shown| shown.of == of);
-        match (result, shown) {
-            // Closed, or another opened, while a refresh read them.
-            (_, None) if reload => {}
-            (Ok(_), Some(shown)) if reload && shown.commits.has_more_than(limit) => {}
-            (Ok(read), Some(shown)) if reload => {
-                // Commits fetched come in above the local ones.
-                let moved = shown.local_from.is_some() && shown.follow_selected(&read.commits);
-                shown.local_from = read.local_from;
-                shown.commits.set(read, limit, height);
-                shown.commits.stack_branch_heads = stack_branch_heads;
-                if moved {
-                    let listed = &mut shown.commits.listed;
-                    listed.list.scroll_as_little(listed.items.len(), height);
-                }
-            }
-            (Ok(read), _) => {
-                let local_from = read.local_from;
-                let mut commits = CommitList {
-                    stack_branch_heads,
-                    ..CommitList::default()
-                };
-                commits.set(read, limit, height);
-                self.branch_commits = Some(BranchCommits {
-                    of,
-                    commits,
-                    local_from,
-                });
-            }
-            // The branch is gone, deleted say.
-            (Err(error), _) if reload => {
-                self.branch_commits = None;
-                self.notice = Some(error);
-            }
-            (Err(error), _) => {
-                self.alert(error);
-                return vec![];
-            }
-        }
-        let mut effects = self.show_selected_diff();
-        effects.extend(self.go_to_awaited_match(View::BranchCommits));
-        effects
-    }
-
     fn stash_done(&mut self, op: StashOp, result: Result<Vec<DiscardLoss>, String>) -> Vec<Effect> {
         self.statuses.stop(stash_status(&op));
         match result {
@@ -1928,65 +1829,6 @@ impl App {
                 _ => {}
             },
             Err(error) => {
-                self.alert(error);
-            }
-        }
-        vec![]
-    }
-
-    fn branch_done(&mut self, op: BranchOp, result: Result<(), BranchFailure>) -> Vec<Effect> {
-        self.stop_status(branch_status(&op));
-        match (result, op) {
-            (
-                Ok(()),
-                BranchOp::Checkout(_)
-                | BranchOp::CheckoutPrevious
-                | BranchOp::CheckoutRemote(_)
-                | BranchOp::Create { .. },
-            ) => {
-                // The branch checked out comes first.
-                self.branches_tab = BranchesTab::Local;
-                self.remote_branches = None;
-                self.branches.list = ListState::default();
-            }
-            (Ok(()), BranchOp::Delete(_)) => self.branches.list.collapse_to_top(),
-            (Ok(()), _) => {}
-            (Err(failure), BranchOp::Delete(deletion)) => {
-                self.deletion_failed(failure, deletion);
-            }
-            // As lazygit's `checkoutByName`, the branch can be made off the selected one.
-            (Err(BranchFailure::NotFound), BranchOp::Checkout(name)) => {
-                let base = self.branches.selected().and_then(Branch::revision);
-                self.open(Popup::Confirm {
-                    title: "Branch not found".into(),
-                    prompt: format!("Branch not found. Create a new branch named {name}?"),
-                    offset: 0,
-                    then: Confirmed::Do(Task::Branch(BranchOp::Create { name, base })),
-                });
-            }
-            (Err(BranchFailure::Losing(accepted)), op) => {
-                self.confirm_losing(Confirmed::Checkout(Checkout {
-                    op,
-                    stashes: false,
-                    accepted,
-                }));
-            }
-            (Err(BranchFailure::ChangesInTheWay { accepted }), op) => {
-                self.open(Popup::Confirm {
-                    title: "Autostash?".into(),
-                    prompt: "You must stash and pop your changes to bring them across. \
-                             Do this automatically? (enter/esc)"
-                        .into(),
-                    offset: 0,
-                    then: Confirmed::Checkout(Checkout {
-                        op,
-                        stashes: true,
-                        accepted,
-                    }),
-                });
-            }
-            (Err(BranchFailure::NotFound | BranchFailure::NotMerged), _) => {}
-            (Err(BranchFailure::Failed(error)), _) => {
                 self.alert(error);
             }
         }
@@ -3029,48 +2871,6 @@ impl App {
         self.toggle_patch(toggle)
     }
 
-    fn checkout_selected(&mut self) -> Vec<Effect> {
-        let op = match self.view(Panel::Branches) {
-            View::Tags => self
-                .selected_ref()
-                .map(|(reference, _)| BranchOp::Checkout(reference)),
-            View::RemoteBranches => self
-                .selected_as_upstream()
-                .map(|branch| choices::checkout_remote(&self.branches.items, branch)),
-            _ => {
-                let Some(branch) = self.branches.selected().filter(|branch| !branch.head) else {
-                    return vec![];
-                };
-                // git refuses to check out a branch another worktree has checked out.
-                if let Some(worktree) = branch.other_worktree(&self.worktrees.items) {
-                    let path = worktree.path.clone();
-                    if self.config.gui.skip_switch_worktree_on_checkout_warning {
-                        return self.leave(Leaving::Open(Opening {
-                            path,
-                            going: Going::Across,
-                            open_on: Some(OpenOn::LocalBranches),
-                        }));
-                    }
-                    self.confirm(
-                        "Switch to worktree",
-                        format!(
-                            "This branch is checked out by worktree {}. Do you want to \
-                             switch to that worktree?",
-                            worktree.name
-                        ),
-                        Confirmed::SwitchWorktree(path),
-                    );
-                    return vec![];
-                }
-                Some(BranchOp::Checkout(branch.name.clone()))
-            }
-        };
-        if let Some(op) = op {
-            return self.checkout(op);
-        }
-        vec![]
-    }
-
     fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
         if self.main_focused {
             let tab = cycle(&reviews::Tab::ALL, self.reviews.tab, forward);
@@ -3839,427 +3639,6 @@ impl App {
         vec![]
     }
 
-    fn copy_pull_request_url(&mut self) -> Vec<Effect> {
-        let Some(branch) = self.branches.selected() else {
-            return vec![];
-        };
-        let url = match self.pull_requests.of(&branch.name) {
-            Some(pull_request) => Ok(pull_request.url.clone()),
-            None => self.pull_request_url(&branch.name, &PullRequestInto::DefaultBranch),
-        };
-        match url {
-            Ok(text) => vec![Effect::Copy {
-                text,
-                what: "Pull request URL",
-            }],
-            Err(error) => {
-                self.alert(error);
-                vec![]
-            }
-        }
-    }
-
-    /// Offers the ways to pull that git has no default for. The upstream is set by now.
-    fn offer_to_reconcile(&mut self, name: &str) {
-        let pull = |reconcile| {
-            Chosen::Do(Task::Sync(SyncOp::Pull {
-                branch: name.to_owned(),
-                upstream: None,
-                reconcile: Some(reconcile),
-            }))
-        };
-        self.open_menu(
-            format!("'{name}' and its upstream have diverged"),
-            [
-                (
-                    format!("Merge the upstream into '{name}'"),
-                    Some('m'),
-                    pull(Reconcile::Merge),
-                ),
-                (
-                    format!("Rebase '{name}' onto the upstream"),
-                    Some('r'),
-                    pull(Reconcile::Rebase),
-                ),
-            ],
-        );
-    }
-
-    fn invalid_upstream(&mut self) -> Vec<Effect> {
-        self.notice =
-            Some("Invalid upstream. Must be in the format '<remote> <branchname>'".into());
-        vec![]
-    }
-
-    /// lazygit's `promptForBaseGithubRepo`: asks which of `remotes` pull requests go into.
-    fn ask_for_github_base_remote(&mut self, remotes: Vec<HostedRemote>) {
-        let items = remotes.into_iter().map(|remote| {
-            let repo = format!("{}/{}", remote.repo.owner, remote.repo.name);
-            (
-                format!("{}  {repo}", remote.name),
-                None,
-                Chosen::SetGithubBaseRemote(remote.name),
-            )
-        });
-        self.open_menu("Select base repository for pull requests", items);
-    }
-
-    /// The pull request `G` opens: the one selected, or the selected branch's in the branches
-    /// panel, else the checked-out branch's.
-    fn pull_request_to_open(&self) -> Option<&PullRequest> {
-        let branch = match self.view(self.focused) {
-            View::PullRequests | View::ReviewFiles => {
-                return Some(&self.reviews.list.selected()?.summary);
-            }
-            View::LocalBranches => self.branches.selected(),
-            _ => self.checked_out_branch(),
-        }?;
-        self.pull_requests.of(&branch.name)
-    }
-
-    /// Whether the main pane, focused, shows the diff of commits, which a pull request may show.
-    fn shows_commit_diff(&self) -> bool {
-        self.focused_pane == PaneId::Main
-            && !self.is_reviewing()
-            && (self.main.shown.as_ref())
-                .is_some_and(|shown| shown.diff.request.source.is_of_commits())
-    }
-
-    /// The diff of commits of a local branch the main pane shows, as its pull request would show
-    /// it, from the panel beneath: lazygit's `PullRequestDiffContext`. That is the commits panel
-    /// of the checked-out branch, a local branch's commits, or the files of a commit of either.
-    fn pull_request_diff(&self) -> Option<PullRequestDiff<'_>> {
-        let of_branch = match (self.view(self.focused), &self.commit_files) {
-            (View::Commits, _) => false,
-            (View::BranchCommits, _) => true,
-            (View::CommitFiles, Some(files)) if files.panel == Panel::Branches => true,
-            (View::CommitFiles, Some(files))
-                if files.panel == Panel::Commits && files.can_rebase =>
-            {
-                false
-            }
-            _ => return None,
-        };
-        // The range whose diff is shown, else the commit at the cursor, as `show_selected_commit`
-        // has them.
-        let (commits, ranged, listed) = if of_branch {
-            let branch_commits = self.branch_commits.as_ref()?;
-            let ranged = commit_range(&branch_commits.commits.listed).is_some()
-                && !branch_commits.selects_both_sides();
-            let listed = branch_commits.of.reference.strip_prefix("refs/heads/")?;
-            (&branch_commits.commits.listed, ranged, listed)
-        } else {
-            let listed = self.checked_out_branch()?.name.as_str();
-            (
-                &self.commits.listed,
-                commit_range(&self.commits.listed).is_some(),
-                listed,
-            )
-        };
-        let range = if ranged {
-            commits.list.selected_range()
-        } else {
-            commits.list.selected..=commits.list.selected
-        };
-        self.pull_requests
-            .diff(&commits.items, range, listed, &self.branches.items)
-    }
-
-    /// The page of the pull request that shows the main pane's diff, at its selected line.
-    fn pull_request_line_url(&self) -> Option<String> {
-        let diff = self.pull_request_diff()?;
-        let pull_request = self.pull_requests.of(diff.branch)?;
-        let main = &self.main;
-        let lines = main.shown.as_ref()?.diff_lines();
-        let line = lines.get(main.selection?.cursor)?.first()?;
-        Some(self.forges.get(pull_request.provider)?.line_url(
-            pull_request,
-            &diff.commit_range()?,
-            &line.path,
-            pull_requests::pull_request_line(&line.kind),
-        ))
-    }
-
-    fn pull_request_url(&self, from: &str, into: &PullRequestInto) -> Result<String, String> {
-        pull_requests::page_to_create(
-            from,
-            into,
-            &self.branches.items,
-            &self.remotes.items,
-            &self.config.services,
-        )
-    }
-
-    fn create_pull_request(&mut self, from: &str, into: &PullRequestInto) -> Vec<Effect> {
-        match self.pull_request_url(from, into) {
-            Ok(url) => vec![Effect::OpenLink(url)],
-            Err(error) => {
-                self.alert(error);
-                vec![]
-            }
-        }
-    }
-
-    /// lazygit's `createPullRequestMenu`, for the selected branch and, where it is another, the
-    /// checked-out one.
-    fn open_pull_request_menu(&mut self) {
-        let Some(selected) = self.branches.selected().map(|branch| branch.name.clone()) else {
-            return;
-        };
-        let for_branch = |from: &str| {
-            [
-                (
-                    format!("{from} → Default branch"),
-                    None,
-                    Chosen::CreatePullRequest {
-                        from: from.to_owned(),
-                        into: PullRequestInto::DefaultBranch,
-                    },
-                ),
-                (
-                    format!("{from} → Select branch"),
-                    None,
-                    Chosen::PickPullRequestRemote {
-                        from: from.to_owned(),
-                    },
-                ),
-            ]
-        };
-        let mut items = Vec::new();
-        let checked_out = self.branches.items.iter().find(|branch| branch.head);
-        if let Some(checked_out) = checked_out.filter(|branch| branch.name != selected) {
-            items.push((
-                format!("{} → {selected}", checked_out.name),
-                None,
-                Chosen::CreatePullRequest {
-                    from: checked_out.name.clone(),
-                    into: PullRequestInto::UpstreamOf(selected.clone()),
-                },
-            ));
-            items.extend(for_branch(&checked_out.name));
-        }
-        items.extend(for_branch(&selected));
-        self.open_menu("View create pull request options", items);
-    }
-
-    /// Offers the remotes for local branch `from`'s pull request to go into, or the branches of
-    /// the only one.
-    fn pick_pull_request_remote(&mut self, from: String) -> Vec<Effect> {
-        if let Err(error) = pull_requests::upstream_of(&self.branches.items, &from) {
-            self.alert(error);
-            return vec![];
-        }
-        if let [only] = &self.remotes.items[..] {
-            let remote = only.name.clone();
-            return self.pick_pull_request_branch(from, &remote);
-        }
-        let items: Vec<_> = self
-            .remotes
-            .items
-            .iter()
-            .map(|remote| {
-                let then = Chosen::PickPullRequestBranch {
-                    from: from.clone(),
-                    remote: remote.name.clone(),
-                };
-                (remote.name.clone(), None, then)
-            })
-            .collect();
-        self.open_menu("Select target remote", items);
-        vec![]
-    }
-
-    /// Offers the branches of `remote` for local branch `from`'s pull request to go into.
-    fn pick_pull_request_branch(&mut self, from: String, remote: &str) -> Vec<Effect> {
-        let upstream = pull_requests::upstream_of(&self.branches.items, &from).map(str::to_owned);
-        let found = self.remotes.items.iter().find(|r| r.name == remote);
-        let (upstream, remote) = match (upstream, found) {
-            (Ok(upstream), Some(found)) => (upstream, found),
-            (Err(error), _) => {
-                self.alert(error);
-                return vec![];
-            }
-            (_, None) => {
-                self.alert(format!("A remote named '{remote}' does not exist"));
-                return vec![];
-            }
-        };
-        let title = format!("{upstream} → {}/", remote.name);
-        let items: Vec<_> = remote
-            .branches
-            .iter()
-            .map(|branch| {
-                let then = Chosen::CreatePullRequest {
-                    from: from.clone(),
-                    into: PullRequestInto::Branch(branch.name.clone()),
-                };
-                (branch.name.clone(), None, then)
-            })
-            .collect();
-        self.open_menu(title, items);
-        vec![]
-    }
-
-    fn checked_out_branch(&self) -> Option<&Branch> {
-        self.branches
-            .items
-            .iter()
-            .find(|branch| branch.head && !branch.detached)
-    }
-
-    /// The branches that pushing and pulling act on: those selected in the local branches, unlike
-    /// lazygit, which acts on the checked-out one everywhere. Fails with why there are none.
-    fn synced_branches(&self) -> Result<Vec<Branch>, &'static str> {
-        let selected = if self.view(self.focused) == View::LocalBranches {
-            self.branches.selected_items()
-        } else {
-            self.checked_out_branch().into_iter().collect()
-        };
-        if selected.is_empty() || selected.iter().any(|branch| branch.detached) {
-            return Err(if selected.len() > 1 {
-                "Selected item is not a branch"
-            } else {
-                NO_BRANCH_CHECKED_OUT
-            });
-        }
-        Ok(selected.into_iter().cloned().collect())
-    }
-
-    fn remote(&self, name: &str) -> Option<&Remote> {
-        self.remotes.items.iter().find(|remote| remote.name == name)
-    }
-
-    /// Asks for an upstream for `then`, offering `branch` of the remote lazygit suggests.
-    fn ask_for_upstream(&mut self, branch: &str, then: Prompted) {
-        self.popups
-            .show(self.upstream_prompt("Enter upstream", branch, then));
-    }
-
-    fn upstream_prompt(&self, title: &str, branch: &str, then: Prompted) -> Popup {
-        let suggested = format!(
-            "{} {branch}",
-            choices::suggested_remote(&self.remotes.items)
-        );
-        Popup::Prompt {
-            title: format!("{title} as '<remote> <branchname>'"),
-            input: TextInput::new(&suggested, false),
-            then,
-        }
-    }
-
-    /// Pushes the branches selected in the local branches, or else the checked-out one, each on
-    /// its own, so that one that asks something or fails doesn't keep the others from their push.
-    fn push(&mut self) -> Vec<Effect> {
-        let branches = match self.synced_branches() {
-            Ok(branches) => branches,
-            Err(refused) => return self.refuse(refused),
-        };
-        let several = branches.len() > 1;
-        if !branches.iter().all(Branch::is_real) {
-            return self.refuse("There is nothing to push yet");
-        }
-        (branches.iter())
-            .flat_map(|branch| self.push_branch(branch, several))
-            .collect()
-    }
-
-    /// Pulls the checked-out branch if it is among those `push` would push, and fast-forwards the
-    /// others, as git merges or rebases only into the checked-out one.
-    fn pull(&mut self) -> Vec<Effect> {
-        let branches = match self.synced_branches() {
-            Ok(branches) => branches,
-            Err(refused) => return self.refuse(refused),
-        };
-        let (checked_out, others): (Vec<_>, Vec<_>) =
-            branches.into_iter().partition(|branch| branch.head);
-        let mut effects = Vec::new();
-        if !others.is_empty() {
-            let Some(fast_forward) = self.fast_forward(&others) else {
-                return effects;
-            };
-            effects = fast_forward;
-        }
-        for branch in checked_out {
-            let name = branch.name;
-            if branch.upstream.is_none() {
-                self.ask_for_upstream(&name.clone(), Prompted::PullUpstream { branch: name });
-            } else {
-                effects.extend(self.sync(SyncOp::Pull {
-                    branch: name,
-                    upstream: None,
-                    reconcile: None,
-                }));
-            }
-        }
-        effects
-    }
-
-    /// Pushes `branch` as lazygit pushes the checked-out one: asking before forcing it over an
-    /// upstream that has moved on, and for an upstream if it has none and `push.default` isn't
-    /// `current`. One of `several` is named as it asks, once the questions before are answered.
-    fn push_branch(&mut self, branch: &Branch, several: bool) -> Vec<Effect> {
-        let name = branch.name.clone();
-        match choices::push(branch, self.pushes_to_current) {
-            PushChoice::Force(replaced) => {
-                let whose = if several {
-                    format!("'{name}'")
-                } else {
-                    "Your branch".into()
-                };
-                self.open(self.force_push_popup(
-                    &format!("{whose} has diverged from the remote branch."),
-                    name,
-                    replaced,
-                    PushTarget::Upstream,
-                ));
-                vec![]
-            }
-            PushChoice::Push(target) => self.sync(SyncOp::Push {
-                branch: name,
-                lease: None,
-                target,
-            }),
-            PushChoice::AskForUpstream => {
-                let title = if several {
-                    format!("Enter upstream of '{name}'")
-                } else {
-                    "Enter upstream".into()
-                };
-                let then = Prompted::PushUpstream {
-                    branch: name.clone(),
-                };
-                self.open(self.upstream_prompt(&title, &name, then));
-                vec![]
-            }
-        }
-    }
-
-    /// Asks whether to force push `branch` over `replaced`, as it has `diverged`.
-    fn force_push_popup(
-        &self,
-        diverged: &str,
-        branch: String,
-        replaced: RemoteTip,
-        target: PushTarget,
-    ) -> Popup {
-        let keys = &self.config.keybinding.universal;
-        let key = |binding: &Keybinding| binding.first().map(ToString::to_string);
-        Popup::Confirm {
-            title: "Force push".into(),
-            prompt: format!(
-                "{diverged} Press {} to cancel, or {} to force push.",
-                key(&keys.return_).unwrap_or_default(),
-                key(&keys.confirm).unwrap_or_default()
-            ),
-            offset: 0,
-            then: Confirmed::Do(Task::Sync(SyncOp::Push {
-                branch,
-                lease: Some(replaced),
-                target,
-            })),
-        }
-    }
-
     /// Says why the action can't be done.
     fn refuse(&mut self, why: impl Into<String>) -> Vec<Effect> {
         self.notice = Some(why.into());
@@ -4948,22 +4327,6 @@ impl App {
         })
     }
 
-    fn current_branch(&self) -> Option<&str> {
-        match &self.head {
-            Some(Head::Branch(name)) => Some(name),
-            _ => None,
-        }
-    }
-
-    /// lazygit's tag prompt: the commit message panel naming a tag of `at`, or of `HEAD`.
-    fn open_tag_popup(&mut self, at: Option<String>) {
-        self.popups.show(Popup::CommitMessage(CommitMessage::new(
-            "",
-            "",
-            Purpose::Tag { at },
-        )));
-    }
-
     fn change_stash(&mut self, op: StashOp) -> Vec<Effect> {
         self.change_stash_losing(op, Vec::new())
     }
@@ -4971,35 +4334,6 @@ impl App {
     /// Does `op`, which asks first if it would lose more than is `accepted`.
     fn change_stash_losing(&mut self, op: StashOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
         self.send_change(Change::Stash { op, accepted })
-    }
-
-    /// lazygit's `viewCommits`: loads the selected branch's or tag's commits, to show in place of
-    /// the branches.
-    fn open_branch_commits(&mut self) -> Vec<Effect> {
-        self.selected_ref()
-            .map(|(reference, _)| open_commits(CommitsOf::new(reference)))
-            .into_iter()
-            .collect()
-    }
-
-    /// The full name of the branch or tag selected, which no other ref can be taken for, and its
-    /// short one.
-    fn selected_ref(&self) -> Option<(String, String)> {
-        match self.view(self.focused) {
-            View::LocalBranches => self
-                .branches
-                .selected()
-                .filter(|branch| !branch.detached)
-                .map(|branch| (format!("refs/heads/{}", branch.name), branch.name.clone())),
-            View::RemoteBranches => self
-                .selected_remote_branch()
-                .map(|branch| (format!("refs/remotes/{branch}"), branch)),
-            View::Tags => self
-                .tags
-                .selected()
-                .map(|tag| (format!("refs/tags/{}", tag.name), tag.name.clone())),
-            _ => None,
-        }
     }
 
     /// lazygit's discard menu for the selected files and directories: every change, or only the
@@ -5067,22 +4401,6 @@ impl App {
         self.open_menu("Reset", items.map(reset_item));
     }
 
-    /// lazygit's `CreateGitResetMenu`, for resets to `reference`, shown as `name`.
-    fn open_reset_menu(&mut self, name: &str, reference: &str) {
-        let modes = [
-            ("Mixed reset", 'm', ResetMode::Mixed),
-            ("Soft reset", 's', ResetMode::Soft),
-            ("Hard reset", 'h', ResetMode::Hard),
-        ];
-        let items = modes.map(|(label, key, mode)| {
-            let to = reference.to_owned();
-            let head = self.head_commit();
-            reset_item((label, key, Reset::To { to, mode, head }))
-        });
-        let current = self.current_branch().unwrap_or("HEAD");
-        self.open_menu(format!("Reset '{current}' to {name}"), items);
-    }
-
     /// Starts `op`, which asks first if it would lose more than is `accepted`.
     fn discard(&mut self, op: DiscardOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
         if let DiscardOp::Lines { ask, .. } = &op
@@ -5106,364 +4424,6 @@ impl App {
             .file
             .as_ref()
             .filter(|file| file.has_merge_conflicts())
-    }
-
-    /// lazygit's merge of the selected branch into the checked-out one, once the repository says
-    /// how it would go.
-    fn merge_into_current_branch(&mut self) -> Vec<Effect> {
-        let branch = match self.view(self.focused) {
-            View::RemoteBranches => self.selected_remote_branch(),
-            _ => self.branches.selected().map(|branch| branch.name.clone()),
-        };
-        branch
-            .map(|value| Effect::Core(Command::PlanMerge(value)))
-            .into_iter()
-            .collect()
-    }
-
-    /// lazygit's `RebaseOntoRef` menu, for rebases onto `branch`, shown as `name`, or onto
-    /// `base_branch`.
-    fn open_rebase_menu(&mut self, branch: &str, name: &str, base_branch: Option<String>) {
-        let onto = |branch: &str, interactive| {
-            let rebase = RebaseOnto {
-                branch: branch.to_owned(),
-                marked_base: self.marked_base.clone(),
-                interactive,
-            };
-            Chosen::Do(Task::Rebase(RebaseOp::Onto(rebase)))
-        };
-        let checked_out = self
-            .current_branch()
-            .map(|name| format!("refs/heads/{name}"));
-        let is_itself = branch == checked_out.as_deref().unwrap_or("HEAD");
-        let onto_selected = |interactive| {
-            if is_itself {
-                Chosen::Refused("You cannot rebase a branch onto itself".into())
-            } else {
-                onto(branch, interactive)
-            }
-        };
-        let (base_name, onto_base) = match &base_branch {
-            Some(base) => (short_ref_name(base), onto(base, false)),
-            None => (NO_BASE_BRANCH, Chosen::Refused(NO_BASE_BRANCH.into())),
-        };
-        let items = [
-            (
-                format!("Simple rebase onto '{name}'"),
-                Some('s'),
-                onto_selected(false),
-            ),
-            (
-                format!("Interactive rebase onto '{name}'"),
-                Some('i'),
-                onto_selected(true),
-            ),
-            (
-                format!("Rebase onto base branch ({base_name})"),
-                Some('b'),
-                onto_base,
-            ),
-        ];
-        let current = self.current_branch().unwrap_or("HEAD");
-        let from = match self.marked_base {
-            Some(_) => " from marked base",
-            None => "",
-        };
-        self.open_menu(format!("Rebase '{current}'{from}"), items);
-    }
-
-    /// lazygit's `viewUpstreamOptions` menu, for local branch `name` and its `base_branch`. As there,
-    /// it is the checked-out branch that is reset or rebased, so each item says which it changes.
-    fn open_upstream_options(&mut self, name: &str, base_branch: Option<String>) {
-        let mut branches = self.branches.items.iter();
-        let Some(branch) = branches.find(|branch| branch.is_real() && branch.name == name) else {
-            self.notice = Some(BRANCH_GONE.into());
-            return;
-        };
-        let stored = branch.upstream.as_ref().filter(|it| it.is_stored());
-        let with_upstream = |chosen: &dyn Fn(String, String) -> Chosen| match stored {
-            Some(upstream) => chosen(upstream.name().to_owned(), upstream.reference.clone()),
-            None => Chosen::Refused(
-                "The selected branch has no upstream (or the upstream is not stored locally)"
-                    .into(),
-            ),
-        };
-        let divergence = |from| {
-            Chosen::ViewCommits(CommitsOf {
-                reference: format!("refs/heads/{name}"),
-                diverged_from: Some(from),
-            })
-        };
-        let upstream_name = stored.map_or_else(
-            || format!("upstream of '{name}'"),
-            |upstream| upstream.name().to_owned(),
-        );
-        let base_name = base_branch
-            .as_deref()
-            .map_or(NO_BASE_BRANCH, short_ref_name);
-        let current = self.current_branch().unwrap_or("HEAD");
-        let items = [
-            (
-                "View divergence from upstream".to_owned(),
-                None,
-                with_upstream(&|_, reference| divergence(reference)),
-            ),
-            (
-                format!("View divergence from base branch ({base_name})"),
-                Some('b'),
-                match &base_branch {
-                    Some(base) => divergence(base.clone()),
-                    None => Chosen::Refused(NO_BASE_BRANCH.into()),
-                },
-            ),
-            (
-                format!("Unset upstream of '{name}'"),
-                Some('u'),
-                match branch.upstream {
-                    Some(_) => Chosen::Do(Task::Branch(BranchOp::UnsetUpstream(name.to_owned()))),
-                    None => Chosen::Refused("The selected branch has no upstream".into()),
-                },
-            ),
-            (
-                format!("Set upstream of '{name}'"),
-                Some('s'),
-                Chosen::SetUpstream(name.to_owned()),
-            ),
-            (
-                format!("Reset '{current}' onto {upstream_name}"),
-                Some('g'),
-                with_upstream(&|name, reference| Chosen::ResetTo { name, reference }),
-            ),
-            (
-                format!("Rebase '{current}' onto {upstream_name}"),
-                Some('r'),
-                match rules::rebase_onto_refusal(self.operation, None) {
-                    Some(refused) => Chosen::Refused(refused.into()),
-                    None => {
-                        with_upstream(&|name, reference| Chosen::RebaseOnto { name, reference })
-                    }
-                },
-            ),
-        ];
-        self.open_menu("Upstream options", items);
-    }
-
-    /// lazygit's merge menu: a regular merge as git prefers it first, the other kind second, and
-    /// squash merges, each refused where it can't be done.
-    fn open_merge_menu(&mut self, branch: &str, plan: MergePlan) {
-        let merges = choices::merges(
-            plan,
-            branch,
-            self.branch_worked_on().unwrap_or("HEAD"),
-            self.files.files(),
-            &self.config.git.merging.squash_merge_message,
-        );
-        let items = merges
-            .into_iter()
-            .enumerate()
-            .map(|(index, (kind, merge))| {
-                let (label, key) = match kind {
-                    MergeKind::FastForward => ("Regular merge (fast-forward)", 'f'),
-                    MergeKind::Commit => ("Regular merge (with merge commit)", 'n'),
-                    MergeKind::SquashUncommitted => ("Squash merge and leave uncommitted", 's'),
-                    MergeKind::Squash => ("Squash merge and commit", 'S'),
-                };
-                let key = if index == 0 { 'm' } else { key };
-                let chosen = merge.map_or_else(Chosen::Refused, |op| Chosen::Do(Task::Rebase(op)));
-                (label, Some(key), chosen)
-            });
-        let items: Vec<_> = items.collect();
-        self.open_menu("Merge", items);
-    }
-
-    /// Deletes branches, with their remote ones as a sync, since that can ask for credentials.
-    fn delete(&mut self, deletion: BranchDeletion) -> Vec<Effect> {
-        if deletion.upstreams.is_empty() {
-            self.send_change(Change::Branch(BranchOp::Delete(deletion)))
-        } else {
-            self.sync(SyncOp::DeleteBranches(deletion))
-        }
-    }
-
-    /// Asks again about `deletion`, as lazygit asks first, if it would lose commits or more of
-    /// the worktrees it removes than was accepted.
-    fn deletion_failed(&mut self, failure: BranchFailure, mut deletion: BranchDeletion) {
-        match failure {
-            BranchFailure::NotMerged => {
-                let prompt = match deletion.names.as_slice() {
-                    [name] => {
-                        format!("'{name}' is not fully merged. Are you sure you want to delete it?")
-                    }
-                    _ => "Some of the selected branches are not fully merged. Are you sure you \
-                          want to delete them?"
-                        .into(),
-                };
-                self.open(Popup::Confirm {
-                    title: "Force delete branch".into(),
-                    prompt,
-                    offset: 0,
-                    then: Confirmed::DeleteBranches(BranchDeletion {
-                        force: true,
-                        ..deletion
-                    }),
-                });
-            }
-            BranchFailure::Losing(losses) => {
-                if let LeftWorktrees::Remove { accepted, .. } = &mut deletion.worktrees {
-                    *accepted = losses;
-                }
-                self.confirm_losing(Confirmed::DeleteBranches(deletion));
-            }
-            // Only checkouts fail so.
-            BranchFailure::NotFound | BranchFailure::ChangesInTheWay { .. } => {}
-            BranchFailure::Failed(error) => self.alert(error),
-        }
-    }
-
-    /// lazygit's `delete` menu for the selected branches: deleting them, their remote branches
-    /// or both.
-    fn offer_branch_deletion(&mut self) {
-        let branches = self.branches.selected_items();
-        let (title, several) = match branches.as_slice() {
-            [] => return,
-            [branch] => (format!("Delete branch '{}'?", branch.name), false),
-            _ => ("Delete selected branches?".into(), true),
-        };
-        let DeletionChoices {
-            local,
-            remote,
-            both,
-        } = choices::deletions(&branches);
-        let refused = |why: &str| Chosen::Refused(why.into());
-        let local = local.map_or_else(refused, |()| Chosen::DeleteBranches(Vec::new()));
-        let remote = remote.map_or_else(refused, Chosen::DeleteRemoteBranches);
-        let both = both.map_or_else(refused, Chosen::DeleteBranches);
-        let branches = if several { "branches" } else { "branch" };
-        self.open_menu(
-            title,
-            [
-                (format!("Delete local {branches}"), Some('c'), local),
-                (format!("Delete remote {branches}"), Some('r'), remote),
-                (
-                    format!("Delete local and remote {branches}"),
-                    Some('b'),
-                    both,
-                ),
-            ],
-        );
-    }
-
-    /// lazygit's `localDelete` of the selected branches, or with `upstreams` its
-    /// `localAndRemoteDelete`, deleting those remote branches first so that the local ones are
-    /// kept if that fails. Unlike there, branches checked out in other worktrees can be deleted
-    /// several at a time.
-    fn delete_branches(&mut self, upstreams: Vec<NewUpstream>) -> Vec<Effect> {
-        let branches = self.branches.selected_items();
-        let deletion = choices::local_deletion(&branches, upstreams, &self.worktrees.items);
-        let (by, remove, detach) = match deletion {
-            LocalDeletion::Free(deletion) => {
-                let prompt = match (deletion.names.as_slice(), deletion.upstreams.as_slice()) {
-                    (_, []) => return self.delete(deletion),
-                    ([name], [NewUpstream { remote, branch }]) => format!(
-                        "Are you sure you want to delete both '{name}' from your machine, and \
-                         '{branch}' from '{remote}'?"
-                    ),
-                    _ => "Are you sure you want to delete both the selected branches from your \
-                          machine, and their remote branches from their respective remotes?"
-                        .into(),
-                };
-                self.confirm(
-                    "Delete local and remote branch",
-                    prompt,
-                    Confirmed::DeleteBranches(deletion),
-                );
-                return vec![];
-            }
-            LocalDeletion::CheckedOut { by, remove, detach } => (by, remove, detach),
-        };
-        let (checked_out, worktrees): (Vec<&str>, Vec<&Worktree>) = by.into_iter().unzip();
-        let worktree_names: Vec<&str> = worktrees
-            .iter()
-            .map(|worktree| worktree.name.as_str())
-            .collect();
-        let title = match (checked_out.as_slice(), worktree_names.as_slice()) {
-            ([branch], [worktree]) => {
-                format!("Branch {branch} is checked out by worktree {worktree}")
-            }
-            _ => format!(
-                "Branches {} are checked out by worktrees {}",
-                checked_out.join(", "),
-                worktree_names.join(", ")
-            ),
-        };
-        let worktrees = if worktrees.len() == 1 {
-            "worktree"
-        } else {
-            "worktrees"
-        };
-        let branches = if remove.names.len() == 1 {
-            "branch"
-        } else {
-            "branches"
-        };
-        let branches = if remove.upstreams.is_empty() {
-            branches.to_owned()
-        } else {
-            format!("local and remote {branches}")
-        };
-        let delete = |deletion| Chosen::Do(Task::Branch(BranchOp::Delete(deletion)));
-        self.open_menu(
-            title,
-            [
-                (
-                    format!("Remove {worktrees} and delete {branches}"),
-                    Some('r'),
-                    delete(remove),
-                ),
-                (
-                    format!("Detach {worktrees} and delete {branches}"),
-                    Some('d'),
-                    detach.map_or_else(Chosen::Refused, delete),
-                ),
-            ],
-        );
-        vec![]
-    }
-
-    /// Asks before deleting `branches` from their remotes, as lazygit's `ConfirmDeleteRemote`.
-    fn confirm_remote_deletion(&mut self, branches: Vec<NewUpstream>) {
-        let (title, prompt) = match branches.as_slice() {
-            [] => return,
-            [NewUpstream { remote, branch }] => (
-                format!("Delete branch '{branch}'?"),
-                format!(
-                    "Are you sure you want to delete the remote branch '{branch}' from \
-                     '{remote}'?"
-                ),
-            ),
-            _ => (
-                "Delete selected branches?".into(),
-                "Are you sure you want to delete the remote branches of the selected branches \
-                 from their respective remotes?"
-                    .into(),
-            ),
-        };
-        let delete = Confirmed::Do(Task::Sync(SyncOp::DeleteRemoteBranches(branches)));
-        self.confirm(title, prompt, delete);
-    }
-
-    /// lazygit's `fastForward` for `branches`, refusing all of them, with `None`, if one's
-    /// upstream status says it can't be done.
-    fn fast_forward(&mut self, branches: &[Branch]) -> Option<Vec<Effect>> {
-        if let Some(refused) = branches
-            .iter()
-            .find_map(|branch| rules::fast_forward_refusal(branch))
-        {
-            self.alert(refused.into());
-            return None;
-        }
-        let names = branches.iter().map(|branch| branch.name.clone()).collect();
-        Some(self.sync(SyncOp::FastForward(names)))
     }
 
     /// Focuses `pane` and starts its selection, switching the renderer to
@@ -6302,40 +5262,6 @@ impl App {
         matches!(self.view(self.focused), View::Status | View::Files)
     }
 
-    /// The selected branch of the remote the remotes tab shows, such as `origin/main`.
-    fn selected_remote_branch(&self) -> Option<String> {
-        self.selected_as_upstream().map(|branch| branch.name())
-    }
-
-    /// Checks out as `op` says.
-    fn checkout(&mut self, op: BranchOp) -> Vec<Effect> {
-        self.show_local_branches_and_send(Change::Branch(op))
-    }
-
-    /// Sends `checkout`, a change that checks out, once the local branches are focused for its
-    /// status to show there, as lazygit's `CheckoutRef`.
-    fn show_local_branches_and_send(&mut self, checkout: Change) -> Vec<Effect> {
-        self.branches_tab = BranchesTab::Local;
-        self.remote_branches = None;
-        self.branch_commits = None;
-        if self.commit_files_in(Panel::Branches) {
-            self.commit_files = None;
-        }
-        let mut effects = self.focus_side_panel(Panel::Branches);
-        // Focusing renders only a changed selection, not what the tab shows in place of another.
-        effects.extend(self.show_selected_diff());
-        effects.extend(self.send_change(checkout));
-        effects
-    }
-
-    fn selected_as_upstream(&self) -> Option<NewUpstream> {
-        let open = self.remote_branches.as_ref()?;
-        Some(NewUpstream {
-            remote: open.remote.clone(),
-            branch: open.branches.selected()?.name.clone(),
-        })
-    }
-
     /// The list `view` shows, unless it shows a tree.
     fn listed(&self, view: View) -> Option<&dyn List> {
         Some(match view {
@@ -6743,13 +5669,6 @@ impl App {
         }
     }
 
-    /// How many of a branch's commits the branches panel has room for, whatever it shows now, beside
-    /// the headings if they `diverged`.
-    fn branch_commits_height(&self, diverged: bool) -> usize {
-        let rows = usize::from(layout::inner(self.areas().panel(Panel::Branches)).height);
-        rows.saturating_sub(if diverged { DIVERGENCE_HEADINGS } else { 0 })
-    }
-
     /// Renders the selected node's unstaged changes in the main pane and its staged ones in the
     /// secondary pane, those that are shown and aren't being rendered already.
     fn show_selected_diff(&mut self) -> Vec<Effect> {
@@ -6870,14 +5789,6 @@ impl App {
         self.config.gui.nerd_fonts().map(Icons)
     }
 
-    pub fn branch_look(&self) -> BranchLook<'_> {
-        BranchLook {
-            theme: &self.theme,
-            colors: &self.branch_colors,
-            icons: self.icons(),
-        }
-    }
-
     /// The icons for files, unless `gui.showFileIcons` turns them off.
     pub fn file_icons(&self) -> Option<Icons> {
         self.icons().filter(|_| self.config.gui.show_file_icons)
@@ -6905,56 +5816,6 @@ impl App {
             "{what} is not possible with a diff context size of 0. Increase the context using \
              '{increase}'."
         ))
-    }
-
-    /// Renders the selected local branch's log again if it is shown under another header than
-    /// its pull request's now.
-    fn show_pull_request_header(&mut self) -> Vec<Effect> {
-        let log = self.selected_branch_log();
-        let rendered = self.main.latest_request();
-        if self.view(self.focused) == View::LocalBranches
-            && rendered.map(|request| &request.source) != log.as_ref()
-        {
-            self.show_selected_branch()
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// Renders the selected branch's log in the main pane, or a remote branch's.
-    fn show_selected_branch(&mut self) -> Vec<Effect> {
-        let shown = self
-            .selected_branch_log()
-            .map(|log| (BString::default(), Vec::new(), log));
-        // A log is no diff for a diff renderer to draw.
-        self.show_in_main(shown, None)
-    }
-
-    /// The log of the selected branch, under its pull request's header, or a remote branch's.
-    fn selected_branch_log(&self) -> Option<Source> {
-        match self.view(Panel::Branches) {
-            View::LocalBranches => self.branches.selected().and_then(|branch| {
-                let header = self
-                    .pull_requests
-                    .shown(&branch.name, &self.config.git.main_branches)
-                    .map(|pull_request| {
-                        branches::pull_request_header(
-                            pull_request,
-                            &self.forges,
-                            &self.theme.palette,
-                            self.icons(),
-                        )
-                    });
-                Some(Source::Log {
-                    branch: branch.revision()?,
-                    header,
-                })
-            }),
-            _ => self.selected_ref().map(|(branch, _)| Source::Log {
-                branch,
-                header: None,
-            }),
-        }
     }
 
     /// Renders the selected pull request's diff in the main pane, as GitHub shows it, once its
@@ -7160,15 +6021,6 @@ impl RemoteBranches {
             branches: remote.branches.clone().into(),
         }
     }
-}
-
-/// Shows the first commits `of` a branch or tag.
-fn open_commits(of: CommitsOf) -> Effect {
-    Effect::Core(Command::LoadBranchCommits {
-        of,
-        limit: Some(COMMIT_LIMIT),
-        reload: false,
-    })
 }
 
 /// A branch's or tag's commits, as lazygit's sub-commits view has them.
