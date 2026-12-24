@@ -292,7 +292,7 @@ pub fn compare(
     let (base, tip) = (&comparison.merge_base, &comparison.tip);
     Ok(Some(BranchComparison {
         changes: repo.changes_between(Some(base), tip, threshold)?,
-        line_counts: repo.line_counts_between(base, tip, &[], threshold)?,
+        line_counts: repo.line_counts_between(base, tip, &[], threshold, false)?,
         comparison,
     }))
 }

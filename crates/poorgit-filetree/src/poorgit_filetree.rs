@@ -614,7 +614,7 @@ fn build_flat_tree(files: &[&File], options: &Options) -> Node {
 }
 
 /// The directories `path` is in, the innermost first, less the repository's root.
-fn parents(path: &BStr) -> impl Iterator<Item = &BStr> {
+pub fn parents(path: &BStr) -> impl Iterator<Item = &BStr> {
     path.rfind_iter("/").map(|slash| path[..slash].as_bstr())
 }
 

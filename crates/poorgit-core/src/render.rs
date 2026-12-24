@@ -1,6 +1,6 @@
 //! Diff and log rendering, renderer probing and entity consumer lookup.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "consumers")]
 use std::path::Path;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use anyhow::Result;
 use poorgit_config as config;
+use poorgit_filetree::parents;
 use poorgit_git::Commands;
 use poorgit_git::bstr::{BStr, BString};
 use poorgit_git::{DiffOptions, DiffSide, File, IndexCopy, LineCounts, OrderFile};
@@ -68,6 +69,15 @@ impl Source {
     }
 }
 
+/// What `Command::CountLines` counts the changed lines of, for every file of it at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CountedDiff {
+    pub range: DiffRange,
+    pub ignore_whitespace: bool,
+    /// Whether generated files are left out.
+    pub hides_generated: bool,
+}
+
 /// What a render is asked to show and at what size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRequest {
@@ -109,6 +119,38 @@ impl DiffRequest {
             Source::CommitRange { .. } => self.paths.is_empty(),
             _ => false,
         }
+    }
+
+    /// What to count for `line_counts`, if it is between commits.
+    pub fn counted(&self) -> Option<CountedDiff> {
+        Some(CountedDiff {
+            range: self.source.range()?,
+            ignore_whitespace: self.ignore_whitespace,
+            hides_generated: self.hides_generated.is_some(),
+        })
+    }
+
+    /// How many lines the files it shows add and delete, out of `counts` of all that `counted`
+    /// gives. `None` if they have no lines to count, as where all are binary.
+    pub fn line_counts(
+        &self,
+        counts: &BTreeMap<BString, Option<LineCounts>>,
+    ) -> Option<LineCounts> {
+        let paths: HashSet<&BStr> = self.paths.iter().map(AsRef::as_ref).collect();
+        let is_shown = |path: &BStr| {
+            paths.is_empty()
+                || paths.contains(BStr::new("."))
+                || paths.contains(path)
+                || parents(path).any(|parent| paths.contains(parent))
+        };
+        counts
+            .iter()
+            .filter(|(path, _)| is_shown(path.as_ref()))
+            .filter_map(|(_, counts)| *counts)
+            .reduce(|total, file| LineCounts {
+                added: total.added + file.added,
+                deleted: total.deleted + file.deleted,
+            })
     }
 
     /// Whether its long lines wrap, with `wrap_diffs` as `gui.wrapLinesInDiffView`. As in lazygit,
@@ -403,4 +445,45 @@ pub fn find_consumers(
         },
     )?;
     run_consumers_command(&command, workdir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn counts_the_lines_of_the_files_a_diff_shows() {
+        let lines = |added, deleted| Some(LineCounts { added, deleted });
+        let counts = BTreeMap::from([
+            ("image.png".into(), None),
+            ("src/a".into(), lines(1, 2)),
+            ("src/deep/b".into(), lines(10, 20)),
+            ("src2/c".into(), lines(100, 200)),
+        ]);
+        let counted = |paths: &[&str]| {
+            let request = DiffRequest {
+                path: BString::default(),
+                paths: paths.iter().map(|&path| path.into()).collect(),
+                source: Source::Commit("c".into()),
+                renderer: None,
+                columns: 80,
+                rows: 40,
+                context: 3,
+                ignore_whitespace: false,
+                in_order: false,
+                hides_generated: None,
+            };
+            request.line_counts(&counts)
+        };
+        assert_eq!(counted(&[]), lines(111, 222), "the whole diff");
+        assert_eq!(counted(&["src/a"]), lines(1, 2));
+        assert_eq!(counted(&["src"]), lines(11, 22), "not `src2`");
+        assert_eq!(
+            counted(&["src", "src/a"]),
+            lines(11, 22),
+            "a file two paths cover counts once"
+        );
+        assert_eq!(counted(&["image.png"]), None);
+    }
 }

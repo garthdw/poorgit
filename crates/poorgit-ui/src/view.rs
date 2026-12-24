@@ -256,12 +256,13 @@ pub fn draw(frame: &mut Frame, app: &App) {
         if let Some(area) = app.pane_area(pane) {
             draw_pane(frame, app, pane, area);
             draw_title(frame, area, pane_title(app, pane), pane_border(app, pane));
-            // As the fork's `IgnoringWhitespaceSubTitle`, on whatever diff the pane shows.
-            if app.config.git.ignore_whitespace_in_diff_view
-                && app.shown_merge().is_none()
-                && app.review_page().is_none()
-            {
-                draw_subtitle(frame, area, "(ignoring whitespace)", pane_border(app, pane));
+            if app.shown_merge().is_none() && app.review_page().is_none() {
+                draw_subtitle(
+                    frame,
+                    area,
+                    diff_subtitle(app, pane),
+                    pane_border(app, pane),
+                );
             }
             draw_pane_scrollbar(frame, app, pane, area);
         }
@@ -983,8 +984,9 @@ fn select_text_cells(cells: &mut [Cell], style: Style, selection: Color, blend: 
 
 /// Draws `subtitle` on `area`'s top border as gocui's `drawSubtitle` does: five columns short of
 /// the corner, over the end of a title too long for both.
-fn draw_subtitle(frame: &mut Frame, area: Rect, subtitle: &str, border: Style) {
-    let width = u16::try_from(Span::raw(subtitle).width()).unwrap_or(u16::MAX);
+fn draw_subtitle<'a>(frame: &mut Frame, area: Rect, subtitle: impl Into<Line<'a>>, border: Style) {
+    let subtitle = subtitle.into();
+    let width = u16::try_from(subtitle.width()).unwrap_or(u16::MAX);
     // gocui's `x1 - 5 - width`, `x1` being the corner's column.
     let Some(start) = area.right().checked_sub(6 + width).filter(|&x| x >= area.x) else {
         return;
@@ -1134,6 +1136,27 @@ fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
             .chain(tabs.into_iter().flatten())
             .chain(title),
     )
+}
+
+/// How many lines the diff in `pane` adds and deletes, and, as the fork's
+/// `IgnoringWhitespaceSubTitle`, whether it ignores whitespace.
+fn diff_subtitle(app: &App, pane: PaneId) -> Line<'static> {
+    let mut spans = Vec::new();
+    if let Some(counts) = app.shown_line_counts(pane) {
+        let palette = app.theme.palette;
+        spans.extend([
+            Span::styled(format!("+{}", counts.added), palette.green),
+            Span::raw(" "),
+            Span::styled(format!("-{}", counts.deleted), palette.red),
+        ]);
+    }
+    if app.config.git.ignore_whitespace_in_diff_view {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::raw("(ignoring whitespace)"));
+    }
+    spans.into()
 }
 
 /// The titles of `tabs`, the shown one highlighted as lazygit's window title has it.
@@ -2617,7 +2640,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
             app.theme.inactive_border
         };
         draw_popup_frame(frame, area, title, border);
-        draw_subtitle(frame, area, &subtitle, border);
+        draw_subtitle(frame, area, subtitle, border);
         draw_text_input(frame, app, input, Block::bordered().inner(area), focused);
     }
 }
@@ -3067,7 +3090,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     if let Some(hint) = press_to(&app.config.keybinding.universal.confirm_in_editor, "send") {
         // The title may take up the top.
         let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
-        draw_subtitle(frame, bottom, &hint, border);
+        draw_subtitle(frame, bottom, hint, border);
     }
     let inside = Block::bordered().inner(popup);
     let failed = text_box.failed.as_deref().unwrap_or_default();

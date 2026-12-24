@@ -3762,7 +3762,7 @@ mod tests {
             "only what the branch changes, not what main did since"
         );
         let counts: Vec<String> = repo
-            .line_counts_between(&first, &tip, &[], RENAME_THRESHOLD)?
+            .line_counts_between(&first, &tip, &[], RENAME_THRESHOLD, false)?
             .into_iter()
             .map(|(path, counts)| match counts {
                 Some(LineCounts { added, deleted }) => format!("{path} +{added} -{deleted}"),
@@ -3770,6 +3770,21 @@ mod tests {
             })
             .collect();
         assert_eq!(counts, ["added +3 -0", "shared +1 -0"]);
+
+        scratch.git(&["checkout", "-q", "topic"])?;
+        scratch.write("spaced", "one\ntwo\n")?;
+        scratch.commit_all("spaced")?;
+        let before = Repo::open(scratch.path())?.head_hash()?;
+        scratch.write("spaced", "  one\nthree\n")?;
+        scratch.commit_all("indented")?;
+        let after = Repo::open(scratch.path())?.head_hash()?;
+        let counts = |ignore_whitespace| {
+            repo.line_counts_between(&before, &after, &[], RENAME_THRESHOLD, ignore_whitespace)
+                .map(|counts| counts.into_values().flatten().collect::<Vec<_>>())
+        };
+        let lines = |added, deleted| LineCounts { added, deleted };
+        assert_eq!(counts(false)?, [lines(2, 2)]);
+        assert_eq!(counts(true)?, [lines(1, 1)]);
         Ok(())
     }
 

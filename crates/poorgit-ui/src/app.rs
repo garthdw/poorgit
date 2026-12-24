@@ -18,11 +18,11 @@ use poorgit_core::choices::{
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
-    Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, Destination, DiffRange,
-    DiscardOp, EntityStaging, Event, FileVersion, FixupsOf, GraphedCommits, LeftWorktrees,
-    MergePlan, OfDiff, PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review, SelectedLines,
-    SentChange, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, refs_at,
-    stash_label,
+    Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, CountedDiff, Destination,
+    DiffRange, DiscardOp, EntityStaging, Event, FileVersion, FixupsOf, GraphedCommits,
+    LeftWorktrees, MergePlan, OfDiff, PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review,
+    SelectedLines, SentChange, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, Unfinished,
+    WantedOrder, refs_at, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_core::{CommitRules, rules, wording};
@@ -33,10 +33,10 @@ use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
-    File, Head, MergeStrategy, NewUpstream, Operation, OperationStep, PushTarget, RebaseOnto,
-    Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution,
-    StashKind, Submodule, Tag, TodoChange, TodoCommand, TodoTarget, Worktree, short_hash,
-    short_ref_name,
+    File, Head, LineCounts, MergeStrategy, NewUpstream, Operation, OperationStep, PushTarget,
+    RebaseOnto, Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode,
+    Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand, TodoTarget, Worktree,
+    short_hash, short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -1125,6 +1125,9 @@ pub struct App {
     pub main: DiffPane,
     /// Its staged changes.
     pub secondary: DiffPane,
+    /// The diff whose lines were counted last, and how many each of its files changes, by path,
+    /// once that is known.
+    line_counts: Option<(CountedDiff, BTreeMap<BString, Option<LineCounts>>)>,
     /// How many columns the focused side panel's list is scrolled sideways.
     pub side_left: usize,
     /// The side panel and the row of its view that the pointer rests on.
@@ -1244,6 +1247,7 @@ impl App {
             background,
             main: DiffPane::new(PaneId::Main),
             secondary: DiffPane::new(PaneId::Secondary),
+            line_counts: None,
             side_left: 0,
             hovered: None,
             sides: Sides::default(),
@@ -1751,6 +1755,16 @@ impl App {
             Message::Core(Event::CommitFilesLoaded { id, hash, result }) => {
                 return self.commit_files_loaded(id, hash, result);
             }
+            Message::Core(Event::LinesCounted { diff, result }) => match result {
+                Ok(counts) => {
+                    if let Some((counted, known)) = &mut self.line_counts
+                        && *counted == diff
+                    {
+                        *known = counts;
+                    }
+                }
+                Err(error) => self.notice = Some(error),
+            },
             Message::Core(Event::Rebased { op, result }) => return self.rebased(op, result),
             Message::Core(Event::MarkedBaseChecked { hash, in_branch }) => match in_branch {
                 Ok(true) => {}
@@ -10897,9 +10911,8 @@ impl App {
     /// Shows the changes to generated files in the diff between commits that the main pane has, or
     /// leaves them out again.
     fn toggle_generated(&mut self) -> Vec<Effect> {
-        let shown = self.main.shown.as_ref().map(|shown| &shown.diff.request);
-        let request = self.main.pending_request().or(shown);
-        let Some(range) = request.and_then(|request| request.source.range()) else {
+        let Some(range) = (self.main.latest_request()).and_then(|request| request.source.range())
+        else {
             return self.refuse(
                 "Generated files are only left out of the diffs of pull requests, ranges of \
                  commits and the files of a commit",
@@ -11137,9 +11150,30 @@ impl App {
             in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
             hides_generated,
         };
+        effects.extend(self.count_lines(&request));
         let page = self.page(PaneId::Main);
         effects.extend(self.main.render(request, page));
         effects
+    }
+
+    /// Counts the lines of the diff between commits that `request` shows some or all of, unless
+    /// they were the last counted.
+    fn count_lines(&mut self, request: &DiffRequest) -> Option<Effect> {
+        let diff = request.counted()?;
+        if (self.line_counts.as_ref()).is_some_and(|(counted, _)| *counted == diff) {
+            return None;
+        }
+        self.line_counts = Some((diff.clone(), BTreeMap::new()));
+        Some(Effect::Core(Command::CountLines(diff)))
+    }
+
+    /// How many lines the diff in `pane` adds and deletes, once they are counted.
+    pub fn shown_line_counts(&self, pane: PaneId) -> Option<LineCounts> {
+        let request = self.pane(pane).latest_request()?;
+        let (counted, counts) = self.line_counts.as_ref()?;
+        request
+            .line_counts(counts)
+            .filter(|_| request.counted().as_ref() == Some(counted))
     }
 
     /// With focus in a diff pane that is left with nothing to act on, moves it to the one pane
@@ -14930,6 +14964,42 @@ diff --git a/file1 b/file1
             effects = read(&mut app, height + 1, rows - height - 1);
             height = rows;
         }
+    }
+
+    #[test]
+    fn counts_the_lines_of_a_reviewed_file() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let request = app.main.latest_request().expect("a diff").clone();
+        let diff = request.counted().expect("it is between commits");
+        assert_eq!(app.shown_line_counts(PaneId::Main), None);
+        let lines = |added, deleted| Some(LineCounts { added, deleted });
+        let counted = |diff: &CountedDiff, added| {
+            Message::Core(Event::LinesCounted {
+                diff: diff.clone(),
+                result: Ok(BTreeMap::from([
+                    ("src/a.rs".into(), lines(added, 1)),
+                    ("src/b.rs".into(), lines(10, 20)),
+                ])),
+            })
+        };
+        app.update(counted(&diff, 3));
+        assert_eq!(app.shown_line_counts(PaneId::Main), lines(3, 1));
+        let effects = key(&mut app, "j");
+        assert_eq!(selected_review_path(&app), "src/b.rs");
+        assert_eq!(app.shown_line_counts(PaneId::Main), lines(10, 20));
+        let counts = |effects: &[Effect]| {
+            (effects.iter()).any(|effect| matches!(effect, Effect::Core(Command::CountLines(_))))
+        };
+        assert!(!counts(&effects), "they are counted once for every file");
+
+        assert!(counts(&key(&mut app, "<ctrl+w>")));
+        app.update(counted(&diff, 3));
+        assert_eq!(
+            app.shown_line_counts(PaneId::Main),
+            None,
+            "those with whitespace are out of date"
+        );
+        assert!(counts(&key(&mut app, "<ctrl+g>")), "with generated files");
     }
 
     #[test]

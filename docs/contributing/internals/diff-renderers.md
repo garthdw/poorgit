@@ -27,6 +27,10 @@ A render stops once it has the rows asked for, and `DiffPane::read_more` asks fo
 
 The working tree's diff isn't read ahead. Each refresh renders it again, so the thumb would start over every few seconds.
 
+## Line counts
+
+The `+12 -3` at the top right of a diff between commits comes from git, not from what the renderer drew, so it shows before the diff is read and is the same under every renderer. `Command::CountLines` counts every file between the two commits at once, and `DiffRequest::line_counts` adds up those the diff shows. Moving between the files of a pull request or commit therefore counts nothing again. [Generated files](commit-files.md#generated-files) that the diff leaves out aren't counted. A commit's own diff, and the working tree's, have no counts there.
+
 ## Images
 
 A renderer sends an image with the kitty graphics protocol, and prints placeholder cells that name it by their colour and say which part of it each shows. The cells are ordinary text to poorgit, so scrolling, popups and the edge of the pane need nothing special.
