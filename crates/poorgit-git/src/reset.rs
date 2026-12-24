@@ -2,10 +2,11 @@
 //! lazygit's reset menus do.
 
 use std::collections::BTreeSet;
+use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use gix::bstr::{BString, ByteSlice as _};
+use gix::bstr::{BStr, BString, ByteSlice as _};
 use gix::index::entry::{Flags, Mode};
 
 use crate::commit_files::DELETED;
@@ -193,28 +194,44 @@ impl Repo {
     /// As `git stash --staged` does, but keeping no stash entry. git changes no file unless the
     /// staged changes can be told from the unstaged ones in all of them.
     fn discard_staged(&self) -> Result<()> {
-        let patch = tempfile::NamedTempFile::new().context("couldn't make a file")?;
-        let patch_path = patch.path().display().to_string();
-        let output = format!("--output={patch_path}");
-        self.git_stdout(&[
+        const STAGED: [&str; 7] = [
             "diff-index",
             "--cached",
-            "--patch",
-            "--binary",
             "--no-ext-diff",
+            "--no-renames",
             "--ignore-submodules",
             "--ita-invisible-in-index",
-            &output,
             "HEAD",
-            "--",
-        ])?;
-        self.git_stdout(&[
-            "apply",
-            "--reverse",
-            "--whitespace=nowarn",
-            "--no-ignore-whitespace",
-            &patch_path,
-        ])?;
+        ];
+        const PATCH: [&str; 2] = ["--patch", "--binary"];
+        let mut patch = tempfile::NamedTempFile::new().context("couldn't make a file")?;
+        let patch_path = patch.path().display().to_string();
+        let output = format!("--output={patch_path}");
+        self.git_stdout(&[&STAGED[..], &PATCH, &["--diff-filter=d", &output, "--"]].concat())?;
+        let deleted = ["--name-only", "-z", "--diff-filter=D", "--"];
+        let deleted = self.git_stdout(&[&STAGED[..], &deleted].concat())?;
+        // git refuses to put back a file that is still there, as `git rm --cached` leaves it. Its
+        // deletion is only staged, so there is nothing to put back.
+        let mut gone = Vec::new();
+        for path in nul_separated(&deleted).map(BStr::new) {
+            if !self.is_file_named(path)? {
+                gone.push(path);
+            }
+        }
+        let gone = self.git_on_paths(&[&STAGED[..], &PATCH, &["--"]].concat(), &gone)?;
+        patch.as_file_mut().seek(SeekFrom::End(0))?;
+        patch.write_all(&gone)?;
+        patch.flush()?;
+        // git takes an empty patch for an error.
+        if patch.as_file().metadata()?.len() > 0 {
+            self.git_stdout(&[
+                "apply",
+                "--reverse",
+                "--whitespace=nowarn",
+                "--no-ignore-whitespace",
+                &patch_path,
+            ])?;
+        }
         self.reset("HEAD", ResetMode::Mixed, None)
     }
 
@@ -534,6 +551,15 @@ mod tests {
         let left = repo.git_stdout(&["status", "--porcelain"])?;
         assert_eq!(left.as_bstr(), "A  added\nMM kept\n");
         assert!(dir.path().join("added").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn discards_staged_deletions_of_files_still_on_disk() -> Result<()> {
+        let script = "git rm -q --cached kept; echo mine > kept; echo new > added; git add added";
+        let (dir, repo) = repo_after(script)?;
+        assert_eq!(outcome(&repo, &Reset::Staged)?.1, names(&[" M kept"]));
+        assert_eq!(std::fs::read_to_string(dir.path().join("kept"))?, "mine\n");
         Ok(())
     }
 

@@ -5037,6 +5037,62 @@ mod tests {
     }
 
     #[test]
+    fn stashes_staged_deletions_of_files_still_on_disk() -> Result<()> {
+        for (changes, left, stashed_files) in [
+            ("git rm -q --cached a", "", "D\ta\n"),
+            ("git rm -q --cached a; echo mine > a", " M a\n", "D\ta\n"),
+            (
+                "git rm -q --cached a; git rm -q b; echo new > c; git add c",
+                "",
+                "D\ta\nD\tb\nA\tc\n",
+            ),
+        ] {
+            let (scratch, _, stashed) = stashed_after(changes, StashKind::Staged)?;
+            let on_disk = || std::fs::read_to_string(scratch.path().join("a"));
+            stashed.with_context(|| changes.to_owned())?;
+            assert_eq!(
+                git(scratch.path(), &["status", "--porcelain"])?,
+                left,
+                "{changes}"
+            );
+            assert_eq!(on_disk()? == "mine\n", !left.is_empty(), "{changes}");
+            assert_eq!(
+                git(scratch.path(), &["stash", "show", "--name-status"])?,
+                stashed_files,
+                "{changes}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stashes_no_staged_deletion_with_a_directory_in_its_place() -> Result<()> {
+        let changes = "git rm -q a; mkdir a; echo mine > a/file";
+        let (scratch, before, stashed) = stashed_after(changes, StashKind::Staged)?;
+        assert!(stashed.is_err());
+        assert_eq!(changes_in(&scratch)?, before);
+        assert_eq!(git(scratch.path(), &["stash", "list"])?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn stashing_a_rename_of_case_alone_loses_no_file() -> Result<()> {
+        let (scratch, before, stashed) = stashed_after("git mv a A", StashKind::Staged)?;
+        let names = std::fs::read_dir(scratch.path())?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<Result<Vec<_>>>()?;
+        if stashed.is_err() {
+            assert_eq!(changes_in(&scratch)?, before);
+            assert!(names.contains(&"A".into()), "{names:?}");
+        } else {
+            // A file system that tells them apart.
+            assert_eq!(git(scratch.path(), &["status", "--porcelain"])?, "");
+            assert!(names.contains(&"a".into()), "{names:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn pops_the_unstaged_changes_it_stashed_back() -> Result<()> {
         for changes in [
             "echo x >> a; rm b",
