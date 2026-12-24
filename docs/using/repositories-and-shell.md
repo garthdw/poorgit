@@ -1,6 +1,6 @@
 ---
 title: Repositories and the shell
-description: Switch to another repository without leaving poorgit.
+description: Switch to another repository, run a shell command, or go back to your shell for a while.
 page_type: guide
 weight: 110
 ---
@@ -16,3 +16,17 @@ weight: 110
 poorgit lists every repository and worktree that you have opened, except the current one and any that are gone. It remembers them in [`state.yml`](../configuration.md#what-poorgit-remembers).
 
 For the worktrees and submodules of the current repository, see [Worktrees and submodules](files.md#worktrees-and-submodules).
+
+## Run a shell command
+
+1. Press `:` and type a command. Press `<up>` and `<down>` to go through the commands that you ran before.
+2. Press `<enter>`. The command takes over the terminal and runs in the root of the repository, in the shell that `$SHELL` names.
+3. When it has finished, press `<enter>` to return to poorgit, which reads the repository again. To return without waiting, set [`promptToReturnFromSubprocess`](../configuration.md#questions-to-skip) to `false`.
+
+poorgit doesn't remember a command that starts with a space.
+
+To use your aliases and functions, put them in a file of their own and name it in [`os.shellFunctionsFile`](../configuration.md#editor-and-programs).
+
+## Suspend poorgit
+
+Press `<ctrl+z>` to go back to the shell that you started poorgit from. Type `fg` there to return to poorgit.

@@ -37,6 +37,27 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// Stops poorgit, and what was started with it, until the shell it was started from continues it.
+#[cfg(unix)]
+pub fn suspend() -> std::io::Result<()> {
+    // SAFETY: `kill` only takes numbers; 0 is this process group.
+    if unsafe { libc::kill(0, libc::SIGTSTP) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Another thread may be the one to take the signal, which stops this one a moment later. It
+    // mustn't go on to use the terminal before that.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn suspend() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Windows can't suspend poorgit",
+    ))
+}
+
 /// Whether `path` is a file that can be run.
 #[cfg(unix)]
 pub fn is_executable(path: &Path) -> bool {

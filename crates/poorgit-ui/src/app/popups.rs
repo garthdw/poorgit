@@ -1,10 +1,12 @@
 //! Popups: opening them, their keys, and what they go on to do.
 
+use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
     BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RecentRepository,
     RemoteOp, SentChange, StashOp, SyncOp, TagOp, wording,
 };
+use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, Credential, NewUpstream, OperationStep, PushTarget, short_ref_name,
 };
@@ -13,7 +15,7 @@ use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewReq
 use super::branching::{new_branch_prompt, open_commits};
 use super::committing::{split_message, without_merge_prompt};
 use super::panes::{ELSEWHERE, agent_item};
-use super::{App, DELETING, Effect, FilesTab, SENDING_COMMENT};
+use super::{App, DELETING, Effect, FilesTab, SENDING_COMMENT, TerminalUser};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};
 use crate::list::List;
@@ -122,6 +124,13 @@ impl App {
     /// Acts on the text typed into a prompt.
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
         match then {
+            Prompted::ShellCommand if text.trim().is_empty() => vec![],
+            Prompted::ShellCommand => {
+                add_shell_command(&mut self.shell_commands, text);
+                self.command_log.action("Shell command");
+                self.command_log.log(Logged::Command(text.to_owned()));
+                vec![Effect::GiveTerminal(TerminalUser::Shell(text.to_owned()))]
+            }
             Prompted::NewBranch { base } => self.checkout(BranchOp::Create {
                 name: choices::branch_name(text),
                 base,
@@ -508,7 +517,19 @@ impl App {
                 self.popups.close();
                 vec![Effect::Core(Command::AnswerCredential(answer))]
             }
-            Some(Popup::Prompt { input, then, .. }) => {
+            Some(Popup::Prompt {
+                input,
+                recalled,
+                then,
+                ..
+            }) => {
+                let older = keys.prev_item.contains(key);
+                if (older || keys.next_item.contains(key)) && !key.types_text() {
+                    if *then == Prompted::ShellCommand {
+                        recalled.step(older, self.shell_commands.iter(), input);
+                    }
+                    return vec![];
+                }
                 match text_field::key(input, key, &keys.confirm, &keys.return_) {
                     Outcome::Confirmed => {
                         let (text, then) = (input.text().to_owned(), then.clone());

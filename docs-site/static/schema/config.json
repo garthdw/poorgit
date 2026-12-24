@@ -1226,9 +1226,9 @@
           "type": "string"
         },
         "shellFunctionsFile": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "default": "",
+          "description": "Sourced before a command from the shell prompt, for its aliases and functions.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -1590,9 +1590,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "executeShellCommand": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Asks for a shell command to run."
         },
         "extrasMenu": {
           "$ref": "#/$defs/Keybinding",
@@ -1821,9 +1820,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "suspendApp": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Goes back to the shell poorgit was started from, until it is continued."
         },
         "toggleGeneratedInDiffView": {
           "$ref": "#/$defs/Keybinding"

@@ -16,6 +16,22 @@ pub struct AppState {
     /// The working trees opened, the latest first.
     #[serde(rename = "recentrepos")]
     pub recent_repositories: Vec<PathBuf>,
+    /// The commands run from the shell prompt, the latest first.
+    #[serde(rename = "shellcommandshistory")]
+    pub shell_commands: Vec<String>,
+}
+
+/// Puts `command` first of the shell commands in `history`, unless it starts with a space, as
+/// shells can be told to.
+pub fn add_shell_command(history: &mut Vec<String>, command: &str) {
+    /// lazygit's limit.
+    const MOST: usize = 1000;
+    if command.starts_with(' ') {
+        return;
+    }
+    history.retain(|earlier| earlier != command);
+    history.insert(0, command.to_owned());
+    history.truncate(MOST);
 }
 
 impl AppState {
@@ -107,12 +123,28 @@ mod tests {
         let path = dir.path().join("state.yml");
         std::fs::write(
             &path,
-            "lastupdatecheck: 0\nrecentrepos:\n- /tmp/repo\nhidecommandlog: true\n",
+            "lastupdatecheck: 0\nrecentrepos:\n- /tmp/repo\nhidecommandlog: true\n\
+             shellcommandshistory:\n- make\n",
         )?;
         let state = AppState::load(&path)?;
         assert!(state.hide_command_log);
         assert_eq!(state.recent_repositories, [PathBuf::from("/tmp/repo")]);
+        assert_eq!(state.shell_commands, ["make"]);
         Ok(())
+    }
+
+    #[test]
+    fn keeps_each_shell_command_once_unless_it_starts_with_a_space() {
+        let mut history = Vec::new();
+        for command in ["make", "ls", " secret", "make"] {
+            add_shell_command(&mut history, command);
+        }
+        assert_eq!(history, ["make", "ls"]);
+        for index in 0..2000 {
+            add_shell_command(&mut history, &index.to_string());
+        }
+        assert_eq!(history.len(), 1000);
+        assert_eq!(history[0], "1999");
     }
 
     #[test]

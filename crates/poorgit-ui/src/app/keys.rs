@@ -60,6 +60,8 @@ impl App {
             (&universal.scroll_right, Action::ScrollRight),
             (&universal.refresh, Action::Refresh),
             (&universal.open_recent_repos, Action::RecentRepositories),
+            (&universal.execute_shell_command, Action::ShellCommand),
+            (&universal.suspend_app, Action::Suspend),
             (&universal.undo, Action::Undo),
             (&universal.redo, Action::Redo),
             (&universal.push, Action::Push),

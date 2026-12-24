@@ -25,6 +25,8 @@ use poorgit_term::Row;
 use ratatui::layout::Rect;
 
 use super::{App, BranchesTab, Effect, FilesTab, Message, Mouse, View};
+use crate::app::TerminalUser;
+use crate::command_log::Entry;
 use crate::consumers::{ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode, Keybinding};
 use crate::layout::{self, Panel};
@@ -1809,6 +1811,40 @@ fn switches_to_a_recent_repository_with_nothing_to_go_back_to() {
             drop_waiting: false,
         }]
     );
+}
+
+#[test]
+fn runs_a_shell_command_and_recalls_the_ones_before() {
+    let mut app = app_with_worktrees();
+    let run = |app: &mut App, command: &str| {
+        assert_eq!(key(app, ":"), []);
+        app.update(Message::Paste(command.into()));
+        key(app, "<enter>")
+    };
+    let ran = |command: &str| [Effect::GiveTerminal(TerminalUser::Shell(command.into()))];
+    assert_eq!(run(&mut app, "make"), ran("make"));
+    assert_eq!(run(&mut app, "jk test"), ran("jk test"));
+    assert_eq!(run(&mut app, " "), [], "nothing to run");
+    assert!(
+        app.command_log
+            .entries
+            .ends_with(&[Entry::Command("jk test".into())])
+    );
+
+    let mut app = app.switched_to("other".into());
+    key(&mut app, ":");
+    let recalled = ["<up>", "<up>", "<up>", "<down>", "<down>"].map(|label| {
+        key(&mut app, label);
+        match app.popups.shown() {
+            Some(Popup::Prompt { input, .. }) => input.text().to_owned(),
+            _ => String::new(),
+        }
+    });
+    assert_eq!(recalled, ["jk test", "make", "make", "jk test", ""]);
+    key(&mut app, "<up>");
+    key(&mut app, "<up>");
+    key(&mut app, "k");
+    assert_eq!(key(&mut app, "<enter>"), ran("makek"));
 }
 
 #[test]

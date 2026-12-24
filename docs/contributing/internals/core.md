@@ -196,7 +196,7 @@ Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`p
 
 ## What the TUI still does
 
-All repository operations now run through `Session`. `poorgit-ui`'s run loop only handles OS and terminal work: suspending the terminal for `TerminalRequested` and external editors, opening files and links, copying text to the clipboard, persisting `state.yml` and replacing the `Session` when switching repositories.
+All repository operations now run through `Session`. `poorgit-ui`'s run loop only handles OS and terminal work: giving the terminal to git (`TerminalRequested`), an editor, a shell command or the starting shell (`TerminalUser`), opening files and links, copying text to the clipboard, persisting `state.yml` and replacing the `Session` when switching repositories.
 
 `App` asks the session through `Effect::Core(Command)`, and its events come back as `Message::Core(Event)`. The run loop turns only a few into messages of its own: a render's slot into its pane, a loaded commit's message or files into what they were read for, and a built patch into a copy to the clipboard.
 

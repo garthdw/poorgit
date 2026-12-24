@@ -16,7 +16,7 @@ use crossterm::execute;
 use crossterm::style::Stylize as _;
 use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
-use poorgit_config::{self as config, AppState, Background};
+use poorgit_config::{self as config, AppState, Background, add_shell_command};
 use poorgit_core::{
     Command, Event as CoreEvent, FetchTimes, Session, Settings, edit_command, full_path,
     paths_to_open, recent_repositories,
@@ -31,7 +31,7 @@ use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-use crate::app::{App, Effect, Message, Mouse};
+use crate::app::{App, Effect, Message, Mouse, TerminalUser};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pictures::Pixels;
@@ -60,6 +60,7 @@ pub async fn run(repo: Repo, loaded: Loaded, state_path: Option<PathBuf>) -> Res
         });
     let shown = app.command_log.shown() && !state.hide_command_log;
     app.command_log.set_shown(shown);
+    app.shell_commands = state.shell_commands;
     app.notice = (!notices.is_empty()).then(|| notices.join("; "));
     let mouse = app.config.gui.mouse_events;
     let mut terminal = enter_terminal(mouse)?;
@@ -150,13 +151,17 @@ fn cell_size() -> Option<Pixels> {
 }
 
 fn start(app: &mut App, size: Size) -> Vec<Effect> {
-    app.pictures.cell = cell_size();
-    let mut effects = app.update(Message::Resize {
-        width: size.width,
-        height: size.height,
-    });
+    let mut effects = resized(app, size);
     effects.extend(app.start());
     effects
+}
+
+fn resized(app: &mut App, size: Size) -> Vec<Effect> {
+    app.pictures.cell = cell_size();
+    app.update(Message::Resize {
+        width: size.width,
+        height: size.height,
+    })
 }
 
 async fn event_loop(
@@ -202,18 +207,19 @@ async fn event_loop(
     let mut resumed = false;
     let mut images = Images::default();
     loop {
-        // A repository opened in place of this one starts as poorgit does.
-        let mut opened_effects = Vec::new();
+        let mut following = Vec::new();
         for effect in effects.drain(..) {
             match effect {
-                Effect::RunEditor(command) => {
+                Effect::GiveTerminal(to) => {
                     let result;
-                    (events, result) =
-                        suspended(events, mouse_events, run_in_terminal(command)).await?;
+                    let run = runner.run_in_terminal(to, prompt_to_return);
+                    (events, result) = suspended(events, mouse_events, run).await?;
                     if let Err(error) = result {
                         app.notice = Some(error_text(error));
                     }
                     resumed = true;
+                    // poorgit isn't told that the terminal was resized while it was stopped.
+                    following.extend(resized(&mut app, terminal.size()?));
                     runner.run(Effect::Core(Command::Refresh));
                 }
                 Effect::OpenRepo {
@@ -247,7 +253,7 @@ async fn event_loop(
                         if let Some(tab) = open_on {
                             app.open_on(tab);
                         }
-                        opened_effects = start(&mut app, terminal.size()?);
+                        following = start(&mut app, terminal.size()?);
                     }
                     Err(error) => app.notice = Some(error_text(error)),
                 },
@@ -265,8 +271,8 @@ async fn event_loop(
             images.free_others(&mut stdout(), [])?;
             return Ok(());
         }
-        if !opened_effects.is_empty() {
-            effects = opened_effects;
+        if !following.is_empty() {
+            effects = following;
             continue;
         }
         if redraw || resumed {
@@ -312,6 +318,7 @@ async fn event_loop(
                 .await?;
                 resumed = true;
                 runner.session.send(Command::TerminalFinished(result));
+                effects = resized(&mut app, terminal.size()?);
                 continue;
             }
             Some((repo, message)) = receiver.recv() => {
@@ -460,6 +467,30 @@ impl Runner {
         });
     }
 
+    /// Runs `user` in the terminal, which has to be given to it first: it starts once awaited.
+    async fn run_in_terminal(&self, user: TerminalUser, prompt_to_return: bool) -> Result<()> {
+        let command = match user {
+            TerminalUser::Editor(command) => {
+                return tokio::task::spawn_blocking(move || shell::run(&command, None)).await?;
+            }
+            TerminalUser::StartingShell => return Ok(poorgit_platform::suspend()?),
+            TerminalUser::Shell(command) => command,
+        };
+        let os = self.os.clone();
+        let workdir = self.commands.workdir().to_owned();
+        self.remember({
+            let command = command.clone();
+            move |state| add_shell_command(&mut state.shell_commands, &command)
+        });
+        tokio::task::spawn_blocking(move || {
+            let script = os.with_shell_functions(&shell::user_shell(), &command);
+            let mut shell = shell::shell_command(&script);
+            shell.current_dir(workdir);
+            run_shown(&command, shell, prompt_to_return)
+        })
+        .await?
+    }
+
     fn remember_opened(&self) {
         let workdir = self.commands.workdir().to_owned();
         self.remember(move |state| state.repository_opened(&workdir));
@@ -569,7 +600,7 @@ impl Runner {
                 self.remember(move |state| state.hide_command_log = hidden);
             }
             // Run by the event loop, which can hand them the terminal or replace the repository.
-            Effect::RunEditor(_) | Effect::OpenRepo { .. } => {}
+            Effect::GiveTerminal(_) | Effect::OpenRepo { .. } => {}
         }
     }
 }
@@ -626,11 +657,6 @@ fn run_in_background(sender: &Sender, command: String) {
             send(&sender, Message::Notice(error_text(error)));
         }
     });
-}
-
-/// Runs `command` in the terminal, which has to be given to it first: it starts once awaited.
-async fn run_in_terminal(command: String) -> Result<()> {
-    tokio::task::spawn_blocking(move || shell::run(&command, None)).await?
 }
 
 /// An error with its causes, for the UI to show.
@@ -939,6 +965,30 @@ mod tests {
             matches!(&message, Message::RecentRepositoriesFound(Ok(found)) if *found == [recent]),
             "{message:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runs_a_shell_command_in_the_repository_and_remembers_it() -> Result<()> {
+        let (dir, repo) = repo_with("one\n", "one")?;
+        let state = tempfile::tempdir()?;
+        let state_path = state.path().join("state.yml");
+        let (channel, _messages) = mpsc::unbounded_channel();
+        let runner = Runner {
+            state_path: Some(state_path.clone()),
+            ..runner_sending(repo, channel)
+        };
+        let command = "echo made > made-here";
+        runner
+            .run_in_terminal(TerminalUser::Shell(command.into()), false)
+            .await?;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("made-here"))?,
+            "made\n"
+        );
+        while AppState::load(&state_path)?.shell_commands != [command] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         Ok(())
     }
 

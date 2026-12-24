@@ -138,6 +138,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | `os.openLink` | `open` or `xdg-open` | Command that opens a web page, with `{{link}}`. |
 | `os.copyToClipboardCmd` | the system's | Command that copies `{{text}}`. The default is `pbcopy` on macOS, and the first of `wl-copy`, `xclip`, `xsel` and `termux-clipboard-set` elsewhere. |
 | `os.readFromClipboardCmd` | the system's | Command that prints the text on the clipboard, to paste a commit message. The default goes with the tool that copies, such as `pbpaste` on macOS. |
+| `os.shellFunctionsFile` | none | File with aliases and functions for the [shell prompt](using/repositories-and-shell.md#run-a-shell-command). |
 | `agents` | none | Commands to offer a comment on a diff to. See [Comments to agents](using/agents.md#add-an-agent). |
 | `services` | none | Hosting services on other domains. See [Pull requests](using/pull-requests.md#create-a-pull-request). |
 
@@ -204,7 +205,7 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 
 | Section | Names |
 |---------|-------|
-| `universal` | `quit`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `toggleGeneratedInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `openRecentRepos`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `extrasMenu`, `queueMenu`, `startSearch`, `nextMatch`, `prevMatch` |
+| `universal` | `quit`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `toggleGeneratedInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `openRecentRepos`, `executeShellCommand`, `suspendApp`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `extrasMenu`, `queueMenu`, `startSearch`, `nextMatch`, `prevMatch` |
 | `status` | `recentRepos` |
 | `files` | `toggleTreeView`, `collapseAll`, `expandAll`, `commitChanges`, `commitChangesWithoutHook`, `amendLastCommit`, `commitChangesWithEditor`, `fetch`, `stashAllChanges`, `viewStashOptions`, `viewResetOptions`, `openMergeOptions`, `toggleStagedAll`, `confirmDiscard` |
 | `branches` | `checkoutBranchByName`, `checkoutPreviousBranch`, `renameBranch`, `pushTag`, `fetchRemote`, `fastForward`, `rebaseBranch`, `mergeIntoCurrentBranch`, `setUpstream`, `createPullRequest`, `viewPullRequestOptions`, `copyPullRequestURL`, `openPullRequestInBrowser`, `submitReview`, `mergePullRequest`, `stackPullRequest`, `nextUnviewedFile` |
@@ -220,3 +221,4 @@ poorgit keeps `state.yml` in `$XDG_STATE_HOME/poorgit/`, if you set that variabl
 
 - whether you hid the command log
 - the repositories that you opened
+- the last 1,000 commands that you ran from the [shell prompt](using/repositories-and-shell.md#run-a-shell-command)

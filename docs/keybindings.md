@@ -39,6 +39,8 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `L` | Scroll right |
 | `R` | Refresh |
 | `<ctrl+r>` | Switch to a recent repo |
+| `:` | Execute shell command |
+| `<ctrl+z>` | Suspend the application |
 | `z` | Undo |
 | `Z` | Redo |
 | `P` | Push |
