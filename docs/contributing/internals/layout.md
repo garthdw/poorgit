@@ -7,7 +7,7 @@ weight: 125
 
 # Layout
 
-`view::areas` is lazygit's `GetWindowDimensions`: the side panels and the main window share the width by weight, and `view::split` hands out a weight's remainder a cell at a time as boxlayout does, so the sizes match lazygit's to the cell. `App::pane_area` lays the diff panes out inside the main window; [Diff renderers](diff-renderers.md#the-panes-heights) has how they share it.
+`layout::areas` is lazygit's `GetWindowDimensions`: the side panels and the main window share the width by weight, and `layout::split` hands out a weight's remainder a cell at a time as boxlayout does, so the sizes match lazygit's to the cell. `App::pane_area` lays the diff panes out inside the main window; [Diff renderers](diff-renderers.md#the-panes-heights) has how they share it.
 
 ## Screen modes
 

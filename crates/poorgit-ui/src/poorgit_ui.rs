@@ -10,6 +10,7 @@ mod file_icons;
 mod icons;
 mod images;
 mod keybindings;
+mod layout;
 mod list;
 mod markdown;
 mod merge_conflicts;
