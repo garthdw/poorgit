@@ -4,17 +4,12 @@ use std::cell::OnceCell;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use poorgit_diff::DiffLine;
-#[cfg(feature = "agents")]
-use poorgit_diff::FileLines;
-#[cfg(feature = "agents")]
+use poorgit_diff::{DiffLine, FileLines};
 use poorgit_git::File;
 use poorgit_renderer::Update;
 use poorgit_term::Row;
 
-use crate::DiffRequest;
-#[cfg(feature = "agents")]
-use crate::{CommentOn, PaneFile, Source};
+use crate::{DiffRequest, DiffSelection, PaneFile, Source};
 
 /// The diff lines that each of `rows`, all those of a rendering so far, shows.
 pub fn diff_lines(rows: &[Row]) -> Vec<Vec<DiffLine>> {
@@ -88,41 +83,56 @@ impl ShownDiff {
             .collect()
     }
 
-    /// What a comment for an agent on `lines` of it is on, `files` being the working tree's.
-    #[cfg(feature = "agents")]
-    pub fn comment_on(&self, lines: Vec<FileLines>, files: &[File]) -> Result<CommentOn, String> {
-        if lines.is_empty() {
-            return Err("There are no lines of a file to comment on".into());
-        }
-        if let Source::Side(side) = self.request.source {
-            let changes = lines.into_iter().map(|lines| {
-                let file = PaneFile::find(files, side, &lines.path)?;
-                Ok((file, lines))
-            });
-            return Ok(CommentOn::Changes(changes.collect::<Result<_, String>>()?));
-        }
-        match (&self.request.source, &self.name) {
-            (Source::CommitFile { hash, .. }, _) => Ok(CommentOn::Commit {
+    /// `lines` of it as a selection, `files` being the working tree's.
+    pub fn selection(
+        &self,
+        lines: Vec<FileLines>,
+        files: &[File],
+    ) -> Result<DiffSelection, String> {
+        match &self.request.source {
+            Source::Side(side) => {
+                let changes = lines.into_iter().map(|lines| {
+                    let file = PaneFile::find(files, *side, &lines.path)?;
+                    Ok((file, lines))
+                });
+                Ok(DiffSelection::Changes(
+                    changes.collect::<Result<_, String>>()?,
+                ))
+            }
+            Source::CommitFile { hash, .. } => Ok(DiffSelection::Commit {
                 hash: hash.clone(),
                 files: lines,
             }),
-            (
-                Source::CommitRange {
-                    parent: Some(base),
-                    last,
-                    ..
-                },
-                Some(name),
-            ) => Ok(CommentOn::Range {
-                name: name.clone(),
-                base: base.clone(),
+            Source::CommitRange { parent, last, .. } => Ok(DiffSelection::Range {
+                name: self.name.clone(),
+                base: parent.clone(),
                 last: last.clone(),
                 files: lines,
             }),
-            (Source::CommitRange { .. }, _) => {
+            Source::Commit(_) | Source::Log { .. } | Source::Stash(_) => {
+                Err("The lines of this diff can't be read again".into())
+            }
+        }
+    }
+
+    /// What a comment for an agent on `lines` of it is on, `files` being the working tree's.
+    #[cfg(feature = "agents")]
+    pub fn comment_on(
+        &self,
+        lines: Vec<FileLines>,
+        files: &[File],
+    ) -> Result<DiffSelection, String> {
+        if lines.is_empty() {
+            return Err("There are no lines of a file to comment on".into());
+        }
+        match (&self.request.source, &self.name) {
+            (Source::CommitRange { .. }, None) => {
                 Err("Can't comment on the diff of several commits".into())
             }
-            _ => Err("There is nothing to comment on in this diff".into()),
+            (Source::Commit(_) | Source::Log { .. } | Source::Stash(_), _) => {
+                Err("There is nothing to comment on in this diff".into())
+            }
+            _ => self.selection(lines, files),
         }
     }
 }
@@ -134,7 +144,6 @@ mod tests {
     use poorgit_git::bstr::BString;
 
     use super::*;
-    use crate::Source;
 
     #[test]
     fn says_an_earlier_row_changed_once_later_ones_show_what_it_is() {

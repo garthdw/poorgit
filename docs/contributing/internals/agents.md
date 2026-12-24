@@ -16,7 +16,7 @@ weight: 145
 - **The user's own commands**, from the `agents` setting, run in the user's shell with the comment on stdin. `poorgit-core` adds them to those that `poorgit-agents` finds.
 - **Other agents** are pasted to in their tmux pane, and poorgit never presses enter: they don't say whether they have a question open.
 
-A comment is on changes in the working tree, on one commit or, in the desktop app, on a range of commits, such as a branch or a pull request (`CommentOn`). The TUI refuses a range, and comments on a pull request in its review. For a range the message names both ends, as the agent may not have the branch checked out. The desktop app can also give an agent a review comment, which is quoted under its author's name, apart from what the user wrote.
+A comment is on changes in the working tree, on one commit or, in the desktop app, on a range of commits, such as a branch or a pull request (`DiffSelection`). The TUI refuses a range, and comments on a pull request in its review. For a range the message names both ends, as the agent may not have the branch checked out. The desktop app can also give an agent a review comment, which is quoted under its author's name, apart from what the user wrote.
 
 `Comment::message` drops control characters, because an escape sequence in a diff could end a bracketed paste and type the rest.
 

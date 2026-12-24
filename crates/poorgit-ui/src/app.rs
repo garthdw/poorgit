@@ -62,7 +62,7 @@ use mouse::PaneDrag;
 use panes::{CarryOn, RendererChoice, Sides};
 use patching::FilesFor;
 
-pub use poorgit_core::{CommentOn, DiffRequest};
+pub use poorgit_core::DiffRequest;
 
 /// What a side panel shows: one of its tabs, or a subview opened from one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

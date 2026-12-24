@@ -1158,10 +1158,10 @@ mod tests {
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
     use super::*;
-    #[cfg(feature = "agents")]
-    use crate::CommentOn;
     #[cfg(feature = "consumers")]
     use crate::ConsumersRequest;
+    #[cfg(feature = "agents")]
+    use crate::DiffSelection;
     #[cfg(feature = "pull-requests")]
     use crate::PullRequests;
     use crate::{
@@ -4029,7 +4029,7 @@ mod tests {
 
         #[cfg(feature = "agents")]
         {
-            let on = CommentOn::Changes(vec![(
+            let on = DiffSelection::Changes(vec![(
                 PaneFile {
                     path: "file1".into(),
                     previous_path: None,
@@ -4459,7 +4459,7 @@ mod tests {
         #[cfg(feature = "agents")]
         {
             session.send(Command::WriteComment {
-                on: CommentOn::Changes(Vec::new()),
+                on: DiffSelection::Changes(Vec::new()),
                 text: "hi".into(),
             });
             assert!(matches!(

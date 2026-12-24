@@ -16,7 +16,7 @@ use poorgit_git::{
 use poorgit_core::choices::WorktreeBranch;
 use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
-    BranchDeletion, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
+    BranchDeletion, Checkout, CommitsOf, DiffSelection, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
 };
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
@@ -24,7 +24,7 @@ use poorgit_hosting::pull_request::{
     Verdict,
 };
 
-use crate::app::{Action, CommentOn, PatchToggle};
+use crate::app::{Action, PatchToggle};
 use crate::consumers::ConsumersPopup;
 use crate::layout;
 use crate::list::{List, Listed};
@@ -108,7 +108,7 @@ pub struct TextBox {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Written {
     /// Offers to give it, as a comment on these lines, to a coding agent.
-    AgentComment(CommentOn),
+    AgentComment(DiffSelection),
     /// Adds it as a comment to the pending review.
     ReviewComment {
         pull_request: Reviewable,
