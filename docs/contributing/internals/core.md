@@ -105,7 +105,7 @@ Staging and discarding live in `poorgit_core::staging`, branch changes in `poorg
 
 ## Reviewing a diff
 
-Two types hold what a frontend needs to comment on a diff, so that it only draws rows and passes on which are selected. The desktop app uses both. The TUI still keeps its own state for a review.
+Two types hold what a frontend needs to comment on a diff, so that it only draws rows and passes on which are selected. Both the desktop app and the TUI use them.
 
 - `ShownDiff` is a rendering as far as it has been read, with the diff lines that each row shows. `update` gives the first row that changed, which can be before the update's own: whether a blank row at the end is a line of the file shows only once more is read. `comment_on` says what a comment for an agent is on.
 - `Review` is an open pull request: the merge base its diff starts at, until its commits change, its files' viewed states, its threads and the rows they are on. It makes the commands for comments, replies, viewed marks and the review itself, and refuses those that [the head has moved on from](pull-requests.md#a-pull-requests-files).
