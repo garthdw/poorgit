@@ -41,7 +41,7 @@ run *args:
         pnpm --dir extensions/vscode build
         code --new-window --extensionDevelopmentPath="$PWD/extensions/vscode" "${1:-$PWD}"
     else
-        cargo run -- "$@"
+        cargo run --bin poorgit -- "$@"
     fi
 
 # Lint the docs, check their links and build the site
