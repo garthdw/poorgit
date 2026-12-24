@@ -18,7 +18,7 @@ use poorgit_git::{
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
 use poorgit_hosting::forge::Forges;
 #[cfg(feature = "pull-requests")]
-use poorgit_hosting::pull_request::Cache;
+use poorgit_hosting::pull_request::{Cache, PullRequest};
 use poorgit_renderer::speaks_osc1717;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -70,7 +70,7 @@ struct Shared {
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     services: BTreeMap<String, String>,
     #[cfg(feature = "pull-requests")]
-    pull_request_cache: Option<Cache>,
+    pull_request_cache: Option<Cache<Vec<PullRequest>>>,
     /// Locked while the frontend is told of them, for it to learn of the latest last.
     #[cfg(feature = "pull-requests")]
     pull_requests: Mutex<pull_requests::Tracker>,
@@ -122,6 +122,8 @@ impl Session {
             services,
             #[cfg(feature = "pull-requests")]
             pull_request_cache,
+            #[cfg(feature = "reviews")]
+            review_cache,
             #[cfg(feature = "agents")]
             agents,
             background,
@@ -155,8 +157,8 @@ impl Session {
             on_event.clone(),
         ));
         #[cfg(feature = "reviews")]
-        let reviews =
-            (capabilities.reviews).then(|| Reviews::new(forges.clone(), services.clone()));
+        let reviews = (capabilities.reviews)
+            .then(|| Reviews::new(forges.clone(), services.clone(), review_cache));
         let shared = Arc::new(Shared {
             head_repo,
             repo: Mutex::new(repo),
@@ -296,8 +298,10 @@ impl Session {
             Command::AnswerCredential(credential) => answer(&self.credential_answer, credential),
             #[cfg(feature = "reviews")]
             Command::LoadReviews => self.shared.spawn_detached(|shared| {
-                let loaded = (shared.reviews())
-                    .and_then(|reviews| reviews.load(&shared.repo, &shared.head_repo));
+                let loaded = (shared.reviews()).and_then(|reviews| {
+                    let show = |cached| (shared.on_event)(Event::ReviewsCached(cached));
+                    reviews.load(&shared.repo, &shared.head_repo, shared.workdir(), show)
+                });
                 Event::ReviewsLoaded(loaded.map_err(error_text))
             }),
             #[cfg(feature = "reviews")]
@@ -1147,7 +1151,6 @@ mod tests {
         DiffSide, DiscardLoss, File, Head, LineCounts, MergeStrategy, Reset, ResetMode, undo,
     };
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-    use poorgit_hosting::pull_request::PullRequest;
     #[cfg(feature = "reviews")]
     use poorgit_hosting::{
         forge::Fetched,
@@ -3659,6 +3662,62 @@ mod tests {
                 Event::UncommittedFilesOrdered(Ok(paths)) if paths == [start]
             ));
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "reviews")]
+    #[tokio::test]
+    async fn shows_the_pull_requests_cached_until_they_are_loaded() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let url = "git@github.com:me/repo.git";
+        git(dir.path(), &["remote", "add", "origin", url])?;
+        let cache = tempfile::tempdir()?;
+        let settings = |title: &str| -> Result<Settings> {
+            let mut pull_request = reviewable(hosted_remote("origin", url)?.repo);
+            pull_request.summary.title = title.into();
+            Ok(Settings {
+                forges: Forges::new(vec![Arc::new(FakeForge {
+                    reviewable: vec![pull_request],
+                    ..FakeForge::default()
+                })]),
+                review_cache: Some(Cache::at(cache.path().join("reviews.json"))),
+                ..quiet()
+            })
+        };
+        let title = |loaded: &reviews::Loaded| loaded.pull_requests[0].summary.title.clone();
+        let mut told = Vec::new();
+        for (now, loads) in [("first", 1), ("second", 2), ("third", 1)] {
+            if now == "third" {
+                let elsewhere = "git@github.com:me/other.git";
+                git(dir.path(), &["remote", "set-url", "origin", elsewhere])?;
+            }
+            let (session, mut events) = open(dir.path(), settings(now)?, FetchTimes::default())?;
+            for _ in 0..loads {
+                session.send(Command::LoadReviews);
+                loop {
+                    match next(&mut events).await? {
+                        Event::ReviewsCached(cached) => told.push(("cached", title(&cached))),
+                        Event::ReviewsLoaded(Ok(Fetched::Found(loaded))) => {
+                            told.push(("loaded", title(&loaded)));
+                            break;
+                        }
+                        event => anyhow::bail!("{event:?} answers a load"),
+                    }
+                }
+            }
+        }
+        let expected = [
+            ("loaded", "first"),
+            ("cached", "first"),
+            ("loaded", "second"),
+            ("loaded", "second"),
+            ("loaded", "third"),
+        ];
+        assert_eq!(
+            told,
+            expected.map(|(how, title)| (how, title.to_owned())),
+            "once a session, and only for the same repository"
+        );
         Ok(())
     }
 

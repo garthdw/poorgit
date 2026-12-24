@@ -181,6 +181,16 @@ impl App {
         load.into_iter().map(Effect::Core).collect()
     }
 
+    /// Shows the pull requests that an earlier run cached, while they are loaded.
+    pub(super) fn reviews_cached(&mut self, cached: reviews::Loaded) -> Vec<Effect> {
+        let height = self.panel_height(Panel::Branches);
+        self.reviews.list_again(cached, height);
+        if self.is_reviewing() {
+            return self.show_selected_diff();
+        }
+        vec![]
+    }
+
     pub(super) fn reviews_loaded(
         &mut self,
         result: Result<Fetched<reviews::Loaded>, String>,
@@ -1067,11 +1077,12 @@ mod tests {
     use crate::Config;
     use crate::app::tests::{
         UNVIEWED, app_loading_reviews, app_reviewing, app_with, app_with_commits,
-        app_with_review_files, changes, comment, diff_renderer, empty_snapshot, file, files_read,
-        forty_hunks, hint_names, hosted_remotes, key, load_reviews, marks, menu_labels, menu_title,
-        pending_request, plain_rows, render_into, rendered, review_commits, review_commits_fetched,
-        review_diff, review_files_loaded, review_source, reviewable, reviews_loaded, selected,
-        selected_review_path, sent, shown_status, text_box, text_rows, type_text, viewed_loaded,
+        app_with_review_files, changes, comment, diff_renderer, empty_snapshot,
+        fetch_review_commits, file, files_read, forty_hunks, hint_names, hosted_remotes, key,
+        load_reviews, marks, menu_labels, menu_title, pending_request, plain_rows, render_into,
+        rendered, review_commits, review_commits_fetched, review_diff, review_files_loaded,
+        review_source, reviewable, reviews_loaded, selected, selected_review_path, sent,
+        shown_status, text_box, text_rows, type_text, viewed_loaded,
     };
     use crate::app::{Action, Message};
     use crate::layout;
@@ -1128,6 +1139,32 @@ mod tests {
         )));
         assert_eq!(app.notice.as_deref(), Some("no network"));
         assert_eq!(selected(&app), Some(6), "the last ones loaded stay");
+    }
+
+    #[test]
+    fn shows_the_pull_requests_cached_while_they_are_loaded() {
+        let mut app = app_loading_reviews();
+        let cached = reviews::Loaded {
+            remote: "upstream".into(),
+            pull_requests: vec![reviewable(&app, 7), reviewable(&app, 6)],
+        };
+        let effects = app.update(Message::Core(Event::ReviewsCached(cached)));
+        assert_eq!(
+            effects,
+            [
+                fetch_review_commits(7),
+                Effect::Core(Command::LoadReviewThreads(Box::new(reviewable(&app, 7))))
+            ]
+        );
+        assert!(!app.reviews.awaits_list());
+        assert!(
+            app.reviews.list.items.len() == 2 && !app.reviews.start_listing(),
+            "still loading"
+        );
+        key(&mut app, "j");
+        load_reviews(&mut app, &[8, 7, 6]);
+        let selected = app.reviews.list.selected().map(|it| it.summary.number);
+        assert_eq!(selected, Some(6), "what is selected stays so");
     }
 
     #[test]

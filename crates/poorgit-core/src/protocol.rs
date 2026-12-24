@@ -571,6 +571,10 @@ pub enum Event {
     /// these remotes they go into. Told once a session.
     #[cfg(feature = "pull-requests")]
     BaseRemoteNeeded(Vec<HostedRemote>),
+    /// The open pull requests to review as an earlier run left them, to show until the
+    /// `ReviewsLoaded` that follows. Told at most once a session.
+    #[cfg(feature = "reviews")]
+    ReviewsCached(reviews::Loaded),
     /// The open pull requests to review, or why they couldn't be loaded.
     #[cfg(feature = "reviews")]
     ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),

@@ -1268,6 +1268,7 @@ impl App {
             Message::Core(Event::BaseRemoteNeeded(remotes)) => {
                 self.ask_for_github_base_remote(remotes);
             }
+            Message::Core(Event::ReviewsCached(cached)) => return self.reviews_cached(cached),
             Message::Core(Event::ReviewsLoaded(result)) => return self.reviews_loaded(result),
             Message::Core(Event::ReviewThreadsLoaded { id, threads }) => {
                 return self.review_threads_loaded(&id, threads);

@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
+use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use poorgit_diff::{DiffLine as Shown, Kind};
@@ -11,15 +13,16 @@ use poorgit_git::Repo;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    DiffLine, MergeOffer, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState, Threads,
-    ViewedState,
+    Cache, DiffLine, MergeOffer, Place, Remark, ReviewRequest, Reviewable, Thread, ThreadState,
+    Threads, ViewedState,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::lock;
-use crate::pull_requests::pull_request_line;
+use crate::pull_requests::{log_cache_error, pull_request_line};
 
 /// The open pull requests, and the remote they go into.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Loaded {
     pub remote: String,
     pub pull_requests: Vec<Reviewable>,
@@ -149,38 +152,69 @@ pub(crate) struct Reviews {
     forges: Forges,
     /// The hosting service of each domain that its name doesn't tell.
     services: BTreeMap<String, String>,
+    cache: Option<Cache<Loaded>>,
+    /// Whether the pull requests have been asked for, after which those cached are older than
+    /// what the frontend has.
+    has_loaded: AtomicBool,
     /// Held while a comment, review or mark is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     sending: Mutex<()>,
 }
 
 impl Reviews {
-    pub(crate) fn new(forges: Forges, services: BTreeMap<String, String>) -> Self {
+    pub(crate) fn new(
+        forges: Forges,
+        services: BTreeMap<String, String>,
+        cache: Option<Cache<Loaded>>,
+    ) -> Self {
         Self {
             forges,
             services,
+            cache,
+            has_loaded: AtomicBool::new(false),
             sending: Mutex::new(()),
         }
     }
 
     /// Lists the open pull requests into the base remote's repository. The remotes are read from
-    /// `head_repo`, which isn't held across commands.
+    /// `head_repo`, which isn't held across commands. The first time, `show` is given those that an
+    /// earlier run cached for `workdir`, if any, before their forge is asked.
     pub(crate) fn load(
         &self,
         repo: &Mutex<Repo>,
         head_repo: &Mutex<Repo>,
+        workdir: &Path,
+        show: impl FnOnce(Loaded),
     ) -> Result<Fetched<Loaded>> {
         let remotes = self.remotes(&mut lock(head_repo))?;
         self.forges.fetch_from_base(
             remotes,
             || lock(repo).github_base_remote(),
             |forge, base| {
-                Ok(Loaded {
+                if !self.has_loaded.swap(true, Ordering::Relaxed)
+                    && let Some(cached) = self.cached(workdir, base)
+                {
+                    show(cached);
+                }
+                let loaded = Loaded {
                     remote: base.name.clone(),
                     pull_requests: in_stacks(forge.reviewable(&base.repo)?),
-                })
+                };
+                if let Some(cache) = &self.cache {
+                    log_cache_error(cache.save(workdir, loaded.clone()));
+                }
+                Ok(loaded)
             },
         )
+    }
+
+    /// The pull requests cached for `workdir`, unless they go into another repository than `base`,
+    /// as after the user chose another base remote or changed its URL.
+    fn cached(&self, workdir: &Path, base: &HostedRemote) -> Option<Loaded> {
+        let cached = log_cache_error(self.cache.as_ref()?.load(workdir))??;
+        let mut pull_requests = cached.pull_requests.iter();
+        let is_of_base = cached.remote == base.name && pull_requests.all(|it| it.repo == base.repo);
+        is_of_base.then_some(cached)
     }
 
     /// The remotes on an enabled forge.

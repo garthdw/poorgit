@@ -211,23 +211,28 @@ impl Reviews {
             known.review.retry_commits();
         }
         if let Some(loaded) = loaded {
-            let mut before = std::mem::take(&mut self.known);
-            for pull_request in &loaded.pull_requests {
-                let id = pull_request.id.clone();
-                let (pull_request, remote) = (pull_request.clone(), loaded.remote.clone());
-                let known = match before.remove(&id) {
-                    Some(mut known) => {
-                        known.review.reopen(pull_request, remote);
-                        known
-                    }
-                    None => Known::new(Review::new(pull_request, remote)),
-                };
-                self.known.insert(id, known);
-            }
-            self.list
-                .set_keeping(loaded.pull_requests, height, |it| it.summary.number);
+            self.list_again(loaded, height);
         }
         asked_since
+    }
+
+    /// Lists the pull requests `loaded`, keeping what is known of those listed already.
+    pub fn list_again(&mut self, loaded: Loaded, height: usize) {
+        let mut before = std::mem::take(&mut self.known);
+        for pull_request in &loaded.pull_requests {
+            let id = pull_request.id.clone();
+            let (pull_request, remote) = (pull_request.clone(), loaded.remote.clone());
+            let known = match before.remove(&id) {
+                Some(mut known) => {
+                    known.review.reopen(pull_request, remote);
+                    known
+                }
+                None => Known::new(Review::new(pull_request, remote)),
+            };
+            self.known.insert(id, known);
+        }
+        self.list
+            .set_keeping(loaded.pull_requests, height, |it| it.summary.number);
     }
 
     pub fn show_tab(&mut self, tab: Tab) {

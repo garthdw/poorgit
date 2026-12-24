@@ -71,7 +71,7 @@ The list groups pull requests that build on each other:
 
 Review either from its first row down. The list shows neither mark while you filter it.
 
-Press `R` to load the list again, or `/` to filter it by title, author or number.
+When you start poorgit again, the tab shows the list as you last saw it until GitHub answers. Press `R` to load the list again, or `/` to filter it by title, author or number.
 
 ### Go through its files
 

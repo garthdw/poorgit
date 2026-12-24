@@ -8,8 +8,11 @@ use poorgit_config as config;
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
 use poorgit_hosting::forge::Forges;
 #[cfg(feature = "pull-requests")]
-use poorgit_hosting::pull_request::Cache;
+use poorgit_hosting::pull_request::{Cache, PullRequest};
 use serde::de::DeserializeOwned;
+
+#[cfg(feature = "reviews")]
+use crate::reviews::Loaded;
 
 /// Which optional subsystems a session has enabled: both compiled in and turned on in settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,7 +48,10 @@ pub struct Settings {
     pub services: BTreeMap<String, String>,
     /// Where pull requests are cached between runs, or `None` to cache nothing.
     #[cfg(feature = "pull-requests")]
-    pub pull_request_cache: Option<Cache>,
+    pub pull_request_cache: Option<Cache<Vec<PullRequest>>>,
+    /// Where the open pull requests to review are cached, likewise.
+    #[cfg(feature = "reviews")]
+    pub review_cache: Option<Cache<Loaded>>,
     #[cfg(feature = "agents")]
     pub agents: Vec<config::AgentCommand>,
     pub background: config::Background,
@@ -69,6 +75,8 @@ impl Default for Settings {
             services: BTreeMap::new(),
             #[cfg(feature = "pull-requests")]
             pull_request_cache: None,
+            #[cfg(feature = "reviews")]
+            review_cache: None,
             #[cfg(feature = "agents")]
             agents: Vec::new(),
             background: config::Background::Dark,
