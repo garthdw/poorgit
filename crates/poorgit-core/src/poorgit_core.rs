@@ -47,7 +47,7 @@ pub use queue::{SentChange, Unfinished};
 pub use rebase::{FixupsOf, MergePlan, PatchOp, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 pub use render::ConsumersRequest;
-pub use render::{CountedDiff, DiffRequest, Source};
+pub use render::{CountedDiff, CountedLines, DiffRequest, FileLineCounts, Source};
 #[cfg(feature = "reviews")]
 pub use review::Review;
 pub use rules::CommitRules;

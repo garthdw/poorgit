@@ -46,7 +46,9 @@ use crate::queue::{Branches, Queue, Running, Unfinished};
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
-use crate::render::{self, Changed, CountedDiff, DiffRequest, Hidden, Renders, Wanted};
+use crate::render::{
+    self, Changed, CountedDiff, DiffRequest, FileLineCounts, Hidden, Renders, Wanted,
+};
 #[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
@@ -659,7 +661,7 @@ pub enum Event {
     /// why they couldn't be counted.
     LinesCounted {
         diff: CountedDiff,
-        result: Result<BTreeMap<BString, Option<LineCounts>>, String>,
+        result: Result<FileLineCounts, String>,
     },
     /// How local branch `branch` compares with the main branch it came from, `None` without
     /// one, or why it couldn't be compared.
@@ -2077,11 +2079,7 @@ impl Shared {
     }
 
     /// How many lines `diff` changes in each file that it doesn't leave out.
-    fn count_lines(
-        &self,
-        repo: &Repo,
-        diff: &CountedDiff,
-    ) -> anyhow::Result<BTreeMap<BString, Option<LineCounts>>> {
+    fn count_lines(&self, repo: &Repo, diff: &CountedDiff) -> anyhow::Result<FileLineCounts> {
         let (from, to) = &diff.range;
         let from = from.clone().unwrap_or_else(|| repo.empty_tree());
         let threshold = self.git().rename_similarity_threshold;

@@ -19,7 +19,7 @@ use poorgit_renderer::{
 };
 use poorgit_renderer::{Render, Update, Values, diff_options};
 
-use crate::{DiffRange, error_text};
+use crate::{Command, DiffRange, error_text};
 
 /// What a diff is of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,62 @@ pub struct CountedDiff {
     pub hides_generated: bool,
 }
 
+/// How many lines each file changes, by path, `None` for a binary one.
+pub type FileLineCounts = BTreeMap<BString, Option<LineCounts>>;
+
+/// What `files` add and delete in all, or `None` if they have no lines to count.
+fn total<'a>(files: impl Iterator<Item = &'a Option<LineCounts>>) -> Option<LineCounts> {
+    files.flatten().copied().reduce(|total, file| LineCounts {
+        added: total.added + file.added,
+        deleted: total.deleted + file.deleted,
+    })
+}
+
+/// The lines counted last, for what a frontend shows of the diff to say how many it changes.
+#[derive(Debug, Default)]
+pub struct CountedLines {
+    /// Without any files until they are counted.
+    last: Option<(CountedDiff, FileLineCounts)>,
+}
+
+impl CountedLines {
+    /// Counts the lines of the diff between commits that `request` shows some or all of, unless
+    /// they were the last counted.
+    pub fn want(&mut self, request: &DiffRequest) -> Option<Command> {
+        let diff = request.counted()?;
+        if (self.last.as_ref()).is_some_and(|(last, _)| *last == diff) {
+            return None;
+        }
+        self.last = Some((diff.clone(), BTreeMap::new()));
+        Some(Command::CountLines(diff))
+    }
+
+    /// Takes what `Event::LinesCounted` gives, unless others are wanted by now.
+    pub fn counted(&mut self, diff: &CountedDiff, counts: FileLineCounts) {
+        if let Some((last, known)) = &mut self.last
+            && last == diff
+        {
+            *known = counts;
+        }
+    }
+
+    /// How many lines the diff of `request` adds and deletes, once they are counted.
+    pub fn of(&self, request: &DiffRequest) -> Option<LineCounts> {
+        request.line_counts(self.files_of(request)?)
+    }
+
+    /// How many lines all of the diff that `request` shows some of adds and deletes, once they are
+    /// counted.
+    pub fn of_whole(&self, request: &DiffRequest) -> Option<LineCounts> {
+        total(self.files_of(request)?.values())
+    }
+
+    fn files_of(&self, request: &DiffRequest) -> Option<&FileLineCounts> {
+        let (last, counts) = self.last.as_ref()?;
+        (request.counted().as_ref() == Some(last)).then_some(counts)
+    }
+}
+
 /// What a render is asked to show and at what size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRequest {
@@ -122,7 +178,7 @@ impl DiffRequest {
     }
 
     /// What to count for `line_counts`, if it is between commits.
-    pub fn counted(&self) -> Option<CountedDiff> {
+    fn counted(&self) -> Option<CountedDiff> {
         Some(CountedDiff {
             range: self.source.range()?,
             ignore_whitespace: self.ignore_whitespace,
@@ -132,10 +188,7 @@ impl DiffRequest {
 
     /// How many lines the files it shows add and delete, out of `counts` of all that `counted`
     /// gives. `None` if they have no lines to count, as where all are binary.
-    pub fn line_counts(
-        &self,
-        counts: &BTreeMap<BString, Option<LineCounts>>,
-    ) -> Option<LineCounts> {
+    fn line_counts(&self, counts: &FileLineCounts) -> Option<LineCounts> {
         let paths: HashSet<&BStr> = self.paths.iter().map(AsRef::as_ref).collect();
         let is_shown = |path: &BStr| {
             paths.is_empty()
@@ -143,14 +196,8 @@ impl DiffRequest {
                 || paths.contains(path)
                 || parents(path).any(|parent| paths.contains(parent))
         };
-        counts
-            .iter()
-            .filter(|(path, _)| is_shown(path.as_ref()))
-            .filter_map(|(_, counts)| *counts)
-            .reduce(|total, file| LineCounts {
-                added: total.added + file.added,
-                deleted: total.deleted + file.deleted,
-            })
+        let shown = counts.iter().filter(|(path, _)| is_shown(path.as_ref()));
+        total(shown.map(|(_, counts)| counts))
     }
 
     /// Whether its long lines wrap, with `wrap_diffs` as `gui.wrapLinesInDiffView`. As in lazygit,
@@ -250,7 +297,7 @@ impl Renders {
 pub(crate) struct Changed {
     pub files: Vec<File>,
     /// How many lines change in the generated ones, by path, `None` for a binary one.
-    pub generated: BTreeMap<BString, Option<LineCounts>>,
+    pub generated: FileLineCounts,
 }
 
 /// The diff without its generated files.

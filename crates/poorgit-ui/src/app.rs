@@ -18,8 +18,8 @@ use poorgit_core::choices::{
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
     Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
-    Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, CountedDiff, Destination,
-    DiffRange, DiscardOp, EntityStaging, Event, FileVersion, FixupsOf, GraphedCommits,
+    Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, CountedLines,
+    Destination, DiffRange, DiscardOp, EntityStaging, Event, FileVersion, FixupsOf, GraphedCommits,
     LeftWorktrees, MergePlan, OfDiff, PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review,
     SelectedLines, SentChange, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, Unfinished,
     WantedOrder, refs_at, stash_label,
@@ -1125,9 +1125,7 @@ pub struct App {
     pub main: DiffPane,
     /// Its staged changes.
     pub secondary: DiffPane,
-    /// The diff whose lines were counted last, and how many each of its files changes, by path,
-    /// once that is known.
-    line_counts: Option<(CountedDiff, BTreeMap<BString, Option<LineCounts>>)>,
+    line_counts: CountedLines,
     /// How many columns the focused side panel's list is scrolled sideways.
     pub side_left: usize,
     /// The side panel and the row of its view that the pointer rests on.
@@ -1247,7 +1245,7 @@ impl App {
             background,
             main: DiffPane::new(PaneId::Main),
             secondary: DiffPane::new(PaneId::Secondary),
-            line_counts: None,
+            line_counts: CountedLines::default(),
             side_left: 0,
             hovered: None,
             sides: Sides::default(),
@@ -1756,13 +1754,7 @@ impl App {
                 return self.commit_files_loaded(id, hash, result);
             }
             Message::Core(Event::LinesCounted { diff, result }) => match result {
-                Ok(counts) => {
-                    if let Some((counted, known)) = &mut self.line_counts
-                        && *counted == diff
-                    {
-                        *known = counts;
-                    }
-                }
+                Ok(counts) => self.line_counts.counted(&diff, counts),
                 Err(error) => self.notice = Some(error),
             },
             Message::Core(Event::Rebased { op, result }) => return self.rebased(op, result),
@@ -11150,30 +11142,15 @@ impl App {
             in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
             hides_generated,
         };
-        effects.extend(self.count_lines(&request));
+        effects.extend(self.line_counts.want(&request).map(Effect::Core));
         let page = self.page(PaneId::Main);
         effects.extend(self.main.render(request, page));
         effects
     }
 
-    /// Counts the lines of the diff between commits that `request` shows some or all of, unless
-    /// they were the last counted.
-    fn count_lines(&mut self, request: &DiffRequest) -> Option<Effect> {
-        let diff = request.counted()?;
-        if (self.line_counts.as_ref()).is_some_and(|(counted, _)| *counted == diff) {
-            return None;
-        }
-        self.line_counts = Some((diff.clone(), BTreeMap::new()));
-        Some(Effect::Core(Command::CountLines(diff)))
-    }
-
     /// How many lines the diff in `pane` adds and deletes, once they are counted.
     pub fn shown_line_counts(&self, pane: PaneId) -> Option<LineCounts> {
-        let request = self.pane(pane).latest_request()?;
-        let (counted, counts) = self.line_counts.as_ref()?;
-        request
-            .line_counts(counts)
-            .filter(|_| request.counted().as_ref() == Some(counted))
+        self.line_counts.of(self.pane(pane).latest_request()?)
     }
 
     /// With focus in a diff pane that is left with nothing to act on, moves it to the one pane
@@ -11890,7 +11867,7 @@ fn agent_item(agent: Agent, section: &'static str, comment: AgentComment) -> Men
 #[cfg(test)]
 pub mod tests {
     use poorgit_agents::Place;
-    use poorgit_core::{MoveTo, PaneFile};
+    use poorgit_core::{CountedDiff, MoveTo, PaneFile};
     use poorgit_git::{Credential, Discards, FastForwardPreference, MergeVariant, UpstreamStatus};
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
@@ -14970,7 +14947,12 @@ diff --git a/file1 b/file1
     fn counts_the_lines_of_a_reviewed_file() {
         let mut app = app_with_review_files(&UNVIEWED);
         let request = app.main.latest_request().expect("a diff").clone();
-        let diff = request.counted().expect("it is between commits");
+        let counted_diff = |request: &DiffRequest| CountedDiff {
+            range: ("start".to_owned().into(), review_commits(7).head),
+            ignore_whitespace: request.ignore_whitespace,
+            hides_generated: request.hides_generated.is_some(),
+        };
+        let diff = counted_diff(&request);
         assert_eq!(app.shown_line_counts(PaneId::Main), None);
         let lines = |added, deleted| Some(LineCounts { added, deleted });
         let counted = |diff: &CountedDiff, added| {
