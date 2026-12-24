@@ -15,8 +15,8 @@ use poorgit_agents::{Agent, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
     Agents, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, Event, FetchTimes,
-    FileTree, Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions,
-    WantedOrder, WorkingTreeFiles, commit_cell, todo_count, wording,
+    FileTree, Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, StatusFilter,
+    TreeOptions, WantedOrder, WorkingTreeFiles, commit_cell, todo_count, wording,
 };
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
@@ -2040,7 +2040,7 @@ fn project_files(tree: &FileTree) -> FfiFiles {
     FfiFiles {
         layout: tree.layout(),
         file_count: tree.files().len() as u32,
-        only_conflicted: tree.shown_only().is_some(),
+        only_conflicted: tree.status_filter() == Some(StatusFilter::Conflicted),
         has_staged_changes: tree.files().iter().any(File::has_staged_changes),
         has_unstaged_changes: tree.files().iter().any(File::has_unstaged_changes),
         rows,

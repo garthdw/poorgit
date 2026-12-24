@@ -60,6 +60,21 @@ impl Default for Options {
     }
 }
 
+/// Which files to show, as lazygit's display filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusFilter {
+    /// Those with staged changes.
+    Staged,
+    /// Those with unstaged changes, untracked files included.
+    Unstaged,
+    /// Those that are committed or staged.
+    Tracked,
+    Untracked,
+    /// Those with conflicts, and those that had them since they are all that is shown, so that
+    /// their diffs can be checked.
+    Conflicted,
+}
+
 /// A file, or a directory of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
@@ -255,8 +270,9 @@ impl Row<'_> {
 pub struct FileTree {
     options: Options,
     files: Vec<File>,
-    /// The paths of the files shown, if not all of them, as lazygit's display filters have it.
-    shown_only: Option<HashSet<BString>>,
+    status_filter: Option<StatusFilter>,
+    /// The paths of those that `StatusFilter::Conflicted` shows.
+    conflicted: HashSet<BString>,
     /// What the paths of the files shown match.
     filter: Option<Filter>,
     /// The place of each file in `Layout::Ordered`.
@@ -270,7 +286,8 @@ impl FileTree {
         Self {
             options,
             files: Vec::new(),
-            shown_only: None,
+            status_filter: None,
+            conflicted: HashSet::new(),
             filter: None,
             ranks: HashMap::new(),
             root: Node::directory(BString::default()),
@@ -278,14 +295,15 @@ impl FileTree {
         }
     }
 
-    /// Shows only the files of `paths`, or all of them.
-    pub fn show_only(&mut self, paths: Option<HashSet<BString>>) {
-        self.shown_only = paths;
+    /// Shows only the files that `filter` takes, or all of them.
+    pub fn set_status_filter(&mut self, filter: Option<StatusFilter>) {
+        self.status_filter = filter;
+        self.conflicted = conflicted(&self.files).collect();
         self.rebuild();
     }
 
-    pub fn shown_only(&self) -> Option<&HashSet<BString>> {
-        self.shown_only.as_ref()
+    pub fn status_filter(&self) -> Option<StatusFilter> {
+        self.status_filter
     }
 
     /// Shows only the files whose path matches `filter`, or all of them.
@@ -301,7 +319,7 @@ impl FileTree {
     /// Whether files may be hidden, so that what is done to a directory is done to its files
     /// shown.
     pub fn hides_files(&self) -> bool {
-        self.shown_only.is_some() || self.filter.is_some()
+        self.status_filter.is_some() || self.filter.is_some()
     }
 
     pub fn set_files(&mut self, files: Vec<File>) {
@@ -312,24 +330,35 @@ impl FileTree {
         }
     }
 
-    /// Takes the files that a refresh of the working tree found. From when some first have
-    /// conflicts until none do, only those are shown, as lazygit's `DisplayConflicted` filter, along
-    /// with those resolved since, so that their diffs can be checked meanwhile.
+    /// Takes the files that a refresh of the working tree found. As in lazygit, those with
+    /// conflicts are all that is shown from when some first have them until none do, unless another
+    /// filter is set.
     pub fn refresh(&mut self, files: Vec<File>) {
-        let conflicted: HashSet<BString> = files
-            .iter()
-            .filter(|file| file.has_merge_conflicts())
-            .map(|file| file.path.clone())
-            .collect();
-        let shown_only = match &self.shown_only {
-            _ if conflicted.is_empty() => None,
-            Some(shown) => Some(shown.union(&conflicted).cloned().collect()),
-            None if !self.files.iter().any(File::has_merge_conflicts) => Some(conflicted),
-            None => None,
+        let had_conflicts = conflicted(&self.files).next().is_some();
+        let has_conflicts = conflicted(&files).next().is_some();
+        let filter = match self.status_filter {
+            None if has_conflicts && !had_conflicts => Some(StatusFilter::Conflicted),
+            Some(StatusFilter::Conflicted) if !has_conflicts => None,
+            filter => filter,
         };
-        self.set_files(files);
-        if self.shown_only != shown_only {
-            self.show_only(shown_only);
+        if self.status_filter == filter {
+            self.conflicted.extend(conflicted(&files));
+            self.set_files(files);
+        } else {
+            self.files = files;
+            self.set_status_filter(filter);
+        }
+    }
+
+    fn passes_status_filter(&self, file: &File) -> bool {
+        let is_tracked = file.is_tracked() || file.has_staged_changes();
+        match self.status_filter {
+            None => true,
+            Some(StatusFilter::Staged) => file.has_staged_changes(),
+            Some(StatusFilter::Unstaged) => file.has_unstaged_changes(),
+            Some(StatusFilter::Tracked) => is_tracked,
+            Some(StatusFilter::Untracked) => !is_tracked,
+            Some(StatusFilter::Conflicted) => self.conflicted.contains(&file.path),
         }
     }
 
@@ -367,10 +396,9 @@ impl FileTree {
     }
 
     fn rebuild(&mut self) {
-        let mut files: Vec<&File> = self.files.iter().collect();
-        if let Some(paths) = &self.shown_only {
-            files.retain(|file| paths.contains(&file.path));
-        }
+        let mut files: Vec<&File> = (self.files.iter())
+            .filter(|file| self.passes_status_filter(file))
+            .collect();
         if let Some(filter) = &self.filter {
             let paths = files.iter().map(|file| file.path.to_string());
             files = filter
@@ -672,16 +700,56 @@ fn comparator(options: &Options) -> impl Fn(&Node, &Node) -> Ordering {
     }
 }
 
+fn conflicted(files: &[File]) -> impl Iterator<Item = BString> {
+    let files = files.iter().filter(|file| file.has_merge_conflicts());
+    files.map(|file| file.path.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
     #[test]
-    fn shows_only_the_files_asked_for() {
+    fn shows_only_the_files_with_the_status_asked_for() {
+        let mut tree = FileTree::new(without_root_item());
+        tree.set_files(vec![
+            file(b"M ", "staged"),
+            file(b" M", "unstaged"),
+            file(b"AM", "new-both"),
+            file(b"A ", "new-staged"),
+            file(b"??", "untracked"),
+        ]);
+        for (filter, shown) in [
+            (
+                StatusFilter::Staged,
+                &["new-both", "new-staged", "staged"][..],
+            ),
+            (
+                StatusFilter::Unstaged,
+                &["new-both", "unstaged", "untracked"],
+            ),
+            (
+                StatusFilter::Tracked,
+                &["new-both", "new-staged", "staged", "unstaged"],
+            ),
+            (StatusFilter::Untracked, &["untracked"]),
+        ] {
+            tree.set_status_filter(Some(filter));
+            assert_eq!(render(&tree), shown, "{filter:?}");
+        }
+        tree.refresh(vec![file(b"M ", "staged"), file(b"UU", "conflicted")]);
+        assert_eq!(render(&tree), [""; 0], "conflicts leave a chosen filter");
+        tree.set_status_filter(None);
+        tree.refresh(vec![file(b"M ", "staged"), file(b"UU", "conflicted")]);
+        assert_eq!(render(&tree).len(), 2, "all of them, as chosen");
+    }
+
+    #[test]
+    fn rebuilds_the_root_as_a_filter_is_set_and_cleared() {
         let mut tree = FileTree::new(Options::default());
         tree.set_files(vec![file(b"UU", "a/x"), file(b"M ", "b")]);
-        tree.show_only(Some(HashSet::from([BString::from("a/x")])));
+        tree.set_status_filter(Some(StatusFilter::Conflicted));
         let paths: Vec<String> = tree
             .rows()
             .iter()
@@ -689,7 +757,7 @@ mod tests {
             .collect();
         assert_eq!(paths, ["a", "a/x"]);
         assert_eq!(tree.files().len(), 2, "files() has them all");
-        tree.show_only(None);
+        tree.set_status_filter(None);
         let paths: Vec<String> = tree
             .rows()
             .iter()
@@ -773,23 +841,27 @@ mod tests {
             previous_path: Some(from.into()),
             ..file(b"R ", path)
         };
-        let diff_paths = |files: &[File], path: &str, shown: Option<&[&str]>| -> Vec<String> {
-            let mut tree = FileTree::new(Options::default());
-            tree.set_files(files.to_vec());
-            tree.show_only(shown.map(|paths| paths.iter().map(|&path| path.into()).collect()));
-            let rows = tree.rows();
-            let row = rows.iter().find(|row| row.node.path() == path);
-            let mut paths: Vec<String> = row
-                .into_iter()
-                .flat_map(|row| tree.diff_paths(row.node))
-                .map(|path| path.to_string())
-                .collect();
-            paths.sort();
-            paths
-        };
+        let diff_paths =
+            |files: &[File], path: &str, filter: Option<StatusFilter>| -> Vec<String> {
+                let mut tree = FileTree::new(Options::default());
+                tree.set_files(files.to_vec());
+                tree.set_status_filter(filter);
+                let rows = tree.rows();
+                let row = rows.iter().find(|row| row.node.path() == path);
+                let mut paths: Vec<String> = row
+                    .into_iter()
+                    .flat_map(|row| tree.diff_paths(row.node))
+                    .map(|path| path.to_string())
+                    .collect();
+                paths.sort();
+                paths
+            };
         let files = [
             renamed("dir/file1", "file1"),
-            renamed("dir/file2-renamed", "dir/file2"),
+            File {
+                short_status: *b" R",
+                ..renamed("dir/file2-renamed", "dir/file2")
+            },
             file(b"M ", "dir/sub/file3"),
             renamed("file4", "dir/sub/file4"),
             file(b"M ", "file5"),
@@ -803,11 +875,7 @@ mod tests {
         assert_eq!(diff_paths(&files, "dir/sub", None), ["dir/sub", "file4"]);
         assert_eq!(diff_paths(&files, ".", None), ["."]);
         assert_eq!(
-            diff_paths(
-                &files,
-                "dir",
-                Some(&["dir/file1", "dir/sub/file3", "file4", "file5"])
-            ),
+            diff_paths(&files, "dir", Some(StatusFilter::Staged)),
             [
                 "dir/file1",
                 "dir/sub/file3",

@@ -5,7 +5,7 @@ use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
-use poorgit_filetree::FileTree;
+use poorgit_filetree::{FileTree, StatusFilter};
 use poorgit_git::Credential;
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
@@ -117,7 +117,8 @@ fn draw_hovered_row(frame: &mut Frame, app: &App) {
 fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     let is_focused = app.focused == panel;
     let lines = panel_lines(app, panel, area);
-    let only_conflicting = app.view(panel) == View::Files && app.files.shown_only().is_some();
+    let only_conflicting = app.view(panel) == View::Files
+        && app.files.status_filter() == Some(StatusFilter::Conflicted);
     let list = PanelList {
         border: panel_border(app, panel),
         subtitle: only_conflicting.then_some("(only conflicting)"),

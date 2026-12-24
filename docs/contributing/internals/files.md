@@ -28,6 +28,10 @@ Unlike lazygit:
 
 The panel's list may be out of date, so the status of the files shown is read again first (`Repo::changes_to`), and decides which it is (`Repo::stageable`). Each file is given to git by its own path, as a directory's would take in files made since. Git takes many paths slowly: adding 1,000 files takes 0.3 seconds, and 20,000 take 7. `git update-index` is faster, but on a file system that ignores case it would add a directory renamed in case alone as another.
 
+## Filtering by status
+
+`FileTree::set_status_filter` shows only the staged, unstaged, tracked, untracked or conflicted files, as lazygit's display filters. [Conflicts](conflicts.md#only-the-conflicted-files) set the last themselves, unless another is set. A file that is staged but not committed yet counts as tracked, as in lazygit. Where `status.showUntrackedFiles` is `no`, the untracked filter shows nothing, while lazygit's lists them for it.
+
 ## Editing and opening
 
 `e` opens the selected files in the editor (`os.edit`, [Configuration](../../configuration.md)), leaving out directories. As in lazygit, a deleted file opens too, for the editor to make anew; a commit's files ([commit-files.md](commit-files.md)) open only if they exist.
