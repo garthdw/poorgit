@@ -15,6 +15,8 @@ use crate::theme::Theme;
 
 pub struct MessageBox<'a> {
     title: &'a str,
+    /// Rows over the text, which fit the popup's width.
+    above: Vec<Line<'static>>,
     text: &'a str,
     footer: String,
 }
@@ -23,9 +25,14 @@ impl<'a> MessageBox<'a> {
     pub fn new(title: &'a str, text: &'a str) -> Self {
         Self {
             title,
+            above: Vec::new(),
             text,
             footer: String::new(),
         }
+    }
+
+    pub fn with_rows_above(self, above: Vec<Line<'static>>) -> Self {
+        Self { above, ..self }
     }
 
     /// Draws `footer`, such as the keys that answer it, on the bottom border.
@@ -43,19 +50,19 @@ impl<'a> MessageBox<'a> {
         }
         let page = popup_rows(area);
         if let Some(scroll) = Scroll::by_key(keys, key, page) {
-            let rows = wrap(self.text, popup_text_width(area)).len();
+            let rows = self.above.len() + wrap(self.text, popup_text_width(area)).len();
             *offset = scroll.apply(*offset, page, rows);
         }
         Outcome::Stays
     }
 
     pub fn draw(&self, frame: &mut Frame, theme: &Theme, area: Rect, offset: usize) {
-        let lines = wrap(self.text, popup_text_width(area));
-        let rows = lines.len();
+        let text = wrap(self.text, popup_text_width(area));
+        let rows = self.above.len() + text.len();
         let popup = popup_of_rows(area, rows);
-        let lines = lines
-            .into_iter()
-            .map(|line| Line::styled(line, theme.default_text).into());
+        let lines = (self.above.iter().cloned())
+            .chain(text.into_iter().map(Line::from))
+            .map(|line| line.style(theme.default_text).into());
         let text = ScrollingText::new(popup_text_area(popup), lines.collect(), offset);
         draw_popup_frame(frame, popup, self.title.to_owned(), theme.active_border);
         draw_list_footer(frame, popup, &self.footer, theme.active_border);

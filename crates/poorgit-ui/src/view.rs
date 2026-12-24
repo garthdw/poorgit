@@ -242,14 +242,14 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
             offset,
             then,
         }) => {
-            let text = then.text(prompt, body);
             let keys = &app.config.keybinding.universal;
             let answers = [
                 key_hint(&keys.return_, "cancel"),
                 key_hint(&keys.confirm, then.verb()),
             ];
             let footer = Vec::from_iter(answers.into_iter().flatten()).join("─");
-            MessageBox::new(title, &text)
+            MessageBox::new(title, prompt)
+                .with_rows_above(then.rows_above(prompt, body))
                 .with_footer(footer)
                 .draw(frame, &app.theme, body, *offset);
         }
@@ -1168,7 +1168,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]),
-                MenuRow::Above(text) => return Line::raw(text.as_str()),
+                MenuRow::Above(line) => return line.clone(),
                 MenuRow::Blank => Line::default(),
                 MenuRow::Item(item) => {
                     let mut spans = Vec::new();
@@ -2397,7 +2397,8 @@ mod tests {
     fn lists_what_merges_in_order() -> Result<(), Box<dyn std::error::Error>> {
         let order =
             |merge: &Merge, width, room| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-                Ok(merge_order(&reviewable()?, merge, width, room))
+                let rows = merge_order(&reviewable()?, merge, width, room);
+                Ok(rows.iter().map(ToString::to_string).collect())
             };
         let whole = [
             "1. #5 Title 5",
@@ -2433,6 +2434,13 @@ mod tests {
                 "11. #7 Add feature  ← selected",
                 ""
             ]
+        );
+        let rows = merge_order(&reviewable()?, &merge, 40, 7);
+        let bold = rows.iter().flat_map(|row| &row.spans);
+        let bold = bold.filter(|span| span.style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            bold.map(|span| &span.content).collect::<Vec<_>>(),
+            ["3. #7 Add feature"]
         );
         let alone = Merge {
             stack: None,

@@ -181,7 +181,7 @@ If the repository allows several ways to merge, choose one:
 
 Then edit the commit's message, which starts as the one that GitHub suggests. The first line is the summary, and the rest is the description. The box's title shows the checks if they haven't all passed. Press `<cmd+enter>` or `<ctrl+s>` to merge, or `<esc>` to close the box without merging.
 
-A pull request in a [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) merges together with the open ones that it builds on, into the branch that the stack goes into. poorgit lists them in the order that they merge, and asks you to confirm. GitHub writes the messages of their commits:
+A pull request in a [stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) merges together with the open ones that it builds on, into the branch that the stack goes into. poorgit lists them in the order that they merge, with the selected one in bold, and asks you to confirm. GitHub writes the messages of their commits:
 
 ```text
 Squash 3 pull requests into main

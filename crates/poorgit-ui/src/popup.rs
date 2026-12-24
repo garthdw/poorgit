@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 
 use ratatui::layout::Rect;
+use ratatui::style::Stylize;
+use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
 use crate::keybindings::Key;
@@ -234,7 +236,7 @@ impl Menu {
 /// A row of a menu.
 pub enum MenuRow<'a> {
     /// Says something about the whole menu.
-    Above(String),
+    Above(Line<'static>),
     Heading(&'static str),
     /// Between one section and the next.
     Blank,
@@ -271,53 +273,66 @@ pub fn merge_order(
     merge: &Merge,
     width: usize,
     room: usize,
-) -> Vec<String> {
-    const SELECTED: &str = "  ← selected";
+) -> Vec<Line<'static>> {
     let Some(Stack { below, above, .. }) = &merge.stack else {
         return Vec::new();
     };
-    let last = below.len() + 1;
-    let number_width = last.to_string().len();
-    let mut merging: Vec<String> = Vec::new();
+    let mut merging = Vec::new();
     if !below.is_empty() {
-        merging.extend((1..).zip(below).map(|(place, it)| {
-            let row = format!("{place:>number_width$}. #{} {}", it.number, it.title);
-            shorten(&row, width)
-        }));
         let own = &pull_request.summary;
-        let row = format!("{last}. #{} {}", own.number, own.title);
-        let row = shorten(&row, width.saturating_sub(SELECTED.width()));
-        merging.push(row + SELECTED);
+        let below = below.iter().map(|it| (it.number, it.title.as_str()));
+        let members: Vec<_> = below.chain([(own.number, own.title.as_str())]).collect();
+        merging = numbered(1, &members, width);
     }
-    let mut staying: Vec<String> = above
+    let mut staying: Vec<Line> = above
         .iter()
         .enumerate()
         .map(|(index, it)| {
             let label = if index == 0 { "Stays open: " } else { "" };
             let row = format!("{label:12}#{} {}", it.number, it.title);
-            shorten(&row, width)
+            Line::raw(shorten(&row, width))
         })
         .collect();
     // An empty row follows each of the two.
-    let gaps = |merging: &[String], staying: &[String]| {
+    let gaps = |merging: &[Line], staying: &[Line]| {
         usize::from(!merging.is_empty()) + usize::from(!staying.is_empty())
     };
     let room = room.saturating_sub(gaps(&merging, &staying));
     // Which ones merge matters more, but one row can say that others stay open.
     if staying.len() > room.saturating_sub(merging.len()).max(1) {
-        staying = vec![format!("Stay open: {} pull requests", staying.len())];
+        staying = vec![format!("Stay open: {} pull requests", staying.len()).into()];
     }
     shorten_rows(&mut merging, room.saturating_sub(staying.len()));
     [merging, staying]
         .into_iter()
         .filter(|rows| !rows.is_empty())
-        .flat_map(|rows| rows.into_iter().chain([String::new()]))
+        .flat_map(|rows| rows.into_iter().chain([Line::default()]))
         .collect()
+}
+
+/// A row for each pull request, by its number and title, counting from `first`, at most `width`
+/// columns wide. The last is the selected one.
+fn numbered(first: usize, pull_requests: &[(u64, &str)], width: usize) -> Vec<Line<'static>> {
+    const SELECTED: &str = "  ← selected";
+    let last = first + pull_requests.len().saturating_sub(1);
+    let number_width = last.to_string().len();
+    let rows = (first..)
+        .zip(pull_requests)
+        .map(|(place, (number, title))| {
+            let row = format!("{place:>number_width$}. #{number} {title}");
+            if place == last {
+                let row = shorten(&row, width.saturating_sub(SELECTED.width()));
+                Line::from(vec![row.bold(), SELECTED.into()])
+            } else {
+                Line::raw(shorten(&row, width))
+            }
+        });
+    rows.collect()
 }
 
 /// Leaves at most `room` of `rows`, though always the last: the first of them, and how many are
 /// left out before that one.
-fn shorten_rows(rows: &mut Vec<String>, room: usize) {
+fn shorten_rows(rows: &mut Vec<Line>, room: usize) {
     if rows.len() <= room.max(1) {
         return;
     }
@@ -327,7 +342,7 @@ fn shorten_rows(rows: &mut Vec<String>, room: usize) {
     let left_out = rows.len() - kept;
     rows.truncate(kept);
     if room > 1 {
-        rows.push(format!("… {left_out} more"));
+        rows.push(format!("… {left_out} more").into());
     }
     rows.push(last);
 }
@@ -616,29 +631,16 @@ pub enum Confirmed {
 }
 
 impl Confirmed {
-    /// `prompt` as it is shown over `body`: for a merge, which pull requests it merges come first.
-    pub fn text(&self, prompt: &str, body: Rect) -> String {
+    /// The rows shown before `prompt`, over `body`: which pull requests it merges, if it does.
+    pub fn rows_above(&self, prompt: &str, body: Rect) -> Vec<Line<'static>> {
+        let Confirmed::SendReview(request) = self else {
+            return Vec::new();
+        };
         let width = layout::popup_text_width(body);
-        let order = self.merge().map(|(pull_request, merge)| {
-            let room = layout::popup_rows(body).saturating_sub(wrap(prompt, width).len());
-            merge_order(pull_request, merge, width, room)
-        });
-        order
-            .iter()
-            .flatten()
-            .flat_map(|row| [row.as_str(), "\n"])
-            .chain([prompt])
-            .collect()
-    }
-
-    /// The pull request that it merges, and how, if it does.
-    pub fn merge(&self) -> Option<(&Reviewable, &Merge)> {
-        match self {
-            Confirmed::SendReview(request) => match &request.change {
-                ReviewChange::Merge(merge) => Some((&request.pull_request, merge)),
-                _ => None,
-            },
-            _ => None,
+        let room = layout::popup_rows(body).saturating_sub(wrap(prompt, width).len());
+        match &request.change {
+            ReviewChange::Merge(merge) => merge_order(&request.pull_request, merge, width, room),
+            _ => Vec::new(),
         }
     }
 
