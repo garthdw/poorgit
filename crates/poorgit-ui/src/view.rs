@@ -256,7 +256,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         if let Some(area) = app.pane_area(pane) {
             draw_pane(frame, app, pane, area);
             draw_title(frame, area, pane_title(app, pane), pane_border(app, pane));
-            if app.shown_merge().is_none() && app.review_page().is_none() {
+            if app.shown_merge().is_none() {
                 draw_subtitle(
                     frame,
                     area,
@@ -1138,8 +1138,8 @@ fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
     )
 }
 
-/// How many lines the diff in `pane` adds and deletes, and, as the fork's
-/// `IgnoringWhitespaceSubTitle`, whether it ignores whitespace.
+/// How many lines the diff in `pane` adds and deletes, which a pull request's other tabs show too,
+/// and, as the fork's `IgnoringWhitespaceSubTitle`, whether it ignores whitespace.
 fn diff_subtitle(app: &App, pane: PaneId) -> Line<'static> {
     let mut spans = Vec::new();
     if let Some(counts) = app.shown_line_counts(pane) {
@@ -1150,7 +1150,7 @@ fn diff_subtitle(app: &App, pane: PaneId) -> Line<'static> {
             Span::styled(format!("-{}", counts.deleted), palette.red),
         ]);
     }
-    if app.config.git.ignore_whitespace_in_diff_view {
+    if app.config.git.ignore_whitespace_in_diff_view && app.review_page().is_none() {
         if !spans.is_empty() {
             spans.push(Span::raw(" "));
         }
@@ -3244,7 +3244,8 @@ mod tests {
     use crate::list::RangeStart;
     use crate::reviews::Loaded;
     use poorgit_core::CommitsOf;
-    use poorgit_core::{Command, Event, GraphedCommits, Snapshot};
+    use poorgit_core::{Command, CountedDiff, Event, GraphedCommits, Snapshot};
+    use poorgit_git::LineCounts;
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{
         Checks, Comment, MergeMethod, MergeOffer, Place, PullRequest, Remark, StackEntry,
@@ -3572,6 +3573,35 @@ mod tests {
         app.reviews.list.items[0].conflicts = Some(false);
         app.reviews.list.items[0].auto_merge = true;
         assert!(panel(&app)?.starts_with("✓ #7 auto-merge Add feature"));
+        Ok(())
+    }
+
+    #[test]
+    fn counts_the_lines_of_a_pull_request_over_its_description()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        let commits = reviews::Commits {
+            remote: "origin".into(),
+            base: "base".into(),
+            head: "head".into(),
+        };
+        app.update(Message::Core(Event::ReviewCommitsFetched {
+            commits,
+            merge_base: Ok("start".into()),
+        }));
+        app.update(Message::Core(Event::LinesCounted {
+            diff: CountedDiff {
+                range: (Some("start".into()), "head".into()),
+                ignore_whitespace: false,
+                hides_generated: true,
+            },
+            result: Ok([("a", 1, 2), ("b", 10, 20)]
+                .map(|(path, added, deleted)| (path.into(), Some(LineCounts { added, deleted })))
+                .into()),
+        }));
+        assert_eq!(app.review_page(), Some(Tab::Description));
+        let title = screen(&app, 120, 40)?.swap_remove(0);
+        assert!(title.ends_with("+11 -22─────╮"), "{title}");
         Ok(())
     }
 

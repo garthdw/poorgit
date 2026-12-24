@@ -51,7 +51,7 @@ Select a pull request to see its description, and the branch it goes into, such 
 
 poorgit formats descriptions and comments as GitHub does. Click a link to open it. Ghostty and kitty also show images, but not inside tmux, Zellij or screen. Other terminals show an image's description, as do videos and SVG images in any terminal. Click an image or its description to open it in the browser.
 
-In the list, the main panel has tabs for the description, the whole diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them. The diff is the one that GitHub shows.
+In the list, the main panel has tabs for the description, the whole diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them. The diff is the one that GitHub shows. The top right counts the lines that the pull request adds and deletes, such as `+12 -3`. It leaves out [generated files](commits.md#generated-files) while they are hidden.
 
 The marks are those of [your branches' pull requests](#see-your-pull-requests). A pull request that has conflicts with the branch it goes into says `conflicts` in red before its title. After a push or a merge, GitHub needs a few seconds to find them. One set to [merge when it is ready](#merge-it-when-it-is-ready) says `auto-merge` before its title.
 
@@ -97,7 +97,7 @@ A directory has the mark `✓` once you have viewed all its files, and `●` if 
 | `` ` `` | Switch between a tree, a flat list and, with a `fileOrderCommand`, dependency order. |
 | `/` | Filter the files. |
 
-The top right of the diff counts the lines that it adds and deletes, such as `+12 -3`: those of the selected file or directory, or of the whole pull request. poorgit goes on reading the diff in the background, so the scrollbar soon shows how long it is.
+With the files open, the count at the top right is of the selected file or directory. poorgit goes on reading the diff in the background, so the scrollbar soon shows how long it is.
 
 In a file's diff, press `<space>` once you have read it. poorgit marks it as viewed and opens the next file to view, so you can go through them all without leaving the diff. In the diff of a directory, it marks the file that the selection is in. Press `<space>` in the diff of a file you have viewed to take the mark off.
 
