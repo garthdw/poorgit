@@ -498,9 +498,14 @@
       "additionalProperties": false,
       "properties": {
         "allBranchesLogCmds": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "default": [
+            "git log --graph --all --color=always --abbrev-commit --decorate --date=relative --pretty=medium"
+          ],
+          "description": "The git commands that show the log of all branches, which `a` in the status panel goes\nthrough.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "autoDetectExternalChanges": {
           "deprecated": true,
@@ -935,9 +940,8 @@
           "description": "Whether a file's diff shows its staged and unstaged sides in two panes even when one is\nempty."
         },
         "statusPanelView": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/StatusPanelView",
+          "description": "What the main pane shows while the status panel has focus."
         },
         "switchTabsWithPanelJumpKeys": {
           "default": false,
@@ -1347,14 +1351,12 @@
       "description": "lazygit's `keybinding.status`.",
       "properties": {
         "allBranchesLogGraph": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Shows the log of all branches, or the next of them."
         },
         "allBranchesLogGraphReverse": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Shows the log of all branches, or the previous of them."
         },
         "checkForUpdate": {
           "deprecated": true,
@@ -1367,6 +1369,22 @@
         }
       },
       "type": "object"
+    },
+    "StatusPanelView": {
+      "description": "What the main pane shows while the status panel has focus.",
+      "oneOf": [
+        {
+          "enum": [
+            "allBranchesLog"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "dashboard",
+          "description": "The selected changes of the files panel, where lazygit has its own dashboard.",
+          "type": "string"
+        }
+      ]
     },
     "SubmodulesKeys": {
       "additionalProperties": false,

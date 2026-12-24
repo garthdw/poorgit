@@ -4411,8 +4411,13 @@ mod tests {
             branch: "main".into(),
             header: None,
         };
+        let all_branches = Source::AllBranchesLog("git log --all --format='%s and more'".into());
         let unstaged = Source::Side(DiffSide::Unstaged);
-        for (source, path, wraps) in [(log, "", true), (unstaged, "file1", false)] {
+        for (source, path, wraps) in [
+            (log, "", true),
+            (all_branches, "", true),
+            (unstaged, "file1", false),
+        ] {
             let request = plain_diff(source, path);
             let rows = rendered(&session, &mut events, request).await?;
             let wrapped = rows.iter().any(|(_, height)| *height > 1);

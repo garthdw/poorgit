@@ -39,6 +39,8 @@ pub enum Source {
         branch: String,
         header: Option<String>,
     },
+    /// The log that this command shows, one of `git.allBranchesLogCmds`.
+    AllBranchesLog(String),
     /// A stash entry, by index.
     Stash(usize),
     /// A path of a commit, against its first parent or nothing for a root commit.
@@ -61,7 +63,11 @@ impl Source {
         match self {
             Self::CommitFile { hash, parent } => Some((parent.clone(), hash.clone())),
             Self::CommitRange { parent, last, .. } => Some((parent.clone(), last.clone())),
-            Self::Side(_) | Self::Commit(_) | Self::Log { .. } | Self::Stash(_) => None,
+            Self::Side(_)
+            | Self::Commit(_)
+            | Self::Log { .. }
+            | Self::AllBranchesLog(_)
+            | Self::Stash(_) => None,
         }
     }
 
@@ -91,6 +97,7 @@ pub fn diff_tool_command(
         }
         Source::Commit(hash) => ToolDiff::Commit(hash),
         Source::Log { branch, .. } => ToolDiff::WorkingTreeSince(branch),
+        Source::AllBranchesLog(_) => bail!("git's diff tool can't show a log"),
         Source::Stash(_) => bail!("git's diff tool can't show a stash entry"),
         Source::CommitFile { hash, parent } => ToolDiff::Between {
             from: parent,
@@ -243,7 +250,7 @@ impl DiffRequest {
     /// Whether its long lines wrap, with `wrap_diffs` as `gui.wrapLinesInDiffView`. As in lazygit,
     /// the setting is for diffs, and a log always wraps.
     pub fn wraps(&self, wrap_diffs: bool) -> bool {
-        wrap_diffs || matches!(self.source, Source::Log { .. })
+        wrap_diffs || matches!(self.source, Source::Log { .. } | Source::AllBranchesLog(_))
     }
 }
 
@@ -462,6 +469,7 @@ fn start_render(
             }
             Source::Commit(hash) => commands.show_command(hash, &paths, &options)?,
             Source::Log { branch, .. } => commands.branch_log_command(branch),
+            Source::AllBranchesLog(command) => commands.configured_log_command(command)?,
             Source::Stash(index) => commands.stash_show_command(*index, &options),
             Source::CommitFile { hash, parent } => {
                 commands.commit_diff_command(hash, parent.as_deref(), &paths, &options)?

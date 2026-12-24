@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
-use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff};
+use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff, StatusPanelView};
 use poorgit_core::{
     Agents, Change, Command, DiffRequest, DiffSelection, DiscardOp, EntityStaging, FileVersion,
     OfDiff, SelectedLines, Source,
@@ -56,6 +56,22 @@ pub(super) struct CarryOn {
 pub(super) struct Sides {
     unstaged: bool,
     staged: bool,
+}
+
+/// The log of all branches, which the status panel shows once asked to until another panel has
+/// focus.
+#[derive(Debug, Default)]
+pub(super) struct AllBranchesLog {
+    /// Which of the commands shows it.
+    index: usize,
+    is_asked_for: bool,
+}
+
+impl AllBranchesLog {
+    /// Goes back to what the status panel shows without being asked.
+    pub(super) fn leave(&mut self) {
+        self.is_asked_for = false;
+    }
 }
 
 /// The menu section of agents that may have nothing to do with the repository.
@@ -260,7 +276,12 @@ impl App {
                 short_hash(last)
             );
         }
+        let logs = self.all_branches_logs().len();
+        if self.focused == Panel::Status && self.shows_all_branches_log() && logs > 1 {
+            return format!("Log {} of {logs}", self.all_branches_log.index + 1);
+        }
         let title = match pane {
+            _ if self.focused == Panel::Status && self.shows_all_branches_log() => "Log",
             _ if self.focused == Panel::Branches
                 && !matches!(
                     self.view(Panel::Branches),
@@ -1194,6 +1215,15 @@ impl App {
             }
             // A worktree or submodule has no diff to show.
             View::Worktrees | View::Submodules => return self.show_in_main(None, None),
+            View::Status if self.shows_all_branches_log() => {
+                let commands = self.all_branches_logs();
+                let command = commands.get(self.all_branches_log.index).copied();
+                let shown = command.map(|command| {
+                    let source = Source::AllBranchesLog(command.to_owned());
+                    (BString::default(), Vec::new(), source)
+                });
+                return self.show_in_main(shown, None);
+            }
             View::Status | View::Files => {}
         }
         let renderer = self.rendering_renderer();
@@ -1271,6 +1301,36 @@ impl App {
             });
         }
         effects
+    }
+
+    /// The commands that show the log of all branches, as lazygit's `allBranchesLogCandidates`.
+    fn all_branches_logs(&self) -> Vec<&str> {
+        let mut seen = HashSet::new();
+        let commands = self.config.git.all_branches_log_cmds.iter();
+        commands
+            .map(String::as_str)
+            .filter(|command| !command.is_empty() && seen.insert(*command))
+            .collect()
+    }
+
+    /// Whether the status panel shows the log of all branches while it has focus.
+    pub(super) fn shows_all_branches_log(&self) -> bool {
+        self.all_branches_log.is_asked_for
+            || self.config.gui.status_panel_view == StatusPanelView::AllBranchesLog
+    }
+
+    /// Shows the log of all branches, or if it is shown, the next or previous of them.
+    pub(super) fn show_all_branches_log(&mut self, backward: bool) -> Vec<Effect> {
+        let count = self.all_branches_logs().len();
+        if count == 0 {
+            return self.refuse("Set git.allBranchesLogCmds for a log of all branches to show");
+        }
+        if self.shows_all_branches_log() {
+            let step = if backward { count - 1 } else { 1 };
+            self.all_branches_log.index = (self.all_branches_log.index + step) % count;
+        }
+        self.all_branches_log.is_asked_for = true;
+        self.show_selected_diff()
     }
 
     /// Shows the changes to generated files in the diff between commits that the main pane has, or
@@ -3724,6 +3784,61 @@ diff --git a/file1 b/file1
         assert_eq!(commit, Source::Commit("c0".into()));
         key(&mut app, "2");
         assert_eq!(key(&mut app, "1"), [], "both show the files' changes");
+    }
+
+    #[test]
+    fn goes_through_the_logs_of_all_branches_until_another_panel_has_focus() {
+        let mut app = commits_panel(3);
+        let shown = |effects: &[Effect]| match render_into(effects, PaneId::Main).source {
+            Source::AllBranchesLog(command) => command,
+            source => panic!("{source:?}"),
+        };
+        app.config.git.all_branches_log_cmds = ["git one", "", "git two", "git one"]
+            .map(String::from)
+            .to_vec();
+        key(&mut app, "1");
+        assert!(app.diffs_files());
+        for (pressed, command, title) in [
+            ("a", "git one", "Log 1 of 2"),
+            ("a", "git two", "Log 2 of 2"),
+            ("a", "git one", "Log 1 of 2"),
+            ("A", "git two", "Log 2 of 2"),
+        ] {
+            let effects = key(&mut app, pressed);
+            assert_eq!(shown(&effects), command);
+            assert_eq!(app.pane_title(PaneId::Main), title);
+        }
+        app.show_selected_diff();
+        let refreshed = pending_request(&app).source;
+        assert_eq!(refreshed, Source::AllBranchesLog("git two".into()));
+
+        let effects = key(&mut app, "4");
+        assert_eq!(
+            render_into(&effects, PaneId::Main).source,
+            Source::Commit("c0".into())
+        );
+        key(&mut app, "1");
+        assert!(app.diffs_files(), "as before it was asked for");
+        assert_eq!(shown(&key(&mut app, "a")), "git two", "the last shown");
+
+        app.config.git.all_branches_log_cmds.clear();
+        key(&mut app, "2");
+        key(&mut app, "1");
+        assert_eq!(key(&mut app, "a"), []);
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn shows_the_log_of_all_branches_in_place_of_changes() {
+        let (mut app, _) = app_with(vec![file(b" M", "a")]);
+        app.config.gui.status_panel_view = StatusPanelView::AllBranchesLog;
+        let effects = key(&mut app, "1");
+        let source = render_into(&effects, PaneId::Main).source;
+        assert!(matches!(source, Source::AllBranchesLog(_)), "{source:?}");
+        assert_eq!(app.pane_title(PaneId::Main), "Log");
+        let effects = key(&mut app, "2");
+        let source = render_into(&effects, PaneId::Main).source;
+        assert_eq!(source, Source::Side(DiffSide::Unstaged));
     }
 
     #[test]

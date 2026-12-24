@@ -109,9 +109,10 @@ impl ShownDiff {
                 last: last.clone(),
                 files: lines,
             }),
-            Source::Commit(_) | Source::Log { .. } | Source::Stash(_) => {
-                Err("The lines of this diff can't be read again".into())
-            }
+            Source::Commit(_)
+            | Source::Log { .. }
+            | Source::AllBranchesLog(_)
+            | Source::Stash(_) => Err("The lines of this diff can't be read again".into()),
         }
     }
 
@@ -129,9 +130,13 @@ impl ShownDiff {
             (Source::CommitRange { .. }, None) => {
                 Err("Can't comment on the diff of several commits".into())
             }
-            (Source::Commit(_) | Source::Log { .. } | Source::Stash(_), _) => {
-                Err("There is nothing to comment on in this diff".into())
-            }
+            (
+                Source::Commit(_)
+                | Source::Log { .. }
+                | Source::AllBranchesLog(_)
+                | Source::Stash(_),
+                _,
+            ) => Err("There is nothing to comment on in this diff".into()),
             _ => self.selection(lines, files),
         }
     }

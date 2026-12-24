@@ -144,6 +144,7 @@ pub(super) fn side_of(request: &DiffRequest) -> DiffSide {
         | Source::CommitFile { .. }
         | Source::CommitRange { .. }
         | Source::Log { .. }
+        | Source::AllBranchesLog(_)
         | Source::Stash(_) => {
             panic!("only the working tree's diff has sides")
         }

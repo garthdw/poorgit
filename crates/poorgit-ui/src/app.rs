@@ -69,7 +69,7 @@ use crate::{Config, view};
 use changes::{Syncing, tag_status, undo_status};
 use committing::CommitDrag;
 use mouse::PaneDrag;
-use panes::{CarryOn, RendererChoice, Sides};
+use panes::{AllBranchesLog, CarryOn, RendererChoice, Sides};
 use patching::FilesFor;
 
 pub use poorgit_core::DiffRequest;
@@ -148,6 +148,9 @@ pub enum Action {
     EditConfig,
     /// Opens the diff shown in the tool that git's config names.
     OpenDiffTool,
+    ShowAllBranchesLog {
+        backward: bool,
+    },
     Suspend,
     PrevItem,
     NextItem,
@@ -420,6 +423,8 @@ impl Action {
             Action::ShellCommand => "Execute shell command",
             Action::EditConfig => "Edit config file",
             Action::OpenDiffTool => "Open external diff tool (git difftool)",
+            Action::ShowAllBranchesLog { backward: false } => "Show/cycle all branch logs",
+            Action::ShowAllBranchesLog { backward: true } => "Show/cycle all branch logs (reverse)",
             Action::Suspend => "Suspend the application",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
@@ -1093,6 +1098,7 @@ pub struct App {
     pub side_left: usize,
     /// The side panel and the row of its view that the pointer rests on.
     pub hovered: Option<(Panel, usize)>,
+    all_branches_log: AllBranchesLog,
     /// Which sides of the selected node have changes.
     sides: Sides,
     /// An error, shown in place of the key hints until the next key press.
@@ -1157,6 +1163,7 @@ impl App {
             commits: CommitList::default(),
             commit_files: None,
             commit_layout: CommitLayout::default(),
+            all_branches_log: AllBranchesLog::default(),
             branches: Listed::default(),
             branches_tab: BranchesTab::Local,
             remotes: Listed::default(),
@@ -1778,6 +1785,7 @@ impl App {
                 return vec![Effect::EditConfig];
             }
             Action::OpenDiffTool => return self.open_diff_tool(),
+            Action::ShowAllBranchesLog { backward } => return self.show_all_branches_log(backward),
             Action::Suspend => {
                 return vec![Effect::GiveTerminal(TerminalUser::StartingShell)];
             }
@@ -2146,6 +2154,9 @@ impl App {
         let left_main = self.release_main();
         self.leave_command_log();
         self.focused = panel;
+        if panel != Panel::Status {
+            self.all_branches_log.leave();
+        }
         let (len, height) = (self.list_len(panel), self.panel_height(panel));
         let selected = self.list_mut(panel).is_some_and(|list| {
             let before = list.selected_range();

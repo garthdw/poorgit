@@ -312,6 +312,16 @@ impl App {
                     Action::RecentRepositories,
                     Some("Switch to a recent repo"),
                 ),
+                (
+                    &keys.status.all_branches_log_graph,
+                    Action::ShowAllBranchesLog { backward: false },
+                    None,
+                ),
+                (
+                    &keys.status.all_branches_log_graph_reverse,
+                    Action::ShowAllBranchesLog { backward: true },
+                    None,
+                ),
             ],
             View::Files => self.files_keys(),
             View::Worktrees => self.worktrees_keys(),

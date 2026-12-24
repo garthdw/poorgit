@@ -39,7 +39,6 @@ poorgit doesn't have these features of lazygit:
 
 | Area | Missing |
 |------|---------|
-| Branches | The log of all branches |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
 | Everywhere | Custom commands, git-flow, translations, Windows |
 

@@ -71,12 +71,18 @@ impl Default for SubmodulesKeys {
 pub struct StatusKeys {
     /// Lists the repositories opened before, to switch to one.
     pub recent_repos: Keybinding,
+    /// Shows the log of all branches, or the next of them.
+    pub all_branches_log_graph: Keybinding,
+    /// Shows the log of all branches, or the previous of them.
+    pub all_branches_log_graph_reverse: Keybinding,
 }
 
 impl Default for StatusKeys {
     fn default() -> Self {
         Self {
             recent_repos: keys(&["<enter>"]),
+            all_branches_log_graph: keys(&["a"]),
+            all_branches_log_graph_reverse: keys(&["A"]),
         }
     }
 }

@@ -74,6 +74,8 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 |-----|--------|
 | `e` | Edit config file |
 | `<enter>` | Switch to a recent repo |
+| `a` | Show/cycle all branch logs |
+| `A` | Show/cycle all branch logs (reverse) |
 
 ## Files
 

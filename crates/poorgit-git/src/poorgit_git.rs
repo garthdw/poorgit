@@ -2029,6 +2029,17 @@ impl Commands {
         )
     }
 
+    /// The log that `command` shows, a git command as the user's config has it. Without a shell, as
+    /// in lazygit.
+    pub fn configured_log_command(&self, command: &str) -> Result<GitCommand> {
+        let words = shell_words::split(command).with_context(|| format!("reading {command:?}"))?;
+        let Some(("git", args)) = words.split_first().map(|(git, args)| (git.as_str(), args))
+        else {
+            anyhow::bail!("{command:?} isn't a git command");
+        };
+        Ok(GitCommand::reading(&self.workdir, args))
+    }
+
     fn command_on_paths(&self, mut args: Vec<OsString>, paths: &[&BStr]) -> Result<GitCommand> {
         // As in `Repo::git_on_paths`.
         args.insert(0, "--literal-pathspecs".into());
