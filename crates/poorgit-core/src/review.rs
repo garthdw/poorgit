@@ -419,7 +419,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::DiffRequest;
+    use crate::{DiffRequest, DiffSettings};
 
     const DIFF: [&str; 9] = [
         "diff --git a/a.rs b/a.rs",
@@ -451,9 +451,7 @@ mod tests {
             renderer: None,
             columns: 80,
             rows: 40,
-            context: 3,
-            ignore_whitespace: false,
-            rename_threshold: 50,
+            settings: DiffSettings::default(),
             in_order: false,
             hides_generated: None,
         };

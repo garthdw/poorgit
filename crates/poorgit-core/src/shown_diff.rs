@@ -149,6 +149,7 @@ mod tests {
     use poorgit_git::bstr::BString;
 
     use super::*;
+    use crate::DiffSettings;
 
     #[test]
     fn says_an_earlier_row_changed_once_later_ones_show_what_it_is() {
@@ -159,9 +160,7 @@ mod tests {
             renderer: None,
             columns: 80,
             rows: 40,
-            context: 3,
-            ignore_whitespace: false,
-            rename_threshold: 50,
+            settings: DiffSettings::default(),
             in_order: false,
             hides_generated: None,
         };

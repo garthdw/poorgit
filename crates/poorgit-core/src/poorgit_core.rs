@@ -63,7 +63,7 @@ pub use recent_repositories::{RecentRepository, recent_repositories};
 #[cfg(feature = "consumers")]
 pub use render::ConsumersRequest;
 pub use render::{
-    CountedDiff, CountedLines, DiffRequest, FileLineCounts, Source, diff_tool_command,
+    CountedDiff, CountedLines, DiffRequest, DiffSettings, FileLineCounts, Source, diff_tool_command,
 };
 #[cfg(feature = "reviews")]
 pub use review::Review;

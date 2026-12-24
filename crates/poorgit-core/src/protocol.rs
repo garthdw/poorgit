@@ -38,7 +38,7 @@ use crate::queue::Unfinished;
 use crate::rebase::{MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
-use crate::render::{CountedDiff, DiffRequest, FileLineCounts};
+use crate::render::{CountedDiff, DiffRequest, DiffSettings, FileLineCounts};
 #[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::staging::{DiscardOp, EntityStaging, SelectedLines};
@@ -166,12 +166,9 @@ pub enum Command {
         paths: Vec<String>,
         viewed: bool,
     },
-    /// Updates the settings used for diffs and patches, and for which files count as renamed.
-    SetDiffOptions {
-        context: u32,
-        ignore_whitespace: bool,
-        rename_threshold: u32,
-    },
+    /// Updates the settings used for diffs and patches, and for which files count as renamed. If
+    /// that changes, it is answered by `Event::Refreshed`.
+    SetDiffSettings(DiffSettings),
     /// Lists commits as this says from now on, answered by `Event::Refreshed`.
     SetLog(config::Log),
     /// Delivers the outcome of the latest `Event::TerminalRequested`.

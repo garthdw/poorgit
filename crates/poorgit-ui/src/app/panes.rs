@@ -6,8 +6,8 @@ use std::sync::Arc;
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff, StatusPanelView};
 use poorgit_core::{
-    Agents, Change, Command, DiffRequest, DiffSelection, DiscardOp, EntityStaging, FileVersion,
-    OfDiff, SelectedLines, Source,
+    Agents, Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp, EntityStaging,
+    FileVersion, OfDiff, SelectedLines, Source,
 };
 use poorgit_diff::FileLines;
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -1281,9 +1281,7 @@ impl App {
             // The whole window's height rather than the pane's, which changes as the staged pane
             // fits its content, and would render again each time.
             rows: section.height.max(1),
-            context: self.config.git.diff_context_size,
-            ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
-            rename_threshold: self.config.git.rename_similarity_threshold,
+            settings: DiffSettings::from(&self.config.git),
             in_order: false,
             hides_generated: None,
         };
@@ -1350,13 +1348,10 @@ impl App {
         self.show_selected_diff()
     }
 
-    /// The command that gives the session the settings of diffs, for what it reads itself.
-    fn diff_options(&self) -> Effect {
-        Effect::Core(Command::SetDiffOptions {
-            context: self.config.git.diff_context_size,
-            ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
-            rename_threshold: self.config.git.rename_similarity_threshold,
-        })
+    /// Gives the session the settings of diffs, for what it reads itself.
+    fn set_diff_settings(&self) -> Effect {
+        let settings = DiffSettings::from(&self.config.git);
+        Effect::Core(Command::SetDiffSettings(settings))
     }
 
     /// Refuses `what` with no context to place a patch by, naming the key that adds context.
@@ -1420,9 +1415,7 @@ impl App {
             renderer,
             columns: section.width.saturating_sub(gutter).max(1),
             rows: section.height.max(1),
-            context: self.config.git.diff_context_size,
-            ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
-            rename_threshold: self.config.git.rename_similarity_threshold,
+            settings: DiffSettings::from(&self.config.git),
             in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
             hides_generated,
         };
@@ -1456,7 +1449,10 @@ impl App {
         let git = &mut self.config.git;
         git.diff_context_size = git.diff_context_size.saturating_add_signed(by);
         let toast = format!("Changed diff context size to {}", git.diff_context_size);
-        let mut effects = vec![self.toast(toast, status::Kind::Toast), self.diff_options()];
+        let mut effects = vec![
+            self.toast(toast, status::Kind::Toast),
+            self.set_diff_settings(),
+        ];
         effects.extend(self.show_selected_diff());
         effects
     }
@@ -1479,8 +1475,7 @@ impl App {
         );
         let mut effects = vec![
             self.toast(toast, status::Kind::Toast),
-            self.diff_options(),
-            Effect::Core(Command::Refresh),
+            self.set_diff_settings(),
         ];
         effects.extend(self.reload_commit_files());
         effects.extend(self.reviews.list_files_again().map(Effect::Core));
@@ -1492,7 +1487,7 @@ impl App {
     pub(super) fn toggle_whitespace(&mut self) -> Vec<Effect> {
         let git = &mut self.config.git;
         git.ignore_whitespace_in_diff_view = !git.ignore_whitespace_in_diff_view;
-        let mut effects = vec![self.diff_options()];
+        let mut effects = vec![self.set_diff_settings()];
         effects.extend(self.show_selected_diff());
         effects
     }
@@ -3746,15 +3741,17 @@ diff --git a/file1 b/file1
                 Some(format!("Changed diff context size to {context}"))
             );
             assert!(
-                effects.contains(&Effect::Core(Command::SetDiffOptions {
+                effects.contains(&Effect::Core(Command::SetDiffSettings(DiffSettings {
                     context: u32::try_from(context).unwrap_or(u32::MAX),
-                    ignore_whitespace: false,
-                    rename_threshold: 50,
-                })),
+                    ..DiffSettings::default()
+                }))),
                 "{effects:?}"
             );
             let request = render_into(&effects, PaneId::Main);
-            assert_eq!(request.context, u32::try_from(context).unwrap_or(u32::MAX));
+            assert_eq!(
+                request.settings.context,
+                u32::try_from(context).unwrap_or(u32::MAX)
+            );
             rendered(
                 &mut app,
                 &request,
@@ -3885,13 +3882,12 @@ diff --git a/file1 b/file1
             shown_status(&app).as_deref(),
             Some("Changed rename similarity threshold to 55%")
         );
-        assert!(effects.contains(&Effect::Core(Command::SetDiffOptions {
-            context: 3,
-            ignore_whitespace: false,
+        let settings = DiffSettings {
             rename_threshold: 55,
-        })));
-        assert!(effects.contains(&Effect::Core(Command::Refresh)));
-        assert_eq!(render_into(&effects, PaneId::Main).rename_threshold, 55);
+            ..DiffSettings::default()
+        };
+        assert!(effects.contains(&Effect::Core(Command::SetDiffSettings(settings))));
+        assert_eq!(render_into(&effects, PaneId::Main).settings, settings);
         for (pressed, limit) in [(")", 100), ("(", 5)] {
             for _ in 0..30 {
                 key(&mut app, pressed);
@@ -3905,12 +3901,12 @@ diff --git a/file1 b/file1
         let mut app = focused_on(text_rows(&changed_lines(3, &[5])), true);
         let effects = key(&mut app, "<c-w>");
         assert!(app.config.git.ignore_whitespace_in_diff_view);
-        assert!(effects.contains(&Effect::Core(Command::SetDiffOptions {
-            context: 3,
+        let settings = DiffSettings {
             ignore_whitespace: true,
-            rename_threshold: 50,
-        })));
-        assert!(render_into(&effects, PaneId::Main).ignore_whitespace);
+            ..DiffSettings::default()
+        };
+        assert!(effects.contains(&Effect::Core(Command::SetDiffSettings(settings))));
+        assert_eq!(render_into(&effects, PaneId::Main).settings, settings);
         key(&mut app, "<c-w>");
         assert!(!app.config.git.ignore_whitespace_in_diff_view);
     }
@@ -4192,8 +4188,8 @@ diff --git a/file1 b/file1
         let request = app.main.latest_request().expect("a diff").clone();
         let counted_diff = |request: &DiffRequest| CountedDiff {
             range: ("start".to_owned().into(), review_commits(7).head),
-            ignore_whitespace: request.ignore_whitespace,
-            rename_threshold: request.rename_threshold,
+            ignore_whitespace: request.settings.ignore_whitespace,
+            rename_threshold: request.settings.rename_threshold,
             hides_generated: request.hides_generated.is_some(),
         };
         let diff = counted_diff(&request);
