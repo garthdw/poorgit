@@ -322,6 +322,13 @@ impl FileTree {
         self.status_filter.is_some() || self.filter.is_some()
     }
 
+    /// Whether git tracks the file at `path`, or a changed one in the directory there, whether or
+    /// not it is hidden.
+    pub fn is_tracked(&self, path: &BStr) -> bool {
+        let mut tracked = self.files.iter().filter(|file| !file.is_untracked());
+        tracked.any(|file| file.path == path || is_in(file.path.as_ref(), path))
+    }
+
     pub fn set_files(&mut self, files: Vec<File>) {
         // Most refreshes find the same files.
         if self.files != files {

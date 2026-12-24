@@ -72,6 +72,8 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `e` | Edit |
 | `s` | Stash |
 | `S` | View stash options |
+| `i` | Ignore or exclude file |
+| `<ctrl+b>` | Filter files by status |
 | `d` | Discard |
 | `g` | View upstream reset options |
 | `D` | Reset |

@@ -117,11 +117,16 @@ fn draw_hovered_row(frame: &mut Frame, app: &App) {
 fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     let is_focused = app.focused == panel;
     let lines = panel_lines(app, panel, area);
-    let only_conflicting = app.view(panel) == View::Files
-        && app.files.status_filter() == Some(StatusFilter::Conflicted);
+    let filter = (app.files.status_filter()).filter(|_| app.view(panel) == View::Files);
     let list = PanelList {
         border: panel_border(app, panel),
-        subtitle: only_conflicting.then_some("(only conflicting)"),
+        subtitle: filter.map(|filter| match filter {
+            StatusFilter::Staged => "(only staged)",
+            StatusFilter::Unstaged => "(only unstaged)",
+            StatusFilter::Tracked => "(only tracked)",
+            StatusFilter::Untracked => "(only untracked)",
+            StatusFilter::Conflicted => "(only conflicting)",
+        }),
         left: if is_focused { app.side_left } else { 0 },
         selection: app.list(panel).map(|list| {
             let len = app.list_len(panel);

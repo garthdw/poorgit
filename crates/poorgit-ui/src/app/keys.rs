@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use poorgit_core::{pull_requests, rules};
 use poorgit_diff::selection;
 use poorgit_filetree::Layout;
-use poorgit_git::File;
+use poorgit_git::{File, ignore_refusal};
 
 use super::committing::rebase_command;
 use super::{Action, App, Mode, Move, NO_COMMENTS, View};
@@ -328,6 +328,7 @@ impl App {
                 | Action::CreateFixupCommit
                 | Action::ToggleDirectory
                 | Action::MergeOptions
+                | Action::IgnoreOptions
                 | Action::ResetToSelected
                 | Action::MarkRebaseBase
                 | Action::UpstreamOptions
@@ -424,6 +425,7 @@ impl App {
                 .selected_files()
                 .is_empty()
                 .then_some("Cannot edit directories: you can only edit individual files"),
+            Action::IgnoreOptions => ignore_refusal(self.selected_node()?.path()),
             Action::MergeOptions => self
                 .selected_conflict()
                 .is_none()

@@ -5,10 +5,10 @@ use poorgit_core::{
     Change, Command, ConflictPicker, DiffRange, DiscardOp, FileVersion, OfDiff, Pick, Snapshot,
     StashOp, WantedOrder, stash_label,
 };
-use poorgit_filetree::{FileTree, Layout, Node, Options};
+use poorgit_filetree::{FileTree, Layout, Node, Options, StatusFilter};
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    DiscardLoss, File, MergeStrategy, Reset, ResetMode, Resolution, StashKind, Worktree,
+    DiscardLoss, File, IgnoreIn, MergeStrategy, Reset, ResetMode, Resolution, StashKind, Worktree,
 };
 
 use super::changes::{discard_status, stash_status};
@@ -19,7 +19,7 @@ use crate::layout::Panel;
 use crate::list::{ListState, StashEntry, rebuild_tree_in_view};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
-use crate::popup::{Chosen, Confirmed, Popup, Prompted};
+use crate::popup::{Chosen, Confirmed, Popup, Prompted, radio_label};
 use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening};
 
@@ -785,6 +785,8 @@ impl App {
             ('a', StashKind::Tracked),
             ('i', StashKind::KeepIndex),
             ('U', StashKind::IncludeUntracked),
+            ('s', StashKind::Staged),
+            ('u', StashKind::Unstaged),
             ('p', StashKind::Snapshot),
         ];
         self.open_menu(
@@ -792,6 +794,75 @@ impl App {
             items.map(|(key, kind)| {
                 let then = Chosen::Act(Action::Stash(kind));
                 (stash_label(kind), Some(key), then)
+            }),
+        );
+    }
+
+    pub(super) fn open_ignore_options(&mut self) {
+        let Some(path) = self.selected_node().map(|node| node.path().to_owned()) else {
+            return;
+        };
+        let items = [
+            ("Add to .gitignore", 'i', IgnoreIn::Gitignore),
+            ("Add to .git/info/exclude", 'e', IgnoreIn::Exclude),
+        ];
+        self.open_menu(
+            "Ignore or exclude file",
+            items.map(|(label, key, ignore_in)| {
+                let path = path.clone();
+                (label, Some(key), Chosen::Ignore { path, ignore_in })
+            }),
+        );
+    }
+
+    pub(super) fn ignore(&mut self, path: BString, ignore_in: IgnoreIn) -> Vec<Effect> {
+        if !self.files.is_tracked(path.as_ref()) {
+            return self.send_change(Change::Ignore {
+                path,
+                untrack: false,
+                ignore_in,
+            });
+        }
+        let is_directory = (self.files.node_at(path.as_ref())).is_some_and(|node| !node.is_file());
+        let what = if is_directory {
+            "a directory with tracked files"
+        } else {
+            "a tracked file"
+        };
+        let (title, verb) = match ignore_in {
+            IgnoreIn::Gitignore => ("Ignore tracked file", "ignore"),
+            IgnoreIn::Exclude => ("Exclude tracked file", "exclude"),
+        };
+        self.confirm(
+            title,
+            format!("Are you sure you want to {verb} {what}?"),
+            Confirmed::IgnoreTracked { path, ignore_in },
+        );
+        vec![]
+    }
+
+    pub(super) fn open_status_filter_options(&mut self) {
+        let current = self.files.status_filter();
+        let items = [
+            ("Show only staged files", 's', Some(StatusFilter::Staged)),
+            (
+                "Show only unstaged files",
+                'u',
+                Some(StatusFilter::Unstaged),
+            ),
+            ("Show only tracked files", 't', Some(StatusFilter::Tracked)),
+            (
+                "Show only untracked files",
+                'T',
+                Some(StatusFilter::Untracked),
+            ),
+            ("No filter", 'r', None),
+        ];
+        self.open_menu(
+            "Filtering",
+            items.map(|(label, key, filter)| {
+                let label = radio_label(label, filter == current);
+                (label, Some(key), Chosen::FilterFiles(filter))
             }),
         );
     }
@@ -836,6 +907,12 @@ impl App {
                 Some("Stash"),
             ),
             (&keys.files.view_stash_options, Action::StashOptions, None),
+            (&keys.files.ignore_file, Action::IgnoreOptions, None),
+            (
+                &keys.files.open_status_filter,
+                Action::StatusFilterOptions,
+                None,
+            ),
             (&universal.remove, Action::DiscardChanges, Some("Discard")),
             (
                 &keys.commits.view_reset_options,
@@ -969,7 +1046,7 @@ mod tests {
         app_with_branches, app_with_reflog_and_tags, app_with_stash, app_with_worktrees, changes,
         commit_files_app, commits_panel, confirm_title, diff_request, discard, empty_app,
         empty_snapshot, file, files_read, files_row, git_commit, into_commit_file, key,
-        key_at_once, menu_labels, merging_app, mouse, rebase_effect, refresh_during,
+        key_at_once, labels_shown, menu_labels, merging_app, mouse, rebase_effect, refresh_during,
         render_request, rendered, renders, rows, shown_status, stash_effect, tracking, type_text,
     };
     use crate::app::{Message, Mouse};
@@ -1143,9 +1220,11 @@ mod tests {
             ("a", StashKind::Tracked),
             ("i", StashKind::KeepIndex),
             ("U", StashKind::IncludeUntracked),
+            ("s", StashKind::Staged),
+            ("u", StashKind::Unstaged),
             ("p", StashKind::Snapshot),
         ] {
-            let mut app = app_with_stash();
+            let (mut app, _) = app_with(vec![file(b"MM", "a")]);
             key(&mut app, "S");
             key(&mut app, picked);
             type_text(&mut app, "wip");
@@ -1160,11 +1239,94 @@ mod tests {
     }
 
     #[test]
+    fn has_git_ignore_a_file_asking_first_if_it_is_tracked() {
+        let ignore = |path: &str, untrack, ignore_in| {
+            Effect::Core(Command::Change(Change::Ignore {
+                path: path.into(),
+                untrack,
+                ignore_in,
+            }))
+        };
+        let files = vec![
+            file(b"??", "new"),
+            file(b" M", "old"),
+            file(b" M", "src/old"),
+            file(b"??", "src/zzz"),
+        ];
+        let (mut app, _) = app_with(files);
+        app.files.set_status_filter(Some(StatusFilter::Untracked));
+        let rows = |app: &App| -> Vec<String> {
+            let rows = app.files.rows();
+            (rows.iter().map(|row| row.node.path().to_string())).collect()
+        };
+        assert_eq!(rows(&app), [".", "new", "src", "src/zzz"]);
+        assert_eq!(key(&mut app, "i"), []);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("Cannot ignore the whole repository")
+        );
+
+        app.files_list.selected = 2;
+        key(&mut app, "i");
+        assert_eq!(key(&mut app, "e"), []);
+        assert_eq!(confirm_title(&app), Some("Exclude tracked file"));
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [ignore("src", true, IgnoreIn::Exclude)],
+            "for the tracked file hidden in it"
+        );
+
+        app.files_list.selected = 1;
+        key(&mut app, "i");
+        assert_eq!(
+            key(&mut app, "i"),
+            [ignore("new", false, IgnoreIn::Gitignore)]
+        );
+    }
+
+    #[test]
+    fn filters_the_files_by_status() {
+        let (mut app, _) = app_with(vec![file(b"M ", "a"), file(b" M", "b"), file(b"??", "c")]);
+        let shown = |app: &App| -> Vec<String> {
+            let files = app.files.root().files();
+            files.map(|file| file.path.to_string()).collect()
+        };
+        for (picked, files) in [
+            ("s", vec!["a"]),
+            ("u", vec!["b", "c"]),
+            ("t", vec!["a", "b"]),
+            ("T", vec!["c"]),
+            ("r", vec!["a", "b", "c"]),
+        ] {
+            key(&mut app, "<ctrl+b>");
+            key(&mut app, picked);
+            assert_eq!(shown(&app), files, "{picked}");
+        }
+        key(&mut app, "<ctrl+b>");
+        assert_eq!(
+            labels_shown(&app),
+            [
+                "( ) Show only staged files",
+                "( ) Show only unstaged files",
+                "( ) Show only tracked files",
+                "( ) Show only untracked files",
+                "(•) No filter",
+            ]
+        );
+    }
+
+    #[test]
     fn refuses_to_stash_only_untracked_files_without_including_them() {
         let (mut app, _) = app_with(vec![file(b"??", "new")]);
         key(&mut app, "s");
         assert_eq!(app.notice.as_deref(), Some("You have no files to stash"));
         assert_eq!(app.popups.shown(), None);
+        key(&mut app, "S");
+        key(&mut app, "s");
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("You have no tracked/staged files to stash")
+        );
         key(&mut app, "S");
         key(&mut app, "U");
         assert!(matches!(

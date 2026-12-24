@@ -277,6 +277,10 @@ pub struct FilesKeys {
     pub toggle_staged_all: Keybinding,
     /// Discards every change of the selected file or directory, from the discard menu.
     pub confirm_discard: Keybinding,
+    /// Has git ignore the selected file or directory.
+    pub ignore_file: Keybinding,
+    /// Shows only the files with a status, such as staged.
+    pub open_status_filter: Keybinding,
 }
 
 impl Default for FilesKeys {
@@ -296,6 +300,8 @@ impl Default for FilesKeys {
             open_merge_options: keys(&["M"]),
             toggle_staged_all: keys(&["a"]),
             confirm_discard: keys(&["x"]),
+            ignore_file: keys(&["i"]),
+            open_status_filter: keys(&["<ctrl+b>"]),
         }
     }
 }
