@@ -14,25 +14,23 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use poorgit_agents::{Comment as AgentComment, Delivery};
+use poorgit_agents::Comment as AgentComment;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
-use poorgit_core::choices;
-use poorgit_core::pull_requests::{PullRequestInto, PullRequests};
+use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    DiscardOp, Event, OfDiff, RemoteOp, Snapshot, SyncOp, Unfinished, stash_label, wording,
+    Event, OfDiff, Snapshot, SyncOp, Unfinished,
 };
-use poorgit_diff::selection;
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Branch, Commit as GitCommit, Head, LineCounts, NewUpstream, Operation, OperationStep,
-    ReflogEntry, Remote, RemoteBranch, StashKind, Submodule, Tag, Worktree, short_hash,
+    Branch, Commit as GitCommit, Head, LineCounts, Operation, ReflogEntry, Remote, RemoteBranch,
+    StashKind, Submodule, Tag, Worktree,
 };
 use poorgit_hosting::forge::Forges;
-use poorgit_hosting::pull_request::{MergeOffer, ReviewRequest};
+use poorgit_hosting::pull_request::ReviewRequest;
 use poorgit_renderer::Update;
 use poorgit_term::Image;
 use ratatui::layout::{Position, Rect};
@@ -41,7 +39,6 @@ use crate::autoscroll::Tick;
 use crate::branches::BranchColors;
 use crate::command_log::CommandLog;
 use crate::commits::CommitList;
-use crate::consumers::ConsumersPopup;
 use crate::icons::Icons;
 use crate::keybindings::Key;
 use crate::layout::{self, Panel};
@@ -50,17 +47,16 @@ use crate::markdown::Look;
 use crate::merge_conflicts::MergeView;
 use crate::pane::{DiffPane, PaneId};
 use crate::pictures::{Fit, Fitting, Pictures};
-use crate::popup::{Chosen, Confirmed, Popup, Prompted, TextBox};
+use crate::popup::{Popup, Prompted, TextBox};
 use crate::popups::Popups;
 use crate::reviews::{self, Reviews};
 use crate::scrolling::Scroll;
 use crate::search::{Match, SearchPrompt, Searched};
 use crate::status::{self, Statuses};
-use crate::task::{Commit, Leaving, MessageFor, Task};
-use crate::text_input::TextInput;
+use crate::task::{Commit, Leaving, MessageFor};
 use crate::theme::Theme;
 use crate::{Config, view};
-use changes::{Syncing, commit_status, in_footer, tag_status, undo_status};
+use changes::{Syncing, tag_status, undo_status};
 use committing::CommitDrag;
 use mouse::PaneDrag;
 use panes::{CarryOn, Sides};
@@ -1282,62 +1278,18 @@ impl App {
                 }
             }
             Message::Core(Event::ConsumersFound { request, report }) => {
-                self.statuses.stop(FINDING_CONSUMERS);
-                match report {
-                    Ok(report) => {
-                        // Found further from the ones shown.
-                        if matches!(self.popups.shown(), Some(Popup::Consumers(_))) {
-                            self.popups.close();
-                        }
-                        self.open(Popup::Consumers(ConsumersPopup::new(request, report)));
-                    }
-                    Err(error) => self.notice = Some(error),
-                }
+                self.consumers_found(request, report)
             }
             Message::Core(Event::CommentWritten(Ok(comment))) => {
                 return vec![self.find_agents(comment)];
             }
-            Message::Core(Event::CommentWritten(Err(error))) => {
-                match self.unsent.take_if(|unsent| unsent.then.is_for_agent()) {
-                    Some(text_box) => self.open(Popup::TextBox(TextBox {
-                        failed: Some(error),
-                        ..text_box
-                    })),
-                    None => self.alert(error),
-                }
-            }
-            Message::Core(Event::AgentsFound(found)) => {
-                self.statuses.stop(FINDING_AGENTS);
-                let problems = found.problems.join("; ");
-                if let Some(comment) = self.unaddressed.take() {
-                    self.open_agents_menu(comment, found);
-                }
-                if !problems.is_empty() {
-                    self.notice = Some(problems);
-                }
-            }
+            Message::Core(Event::CommentWritten(Err(error))) => self.comment_not_written(error),
+            Message::Core(Event::AgentsFound(found)) => self.agents_found(found),
             Message::Core(Event::CommentSent {
                 comment,
                 to,
                 result,
-            }) => {
-                self.statuses.stop(SENDING_COMMENT);
-                if result.is_ok() {
-                    self.forget_draft(&comment);
-                }
-                let toast = match result {
-                    Ok(Delivery::Sent) => format!("Comment sent to {to}"),
-                    Ok(Delivery::Pasted) => {
-                        format!("Comment pasted into {to}: press enter there to send it")
-                    }
-                    Err(error) => {
-                        self.alert(error);
-                        // Offered again once the error is read, rather than losing the comment.
-                        return vec![self.find_agents(comment)];
-                    }
-                };
-                return vec![self.toast(toast, status::Kind::Toast)];
-            }
+            }) => return self.comment_sent(comment, &to, result),
             Message::Notice(notice) => self.notice = Some(notice),
             Message::EditorFound(command) => return vec![Effect::RunEditor(command)],
             Message::CommandLogged(logged) => self.command_log.log(logged),
@@ -1362,22 +1314,9 @@ impl App {
             }
             Message::Core(Event::ReviewsLoaded(result)) => return self.reviews_loaded(result),
             Message::Core(Event::ReviewThreadsLoaded { id, threads }) => {
-                if let Err(error) = &threads {
-                    self.notice = Some(error.clone());
-                }
-                self.reviews.threads_loaded(&id, threads);
-                if self.is_reviewing() {
-                    return self.load_review_threads();
-                }
+                return self.review_threads_loaded(&id, threads);
             }
-            Message::Core(Event::CommentDeleted(result)) => {
-                self.statuses.stop(DELETING);
-                if let Err(error) = result {
-                    self.alert(error);
-                }
-                // It may be gone already, or submitted.
-                return self.load_reviews();
-            }
+            Message::Core(Event::CommentDeleted(result)) => return self.comment_deleted(result),
             Message::Core(Event::Reviewed { request, result }) => {
                 return self.reviewed(&request, result);
             }
@@ -1393,25 +1332,7 @@ impl App {
             Message::Core(Event::MergesLoaded {
                 pull_request,
                 merges,
-            }) => {
-                self.statuses.stop(LOADING_MERGES);
-                match merges {
-                    Ok(MergeOffer::Ways(merges)) => {
-                        let has_moved = merges.first().is_some_and(|merge| {
-                            self.lowest_merged(&pull_request, merge)
-                                .is_some_and(|lowest| lowest.base_ref_name != merge.base)
-                        });
-                        self.offer_merges(&pull_request, merges);
-                        if has_moved {
-                            return self.recheck_reviews();
-                        }
-                    }
-                    Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
-                        self.ask_to_turn_off_auto_merge(*pull_request, auto_merge);
-                    }
-                    Err(error) => self.alert(error),
-                }
-            }
+            }) => return self.merges_loaded(*pull_request, merges),
             Message::Core(Event::ReviewFilesLoaded { commits, files }) => {
                 return self.review_files_loaded(commits, files);
             }
@@ -1419,24 +1340,12 @@ impl App {
                 return self.files_ordered((from, to), paths);
             }
             Message::Core(Event::ViewedFilesLoaded { id, viewed }) => {
-                if let Err(error) = &viewed {
-                    self.notice = Some(error.clone());
-                }
-                let review = self.reviews.review_mut(&id);
-                let load = review.and_then(|review| review.viewed_loaded(viewed.ok()));
-                let mut effects: Vec<_> = load.into_iter().map(Effect::Core).collect();
-                effects.extend(self.load_review_files());
-                return effects;
+                return self.viewed_files_loaded(&id, viewed);
             }
             Message::Core(Event::ImageLoaded { url, image }) => self.pictures.loaded(url, image),
             Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
             Message::Core(Event::MarkedViewed { id, result }) => {
-                let review = self.reviews.review_mut(&id);
-                let load = review.and_then(|review| review.marked(result.is_ok()));
-                if let Err(error) = result {
-                    self.alert(error);
-                }
-                return load.into_iter().map(Effect::Core).collect();
+                return self.marked_viewed(&id, result);
             }
             Message::Core(Event::GithubBaseRemoteSet(result)) => {
                 if let Err(error) = result {
@@ -1461,80 +1370,19 @@ impl App {
             }
             Message::Paste(_) if !self.popups.is_read() => {}
             Message::Paste(text) => return self.paste(&text),
-            Message::Core(Event::StagedAll(result)) => {
-                return match result {
-                    Ok(()) => match self.commit_once_staged.take() {
-                        Some(then) => self.start_commit(then),
-                        // Asked for twice, and the first has started the commit.
-                        None => vec![],
-                    },
-                    Err(error) => {
-                        self.notice = Some(error);
-                        vec![]
-                    }
-                };
-            }
+            Message::Core(Event::StagedAll(result)) => return self.staged_all(result),
             Message::Core(Event::UnstagedFound { operation, .. })
                 if self.operation != Some(operation) || self.has_conflicts() => {}
-            Message::Core(Event::UnstagedFound { operation, result }) => match result {
-                Ok(stage) if stage.is_empty() => {
-                    return self.continue_operation(operation, stage);
-                }
-                Ok(stage) => {
-                    let paths: Vec<String> = stage.iter().map(|path| format!("- {path}")).collect();
-                    self.open(Popup::Confirm {
-                        title: "Continue".into(),
-                        prompt: format!(
-                            "These files have unstaged changes. Stage them and continue?\n\n{}",
-                            wording::first_of(&paths, "\n")
-                        ),
-                        offset: 0,
-                        then: Confirmed::StageAndContinue { operation, stage },
-                    });
-                }
-                Err(error) => self.notice = Some(error),
-            },
+            Message::Core(Event::UnstagedFound { operation, result }) => {
+                return self.unstaged_found(operation, result);
+            }
             Message::Core(Event::CredentialRequested(credential)) => {
-                let popup = Popup::Credential {
-                    credential,
-                    input: TextInput::new("", false),
-                };
-                if !self.in_use() {
-                    self.open(popup);
-                } else {
-                    // Before anything else, as git waits for the answer.
-                    self.popups.wait_first(popup);
-                    let toast = "git needs credentials, asked for once this is closed".into();
-                    return vec![self.toast(toast, status::Kind::Toast)];
-                }
+                return self.credential_requested(credential);
             }
             Message::Core(Event::Synced { op, result }) => return self.synced(op, result),
-            Message::Core(Event::RemoteDone { op, result }) => match (result, op) {
-                (Err(error), _) => self.alert(error),
-                // As lazygit, a remote added is fetched at once.
-                (Ok(()), RemoteOp::Add { name, .. }) => {
-                    return self.sync(SyncOp::FetchRemote(name));
-                }
-                (Ok(()), _) => {}
-            },
+            Message::Core(Event::RemoteDone { op, result }) => return self.remote_done(op, result),
             Message::Core(Event::WorktreeAdded { path, result }) => {
-                return match result {
-                    // Switching would close the popup in use.
-                    Ok(()) if self.in_use() => {
-                        let toast = format!("Added worktree {path}");
-                        vec![self.toast(toast, status::Kind::Toast)]
-                    }
-                    // As lazygit, a new worktree is switched to.
-                    Ok(()) => self.leave(Leaving::Open(Opening {
-                        path: path.into(),
-                        going: Going::Across,
-                        open_on: Some(OpenOn::Worktrees),
-                    })),
-                    Err(error) => {
-                        self.alert(error);
-                        vec![]
-                    }
-                };
+                return self.worktree_added(path, result);
             }
             Message::Core(Event::Undone { redo, result }) => {
                 self.statuses.stop(undo_status(redo));
@@ -1619,15 +1467,7 @@ impl App {
                 | Event::BranchCompared { .. }
                 | Event::UncommittedFilesOrdered(_),
             ) => {}
-            Message::Core(Event::Committed { op, result }) => {
-                self.stop_status(commit_status(&op).map(in_footer));
-                match result {
-                    Ok(()) => self.preserved_message = (String::new(), String::new()),
-                    Err(error) => {
-                        self.alert(error);
-                    }
-                }
-            }
+            Message::Core(Event::Committed { op, result }) => self.committed(&op, result),
         }
         vec![]
     }
@@ -1770,53 +1610,19 @@ impl App {
             Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
                 if self.main_focused && self.review_page() == Some(reviews::Tab::Comments) =>
             {
-                let selected = self.reviews.item_index();
-                self.select_review_item(match action {
-                    Action::PrevItem => selected.saturating_sub(1),
-                    Action::NextItem => selected + 1,
-                    Action::Select(Move::Top) => 0,
-                    _ => usize::MAX,
-                });
+                self.step_through_review(action)
             }
             Action::PrevItem | Action::NextItem | Action::Select(_)
                 if self.main_focused && self.review_page().is_some() =>
             {
-                let page = self.page(PaneId::Main);
-                let scroll = match action {
-                    Action::PrevItem => Scroll::Up(1),
-                    Action::NextItem => Scroll::Down(1),
-                    Action::Select(Move::PrevPage) => Scroll::Up(page),
-                    Action::Select(Move::NextPage) => Scroll::Down(page),
-                    Action::Select(Move::Top) => Scroll::Up(usize::MAX),
-                    Action::Select(Move::Bottom) => Scroll::Down(usize::MAX),
-                    _ => return vec![],
-                };
-                return self.scroll(PaneId::Main, scroll);
+                return self.scroll_review_page(action);
             }
             // Until a diff pane has a line to select, its items are its lines.
             // A diff with nothing to select is scrolled instead.
             Action::PrevItem | Action::NextItem if self.main_focused => {
-                let down = action == Action::NextItem;
-                return match self.pane(self.focused_pane).selection {
-                    Some(_) => self.step_through_diff(down),
-                    None if down => self.scroll(self.focused_pane, Scroll::Down(1)),
-                    None => self.scroll(self.focused_pane, Scroll::Up(1)),
-                };
+                return self.step_in_pane(action);
             }
-            Action::Select(to) if !self.main_focused => {
-                let bottom = self.bottom_row();
-                let scroll_off = self.config.gui.scroll_off();
-                return self.focus_side_panel_at(self.focused, |list, len, height| match to {
-                    Move::ToggleRange => list.toggle_range(),
-                    Move::ExtendUp => list.extend(false, len, height, scroll_off),
-                    Move::ExtendDown => list.extend(true, len, height, scroll_off),
-                    Move::PrevPage => list.page(false, len, height),
-                    Move::NextPage => list.page(true, len, height),
-                    Move::Top => list.select(0, len, height),
-                    Move::Bottom => list.select(bottom, len, height),
-                    _ => {}
-                });
-            }
+            Action::Select(to) if !self.main_focused => return self.select_in_panel(to),
             Action::Select(to) => return self.select_in_pane(to),
             Action::Stage => return self.stage(),
             Action::ToggleStaged => return self.toggle_staged(&self.selected_nodes()),
@@ -1831,12 +1637,7 @@ impl App {
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::MergePullRequest => return self.load_merges(),
-            Action::PrevItem | Action::NextItem => {
-                let scroll_off = self.config.gui.scroll_off();
-                return self.focus_side_panel_at(self.focused, |list, len, height| {
-                    list.step(action == Action::NextItem, len, height, scroll_off);
-                });
-            }
+            Action::PrevItem | Action::NextItem => return self.step_in_panel(action),
             Action::PrevBlock | Action::NextBlock => {
                 let forward = action == Action::NextBlock;
                 return self.focus_side_panel(cycle(&Panel::ALL, self.focused, forward));
@@ -1852,10 +1653,7 @@ impl App {
             }
             Action::JumpToBlock(panel) => return self.focus_side_panel(panel),
             Action::FocusMainView => return self.focus_pane(self.main_view_pane()),
-            Action::Review => {
-                self.reviews.open_files(self.commit_tree_options());
-                return self.show_in_order(View::ReviewFiles);
-            }
+            Action::Review => return self.open_review_files(),
             Action::ToggleViewed => return self.toggle_viewed(),
             Action::ToggleFileViewed => return self.toggle_file_viewed(),
             Action::NextUnviewed => return self.select_next_unviewed(),
@@ -1887,63 +1685,23 @@ impl App {
             Action::KeybindingsMenu => self.open_keybindings_menu(),
             Action::Return if !self.main_focused && self.mode().is_some() => self.reset_mode(),
             // As lazygit, escape in a submodule goes back to the repository it was entered from.
-            Action::Return if !self.main_focused => {
-                if let Some(parent) = self.parent_repos.last() {
-                    return self.leave(Leaving::Open(Opening {
-                        path: parent.clone(),
-                        going: Going::Back,
-                        open_on: None,
-                    }));
-                }
-            }
+            Action::Return if !self.main_focused => return self.return_to_parent(),
             Action::Return if self.review_page().is_some() => return self.leave_main(),
-            Action::Return => {
-                let pane = self.pane_mut(self.focused_pane);
-                match pane.selection.and_then(selection::escape) {
-                    Some(selection) => pane.selection = Some(selection),
-                    None => return self.leave_main(),
-                }
-            }
+            Action::Return => return self.leave_selection(),
             Action::CycleDiffRenderers => return self.cycle_renderers(1),
             // As the fork's `ContextLinesController` and `ToggleWhitespaceAction`: the diffs
             // render again, keeping their places.
-            Action::ChangeContext(by) => {
-                let git = &mut self.config.git;
-                git.diff_context_size = git.diff_context_size.saturating_add_signed(by);
-                let toast = format!("Changed diff context size to {}", git.diff_context_size);
-                let mut effects = vec![self.toast(toast, status::Kind::Toast), self.diff_options()];
-                effects.extend(self.show_selected_diff());
-                return effects;
-            }
-            Action::ToggleWhitespace => {
-                let git = &mut self.config.git;
-                git.ignore_whitespace_in_diff_view = !git.ignore_whitespace_in_diff_view;
-                let mut effects = vec![self.diff_options()];
-                effects.extend(self.show_selected_diff());
-                return effects;
-            }
+            Action::ChangeContext(by) => return self.change_context(by),
+            Action::ToggleWhitespace => return self.toggle_whitespace(),
             Action::ToggleGenerated => return self.toggle_generated(),
             Action::NextScreenMode | Action::PrevScreenMode => {
-                self.screen_mode = if action == Action::NextScreenMode {
-                    self.screen_mode.next()
-                } else {
-                    self.screen_mode.previous()
-                };
-                return self.relaid_out();
+                return self.change_screen_mode(action);
             }
             Action::CycleDiffRenderersReverse => {
                 let renderers = self.config.git.diff_renderers.len();
                 return self.cycle_renderers(renderers.saturating_sub(1));
             }
-            Action::ScrollUpMain | Action::ScrollDownMain => {
-                let rows = self.config.gui.scroll_height;
-                let scroll = if action == Action::ScrollDownMain {
-                    Scroll::Down(rows)
-                } else {
-                    Scroll::Up(rows)
-                };
-                return self.scroll(self.scrolled_pane(), scroll);
-            }
+            Action::ScrollUpMain | Action::ScrollDownMain => return self.scroll_main(action),
             Action::ScrollLeft => self.scroll_sideways(usize::saturating_sub),
             Action::ScrollRight => self.scroll_sideways(usize::saturating_add),
             // As lazygit, a conflicted file opens its merge conflicts view, another its diff to
@@ -1958,50 +1716,14 @@ impl App {
             Action::TogglePatchFile | Action::TogglePatchAll => {
                 return self.toggle_patch_files(action == Action::TogglePatchAll);
             }
-            Action::CheckoutCommitFile => {
-                if let Some(commit_files) = &self.commit_files
-                    && let Some(row) = commit_files.files.rows().get(commit_files.list.selected)
-                {
-                    return self.send_change(Change::Discard {
-                        op: DiscardOp::Checkout {
-                            hash: commit_files.hash.clone(),
-                            path: row.node.path().to_owned(),
-                        },
-                        accepted: Vec::new(),
-                    });
-                }
-            }
+            Action::CheckoutCommitFile => return self.checkout_commit_file(),
             Action::DiscardCommitFiles => self.confirm_discarding_commit_files(),
-            Action::EditFiles if self.list_len(self.focused) > 0 => {
-                let paths = self
-                    .selected_files()
-                    .into_iter()
-                    .map(|file| file.path.to_string())
-                    .collect();
-                return vec![Effect::Edit {
-                    paths,
-                    line: None,
-                    diff: self.diff_of_files(),
-                }];
-            }
+            Action::EditFiles if self.list_len(self.focused) > 0 => return self.edit_files(),
             Action::EditFiles => {}
-            Action::OpenFile => {
-                if let Some(node) = self.focused_node() {
-                    return vec![Effect::OpenFile {
-                        path: node.path().to_string(),
-                        diff: self.diff_of_files(),
-                    }];
-                }
-            }
+            Action::OpenFile => return self.open_file(),
             Action::EditLine => return self.edit_line(),
             Action::PatchOptions => return self.open_patch_options(),
-            Action::ToggleDirectory => {
-                let height = self.panel_height(self.focused);
-                if let Some((tree, list)) = self.tree_mut(self.view(self.focused)) {
-                    tree.toggle_collapsed(list.selected);
-                    list.scroll_to_selection(tree.rows().len(), height);
-                }
-            }
+            Action::ToggleDirectory => self.toggle_directory(),
             Action::CollapseAll => return self.change_tree(FileTree::collapse_all),
             Action::ExpandAll => return self.change_tree(FileTree::expand_all),
             Action::ToggleTreeView => return self.change_layout(),
@@ -2012,105 +1734,25 @@ impl App {
             Action::AmendLastCommit if self.config.gui.skip_amend_warning => {
                 return self.commit(Commit::Amend);
             }
-            Action::AmendLastCommit => {
-                self.confirm(
-                    "Amend last commit",
-                    "Are you sure you want to amend last commit? Afterwards, you can \
-                     change the commit message from the commits panel.",
-                    Confirmed::Do(Task::Commit(Commit::Amend)),
-                );
-            }
-            Action::OpenCommitFiles => {
-                let panel = self.focused;
-                if let Some(hash) = self.selected_hash(self.view(panel)) {
-                    let hash = hash.to_owned();
-                    return vec![self.load_files(hash, FilesFor::Open(panel))];
-                }
-            }
-            Action::CloseFiles => {
-                if self.view(self.focused) == View::ReviewFiles {
-                    self.reviews.close_files();
-                } else {
-                    self.commit_files = None;
-                }
-                return self.show_selected_diff();
-            }
+            Action::AmendLastCommit => self.confirm_amending(),
+            Action::OpenCommitFiles => return self.open_commit_files(),
+            Action::CloseFiles => return self.close_files(),
             Action::CheckoutBranch => return self.checkout_selected(),
             Action::CheckoutByName => {
                 self.ask("Branch name:", "", Prompted::CheckoutByName);
             }
             Action::CheckoutPrevious => return self.checkout(BranchOp::CheckoutPrevious),
-            Action::NewBranch => {
-                if let Some(branch) = self.branches.selected() {
-                    self.ask(
-                        format!("New branch name (branch is off of '{}')", branch.name),
-                        "",
-                        Prompted::NewBranch {
-                            base: branch.revision(),
-                        },
-                    );
-                }
-            }
-            Action::RenameBranch => {
-                if let Some(branch) = self.branches.selected() {
-                    self.ask(
-                        "Enter new branch name for branch",
-                        branch.name.clone(),
-                        Prompted::RenameBranch {
-                            from: branch.name.clone(),
-                        },
-                    );
-                }
-            }
+            Action::NewBranch => self.ask_for_new_branch(),
+            Action::RenameBranch => self.ask_to_rename_branch(),
             Action::DeleteBranch => self.offer_branch_deletion(),
             Action::NextTab | Action::PrevTab => return self.switch_tab(action == Action::NextTab),
-            Action::SwitchWorktree => match self.worktrees.selected() {
-                Some(worktree) if worktree.current => {
-                    return self.refuse("You are already in the selected worktree");
-                }
-                Some(worktree) => {
-                    return self.leave(Leaving::Open(Opening {
-                        path: worktree.path.clone(),
-                        going: Going::Across,
-                        open_on: Some(OpenOn::Worktrees),
-                    }));
-                }
-                None => {}
-            },
+            Action::SwitchWorktree => return self.switch_worktree(),
             Action::NewWorktree => {
                 self.ask("New worktree for branch", "", Prompted::NewWorktreeBranch);
             }
-            Action::RemoveWorktree => match self.worktrees.selected() {
-                Some(worktree) if worktree.main => {
-                    return self.refuse("You cannot remove the main worktree!");
-                }
-                Some(worktree) if worktree.current => {
-                    return self.refuse("You cannot remove the current worktree!");
-                }
-                Some(worktree) => {
-                    let path = worktree.path.clone();
-                    return self.discard(DiscardOp::Worktree(path), Vec::new());
-                }
-                None => {}
-            },
-            Action::EnterSubmodule => {
-                if let Some(submodule) = self.submodules.selected() {
-                    return self.leave(Leaving::Open(Opening {
-                        path: submodule.path.clone(),
-                        going: Going::Into,
-                        open_on: None,
-                    }));
-                }
-            }
-            Action::CheckoutReflogCommit => {
-                if let Some(entry) = self.reflog.selected() {
-                    self.confirm(
-                        "Checkout commit",
-                        "Are you sure you want to checkout this commit?",
-                        Confirmed::CheckoutCommit(entry.hash.clone()),
-                    );
-                }
-            }
+            Action::RemoveWorktree => return self.remove_worktree(),
+            Action::EnterSubmodule => return self.enter_submodule(),
+            Action::CheckoutReflogCommit => self.confirm_checking_out_commit(),
             Action::TagCommit => {
                 if let Some(commit) = self.commits.listed.selected() {
                     self.open_tag_popup(Some(commit.hash.clone()));
@@ -2136,134 +1778,27 @@ impl App {
                     self.open_merge_options(file.path.to_string());
                 }
             }
-            Action::AmendTo => {
-                let Some(commit) = self.selected_commit() else {
-                    return vec![];
-                };
-                let amend = Commit::AmendTo(commit.hash.clone());
-                if self.config.gui.skip_amend_warning {
-                    return self.commit(amend);
-                }
-                self.confirm(
-                    "Amend commit",
-                    "Are you sure you want to amend this commit with your staged files?",
-                    Confirmed::Do(Task::Commit(amend)),
-                );
-            }
+            Action::AmendTo => return self.amend_to(),
             Action::QuickStartRebase => return self.quick_start_rebase(),
             Action::QueueMenu => return self.open_queue_menu(),
-            Action::CommandLogMenu => {
-                self.open_menu(
-                    "Command log",
-                    vec![
-                        (
-                            "Toggle show/hide command log".to_owned(),
-                            Some('t'),
-                            Chosen::ToggleCommandLog,
-                        ),
-                        (
-                            "Focus command log".to_owned(),
-                            Some('f'),
-                            Chosen::FocusCommandLog,
-                        ),
-                    ],
-                );
-            }
-            Action::ScrollCommandLog(to) => {
-                let height = usize::from(self.command_log_height());
-                let scroll = match to {
-                    LogMove::Up => Scroll::Up(1),
-                    LogMove::Down => Scroll::Down(1),
-                    LogMove::PageUp => Scroll::Up(height),
-                    LogMove::PageDown => Scroll::Down(height),
-                    LogMove::Top => Scroll::Up(usize::MAX),
-                    LogMove::Bottom => Scroll::Down(usize::MAX),
-                };
-                self.command_log.scroll(scroll, height);
-            }
+            Action::CommandLogMenu => self.open_command_log_menu(),
+            Action::ScrollCommandLog(to) => self.scroll_command_log(to),
             Action::LeaveCommandLog => self.leave_command_log(),
-            Action::RebaseOptions => match self.operation {
-                None => {
-                    return self.refuse("You are currently neither rebasing nor merging");
-                }
-                Some(operation) => {
-                    let steps = [
-                        ("continue", 'c', OperationStep::Continue),
-                        ("abort", 'a', OperationStep::Abort),
-                        ("skip", 's', OperationStep::Skip),
-                    ];
-                    let items = steps
-                        .into_iter()
-                        .filter(|&(_, _, step)| step != OperationStep::Skip || operation.can_skip())
-                        .map(|(label, key, step)| {
-                            (label, Some(key), Chosen::Step(operation, step))
-                        });
-                    let (title, _) = options_titles(operation);
-                    self.open_menu(title, items);
-                }
-            },
+            Action::RebaseOptions => return self.open_rebase_options(),
             Action::Undo | Action::Redo => return self.confirm_undo(action == Action::Redo),
             Action::NewRemote => {
                 self.ask("New remote name:", "", Prompted::NewRemoteName);
             }
-            Action::EditRemote => {
-                if let Some(remote) = self.remotes.selected() {
-                    let name = remote.name.clone();
-                    self.ask(
-                        format!("Enter updated remote name for {name}:"),
-                        name.clone(),
-                        Prompted::EditRemoteName { name },
-                    );
-                }
-            }
-            Action::RemoveRemote => {
-                if let Some(remote) = self.remotes.selected() {
-                    self.confirm(
-                        "Remove remote",
-                        "Are you sure you want to remove remote?",
-                        Confirmed::RemoveRemote(remote.name.clone()),
-                    );
-                }
-            }
+            Action::EditRemote => self.ask_to_edit_remote(),
+            Action::RemoveRemote => self.confirm_removing_remote(),
             Action::FetchRemote => {
                 if let Some(remote) = self.remotes.selected() {
                     return self.sync(SyncOp::FetchRemote(remote.name.clone()));
                 }
             }
-            Action::DeleteRemoteBranches => {
-                if let Some(open) = &self.remote_branches {
-                    let branches = open
-                        .branches
-                        .selected_items()
-                        .iter()
-                        .map(|branch| NewUpstream {
-                            remote: open.remote.clone(),
-                            branch: branch.name.clone(),
-                        })
-                        .collect();
-                    self.confirm_remote_deletion(branches);
-                }
-            }
-            Action::DeleteTag => {
-                if let Some(tag) = self.tags.selected() {
-                    self.confirm(
-                        format!("Delete tag '{}'?", tag.name),
-                        "Are you sure you want to delete the local tag?",
-                        Confirmed::DeleteTag(tag.name.clone()),
-                    );
-                }
-            }
-            Action::PushTag => {
-                if let Some(tag) = self.tags.selected() {
-                    self.ask(
-                        format!("Remote to push tag '{}' to:", tag.name),
-                        choices::suggested_remote(&self.remotes.items).to_owned(),
-                        Prompted::PushTag {
-                            tag: tag.name.clone(),
-                        },
-                    );
-                }
-            }
+            Action::DeleteRemoteBranches => self.delete_selected_remote_branches(),
+            Action::DeleteTag => self.confirm_deleting_tag(),
+            Action::PushTag => self.ask_where_to_push_tag(),
             Action::OpenRemote => {
                 if let Some(remote) = self.remotes.selected() {
                     self.remote_branches = Some(RemoteBranches::of(remote));
@@ -2287,115 +1822,28 @@ impl App {
             Action::Stash(kind) => {
                 self.ask("Stash changes", "", Prompted::Stash(kind));
             }
-            Action::StashOptions => {
-                let items = [
-                    ('a', StashKind::Tracked),
-                    ('i', StashKind::KeepIndex),
-                    ('U', StashKind::IncludeUntracked),
-                    ('p', StashKind::Snapshot),
-                ];
-                self.open_menu(
-                    "Stash options",
-                    items.map(|(key, kind)| {
-                        let then = Chosen::Act(Action::Stash(kind));
-                        (stash_label(kind), Some(key), then)
-                    }),
-                );
-            }
+            Action::StashOptions => self.open_stash_options(),
             Action::StashApply | Action::StashPop | Action::StashDrop | Action::StashRename => {
                 return self.act_on_stash(action);
             }
             Action::Fetch => return self.sync(SyncOp::Fetch),
-            Action::FastForward => {
-                let branches: Vec<_> = (self.branches.selected_items().into_iter())
-                    .cloned()
-                    .collect();
-                if !branches.is_empty() {
-                    return self.fast_forward(&branches).unwrap_or_default();
-                }
-            }
-            Action::RebaseOntoBranch => {
-                let detached = || {
-                    let branch = self.branches.selected()?;
-                    (branch.detached && self.view(self.focused) == View::LocalBranches)
-                        .then(|| ("HEAD".to_owned(), branch.name.clone()))
-                };
-                return self
-                    .selected_ref()
-                    .or_else(detached)
-                    .map(|(branch, name)| Effect::Core(Command::PlanRebase { branch, name }))
-                    .into_iter()
-                    .collect();
-            }
+            Action::FastForward => return self.fast_forward_selected(),
+            Action::RebaseOntoBranch => return self.plan_rebase_onto_selected(),
             Action::MergeIntoCurrentBranch => return self.merge_into_current_branch(),
-            Action::UpstreamOptions => {
-                let branch = self.branches.selected();
-                return branch
-                    .map(|branch| Effect::Core(Command::FindBaseBranch(branch.name.clone())))
-                    .into_iter()
-                    .collect();
-            }
-            Action::CreatePullRequest => {
-                if let Some(branch) = self.branches.selected() {
-                    let from = branch.name.clone();
-                    return self.create_pull_request(&from, &PullRequestInto::DefaultBranch);
-                }
-            }
+            Action::UpstreamOptions => return self.plan_upstream_options(),
+            Action::CreatePullRequest => return self.create_pull_request_of_selected(),
             Action::PullRequestOptions => self.open_pull_request_menu(),
-            Action::OpenPullRequest => {
-                return self
-                    .pull_request_to_open()
-                    .map(|pull_request| Effect::OpenLink(pull_request.url.clone()))
-                    .into_iter()
-                    .collect();
-            }
-            Action::OpenPullRequestAtLine => {
-                return self
-                    .pull_request_line_url()
-                    .map(Effect::OpenLink)
-                    .into_iter()
-                    .collect();
-            }
+            Action::OpenPullRequest => return self.open_pull_request(),
+            Action::OpenPullRequestAtLine => return self.open_pull_request_at_line(),
             Action::CopyPullRequestUrl => return self.copy_pull_request_url(),
-            Action::SetAsUpstream => {
-                if let (Some(branch), Some(upstream)) =
-                    (self.checked_out_branch(), self.selected_as_upstream())
-                {
-                    let branch = branch.name.clone();
-                    self.confirm(
-                        "Set upstream branch",
-                        format!(
-                            "Are you sure you want to set the upstream branch of '{branch}' to \
-                             '{}'?",
-                            upstream.name()
-                        ),
-                        Confirmed::Do(Task::Branch(BranchOp::SetUpstream { branch, upstream })),
-                    );
-                }
-            }
+            Action::SetAsUpstream => self.confirm_setting_upstream(),
             Action::DiscardChanges => self.discard_changes(),
             Action::ResetOptions => self.open_reset_options(),
-            Action::ResetToUpstream => {
-                if let Some(branch) = self.checked_out_branch()
-                    && let Some(upstream) = &branch.upstream
-                {
-                    let upstream = upstream.clone();
-                    self.open_reset_menu(upstream.name(), &upstream.reference);
-                }
-            }
-            Action::ResetToSelected => {
-                let commit = self.selected_hash(self.view(self.focused));
-                let commit = commit.map(|hash| (hash.to_owned(), short_hash(hash).to_owned()));
-                if let Some((reference, name)) = commit.or_else(|| self.selected_ref()) {
-                    self.open_reset_menu(&name, &reference);
-                }
-            }
+            Action::ResetToUpstream => self.reset_to_upstream(),
+            Action::ResetToSelected => self.reset_to_selected(),
             Action::AmendAttribute => return self.amend_attribute(),
             // As lazygit, marking it again unmarks it.
-            Action::MarkRebaseBase => {
-                let selected = self.selected_commit().map(|commit| commit.hash.clone());
-                self.marked_base = selected.filter(|hash| self.marked_base.as_ref() != Some(hash));
-            }
+            Action::MarkRebaseBase => self.mark_rebase_base(),
             Action::CopyCommits => self.copy_commits(),
             Action::PasteCommits => self.paste_commits(),
             Action::ResetCopiedCommits => self.copied = Copied::default(),
@@ -2739,6 +2187,50 @@ impl App {
                 self.width,
                 self.height,
             )
+    }
+
+    fn select_in_panel(&mut self, to: Move) -> Vec<Effect> {
+        let bottom = self.bottom_row();
+        let scroll_off = self.config.gui.scroll_off();
+        self.focus_side_panel_at(self.focused, |list, len, height| match to {
+            Move::ToggleRange => list.toggle_range(),
+            Move::ExtendUp => list.extend(false, len, height, scroll_off),
+            Move::ExtendDown => list.extend(true, len, height, scroll_off),
+            Move::PrevPage => list.page(false, len, height),
+            Move::NextPage => list.page(true, len, height),
+            Move::Top => list.select(0, len, height),
+            Move::Bottom => list.select(bottom, len, height),
+            _ => {}
+        })
+    }
+
+    fn step_in_panel(&mut self, action: Action) -> Vec<Effect> {
+        let scroll_off = self.config.gui.scroll_off();
+        self.focus_side_panel_at(self.focused, |list, len, height| {
+            list.step(action == Action::NextItem, len, height, scroll_off);
+        })
+    }
+
+    fn change_screen_mode(&mut self, action: Action) -> Vec<Effect> {
+        self.screen_mode = if action == Action::NextScreenMode {
+            self.screen_mode.next()
+        } else {
+            self.screen_mode.previous()
+        };
+        self.relaid_out()
+    }
+
+    fn scroll_command_log(&mut self, to: LogMove) {
+        let height = usize::from(self.command_log_height());
+        let scroll = match to {
+            LogMove::Up => Scroll::Up(1),
+            LogMove::Down => Scroll::Down(1),
+            LogMove::PageUp => Scroll::Up(height),
+            LogMove::PageDown => Scroll::Down(height),
+            LogMove::Top => Scroll::Up(usize::MAX),
+            LogMove::Bottom => Scroll::Down(usize::MAX),
+        };
+        self.command_log.scroll(scroll, height);
     }
 }
 

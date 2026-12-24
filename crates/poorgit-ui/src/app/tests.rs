@@ -1,29 +1,37 @@
-use pretty_assertions::assert_eq;
-
-use super::*;
-
 use std::ops::Range;
+use std::path::PathBuf;
 
-use poorgit_config::{DiffRenderer, DiffRendererKind, EnlargedSideViewLocation, SplitDiff};
-use poorgit_core::{
-    BranchDeletion, BranchFailure, CommitOp, GraphedCommits, LeftWorktrees, MergePlan, MoveTo,
-    RebaseFailure, RebaseOp, SentChange, Source, StashOp,
+use poorgit_config::{
+    Background, DiffRenderer, DiffRendererKind, EnlargedSideViewLocation, ScreenMode, SplitDiff,
 };
-use poorgit_diff::FileInPatch;
-use poorgit_diff::selection::Blocks;
+use poorgit_core::{
+    BranchDeletion, BranchFailure, BranchOp, Change, Command, CommitOp, DiffRequest, DiscardOp,
+    Event, GraphedCommits, LeftWorktrees, MergePlan, MoveTo, RebaseFailure, RebaseOp, SentChange,
+    Snapshot, Source, StashOp, SyncOp, Unfinished,
+};
+use poorgit_diff::selection::{self, Blocks};
+use poorgit_diff::{CustomPatch, FileInPatch};
+use poorgit_filetree::Layout;
+use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    CommitChanges, CommitStatus, DiffSide, FastForwardPreference, File, PushTarget, RemoteTip,
-    Reset, TodoCommand, UpstreamStatus,
+    Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, FastForwardPreference,
+    File, Head, NewUpstream, Operation, PushTarget, ReflogEntry, Remote, RemoteTip, Reset,
+    Submodule, Tag, TodoCommand, UpstreamStatus, Worktree,
 };
 use poorgit_hosting::forge::{Fetched, HostedRemote};
-use poorgit_hosting::pull_request::{Comment, PullRequest, Reviewable, ViewedState};
-use poorgit_renderer::Consumers;
+use poorgit_hosting::pull_request::{Comment, PullRequest, ReviewRequest, Reviewable, ViewedState};
+use poorgit_renderer::{Consumers, Update};
 use poorgit_term::Row;
+use ratatui::layout::Rect;
 
-use crate::consumers::ConsumersRequest;
-use crate::keybindings::{KeyCode, Keybinding};
-use crate::popup::CommitMessage;
+use super::{App, BranchesTab, Effect, FilesTab, Going, Message, Mouse, OpenOn, Opening, View};
+use crate::consumers::{ConsumersPopup, ConsumersRequest};
+use crate::keybindings::{Key, KeyCode, Keybinding};
+use crate::layout::{self, Panel};
+use crate::pane::PaneId;
+use crate::popup::{CommitMessage, Popup, TextBox};
 use crate::status::Item;
+use crate::{Config, reviews, view};
 
 pub fn file(status: &[u8; 2], path: &str) -> File {
     File {

@@ -5,7 +5,9 @@ use poorgit_core::{
     BranchOp, Change, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RemoteOp, SentChange,
     StashOp, SyncOp, TagOp, wording,
 };
-use poorgit_git::{AuthorChange, NewUpstream, OperationStep, PushTarget, short_ref_name};
+use poorgit_git::{
+    AuthorChange, Credential, NewUpstream, OperationStep, PushTarget, short_ref_name,
+};
 use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
 
 use super::branching::open_commits;
@@ -22,9 +24,9 @@ use crate::popups::Waiting;
 use crate::search::SearchPrompt;
 use crate::task::{Leaving, Task};
 use crate::text_input::TextInput;
-use crate::view;
 use crate::widgets::message_box::MessageBox;
 use crate::widgets::{Outcome, text_field};
+use crate::{status, view};
 
 impl App {
     /// Answers the questions whose popups have closed: the one that was being `answered` with the
@@ -986,6 +988,40 @@ impl App {
             return self.start_rebase(op);
         } else {
             popup.focused_mut().key(key);
+        }
+        vec![]
+    }
+
+    pub(super) fn open_command_log_menu(&mut self) {
+        self.open_menu(
+            "Command log",
+            vec![
+                (
+                    "Toggle show/hide command log".to_owned(),
+                    Some('t'),
+                    Chosen::ToggleCommandLog,
+                ),
+                (
+                    "Focus command log".to_owned(),
+                    Some('f'),
+                    Chosen::FocusCommandLog,
+                ),
+            ],
+        );
+    }
+
+    pub(super) fn credential_requested(&mut self, credential: Credential) -> Vec<Effect> {
+        let popup = Popup::Credential {
+            credential,
+            input: TextInput::new("", false),
+        };
+        if !self.in_use() {
+            self.open(popup);
+        } else {
+            // Before anything else, as git waits for the answer.
+            self.popups.wait_first(popup);
+            let toast = "git needs credentials, asked for once this is closed".into();
+            return vec![self.toast(toast, status::Kind::Toast)];
         }
         vec![]
     }

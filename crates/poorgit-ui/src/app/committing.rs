@@ -15,11 +15,11 @@ use poorgit_git::{
 };
 use ratatui::layout::Position;
 
-use super::changes::{in_footer, rebase_status};
+use super::changes::{commit_status, in_footer, rebase_status};
 use super::patching::FilesFor;
 use super::{
     Action, App, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, Effect,
-    LOAD_ALL_COMMITS_MARGIN, Mode, View, first_row_shown,
+    LOAD_ALL_COMMITS_MARGIN, Mode, View, first_row_shown, options_titles,
 };
 use crate::autoscroll::Autoscroll;
 use crate::commits;
@@ -1210,6 +1210,108 @@ impl App {
             _ => return None,
         };
         Some(hash)
+    }
+
+    pub(super) fn confirm_amending(&mut self) {
+        self.confirm(
+            "Amend last commit",
+            "Are you sure you want to amend last commit? Afterwards, you can \
+             change the commit message from the commits panel.",
+            Confirmed::Do(Task::Commit(Commit::Amend)),
+        );
+    }
+
+    pub(super) fn amend_to(&mut self) -> Vec<Effect> {
+        let Some(commit) = self.selected_commit() else {
+            return vec![];
+        };
+        let amend = Commit::AmendTo(commit.hash.clone());
+        if self.config.gui.skip_amend_warning {
+            return self.commit(amend);
+        }
+        self.confirm(
+            "Amend commit",
+            "Are you sure you want to amend this commit with your staged files?",
+            Confirmed::Do(Task::Commit(amend)),
+        );
+        vec![]
+    }
+
+    pub(super) fn open_rebase_options(&mut self) -> Vec<Effect> {
+        match self.operation {
+            None => {
+                return self.refuse("You are currently neither rebasing nor merging");
+            }
+            Some(operation) => {
+                let steps = [
+                    ("continue", 'c', OperationStep::Continue),
+                    ("abort", 'a', OperationStep::Abort),
+                    ("skip", 's', OperationStep::Skip),
+                ];
+                let items = steps
+                    .into_iter()
+                    .filter(|&(_, _, step)| step != OperationStep::Skip || operation.can_skip())
+                    .map(|(label, key, step)| (label, Some(key), Chosen::Step(operation, step)));
+                let (title, _) = options_titles(operation);
+                self.open_menu(title, items);
+            }
+        }
+        vec![]
+    }
+
+    pub(super) fn mark_rebase_base(&mut self) {
+        let selected = self.selected_commit().map(|commit| commit.hash.clone());
+        self.marked_base = selected.filter(|hash| self.marked_base.as_ref() != Some(hash));
+    }
+
+    pub(super) fn staged_all(&mut self, result: Result<(), String>) -> Vec<Effect> {
+        match result {
+            Ok(()) => match self.commit_once_staged.take() {
+                Some(then) => self.start_commit(then),
+                // Asked for twice, and the first has started the commit.
+                None => vec![],
+            },
+            Err(error) => {
+                self.notice = Some(error);
+                vec![]
+            }
+        }
+    }
+
+    pub(super) fn unstaged_found(
+        &mut self,
+        operation: Operation,
+        result: Result<Vec<BString>, String>,
+    ) -> Vec<Effect> {
+        match result {
+            Ok(stage) if stage.is_empty() => {
+                return self.continue_operation(operation, stage);
+            }
+            Ok(stage) => {
+                let paths: Vec<String> = stage.iter().map(|path| format!("- {path}")).collect();
+                self.open(Popup::Confirm {
+                    title: "Continue".into(),
+                    prompt: format!(
+                        "These files have unstaged changes. Stage them and continue?\n\n{}",
+                        wording::first_of(&paths, "\n")
+                    ),
+                    offset: 0,
+                    then: Confirmed::StageAndContinue { operation, stage },
+                });
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        vec![]
+    }
+
+    pub(super) fn committed(&mut self, op: &CommitOp, result: Result<(), String>) {
+        self.stop_status(commit_status(op).map(in_footer));
+        match result {
+            Ok(()) => self.preserved_message = (String::new(), String::new()),
+            Err(error) => {
+                self.alert(error);
+            }
+        }
     }
 }
 

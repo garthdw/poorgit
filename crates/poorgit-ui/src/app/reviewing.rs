@@ -1,6 +1,7 @@
 //! Reviewing and merging pull requests.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use poorgit_core::{Command, Review, Source};
@@ -9,24 +10,22 @@ use poorgit_filetree::Node;
 use poorgit_git::File;
 use poorgit_hosting::forge::Fetched;
 use poorgit_hosting::pull_request::{
-    AutoMerge, Checks, Comment, Merge, MergeMethod, MergedBase, ReviewChange, ReviewRequest,
-    Reviewable, Thread, Verdict,
+    AutoMerge, Checks, Comment, Merge, MergeMethod, MergeOffer, MergedBase, ReviewChange,
+    ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
 };
 
 use super::{
-    App, Effect, LOADING_MERGES, LOADING_REVIEWS, NO_COMMENTS, SENDING, STILL_READING, View,
+    Action, App, DELETING, Effect, LOADING_MERGES, LOADING_REVIEWS, Move, NO_COMMENTS, SENDING,
+    STILL_READING, View,
 };
-use crate::branches;
 use crate::keybindings::Key;
 use crate::layout::Panel;
 use crate::markdown::Look;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, TextBox, ThreadReader, Written};
-use crate::reviews;
 use crate::scrolling::{self, Scroll};
-use crate::status;
 use crate::text_input::TextInput;
-use crate::view;
+use crate::{branches, reviews, status, view};
 
 impl App {
     /// Whether what has focus is over a pull request to review.
@@ -823,6 +822,108 @@ impl App {
         effects.extend(self.load_review_threads());
         effects.extend(self.load_review_files());
         effects
+    }
+
+    pub(super) fn step_through_review(&mut self, action: Action) {
+        let selected = self.reviews.item_index();
+        self.select_review_item(match action {
+            Action::PrevItem => selected.saturating_sub(1),
+            Action::NextItem => selected + 1,
+            Action::Select(Move::Top) => 0,
+            _ => usize::MAX,
+        });
+    }
+
+    pub(super) fn scroll_review_page(&mut self, action: Action) -> Vec<Effect> {
+        let page = self.page(PaneId::Main);
+        let scroll = match action {
+            Action::PrevItem => Scroll::Up(1),
+            Action::NextItem => Scroll::Down(1),
+            Action::Select(Move::PrevPage) => Scroll::Up(page),
+            Action::Select(Move::NextPage) => Scroll::Down(page),
+            Action::Select(Move::Top) => Scroll::Up(usize::MAX),
+            Action::Select(Move::Bottom) => Scroll::Down(usize::MAX),
+            _ => return vec![],
+        };
+        self.scroll(PaneId::Main, scroll)
+    }
+
+    pub(super) fn open_review_files(&mut self) -> Vec<Effect> {
+        self.reviews.open_files(self.commit_tree_options());
+        self.show_in_order(View::ReviewFiles)
+    }
+
+    pub(super) fn review_threads_loaded(
+        &mut self,
+        id: &str,
+        threads: Result<Threads, String>,
+    ) -> Vec<Effect> {
+        if let Err(error) = &threads {
+            self.notice = Some(error.clone());
+        }
+        self.reviews.threads_loaded(id, threads);
+        if self.is_reviewing() {
+            return self.load_review_threads();
+        }
+        vec![]
+    }
+
+    pub(super) fn comment_deleted(&mut self, result: Result<(), String>) -> Vec<Effect> {
+        self.statuses.stop(DELETING);
+        if let Err(error) = result {
+            self.alert(error);
+        }
+        // It may be gone already, or submitted.
+        self.load_reviews()
+    }
+
+    pub(super) fn merges_loaded(
+        &mut self,
+        pull_request: Reviewable,
+        merges: Result<MergeOffer, String>,
+    ) -> Vec<Effect> {
+        self.statuses.stop(LOADING_MERGES);
+        match merges {
+            Ok(MergeOffer::Ways(merges)) => {
+                let has_moved = merges.first().is_some_and(|merge| {
+                    self.lowest_merged(&pull_request, merge)
+                        .is_some_and(|lowest| lowest.base_ref_name != merge.base)
+                });
+                self.offer_merges(&pull_request, merges);
+                if has_moved {
+                    return self.recheck_reviews();
+                }
+            }
+            Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
+                self.ask_to_turn_off_auto_merge(pull_request, auto_merge);
+            }
+            Err(error) => self.alert(error),
+        }
+        vec![]
+    }
+
+    pub(super) fn viewed_files_loaded(
+        &mut self,
+        id: &str,
+        viewed: Result<BTreeMap<String, ViewedState>, String>,
+    ) -> Vec<Effect> {
+        if let Err(error) = &viewed {
+            self.notice = Some(error.clone());
+        }
+        let review = self.reviews.review_mut(id);
+        let load = review.and_then(|review| review.viewed_loaded(viewed.ok()));
+        let mut effects: Vec<_> = load.into_iter().map(Effect::Core).collect();
+        effects.extend(self.load_review_files());
+        effects
+    }
+
+    pub(super) fn marked_viewed(&mut self, id: &str, result: Result<(), String>) -> Vec<Effect> {
+        let review = self.reviews.review_mut(id);
+        let load = review.and_then(|review| review.marked(result.is_ok()));
+        if let Err(error) = result {
+            self.alert(error);
+        }
+        load.into_iter().map(Effect::Core).collect()
     }
 }
 

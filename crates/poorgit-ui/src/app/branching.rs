@@ -6,12 +6,13 @@ use poorgit_core::choices::{self, DeletionChoices, LocalDeletion, MergeKind, Pus
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequestInto};
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Change, Checkout, Command, CommitsOf,
-    GraphedCommits, LeftWorktrees, MergePlan, RebaseOp, Source, SyncFailure, SyncOp, rules,
+    GraphedCommits, LeftWorktrees, MergePlan, RebaseOp, RemoteOp, Source, SyncFailure, SyncOp,
+    rules,
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Branch, Head, NewUpstream, PushTarget, RebaseOnto, Reconcile, Remote, RemoteTip, Reset,
-    ResetMode, Worktree, short_ref_name,
+    ResetMode, Worktree, short_hash, short_ref_name,
 };
 use poorgit_hosting::forge::HostedRemote;
 use poorgit_hosting::pull_request::PullRequest;
@@ -1180,6 +1181,197 @@ impl App {
                 header: None,
             }),
         }
+    }
+
+    pub(super) fn ask_for_new_branch(&mut self) {
+        if let Some(branch) = self.branches.selected() {
+            self.ask(
+                format!("New branch name (branch is off of '{}')", branch.name),
+                "",
+                Prompted::NewBranch {
+                    base: branch.revision(),
+                },
+            );
+        }
+    }
+
+    pub(super) fn ask_to_rename_branch(&mut self) {
+        if let Some(branch) = self.branches.selected() {
+            self.ask(
+                "Enter new branch name for branch",
+                branch.name.clone(),
+                Prompted::RenameBranch {
+                    from: branch.name.clone(),
+                },
+            );
+        }
+    }
+
+    pub(super) fn confirm_checking_out_commit(&mut self) {
+        if let Some(entry) = self.reflog.selected() {
+            self.confirm(
+                "Checkout commit",
+                "Are you sure you want to checkout this commit?",
+                Confirmed::CheckoutCommit(entry.hash.clone()),
+            );
+        }
+    }
+
+    pub(super) fn ask_to_edit_remote(&mut self) {
+        if let Some(remote) = self.remotes.selected() {
+            let name = remote.name.clone();
+            self.ask(
+                format!("Enter updated remote name for {name}:"),
+                name.clone(),
+                Prompted::EditRemoteName { name },
+            );
+        }
+    }
+
+    pub(super) fn confirm_removing_remote(&mut self) {
+        if let Some(remote) = self.remotes.selected() {
+            self.confirm(
+                "Remove remote",
+                "Are you sure you want to remove remote?",
+                Confirmed::RemoveRemote(remote.name.clone()),
+            );
+        }
+    }
+
+    pub(super) fn delete_selected_remote_branches(&mut self) {
+        if let Some(open) = &self.remote_branches {
+            let branches = open
+                .branches
+                .selected_items()
+                .iter()
+                .map(|branch| NewUpstream {
+                    remote: open.remote.clone(),
+                    branch: branch.name.clone(),
+                })
+                .collect();
+            self.confirm_remote_deletion(branches);
+        }
+    }
+
+    pub(super) fn confirm_deleting_tag(&mut self) {
+        if let Some(tag) = self.tags.selected() {
+            self.confirm(
+                format!("Delete tag '{}'?", tag.name),
+                "Are you sure you want to delete the local tag?",
+                Confirmed::DeleteTag(tag.name.clone()),
+            );
+        }
+    }
+
+    pub(super) fn ask_where_to_push_tag(&mut self) {
+        if let Some(tag) = self.tags.selected() {
+            self.ask(
+                format!("Remote to push tag '{}' to:", tag.name),
+                choices::suggested_remote(&self.remotes.items).to_owned(),
+                Prompted::PushTag {
+                    tag: tag.name.clone(),
+                },
+            );
+        }
+    }
+
+    pub(super) fn fast_forward_selected(&mut self) -> Vec<Effect> {
+        let branches: Vec<_> = (self.branches.selected_items().into_iter())
+            .cloned()
+            .collect();
+        if !branches.is_empty() {
+            return self.fast_forward(&branches).unwrap_or_default();
+        }
+        vec![]
+    }
+
+    pub(super) fn plan_rebase_onto_selected(&mut self) -> Vec<Effect> {
+        let detached = || {
+            let branch = self.branches.selected()?;
+            (branch.detached && self.view(self.focused) == View::LocalBranches)
+                .then(|| ("HEAD".to_owned(), branch.name.clone()))
+        };
+        self.selected_ref()
+            .or_else(detached)
+            .map(|(branch, name)| Effect::Core(Command::PlanRebase { branch, name }))
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn plan_upstream_options(&mut self) -> Vec<Effect> {
+        let branch = self.branches.selected();
+        branch
+            .map(|branch| Effect::Core(Command::FindBaseBranch(branch.name.clone())))
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn create_pull_request_of_selected(&mut self) -> Vec<Effect> {
+        if let Some(branch) = self.branches.selected() {
+            let from = branch.name.clone();
+            return self.create_pull_request(&from, &PullRequestInto::DefaultBranch);
+        }
+        vec![]
+    }
+
+    pub(super) fn open_pull_request(&mut self) -> Vec<Effect> {
+        self.pull_request_to_open()
+            .map(|pull_request| Effect::OpenLink(pull_request.url.clone()))
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn open_pull_request_at_line(&mut self) -> Vec<Effect> {
+        self.pull_request_line_url()
+            .map(Effect::OpenLink)
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn confirm_setting_upstream(&mut self) {
+        if let (Some(branch), Some(upstream)) =
+            (self.checked_out_branch(), self.selected_as_upstream())
+        {
+            let branch = branch.name.clone();
+            self.confirm(
+                "Set upstream branch",
+                format!(
+                    "Are you sure you want to set the upstream branch of '{branch}' to \
+                     '{}'?",
+                    upstream.name()
+                ),
+                Confirmed::Do(Task::Branch(BranchOp::SetUpstream { branch, upstream })),
+            );
+        }
+    }
+
+    pub(super) fn reset_to_upstream(&mut self) {
+        if let Some(branch) = self.checked_out_branch()
+            && let Some(upstream) = &branch.upstream
+        {
+            let upstream = upstream.clone();
+            self.open_reset_menu(upstream.name(), &upstream.reference);
+        }
+    }
+
+    pub(super) fn reset_to_selected(&mut self) {
+        let commit = self.selected_hash(self.view(self.focused));
+        let commit = commit.map(|hash| (hash.to_owned(), short_hash(hash).to_owned()));
+        if let Some((reference, name)) = commit.or_else(|| self.selected_ref()) {
+            self.open_reset_menu(&name, &reference);
+        }
+    }
+
+    pub(super) fn remote_done(&mut self, op: RemoteOp, result: Result<(), String>) -> Vec<Effect> {
+        match (result, op) {
+            (Err(error), _) => self.alert(error),
+            // As lazygit, a remote added is fetched at once.
+            (Ok(()), RemoteOp::Add { name, .. }) => {
+                return self.sync(SyncOp::FetchRemote(name));
+            }
+            (Ok(()), _) => {}
+        }
+        vec![]
     }
 }
 

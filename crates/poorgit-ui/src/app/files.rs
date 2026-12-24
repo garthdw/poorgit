@@ -3,21 +3,24 @@
 use poorgit_core::choices::{DiscardChoices, Nested, UnmarkedConflict};
 use poorgit_core::{
     Change, Command, ConflictPicker, DiffRange, DiscardOp, FileVersion, OfDiff, Pick, Snapshot,
-    StashOp, WantedOrder,
+    StashOp, WantedOrder, stash_label,
 };
 use poorgit_filetree::{FileTree, Layout, Node, Options};
 use poorgit_git::bstr::BString;
-use poorgit_git::{DiscardLoss, File, MergeStrategy, Reset, ResetMode, Resolution, Worktree};
+use poorgit_git::{
+    DiscardLoss, File, MergeStrategy, Reset, ResetMode, Resolution, StashKind, Worktree,
+};
 
 use super::changes::{discard_status, stash_status};
 use super::committing::{is_conflicts_menu, menu_key};
-use super::{Action, App, Effect, MergeKey, View, tree_options};
+use super::{Action, App, Effect, Going, MergeKey, OpenOn, Opening, View, tree_options};
 use crate::layout::Panel;
 use crate::list::{ListState, StashEntry, rebuild_tree_in_view};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, Prompted};
 use crate::status;
+use crate::task::Leaving;
 
 impl App {
     pub(super) fn staged(&mut self, result: Result<Vec<String>, String>) -> Vec<Effect> {
@@ -689,6 +692,133 @@ impl App {
     /// The selected files and directories, less those inside a directory also selected.
     pub(super) fn selected_nodes(&self) -> Vec<&Node> {
         self.files.nodes(self.files_list.selected_range())
+    }
+
+    pub(super) fn return_to_parent(&mut self) -> Vec<Effect> {
+        if let Some(parent) = self.parent_repos.last() {
+            return self.leave(Leaving::Open(Opening {
+                path: parent.clone(),
+                going: Going::Back,
+                open_on: None,
+            }));
+        }
+        vec![]
+    }
+
+    pub(super) fn edit_files(&mut self) -> Vec<Effect> {
+        let paths = self
+            .selected_files()
+            .into_iter()
+            .map(|file| file.path.to_string())
+            .collect();
+        vec![Effect::Edit {
+            paths,
+            line: None,
+            diff: self.diff_of_files(),
+        }]
+    }
+
+    pub(super) fn open_file(&mut self) -> Vec<Effect> {
+        if let Some(node) = self.focused_node() {
+            return vec![Effect::OpenFile {
+                path: node.path().to_string(),
+                diff: self.diff_of_files(),
+            }];
+        }
+        vec![]
+    }
+
+    pub(super) fn toggle_directory(&mut self) {
+        let height = self.panel_height(self.focused);
+        if let Some((tree, list)) = self.tree_mut(self.view(self.focused)) {
+            tree.toggle_collapsed(list.selected);
+            list.scroll_to_selection(tree.rows().len(), height);
+        }
+    }
+
+    pub(super) fn switch_worktree(&mut self) -> Vec<Effect> {
+        match self.worktrees.selected() {
+            Some(worktree) if worktree.current => {
+                return self.refuse("You are already in the selected worktree");
+            }
+            Some(worktree) => {
+                return self.leave(Leaving::Open(Opening {
+                    path: worktree.path.clone(),
+                    going: Going::Across,
+                    open_on: Some(OpenOn::Worktrees),
+                }));
+            }
+            None => {}
+        }
+        vec![]
+    }
+
+    pub(super) fn remove_worktree(&mut self) -> Vec<Effect> {
+        match self.worktrees.selected() {
+            Some(worktree) if worktree.main => {
+                return self.refuse("You cannot remove the main worktree!");
+            }
+            Some(worktree) if worktree.current => {
+                return self.refuse("You cannot remove the current worktree!");
+            }
+            Some(worktree) => {
+                let path = worktree.path.clone();
+                return self.discard(DiscardOp::Worktree(path), Vec::new());
+            }
+            None => {}
+        }
+        vec![]
+    }
+
+    pub(super) fn enter_submodule(&mut self) -> Vec<Effect> {
+        if let Some(submodule) = self.submodules.selected() {
+            return self.leave(Leaving::Open(Opening {
+                path: submodule.path.clone(),
+                going: Going::Into,
+                open_on: None,
+            }));
+        }
+        vec![]
+    }
+
+    pub(super) fn open_stash_options(&mut self) {
+        let items = [
+            ('a', StashKind::Tracked),
+            ('i', StashKind::KeepIndex),
+            ('U', StashKind::IncludeUntracked),
+            ('p', StashKind::Snapshot),
+        ];
+        self.open_menu(
+            "Stash options",
+            items.map(|(key, kind)| {
+                let then = Chosen::Act(Action::Stash(kind));
+                (stash_label(kind), Some(key), then)
+            }),
+        );
+    }
+
+    pub(super) fn worktree_added(
+        &mut self,
+        path: String,
+        result: Result<(), String>,
+    ) -> Vec<Effect> {
+        match result {
+            // Switching would close the popup in use.
+            Ok(()) if self.in_use() => {
+                let toast = format!("Added worktree {path}");
+                vec![self.toast(toast, status::Kind::Toast)]
+            }
+            // As lazygit, a new worktree is switched to.
+            Ok(()) => self.leave(Leaving::Open(Opening {
+                path: path.into(),
+                going: Going::Across,
+                open_on: Some(OpenOn::Worktrees),
+            })),
+            Err(error) => {
+                self.alert(error);
+                vec![]
+            }
+        }
     }
 }
 

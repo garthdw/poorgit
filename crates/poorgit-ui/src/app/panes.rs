@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use poorgit_agents::{Agent, Comment as AgentComment, Via};
+use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff};
 use poorgit_core::{
     Agents, Change, Command, CommentOn, DiffRequest, DiscardOp, EntityStaging, FileVersion, OfDiff,
@@ -15,19 +15,21 @@ use poorgit_filetree::Layout;
 use poorgit_git::bstr::BString;
 use poorgit_git::{DiffSide, File, short_hash};
 use poorgit_hosting::pull_request::Reviewable;
-use poorgit_renderer::Update;
+use poorgit_renderer::{Consumers, Update};
 use ratatui::layout::{Direction, Rect};
 
-use super::{App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY, STILL_READING, View};
-use crate::consumers::{self, ConsumersRequest};
+use super::{
+    Action, App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY, SENDING_COMMENT,
+    STILL_READING, View,
+};
+use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel, Size};
 use crate::pane::{DiffPane, PaneId, Rendering};
-use crate::popup::{Chosen, MenuItem, Popup, Written};
+use crate::popup::{Chosen, MenuItem, Popup, TextBox, Written};
 use crate::scrolling::Scroll;
-use crate::status;
 use crate::text::shorten;
-use crate::{diffstat, view};
+use crate::{diffstat, status, view};
 
 /// Staging of entities to start, and the row it goes from, whose place among the changes the
 /// selection carries on from.
@@ -1320,6 +1322,114 @@ impl App {
         let page = self.page(PaneId::Main);
         effects.extend(self.main.render(request, page));
         effects
+    }
+
+    pub(super) fn step_in_pane(&mut self, action: Action) -> Vec<Effect> {
+        let down = action == Action::NextItem;
+        match self.pane(self.focused_pane).selection {
+            Some(_) => self.step_through_diff(down),
+            None if down => self.scroll(self.focused_pane, Scroll::Down(1)),
+            None => self.scroll(self.focused_pane, Scroll::Up(1)),
+        }
+    }
+
+    pub(super) fn leave_selection(&mut self) -> Vec<Effect> {
+        let pane = self.pane_mut(self.focused_pane);
+        match pane.selection.and_then(selection::escape) {
+            Some(selection) => pane.selection = Some(selection),
+            None => return self.leave_main(),
+        }
+        vec![]
+    }
+
+    pub(super) fn change_context(&mut self, by: i32) -> Vec<Effect> {
+        let git = &mut self.config.git;
+        git.diff_context_size = git.diff_context_size.saturating_add_signed(by);
+        let toast = format!("Changed diff context size to {}", git.diff_context_size);
+        let mut effects = vec![self.toast(toast, status::Kind::Toast), self.diff_options()];
+        effects.extend(self.show_selected_diff());
+        effects
+    }
+
+    pub(super) fn toggle_whitespace(&mut self) -> Vec<Effect> {
+        let git = &mut self.config.git;
+        git.ignore_whitespace_in_diff_view = !git.ignore_whitespace_in_diff_view;
+        let mut effects = vec![self.diff_options()];
+        effects.extend(self.show_selected_diff());
+        effects
+    }
+
+    pub(super) fn scroll_main(&mut self, action: Action) -> Vec<Effect> {
+        let rows = self.config.gui.scroll_height;
+        let scroll = if action == Action::ScrollDownMain {
+            Scroll::Down(rows)
+        } else {
+            Scroll::Up(rows)
+        };
+        self.scroll(self.scrolled_pane(), scroll)
+    }
+
+    pub(super) fn consumers_found(
+        &mut self,
+        request: ConsumersRequest,
+        report: Result<Consumers, String>,
+    ) {
+        self.statuses.stop(FINDING_CONSUMERS);
+        match report {
+            Ok(report) => {
+                // Found further from the ones shown.
+                if matches!(self.popups.shown(), Some(Popup::Consumers(_))) {
+                    self.popups.close();
+                }
+                self.open(Popup::Consumers(ConsumersPopup::new(request, report)));
+            }
+            Err(error) => self.notice = Some(error),
+        }
+    }
+
+    pub(super) fn comment_not_written(&mut self, error: String) {
+        match self.unsent.take_if(|unsent| unsent.then.is_for_agent()) {
+            Some(text_box) => self.open(Popup::TextBox(TextBox {
+                failed: Some(error),
+                ..text_box
+            })),
+            None => self.alert(error),
+        }
+    }
+
+    pub(super) fn agents_found(&mut self, found: Agents) {
+        self.statuses.stop(FINDING_AGENTS);
+        let problems = found.problems.join("; ");
+        if let Some(comment) = self.unaddressed.take() {
+            self.open_agents_menu(comment, found);
+        }
+        if !problems.is_empty() {
+            self.notice = Some(problems);
+        }
+    }
+
+    pub(super) fn comment_sent(
+        &mut self,
+        comment: AgentComment,
+        to: &str,
+        result: Result<Delivery, String>,
+    ) -> Vec<Effect> {
+        self.statuses.stop(SENDING_COMMENT);
+        if result.is_ok() {
+            self.forget_draft(&comment);
+        }
+        let toast = match result {
+            Ok(Delivery::Sent) => format!("Comment sent to {to}"),
+            Ok(Delivery::Pasted) => {
+                format!("Comment pasted into {to}: press enter there to send it")
+            }
+            Err(error) => {
+                self.alert(error);
+                // Offered again once the error is read, rather than losing the comment.
+                return vec![self.find_agents(comment)];
+            }
+        };
+        vec![self.toast(toast, status::Kind::Toast)]
     }
 }
 

@@ -1,10 +1,7 @@
 //! The files of a commit, and the custom patch built from them.
 
-use poorgit_core::amended;
-use poorgit_core::choices;
-use poorgit_core::{Command, PatchOp, RebaseOp, Source};
-use poorgit_diff::selection;
-use poorgit_diff::{CustomPatch, FileLines, ToggledFile};
+use poorgit_core::{Change, Command, DiscardOp, PatchOp, RebaseOp, Source, amended, choices};
+use poorgit_diff::{CustomPatch, FileLines, ToggledFile, selection};
 use poorgit_filetree::{FileTree, Node};
 use poorgit_git::bstr::BString;
 use poorgit_git::{CommitChanges, File, StashKind, short_hash};
@@ -515,6 +512,39 @@ impl App {
         self.commit_files
             .as_ref()
             .is_some_and(|commit_files| commit_files.panel == panel)
+    }
+
+    pub(super) fn checkout_commit_file(&mut self) -> Vec<Effect> {
+        if let Some(commit_files) = &self.commit_files
+            && let Some(row) = commit_files.files.rows().get(commit_files.list.selected)
+        {
+            return self.send_change(Change::Discard {
+                op: DiscardOp::Checkout {
+                    hash: commit_files.hash.clone(),
+                    path: row.node.path().to_owned(),
+                },
+                accepted: Vec::new(),
+            });
+        }
+        vec![]
+    }
+
+    pub(super) fn open_commit_files(&mut self) -> Vec<Effect> {
+        let panel = self.focused;
+        if let Some(hash) = self.selected_hash(self.view(panel)) {
+            let hash = hash.to_owned();
+            return vec![self.load_files(hash, FilesFor::Open(panel))];
+        }
+        vec![]
+    }
+
+    pub(super) fn close_files(&mut self) -> Vec<Effect> {
+        if self.view(self.focused) == View::ReviewFiles {
+            self.reviews.close_files();
+        } else {
+            self.commit_files = None;
+        }
+        self.show_selected_diff()
     }
 }
 
