@@ -1,7 +1,7 @@
 //! The open pull requests to review, and the commits their diffs are between
 //! (`docs/contributing/internals/pull-requests.md`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 pub use poorgit_core::reviews::{
     Commits, Item, Loaded, Mark, code_of, items, place_name, place_of, rows_of,
@@ -132,9 +132,9 @@ pub struct Reviews {
     loading: Option<u64>,
     /// By ID, those of the list.
     known: HashMap<String, Known>,
-    /// Only one is fetched at a time, so that moving through the list fetches just the ones
-    /// stopped at.
-    fetching: Option<Commits>,
+    /// Whether a pull request's commits are being fetched, or its conflicts found: only one at a
+    /// time, so that moving through the list fetches just the ones stopped at.
+    is_fetching: bool,
     /// Counts the times everything was asked for.
     asked: u64,
     /// How many more times to load the list by itself for what the hosting service is still
@@ -259,14 +259,25 @@ impl Reviews {
         Some(&mut self.known.get_mut(id)?.review)
     }
 
-    /// The commits to fetch now, if the selected pull request's haven't been.
-    pub fn start_fetching(&mut self) -> Option<Commits> {
-        if self.fetching.is_some() {
+    /// Fetches the selected pull request's commits, if they haven't been, then finds the files
+    /// that conflict in it.
+    pub fn start_fetching(&mut self) -> Option<Command> {
+        if self.is_fetching {
             return None;
         }
-        let review = self.review().filter(|review| review.wants_commits())?;
-        self.fetching = Some(review.commits.clone());
-        self.fetching.clone()
+        let review = &mut self.known.get_mut(&self.list.selected()?.id)?.review;
+        let fetch = if review.wants_commits() {
+            let pull_request = &review.pull_request;
+            Command::FetchReviewCommits {
+                commits: review.commits.clone(),
+                base_tip: (pull_request.conflicts == Some(true))
+                    .then(|| pull_request.base_tip.clone()),
+            }
+        } else {
+            review.load_conflicts()?
+        };
+        self.is_fetching = true;
+        Some(fetch)
     }
 
     /// Asks for the threads of the selected pull request, if they aren't up to date.
@@ -440,9 +451,17 @@ impl Reviews {
     }
 
     pub fn fetched(&mut self, commits: Commits, merge_base: Result<String, String>) {
-        self.fetching = None;
+        self.is_fetching = false;
         for known in self.known.values_mut() {
             known.review.fetched(&commits, merge_base.clone());
+        }
+    }
+
+    /// Takes the files that conflict in merging `tips`, or none if they couldn't be found.
+    pub fn conflicts_loaded(&mut self, tips: &Commits, files: Option<BTreeSet<BString>>) {
+        self.is_fetching = false;
+        for known in self.known.values_mut() {
+            known.review.conflicts_loaded(tips, files.clone());
         }
     }
 }

@@ -478,6 +478,7 @@ mod tests {
                 size: 4,
             }),
             base: String::new(),
+            base_tip: String::new(),
             head: String::new(),
             conflicts: None,
             auto_merge: false,

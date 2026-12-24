@@ -1285,6 +1285,9 @@ impl App {
                     return self.show_selected_diff();
                 }
             }
+            Message::Core(Event::ReviewConflictsLoaded { tips, files }) => {
+                return self.review_conflicts_loaded(&tips, files);
+            }
             Message::Core(Event::MergesLoaded {
                 pull_request,
                 merges,

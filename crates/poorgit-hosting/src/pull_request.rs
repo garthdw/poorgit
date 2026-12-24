@@ -80,8 +80,11 @@ pub struct Reviewable {
     /// together.
     pub based_on: Option<u64>,
     pub stack: Option<StackEntry>,
-    /// That branch's tip.
+    /// The commit of that branch which its hosting service compares it with. GitHub moves it only
+    /// with a push to the pull request, so it may be behind `base_tip`.
     pub base: String,
+    /// That branch's tip, which it would be merged into.
+    pub base_tip: String,
     pub head: String,
     /// Whether it can't be merged as both branches changed the same lines: none while its hosting
     /// service works that out, as after a push to either.

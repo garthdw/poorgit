@@ -4342,7 +4342,7 @@ mod tests {
         let commands = Repo::open(reviewer.path())?.commands();
         let merge_base = |remote: &str, head: &str| {
             commands
-                .fetch_merge_base(remote, &base, head, |_| None)
+                .fetch_merge_base(remote, &base, head, None, |_| None)
                 .map_err(|error| format!("{error:#}"))
         };
         assert_eq!(merge_base("origin", &head).as_deref(), Ok(start.trim()));
@@ -4358,6 +4358,65 @@ mod tests {
                 .as_ref()
                 .is_err_and(|error| error.starts_with("found no commit that")),
             "{refused:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fetches_the_commits_of_a_pull_request_to_find_its_conflicts() -> Result<()> {
+        let author = Scratch::new(&[])?;
+        for file in ["both", "caf\u{e9} b", "theirs"] {
+            author.write(file, "before\n")?;
+        }
+        author.commit_all("before")?;
+        author.git(&["config", "uploadpack.allowAnySHA1InWant", "true"])?;
+        author.git(&["switch", "-q", "-c", "feature"])?;
+        for file in ["both", "caf\u{e9} b", "theirs"] {
+            author.write(file, "feature\n")?;
+        }
+        author.commit_all("feature")?;
+        author.git(&["switch", "-q", "-"])?;
+        let hash = |name: &str| -> Result<String> {
+            Ok(git(author.path(), &["rev-parse", name])?.trim().to_owned())
+        };
+        let (before, head) = (hash("HEAD")?, hash("feature")?);
+        for file in ["both", "caf\u{e9} b"] {
+            author.write(file, "main\n")?;
+        }
+        author.commit_all("main moves on")?;
+        let tip = hash("HEAD")?;
+
+        let reviewer = Scratch::new(&[])?;
+        let url = author.path().display().to_string();
+        reviewer.git(&["remote", "add", "origin", &url])?;
+        let commands = Repo::open(reviewer.path())?.commands();
+        let conflicts = |remote: &str, base: &str| {
+            commands
+                .fetch_conflicts(remote, base, &head, |_| None)
+                .map_err(|error| format!("{error:#}"))
+        };
+        assert!(
+            conflicts("missing", &tip).is_err(),
+            "the commits aren't here"
+        );
+        let expected: std::collections::BTreeSet<_> =
+            ["both", "caf\u{e9} b"].map(BString::from).into();
+        assert_eq!(conflicts("origin", &tip), Ok(expected.clone()));
+        assert_eq!(git(reviewer.path(), &["for-each-ref"])?, "");
+        assert_eq!(
+            conflicts("missing", &before),
+            Ok([].into()),
+            "it doesn't fetch what is already here"
+        );
+
+        let another = Scratch::new(&[])?;
+        another.git(&["remote", "add", "origin", &url])?;
+        let commands = Repo::open(another.path())?.commands();
+        commands.fetch_merge_base("origin", &before, &head, Some(&tip), |_| None)?;
+        assert_eq!(
+            commands.fetch_conflicts("missing", &tip, &head, |_| None)?,
+            expected,
+            "the tip came with the commits"
         );
         Ok(())
     }

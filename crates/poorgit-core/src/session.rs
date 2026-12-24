@@ -301,13 +301,17 @@ impl Session {
                 Event::ReviewsLoaded(loaded.map_err(error_text))
             }),
             #[cfg(feature = "reviews")]
-            Command::FetchReviewCommits(commits) => {
+            Command::FetchReviewCommits { commits, base_tip } => {
                 self.shared.spawn_detached(move |shared| {
                     let reviews::Commits { remote, base, head } = &commits;
                     let merge_base = shared.reviews().and_then(|_| {
-                        (shared.commands).fetch_merge_base(remote, base, head, |credential| {
-                            shared.ask_for_credential(credential)
-                        })
+                        (shared.commands).fetch_merge_base(
+                            remote,
+                            base,
+                            head,
+                            base_tip.as_deref(),
+                            |credential| shared.ask_for_credential(credential),
+                        )
                     });
                     Event::ReviewCommitsFetched {
                         commits,
@@ -315,6 +319,19 @@ impl Session {
                     }
                 });
             }
+            #[cfg(feature = "reviews")]
+            Command::LoadReviewConflicts(tips) => self.shared.spawn_detached(move |shared| {
+                let reviews::Commits { remote, base, head } = &tips;
+                let files = shared.reviews().and_then(|_| {
+                    (shared.commands).fetch_conflicts(remote, base, head, |credential| {
+                        shared.ask_for_credential(credential)
+                    })
+                });
+                Event::ReviewConflictsLoaded {
+                    tips,
+                    files: files.map_err(error_text),
+                }
+            }),
             #[cfg(feature = "reviews")]
             Command::LoadReviewThreads(pull_request) => {
                 self.shared.spawn_detached(move |shared| {
@@ -3471,6 +3488,7 @@ mod tests {
             based_on: None,
             stack: None,
             base: "base".into(),
+            base_tip: "tip".into(),
             head: "head".into(),
             conflicts: Some(false),
             auto_merge: false,
@@ -3685,7 +3703,10 @@ mod tests {
             base: new_base,
             head,
         };
-        session.send(Command::FetchReviewCommits(commits.clone()));
+        session.send(Command::FetchReviewCommits {
+            commits: commits.clone(),
+            base_tip: None,
+        });
         assert!(matches!(
             next(&mut events).await?,
             Event::ReviewCommitsFetched {
@@ -4446,7 +4467,11 @@ mod tests {
         };
         let commands = [
             Command::LoadReviews,
-            Command::FetchReviewCommits(commits.clone()),
+            Command::FetchReviewCommits {
+                commits: commits.clone(),
+                base_tip: None,
+            },
+            Command::LoadReviewConflicts(commits.clone()),
             Command::LoadReviewThreads(pull_request.clone()),
             Command::DeleteComment {
                 pull_request: pull_request.clone(),
@@ -4480,6 +4505,9 @@ mod tests {
                 | Event::ReviewCommitsFetched {
                     merge_base: Err(error),
                     ..
+                }
+                | Event::ReviewConflictsLoaded {
+                    files: Err(error), ..
                 }
                 | Event::ReviewThreadsLoaded {
                     threads: Err(error),

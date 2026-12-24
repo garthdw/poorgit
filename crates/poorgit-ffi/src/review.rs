@@ -450,6 +450,7 @@ mod tests {
             based_on: None,
             stack: None,
             base: "base".into(),
+            base_tip: "tip".into(),
             conflicts: Some(false),
             auto_merge: false,
             head: "head".into(),

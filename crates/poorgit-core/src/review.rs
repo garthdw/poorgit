@@ -1,7 +1,7 @@
 //! Reviewing one pull request: what its files, threads and marks are as they load, and what
 //! sending a comment or a mark asks of the session.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Range, RangeInclusive};
 
 #[cfg(feature = "agents")]
@@ -25,6 +25,8 @@ pub struct Review {
     pub commits: Commits,
     /// Where the diff of `commits` starts, once they are fetched, or why that can't be found.
     merge_base: Option<Result<String, String>>,
+    /// The `tips` whose conflicts were asked for last, and the files with them once found.
+    conflicts: Option<(Commits, Option<BTreeSet<BString>>)>,
     pub threads: Option<Threads>,
     viewed: Option<BTreeMap<String, ViewedState>>,
     /// How many marks are being sent. What is loaded meanwhile may lack them.
@@ -46,6 +48,7 @@ impl Review {
             },
             pull_request,
             merge_base: None,
+            conflicts: None,
             threads: None,
             viewed: None,
             marking: 0,
@@ -85,13 +88,51 @@ impl Review {
         self.merge_base.as_ref()?.as_ref().err().map(String::as_str)
     }
 
-    /// Has the commits fetched again, if that failed.
+    /// Has the commits fetched again, and the conflicts found, if that failed.
     pub fn retry_commits(&mut self) {
+        self.conflicts.take_if(|(_, files)| files.is_none());
         self.merge_base.take_if(|merge_base| merge_base.is_err());
     }
 
     fn merge_base(&self) -> Option<&String> {
         self.merge_base.as_ref()?.as_ref().ok()
+    }
+
+    /// What merging it now would merge. `commits` may start from an older one than the branch it
+    /// goes into is at, whose merge can lack the conflicts.
+    fn tips(&self) -> Commits {
+        Commits {
+            base: self.pull_request.base_tip.clone(),
+            ..self.commits.clone()
+        }
+    }
+
+    /// Asks which files conflict, once the commits are fetched, if its hosting service says that
+    /// some do, unless that has been asked of the same commits.
+    pub fn load_conflicts(&mut self) -> Option<Command> {
+        self.merge_base()?;
+        let tips = self.tips();
+        let is_asked = (self.conflicts.as_ref()).is_some_and(|(asked, _)| *asked == tips);
+        if self.pull_request.conflicts != Some(true) || is_asked {
+            return None;
+        }
+        self.conflicts = Some((tips.clone(), None));
+        Some(Command::LoadReviewConflicts(tips))
+    }
+
+    /// Takes the files that conflict in merging `tips`, or none if they couldn't be found, unless
+    /// others are wanted by now.
+    pub fn conflicts_loaded(&mut self, tips: &Commits, files: Option<BTreeSet<BString>>) {
+        if self.tips() == *tips {
+            self.conflicts = Some((tips.clone(), files));
+        }
+    }
+
+    /// The files that conflict, once they are found.
+    pub fn conflicting_files(&self) -> Option<&BTreeSet<BString>> {
+        let (tips, files) = self.conflicts.as_ref()?;
+        let is_current = self.pull_request.conflicts == Some(true) && *tips == self.tips();
+        files.as_ref().filter(|_| is_current)
     }
 
     /// The whole diff, once the commits are fetched.
@@ -464,6 +505,7 @@ mod tests {
             based_on: None,
             stack: None,
             base: "base".into(),
+            base_tip: "tip".into(),
             conflicts: Some(false),
             auto_merge: false,
             head: "head".into(),
@@ -497,6 +539,45 @@ mod tests {
             remarks: Vec::new(),
         });
         review
+    }
+
+    #[test]
+    fn finds_the_files_that_conflict_until_either_branch_moves() {
+        let mut review = review();
+        assert_eq!(review.load_conflicts(), None, "it has none");
+        let conflicting = Reviewable {
+            conflicts: Some(true),
+            ..review.pull_request.clone()
+        };
+        review.reopen(conflicting.clone(), "origin".into());
+        let tips = Commits {
+            remote: "origin".into(),
+            base: "tip".into(),
+            head: "head".into(),
+        };
+        let load = Some(Command::LoadReviewConflicts(tips.clone()));
+        assert_eq!(review.load_conflicts(), None, "its commits come first");
+        review.fetched(&review.commits.clone(), Ok("start".into()));
+        assert_eq!(review.load_conflicts(), load);
+        assert_eq!(review.load_conflicts(), None, "asked already");
+        review.conflicts_loaded(&tips, None);
+        assert_eq!(review.load_conflicts(), None, "until it is retried");
+        review.retry_commits();
+        assert_eq!(review.load_conflicts(), load);
+        let files = BTreeSet::from(["a.rs".into()]);
+        review.conflicts_loaded(&tips, Some(files.clone()));
+        review.retry_commits();
+        assert_eq!(review.conflicting_files(), Some(&files));
+
+        let moved = Reviewable {
+            base_tip: "newer".into(),
+            ..conflicting.clone()
+        };
+        review.reopen(moved, "origin".into());
+        assert_eq!(review.conflicting_files(), None);
+        assert!(review.load_conflicts().is_some());
+        review.conflicts_loaded(&tips, Some(files));
+        assert_eq!(review.conflicting_files(), None, "of the older tip");
     }
 
     #[test]

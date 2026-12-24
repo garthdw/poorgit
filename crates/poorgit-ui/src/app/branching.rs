@@ -1547,13 +1547,12 @@ mod tests {
         alert_message, app_loading_reviews, app_on_branch, app_over_a_pull_requests_diff, app_with,
         app_with_branches, app_with_local_branches, app_with_pull_requests,
         app_with_reflog_and_tags, branch, changes, commit_render, commits_panel, confirm_title,
-        conflicts, deleting, discard, empty_snapshot, fetched_pull_request, file, files_read,
-        git_commit, hosted_remotes, key, labels_shown, load_reviews, log_render, menu_labels,
-        menu_title, merge_planned, mouse, pending_request, pick_upstream_option,
+        conflicts, deleting, discard, empty_snapshot, fetch_review_commits, fetched_pull_request,
+        file, files_read, git_commit, hosted_remotes, key, labels_shown, load_reviews, log_render,
+        menu_labels, menu_title, merge_planned, mouse, pending_request, pick_upstream_option,
         pull_requests_found, push_effect, queue_changed, queued, rebase_effect, rebase_planned,
-        render_into, render_request, rendered, review_commits, review_commits_fetched,
-        review_source, reviewable, shown_status, text_rows, topic_on_fork, tracking, tracking_on,
-        type_text,
+        render_into, render_request, rendered, review_commits_fetched, review_source, reviewable,
+        shown_status, text_rows, topic_on_fork, tracking, tracking_on, type_text,
     };
     use crate::app::{CommitsTab, Message, Mouse};
     use crate::status::Item;
@@ -2637,7 +2636,7 @@ mod tests {
         assert_eq!(
             load_reviews(&mut app, &[7, 6, 5]),
             [
-                Effect::Core(Command::FetchReviewCommits(review_commits(7))),
+                fetch_review_commits(7),
                 Effect::Core(Command::LoadReviewThreads(Box::new(reviewable(&app, 7))))
             ]
         );
@@ -2648,17 +2647,12 @@ mod tests {
         assert_eq!(render_into(&effects, PaneId::Main).source, review_source(7));
 
         // Only the commits of the one stopped at are fetched, once those under way are.
-        assert_eq!(
-            key(&mut app, "j").last(),
-            Some(&Effect::Core(Command::FetchReviewCommits(review_commits(
-                6
-            ))))
-        );
+        assert_eq!(key(&mut app, "j").last(), Some(&fetch_review_commits(6)));
         assert!(app.main.loading);
         assert_eq!(key(&mut app, "j"), []);
         assert_eq!(
             review_commits_fetched(&mut app, 6, Ok("start")),
-            [Effect::Core(Command::FetchReviewCommits(review_commits(5)))]
+            [fetch_review_commits(5)]
         );
         let effects = key(&mut app, "k");
         assert_eq!(

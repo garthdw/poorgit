@@ -3,7 +3,7 @@
 use std::cell::LazyCell;
 
 use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
-use poorgit_core::wording;
+use poorgit_core::{Review, wording};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::{Node, Row};
 use poorgit_git::{File, Head};
@@ -212,7 +212,8 @@ fn review_line(app: &App, review: &Reviewable) -> Line<'static> {
 }
 
 /// The files of a pull request, as those of a commit are drawn, after a mark for what the user has
-/// viewed: `✓`, on a dimmed line, or `●` where it has changed since.
+/// viewed: `✓`, on a dimmed line, or `●` where it has changed since. Those that conflict say so, as
+/// does a collapsed directory of any.
 fn review_file_lines(app: &App, files: &reviews::Files, height: usize) -> Vec<Line<'static>> {
     if !app.reviews.is_listed() {
         return vec![Line::styled("loading...", app.theme.default_text)];
@@ -257,6 +258,15 @@ fn review_file_lines(app: &App, files: &reviews::Files, height: usize) -> Vec<Li
             }
             .line();
             line.spans.insert(0, mark);
+            let stands_for_files = row.node.file.is_some() || files.tree.is_collapsed(row.node);
+            let conflicting = review.and_then(Review::conflicting_files);
+            if stands_for_files
+                && conflicting
+                    .is_some_and(|paths| row.node.files().any(|file| paths.contains(&file.path)))
+            {
+                let red = Style::new().fg(app.theme.palette.red);
+                line.spans.push(Span::styled(" conflicts", red));
+            }
             line
         })
         .collect()

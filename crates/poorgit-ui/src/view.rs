@@ -5,6 +5,7 @@ use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
+use poorgit_core::Review;
 use poorgit_filetree::{FileTree, StatusFilter};
 use poorgit_git::Credential;
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
@@ -1501,7 +1502,7 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
         let (icon, words, color) = branches::checks_presentation(checks, palette);
         (format!("{icon} {words}"), color)
     });
-    let conflicts = (selected.conflicts == Some(true)).then(|| ("Conflicts".into(), palette.red));
+    let conflicts = (selected.conflicts == Some(true)).then(|| (conflicts_label(app), palette.red));
     let auto_merge = (selected.auto_merge).then(|| ("Auto-merge".into(), palette.magenta));
     let mut status = Vec::new();
     for (label, color) in [checks, conflicts, auto_merge].into_iter().flatten() {
@@ -1527,6 +1528,21 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
         .chain([TextRow::default()])
         .chain(body)
         .collect()
+}
+
+/// Says that the selected pull request conflicts, and in which files once they are found.
+fn conflicts_label(app: &App) -> String {
+    const NAMED: usize = 3;
+    let files = app.reviews.review().and_then(Review::conflicting_files);
+    let Some(files) = files.filter(|files| !files.is_empty()) else {
+        return "Conflicts".into();
+    };
+    let named: Vec<_> = files.iter().take(NAMED).map(ToString::to_string).collect();
+    let more = match files.len() - named.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("Conflicts in {}{more}", named.join(", "))
 }
 
 /// The rows a thread is read in, at most `width` columns wide: each comment under who wrote it.
@@ -2051,6 +2067,7 @@ mod tests {
             based_on: None,
             stack: None,
             base: "base".into(),
+            base_tip: "tip".into(),
             head: "head".into(),
             conflicts: Some(false),
             auto_merge: false,
@@ -2136,6 +2153,61 @@ mod tests {
             rows[2].contains("contributor · +11 -22 · topic → main"),
             "{}",
             rows[2]
+        );
+        Ok(())
+    }
+
+    fn conflicting_tips() -> reviews::Commits {
+        reviews::Commits {
+            remote: "origin".into(),
+            base: "tip".into(),
+            head: "head".into(),
+        }
+    }
+
+    #[test]
+    fn marks_the_files_of_a_pull_request_that_conflict() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        app.reviews.loaded(
+            Some(Loaded {
+                remote: "origin".into(),
+                pull_requests: vec![Reviewable {
+                    conflicts: Some(true),
+                    ..reviewable()?
+                }],
+            }),
+            5,
+        );
+        let commits = reviews::Commits {
+            base: "base".into(),
+            ..conflicting_tips()
+        };
+        app.reviews.fetched(commits.clone(), Ok("start".into()));
+        app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
+        app.update(Message::Core(Event::ReviewFilesLoaded {
+            commits,
+            files: Ok(["a/one", "b/two"].map(|path| file(b"M ", path)).to_vec()),
+        }));
+        app.update(Message::Core(Event::ReviewConflictsLoaded {
+            tips: conflicting_tips(),
+            files: Ok(["b/two".into()].into()),
+        }));
+        let marked = |app: &App| -> Vec<String> {
+            let width = app.areas().panel(Panel::Branches).width;
+            let rows = screen(app).into_iter();
+            rows.map(|row| row.chars().take(width.into()).collect::<String>())
+                .filter(|row| row.contains(" conflicts"))
+                .map(|row| row.trim_matches(['│', '▐', ' ']).to_owned())
+                .collect()
+        };
+        assert_eq!(marked(&app), ["M two conflicts"], "not its open directory");
+        for name in ["j", "j", "j", "<enter>"] {
+            app.update(Message::Key(Key::parse(name).ok_or("a key")?));
+        }
+        assert_eq!(
+            marked(&app),
+            ["▶ b conflicts"],
+            "which stands for it closed"
         );
         Ok(())
     }
@@ -2444,6 +2516,25 @@ mod tests {
                 .any(|row| row.contains(" ✓ Passing · Conflicts · Auto-merge")),
             "{shown:#?}"
         );
+        let mut conflicting = |files: &[&str]| {
+            app.reviews.loaded(
+                Some(Loaded {
+                    remote: "origin".into(),
+                    pull_requests: app.reviews.list.items.clone(),
+                }),
+                5,
+            );
+            let files = files.iter().map(|&file| file.into()).collect();
+            app.reviews
+                .conflicts_loaded(&conflicting_tips(), Some(files));
+            screen(&app)
+        };
+        let shown = conflicting(&["a", "b"]);
+        let expected = " ✓ Passing · Conflicts in a, b · Auto-merge";
+        assert!(shown.iter().any(|row| row.contains(expected)), "{shown:#?}");
+        let shown = conflicting(&["a", "b", "c", "d", "e"]);
+        let expected = "Conflicts in a, b, c and 2 more";
+        assert!(shown.iter().any(|row| row.contains(expected)), "{shown:#?}");
         Ok(())
     }
 
