@@ -131,7 +131,7 @@ impl Repo {
                 let mut staged = tracked;
                 staged.retain(File::has_staged_changes);
                 if staged.is_empty() {
-                    bail!("There are no staged changes to discard");
+                    bail!("There are no staged changes");
                 }
                 losses.extend(self.operation_ended_by(ResetMode::Mixed));
                 losses.extend(loss(DiscardLoss::Uncommitted, paths(&staged)));

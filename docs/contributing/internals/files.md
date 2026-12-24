@@ -44,12 +44,13 @@ In a focused diff, the working tree's or a commit's, `e` opens the selected row'
 - Stash all changes and keep index (`i`): the staged changes are stashed, but stay in place too. Unstaged ones are only in the stash, and untracked files aren't stashed.
 - Stash all changes including untracked files (`U`). Ignored files and repositories inside this one stay.
 - Stash a snapshot of all changes, leaving them in place (`p`), which lazygit doesn't have: the same entry as `U` makes, but the index and working tree aren't touched. Git has no command for it, so `Repo::stash_push` adds the untracked files to what `git stash create` makes. As the changes are still there, popping it is for once they are discarded.
+- Stash staged changes (`s`) and stash unstaged changes (`u`). Untracked files stay. The staged ones are refused, leaving nothing in the stash, where they can't be told from the unstaged ones in a file. lazygit commits the staged changes while it stashes the unstaged ones, which moves the branch and runs hooks. `Repo::stash_unstaged` makes that commit with `git commit-tree` instead, as the entry's base, so nothing else sees it.
 
 Applying or popping an entry first asks about the ignored files that it would overwrite, as [merges](merges.md) do (`Repo::stash_losses`): the files the entry changed. git itself refuses to put its untracked files over others.
 
-Stashing ends in a hard reset, so it first asks about what that loses and the entry doesn't keep (`Repo::stash_push_losses`): a merge, cherry-pick or revert under way, which git ends without a word, edits to `assume-unchanged` files, and what has taken the place of a tracked file, such as an ignored directory. A snapshot resets nothing.
+Stashing ends in a hard reset, so it first asks about what that loses and the entry doesn't keep (`Repo::stash_push_losses`): a merge, cherry-pick or revert under way, which git ends without a word, edits to `assume-unchanged` files, and what has taken the place of a tracked file, such as an ignored directory. A snapshot resets nothing, nor does stashing the unstaged changes, and stashing the staged ones only resets the index.
 
-Its staged-only and unstaged-only stashes aren't ported. Unlike lazygit's, `s` is refused where only untracked files have changed, which git would stash nothing of.
+Unlike lazygit's, `s` is refused where only untracked files have changed, which git would stash nothing of.
 
 ## Discarding changes
 
