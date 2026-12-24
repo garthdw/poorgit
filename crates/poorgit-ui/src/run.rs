@@ -444,6 +444,19 @@ impl Runner {
         });
     }
 
+    /// Changes `state.yml` with `update`, if anything is remembered.
+    fn remember(&self, update: impl FnOnce(&mut AppState) + Send + 'static) {
+        let Some(path) = self.state_path.clone() else {
+            return;
+        };
+        let sender = self.sender.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = AppState::update(&path, update) {
+                send(&sender, Message::Notice(error_text(error)));
+            }
+        });
+    }
+
     fn run(&mut self, effect: Effect) {
         match effect {
             Effect::Core(command) => self.session.send(command),
@@ -532,16 +545,7 @@ impl Runner {
                 self.copy(path.display().to_string(), "File path".into());
             }
             Effect::RememberCommandLog { hidden } => {
-                let Some(path) = self.state_path.clone() else {
-                    return;
-                };
-                let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
-                    let updated = AppState::update(&path, |state| state.hide_command_log = hidden);
-                    if let Err(error) = updated {
-                        send(&sender, Message::Notice(error_text(error)));
-                    }
-                });
+                self.remember(move |state| state.hide_command_log = hidden);
             }
             // Run by the event loop, which can hand them the terminal or replace the repository.
             Effect::RunEditor(_) | Effect::OpenRepo { .. } => {}
@@ -554,25 +558,31 @@ impl Runner {
 /// repository lock meanwhile.
 async fn run_git_in_terminal(command: GitCommand, prompt_to_return: bool) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        println!("\n{}\n", format!("+ {}", command.display()).blue());
         command.log();
-        let status = command.std_command().status();
-        let succeeded = status.as_ref().is_ok_and(std::process::ExitStatus::success);
-        if prompt_to_return || !succeeded {
-            print!("\n{}", "Press enter to return to poorgit".green());
-            std::io::Write::flush(&mut stdout()).map_err(|error| error.to_string())?;
-            std::io::stdin()
-                .read_line(&mut String::new())
-                .map_err(|error| error.to_string())?;
-        }
-        match status {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!("{} failed: {status}", command.display())),
-            Err(error) => Err(format!("couldn't run {}: {error}", command.display())),
-        }
+        run_shown(&command.display(), command.std_command(), prompt_to_return).map_err(error_text)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Runs `command`, which is shown as `shown`, in the terminal, waiting for enter after it if
+/// `prompt_to_return` or it fails.
+fn run_shown(
+    shown: &str,
+    mut command: std::process::Command,
+    prompt_to_return: bool,
+) -> Result<()> {
+    println!("\n{}\n", format!("+ {shown}").blue());
+    let status = command.status();
+    let succeeded = status.as_ref().is_ok_and(std::process::ExitStatus::success);
+    if prompt_to_return || !succeeded {
+        print!("\n{}", "Press enter to return to poorgit".green());
+        std::io::Write::flush(&mut stdout())?;
+        std::io::stdin().read_line(&mut String::new())?;
+    }
+    let status = status.with_context(|| format!("couldn't run {shown}"))?;
+    anyhow::ensure!(status.success(), "{shown} failed: {status}");
+    Ok(())
 }
 
 /// Runs `job` on a thread that quitting doesn't wait for, as it does for tokio's blocking ones: for

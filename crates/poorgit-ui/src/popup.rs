@@ -568,6 +568,15 @@ impl Popup {
             then,
         }
     }
+
+    /// Asks for a line of text for `then`, starting as `initial`.
+    pub fn prompt(title: impl Into<String>, initial: &str, then: Prompted) -> Self {
+        Self::Prompt {
+            title: title.into(),
+            input: TextInput::new(initial, false),
+            then,
+        }
+    }
 }
 
 /// What confirming a `Popup::Confirm` goes on to do.

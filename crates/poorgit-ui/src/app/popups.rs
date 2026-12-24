@@ -257,11 +257,8 @@ impl App {
         initial: impl Into<String>,
         then: Prompted,
     ) {
-        self.popups.show(Popup::Prompt {
-            title: title.into(),
-            input: TextInput::new(&initial.into(), false),
-            then,
-        });
+        self.popups
+            .show(Popup::prompt(title, &initial.into(), then));
     }
 
     /// Opens `popup`, once the one in use, if any, is closed.

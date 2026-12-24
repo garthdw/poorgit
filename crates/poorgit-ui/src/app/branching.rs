@@ -33,7 +33,6 @@ use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Prompted, Purpose};
 use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening, Task};
-use crate::text_input::TextInput;
 
 const MOVE_COMMITS: &str = "Move commits to new branch";
 
@@ -537,11 +536,8 @@ impl App {
             "{} {branch}",
             choices::suggested_remote(&self.remotes.items)
         );
-        Popup::Prompt {
-            title: format!("{title} as '<remote> <branchname>'"),
-            input: TextInput::new(&suggested, false),
-            then,
-        }
+        let title = format!("{title} as '<remote> <branchname>'");
+        Popup::prompt(title, &suggested, then)
     }
 
     /// Pushes the branches selected in the local branches, or else the checked-out one, each on
