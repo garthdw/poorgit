@@ -5,7 +5,8 @@ use std::sync::Mutex;
 use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::{
-    Diverged, GitCommand, Head, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo, Stopper,
+    Credential, DiscardLoss, Diverged, GitCommand, Head, NewUpstream, PushTarget, Reconcile,
+    RemoteTip, Repo, Stopper, loses_more,
 };
 
 use crate::branches::{BranchDeletion, BranchFailure, check_deletion, delete_branches};
@@ -48,6 +49,8 @@ pub enum SyncFailure {
     Stopped,
     /// Deleting the local branches would lose what wasn't accepted.
     Deleting(BranchFailure),
+    /// A pull would lose these, and hasn't gone past fetching.
+    WouldLose(Vec<DiscardLoss>),
     /// A push would replace this.
     Rejected(RemoteTip),
     /// A pull has to be told how to bring the branch and its upstream together.
@@ -74,6 +77,8 @@ pub enum SyncOp {
         upstream: Option<NewUpstream>,
         /// As git's config says if not given.
         reconcile: Option<Reconcile>,
+        /// What it may lose.
+        accepted: Vec<DiscardLoss>,
     },
     Push {
         branch: String,
@@ -122,7 +127,7 @@ pub fn sync(
     op: &SyncOp,
     fetch_all: bool,
     stopper: &Stopper,
-    mut ask: impl FnMut(poorgit_git::Credential) -> Option<String>,
+    mut ask: impl FnMut(Credential) -> Option<String>,
 ) -> Result<(), SyncFailure> {
     // The repository is held only to make the command: a question for credentials can take as
     // long as the user does to answer, and refreshes would wait on it.
@@ -134,20 +139,46 @@ pub fn sync(
                 branch,
                 upstream,
                 reconcile,
+                accepted,
             } => {
                 if locked.head()? != Head::Branch(branch.clone()) {
                     return Err(SyncFailure::Failed(format!(
                         "Cannot pull '{branch}', as it is no longer checked out"
                     )));
                 }
-                match upstream {
+                let upstream = match upstream {
                     Some(upstream) if locked.has_commits()? => {
                         locked.set_upstream(None, upstream)?;
-                        locked.pull_command(None, *reconcile)
+                        None
                     }
                     // git gives no upstream to a branch without commits but by pulling.
-                    upstream => locked.pull_command(upstream.as_ref(), *reconcile),
+                    upstream => upstream.as_ref(),
+                };
+                let fetch = locked.fetch_to_pull_command(upstream);
+                let pull = locked.pull_command(upstream, *reconcile);
+                drop(locked);
+                let mut given = Vec::new();
+                fetch.run_stoppable(stopper, |credential| {
+                    let answer = ask(credential)?;
+                    given.retain(|(of, _)| *of != credential);
+                    given.push((credential, answer.clone()));
+                    Some(answer)
+                })?;
+                let losses = lock(repo).pull_losses(branch, *reconcile)?;
+                if loses_more(&losses, accepted) {
+                    return Err(SyncFailure::WouldLose(losses));
                 }
+                // The pull connects again, and is given the same answers, but for a token, which
+                // may work only once.
+                let printed = pull.run_stoppable(stopper, |credential| {
+                    let known = (given.iter())
+                        .position(|(of, _)| *of == credential && credential != Credential::Token);
+                    match known {
+                        Some(known) => Some(given.swap_remove(known).1),
+                        None => ask(credential),
+                    }
+                });
+                return Ok(lock(repo).pulled(printed)?);
             }
             SyncOp::Push {
                 branch,
@@ -192,11 +223,7 @@ pub fn sync(
             }
         }
     };
-    let printed = command.run_stoppable(stopper, ask);
-    if let SyncOp::Pull { .. } = op {
-        return Ok(lock(repo).pulled(printed)?);
-    }
-    printed?;
+    command.run_stoppable(stopper, ask)?;
     Ok(())
 }
 
@@ -205,7 +232,7 @@ pub fn sync(
 fn fast_forward(
     repo: &Mutex<Repo>,
     branches: &[String],
-    mut ask: impl FnMut(poorgit_git::Credential) -> Option<String>,
+    mut ask: impl FnMut(Credential) -> Option<String>,
 ) -> Result<(), SyncFailure> {
     let (plans, fetches) = {
         let repo = lock(repo);
@@ -297,6 +324,54 @@ mod tests {
 
         git(dir.path(), &["config", "tag.gpgSign", "false"])?;
         assert!(!created_in_terminal(&git_config, "Release")?);
+        Ok(())
+    }
+
+    #[test]
+    fn asks_before_a_pull_overwrites_an_ignored_file() -> Result<()> {
+        // Whether the branch has commits of its own, and what is pulled into it.
+        for (diverged, reconcile) in [
+            (false, None),
+            (true, Some(Reconcile::Merge)),
+            (true, Some(Reconcile::Rebase)),
+        ] {
+            let remote = repo_with_commits(1)?;
+            let dir = tempfile::tempdir()?;
+            let path = dir.path();
+            git(
+                path,
+                &["clone", "-q", &remote.path().to_string_lossy(), "."],
+            )?;
+            std::fs::write(remote.path().join("conf"), "theirs\n")?;
+            git(remote.path(), &["add", "conf"])?;
+            git(remote.path(), &["commit", "-q", "-m", "conf"])?;
+            if diverged {
+                git(path, &["commit", "-q", "--allow-empty", "-m", "mine"])?;
+            }
+            std::fs::write(path.join(".git/info/exclude"), "conf\n")?;
+            std::fs::write(path.join("conf"), "mine\n")?;
+            let repo = Mutex::new(Repo::open(path)?);
+            let pull = |reconcile, accepted: &[DiscardLoss]| {
+                let op = SyncOp::Pull {
+                    branch: "main".into(),
+                    upstream: None,
+                    reconcile,
+                    accepted: accepted.to_vec(),
+                };
+                sync(&repo, &op, false, &Stopper::default(), |_| None)
+            };
+            let losses = vec![DiscardLoss::Ignored(vec!["conf".into()])];
+            if diverged {
+                assert_eq!(pull(None, &[]), Err(SyncFailure::Diverged));
+            }
+            assert_eq!(
+                pull(reconcile, &[]),
+                Err(SyncFailure::WouldLose(losses.clone()))
+            );
+            assert_eq!(std::fs::read_to_string(path.join("conf"))?, "mine\n");
+            assert_eq!(pull(reconcile, &losses), Ok(()), "{reconcile:?}");
+            assert_eq!(std::fs::read_to_string(path.join("conf"))?, "theirs\n");
+        }
         Ok(())
     }
 

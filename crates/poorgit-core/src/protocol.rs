@@ -728,7 +728,9 @@ impl Event {
                 matches!(result, Err(failure) if failure.is_question())
             }
             Self::Synced { result, .. } => match result {
-                Err(SyncFailure::Rejected(_) | SyncFailure::Diverged) => true,
+                Err(
+                    SyncFailure::Rejected(_) | SyncFailure::Diverged | SyncFailure::WouldLose(_),
+                ) => true,
                 Err(SyncFailure::Deleting(failure)) => failure.is_question(),
                 Ok(()) | Err(SyncFailure::Failed(_) | SyncFailure::Stopped) => false,
             },

@@ -16,7 +16,7 @@ use poorgit_git::{
 use poorgit_core::choices::WorktreeBranch;
 use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
-    BranchDeletion, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
+    BranchDeletion, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp, SyncOp,
 };
 use poorgit_hosting::pull_request::{
     Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Stack, Thread,
@@ -625,6 +625,7 @@ impl Confirmed {
             | Confirmed::Stash { accepted, .. }
             | Confirmed::Checkout(Checkout { accepted, .. })
             | Confirmed::LosingRebase { accepted, .. }
+            | Confirmed::Do(Task::Sync(SyncOp::Pull { accepted, .. }))
             | Confirmed::DeleteBranches(BranchDeletion {
                 worktrees: LeftWorktrees::Remove { accepted, .. },
                 ..

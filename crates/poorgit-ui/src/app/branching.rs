@@ -60,7 +60,26 @@ impl App {
                 self.offer_to_reconcile(&branch);
             }
             (
-                Err(SyncFailure::Rejected(_) | SyncFailure::Deleting(_) | SyncFailure::Diverged),
+                Err(SyncFailure::WouldLose(accepted)),
+                SyncOp::Pull {
+                    branch,
+                    upstream,
+                    reconcile,
+                    ..
+                },
+            ) => self.confirm_losing(Confirmed::Do(Task::Sync(SyncOp::Pull {
+                branch,
+                upstream,
+                reconcile,
+                accepted,
+            }))),
+            (
+                Err(
+                    SyncFailure::Rejected(_)
+                    | SyncFailure::Deleting(_)
+                    | SyncFailure::Diverged
+                    | SyncFailure::WouldLose(_),
+                ),
                 _,
             ) => {}
             (Err(SyncFailure::Failed(error)), _) => self.alert(error),
@@ -259,6 +278,7 @@ impl App {
                 branch: name.to_owned(),
                 upstream: None,
                 reconcile: Some(reconcile),
+                accepted: Vec::new(),
             }))
         };
         self.open_menu(
@@ -582,6 +602,7 @@ impl App {
                     branch: name,
                     upstream: None,
                     reconcile: None,
+                    accepted: Vec::new(),
                 }));
             }
         }
@@ -2237,6 +2258,7 @@ mod tests {
             branch: "main".into(),
             upstream: None,
             reconcile: None,
+            accepted: Vec::new(),
         };
         let range = |ahead_of_b, up: bool| {
             let mut app = app_with_local_branches(vec![
@@ -2916,6 +2938,33 @@ mod tests {
     }
 
     #[test]
+    fn asks_before_a_pull_loses_anything() {
+        let mut app = app_with_branches();
+        let losses = vec![DiscardLoss::Ignored(vec![".env".into()])];
+        let pull = |accepted| SyncOp::Pull {
+            branch: "main".into(),
+            upstream: None,
+            reconcile: Some(Reconcile::Rebase),
+            accepted,
+        };
+        app.update(Message::Core(Event::Synced {
+            op: pull(Vec::new()),
+            result: Err(SyncFailure::WouldLose(losses.clone())),
+        }));
+        assert_eq!(confirm_title(&app), Some("Pull"));
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. })
+                if prompt.starts_with("Pulling discards the following for good.")
+                    && prompt.contains(".env"))
+        );
+        app.update(Message::PopupRead(1));
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Change(Change::Sync(pull(losses))))]
+        );
+    }
+
+    #[test]
     fn copies_from_one_list_at_a_time() {
         let mut app = commits_panel(2);
         key(&mut app, "C");
@@ -3265,6 +3314,7 @@ mod tests {
             branch: "topic".into(),
             upstream: None,
             reconcile: None,
+            accepted: Vec::new(),
         };
         assert_eq!(
             key(&mut app, "p"),
@@ -3309,7 +3359,8 @@ mod tests {
             [Effect::Core(Command::Change(Change::Sync(SyncOp::Pull {
                 branch: "topic".into(),
                 upstream: None,
-                reconcile: None
+                reconcile: None,
+                accepted: Vec::new(),
             })))]
         );
         assert_eq!(app.branch_operation("topic"), Some("Pulling"));

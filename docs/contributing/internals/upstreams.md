@@ -31,6 +31,12 @@ Whether an upstream that isn't stored, or one just entered, has moved on is know
 
 git is given upstreams by their full names, so that no tag is taken for one.
 
+## What a pull overwrites
+
+`git pull` overwrites ignored files in its way, as [merges](merges.md) do. What it writes is known only once it has fetched, so poorgit runs the fetch by itself (`Repo::fetch_to_pull_command`), finds what merging or rebasing onto `FETCH_HEAD` would lose (`Repo::pull_losses`), asks if there is anything, and then runs `git pull`. That contacts the remote a second time. Credentials typed for the fetch are given to the pull too, except a one-time token.
+
+Commits pushed between the two aren't looked at.
+
 ## Pulling a diverged branch
 
 With neither `pull.rebase` nor `pull.ff` set, git refuses to pull a branch that has diverged from its upstream. lazygit shows git's error. poorgit tells it by the error's text (`Diverged`), as git has no exit code for it, and offers to pull again with `--no-rebase` or `--rebase`. It asks each time rather than writing to git's config.

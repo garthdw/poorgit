@@ -298,6 +298,14 @@ impl Repo {
         self.ignored_losses(&self.in_the_way(&self.deleted(&staged)?)?)
     }
 
+    /// What replacing `HEAD` with a rebase of its own commits onto `base` would lose for good of the
+    /// ignored files in the way.
+    pub(crate) fn losses_rebasing(&self, base: &str) -> Result<Vec<DiscardLoss>> {
+        let mut written = self.deleted_between(base, "HEAD")?;
+        written.extend(self.deleted_since(Some(base))?);
+        self.ignored_losses(&self.in_the_way(&written)?)
+    }
+
     /// What applying `changes`, each from one commit to another, to `HEAD` would lose for good of
     /// the ignored files in the way. A conflict over a file that `HEAD` deleted writes it too.
     pub(crate) fn losses_applying(

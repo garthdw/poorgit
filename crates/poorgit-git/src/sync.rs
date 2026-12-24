@@ -251,6 +251,16 @@ impl Repo {
         GitCommand::new(&self.workdir, args)
     }
 
+    /// The fetch that a pull from `upstream`, as `pull_command` is given it, starts with, for
+    /// `pull_losses` to tell what the rest would write.
+    pub fn fetch_to_pull_command(&self, upstream: Option<&NewUpstream>) -> GitCommand {
+        let mut args = vec!["fetch"];
+        if let Some(upstream) = upstream {
+            args.extend([&*upstream.remote, &upstream.branch]);
+        }
+        GitCommand::new(&self.workdir, args)
+    }
+
     /// How a pull went, given what it printed: `Diverged` if it has to be told more. Fails too
     /// where it stashed changes itself, as `merge.autoStash` or `rebase.autoStash` has it do, and
     /// some were only staged: git puts back only the files on disk, so the rest is kept in the

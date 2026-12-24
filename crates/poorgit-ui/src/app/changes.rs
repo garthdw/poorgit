@@ -639,6 +639,7 @@ mod tests {
             branch: "topic".into(),
             upstream: None,
             reconcile,
+            accepted: Vec::new(),
         };
         for (chosen, reconcile) in [("m", Reconcile::Merge), ("r", Reconcile::Rebase)] {
             let mut app = app_on_branch(tracking(1, 1), false);
@@ -832,6 +833,7 @@ mod tests {
             branch: "main".into(),
             upstream: None,
             reconcile: None,
+            accepted: Vec::new(),
         };
         assert_eq!(
             key(&mut app, "p"),
