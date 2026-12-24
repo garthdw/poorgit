@@ -18,6 +18,7 @@ use poorgit_hosting::pull_request::Reviewable;
 use poorgit_renderer::{Consumers, Update};
 use ratatui::layout::{Direction, Rect};
 
+use super::comparing::between;
 use super::keys::ViewKey;
 use super::{
     Action, App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY, SENDING_COMMENT,
@@ -1149,6 +1150,11 @@ impl App {
     /// secondary pane, those that are shown and aren't being rendered already.
     pub(super) fn show_selected_diff(&mut self) -> Vec<Effect> {
         self.diff_width = self.areas().main.width;
+        if let Some((from, to)) = self.compared_range() {
+            let source = between(from, to);
+            let renderer = self.rendering_renderer();
+            return self.show_in_main(Some((BString::default(), Vec::new(), source)), renderer);
+        }
         match self.view(self.focused) {
             View::Commits | View::CommitFiles | View::Reflog | View::BranchCommits => {
                 return self.show_selected_commit();

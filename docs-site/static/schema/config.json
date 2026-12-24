@@ -1572,14 +1572,11 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "diffingMenu": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Compares two commits, branches or tags."
         },
         "diffingMenu-alt": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding"
         },
         "edit": {
           "$ref": "#/$defs/Keybinding"

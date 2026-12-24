@@ -451,9 +451,17 @@ impl Session {
                     head.and_then(|head| shared.diffs.order_uncommitted(&shared.git(), &head));
                 Event::UncommittedFilesOrdered(paths.map_err(error_text))
             }),
-            Command::LoadCommitFiles { id, hash } => self.shared.run(move |shared, repo| {
-                let result = repo
-                    .commit_files(&hash, shared.git().rename_similarity_threshold)
+            Command::FindCommit(name) => self.shared.run(move |_, repo| {
+                let result = repo.commit_named(&name).map_err(error_text);
+                Event::CommitNamed { name, result }
+            }),
+            Command::LoadCommitFiles { id, hash, since } => self.shared.run(move |shared, repo| {
+                let rename_threshold = shared.git().rename_similarity_threshold;
+                let changes = match &since {
+                    Some(since) => repo.changes_between(Some(since), &hash, rename_threshold),
+                    None => repo.commit_files(&hash, rename_threshold),
+                };
+                let result = changes
                     .and_then(|changes| repo.mark_generated(&hash, changes))
                     .map_err(error_text);
                 Event::CommitFilesLoaded { id, hash, result }
@@ -3998,11 +4006,36 @@ mod tests {
         session.send(Command::LoadCommitFiles {
             id: 2,
             hash: head.clone(),
+            since: None,
         });
         assert!(matches!(
             next(&mut events).await?,
             Event::CommitFilesLoaded { id: 2, hash, result: Ok(changes) }
                 if hash == head && changes.files.iter().any(|file| file.path == "file1")
+        ));
+
+        session.send(Command::FindCommit("HEAD~1".into()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CommitNamed { name, result: Ok(hash) } if name == "HEAD~1" && hash == parent
+        ));
+        session.send(Command::FindCommit("nope".into()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CommitNamed { result: Err(error), .. }
+                if error == "There is no commit called 'nope'"
+        ));
+
+        session.send(Command::LoadCommitFiles {
+            id: 3,
+            hash: parent.clone(),
+            since: Some(head.clone()),
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CommitFilesLoaded { id: 3, hash, result: Ok(changes) }
+                if hash == parent && changes.parent.as_ref() == Some(&head)
+                    && changes.files.iter().any(|file| file.short_status == *b"D ")
         ));
 
         for from in [Some(parent.clone()), None] {

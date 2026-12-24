@@ -28,7 +28,7 @@ use poorgit_hosting::pull_request::{
     StackMember, Thread, Verdict,
 };
 
-use crate::app::{Action, PatchToggle};
+use crate::app::{Action, Comparison, PatchToggle};
 use crate::consumers::ConsumersPopup;
 use crate::layout;
 use crate::list::{List, Listed};
@@ -399,6 +399,8 @@ pub enum Chosen {
     Refused(String),
     /// Switches to it.
     OpenRepository(RecentRepository),
+    /// Compares what is selected with this from now on, or no longer compares it.
+    CompareWith(Option<Comparison>),
     /// Cancels the change with this `SentChange::id`, called `name`.
     CancelChange {
         id: u64,
@@ -519,6 +521,8 @@ pub enum MessageAction {
 /// What confirming a `Popup::Prompt` does with the text typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompted {
+    /// Compares what is selected with the commit it names.
+    CompareWith,
     /// Runs it in the shell.
     ShellCommand,
     /// Creates a branch of that name at `base`, or at `HEAD`.

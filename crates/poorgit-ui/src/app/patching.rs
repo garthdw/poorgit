@@ -1,7 +1,7 @@
 //! The files of a commit, and the custom patch built from them.
 
 use poorgit_core::{
-    Change, Command, DiscardOp, PatchOp, RebaseOp, Source, TextToCopy, amended, choices,
+    Change, Command, DiffRange, DiscardOp, PatchOp, RebaseOp, Source, TextToCopy, amended, choices,
 };
 use poorgit_diff::{CustomPatch, FileLines, ToggledFile, selection};
 use poorgit_filetree::{FileTree, Node};
@@ -21,16 +21,26 @@ use crate::task::{PatchAction, Task};
 /// What to do with the files of a commit once they are read.
 #[derive(Debug)]
 pub(super) enum FilesFor {
-    /// Show them in this panel.
-    Open(Panel),
+    /// Show them in this panel, as those between the two commits compared or as the commit's own.
+    Open {
+        panel: Panel,
+        compared: Option<DiffRange>,
+    },
     /// Show them in place of those of the commit that has become this one.
     Reload,
 }
 
 impl App {
     pub(super) fn load_files(&mut self, hash: String, then: FilesFor) -> Effect {
+        let since = match &then {
+            FilesFor::Open {
+                compared: Some((since, _)),
+                ..
+            } => since.clone(),
+            FilesFor::Open { compared: None, .. } | FilesFor::Reload => None,
+        };
         let id = self.asked_files.ask(then);
-        Effect::Core(Command::LoadCommitFiles { id, hash })
+        Effect::Core(Command::LoadCommitFiles { id, hash, since })
     }
 
     pub(super) fn commit_files_loaded(
@@ -39,13 +49,15 @@ impl App {
         hash: String,
         result: Result<CommitChanges, String>,
     ) -> Vec<Effect> {
-        let panel = match self.asked_files.answered(id) {
-            Some(FilesFor::Open(panel)) => panel,
+        let (panel, compared) = match self.asked_files.answered(id) {
+            Some(FilesFor::Open { panel, compared }) => (panel, compared),
             Some(FilesFor::Reload) => return self.commit_files_reloaded(hash, result),
             None => return vec![],
         };
         let view = self.view(panel);
-        if self.selected_hash(view) != Some(&hash) {
+        if self.compared_range() != compared
+            || (compared.is_none() && self.selected_hash(view) != Some(&hash))
+        {
             return vec![];
         }
         match result {
@@ -60,7 +72,8 @@ impl App {
                     panel,
                     parent,
                     hash,
-                    can_rebase: view == View::Commits,
+                    can_rebase: view == View::Commits && compared.is_none(),
+                    compared: compared.is_some(),
                     branch: self.branch_worked_on().map(str::to_owned),
                     becomes: None,
                     files: tree,
@@ -533,8 +546,12 @@ impl App {
         let Some(hash) = self.selected_hash(self.view(panel)) else {
             return vec![];
         };
-        let hash = hash.to_owned();
-        vec![self.load_files(hash, FilesFor::Open(panel))]
+        let compared = self.compared_range();
+        let hash = match &compared {
+            Some((_, to)) => to.clone(),
+            None => hash.to_owned(),
+        };
+        vec![self.load_files(hash, FilesFor::Open { panel, compared })]
     }
 
     pub(super) fn close_files(&mut self) -> Vec<Effect> {
@@ -756,7 +773,11 @@ mod tests {
         let become_ = |app: &mut App, hash: &str| refresh_commits(app, &[hash], &amended);
         let reloads = |id, hash: &str| {
             let hash = hash.into();
-            Effect::Core(Command::LoadCommitFiles { id, hash })
+            Effect::Core(Command::LoadCommitFiles {
+                id,
+                hash,
+                since: None,
+            })
         };
         assert!(become_(&mut app, "new1").contains(&reloads(2, "new1")));
         assert!(become_(&mut app, "newer1").contains(&reloads(3, "newer1")));
@@ -1153,7 +1174,8 @@ mod tests {
             key(&mut app, "<enter>"),
             [Effect::Core(Command::LoadCommitFiles {
                 id: 1,
-                hash: "c1".into()
+                hash: "c1".into(),
+                since: None,
             })]
         );
         files_read(
@@ -1184,7 +1206,8 @@ mod tests {
             key(&mut app, "<enter>"),
             [Effect::Core(Command::LoadCommitFiles {
                 id: 1,
-                hash: stash.clone()
+                hash: stash.clone(),
+                since: None,
             })]
         );
         let effects = files_read(

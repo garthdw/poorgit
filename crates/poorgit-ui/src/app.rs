@@ -1,6 +1,7 @@
 mod branching;
 mod changes;
 mod committing;
+mod comparing;
 mod copying;
 mod files;
 mod keys;
@@ -36,6 +37,8 @@ use poorgit_hosting::pull_request::ReviewRequest;
 use poorgit_renderer::Update;
 use poorgit_term::Image;
 use ratatui::layout::{Position, Rect};
+
+pub use comparing::Comparison;
 
 use crate::autoscroll::Tick;
 use crate::branches::BranchColors;
@@ -130,6 +133,7 @@ impl View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Quit,
+    CompareOptions,
     /// Offers the repositories opened before, to switch to one.
     RecentRepositories,
     ShellCommand,
@@ -389,6 +393,7 @@ impl Action {
             Action::CommitInEditor => "Commit changes using git editor",
             Action::FindFixupBase => FIND_FIXUP_BASE,
             Action::Quit => "Quit",
+            Action::CompareOptions => "View diffing options",
             Action::RecentRepositories => "Switch to a recent repo",
             Action::ShellCommand => "Execute shell command",
             Action::Suspend => "Suspend the application",
@@ -798,6 +803,8 @@ pub struct CommitFiles {
     /// What it was amended to, whose files are being read.
     pub becomes: Option<String>,
     pub files: FileTree,
+    /// Whether they are those between two commits compared, rather than the commit's own.
+    pub compared: bool,
     /// As `CommitChanges` has them.
     pub versions: BTreeMap<BString, String>,
     pub list: ListState,
@@ -1000,6 +1007,10 @@ pub struct App {
     unmarked: Option<String>,
     /// The custom patch being built.
     pub patch: Option<CustomPatch>,
+    /// What the selected commit, branch or tag is compared with, if anything.
+    pub comparison: Option<Comparison>,
+    /// The comparison to start once the commit it is with is known.
+    asked_comparison: Option<Comparison>,
     pub files_tab: FilesTab,
     pub worktrees: Listed<Worktree>,
     pub submodules: Listed<Submodule>,
@@ -1124,6 +1135,8 @@ impl App {
             merge: None,
             unmarked: None,
             patch: None,
+            comparison: None,
+            asked_comparison: None,
             files_tab: FilesTab::Files,
             worktrees: Listed::default(),
             submodules: Listed::default(),
@@ -1494,6 +1507,9 @@ impl App {
             Message::Core(Event::CommitFilesLoaded { id, hash, result }) => {
                 return self.commit_files_loaded(id, hash, result);
             }
+            Message::Core(Event::CommitNamed { name, result }) => {
+                return self.commit_named(&name, result);
+            }
             Message::Core(Event::LinesCounted { diff, result }) => match result {
                 Ok(counts) => self.line_counts.counted(&diff, counts),
                 Err(error) => self.notice = Some(error),
@@ -1604,6 +1620,7 @@ impl App {
         let mut effects = self.show_selected_diff();
         let height = self.panel_height(Panel::Files);
         self.files_list.clamp(self.files.rows().len(), height);
+        effects.extend(self.comparison.as_ref().map(Comparison::find_commit));
         effects.extend(self.follow_amended_commit());
         effects.extend(self.follow_marked_base());
         effects.extend(self.go_to_awaited_match(View::Commits));
@@ -1676,6 +1693,7 @@ impl App {
         }
         match action {
             Action::Quit => return self.leave(Leaving::Quit),
+            Action::CompareOptions => self.open_compare_menu(),
             Action::RecentRepositories => return vec![Effect::FindRecentRepositories],
             Action::ShellCommand => self.ask("Shell command:", "", Prompted::ShellCommand),
             Action::Suspend => {
@@ -2308,6 +2326,8 @@ impl App {
 /// What stays on until it is reset, which the footer shows, as lazygit's modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
+    /// What is selected is compared with a commit.
+    Comparing,
     /// A custom patch is being built.
     Patch,
     /// A commit is marked as the base of the next rebase.

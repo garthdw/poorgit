@@ -72,6 +72,7 @@ impl App {
             (&universal.queue_menu, Action::QueueMenu),
             (&universal.start_search, Action::StartSearch),
             (&universal.create_patch_options_menu, Action::PatchOptions),
+            (&universal.diffing_menu, Action::CompareOptions),
             (&universal.return_, Action::Return),
             (&universal.option_menu, Action::KeybindingsMenu),
             (&universal.cycle_diff_renderers, Action::CycleDiffRenderers),
@@ -255,6 +256,7 @@ impl App {
         match self.view(self.focused) {
             view if view.is_subview() => Some("Exit subview"),
             _ => match self.mode() {
+                Some(Mode::Comparing) => Some("Exit diff mode"),
                 Some(Mode::Patch) => Some("Reset custom patch"),
                 Some(Mode::MarkedBase) => Some("Cancel marked base commit"),
                 Some(Mode::Copied) => Some("Reset copied commits"),
@@ -437,6 +439,11 @@ impl App {
                 let nodes = self.selected_nodes();
                 let files: Vec<&File> = nodes.iter().flat_map(|node| node.files()).collect();
                 self.nested().discard_refusal(&files)
+            }
+            Action::DiscardCommitFiles | Action::TogglePatchFile | Action::TogglePatchAll
+                if self.commit_files.as_ref()?.compared =>
+            {
+                Some("Not available for the files of a comparison")
             }
             Action::DiscardCommitFiles => {
                 let commit_files = self.commit_files.as_ref()?;

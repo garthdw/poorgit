@@ -1145,7 +1145,11 @@ impl CoreSession {
             }
             FfiCommand::LoadCommitFiles { hash } => {
                 lock(&self.state).want_files(FilesWanted::Commit(hash.clone()));
-                self.session.send(Command::LoadCommitFiles { id: 0, hash })
+                self.session.send(Command::LoadCommitFiles {
+                    id: 0,
+                    hash,
+                    since: None,
+                })
             }
             FfiCommand::CompareBranch { name } => {
                 lock(&self.state).want_files(FilesWanted::Branch(name.clone()));
@@ -1873,6 +1877,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::Undone { .. }
         | Event::TextRead { .. }
         | Event::FixupBaseFound(_)
+        | Event::CommitNamed { .. }
         | Event::RendererProbed { .. } => None,
         // `answer_event`'s own, and the events of the core's optional features, which it has when
         // another crate in the same build turns them on, though this one doesn't.

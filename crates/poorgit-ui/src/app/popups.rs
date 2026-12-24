@@ -15,7 +15,7 @@ use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewReq
 use super::branching::{new_branch_prompt, open_commits};
 use super::committing::{split_message, without_merge_prompt};
 use super::panes::{ELSEWHERE, agent_item};
-use super::{App, DELETING, Effect, FilesTab, SENDING_COMMENT, TerminalUser};
+use super::{App, Comparison, DELETING, Effect, FilesTab, SENDING_COMMENT, TerminalUser};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};
 use crate::list::List;
@@ -124,6 +124,7 @@ impl App {
     /// Acts on the text typed into a prompt.
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
         match then {
+            Prompted::CompareWith => self.compare_with(Some(Comparison::with(text.trim()))),
             Prompted::ShellCommand if text.trim().is_empty() => vec![],
             Prompted::ShellCommand => {
                 add_shell_command(&mut self.shell_commands, text);
@@ -640,6 +641,7 @@ impl App {
             Chosen::Do(task) => self.carry_out(task),
             Chosen::EditMessage { hash, then } => vec![self.load_message(hash, then)],
             Chosen::Refused(why) => self.refuse(why),
+            Chosen::CompareWith(comparison) => self.compare_with(comparison),
             Chosen::OpenRepository(repository) => self.leave(Leaving::Open(Opening {
                 path: repository.path,
                 going: Going::Elsewhere,

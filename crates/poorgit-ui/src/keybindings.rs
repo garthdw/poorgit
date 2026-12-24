@@ -152,6 +152,10 @@ pub struct UniversalKeys {
     pub create_rebase_options_menu: Keybinding,
     /// What to do with the custom patch.
     pub create_patch_options_menu: Keybinding,
+    /// Compares two commits, branches or tags.
+    pub diffing_menu: Keybinding,
+    #[serde(rename = "diffingMenu-alt")]
+    diffing_menu_alt: Keybinding,
     /// Filters or searches the focused list or diff.
     pub start_search: Keybinding,
     pub next_match: Keybinding,
@@ -244,6 +248,8 @@ impl UniversalKeys {
             prev_tab: keys(&["["]),
             create_rebase_options_menu: keys(&["m"]),
             create_patch_options_menu: keys(&["<ctrl+p>"]),
+            diffing_menu: keys(&["W"]),
+            diffing_menu_alt: keys(&["<ctrl+e>"]),
             start_search: keys(&["/"]),
             next_match: keys(&["n"]),
             prev_match: keys(&["N"]),
@@ -262,6 +268,7 @@ impl UniversalKeys {
     fn merge_legacy_alt_keys(&mut self) {
         merge(&mut self.quit, &self.quit_alt1);
         merge(&mut self.confirm_in_editor, &self.confirm_in_editor_alt);
+        merge(&mut self.diffing_menu, &self.diffing_menu_alt);
         merge(&mut self.prev_item, &self.prev_item_alt);
         merge(&mut self.next_item, &self.next_item_alt);
         merge(&mut self.goto_top, &self.goto_top_alt);
