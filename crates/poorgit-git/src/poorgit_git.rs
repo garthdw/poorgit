@@ -964,6 +964,12 @@ impl Repo {
     pub fn stash_tracked(&self, message: &str) -> Result<()> {
         // git does a hard reset once it has stashed them.
         self.check_overwrites_nothing("HEAD")?;
+        if self.operation_ended_by(ResetMode::Hard).is_some() {
+            bail!(
+                "stashing your changes would end what is under way. You need to finish or abort \
+                 it first."
+            );
+        }
         self.stash_push(StashKind::Tracked, message)
     }
 
@@ -983,10 +989,9 @@ impl Repo {
             let stashed: HashSet<&[u8]> = discard::nul_separated(&untracked).collect();
             overwritten.retain(|path| !stashed.contains(path.as_slice()));
         }
-        Ok(Vec::from_iter(discard::loss(
-            DiscardLoss::Overwritten,
-            &overwritten,
-        )))
+        let mut losses = Vec::from_iter(self.operation_ended_by(ResetMode::Hard));
+        losses.extend(discard::loss(DiscardLoss::Overwritten, &overwritten));
+        Ok(losses)
     }
 
     /// Stashes the changes `kind` takes, with `message` if there is one.
@@ -5351,6 +5356,31 @@ mod tests {
             assert_eq!(losses(kind)?, overwritten, "{kind:?}");
         }
         assert_eq!(losses(StashKind::Snapshot)?, [], "it resets nothing");
+        Ok(())
+    }
+
+    #[test]
+    fn stashing_asks_before_it_ends_a_merge() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        scratch.write("a", "one")?;
+        scratch.commit_all("one")?;
+        scratch.git(&["switch", "-q", "-c", "topic"])?;
+        scratch.write("b", "two")?;
+        scratch.commit_all("two")?;
+        scratch.git(&["switch", "-q", "main"])?;
+        scratch.git(&["merge", "-q", "--no-commit", "--no-ff", "topic"])?;
+        let repo = Repo::open(scratch.path())?;
+        let ends = [DiscardLoss::Operation(Operation::Merge)];
+        for kind in [
+            StashKind::Tracked,
+            StashKind::KeepIndex,
+            StashKind::IncludeUntracked,
+        ] {
+            assert_eq!(repo.stash_push_losses(kind)?, ends, "{kind:?}");
+        }
+        assert_eq!(repo.stash_push_losses(StashKind::Snapshot)?, []);
+        assert!(repo.stash_tracked("around something else").is_err());
+        assert_eq!(repo.operation(), Some(Operation::Merge));
         Ok(())
     }
 

@@ -166,7 +166,7 @@ impl Repo {
 
     /// What is under way that a reset ends, as git has it do for all but a rebase, which goes on
     /// from where it is reset to. git refuses a soft reset in a merge.
-    fn operation_ended_by(&self, mode: ResetMode) -> Option<DiscardLoss> {
+    pub(crate) fn operation_ended_by(&self, mode: ResetMode) -> Option<DiscardLoss> {
         let operation = self.operation()?;
         let goes_on = matches!(operation, Operation::Rebase | Operation::ApplyPatches)
             || (operation, mode) == (Operation::Merge, ResetMode::Soft);
