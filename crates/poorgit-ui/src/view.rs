@@ -34,14 +34,16 @@ use crate::emoji::emojize;
 use crate::icons::{self, FileKind};
 use crate::layout::{
     Panel, clear_of, inner, popup_of_rows, popup_rows, popup_text_area, popup_text_width,
-    popup_width, scroll_limit,
+    popup_width,
 };
 use crate::list::{List, ListState, StashEntry};
 use crate::markdown::{self, Look, TextRow};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::pictures::Fit;
-use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader, Written};
+use crate::popup::{
+    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, TextBox, ThreadReader, Written,
+};
 use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
@@ -50,6 +52,7 @@ use crate::text_input::TextInput;
 use crate::widgets::frame::{
     draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title, highlight_row,
 };
+use crate::widgets::message_box::MessageBox;
 use crate::widgets::scrolling_text::ScrollingText;
 use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
 use poorgit_core::wording;
@@ -258,26 +261,17 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
         Some(Popup::Confirm {
             title,
             prompt,
+            offset,
             then,
         }) => {
-            let width = popup_text_width(body);
-            let order = then.merge().map(|(pull_request, merge)| {
-                let room = popup_rows(body).saturating_sub(wrap(prompt, width).len());
-                merge_order(pull_request, merge, width, room)
-            });
-            let text: String = order
-                .iter()
-                .flatten()
-                .flat_map(|row| [row.as_str(), "\n"])
-                .chain([prompt.as_str()])
-                .collect();
-            draw_message(frame, app, title, &text, 0, body);
+            let text = confirmation_text(prompt, then, body);
+            MessageBox::new(title, &text).draw(frame, &app.theme, body, *offset);
         }
         Some(Popup::Alert {
             title,
             message,
             offset,
-        }) => draw_message(frame, app, title, message, *offset, body),
+        }) => MessageBox::new(title, message).draw(frame, &app.theme, body, *offset),
         Some(Popup::CommitMessage(popup)) => draw_commit_message(frame, app, popup, body),
         Some(Popup::TextBox(text_box)) => draw_text_box(frame, app, text_box, body),
         Some(Popup::Threads(reader)) => draw_threads(frame, app, reader, body),
@@ -297,6 +291,21 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
         Some(Popup::Menu(menu)) => draw_menu(frame, app, menu, body),
         None => {}
     }
+}
+
+/// The text of a confirmation over `body`: for a merge, which pull requests it merges come first.
+pub fn confirmation_text(prompt: &str, then: &Confirmed, body: Rect) -> String {
+    let width = popup_text_width(body);
+    let order = then.merge().map(|(pull_request, merge)| {
+        let room = popup_rows(body).saturating_sub(wrap(prompt, width).len());
+        merge_order(pull_request, merge, width, room)
+    });
+    order
+        .iter()
+        .flatten()
+        .flat_map(|row| [row.as_str(), "\n"])
+        .chain([prompt])
+        .collect()
 }
 
 /// How often lazygit's default `gui.spinner` turns.
@@ -2188,31 +2197,6 @@ fn draw_popup_lines(
     offset
 }
 
-/// Where a popup of `text` is drawn over `area`, and the lines it wraps to inside its border
-/// and margin.
-fn message_layout(area: Rect, text: &str) -> (Rect, Vec<String>) {
-    let lines = wrap(text, popup_text_width(area));
-    (popup_of_rows(area, lines.len()), lines)
-}
-
-/// The furthest a popup of `message` over `area` scrolls: to its last line at the bottom.
-pub fn message_scroll_limit(area: Rect, message: &str) -> usize {
-    let (popup, lines) = message_layout(area, message);
-    scroll_limit(popup, lines.len())
-}
-
-/// A question or an error, centred over `area` with its lines wrapped, from line `offset`.
-fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: usize, area: Rect) {
-    let (popup, lines) = message_layout(area, text);
-    let offset = offset.min(scroll_limit(popup, lines.len()));
-    let lines: Vec<Line> = lines.into_iter().skip(offset).map(Line::raw).collect();
-    draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
-    frame.render_widget(
-        Paragraph::new(lines).style(app.theme.default_text),
-        popup_text_area(popup),
-    );
-}
-
 /// lazygit's commit message panel: the summary, with its length and whether the hooks are
 /// skipped on its border, and the description below it.
 fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area: Rect) {
@@ -2623,8 +2607,11 @@ fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, pop
     if thread.is_resolved {
         title.push_str(" · resolved");
     }
-    draw_popup_frame(frame, popup, title, thread_border(app, thread));
-    thread_text(app, thread, offset, popup).draw(frame);
+    let border = thread_border(app, thread);
+    let text = thread_text(app, thread, offset, popup);
+    draw_popup_frame(frame, popup, title, border);
+    draw_scrollbar(frame, popup, text.rows.len(), text.offset, border);
+    text.draw(frame);
 }
 
 /// Tells which keys `does` something, if any.

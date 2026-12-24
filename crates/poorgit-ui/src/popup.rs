@@ -34,6 +34,8 @@ pub enum Popup {
     Confirm {
         title: String,
         prompt: String,
+        /// The first row shown, of a question too long for the popup.
+        offset: usize,
         then: Confirmed,
     },
     /// An error, such as what a failing hook printed, to read and close.

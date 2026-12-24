@@ -295,11 +295,6 @@ pub fn popup_of_rows(area: Rect, rows: usize) -> Rect {
     )
 }
 
-/// The first row shown of `rows` in `popup` once scrolled to the last one.
-pub fn scroll_limit(popup: Rect, rows: usize) -> usize {
-    rows.saturating_sub(popup.height.saturating_sub(2).into())
-}
-
 /// `popup` moved below or above `rows` of the screen if it covers any, where `area` has room.
 pub fn clear_of(popup: Rect, rows: &Range<u16>, area: Rect) -> Rect {
     let y = if popup.bottom() <= rows.start || rows.end <= popup.y {

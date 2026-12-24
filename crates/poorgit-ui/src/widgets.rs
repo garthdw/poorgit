@@ -2,4 +2,14 @@
 //! panel can use them.
 
 pub mod frame;
+pub mod message_box;
 pub mod scrolling_text;
+
+/// What a key does to a popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Confirmed,
+    Closed,
+    /// It stays open, whether or not the key changed what it shows.
+    Stays,
+}
