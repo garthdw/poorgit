@@ -46,6 +46,16 @@ struct DiffView: View {
             if let counts = model.diffLineCounts {
                 LineCountsView(counts: counts)
             }
+            if model.changedFiles?.generatedPaths.isEmpty == false {
+                Toggle("Show Generated", isOn: Binding(
+                    get: { model.showsGenerated },
+                    set: { model.showGenerated($0) }
+                ))
+                .toggleStyle(.checkbox)
+                .fixedSize()
+                .controlSize(.small)
+                .help("Show the changes to generated files, such as lockfiles")
+            }
             if !model.renderers.isEmpty {
                 Picker("Renderer", selection: Binding(
                     get: { model.renderer },

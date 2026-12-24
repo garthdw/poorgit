@@ -34,7 +34,7 @@ Uncommitted changes don't wait: they are in the order that `OrderUncommittedFile
 A `DiffRequest` between commits with `hides_generated` leaves those files out. The session finds them (`Diffs::hidden_in`), gives git the paths of the others, and writes a notice of those left out above the diff, as it does a log's header. The text of `hides_generated` ends the notice's first line, as only the frontend knows its keys. The files of the last range are kept, so moving through them reads them once.
 
 - **A commit in the commits panel** (`Source::Commit`) isn't covered, as moving through commits would look for the files of each.
-- **The desktop app** shows every file, as it has no way to show those left out yet.
+- **The desktop app** has a Show Generated checkbox above the diff, which goes back to off for the next commit, branch or pull request (`PoorgitModel.showsGenerated`). Going to a comment on a generated file turns it on, as the diff has no row for it otherwise.
 - **`<ctrl+g>`** in the TUI keeps the range whose generated files are shown (`App::generated_shown`), so another starts with them left out.
 
 ## Checking out

@@ -221,6 +221,53 @@ struct PoorgitModelTests {
         #expect(model.diffLineCounts == nil)
     }
 
+    @Test func generatedFilesAreLeftOutUntilAskedForAndForTheNextCommit() async throws {
+        let folder = try repository(files: ["a": "one\n", "Cargo.lock": "locked\n"])
+        try git(["add", "."], in: folder)
+        try git(["commit", "--quiet", "--message", "Add a"], in: folder)
+        let model = try await opened(folder)
+        model.useRenderer(nil)
+        let commit = try #require(model.snapshot?.commits.first)
+        model.selectCommit(commit: commit)
+        try await wait { model.diffDone && model.changedFiles != nil && model.diffLineCounts?.added == 1 }
+        #expect(model.changedFiles?.generatedPaths == ["Cargo.lock"])
+        #expect(model.text.contains("Generated files not shown"))
+        #expect(model.text.contains("one"))
+        #expect(!model.text.contains("locked"))
+
+        model.showGenerated(true)
+        try await wait { model.diffDone && model.diffLineCounts?.added == 2 }
+        #expect(model.text.contains("locked"))
+        #expect(!model.text.contains("Generated files not shown"))
+
+        model.selectChange(path: Data("Cargo.lock".utf8))
+        model.showGenerated(false)
+        try await wait { model.diffDone }
+        #expect(!model.text.contains("locked"))
+        #expect(model.selectedChange == Data("Cargo.lock".utf8))
+        #expect(model.diffLineCounts == nil)
+
+        model.showGenerated(true)
+        model.selectCommit(commit: commit)
+        #expect(!model.showsGenerated)
+    }
+
+    @Test func goingToACommentOnAGeneratedFileShowsIt() async throws {
+        let folder = try repository(files: ["a": "one\n", "Cargo.lock": "locked\n"])
+        try git(["add", "."], in: folder)
+        try git(["commit", "--quiet", "--message", "Add a"], in: folder)
+        let model = try await opened(folder)
+        model.useRenderer(nil)
+        model.selectCommit(commit: try #require(model.snapshot?.commits.first))
+        try await wait { model.diffDone && model.changedFiles != nil }
+
+        model.goTo(thread: thread(on: "a"))
+        #expect(!model.showsGenerated)
+        model.goTo(thread: thread(on: "Cargo.lock"))
+        #expect(model.showsGenerated)
+        try await wait { model.diffDone && model.text.contains("locked") }
+    }
+
     @Test func aLongDiffIsRedrawnAsFarAsItWasRead() async throws {
         let lines = String(repeating: "line\n", count: 1000)
         let folder = try repository(files: ["a": lines])
@@ -245,6 +292,10 @@ private extension PoorgitModel {
 
 private extension DiffRow {
     var text: String { lines.map { String($0.text.characters) }.joined() }
+}
+
+private func thread(on path: String) -> FfiThread {
+    FfiThread(id: path, path: path, place: "\(path) R1", state: .open, isOutdated: false, code: [], comments: [])
 }
 
 @MainActor

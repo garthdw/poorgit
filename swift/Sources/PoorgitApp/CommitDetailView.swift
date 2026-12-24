@@ -242,6 +242,12 @@ struct CommitFilesView: View {
                     .truncationMode(.head)
             }
             Spacer(minLength: 0)
+            if row.isGenerated {
+                Text("generated")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
             if let counts = row.lineCounts {
                 LineCountsView(counts: counts)
             }
