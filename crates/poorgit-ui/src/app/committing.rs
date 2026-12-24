@@ -444,7 +444,7 @@ impl App {
         .filter(|hash| is_followed && *hash != shown.hash);
         let shown = self.commit_files.as_mut()?;
         shown.becomes.clone_from(&becomes);
-        Some(self.load_files(becomes?, FilesFor::Reload))
+        Some(self.load_files(becomes?, FilesFor::Reload { since: None }))
     }
 
     /// lazygit's reword: the selected commit's message to edit in the commit message popup, or

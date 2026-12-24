@@ -156,6 +156,7 @@ mod tests {
             rows: 40,
             context: 3,
             ignore_whitespace: false,
+            rename_threshold: 50,
             in_order: false,
             hides_generated: None,
         };

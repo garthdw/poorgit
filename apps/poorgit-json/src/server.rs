@@ -45,6 +45,7 @@ pub struct Server {
     can_order_files: bool,
     context: u32,
     ignore_whitespace: bool,
+    rename_threshold: u32,
     /// The calls waiting for the pull requests to be listed.
     listing: Vec<Value>,
     pull_requests: Option<Loaded>,
@@ -102,6 +103,7 @@ impl Server {
             can_order_files: settings.git.file_orderer().is_some(),
             context: settings.git.diff_context_size,
             ignore_whitespace: settings.git.ignore_whitespace_in_diff_view,
+            rename_threshold: settings.git.rename_similarity_threshold,
             session: Session::open(repo, settings, FetchTimes::default(), on_event),
             listing: Vec::new(),
             pull_requests: None,
@@ -215,6 +217,7 @@ impl Server {
             rows: 40,
             context: self.context,
             ignore_whitespace: self.ignore_whitespace,
+            rename_threshold: self.rename_threshold,
             in_order,
             hides_generated: None,
         };
@@ -265,6 +268,7 @@ impl Server {
                         Command::CountLines(CountedDiff {
                             range,
                             ignore_whitespace: self.ignore_whitespace,
+                            rename_threshold: self.rename_threshold,
                             hides_generated: false,
                         })
                     });

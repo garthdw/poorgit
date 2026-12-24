@@ -1232,6 +1232,7 @@ impl App {
             rows: section.height.max(1),
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
+            rename_threshold: self.config.git.rename_similarity_threshold,
             in_order: false,
             hides_generated: None,
         };
@@ -1267,12 +1268,12 @@ impl App {
         self.show_selected_diff()
     }
 
-    /// The command that gives the session the diff's context and whitespace settings, for the
-    /// patches it builds.
+    /// The command that gives the session the settings of diffs, for what it reads itself.
     fn diff_options(&self) -> Effect {
         Effect::Core(Command::SetDiffOptions {
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
+            rename_threshold: self.config.git.rename_similarity_threshold,
         })
     }
 
@@ -1339,6 +1340,7 @@ impl App {
             rows: section.height.max(1),
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
+            rename_threshold: self.config.git.rename_similarity_threshold,
             in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
             hides_generated,
         };
@@ -1373,6 +1375,33 @@ impl App {
         git.diff_context_size = git.diff_context_size.saturating_add_signed(by);
         let toast = format!("Changed diff context size to {}", git.diff_context_size);
         let mut effects = vec![self.toast(toast, status::Kind::Toast), self.diff_options()];
+        effects.extend(self.show_selected_diff());
+        effects
+    }
+
+    /// As lazygit's `RenameSimilarityThresholdController`, but the files are read again wherever
+    /// focus is, for them to agree with the setting once they are shown.
+    pub(super) fn change_rename_threshold(&mut self, by: i32) -> Vec<Effect> {
+        if self.patch.is_some() {
+            return self.refuse(
+                "The rename similarity threshold can't change while you build a custom patch, as a \
+                 rename in it could become two files",
+            );
+        }
+        let git = &mut self.config.git;
+        let threshold = git.rename_similarity_threshold.saturating_add_signed(by);
+        git.rename_similarity_threshold = threshold.clamp(5, 100);
+        let toast = format!(
+            "Changed rename similarity threshold to {}%",
+            git.rename_similarity_threshold
+        );
+        let mut effects = vec![
+            self.toast(toast, status::Kind::Toast),
+            self.diff_options(),
+            Effect::Core(Command::Refresh),
+        ];
+        effects.extend(self.reload_commit_files());
+        effects.extend(self.reviews.list_files_again().map(Effect::Core));
         effects.extend(self.show_selected_diff());
         effects
     }
@@ -3638,6 +3667,7 @@ diff --git a/file1 b/file1
                 effects.contains(&Effect::Core(Command::SetDiffOptions {
                     context: u32::try_from(context).unwrap_or(u32::MAX),
                     ignore_whitespace: false,
+                    rename_threshold: 50,
                 })),
                 "{effects:?}"
             );
@@ -3665,6 +3695,29 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn changes_how_alike_files_are_for_a_rename() {
+        let mut app = focused_on(text_rows(&changed_lines(3, &[5])), true);
+        let effects = key(&mut app, ")");
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("Changed rename similarity threshold to 55%")
+        );
+        assert!(effects.contains(&Effect::Core(Command::SetDiffOptions {
+            context: 3,
+            ignore_whitespace: false,
+            rename_threshold: 55,
+        })));
+        assert!(effects.contains(&Effect::Core(Command::Refresh)));
+        assert_eq!(render_into(&effects, PaneId::Main).rename_threshold, 55);
+        for (pressed, limit) in [(")", 100), ("(", 5)] {
+            for _ in 0..30 {
+                key(&mut app, pressed);
+            }
+            assert_eq!(app.config.git.rename_similarity_threshold, limit);
+        }
+    }
+
+    #[test]
     fn ignores_whitespace_and_shows_it_again() {
         let mut app = focused_on(text_rows(&changed_lines(3, &[5])), true);
         let effects = key(&mut app, "<c-w>");
@@ -3672,6 +3725,7 @@ diff --git a/file1 b/file1
         assert!(effects.contains(&Effect::Core(Command::SetDiffOptions {
             context: 3,
             ignore_whitespace: true,
+            rename_threshold: 50,
         })));
         assert!(render_into(&effects, PaneId::Main).ignore_whitespace);
         key(&mut app, "<c-w>");
@@ -3956,6 +4010,7 @@ diff --git a/file1 b/file1
         let counted_diff = |request: &DiffRequest| CountedDiff {
             range: ("start".to_owned().into(), review_commits(7).head),
             ignore_whitespace: request.ignore_whitespace,
+            rename_threshold: request.rename_threshold,
             hides_generated: request.hides_generated.is_some(),
         };
         let diff = counted_diff(&request);

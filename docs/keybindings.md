@@ -61,6 +61,8 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `\` | Cycle diff renderers (reverse) |
 | `}` | Increase diff context size |
 | `{` | Decrease diff context size |
+| `)` | Increase rename similarity threshold |
+| `(` | Decrease rename similarity threshold |
 | `<ctrl+w>` | Toggle whitespace |
 | `<ctrl+g>` | Show or hide generated files |
 | `+` | Next screen mode (normal/half/fullscreen) |

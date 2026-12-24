@@ -1583,9 +1583,7 @@
           "$ref": "#/$defs/Keybinding"
         },
         "decreaseRenameSimilarityThreshold": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding"
         },
         "diffingMenu": {
           "$ref": "#/$defs/Keybinding",
@@ -1639,9 +1637,7 @@
           "$ref": "#/$defs/Keybinding"
         },
         "increaseRenameSimilarityThreshold": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding"
         },
         "jumpToBlock": {
           "description": "The side panels' keys, top to bottom.",

@@ -993,6 +993,7 @@ pub struct CoreSession {
     listener: Arc<dyn SessionListener>,
     diff_context: u32,
     ignore_whitespace: bool,
+    rename_threshold: u32,
     renderers: Vec<String>,
     can_order_files: bool,
 }
@@ -1091,6 +1092,7 @@ impl CoreSession {
         )));
         let diff_context = settings.git.diff_context_size;
         let ignore_whitespace = settings.git.ignore_whitespace_in_diff_view;
+        let rename_threshold = settings.git.rename_similarity_threshold;
         let renderers = settings.git.diff_renderers.iter();
         let renderers = renderers
             .map(|renderer| renderer.display_name().to_owned())
@@ -1125,6 +1127,7 @@ impl CoreSession {
             listener,
             diff_context,
             ignore_whitespace,
+            rename_threshold,
             renderers,
             can_order_files,
         }))
@@ -1424,6 +1427,7 @@ impl CoreSession {
             rows,
             context: self.diff_context,
             ignore_whitespace: self.ignore_whitespace,
+            rename_threshold: self.rename_threshold,
             in_order,
             hides_generated: view.hides_generated,
         };

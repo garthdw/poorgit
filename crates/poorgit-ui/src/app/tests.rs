@@ -1786,6 +1786,32 @@ fn enters_a_submodule_and_escapes_back_to_its_parent() {
 }
 
 #[test]
+fn reads_the_files_shown_of_a_commit_again_once_renames_are_told_otherwise() {
+    let mut app = commit_files_app();
+    let effects = key(&mut app, "(");
+    let load = effects.iter().find_map(|effect| match effect {
+        Effect::Core(Command::LoadCommitFiles { hash, since, .. }) => Some((hash.clone(), since)),
+        _ => None,
+    });
+    assert_eq!(load, Some(("c1".to_owned(), &None)));
+    let renamed = Ok(changes(
+        "c2",
+        vec![file(b"D ", "old"), file(b"A ", "renamed")],
+    ));
+    files_read(&mut app, "c1", renamed);
+    let shown = app
+        .commit_files
+        .as_ref()
+        .map(|shown| shown.files.root().files().count());
+    assert_eq!(shown, Some(2));
+
+    app.patch = Some(CustomPatch::new("c1".into(), true));
+    assert_eq!(key(&mut app, "("), []);
+    assert!(app.notice.is_some());
+    assert_eq!(app.config.git.rename_similarity_threshold, 45);
+}
+
+#[test]
 fn edits_the_config_from_anywhere() {
     let mut app = app_with_worktrees();
     assert_eq!(key(&mut app, "<alt+shift+c>"), [Effect::EditConfig]);

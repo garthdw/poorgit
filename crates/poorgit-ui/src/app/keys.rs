@@ -95,6 +95,14 @@ impl App {
                 Action::ChangeContext(-1),
             ),
             (
+                &universal.increase_rename_similarity_threshold,
+                Action::ChangeRenameThreshold(5),
+            ),
+            (
+                &universal.decrease_rename_similarity_threshold,
+                Action::ChangeRenameThreshold(-5),
+            ),
+            (
                 &universal.toggle_whitespace_in_diff_view,
                 Action::ToggleWhitespace,
             ),

@@ -191,6 +191,7 @@ pub enum Action {
     CycleDiffRenderersReverse,
     /// Adds `by` lines of context to the diff, or takes them away if negative.
     ChangeContext(i32),
+    ChangeRenameThreshold(i32),
     ToggleWhitespace,
     ToggleGenerated,
     NextScreenMode,
@@ -464,6 +465,8 @@ impl Action {
             Action::CycleDiffRenderersReverse => "Cycle diff renderers (reverse)",
             Action::ChangeContext(by) if by > 0 => "Increase diff context size",
             Action::ChangeContext(_) => "Decrease diff context size",
+            Action::ChangeRenameThreshold(by) if by > 0 => "Increase rename similarity threshold",
+            Action::ChangeRenameThreshold(_) => "Decrease rename similarity threshold",
             Action::ToggleWhitespace => "Toggle whitespace",
             Action::ToggleGenerated => "Show or hide generated files",
             Action::NextScreenMode => "Next screen mode (normal/half/fullscreen)",
@@ -1852,6 +1855,7 @@ impl App {
             Action::Return => return self.leave_selection(),
             Action::CycleDiffRenderers => return self.cycle_renderers(1),
             Action::ChangeContext(by) => return self.change_context(by),
+            Action::ChangeRenameThreshold(by) => return self.change_rename_threshold(by),
             Action::ToggleWhitespace => return self.toggle_whitespace(),
             Action::ToggleGenerated => return self.toggle_generated(),
             Action::NextScreenMode | Action::PrevScreenMode => {

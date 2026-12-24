@@ -2229,6 +2229,7 @@ mod tests {
             diff: CountedDiff {
                 range: (Some("start".into()), "head".into()),
                 ignore_whitespace: false,
+                rename_threshold: 50,
                 hides_generated: true,
             },
             result: Ok([("a", 1, 2), ("b", 10, 20)]
