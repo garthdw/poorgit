@@ -51,11 +51,13 @@ pub fn change_stash(
     accepted: &[DiscardLoss],
     started: impl FnOnce(),
 ) -> Result<Vec<DiscardLoss>> {
-    if let StashOp::Apply(hash) | StashOp::Pop(hash) = op {
-        let losses = repo.stash_losses(repo.stash_index(hash)?)?;
-        if loses_more(&losses, accepted) {
-            return Ok(losses);
-        }
+    let losses = match op {
+        StashOp::Push { kind, .. } => repo.stash_push_losses(*kind)?,
+        StashOp::Apply(hash) | StashOp::Pop(hash) => repo.stash_losses(repo.stash_index(hash)?)?,
+        StashOp::Drop(_) | StashOp::Rename { .. } => Vec::new(),
+    };
+    if loses_more(&losses, accepted) {
+        return Ok(losses);
     }
     started();
     match op {

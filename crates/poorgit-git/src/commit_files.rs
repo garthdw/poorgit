@@ -249,6 +249,10 @@ impl Repo {
     pub(crate) fn losses_stashing(&self, written: Vec<Written>) -> Result<Vec<DiscardLoss>> {
         let mut losses = self.losses_writing(written)?;
         losses.extend(self.staged_losses()?);
+        // git does a hard reset once it has stashed changes.
+        if self.has_changes_to_tracked_files()? {
+            losses.extend(loss(DiscardLoss::Overwritten, self.hidden_edits()?));
+        }
         Ok(losses)
     }
 
@@ -287,13 +291,28 @@ impl Repo {
         self.ignored_losses(&self.in_the_way(&written)?)
     }
 
+    /// What taking the index and working tree back to commit `to`, as `git reset --merge` does, would
+    /// lose for good of the ignored files in the way.
+    pub(crate) fn losses_restoring(&self, to: &str) -> Result<Vec<DiscardLoss>> {
+        let staged = [&["diff", "--cached"], &DELETED[..], &[to, "--"]].concat();
+        self.ignored_losses(&self.in_the_way(&self.deleted(&staged)?)?)
+    }
+
     /// What applying `changes`, each from one commit to another, to `HEAD` would lose for good of
     /// the ignored files in the way. A conflict over a file that `HEAD` deleted writes it too.
     pub(crate) fn losses_applying(
         &self,
         changes: impl IntoIterator<Item = (String, String)>,
     ) -> Result<Vec<DiscardLoss>> {
-        let mut written = Vec::new();
+        self.losses_applying_to(changes, Vec::new())
+    }
+
+    /// As `losses_applying`, with what else is `written`.
+    pub(crate) fn losses_applying_to(
+        &self,
+        changes: impl IntoIterator<Item = (String, String)>,
+        mut written: Vec<Written>,
+    ) -> Result<Vec<DiscardLoss>> {
         for (from, to) in changes {
             // Backwards, for what `to` has where there is a submodule.
             let diff = ["diff-tree", "-r", "--diff-filter=M"];

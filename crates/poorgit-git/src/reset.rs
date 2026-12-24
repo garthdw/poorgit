@@ -258,7 +258,12 @@ impl Repo {
         let untracked = self.git_on_paths(&["ls-files", "-z", "--others", "--"], &places)?;
         let untracked: Vec<BString> = nul_separated(&untracked).map(BString::from).collect();
         let mut overwritten = self.changed_from(to, &untracked)?;
-        // git overwrites changes to these without showing them.
+        overwritten.extend(self.hidden_edits()?);
+        Ok(overwritten.into_iter().collect())
+    }
+
+    /// The assume-unchanged files that are edited, which git overwrites without showing it.
+    pub(crate) fn hidden_edits(&self) -> Result<BTreeSet<BString>> {
         let index = self.repo.index_or_empty()?;
         let mut hidden = Vec::new();
         for entry in index.entries() {
@@ -267,8 +272,14 @@ impl Repo {
                 hidden.push(path.to_owned());
             }
         }
-        overwritten.extend(self.changed_from("HEAD", &hidden)?);
-        Ok(overwritten.into_iter().collect())
+        self.changed_from("HEAD", &hidden)
+    }
+
+    /// What a hard reset to `to` would lose for good besides the changes that git shows, as
+    /// `overwritten_by_reset`.
+    pub(crate) fn hard_reset_losses(&self, to: &str) -> Result<Vec<DiscardLoss>> {
+        let overwritten = self.overwritten_by_reset(to)?;
+        Ok(Vec::from_iter(loss(DiscardLoss::Overwritten, &overwritten)))
     }
 
     /// Fails where a hard reset to `to` would lose what stashing the changes doesn't save.

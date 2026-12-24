@@ -55,6 +55,23 @@ impl Repo {
         todos.ok().flatten().unwrap_or_default()
     }
 
+    /// The todos of the cherry-pick or revert under way that `step` goes on to.
+    pub(crate) fn sequencer_todos_left(&self, step: OperationStep) -> Result<Vec<Todo>> {
+        let mut todos = self.sequencer_todos();
+        let is_done =
+            step == OperationStep::Skip || self.sequencer_todo_state()? != TodoState::NotStarted;
+        if is_done && !todos.is_empty() {
+            todos.remove(0);
+        }
+        Ok(todos)
+    }
+
+    /// The commit that the cherry-pick or revert of several commits under way started from.
+    pub(crate) fn sequencer_head(&self) -> Option<String> {
+        let path = self.repo.git_dir().join("sequencer").join("head");
+        Some(std::fs::read_to_string(path).ok()?.trim().to_owned())
+    }
+
     fn sequencer_todo_path(&self) -> PathBuf {
         self.repo.git_dir().join("sequencer").join("todo")
     }

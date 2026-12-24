@@ -631,6 +631,69 @@ impl Repo {
         command
     }
 
+    /// What `step` of `operation` would lose for good. To abort or skip, git resets the working tree
+    /// over ignored files, and for a rebase over all else that is in the way. To go on, it writes
+    /// the files of the commits left, over ignored ones too.
+    pub fn step_losses(
+        &self,
+        operation: Operation,
+        step: OperationStep,
+    ) -> Result<Vec<DiscardLoss>> {
+        if !self.has_commits()? {
+            return Ok(Vec::new());
+        }
+        let mut losses = match (operation, step) {
+            (_, OperationStep::Continue) => Vec::new(),
+            (Operation::Rebase, OperationStep::Skip) => self.hard_reset_losses("HEAD")?,
+            (Operation::Rebase, OperationStep::Abort) => match self.rebase_orig_head() {
+                Some(from) => self.hard_reset_losses(&from)?,
+                None => Vec::new(),
+            },
+            (Operation::ApplyPatches, OperationStep::Abort) => {
+                self.losses_restoring("ORIG_HEAD")?
+            }
+            (Operation::CherryPick | Operation::Revert, OperationStep::Abort) => {
+                let from = self.sequencer_head();
+                self.losses_restoring(from.as_deref().unwrap_or("HEAD"))?
+            }
+            _ => self.losses_restoring("HEAD")?,
+        };
+        let left = match (operation, step) {
+            (_, OperationStep::Abort) => Vec::new(),
+            (Operation::Rebase, _) => {
+                read_todos(&self.rebase_todo_path(), self.comment_char())?.unwrap_or_default()
+            }
+            (Operation::CherryPick | Operation::Revert, _) => self.sequencer_todos_left(step)?,
+            _ => Vec::new(),
+        };
+        let (mut picked, mut reverted) = (Vec::new(), Vec::new());
+        for todo in left.into_iter().filter(|todo| !todo.commit.is_empty()) {
+            match todo.command {
+                TodoCommand::Pick
+                | TodoCommand::Edit
+                | TodoCommand::Reword
+                | TodoCommand::Fixup
+                | TodoCommand::Squash
+                | TodoCommand::Merge => picked.push(todo.commit),
+                TodoCommand::Revert => reverted.push(todo.commit),
+                _ => {}
+            }
+        }
+        losses.extend(self.losses_replaying(&picked, false)?);
+        losses.extend(self.losses_replaying(&reverted, true)?);
+        Ok(losses)
+    }
+
+    /// The commit that the rebase under way started from.
+    fn rebase_orig_head(&self) -> Option<String> {
+        ["rebase-merge", "rebase-apply"]
+            .into_iter()
+            .find_map(|dir| {
+                let path = self.repo.git_dir().join(dir).join("orig-head");
+                Some(std::fs::read_to_string(path).ok()?.trim().to_owned())
+            })
+    }
+
     /// What is under way, as lazygit's `GetWorkingTreeState` finds it.
     pub fn operation(&self) -> Option<Operation> {
         let git_dir = self.repo.git_dir();

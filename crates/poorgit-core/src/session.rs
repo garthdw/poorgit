@@ -33,7 +33,7 @@ use crate::protocol::{Change, Command, Event, OnEvent};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests;
 use crate::queue::{Branches, Queue, Running};
-use crate::rebase::{self, RebaseOp, Runner};
+use crate::rebase::{self, RebaseFailure, RebaseOp, Runner};
 #[cfg(feature = "consumers")]
 use crate::render;
 use crate::render::{DiffLook, Diffs};
@@ -833,7 +833,15 @@ impl Shared {
                         run_in_terminal: &|command| self.run_in_terminal(command),
                         commit: &|op| self.commit(repo, op),
                     };
-                    runner.rebase(run, &accepted, started)
+                    let result = runner.rebase(run, &accepted, started);
+                    if let (
+                        Some(RebaseOp::Resume { steps, .. }),
+                        Err(RebaseFailure::WouldLose(_) | RebaseFailure::Failed(_)),
+                    ) = (resumed, &result)
+                    {
+                        lock(&self.workflow).not_resumed(steps);
+                    }
+                    result
                 });
                 Event::Rebased { op, result }
             }

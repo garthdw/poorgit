@@ -1035,6 +1035,13 @@ fn losing_popup(then: Confirmed) -> Popup {
                 | RebaseOp::Revert(_)),
             ..
         } => (op.action(), "This discards the following for good."),
+        Confirmed::LosingRebase {
+            op:
+                op @ (RebaseOp::Step(..)
+                | RebaseOp::StageAndContinue { .. }
+                | RebaseOp::DiscardAndAbort { .. }),
+            ..
+        } => (op.action(), "This discards the following for good."),
         Confirmed::LosingRebase { op, .. } if !matches!(op, RebaseOp::DiscardFromCommit { .. }) => {
             (op.action(), "Rebasing discards the following for good.")
         }

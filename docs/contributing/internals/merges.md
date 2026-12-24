@@ -9,7 +9,7 @@ weight: 80
 
 poorgit starts these as lazygit does; continuing, skipping, aborting and resolving them is [conflicts.md](conflicts.md)'s. Each runs through `run_to_conflicts`, so one that stops for conflicts opens the conflicts menu, and they all run in English with `GIT_EDITOR=true`, keeping the messages git suggests.
 
-Merges, cherry-picks and reverts overwrite ignored files in their way without a word, and unlike a checkout, git can't be told not to: `git merge --no-overwrite-ignore` counts only for a fast-forward. So poorgit first finds the files that the changes applied write, and asks about the ignored ones among them (`Repo::merge_losses`, `cherry_pick_losses`, `revert_losses`). For a merge those are the changes since the merge base, so a file that only the checked-out branch stopped tracking isn't asked about. A file that git would put elsewhere, as its directory was renamed, isn't foreseen.
+Merges, cherry-picks and reverts overwrite ignored files in their way without a word, and unlike a checkout, git can't be told not to: `git merge --no-overwrite-ignore` counts only for a fast-forward. So poorgit first finds the files that the changes applied write, and asks about the ignored ones among them (`Repo::merge_losses`, `cherry_pick_losses`, `revert_losses`). For a merge those are the changes since the merge base, so a file that only the checked-out branch stopped tracking isn't asked about. A file that git would put elsewhere, as its directory was renamed, is found by merging the two without a working tree (`Repo::written_elsewhere`), which needs git 2.38; cherry-picks and reverts don't foresee it.
 
 ## Merging
 
