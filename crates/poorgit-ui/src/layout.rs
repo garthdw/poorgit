@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use poorgit_config::{EnlargedSideViewLocation, MainPanelSplitMode, ScreenMode};
-use ratatui::layout::{Constraint, Direction, Rect};
+use ratatui::layout::{Constraint, Direction, Margin, Rect};
 use ratatui::widgets::Block;
 
 /// lazygit's thresholds for squashing the side panels, at its default five.
@@ -273,6 +273,11 @@ pub fn popup_text_width(area: Rect) -> usize {
     popup_width(area).saturating_sub(4).into()
 }
 
+/// The area for text in a popup or pane at `area`, inside its border and margin.
+pub fn popup_text_area(area: Rect) -> Rect {
+    inner(area).inner(Margin::new(1, 0))
+}
+
 /// The rows a popup over `area` has at most, inside its border.
 pub fn popup_rows(area: Rect) -> usize {
     area.height.saturating_sub(2).into()
@@ -288,11 +293,6 @@ pub fn popup_of_rows(area: Rect, rows: usize) -> Rect {
         Constraint::Length(popup_width(area)),
         Constraint::Length(height),
     )
-}
-
-/// The first row shown of `rows` in `popup` once scrolled to the last one.
-pub fn scroll_limit(popup: Rect, rows: usize) -> usize {
-    rows.saturating_sub(popup.height.saturating_sub(2).into())
 }
 
 /// `popup` moved below or above `rows` of the screen if it covers any, where `area` has room.

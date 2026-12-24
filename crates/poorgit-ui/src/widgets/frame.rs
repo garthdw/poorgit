@@ -1,0 +1,146 @@
+//! The border of a panel or popup, and what is drawn on it.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+
+use crate::layout::inner;
+
+/// Clears `area` and draws a popup's border and title there.
+pub fn draw_popup_frame(
+    frame: &mut Frame,
+    area: Rect,
+    title: impl Into<Line<'static>>,
+    border: Style,
+) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    draw_title(frame, area, title.into(), border);
+}
+
+/// Draws `title` on `area`'s top border as gocui does: after a line, and cut a column short of
+/// the corner so that a line is left before it.
+pub fn draw_title(frame: &mut Frame, area: Rect, title: Line<'static>, border: Style) {
+    if area.width < 4 || area.height == 0 {
+        return;
+    }
+    let mut spans = vec![Span::raw("─")];
+    spans.extend(title.spans);
+    let row = Rect::new(area.x + 1, area.y, area.width - 3, 1);
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(border), row);
+}
+
+/// Draws `subtitle` on `area`'s top border as gocui's `drawSubtitle` does: five columns short of
+/// the corner, over the end of a title too long for both.
+pub fn draw_subtitle<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    subtitle: impl Into<Line<'a>>,
+    border: Style,
+) {
+    let subtitle = subtitle.into();
+    let width = u16::try_from(subtitle.width()).unwrap_or(u16::MAX);
+    // gocui's `x1 - 5 - width`, `x1` being the corner's column.
+    let Some(start) = area.right().checked_sub(6 + width).filter(|&x| x >= area.x) else {
+        return;
+    };
+    let row = Rect::new(start, area.y, width, 1);
+    frame.render_widget(Paragraph::new(subtitle).style(border), row);
+}
+
+/// gocui's list footer, such as `1 of 7`, on `area`'s bottom border, ending a column short of the
+/// corner; on a squashed panel's only row, that is over its title.
+pub fn draw_list_footer(frame: &mut Frame, area: Rect, footer: &str, border: Style) {
+    let width = u16::try_from(Span::raw(footer).width()).unwrap_or(u16::MAX);
+    let Some(x) = area
+        .right()
+        .checked_sub(width.saturating_add(2))
+        .filter(|&x| x >= area.x)
+    else {
+        return;
+    };
+    let row = Rect::new(x, area.bottom().saturating_sub(1), width, 1);
+    frame.render_widget(Paragraph::new(footer).style(border), row);
+}
+
+/// gocui's `calcScrollbar`: where the thumb starts in a scroll area `area` rows tall, and how
+/// tall it is, for a view `page` rows tall at `position` in `list` rows.
+fn scrollbar(list: usize, page: usize, position: usize, area: usize) -> (usize, usize) {
+    let height = if page >= list {
+        area
+    } else {
+        (page as f64 / list as f64 * area as f64) as usize
+    };
+    let max_position = list.saturating_sub(page);
+    if max_position == 0 {
+        return (0, height);
+    }
+    if position >= max_position {
+        return (area.saturating_sub(height), height);
+    }
+    // Ceil, over a range a row short, so that the thumb reaches the end only at the end.
+    let range = area.saturating_sub(height + 1) as f64;
+    let start = (position as f64 / max_position as f64 * range).ceil() as usize;
+    (start, height)
+}
+
+/// gocui's scrollbar: `▐` on the rows of `area`'s right border that show where in `content` rows
+/// a view scrolled to `offset` is.
+pub fn draw_scrollbar(frame: &mut Frame, area: Rect, content: usize, offset: usize, border: Style) {
+    let inner = inner(area);
+    let height = usize::from(inner.height);
+    if height < 2 || height >= content {
+        return;
+    }
+    let (start, size) = scrollbar(content, height, offset, height - 1);
+    let x = area.right().saturating_sub(1);
+    // As gocui's, the thumb takes a row more than its height.
+    for row in (start..=start + size).take_while(|&row| row < height) {
+        let Ok(row) = u16::try_from(row) else {
+            break;
+        };
+        if let Some(cell) = frame.buffer_mut().cell_mut((x, inner.y + row)) {
+            cell.set_symbol("▐").set_style(border);
+        }
+    }
+}
+
+/// Draws row `row` of `area` in `style`, if it has that many.
+pub fn highlight_row(frame: &mut Frame, area: Rect, row: usize, style: Style) {
+    if let Some(line) = area.rows().nth(row) {
+        frame.buffer_mut().set_style(line, style);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn places_the_scrollbar_as_gocui_does() {
+        // gocui's `TestCalcScrollbar`: (list, page, position, scroll area) → (start, height).
+        let cases = [
+            ((5, 10, 0, 20), (0, 20)),
+            ((10, 10, 0, 20), (0, 20)),
+            ((10, 5, 0, 20), (0, 10)),
+            ((10, 5, 5, 20), (10, 10)),
+            ((15, 5, 5, 21), (7, 7)),
+            ((15, 5, 10, 21), (14, 7)),
+            ((15, 5, 1, 21), (2, 7)),
+            ((15, 5, 9, 21), (12, 7)),
+        ];
+        for ((list, page, position, area), expected) in cases {
+            assert_eq!(
+                scrollbar(list, page, position, area),
+                expected,
+                "{list} {page} {position} {area}"
+            );
+        }
+    }
+}

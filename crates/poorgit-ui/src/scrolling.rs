@@ -2,6 +2,41 @@
 
 use std::ops::Range;
 
+use crate::keybindings::{Key, UniversalKeys};
+
+#[derive(Debug, Clone, Copy)]
+pub enum Scroll {
+    Up(usize),
+    Down(usize),
+}
+
+impl Scroll {
+    /// What `key` does to text that is only read, in a view `page` rows tall.
+    pub fn by_key(keys: &UniversalKeys, key: &Key, page: usize) -> Option<Self> {
+        [
+            (&keys.prev_item, Self::Up(1)),
+            (&keys.next_item, Self::Down(1)),
+            (&keys.prev_page, Self::Up(page)),
+            (&keys.next_page, Self::Down(page)),
+            (&keys.goto_top, Self::Up(usize::MAX)),
+            (&keys.goto_bottom, Self::Down(usize::MAX)),
+        ]
+        .into_iter()
+        .find(|(binding, _)| binding.contains(key))
+        .map(|(_, scroll)| scroll)
+    }
+
+    /// Where a view `page` tall of `len` rows scrolls to from `offset`, which may be past the end
+    /// of a view that has grown since.
+    pub fn apply(self, offset: usize, page: usize, len: usize) -> usize {
+        let last = len.saturating_sub(page);
+        match self {
+            Self::Up(rows) => offset.min(last).saturating_sub(rows),
+            Self::Down(rows) => offset.saturating_add(rows).min(last),
+        }
+    }
+}
+
 /// The offset that brings `rows` of a view `page` tall into it from `offset`, its start first.
 pub fn scroll_into_view(offset: usize, page: usize, rows: Range<usize>) -> usize {
     if rows.start < offset {

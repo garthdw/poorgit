@@ -24,9 +24,11 @@ mod run;
 mod scrolling;
 mod search;
 mod status;
+mod text;
 mod text_input;
 mod theme;
 mod view;
+mod widgets;
 
 pub use keybindings::Keybindings;
 pub use run::run;

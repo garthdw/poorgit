@@ -33,18 +33,29 @@ use crate::consumers::{self, ConsumersPopup, Item};
 use crate::emoji::emojize;
 use crate::icons::{self, FileKind};
 use crate::layout::{
-    Panel, clear_of, inner, popup_of_rows, popup_rows, popup_text_width, popup_width, scroll_limit,
+    Panel, clear_of, inner, popup_of_rows, popup_rows, popup_text_area, popup_text_width,
+    popup_width,
 };
 use crate::list::{List, ListState, StashEntry};
 use crate::markdown::{self, Look, TextRow};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::pictures::Fit;
-use crate::popup::{Chosen, CommitMessage, Menu, MenuItem, Popup, TextBox, ThreadReader, Written};
+use crate::popup::{
+    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, TextBox, ThreadReader, Written,
+};
 use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
+use crate::text::{expand_tabs, scrolled, wrap};
 use crate::text_input::TextInput;
+use crate::widgets::frame::{
+    draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title, highlight_row,
+};
+use crate::widgets::message_box::MessageBox;
+use crate::widgets::popup_list::{PopupList, draw_list};
+use crate::widgets::scrolling_text::ScrollingText;
+use crate::widgets::text_field::{draw_prompt, draw_text_input, draw_wrapped_input};
 use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
 use poorgit_core::wording;
 
@@ -252,31 +263,22 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
         Some(Popup::Confirm {
             title,
             prompt,
+            offset,
             then,
         }) => {
-            let width = popup_text_width(body);
-            let order = then.merge().map(|(pull_request, merge)| {
-                let room = popup_rows(body).saturating_sub(wrap(prompt, width).len());
-                merge_order(pull_request, merge, width, room)
-            });
-            let text: String = order
-                .iter()
-                .flatten()
-                .flat_map(|row| [row.as_str(), "\n"])
-                .chain([prompt.as_str()])
-                .collect();
-            draw_message(frame, app, title, &text, 0, body);
+            let text = confirmation_text(prompt, then, body);
+            MessageBox::new(title, &text).draw(frame, &app.theme, body, *offset);
         }
         Some(Popup::Alert {
             title,
             message,
             offset,
-        }) => draw_message(frame, app, title, message, *offset, body),
+        }) => MessageBox::new(title, message).draw(frame, &app.theme, body, *offset),
         Some(Popup::CommitMessage(popup)) => draw_commit_message(frame, app, popup, body),
         Some(Popup::TextBox(text_box)) => draw_text_box(frame, app, text_box, body),
         Some(Popup::Threads(reader)) => draw_threads(frame, app, reader, body),
         Some(Popup::Prompt { title, input, .. }) => {
-            draw_prompt(frame, app, title, input, false, body);
+            draw_prompt(frame, &app.theme, title, input, body);
         }
         Some(Popup::Credential { credential, input }) => {
             let title = match credential {
@@ -286,11 +288,28 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
                 Credential::Pin => "Enter PIN for SSH key",
                 Credential::Token => "Enter Token for SSH key",
             };
-            draw_prompt(frame, app, title, input, credential.is_secret(), body);
+            let masked = credential.is_secret().then(|| TextInput::masked(input));
+            let input = masked.as_ref().unwrap_or(input);
+            draw_prompt(frame, &app.theme, title, input, body);
         }
         Some(Popup::Menu(menu)) => draw_menu(frame, app, menu, body),
         None => {}
     }
+}
+
+/// The text of a confirmation over `body`: for a merge, which pull requests it merges come first.
+pub fn confirmation_text(prompt: &str, then: &Confirmed, body: Rect) -> String {
+    let width = popup_text_width(body);
+    let order = then.merge().map(|(pull_request, merge)| {
+        let room = popup_rows(body).saturating_sub(wrap(prompt, width).len());
+        merge_order(pull_request, merge, width, room)
+    });
+    order
+        .iter()
+        .flatten()
+        .flat_map(|row| [row.as_str(), "\n"])
+        .chain([prompt])
+        .collect()
 }
 
 /// How often lazygit's default `gui.spinner` turns.
@@ -645,7 +664,7 @@ fn draw_search_prompt(frame: &mut Frame, app: &App, prompt: &SearchPrompt, area:
         Layout::horizontal([Constraint::Length(8), Constraint::Fill(1)]).areas(area);
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(prefix, cyan), label);
-    draw_text_input(frame, app, &prompt.input, input, true);
+    draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
 }
 
 /// Highlights the `marks` in `text`, which `area` shows from column `left`: what was found, in
@@ -707,23 +726,6 @@ fn panel_block(border: Style, height: u16) -> Block<'static> {
         Block::bordered().border_type(BorderType::Rounded)
     };
     block.border_style(border)
-}
-
-/// Clears `area` and draws a popup's border and title there.
-fn draw_popup_frame(frame: &mut Frame, area: Rect, title: impl Into<Line<'static>>, border: Style) {
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(border);
-    frame.render_widget(Clear, area);
-    frame.render_widget(block, area);
-    draw_title(frame, area, title.into(), border);
-}
-
-/// Draws row `row` of `area` in `style`, if it has that many.
-fn highlight_row(frame: &mut Frame, area: Rect, row: usize, style: Style) {
-    if let Some(line) = area.rows().nth(row) {
-        frame.buffer_mut().set_style(line, style);
-    }
 }
 
 /// As `highlight_row`, keeping some of the background the renderer gave the text in `text`, so
@@ -791,46 +793,6 @@ fn select_text_cells(cells: &mut [Cell], style: Style, selection: Color, blend: 
     }
 }
 
-/// Draws `subtitle` on `area`'s top border as gocui's `drawSubtitle` does: five columns short of
-/// the corner, over the end of a title too long for both.
-fn draw_subtitle<'a>(frame: &mut Frame, area: Rect, subtitle: impl Into<Line<'a>>, border: Style) {
-    let subtitle = subtitle.into();
-    let width = u16::try_from(subtitle.width()).unwrap_or(u16::MAX);
-    // gocui's `x1 - 5 - width`, `x1` being the corner's column.
-    let Some(start) = area.right().checked_sub(6 + width).filter(|&x| x >= area.x) else {
-        return;
-    };
-    let row = Rect::new(start, area.y, width, 1);
-    frame.render_widget(Paragraph::new(subtitle).style(border), row);
-}
-
-/// Draws `title` on `area`'s top border as gocui does: after a line, and cut a column short of
-/// the corner so that a line is left before it.
-fn draw_title(frame: &mut Frame, area: Rect, title: Line<'static>, border: Style) {
-    if area.width < 4 || area.height == 0 {
-        return;
-    }
-    let mut spans = vec![Span::raw("─")];
-    spans.extend(title.spans);
-    let row = Rect::new(area.x + 1, area.y, area.width - 3, 1);
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(border), row);
-}
-
-/// gocui's list footer, such as `1 of 7`, on `area`'s bottom border, ending a column short of the
-/// corner; on a squashed panel's only row, that is over its title.
-fn draw_list_footer(frame: &mut Frame, area: Rect, footer: &str, border: Style) {
-    let width = u16::try_from(Span::raw(footer).width()).unwrap_or(u16::MAX);
-    let Some(x) = area
-        .right()
-        .checked_sub(width.saturating_add(2))
-        .filter(|&x| x >= area.x)
-    else {
-        return;
-    };
-    let row = Rect::new(x, area.bottom().saturating_sub(1), width, 1);
-    frame.render_widget(Paragraph::new(footer).style(border), row);
-}
-
 /// Says how to leave a view opened in a panel, on the start of `area`'s bottom border, if there is
 /// room beside the list's footer of `footer` columns.
 fn draw_go_back(frame: &mut Frame, app: &App, area: Rect, footer: usize, border: Style) {
@@ -845,48 +807,6 @@ fn draw_go_back(frame: &mut Frame, app: &App, area: Rect, footer: usize, border:
     }
     let row = Rect::new(area.x + 2, area.bottom() - 1, width, 1);
     frame.render_widget(Paragraph::new(hint).style(border), row);
-}
-
-/// gocui's `calcScrollbar`: where the thumb starts in a scroll area `area` rows tall, and how
-/// tall it is, for a view `page` rows tall at `position` in `list` rows.
-fn scrollbar(list: usize, page: usize, position: usize, area: usize) -> (usize, usize) {
-    let height = if page >= list {
-        area
-    } else {
-        (page as f64 / list as f64 * area as f64) as usize
-    };
-    let max_position = list.saturating_sub(page);
-    if max_position == 0 {
-        return (0, height);
-    }
-    if position >= max_position {
-        return (area.saturating_sub(height), height);
-    }
-    // Ceil, over a range a row short, so that the thumb reaches the end only at the end.
-    let range = area.saturating_sub(height + 1) as f64;
-    let start = (position as f64 / max_position as f64 * range).ceil() as usize;
-    (start, height)
-}
-
-/// gocui's scrollbar: `▐` on the rows of `area`'s right border that show where in `content` rows
-/// a view scrolled to `offset` is.
-fn draw_scrollbar(frame: &mut Frame, area: Rect, content: usize, offset: usize, border: Style) {
-    let inner = inner(area);
-    let height = usize::from(inner.height);
-    if height < 2 || height >= content {
-        return;
-    }
-    let (start, size) = scrollbar(content, height, offset, height - 1);
-    let x = area.right().saturating_sub(1);
-    // As gocui's, the thumb takes a row more than its height.
-    for row in (start..=start + size).take_while(|&row| row < height) {
-        let Ok(row) = u16::try_from(row) else {
-            break;
-        };
-        if let Some(cell) = frame.buffer_mut().cell_mut((x, inner.y + row)) {
-            cell.set_symbol("▐").set_style(border);
-        }
-    }
 }
 
 /// The scrollbar of a diff pane, or of the merge view in it.
@@ -1735,7 +1655,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         let text = review_page_text(app, area);
         frame.render_widget(block, area);
         let offset = text.offset;
-        draw_text(frame, text);
+        text.draw(frame);
         if app.review_page() == Some(Tab::Comments) && app.main_focused {
             let selected = review_item_rows(app, app.reviews.item_index());
             for row in selected.start.max(offset)..selected.end.min(offset + height) {
@@ -1941,25 +1861,6 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
     }
 }
 
-/// `line` with each tab as the spaces to the next tab stop, every `tab_width` columns, as gocui
-/// lays one out; ratatui would draw none.
-pub fn expand_tabs(line: &str, tab_width: u16) -> String {
-    let tab_width = usize::from(tab_width.max(1));
-    let mut expanded = String::with_capacity(line.len());
-    let mut column = 0;
-    for character in line.chars() {
-        if character == '\t' {
-            let spaces = tab_width - column % tab_width;
-            expanded.extend(std::iter::repeat_n(' ', spaces));
-            column += spaces;
-        } else {
-            expanded.push(character);
-            column += unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
-        }
-    }
-    expanded
-}
-
 /// The gutter's mark for a thread: a dot on the row it ends on, a bar on the others.
 fn thread_mark(app: &App, mark: Option<Mark>) -> Line<'static> {
     let Some(Mark { is_end, state }) = mark else {
@@ -2057,7 +1958,8 @@ fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Re
     );
     draw_popup_frame(frame, popup_area, title, app.theme.active_border);
     let selected = popup.prompt_rows() + popup.selected;
-    draw_popup_lines(frame, app, popup_area, lines, selected);
+    let border = app.theme.active_border;
+    draw_list(frame, &app.theme, popup_area, lines, selected, border);
 }
 
 /// lazygit's menu: each item's key, if it has one, in cyan before its label, and the selected
@@ -2070,26 +1972,13 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         .filter_map(|item| Some(Span::raw(item.keys.first()?.to_string()).width()))
         .max();
     let key_column = key_width.map_or(0, |width| width + 1);
-    // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
-    let headed = !menu.items.filter().is_some_and(|filter| filter.fuzzy);
-    let rows = menu_rows(menu.items.shown_from(0), headed);
-    let item_rows = menu_rows(menu.items.items.iter(), true).len();
-    let order = menu.merge().map(|(pull_request, merge)| {
-        let room = popup_rows(area).saturating_sub(item_rows);
-        merge_order(pull_request, merge, popup_text_width(area), room)
-    });
-    let order = order.unwrap_or_default();
-    let order_rows = order.len();
-    let selected_line = rows
+    let rows = menu_rows(menu, area);
+    let selected_row = menu_list(&rows)
+        .row(menu.items.list.selected)
+        .unwrap_or_default();
+    let lines: Vec<Line> = rows
         .iter()
-        .enumerate()
-        .filter(|(_, row)| matches!(row, MenuRow::Item(_)))
-        .nth(menu.items.list.selected)
-        .map_or(0, |(line, _)| order_rows + line);
-    let lines: Vec<Line> = order
-        .into_iter()
-        .map(Line::raw)
-        .chain(rows.iter().map(|row| {
+        .map(|row| {
             let line = match row {
                 MenuRow::Heading(heading) => Line::from(vec![
                     Span::raw(" ".repeat(key_column)),
@@ -2100,6 +1989,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]),
+                MenuRow::Above(text) => return Line::raw(text.as_str()),
                 MenuRow::Blank => Line::default(),
                 MenuRow::Item(item) => {
                     let mut spans = Vec::new();
@@ -2126,12 +2016,14 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                 }
             };
             scrolled(&line, menu.left, popup_text_width(area))
-        }))
+        })
         .collect();
     // As lazygit, a filtered menu stays as tall as it was, and the fork keeps the row its
     // filter is typed into from the start, so that the menu doesn't move once it shows.
     let filter_rows = menu.filter_rows();
-    let height = u16::try_from(order_rows + item_rows)
+    let above = rows.iter().filter(|row| matches!(row, MenuRow::Above(_)));
+    let all_rows = above.count() + sectioned(menu.items.items.iter(), true).len();
+    let height = u16::try_from(all_rows)
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(area.height.saturating_sub(filter_rows));
@@ -2150,9 +2042,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         _ => menu.items.list.selected + 1,
     };
     draw_list_footer(frame, popup, &format!("{selected} of {len}"), border);
-    let line_count = lines.len();
-    let offset = draw_popup_lines(frame, app, popup, lines, selected_line);
-    draw_scrollbar(frame, popup, line_count, offset, border);
+    draw_list(frame, &app.theme, popup, lines, selected_row, border);
     if let Some(prompt) = app.menu_filter() {
         draw_menu_filter(frame, app, prompt, popup, filter_row, border);
     }
@@ -2192,7 +2082,7 @@ fn draw_menu_filter(
         Layout::horizontal([Constraint::Length(label_width), Constraint::Fill(1)]).areas(row);
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(label, cyan), label_area);
-    draw_text_input(frame, app, &prompt.input, input, true);
+    draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
 }
 
 /// The pull requests that `merge` merges with `pull_request`, in the order they do, then those of
@@ -2259,15 +2149,37 @@ fn shorten_rows(rows: &mut Vec<String>, room: usize) {
     rows.push(last);
 }
 
-enum MenuRow<'a> {
+pub enum MenuRow<'a> {
+    /// Says something about the whole menu.
+    Above(String),
     Heading(&'static str),
     /// Between one section and the next.
     Blank,
     Item(&'a MenuItem),
 }
 
-/// The rows of a menu showing `items`, each section `headed` where it starts, as lazygit's.
-fn menu_rows<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec<MenuRow<'a>> {
+/// The rows of `menu` over `area`: for ways to merge, which pull requests they merge come first.
+pub fn menu_rows(menu: &Menu, area: Rect) -> Vec<MenuRow<'_>> {
+    // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
+    let headed = !menu.items.filter().is_some_and(|filter| filter.fuzzy);
+    let order = menu.merge().map(|(pull_request, merge)| {
+        let item_rows = sectioned(menu.items.items.iter(), true).len();
+        let room = popup_rows(area).saturating_sub(item_rows);
+        merge_order(pull_request, merge, popup_text_width(area), room)
+    });
+    let order = order.into_iter().flatten().map(MenuRow::Above);
+    order
+        .chain(sectioned(menu.items.shown_from(0), headed))
+        .collect()
+}
+
+/// Of a menu's `rows`, its items can be selected.
+pub fn menu_list(rows: &[MenuRow]) -> PopupList {
+    PopupList::new(rows.iter().map(|row| matches!(row, MenuRow::Item(_))))
+}
+
+/// The rows for `items`, each section `headed` where it starts, as lazygit's.
+fn sectioned<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec<MenuRow<'a>> {
     let mut rows = Vec::new();
     let mut section = None;
     for item in items {
@@ -2281,95 +2193,6 @@ fn menu_rows<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec
         rows.push(MenuRow::Item(item));
     }
     rows
-}
-
-/// Draws `lines` inside `popup`'s border and margin with line `selected` highlighted, giving
-/// how far they are scrolled: as little as keeps the selection in view.
-fn draw_popup_lines(
-    frame: &mut Frame,
-    app: &App,
-    popup: Rect,
-    lines: Vec<Line>,
-    selected: usize,
-) -> usize {
-    let inner = Block::bordered().inner(popup).inner(Margin::new(1, 0));
-    let offset = (selected + 1).saturating_sub(usize::from(inner.height));
-    let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
-    frame.render_widget(Paragraph::new(visible).style(app.theme.default_text), inner);
-    highlight_row(frame, inner, selected - offset, app.theme.selected_line);
-    offset
-}
-
-/// Where a popup of `text` is drawn over `area`, and the lines it wraps to inside its border
-/// and margin.
-fn message_layout(area: Rect, text: &str) -> (Rect, Vec<String>) {
-    let lines = wrap(text, popup_text_width(area));
-    (popup_of_rows(area, lines.len()), lines)
-}
-
-/// The furthest a popup of `message` over `area` scrolls: to its last line at the bottom.
-pub fn message_scroll_limit(area: Rect, message: &str) -> usize {
-    let (popup, lines) = message_layout(area, message);
-    scroll_limit(popup, lines.len())
-}
-
-/// A question or an error, centred over `area` with its lines wrapped, from line `offset`.
-fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: usize, area: Rect) {
-    let (popup, lines) = message_layout(area, text);
-    let offset = offset.min(scroll_limit(popup, lines.len()));
-    let lines: Vec<Line> = lines.into_iter().skip(offset).map(Line::raw).collect();
-    draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
-    frame.render_widget(
-        Paragraph::new(lines).style(app.theme.default_text),
-        Block::bordered().inner(popup).inner(Margin::new(1, 0)),
-    );
-}
-
-/// `text`'s lines, each broken at spaces to fit `width` columns, and mid-word where a word
-/// doesn't fit on a line of its own.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    wrapped_lines(text, width)
-        .into_iter()
-        .map(|line| text[line].to_owned())
-        .collect()
-}
-
-/// Where in `text` each of the lines is that `wrap` breaks it into.
-pub fn wrapped_lines(text: &str, width: usize) -> Vec<Range<usize>> {
-    let width = width.max(1);
-    let columns = |range: Range<usize>| Line::raw(&text[range]).width();
-    let mut lines = Vec::new();
-    let mut end = 0;
-    for line in text.lines() {
-        // Past the line break, which `lines` leaves out.
-        end += text[end..].find(line).unwrap_or_default();
-        let mut start = end;
-        for word in line.split_inclusive(' ') {
-            let trimmed = end + word.trim_end().len();
-            if start < end && columns(start..end) + columns(end..trimmed) > width {
-                lines.push(start..end);
-                start = end;
-            }
-            if columns(start..end + word.len()) <= width {
-                end += word.len();
-                continue;
-            }
-            for character in word.chars() {
-                let next = end + character.len_utf8();
-                if columns(start..end) + columns(end..next) > width {
-                    lines.push(start..end);
-                    // The space a line breaks at ends it rather than starting the next.
-                    start = if character == ' ' { next } else { end };
-                }
-                end = next;
-            }
-        }
-        lines.push(start..end);
-    }
-    for line in &mut lines {
-        line.end = line.start + text[line.clone()].trim_end().len();
-    }
-    lines
 }
 
 /// lazygit's commit message panel: the summary, with its length and whether the hooks are
@@ -2420,7 +2243,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
         };
         draw_popup_frame(frame, area, title, border);
         draw_subtitle(frame, area, subtitle, border);
-        draw_text_input(frame, app, input, Block::bordered().inner(area), focused);
+        draw_text_input(frame, input, inner(area), app.theme.default_text, focused);
     }
 }
 
@@ -2439,7 +2262,7 @@ fn author_span(author: &str, theme: &Theme) -> Span<'static> {
 
 fn review_page_width(app: &App) -> usize {
     app.pane_area(PaneId::Main)
-        .map_or(0, |area| inner(area).inner(Margin::new(1, 0)).width.into())
+        .map_or(0, |area| popup_text_area(area).width.into())
 }
 
 /// The rows of the tab of the selected pull request that is shown in place of its diff.
@@ -2473,32 +2296,6 @@ pub fn review_page_rows(app: &App) -> Vec<TextRow> {
         },
         _ => Vec::new(),
     }
-}
-
-/// Rows of text on screen.
-struct ShownText {
-    area: Rect,
-    rows: Vec<TextRow>,
-    /// The first of them in view.
-    offset: usize,
-}
-
-impl ShownText {
-    /// `rows` in `area`, from row `offset` or as near as fills it.
-    fn new(area: Rect, rows: Vec<TextRow>, offset: usize) -> Self {
-        let last = rows.len().saturating_sub(area.height.into());
-        Self {
-            area,
-            rows,
-            offset: offset.min(last),
-        }
-    }
-}
-
-fn draw_text(frame: &mut Frame, text: ShownText) {
-    let rows = text.rows.into_iter().skip(text.offset);
-    let lines: Vec<_> = rows.map(|row| row.line).collect();
-    frame.render_widget(Paragraph::new(lines), text.area);
 }
 
 /// Where the images are that what is on screen of a pull request's description or comments has the
@@ -2548,9 +2345,9 @@ pub fn link_at(app: &App, position: Position) -> Option<String> {
 }
 
 /// The tab shown in place of a pull request's diff, in the pane at `area`.
-fn review_page_text(app: &App, area: Rect) -> ShownText {
-    let text = inner(area).inner(Margin::new(1, 0));
-    ShownText::new(text, review_page_rows(app), app.reviews.offset)
+fn review_page_text(app: &App, area: Rect) -> ScrollingText {
+    let text = popup_text_area(area);
+    ScrollingText::new(text, review_page_rows(app), app.reviews.offset)
 }
 
 /// Which rows of the comments tab its item `index` takes.
@@ -2715,11 +2512,11 @@ fn thread_layout(area: Rect, thread: &Thread, look: Look) -> (Rect, Vec<TextRow>
     (popup_of_rows(area, rows.len()), rows)
 }
 
-/// How many rows of `thread` the popup over `area` shows at once, and how far it scrolls.
-pub fn thread_page_and_limit(area: Rect, thread: &Thread, look: Look) -> (usize, usize) {
+/// How many rows of `thread` the popup over `area` shows at once, and how many it has.
+pub fn thread_page_and_rows(area: Rect, thread: &Thread, look: Look) -> (usize, usize) {
     let (popup, rows) = thread_layout(area, thread, look);
     let page = popup.height.saturating_sub(2).max(1).into();
-    (page, scroll_limit(popup, rows.len()))
+    (page, rows.len())
 }
 
 /// The runs of rows that the selection of `id` takes of its view `height` rows tall, from the
@@ -2772,9 +2569,9 @@ fn threads_popup(app: &App, thread: &Thread, area: Rect) -> Rect {
 }
 
 /// The rows of `thread` in `popup`, from row `offset` or as near as fills it.
-fn thread_text(app: &App, thread: &Thread, offset: usize, popup: Rect) -> ShownText {
-    let area = Block::bordered().inner(popup).inner(Margin::new(1, 0));
-    ShownText::new(
+fn thread_text(app: &App, thread: &Thread, offset: usize, popup: Rect) -> ScrollingText {
+    let area = popup_text_area(popup);
+    ScrollingText::new(
         area,
         thread_rows(thread, area.width.into(), app.look()),
         offset,
@@ -2782,7 +2579,7 @@ fn thread_text(app: &App, thread: &Thread, offset: usize, popup: Rect) -> ShownT
 }
 
 /// What is in view of the thread that `reader` shows.
-fn threads_text(app: &App, reader: &ThreadReader) -> Option<ShownText> {
+fn threads_text(app: &App, reader: &ThreadReader) -> Option<ScrollingText> {
     let thread = reader.thread()?;
     let popup = threads_popup(app, thread, app.body_area());
     Some(thread_text(app, thread, reader.offset, popup))
@@ -2808,8 +2605,11 @@ fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, pop
     if thread.is_resolved {
         title.push_str(" · resolved");
     }
-    draw_popup_frame(frame, popup, title, thread_border(app, thread));
-    draw_text(frame, thread_text(app, thread, offset, popup));
+    let border = thread_border(app, thread);
+    let text = thread_text(app, thread, offset, popup);
+    draw_popup_frame(frame, popup, title, border);
+    draw_scrollbar(frame, popup, text.rows.len(), text.offset, border);
+    text.draw(frame);
 }
 
 /// Tells which keys `does` something, if any.
@@ -2865,7 +2665,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
         let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
         draw_subtitle(frame, bottom, hint, border);
     }
-    let inside = Block::bordered().inner(popup);
+    let inside = inner(popup);
     let failed = text_box.failed.as_deref().unwrap_or_default();
     let failed = wrap(failed, inside.width.into());
     let [typing, below] = Layout::vertical([
@@ -2877,58 +2677,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     let failed: Vec<Line> = failed.into_iter().map(Line::raw).collect();
     frame.render_widget(Paragraph::new(failed).style(red), below);
 
-    // A column is left for the cursor after a full row.
-    let (rows, (row, column)) = text_box
-        .input
-        .wrapped(typing.width.saturating_sub(1).into());
-    let top = (row + 1).saturating_sub(typing.height.into());
-    let rows: Vec<Line> = rows.into_iter().skip(top).map(Line::raw).collect();
-    frame.render_widget(Paragraph::new(rows).style(app.theme.default_text), typing);
-    if let (Ok(y), Ok(x)) = (u16::try_from(row - top), u16::try_from(column)) {
-        frame.set_cursor_position((typing.x + x, typing.y + y));
-    }
-}
-
-/// A line of text to type, under its title, shown as `*`s if `masked`.
-fn draw_prompt(
-    frame: &mut Frame,
-    app: &App,
-    title: &str,
-    input: &TextInput,
-    masked: bool,
-    area: Rect,
-) {
-    let popup = area.centered(
-        Constraint::Length(popup_width(area)),
-        Constraint::Length(3.min(area.height)),
-    );
-    draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
-    let shown = if masked {
-        TextInput::masked(input)
-    } else {
-        input.clone()
-    };
-    draw_text_input(frame, app, &shown, Block::bordered().inner(popup), true);
-}
-
-/// `input`'s text, scrolled to keep its cursor in view, with the terminal's cursor on it if
-/// `focused`.
-fn draw_text_input(frame: &mut Frame, app: &App, input: &TextInput, area: Rect, focused: bool) {
-    let (line, column) = input.cursor_position();
-    let scroll = |at: usize, size: u16| {
-        u16::try_from((at + 1).saturating_sub(usize::from(size.max(1)))).unwrap_or(u16::MAX)
-    };
-    let (top, left) = (scroll(line, area.height), scroll(column, area.width));
-    let lines: Vec<Line> = input.text().split('\n').map(Line::raw).collect();
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(app.theme.default_text)
-            .scroll((top, left)),
-        area,
-    );
-    if focused && let (Ok(y), Ok(x)) = (u16::try_from(line), u16::try_from(column)) {
-        frame.set_cursor_position((area.x + x - left, area.y + y - top));
-    }
+    draw_wrapped_input(frame, &text_box.input, typing, app.theme.default_text);
 }
 
 /// One of the lines a renderer's row is shown on, from column `left` of it, in a pane `width`
@@ -2944,38 +2693,6 @@ fn diff_line(row: &poorgit_term::Row, line: usize, left: usize, width: usize) ->
         shown.push_span(Span::styled(rest, cell_style(style)));
     }
     shown
-}
-
-/// The `width` columns of `line` from `left`, with a blank for the half of a wide character that
-/// an edge cuts off.
-fn scrolled(line: &Line, left: usize, width: usize) -> Line<'static> {
-    let right = left + width;
-    let mut end = 0;
-    let mut spans = Vec::new();
-    for span in &line.spans {
-        let mut text = String::new();
-        for grapheme in span.styled_graphemes(Style::new()) {
-            if end >= right {
-                break;
-            }
-            let start = end;
-            end += grapheme.symbol.width();
-            if start >= left && end <= right {
-                text.push_str(grapheme.symbol);
-            } else {
-                let blanks = end.min(right).saturating_sub(start.max(left));
-                text.extend(std::iter::repeat_n(' ', blanks));
-            }
-        }
-        if !text.is_empty() {
-            spans.push(Span::styled(text, span.style));
-        }
-    }
-    Line {
-        spans,
-        style: line.style,
-        alignment: line.alignment,
-    }
 }
 
 fn cell_style(style: CellStyle) -> Style {
@@ -4123,28 +3840,6 @@ mod tests {
             "no room beside the count"
         );
         Ok(())
-    }
-
-    #[test]
-    fn places_the_scrollbar_as_gocui_does() {
-        // gocui's `TestCalcScrollbar`: (list, page, position, scroll area) → (start, height).
-        let cases = [
-            ((5, 10, 0, 20), (0, 20)),
-            ((10, 10, 0, 20), (0, 20)),
-            ((10, 5, 0, 20), (0, 10)),
-            ((10, 5, 5, 20), (10, 10)),
-            ((15, 5, 5, 21), (7, 7)),
-            ((15, 5, 10, 21), (14, 7)),
-            ((15, 5, 1, 21), (2, 7)),
-            ((15, 5, 9, 21), (12, 7)),
-        ];
-        for ((list, page, position, area), expected) in cases {
-            assert_eq!(
-                scrollbar(list, page, position, area),
-                expected,
-                "{list} {page} {position} {area}"
-            );
-        }
     }
 
     #[test]
@@ -5374,14 +5069,6 @@ mod tests {
             "the count, over the title: {row}"
         );
         Ok(())
-    }
-
-    #[test]
-    fn wraps_at_spaces_without_starting_a_line_with_one() {
-        assert_eq!(wrap("aaaa bb", 4), ["aaaa", "bb"]);
-        assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
-        assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
-        assert_eq!(wrap("one\n\ntwo", 10), ["one", "", "two"]);
     }
 
     #[test]

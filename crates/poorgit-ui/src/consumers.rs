@@ -3,6 +3,8 @@
 pub use poorgit_core::ConsumersRequest;
 use poorgit_renderer::{Consumer, Consumers, next_depth};
 
+use crate::widgets::popup_list::PopupList;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     Consumer(Consumer),
@@ -41,13 +43,11 @@ pub enum Outcome {
 
 impl ConsumersPopup {
     pub fn new(request: ConsumersRequest, report: Consumers) -> Self {
-        let mut popup = Self {
+        Self {
             request,
             report,
             selected: 0,
-        };
-        popup.selected = popup.selectable().first().copied().unwrap_or_default();
-        popup
+        }
     }
 
     pub fn title(&self) -> String {
@@ -102,46 +102,18 @@ impl ConsumersPopup {
         items
     }
 
-    fn selectable(&self) -> Vec<usize> {
-        self.items()
-            .into_iter()
-            .enumerate()
-            .filter(|(_, item)| item.selectable())
-            .map(|(index, _)| index)
-            .collect()
-    }
-
-    /// Selects the next selectable item down, or up.
-    pub fn step(&mut self, down: bool) {
-        let selectable = self.selectable();
-        let next = if down {
-            selectable.iter().find(|&&index| index > self.selected)
-        } else {
-            selectable
-                .iter()
-                .rev()
-                .find(|&&index| index < self.selected)
-        };
-        if let Some(&next) = next {
-            self.selected = next;
-        }
-    }
-
-    /// Selects the item at `index`, or if that is a heading, the one past it.
-    pub fn select(&mut self, index: usize) {
-        let down = index > self.selected;
-        self.selected = index;
-        if !self.selectable().contains(&index) {
-            self.step(down);
-        }
-    }
-
     /// How many rows are above the items, which scroll with them: the prompt and a blank one.
     pub fn prompt_rows(&self) -> usize {
         match self.prompt().len() {
             0 => 0,
             prompt => prompt + 1,
         }
+    }
+
+    /// Its rows, of which the items can be selected.
+    pub fn list(&self) -> PopupList {
+        let prompt = std::iter::repeat_n(false, self.prompt_rows());
+        PopupList::new(prompt.chain(self.items().iter().map(Item::selectable)))
     }
 
     /// Enter: opens the selected consumer in the editor at its line, or changes the depth.
@@ -213,16 +185,9 @@ mod tests {
             ]
         );
         assert_eq!(popup.prompt(), Vec::<String>::new());
-        popup.step(true);
-        assert_eq!(popup.selected, 2, "past the heading");
-        popup.step(true);
-        popup.step(true);
-        assert_eq!(popup.selected, 3, "the last stays");
-        popup.select(1);
-        assert_eq!(popup.selected, 0, "past the heading, going up");
-        popup.select(1);
-        assert_eq!(popup.selected, 2, "past the heading, going down");
-        popup.step(true);
+        let rows: Vec<_> = (0..).map_while(|index| popup.list().row(index)).collect();
+        assert_eq!(rows, [0, 2, 3], "all but the heading");
+        popup.selected = 3;
         assert_eq!(
             popup.confirm(),
             Outcome::Find(ConsumersRequest {

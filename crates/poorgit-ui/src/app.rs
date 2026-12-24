@@ -55,10 +55,10 @@ use crate::autoscroll::{Autoscroll, Tick};
 use crate::branches::{self, BranchColors, BranchLook};
 use crate::command_log::CommandLog;
 use crate::commits;
-use crate::consumers::{ConsumersPopup, ConsumersRequest, Outcome};
+use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::diffstat;
 use crate::icons::Icons;
-use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
+use crate::keybindings::{Key, KeyCode, Keybinding};
 use crate::layout::{self, Panel, Size};
 use crate::list::{
     FilterOn, List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view,
@@ -73,12 +73,14 @@ use crate::popup::{
 };
 use crate::popups::{Popups, Waiting};
 use crate::reviews::{self, Reviews};
-use crate::scrolling;
+use crate::scrolling::{self, Scroll};
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::status::{self, Item, Statuses};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::view;
+use crate::widgets::message_box::MessageBox;
+use crate::widgets::{Outcome, text_field};
 use poorgit_git::undo;
 
 /// A key a view takes: its binding, the action it takes, and the options bar's name for it if
@@ -547,12 +549,6 @@ pub enum Move {
     Top,
     Bottom,
     Match(Match),
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Scroll {
-    Up(usize),
-    Down(usize),
 }
 
 /// What the mouse did, at a position on screen.
@@ -1563,6 +1559,7 @@ impl App {
                             "These files have unstaged changes. Stage them and continue?\n\n{}",
                             wording::first_of(&paths, "\n")
                         ),
+                        offset: 0,
                         then: Confirmed::StageAndContinue { operation, stage },
                     });
                 }
@@ -1922,6 +1919,7 @@ impl App {
             self.open(Popup::Confirm {
                 title: title.into(),
                 prompt: leaving_prompt(waiting),
+                offset: 0,
                 then: Confirmed::Leave(leaving),
             });
             return vec![];
@@ -2148,6 +2146,7 @@ impl App {
                 self.open(Popup::Confirm {
                     title: "Branch not found".into(),
                     prompt: format!("Branch not found. Create a new branch named {name}?"),
+                    offset: 0,
                     then: Confirmed::Branch(BranchOp::Create { name, base }),
                 });
             }
@@ -2164,6 +2163,7 @@ impl App {
                     prompt: "You must stash and pop your changes to bring them across. \
                              Do this automatically? (enter/esc)"
                         .into(),
+                    offset: 0,
                     then: Confirmed::Checkout(Checkout {
                         op,
                         stashes: true,
@@ -4029,16 +4029,15 @@ impl App {
             }
             Action::ScrollCommandLog(to) => {
                 let height = usize::from(self.command_log_height());
-                let page = isize::try_from(height).unwrap_or(isize::MAX);
-                let by = match to {
-                    LogMove::Up => -1,
-                    LogMove::Down => 1,
-                    LogMove::PageUp => -page,
-                    LogMove::PageDown => page,
-                    LogMove::Top => isize::MIN,
-                    LogMove::Bottom => isize::MAX,
+                let scroll = match to {
+                    LogMove::Up => Scroll::Up(1),
+                    LogMove::Down => Scroll::Down(1),
+                    LogMove::PageUp => Scroll::Up(height),
+                    LogMove::PageDown => Scroll::Down(height),
+                    LogMove::Top => Scroll::Up(usize::MAX),
+                    LogMove::Bottom => Scroll::Down(usize::MAX),
                 };
-                self.command_log.scroll(by, height);
+                self.command_log.scroll(scroll, height);
             }
             Action::LeaveCommandLog => self.leave_command_log(),
             Action::RebaseOptions => match self.operation {
@@ -4989,6 +4988,7 @@ impl App {
             None => Popup::Confirm {
                 title,
                 prompt: merge_prompt(&pull_request, &merge),
+                offset: 0,
                 then: Confirmed::SendReview(Box::new(ReviewRequest {
                     pull_request,
                     change: ReviewChange::Merge(merge),
@@ -5834,6 +5834,7 @@ impl App {
                 key(&keys.return_).unwrap_or_default(),
                 key(&keys.confirm).unwrap_or_default()
             ),
+            offset: 0,
             then: Confirmed::Sync(SyncOp::Push {
                 branch,
                 lease: Some(replaced),
@@ -5904,6 +5905,7 @@ impl App {
         self.popups.show(Popup::Confirm {
             title: title.into(),
             prompt: prompt.into(),
+            offset: 0,
             then,
         });
     }
@@ -6325,6 +6327,7 @@ impl App {
                 },
                 without_merge_prompt,
             ),
+            offset: 0,
             then: Confirmed::ContinueAfterConflicts(operation),
         });
     }
@@ -7553,6 +7556,7 @@ impl App {
                 self.open(Popup::Confirm {
                     title: "Force delete branch".into(),
                     prompt,
+                    offset: 0,
                     then: Confirmed::DeleteBranches(BranchDeletion {
                         force: true,
                         ..deletion
@@ -8172,32 +8176,40 @@ impl App {
         let keys = &self.config.keybinding.universal;
         match self.popups.shown_mut() {
             Some(Popup::Consumers(_)) => self.consumers_key(key),
-            Some(Popup::Confirm { then, .. }) => {
+            Some(Popup::Confirm {
+                title,
+                prompt,
+                offset,
+                then,
+            }) => {
+                let text = view::confirmation_text(prompt, then, body);
+                let outcome = MessageBox::new(title, &text).key(keys, key, body, offset);
                 let then = then.clone();
-                if keys.confirm.contains(key) {
-                    self.popups.close();
-                    self.confirmed(then)
-                } else {
-                    if keys.return_.contains(key) {
+                match outcome {
+                    Outcome::Confirmed => {
+                        self.popups.close();
+                        self.confirmed(then)
+                    }
+                    Outcome::Closed => {
                         self.popups.close();
                         if let Confirmed::LosingRebase { op, .. } = then {
                             self.reopen_message(op);
                         }
+                        vec![]
                     }
-                    vec![]
+                    Outcome::Stays => vec![],
                 }
             }
             Some(Popup::Alert {
-                message, offset, ..
+                title,
+                message,
+                offset,
             }) => {
-                let limit = view::message_scroll_limit(body, message);
-                if keys.confirm.contains(key) || keys.return_.contains(key) {
-                    self.popups.close();
-                } else if keys.prev_item.contains(key) {
-                    // It may be past the end of a popup that has grown since.
-                    *offset = (*offset).min(limit).saturating_sub(1);
-                } else if keys.next_item.contains(key) {
-                    *offset = (*offset + 1).min(limit);
+                match MessageBox::new(title, message).key(keys, key, body, offset) {
+                    Outcome::Confirmed | Outcome::Closed => {
+                        self.popups.close();
+                    }
+                    Outcome::Stays => {}
                 }
                 vec![]
             }
@@ -8207,34 +8219,27 @@ impl App {
             Some(Popup::Menu(_)) => self.menu_key(key),
             Some(Popup::Credential { input, .. }) => {
                 // As lazygit, closing the popup answers with nothing rather than stopping git.
-                let answer = if keys.confirm.contains(key) {
-                    Some(input.text().to_owned())
-                } else if keys.return_.contains(key) {
-                    Some(String::new())
-                } else {
-                    input.key(key);
-                    None
+                let answer = match text_field::key(input, key, &keys.confirm, &keys.return_) {
+                    Outcome::Confirmed => input.text().to_owned(),
+                    Outcome::Closed => String::new(),
+                    Outcome::Stays => return vec![],
                 };
-                match answer {
-                    Some(answer) => {
-                        self.popups.close();
-                        vec![Effect::Core(Command::AnswerCredential(answer))]
-                    }
-                    None => vec![],
-                }
+                self.popups.close();
+                vec![Effect::Core(Command::AnswerCredential(answer))]
             }
             Some(Popup::Prompt { input, then, .. }) => {
-                if keys.confirm.contains(key) {
-                    let (text, then) = (input.text().to_owned(), then.clone());
-                    self.popups.close();
-                    return self.prompted(&text, then);
+                match text_field::key(input, key, &keys.confirm, &keys.return_) {
+                    Outcome::Confirmed => {
+                        let (text, then) = (input.text().to_owned(), then.clone());
+                        self.popups.close();
+                        self.prompted(&text, then)
+                    }
+                    Outcome::Closed => {
+                        self.popups.close();
+                        vec![]
+                    }
+                    Outcome::Stays => vec![],
                 }
-                if keys.return_.contains(key) {
-                    self.popups.close();
-                } else {
-                    input.key(key);
-                }
-                vec![]
             }
             None => vec![],
         }
@@ -8480,23 +8485,18 @@ impl App {
             .iter()
             .filter(|_| !menu.filters_as_typed)
             .find(|item| item.keys.contains(key));
-        let body = Rect {
-            height: body.height.saturating_sub(menu.filter_rows()),
-            ..body
-        };
-        let (len, height) = (menu.items.len(), layout::popup_rows(body));
-        let list = &mut menu.items.list;
+        let page = layout::popup_rows(body).saturating_sub(menu.filter_rows().into());
+        let list = view::menu_list(&view::menu_rows(menu, body));
+        let selected = list
+            .row(menu.items.list.selected)
+            .and_then(|row| list.index(list.key(keys, key, row, page)?));
         let chosen = if let Some(item) = by_key {
             Some(item.then.clone())
         } else if keys.confirm.contains(key) {
             menu.items.selected().map(|item| item.then.clone())
         } else {
-            if keys.prev_item.contains(key) {
-                list.step(false, len, height, None);
-            } else if keys.next_item.contains(key) {
-                list.step(true, len, height, None);
-            } else if let Some(to) = jump_in_popup(keys, key, list.selected, len, height) {
-                list.selected = to;
+            if let Some(selected) = selected {
+                menu.items.list.selected = selected;
             } else if keys.scroll_left.contains(key) {
                 menu.left = menu.left.saturating_sub(layout::popup_text_width(body) / 3);
             } else if keys.scroll_right.contains(key) {
@@ -8574,22 +8574,8 @@ impl App {
             pictures: &self.pictures,
             picture_rows,
         };
-        let (page, limit) = view::thread_page_and_limit(body, thread, look);
-        // It may be past the end of a popup that has grown since.
-        let offset = reader.offset.min(limit);
-        let scrolled = if keys.prev_item.contains(key) {
-            offset.saturating_sub(1)
-        } else if keys.next_item.contains(key) {
-            offset + 1
-        } else if keys.prev_page.contains(key) {
-            offset.saturating_sub(page)
-        } else if keys.next_page.contains(key) {
-            offset + page
-        } else if keys.goto_top.contains(key) {
-            0
-        } else if keys.goto_bottom.contains(key) {
-            limit
-        } else {
+        let (page, rows) = view::thread_page_and_rows(body, thread, look);
+        let Some(scroll) = Scroll::by_key(keys, key, page) else {
             let last = reader.threads.len() - 1;
             let shown = if keys.prev_block.contains(key) {
                 reader.shown.saturating_sub(1)
@@ -8610,7 +8596,7 @@ impl App {
             let thread = reader.threads[shown].clone();
             return self.select_thread(&thread);
         };
-        reader.offset = scrolled.min(limit);
+        reader.offset = scroll.apply(reader.offset, page, rows);
         vec![]
     }
 
@@ -8618,13 +8604,19 @@ impl App {
     /// kept for next time. A reply then goes back to the comments it is to.
     fn text_box_key(&mut self, key: &Key) -> Vec<Effect> {
         let keys = &self.config.keybinding.universal;
-        let sends = keys.confirm_in_editor.contains(key);
-        if !sends && !keys.return_.contains(key) {
-            if let Some(Popup::TextBox(text_box)) = self.popups.shown_mut() {
-                text_box.input.key(key);
-            }
+        let Some(Popup::TextBox(text_box)) = self.popups.shown_mut() else {
             return vec![];
-        }
+        };
+        let sends = match text_field::key(
+            &mut text_box.input,
+            key,
+            &keys.confirm_in_editor,
+            &keys.return_,
+        ) {
+            Outcome::Confirmed => true,
+            Outcome::Closed => false,
+            Outcome::Stays => return vec![],
+        };
         let Some(Popup::TextBox(text_box)) = self.popups.close() else {
             return vec![];
         };
@@ -8796,34 +8788,26 @@ impl App {
         };
         let keys = &self.config.keybinding.universal;
         let prompt = popup.prompt_rows();
-        let outcome = if keys.prev_item.contains(key) || keys.next_item.contains(key) {
-            popup.step(keys.next_item.contains(key));
-            Outcome::Stay
-        } else if let Some(row) = jump_in_popup(
-            keys,
-            key,
-            prompt + popup.selected,
-            prompt + popup.items().len(),
-            height,
-        ) {
-            popup.select(row.saturating_sub(prompt));
-            Outcome::Stay
+        let selected = popup.list().key(keys, key, prompt + popup.selected, height);
+        let outcome = if let Some(row) = selected {
+            popup.selected = row - prompt;
+            consumers::Outcome::Stay
         } else if keys.confirm.contains(key) {
             popup.confirm()
         } else if Key::parse("d").as_ref() == Some(key) {
-            Outcome::Find(popup.request.deeper())
+            consumers::Outcome::Find(popup.request.deeper())
         } else if keys.return_.contains(key) || keys.quit.contains(key) {
-            Outcome::Close
+            consumers::Outcome::Close
         } else {
-            Outcome::Stay
+            consumers::Outcome::Stay
         };
         match outcome {
-            Outcome::Stay => vec![],
-            Outcome::Close => {
+            consumers::Outcome::Stay => vec![],
+            consumers::Outcome::Close => {
                 self.popups.close();
                 vec![]
             }
-            Outcome::Edit { path, line } => {
+            consumers::Outcome::Edit { path, line } => {
                 self.popups.close();
                 vec![Effect::Edit {
                     paths: vec![path],
@@ -8835,7 +8819,7 @@ impl App {
                     }),
                 }]
             }
-            Outcome::Find(request) => {
+            consumers::Outcome::Find(request) => {
                 self.statuses.start(FINDING_CONSUMERS);
                 vec![Effect::Core(Command::FindConsumers(request))]
             }
@@ -9341,24 +9325,16 @@ impl App {
     fn scroll(&mut self, pane: PaneId, scroll: Scroll) -> Vec<Effect> {
         let page = self.page(pane);
         if self.review_page().is_some() {
-            let last = view::review_page_rows(self).len().saturating_sub(page);
-            // It may be past the end of a pane that has grown since.
-            let offset = self.reviews.offset.min(last);
-            self.reviews.offset = match scroll {
-                Scroll::Up(rows) => offset.saturating_sub(rows),
-                Scroll::Down(rows) => offset.saturating_add(rows).min(last),
-            };
+            let rows = view::review_page_rows(self).len();
+            self.reviews.offset = scroll.apply(self.reviews.offset, page, rows);
             return vec![];
         }
         if pane == PaneId::Main
             && self.diffs_files()
             && let Some(merge) = &mut self.merge
         {
-            let last = merge.picker.lines().len().saturating_sub(page);
-            merge.offset = match scroll {
-                Scroll::Up(rows) => merge.offset.saturating_sub(rows),
-                Scroll::Down(rows) => (merge.offset + rows).min(last),
-            };
+            let rows = merge.picker.lines().len();
+            merge.offset = scroll.apply(merge.offset, page, rows);
             return vec![];
         }
         let pane = self.pane_mut(pane);
@@ -11264,34 +11240,6 @@ fn rebase_command(action: Action) -> TodoCommand {
     }
 }
 
-/// The item `key` pages or jumps to in a popup's list, which scrolls only to keep the selected
-/// item in view.
-fn jump_in_popup(
-    keys: &UniversalKeys,
-    key: &Key,
-    selected: usize,
-    len: usize,
-    height: usize,
-) -> Option<usize> {
-    let mut list = ListState {
-        selected,
-        offset: (selected + 1).saturating_sub(height.max(1)),
-        range: None,
-    };
-    if keys.prev_page.contains(key) {
-        list.page(false, len, height);
-    } else if keys.next_page.contains(key) {
-        list.page(true, len, height);
-    } else if keys.goto_top.contains(key) {
-        list.select(0, len, height);
-    } else if keys.goto_bottom.contains(key) {
-        list.select(len, len, height);
-    } else {
-        return None;
-    }
-    Some(list.selected)
-}
-
 fn reset_item((label, key, reset): (&str, char, Reset)) -> (&str, Option<char>, Chosen) {
     (label, Some(key), Chosen::Discard(DiscardOp::Reset(reset)))
 }
@@ -11355,6 +11303,7 @@ fn losing_popup(then: Confirmed) -> Popup {
     Popup::Confirm {
         title: title.into(),
         prompt: format!("{loses} Are you sure?\n\n{lost}"),
+        offset: 0,
         then,
     }
 }
@@ -16228,7 +16177,7 @@ diff --git a/file1 b/file1
         for _ in 0..200 {
             key(&mut app, "j");
         }
-        let limit = view::message_scroll_limit(app.body_area(), &message.join("\n"));
+        let limit = message.len() - layout::popup_rows(app.body_area());
         assert!(limit > 0);
         assert!(
             matches!(app.popups.shown(), Some(Popup::Alert { offset, .. }) if *offset == limit)
@@ -23070,6 +23019,47 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn pages_through_a_menu_without_passing_over_rows() {
+        let mut app = commits_panel(3);
+        app.update(Message::Resize {
+            width: 120,
+            height: 16,
+        });
+        key(&mut app, "?");
+        let selected = |app: &App| match app.popups.shown() {
+            Some(Popup::Menu(menu)) => (menu.items.list.selected, menu.items.len()),
+            _ => panic!("expected a menu"),
+        };
+        let shown = |app: &App| -> Vec<String> {
+            let popup = layout::popup_text_area(layout::popup_of_rows(app.body_area(), 0));
+            let (row, len) = selected(app);
+            let footer = format!("{} of {len}", row + 1);
+            screen(app)
+                .iter()
+                .map(|row| {
+                    let columns = row.chars().skip(popup.x.into());
+                    columns.take(popup.width.into()).collect::<String>()
+                })
+                .skip_while(|row| !row.contains("Keybindings"))
+                .skip(1)
+                .take_while(|row| !row.contains(&footer))
+                .collect()
+        };
+        let mut pages = 0;
+        loop {
+            let before = selected(&app);
+            let last = shown(&app).pop().unwrap_or_default();
+            key(&mut app, ".");
+            if selected(&app) == before {
+                break;
+            }
+            pages += 1;
+            assert!(shown(&app).contains(&last), "{last:?} is still shown");
+        }
+        assert!(pages > 1);
+    }
+
+    #[test]
     fn pages_to_the_top_of_consumers_whose_prompt_has_scrolled_away() {
         let mut app = consumers_app("consumers");
         key(&mut app, "0");
@@ -25230,6 +25220,51 @@ diff --git a/file1 b/file1
             rebase_effect(RebaseOp::Step(Operation::Rebase, OperationStep::Abort)),
             "a rebase's abort discards them itself"
         );
+    }
+
+    /// The rows of the screen.
+    fn screen(app: &App) -> Vec<String> {
+        let backend = ratatui::backend::TestBackend::new(app.width, app.height);
+        let mut terminal =
+            ratatui::Terminal::new(backend).unwrap_or_else(|error| panic!("{error}"));
+        terminal
+            .draw(|frame| view::draw(frame, app))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content
+            .chunks(app.width.into())
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .collect()
+    }
+
+    #[test]
+    fn scrolls_through_every_file_an_abort_discards() {
+        let mut app = empty_app();
+        let files: Vec<File> = (0..60)
+            .map(|index| file(b"MM", &format!("file-{index:02}")))
+            .collect();
+        refresh_during(&mut app, files, Some(Operation::Merge));
+        key(&mut app, "m");
+        key(&mut app, "a");
+        let lists = |app: &App, name: &str| {
+            let item = format!("- {name}");
+            screen(app).iter().any(|row| row.contains(&item))
+        };
+        assert!(lists(&app, "file-00"));
+        assert!(!lists(&app, "file-59"));
+        assert!(
+            screen(&app).iter().any(|row| row.contains('▐')),
+            "shows that there is more"
+        );
+        key(&mut app, ">");
+        assert!(lists(&app, "file-59"));
+        for up in ["k", ",", "<"] {
+            key(&mut app, up);
+        }
+        assert!(lists(&app, "file-00"));
+        assert_eq!(confirm_title(&app), Some("Abort the merge"));
+        assert_ne!(key(&mut app, "<enter>"), []);
     }
 
     /// The files at `paths` found to have unstaged changes on the way to continuing a merge.

@@ -1,0 +1,54 @@
+//! A popup of text to read: a question to confirm, or an error.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::Line;
+
+use super::Outcome;
+use super::frame::{draw_popup_frame, draw_scrollbar};
+use super::scrolling_text::ScrollingText;
+use crate::keybindings::{Key, UniversalKeys};
+use crate::layout::{popup_of_rows, popup_rows, popup_text_area, popup_text_width};
+use crate::scrolling::Scroll;
+use crate::text::wrap;
+use crate::theme::Theme;
+
+pub struct MessageBox<'a> {
+    title: &'a str,
+    text: &'a str,
+}
+
+impl<'a> MessageBox<'a> {
+    pub fn new(title: &'a str, text: &'a str) -> Self {
+        Self { title, text }
+    }
+
+    /// What `key` does, scrolling the popup over `area` from row `offset` of its text.
+    pub fn key(&self, keys: &UniversalKeys, key: &Key, area: Rect, offset: &mut usize) -> Outcome {
+        if keys.confirm.contains(key) {
+            return Outcome::Confirmed;
+        }
+        if keys.return_.contains(key) {
+            return Outcome::Closed;
+        }
+        let page = popup_rows(area);
+        if let Some(scroll) = Scroll::by_key(keys, key, page) {
+            let rows = wrap(self.text, popup_text_width(area)).len();
+            *offset = scroll.apply(*offset, page, rows);
+        }
+        Outcome::Stays
+    }
+
+    pub fn draw(&self, frame: &mut Frame, theme: &Theme, area: Rect, offset: usize) {
+        let lines = wrap(self.text, popup_text_width(area));
+        let rows = lines.len();
+        let popup = popup_of_rows(area, rows);
+        let lines = lines
+            .into_iter()
+            .map(|line| Line::styled(line, theme.default_text).into());
+        let text = ScrollingText::new(popup_text_area(popup), lines.collect(), offset);
+        draw_popup_frame(frame, popup, self.title.to_owned(), theme.active_border);
+        draw_scrollbar(frame, popup, rows, text.offset, theme.active_border);
+        text.draw(frame);
+    }
+}
