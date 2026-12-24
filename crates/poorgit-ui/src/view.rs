@@ -237,7 +237,15 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
             then,
         }) => {
             let text = confirmation_text(prompt, then, body);
-            MessageBox::new(title, &text).draw(frame, &app.theme, body, *offset);
+            let keys = &app.config.keybinding.universal;
+            let answers = [
+                press_to(&keys.confirm, "confirm"),
+                press_to(&keys.return_, "cancel"),
+            ];
+            let footer = Vec::from_iter(answers.into_iter().flatten()).join("─");
+            MessageBox::new(title, &text)
+                .with_footer(footer)
+                .draw(frame, &app.theme, body, *offset);
         }
         Some(Popup::Alert {
             title,
@@ -3988,6 +3996,32 @@ mod tests {
             "{description}"
         );
         assert!(description.ends_with("focus─────╮"), "{description}");
+        Ok(())
+    }
+
+    #[test]
+    fn names_the_keys_that_answer_a_confirmation_on_its_border()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        let bottom_row = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
+            let rows = screen(app, 120, 40)?;
+            let text = rows.iter().position(|row| row.contains("Are you sure?"));
+            Ok(rows[text.ok_or("no question")? + 1].clone())
+        };
+        app.popups.show(Popup::Confirm {
+            title: "Amend".into(),
+            prompt: "Are you sure?".into(),
+            offset: 0,
+            then: Confirmed::DeleteTag("v1".into()),
+        });
+        let bottom = bottom_row(&app)?;
+        assert!(
+            bottom.contains("─Press <enter> to confirm─Press <esc> to cancel─╯"),
+            "{bottom}"
+        );
+        app.config.keybinding.universal.confirm = Keybinding(vec![Key::parse("y").ok_or("a key")?]);
+        let bottom = bottom_row(&app)?;
+        assert!(bottom.contains("─Press y to confirm─"), "{bottom}");
         Ok(())
     }
 
