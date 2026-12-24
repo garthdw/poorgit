@@ -24,6 +24,7 @@ mod run;
 mod scrolling;
 mod search;
 mod status;
+mod task;
 mod text;
 mod text_input;
 mod theme;

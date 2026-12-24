@@ -67,14 +67,15 @@ use crate::merge_conflicts::MergeView;
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{
-    Chosen, Commit, CommitMessage, Confirmed, Leaving, Menu, MenuItem, MessageFor, PatchAction,
-    Popup, Prompted, Purpose, Task, TextBox, ThreadReader, Written,
+    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, TextBox,
+    ThreadReader, Written,
 };
 use crate::popups::{Popups, Waiting};
 use crate::reviews::{self, Reviews};
 use crate::scrolling::{self, Scroll};
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::status::{self, Item, Statuses};
+use crate::task::{Commit, Leaving, MessageFor, PatchAction, Task};
 use crate::text::shorten;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
