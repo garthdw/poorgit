@@ -441,11 +441,17 @@ impl Session {
                 let result = branches::compare(repo, &shared.git(), &branch).map_err(error_text);
                 Event::BranchCompared { branch, result }
             }),
-            Command::BuildPatch(patch) => self.shared.run(move |shared, repo| {
-                (shared.on_event)(Event::Started("Copy patch to clipboard"));
-                let result =
-                    rebase::patch_text(repo, &shared.git(), &patch, false).map_err(error_text);
-                Event::PatchBuilt(result)
+            Command::ReadText(text) => self.shared.run(move |shared, repo| {
+                (shared.on_event)(Event::Started(text.action()));
+                Event::TextRead {
+                    what: text.what(),
+                    result: text.read(repo, &shared.git()).map_err(error_text),
+                }
+            }),
+            Command::FindFixupBase => self.shared.run(|shared, repo| {
+                let found = (repo.refs())
+                    .and_then(|refs| repo.fixup_base(&refs, &shared.git().main_branches));
+                Event::FixupBaseFound(found.map_err(error_text))
             }),
             Command::Render {
                 slot,
@@ -3893,14 +3899,20 @@ mod tests {
 
         let mut patch = CustomPatch::new(head.clone(), true);
         patch.set_file("file1", true);
-        session.send(Command::BuildPatch(patch));
+        session.send(Command::ReadText(crate::TextToCopy::Patch(patch)));
         assert!(matches!(
             next(&mut events).await?,
             Event::Started("Copy patch to clipboard")
         ));
         assert!(matches!(
             next(&mut events).await?,
-            Event::PatchBuilt(Ok(text)) if text.contains("file1")
+            Event::TextRead { what: "Patch", result: Ok(text) } if text.contains("file1")
+        ));
+
+        session.send(Command::FindFixupBase);
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::FixupBaseFound(Err(error)) if error == "No changed files"
         ));
 
         session.send(Command::Change(Change::Undo {

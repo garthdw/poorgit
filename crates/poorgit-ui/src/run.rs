@@ -606,13 +606,10 @@ fn open_session(
                 }
                 return;
             }
-            CoreEvent::PatchBuilt(result) => {
+            CoreEvent::TextRead { what, result } => {
                 let result =
                     result.and_then(|text| os.copy_to_clipboard(&text).map_err(error_text));
-                Message::Copied {
-                    what: "Patch",
-                    result,
-                }
+                Message::Copied { what, result }
             }
             CoreEvent::Rendered {
                 slot,

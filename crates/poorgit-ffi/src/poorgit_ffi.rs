@@ -1864,7 +1864,8 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::TagDone { .. }
         | Event::RemoteDone { .. }
         | Event::Undone { .. }
-        | Event::PatchBuilt(_)
+        | Event::TextRead { .. }
+        | Event::FixupBaseFound(_)
         | Event::RendererProbed { .. } => None,
         // `answer_event`'s own, and the events of the core's optional features, which it has when
         // another crate in the same build turns them on, though this one doesn't.

@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 
 #[cfg(feature = "agents")]
 use poorgit_agents::{Agent, Comment, Delivery};
-use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    CommitChanges, Credential, DiscardLoss, File, GitCommand, IgnoreIn, LineCounts, MergeStrategy,
-    Resolution, Stop, undo,
+    CommitChanges, Credential, DiscardLoss, File, FixupBase, GitCommand, IgnoreIn, LineCounts,
+    MergeStrategy, Resolution, Stop, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::HostedRepo;
@@ -26,6 +25,7 @@ use poorgit_renderer::Update;
 use crate::agents::{Agents, CommentOn};
 use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::CommitOp;
+use crate::copying::TextToCopy;
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests::PullRequests;
 use crate::queue::Unfinished;
@@ -176,9 +176,12 @@ pub enum Command {
     /// Compares local branch `name` with the main branch it came from, answered by
     /// `Event::BranchCompared`.
     CompareBranch(String),
-    /// Builds the unified patch text of a custom patch, to copy, answered by `Event::PatchBuilt`
-    /// after `Event::Started`.
-    BuildPatch(CustomPatch),
+    /// Reads a text to copy to the clipboard, answered by `Event::TextRead` after
+    /// `Event::Started`.
+    ReadText(TextToCopy),
+    /// Finds the commit of the checked-out branch that the uncommitted changes belong to, answered
+    /// by `Event::FixupBaseFound`.
+    FindFixupBase,
     /// Starts rendering `request` in `slot`, reading at least `rows_wanted` rows, answered by
     /// `Event::Rendered` updates and `Event::RenderNotice` if a renderer falls back to git's diff.
     /// One that is `in_order` waits a moment for the order, then goes ahead by path, with
@@ -452,7 +455,7 @@ pub enum Event {
     /// Changes that waited will not be made, nor answered by their own events. Follows the event
     /// of the change that failed, the answer that declined it, or `Command::Cancel`.
     Cancelled(Cancelled),
-    /// A change is being made, by `Change::action`, or a patch copied, before the git commands
+    /// A change is being made, by `Change::action`, or a text copied, before the git commands
     /// that do so. One that would lose something says so only once it goes ahead.
     Started(&'static str),
     /// Staging finished with the warnings it gave, or why it failed.
@@ -670,8 +673,14 @@ pub enum Event {
         branch: String,
         result: Result<Option<BranchComparison>, String>,
     },
-    /// The unified patch text of a custom patch, or why it couldn't be built.
-    PatchBuilt(Result<String, String>),
+    /// The text of a `Command::ReadText`, with `TextToCopy::what` it is, or why it couldn't be
+    /// read.
+    TextRead {
+        what: &'static str,
+        result: Result<String, String>,
+    },
+    /// The commit that the uncommitted changes belong to, or why there isn't one.
+    FixupBaseFound(Result<FixupBase, String>),
     /// Rendered rows for `slot` and `request`, or why rendering failed.
     Rendered {
         slot: usize,
