@@ -14,6 +14,7 @@ use poorgit_git::{
 use poorgit_renderer::diff_options;
 
 use crate::commit_moves::MoveTo;
+use crate::commits::CommitOp;
 use crate::error_text;
 use crate::rebase_plan::{Commits, IntoBranch};
 
@@ -81,9 +82,9 @@ pub enum RebaseOp {
         summary: String,
         description: String,
     },
-    /// Rewords this commit in git's editor, in the terminal.
+    /// Rewords this commit in git's editor, in the terminal, by a rebase unless it is `HEAD`.
     RewordInEditor(String),
-    /// Commits the index as a fixup of this commit and melds it in.
+    /// Amends this commit with the index: `HEAD` in place, and another by melding a fixup in.
     AmendTo(String),
     /// Melds `fixup!` commits into theirs.
     Autosquash(FixupsOf),
@@ -316,6 +317,8 @@ pub(crate) struct Runner<'run> {
     pub(crate) sequence_editor: Option<&'run Path>,
     /// Runs what needs the terminal.
     pub(crate) run_in_terminal: &'run dyn Fn(GitCommand) -> Result<(), String>,
+    /// Commits as `Change::Commit` does.
+    pub(crate) commit: &'run dyn Fn(&CommitOp) -> Result<(), String>,
 }
 
 impl<'run> Runner<'run> {
@@ -554,6 +557,11 @@ impl<'run> Runner<'run> {
                     }
                 }),
             },
+            RebaseOp::RewordInEditor(hash) if commits.is_head(hash)? => {
+                Plan::losing_nothing(move || {
+                    self.run_in_terminal(repo.reword_head_in_editor_command())
+                })
+            }
             RebaseOp::RewordInEditor(hash) => {
                 let base = commits.base_of(hash)?;
                 Plan::new(replaying(&base)?, move || {
@@ -564,6 +572,9 @@ impl<'run> Runner<'run> {
                     self.run_in_terminal(command)
                 })
             }
+            RebaseOp::AmendTo(hash) if commits.is_head(hash)? => Plan::losing_nothing(move || {
+                (self.commit)(&CommitOp::Amend).map_err(RebaseFailure::Failed)
+            }),
             RebaseOp::AmendTo(hash) => {
                 let base = commits.base_of(hash)?;
                 Plan::new(repo.amending_losses(base.as_deref())?, move || {
@@ -762,6 +773,7 @@ mod tests {
             git,
             sequence_editor: None,
             run_in_terminal: &no_terminal,
+            commit: &|op| Err(format!("{op:?} is the session's to make")),
         }
     }
 
@@ -1090,6 +1102,8 @@ mod tests {
         };
         for op in [
             reword(&head),
+            RebaseOp::RewordInEditor(head.clone()),
+            RebaseOp::AmendTo(head.clone()),
             RebaseOp::ChangeTodos(Vec::new()),
             RebaseOp::CreateFixup(hash.clone()),
             amend_attribute(&head),

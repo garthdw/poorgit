@@ -62,6 +62,7 @@ It is a rebase as the others, so merges are rebased as merges, `rebase.updateRef
 Some actions take more than one git command, as lazygit's do:
 
 - Rewording a commit other than `HEAD` starts a rebase that stops at it (`edit`), amends its message with `git commit --amend --only`, and continues (`Repo::reword_commit`). A merge, which git won't `edit`, it stops at by a `break` first thing in a rebase onto it.
+- Amending or rewording a commit chosen in the commits panel is one `RebaseOp` whether or not it is `HEAD`, which the core looks at as it makes the change. So one chosen for `HEAD` fails if `HEAD` has moved, rather than changing the new one. Like every rebase it runs alone, so it waits for a push, unlike amending the last commit from the files panel (`CommitOp::Amend`).
 - Amending staged changes into an older commit makes a `fixup!` commit, then starts a rebase whose todo moves it after its commit as a `fixup` (`Repo::amend_into_commit`).
 - Rewording in the editor asks about what the rebase would lose, then runs it in the terminal with git's editor left open, rather than `GIT_EDITOR=true`. A merge is given `merge -c`, as git refuses to `reword` it; lazygit doesn't, and leaves the rebase stopped over it.
 - Deleting an update-ref mid-rebase goes through `git rebase --edit-todo` (`TodoEdit::Write`), so that git forgets the branch it was to move.

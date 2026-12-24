@@ -410,8 +410,6 @@ pub enum Confirmed {
     },
     /// Starts a rebase that drops or squashes commits.
     Rebase(RebaseOp),
-    /// Rewords the commit of this hash in git's editor.
-    RewordInEditor(String),
     /// Continues what is under way, its conflicts resolved.
     ContinueAfterConflicts(Operation),
     /// Stages the files at `stage`, then continues what is under way.

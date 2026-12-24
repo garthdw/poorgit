@@ -86,10 +86,7 @@ impl Change {
             Self::SetGithubBaseRemote(_) => None,
             Self::Commit(op) => match op {
                 CommitOp::Commit { summary, .. } => quoted(summary),
-                CommitOp::Amend
-                | CommitOp::InEditor
-                | CommitOp::RewordHeadInEditor
-                | CommitOp::MergeTool => None,
+                CommitOp::Amend | CommitOp::InEditor | CommitOp::MergeTool => None,
             },
             Self::Undo { step, .. } => Some(match step {
                 undo::Step::SoftReset(to)

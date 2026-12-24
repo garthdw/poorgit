@@ -320,7 +320,6 @@ pub enum CommitOp {
     },
     Amend,
     InEditor,
-    RewordHeadInEditor,
     MergeTool,
 }
 

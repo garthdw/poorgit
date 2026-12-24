@@ -307,7 +307,7 @@ pub enum Change {
     /// answered by `Event::GithubBaseRemoteSet`.
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     SetGithubBaseRemote(String),
-    /// Commits, amends, rewords in an editor or runs `git mergetool`, asking for the terminal
+    /// Commits, amends `HEAD` or runs `git mergetool`, asking for the terminal
     /// with `Event::TerminalRequested` when needed and reporting `pre-commit` hooks with
     /// `Event::HookStarted` and `Event::HookFinished`, answered by `Event::Committed`.
     Commit(CommitOp),
@@ -374,7 +374,6 @@ impl Change {
             Self::Commit(op) => match op {
                 CommitOp::Commit { .. } | CommitOp::InEditor => "Commit",
                 CommitOp::Amend => "Amend commit",
-                CommitOp::RewordHeadInEditor => "Reword commit",
                 CommitOp::MergeTool => "Open merge tool",
             },
             Self::Undo { redo: false, .. } => "Undo",
@@ -1806,6 +1805,16 @@ impl Shared {
         answered.recv().ok()
     }
 
+    fn commit(&self, repo: &Repo, op: &CommitOp) -> Result<(), String> {
+        let (command, needs_terminal) =
+            commits::commit_command(repo, &self.git(), op).map_err(error_text)?;
+        if needs_terminal {
+            return self.run_in_terminal(command);
+        }
+        let hooked = op.runs_pre_commit_hook() && has_hook(repo, "pre-commit");
+        self.with_hook(hooked, || command.run().map_err(error_text))
+    }
+
     /// Makes `change`, and gives the event that answers it. `stopper` stops one that
     /// `can_be_stopped`.
     fn change(&self, change: Change, stopper: &Stopper) -> Event {
@@ -1886,6 +1895,7 @@ impl Shared {
                         git: &git,
                         sequence_editor: self.sequence_editor.as_deref(),
                         run_in_terminal: &|command| self.run_in_terminal(command),
+                        commit: &|op| self.commit(repo, op),
                     };
                     runner.rebase(run, &accepted, started)
                 });
@@ -1965,15 +1975,7 @@ impl Shared {
                 Event::GithubBaseRemoteSet(result)
             }
             Change::Commit(op) => {
-                let repo = &lock(&self.repo);
-                let result = match commits::commit_command(repo, &self.git(), &op) {
-                    Ok((command, true)) => self.run_in_terminal(command),
-                    Ok((command, false)) => {
-                        let hooked = op.runs_pre_commit_hook() && has_hook(repo, "pre-commit");
-                        self.with_hook(hooked, || command.run().map_err(error_text))
-                    }
-                    Err(error) => Err(error_text(error)),
-                };
+                let result = self.commit(&lock(&self.repo), &op);
                 Event::Committed { op, result }
             }
             Change::Undo { step, redo, head } => {
@@ -3036,6 +3038,94 @@ mod tests {
             assert_ne!(rev("HEAD")?, moved_to, "{action}");
             refreshed(&mut events).await?;
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn amends_the_head_it_was_chosen_for_and_no_other() -> Result<()> {
+        let dir = repo_with_commits(2)?;
+        let path = dir.path();
+        git(path, &["config", "commit.gpgSign", "false"])?;
+        let hook = path.join(".git/hooks/pre-commit");
+        poorgit_git::test_support::write_executable(&hook, "#!/bin/sh\nexit 0\n")?;
+        let rev = |name: &str| git(path, &["rev-parse", name]);
+        let head = rev("HEAD")?.trim().to_owned();
+        let parent = rev("HEAD~1")?;
+        let (session, mut events) = open(path, quiet(), FetchTimes::default())?;
+        let amend = |hash: &str| {
+            Command::Change(Change::Rebase {
+                op: RebaseOp::AmendTo(hash.to_owned()),
+                accepted: Vec::new(),
+                head: Some(hash.to_owned()),
+            })
+        };
+        std::fs::write(path.join("amended"), "")?;
+        git(path, &["add", "amended"])?;
+        session.send(amend(&head));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Started("Amend commit")
+        ));
+        assert!(matches!(next(&mut events).await?, Event::HookStarted));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::HookFinished { failed: false }
+        ));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Rebased { result: Ok(()), .. }
+        ));
+        refreshed(&mut events).await?;
+        assert_eq!(rev("HEAD~1")?, parent, "without a commit of its own");
+        assert!(git(path, &["show", "--name-only", "HEAD"])?.contains("amended"));
+
+        let head = rev("HEAD")?.trim().to_owned();
+        std::fs::write(path.join("committed"), "")?;
+        git(path, &["add", "committed"])?;
+        session.send(Command::Change(Change::Commit(CommitOp::Commit {
+            summary: "newer".into(),
+            description: String::new(),
+            skip_hooks: true,
+        })));
+        session.send(amend(&head));
+        let answers = answers(&mut events, 2).await?;
+        assert!(
+            matches!(
+                &answers[..],
+                [
+                    Event::Committed { result: Ok(()), .. },
+                    Event::Rebased { result: Err(RebaseFailure::Failed(error)), .. }
+                ] if error.starts_with("HEAD has moved")
+            ),
+            "{answers:?}"
+        );
+        assert_eq!(rev("HEAD~1")?.trim(), head);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rewords_head_in_the_editor_without_a_rebase() -> Result<()> {
+        let dir = repo_with_commits(2)?;
+        let head = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Change(Change::Rebase {
+            op: RebaseOp::RewordInEditor(head.clone()),
+            accepted: Vec::new(),
+            head: Some(head),
+        }));
+        let Event::TerminalRequested(command) = made(&mut events).await? else {
+            anyhow::bail!("the editor needs the terminal");
+        };
+        assert!(
+            command.args.iter().any(|arg| arg == "--amend"),
+            "{command:?}"
+        );
+        session.send(Command::TerminalFinished(Ok(())));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::Rebased { result: Ok(()), .. }
+        ));
         Ok(())
     }
 
