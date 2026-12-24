@@ -653,8 +653,6 @@ const CONFLICTS: &str = "Conflicts!";
 
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
 
-const NO_BRANCH_CHECKED_OUT: &str = "No branch is checked out";
-
 const REWORDING: &str = "Rewording";
 
 const MOVING: &str = "Moving";
@@ -731,9 +729,6 @@ pub fn options_titles(operation: Operation) -> (&'static str, &'static str) {
 }
 
 const NO_COMMENTS: &str = "There are no comments to read";
-
-/// Why a branch's pull request can't be acted on, as lazygit's `NoPullRequestForBranch`.
-const NO_PULL_REQUEST: &str = "No pull request found for this branch";
 
 /// The files a commit changes, shown in place of the commits.
 #[derive(Debug)]

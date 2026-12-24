@@ -16,7 +16,8 @@ const CANNOT_REBASE_NOW: &str = "Cannot rebase while rebasing or merging";
 const MUST_SELECT_TODOS: &str =
     "When rebasing, this action only works on a selection of TODO commits.";
 const NOT_A_BRANCH: &str = "Selected item is not a branch";
-pub const NO_COMMITS_YET: &str = "The checked-out branch has no commits yet";
+pub const NO_BRANCH_CHECKED_OUT: &str = "No branch is checked out";
+pub(crate) const NO_COMMITS_YET: &str = "The checked-out branch has no commits yet";
 /// Why changes can't be taken out of a commit that isn't one of `HEAD`'s.
 const NOT_LOCAL: &str = "Changes can only be discarded from local commits";
 const CANNOT_MOVE_FURTHER: &str = "Cannot move any further";
@@ -56,23 +57,24 @@ impl<'snapshot> CommitRules<'snapshot> {
 
     /// Why no rebase can start from the first of the checked-out branch's own commits.
     pub fn rebase_branch(&self) -> Option<&'static str> {
-        self.rebase().or_else(|| {
-            (!self.has_own_commits()).then_some(
-                "Cannot start interactive rebase: the HEAD commit is a merge commit or is present \
-                 on the main branch, so there is no appropriate base commit to start the rebase \
-                 from.",
-            )
-        })
+        self.needs_own_commits(
+            "Cannot start interactive rebase: the HEAD commit is a merge commit or is present on \
+             the main branch, so there is no appropriate base commit to start the rebase from.",
+        )
     }
 
     /// Why the `fixup!` commits of the checked-out branch can't be melded into theirs.
     pub fn squash_branch(&self) -> Option<&'static str> {
-        self.rebase().or_else(|| {
-            (!self.has_own_commits()).then_some(
-                "Cannot squash commits in current branch: the HEAD commit is a merge commit or is \
-                 present on the main branch.",
-            )
-        })
+        self.needs_own_commits(
+            "Cannot squash commits in current branch: the HEAD commit is a merge commit or is \
+             present on the main branch.",
+        )
+    }
+
+    /// Why no rebase can start from the checked-out branch's own commits, `without` any.
+    fn needs_own_commits(&self, without: &'static str) -> Option<&'static str> {
+        self.rebase()
+            .or_else(|| (!self.has_own_commits()).then_some(without))
     }
 
     /// Why the last change can't be undone, or with `redo`, the last undone be done again.
@@ -386,6 +388,21 @@ pub fn merge_refusal(branch: &Branch) -> Option<&'static str> {
         .then_some("You cannot merge a branch into itself")
 }
 
+/// The branch checked out, if one is.
+pub fn checked_out(branches: &[Branch]) -> Option<&Branch> {
+    branches
+        .iter()
+        .find(|branch| branch.head && !branch.detached)
+}
+
+/// Why the branch checked out, if one is, can't be given an upstream.
+pub fn set_upstream_refusal(checked_out: Option<&Branch>) -> Option<&'static str> {
+    match checked_out {
+        None => Some(NO_BRANCH_CHECKED_OUT),
+        Some(branch) => (!branch.is_real()).then_some(NO_COMMITS_YET),
+    }
+}
+
 /// Why the branch checked out, if one is, can't be reset to its upstream.
 pub fn reset_to_upstream_refusal(checked_out: Option<&Branch>) -> Option<&'static str> {
     let upstream = checked_out.and_then(|branch| branch.upstream.as_ref());
@@ -414,7 +431,7 @@ pub fn fast_forward_refusal(branch: &Branch) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use poorgit_git::test_support::blank_commit as commit;
+    use poorgit_git::test_support::{blank_branch, blank_commit as commit};
     use poorgit_git::{TodoAction, Upstream};
     use pretty_assertions::assert_eq;
 
@@ -430,6 +447,29 @@ mod tests {
             }),
             ..commit(hash, &[])
         }
+    }
+
+    #[test]
+    fn sets_the_upstream_of_a_checked_out_branch_with_commits() {
+        let main = Branch {
+            head: true,
+            ..blank_branch("main", "a")
+        };
+        let detached = Branch {
+            detached: true,
+            ..main.clone()
+        };
+        let unborn = Branch {
+            hash: String::new(),
+            ..main.clone()
+        };
+        let refusal = |branch: &Branch| {
+            let branches = [blank_branch("topic", "b"), branch.clone()];
+            set_upstream_refusal(checked_out(&branches))
+        };
+        assert_eq!(refusal(&main), None);
+        assert_eq!(refusal(&detached), Some(NO_BRANCH_CHECKED_OUT));
+        assert_eq!(refusal(&unborn), Some(NO_COMMITS_YET));
     }
 
     #[test]

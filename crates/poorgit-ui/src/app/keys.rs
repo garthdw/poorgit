@@ -2,13 +2,13 @@
 
 use std::collections::HashSet;
 
-use poorgit_core::rules;
+use poorgit_core::{pull_requests, rules};
 use poorgit_diff::selection;
 use poorgit_filetree::Layout;
-use poorgit_git::{CommitStatus, File};
+use poorgit_git::File;
 
 use super::committing::rebase_command;
-use super::{Action, App, Mode, Move, NO_BRANCH_CHECKED_OUT, NO_COMMENTS, NO_PULL_REQUEST, View};
+use super::{Action, App, Mode, Move, NO_COMMENTS, View};
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
@@ -396,10 +396,7 @@ impl App {
             {
                 rules::branch_refusal(self.branches.selected()?)
             }
-            Action::SetAsUpstream => match self.checked_out_branch() {
-                None => Some(NO_BRANCH_CHECKED_OUT),
-                Some(branch) => (!branch.is_real()).then_some(rules::NO_COMMITS_YET),
-            },
+            Action::SetAsUpstream => rules::set_upstream_refusal(self.checked_out_branch()),
             Action::DiscardChanges => {
                 let nodes = self.selected_nodes();
                 let files: Vec<&File> = nodes.iter().flat_map(|node| node.files()).collect();
@@ -452,27 +449,10 @@ impl App {
             Action::OpenPullRequest => self
                 .pull_request_to_open()
                 .is_none()
-                .then_some(NO_PULL_REQUEST),
-            Action::OpenPullRequestAtLine => {
-                let Some(diff) = self.pull_request_diff() else {
-                    return Some(NO_PULL_REQUEST);
-                };
-                if diff.spans_branches {
-                    Some("These commits are not all in the same pull request")
-                } else if self.pull_requests.of(diff.branch).is_none() {
-                    Some(NO_PULL_REQUEST)
-                } else if diff
-                    .commits
-                    .iter()
-                    .all(|commit| commit.status == CommitStatus::Pushed)
-                {
-                    None
-                } else if let [_] = diff.commits {
-                    Some("This commit is not part of the pull request")
-                } else {
-                    Some("Not all of these commits are part of the pull request")
-                }
-            }
+                .then_some(pull_requests::NO_PULL_REQUEST),
+            Action::OpenPullRequestAtLine => self
+                .pull_requests
+                .line_refusal(self.pull_request_diff().as_ref()),
             Action::MergeIntoCurrentBranch if self.view(self.focused) != View::RemoteBranches => {
                 rules::merge_refusal(self.branches.selected()?)
             }

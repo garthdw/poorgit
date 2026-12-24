@@ -23,7 +23,7 @@ use super::files::reset_item;
 use super::keys::ViewKey;
 use super::{
     Action, App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect, Going,
-    NO_BASE_BRANCH, NO_BRANCH_CHECKED_OUT, OpenOn, Opening, View,
+    NO_BASE_BRANCH, OpenOn, Opening, View,
 };
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
@@ -498,10 +498,7 @@ impl App {
     }
 
     pub(super) fn checked_out_branch(&self) -> Option<&Branch> {
-        self.branches
-            .items
-            .iter()
-            .find(|branch| branch.head && !branch.detached)
+        rules::checked_out(&self.branches.items)
     }
 
     /// The branches that pushing and pulling act on: those selected in the local branches, unlike
@@ -516,7 +513,7 @@ impl App {
             return Err(if selected.len() > 1 {
                 "Selected item is not a branch"
             } else {
-                NO_BRANCH_CHECKED_OUT
+                rules::NO_BRANCH_CHECKED_OUT
             });
         }
         Ok(selected.into_iter().cloned().collect())
@@ -2739,7 +2736,7 @@ mod tests {
         app.branches.items[0].head = false;
         assert_eq!(key(&mut app, "u"), []);
         assert_eq!(app.popups.shown(), None);
-        assert_eq!(app.notice.as_deref(), Some(NO_BRANCH_CHECKED_OUT));
+        assert_eq!(app.notice.as_deref(), Some(rules::NO_BRANCH_CHECKED_OUT));
     }
 
     #[test]
