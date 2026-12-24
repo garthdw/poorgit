@@ -162,7 +162,12 @@ pub enum Command {
     /// Delivers the outcome of the latest `Event::TerminalRequested`.
     TerminalFinished(Result<(), String>),
     /// Reads commit `hash`'s message, answered by `Event::CommitMessageLoaded`.
-    LoadCommitMessage(String),
+    LoadCommitMessage {
+        /// Comes back in the event, to tell it from the answers to other requests for the same
+        /// commit.
+        id: u32,
+        hash: String,
+    },
     /// Asks the first renderer with a `fileOrderCommand` for the order to read the files that
     /// change from commit `from`, or from nothing, to `to` in, answered by `Event::FilesOrdered`.
     OrderFiles { from: Option<String>, to: String },
@@ -170,7 +175,11 @@ pub enum Command {
     /// `Event::UncommittedFilesOrdered`.
     OrderUncommittedFiles,
     /// Reads the files commit `hash` changes, answered by `Event::CommitFilesLoaded`.
-    LoadCommitFiles(String),
+    LoadCommitFiles {
+        /// Comes back in the event, as `LoadCommitMessage`'s does.
+        id: u32,
+        hash: String,
+    },
     /// Counts the lines commit `hash` changes in each of its files, answered by
     /// `Event::CommitLineCountsLoaded`.
     LoadCommitLineCounts(String),
@@ -616,6 +625,7 @@ pub enum Event {
     },
     /// The message of commit `hash`, or why it couldn't be read.
     CommitMessageLoaded {
+        id: u32,
         hash: String,
         result: Result<String, String>,
     },
@@ -630,6 +640,7 @@ pub enum Event {
     UncommittedFilesOrdered(Result<Vec<String>, String>),
     /// The files changed by commit `hash`, or why they couldn't be read.
     CommitFilesLoaded {
+        id: u32,
         hash: String,
         result: Result<CommitChanges, String>,
     },
@@ -1303,9 +1314,9 @@ impl Session {
                 git.ignore_whitespace_in_diff_view = ignore_whitespace;
             }
             Command::TerminalFinished(result) => answer(&self.terminal_answer, result),
-            Command::LoadCommitMessage(hash) => self.shared.run(move |_, repo| {
+            Command::LoadCommitMessage { id, hash } => self.shared.run(move |_, repo| {
                 let result = repo.commit_message(&hash).map_err(error_text);
-                Event::CommitMessageLoaded { hash, result }
+                Event::CommitMessageLoaded { id, hash, result }
             }),
             Command::OrderFiles { from, to } => self.shared.spawn_detached(move |shared| {
                 let paths = shared.order_between(&(from.clone(), to.clone()));
@@ -1319,11 +1330,11 @@ impl Session {
                 }
                 Event::UncommittedFilesOrdered(paths.map_err(error_text))
             }),
-            Command::LoadCommitFiles(hash) => self.shared.run(move |shared, repo| {
+            Command::LoadCommitFiles { id, hash } => self.shared.run(move |shared, repo| {
                 let result = repo
                     .commit_files(&hash, shared.git().rename_similarity_threshold)
                     .map_err(error_text);
-                Event::CommitFilesLoaded { hash, result }
+                Event::CommitFilesLoaded { id, hash, result }
             }),
             Command::LoadCommitLineCounts(hash) => self.shared.run(move |shared, repo| {
                 let result = repo
@@ -4762,17 +4773,23 @@ mod tests {
         let parent = git(dir.path(), &["rev-parse", "HEAD~1"])?.trim().to_owned();
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-        session.send(Command::LoadCommitMessage(head.clone()));
+        session.send(Command::LoadCommitMessage {
+            id: 1,
+            hash: head.clone(),
+        });
         assert!(matches!(
             next(&mut events).await?,
-            Event::CommitMessageLoaded { hash, result: Ok(message) }
+            Event::CommitMessageLoaded { id: 1, hash, result: Ok(message) }
                 if hash == head && message.trim() == "file1"
         ));
 
-        session.send(Command::LoadCommitFiles(head.clone()));
+        session.send(Command::LoadCommitFiles {
+            id: 2,
+            hash: head.clone(),
+        });
         assert!(matches!(
             next(&mut events).await?,
-            Event::CommitFilesLoaded { hash, result: Ok(changes) }
+            Event::CommitFilesLoaded { id: 2, hash, result: Ok(changes) }
                 if hash == head && changes.files.iter().any(|file| file.path == "file1")
         ));
 

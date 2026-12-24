@@ -41,7 +41,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `MarkViewed` | `MarkedViewed`, marking files as viewed or not, one request at a time |
 | `SetDiffOptions` | Updates the diff context size for the patches built after it. Patches keep whitespace, as lazygit's do, or their context wouldn't match the file. A render takes its context and whitespace setting from its `DiffRequest` |
 | `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
-| `LoadCommitMessage`, `LoadCommitFiles` | `CommitMessageLoaded` and `CommitFilesLoaded`, reading a commit's message or changed files |
+| `LoadCommitMessage`, `LoadCommitFiles` | `CommitMessageLoaded` and `CommitFilesLoaded`, reading a commit's message or changed files. The answer has the request's `id`, as requests run at the same time and one commit can be asked about for different reasons. The terminal app keeps the reason by that id; the desktop app goes by the hash |
 | `LoadCommitLineCounts` | `CommitLineCountsLoaded`, counting the lines a commit adds and deletes in each file, against its first parent as `LoadCommitFiles` lists them. It is a command of its own so the file list doesn't wait for a diff of every file, and the terminal app, which shows no counts, never asks for it |
 | `BuildPatch` | `PatchBuilt`, building the unified patch text of a custom patch |
 | `Render`, `ReadRender`, `StopRender` | `Rendered` updates for a render slot, and `RenderNotice` if a configured renderer falls back to git's diff. `OrderReady` follows a render that went ahead without [the order of its files](commit-files.md#the-diff-of-every-file) |
