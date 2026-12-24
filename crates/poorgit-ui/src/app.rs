@@ -27,7 +27,7 @@ use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     Branch, Commit as GitCommit, Head, LineCounts, Operation, ReflogEntry, Remote, RemoteBranch,
-    StashKind, Submodule, Tag, Worktree,
+    StashKind, Stop, Submodule, Tag, Worktree,
 };
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request::ReviewRequest;
@@ -906,6 +906,8 @@ pub struct App {
     sending_reviews: Vec<(ReviewRequest, TextBox)>,
     /// The rebase, merge or the like under way.
     pub operation: Option<Operation>,
+    /// Where it has stopped.
+    stop: Option<Stop>,
     pub rebased_branch: Option<String>,
     /// The subject of a merge aborted in the rebase under way, which goes on without it.
     aborted_merge: Option<String>,
@@ -1030,6 +1032,7 @@ impl App {
             unaddressed: None,
             sending_reviews: Vec::new(),
             operation: None,
+            stop: None,
             rebased_branch: None,
             aborted_merge: None,
             merge: None,
@@ -1191,9 +1194,11 @@ impl App {
                 return self.relaid_out();
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
-            Message::Core(Event::ConflictsResolved(operation)) => {
-                self.offer_to_continue(operation);
-            }
+            Message::Core(Event::ConflictsResolved(stop)) => self.offer_to_continue(stop),
+            Message::Core(Event::LeftStashed(message)) => self.alert(format!(
+                "Moving the patch didn't finish, so your uncommitted changes weren't put back. They \
+                 are in the stash, as '{message}'."
+            )),
             Message::Mouse { kind, column, row } => {
                 self.notice = None;
                 return self.mouse(kind, Position::new(column, row));
@@ -1320,10 +1325,10 @@ impl App {
             Message::Paste(_) if !self.popups.is_read() => {}
             Message::Paste(text) => return self.paste(&text),
             Message::Core(Event::StagedAll(result)) => return self.staged_all(result),
-            Message::Core(Event::UnstagedFound { operation, .. })
-                if self.operation != Some(operation) || self.has_conflicts() => {}
-            Message::Core(Event::UnstagedFound { operation, result }) => {
-                return self.unstaged_found(operation, result);
+            Message::Core(Event::UnstagedFound { stop, .. })
+                if self.stop.as_ref() != Some(&stop) || self.has_conflicts() => {}
+            Message::Core(Event::UnstagedFound { stop, result }) => {
+                return self.unstaged_found(stop, result);
             }
             Message::Core(Event::CredentialRequested(credential)) => {
                 return self.credential_requested(credential);
@@ -1470,6 +1475,7 @@ impl App {
         self.reflog.set(snapshot.reflog, commits_height);
         self.tags.set(snapshot.tags, branches_height);
         self.operation = snapshot.operation;
+        self.stop = snapshot.stop;
         self.rebased_branch = snapshot.rebased_branch;
         self.aborted_merge = snapshot.aborted_merge;
         self.worktrees.set(snapshot.worktrees, files_height);

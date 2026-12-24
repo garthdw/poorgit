@@ -345,10 +345,10 @@ impl App {
         self.popups.close_if(|popup| match popup {
             Popup::Confirm {
                 then:
-                    Confirmed::ContinueAfterConflicts(operation)
-                    | Confirmed::StageAndContinue { operation, .. },
+                    Confirmed::ContinueAfterConflicts(stop)
+                    | Confirmed::StageAndContinue { stop, .. },
                 ..
-            } => conflicts_again || snapshot.operation != Some(*operation),
+            } => conflicts_again || snapshot.stop.as_ref() != Some(stop),
             _ => false,
         });
         if had_conflicts && !conflicted {

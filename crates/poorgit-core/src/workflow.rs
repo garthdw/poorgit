@@ -1,6 +1,6 @@
 //! What goes on over several commands and refreshes, which a session sees through itself.
 
-use poorgit_git::{Discards, File, Operation, OperationStep, PatchStep};
+use poorgit_git::{Discards, File, Operation, OperationStep, PatchStep, ReflogEntry, Stop};
 
 use crate::protocol::Event;
 use crate::rebase::{RebaseFailure, RebaseOp};
@@ -9,14 +9,16 @@ use crate::staging::DiscardOp;
 /// What the operation under way has left the session to do, as refreshes see it through.
 #[derive(Debug, Default)]
 pub(crate) struct Workflow {
-    /// Whether the operation under way stopped for conflicts at the frontend's asking, so that
+    /// Where the operation under way stopped for conflicts at the frontend's asking, so that
     /// `Event::ConflictsResolved` says when they are resolved.
-    stopped_here: bool,
+    stopped_here: Option<Stop>,
     /// Whether the last refresh found conflicted files.
     had_conflicts: bool,
     /// What a custom patch's move has left to do once the conflicts it stopped for are resolved,
     /// in place of continuing the rebase.
     steps_left: Vec<PatchStep>,
+    /// The rebase they are for, unless it is done.
+    steps_rebase: Option<String>,
     /// Whether every change of something was just discarded, for the refresh after to end a
     /// squash merge left with none.
     discarded_all: bool,
@@ -25,8 +27,10 @@ pub(crate) struct Workflow {
 /// What a refresh leaves the session to do.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct AfterRefresh {
-    /// The operation whose conflicts are all resolved, to offer to continue.
-    pub resolved: Option<Operation>,
+    /// Where the operation is whose conflicts are all resolved, to offer to continue.
+    pub resolved: Option<Stop>,
+    /// The message of the stash entry with the changes that a patch's move, given up on, stashed.
+    pub left_stashed: Option<String>,
     /// Whether to abort the squash merge under way, as lazygit's
     /// `AbortSquashMergeIfNoChangesAreLeft`.
     pub aborts_squash_merge: bool,
@@ -35,16 +39,19 @@ pub(crate) struct AfterRefresh {
 impl Workflow {
     /// What to run in place of `op`, if anything: continuing or skipping a rebase that a custom
     /// patch's move stopped takes the steps it has left, as lazygit's `onSuccessfulContinue`.
-    pub(crate) fn resume(&mut self, op: &RebaseOp) -> Result<Option<RebaseOp>, RebaseFailure> {
-        if self.steps_left.is_empty() {
+    pub(crate) fn resume(
+        &mut self,
+        op: &RebaseOp,
+        stop: Option<&Stop>,
+    ) -> Result<Option<RebaseOp>, RebaseFailure> {
+        if self.steps_left.is_empty() || !self.are_steps_for(stop) {
             return Ok(None);
         }
         let (stage, skip) = match op {
             RebaseOp::Step(Operation::Rebase, OperationStep::Continue) => (Vec::new(), false),
-            RebaseOp::StageAndContinue {
-                operation: Operation::Rebase,
-                stage,
-            } => (stage.clone(), false),
+            RebaseOp::StageAndContinue { stop, stage } if stop.operation == Operation::Rebase => {
+                (stage.clone(), false)
+            }
             RebaseOp::Step(Operation::Rebase, OperationStep::Skip) => (Vec::new(), true),
             _ => return Ok(None),
         };
@@ -62,64 +69,100 @@ impl Workflow {
         Ok(Some(RebaseOp::Resume { stage, steps }))
     }
 
-    /// Takes back `steps`, which `resume` gave and weren't started.
-    pub(crate) fn not_resumed(&mut self, mut steps: Vec<PatchStep>) {
+    /// Whether the steps left are for the rebase under way at `stop`.
+    fn are_steps_for(&self, stop: Option<&Stop>) -> bool {
+        let rebase = stop.and_then(|stop| stop.rebase.as_ref());
+        rebase.is_some() && self.steps_rebase.as_ref() == rebase
+    }
+
+    /// Takes back `steps`, which `resume` gave at `stop` and weren't started.
+    pub(crate) fn not_resumed(&mut self, mut steps: Vec<PatchStep>, stop: Option<Stop>) {
         if let Some(step) = steps.first_mut()
             && *step == PatchStep::Skip
         {
             *step = PatchStep::Continue;
         }
-        self.steps_left = steps;
+        self.keep_steps(steps, stop.as_ref());
     }
 
-    /// Takes in what `event` says the operation under way has become.
-    pub(crate) fn saw(&mut self, event: &Event) {
-        match event {
-            Event::Rebased {
-                op,
-                result: Err(RebaseFailure::Conflicts { left, .. }),
-            } => {
-                self.stopped_here = !matches!(op, RebaseOp::SquashMerge { commit: false, .. });
+    fn keep_steps(&mut self, steps: Vec<PatchStep>, stop: Option<&Stop>) {
+        self.steps_left = steps;
+        self.steps_rebase = stop.and_then(|stop| stop.rebase.clone());
+    }
+
+    /// Takes in how `op` went, leaving what is under way at `stop`.
+    pub(crate) fn rebased(
+        &mut self,
+        op: &RebaseOp,
+        result: &Result<(), RebaseFailure>,
+        stop: Option<Stop>,
+    ) {
+        match result {
+            Err(RebaseFailure::Conflicts { left, .. }) => {
                 // Others can stop for conflicts in a rebase that a patch's move has stopped.
                 if !left.is_empty() {
-                    self.steps_left.clone_from(left);
+                    self.keep_steps(left.clone(), stop.as_ref());
                 }
+                self.stopped_here =
+                    stop.filter(|_| !matches!(op, RebaseOp::SquashMerge { commit: false, .. }));
             }
-            Event::Rebased {
-                result: Err(RebaseFailure::StepFailed { left, .. }),
-                ..
-            } => self.steps_left.clone_from(left),
-            Event::Discarded {
-                op: DiscardOp::Files { discards, .. },
-                result: Ok(losses),
-            } if losses.is_empty() => self.discarded_all = *discards == Discards::All,
+            Err(RebaseFailure::StepFailed { left, .. }) => {
+                self.keep_steps(left.clone(), stop.as_ref());
+            }
             _ => {}
         }
     }
 
-    /// Takes in a refresh finding `files` while `operation` is under way.
+    /// Takes in what `event` says was discarded.
+    pub(crate) fn saw(&mut self, event: &Event) {
+        if let Event::Discarded {
+            op: DiscardOp::Files { discards, .. },
+            result: Ok(losses),
+        } = event
+            && losses.is_empty()
+        {
+            self.discarded_all = *discards == Discards::All;
+        }
+    }
+
+    /// Takes in a refresh finding `files` and `stash` while what is under way is at `stop`.
     pub(crate) fn refreshed(
         &mut self,
         files: &[File],
-        operation: Option<Operation>,
+        stop: Option<&Stop>,
+        stash: &[ReflogEntry],
     ) -> AfterRefresh {
-        if operation.is_none() {
-            self.stopped_here = false;
-            self.steps_left.clear();
+        // A merge that a rebase makes again can be aborted alone, leaving the rebase stopped there.
+        let place = |stop: &Stop| (stop.rebase.clone(), stop.at.clone());
+        if self.stopped_here.as_ref().map(place) != stop.map(place) {
+            self.stopped_here = None;
         }
+        let left_stashed = if self.are_steps_for(stop) {
+            None
+        } else {
+            std::mem::take(&mut self.steps_left)
+                .into_iter()
+                .find_map(|step| match step {
+                    PatchStep::StashPop(entry) => entry,
+                    _ => None,
+                })
+                .and_then(|hash| stash.iter().find(|entry| entry.hash == hash))
+                .map(|entry| entry.message.clone())
+        };
         let conflicted = files.iter().any(File::has_merge_conflicts);
-        let resolved = self.had_conflicts && !conflicted && self.stopped_here;
+        let resolved = self.had_conflicts && !conflicted && self.stopped_here.is_some();
         self.had_conflicts = conflicted;
         // A squash merge whose changes are all discarded is kept under way by its `SQUASH_MSG`,
         // and would give the next commit its message. Untracked files don't count, as it stages
         // those it adds.
         let aborts_squash_merge = std::mem::take(&mut self.discarded_all)
-            && operation == Some(Operation::SquashMerge)
+            && stop.is_some_and(|stop| stop.operation == Operation::SquashMerge)
             && !files
                 .iter()
                 .any(|file| file.is_tracked() || file.has_staged_changes());
         AfterRefresh {
-            resolved: operation.filter(|_| resolved),
+            resolved: stop.filter(|_| resolved).cloned(),
+            left_stashed,
             aborts_squash_merge,
         }
     }
@@ -142,14 +185,26 @@ mod tests {
         }]
     }
 
-    fn stopped(op: RebaseOp, operation: Operation, left: Vec<PatchStep>) -> Event {
-        Event::Rebased {
-            op,
-            result: Err(RebaseFailure::Conflicts {
-                operation: Some(operation),
-                left,
-            }),
+    /// Where `operation` has stopped, in no rebase but its own.
+    fn at(operation: Operation) -> Stop {
+        Stop {
+            operation,
+            rebase: (operation == Operation::Rebase).then(|| "one".into()),
+            at: "pick".into(),
         }
+    }
+
+    /// Has `op` stop for conflicts at `stop`, with these steps `left`.
+    fn stopped(workflow: &mut Workflow, op: &RebaseOp, stop: Option<Stop>, left: &[PatchStep]) {
+        let result = Err(RebaseFailure::Conflicts {
+            operation: stop.as_ref().map(|stop| stop.operation),
+            left: left.to_vec(),
+        });
+        workflow.rebased(op, &result, stop);
+    }
+
+    fn resumed(workflow: &mut Workflow, op: &RebaseOp) -> Result<Option<RebaseOp>, RebaseFailure> {
+        workflow.resume(op, Some(&at(Operation::Rebase)))
     }
 
     fn resume(stage: &[&str], steps: Vec<PatchStep>) -> Option<RebaseOp> {
@@ -166,23 +221,33 @@ mod tests {
     fn resumes_a_patchs_move_once_its_conflicts_are_resolved() -> Result<()> {
         let mut workflow = Workflow::default();
         let left = vec![PatchStep::AmendHead, PatchStep::Continue];
-        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
-        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left.clone())));
-        assert_eq!(workflow.resume(&CONTINUE), Ok(None), "taken once");
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &left);
+        assert_eq!(
+            resumed(&mut workflow, &CONTINUE),
+            Ok(resume(&[], left.clone()))
+        );
+        assert_eq!(resumed(&mut workflow, &CONTINUE), Ok(None), "taken once");
 
-        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &left);
         let stage = RebaseOp::StageAndContinue {
-            operation: Operation::Rebase,
+            stop: at(Operation::Rebase),
             stage: vec!["a".into()],
         };
-        assert_eq!(workflow.resume(&stage), Ok(resume(&["a"], left.clone())));
-
-        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left));
-        let merge = RebaseOp::Step(Operation::Merge, OperationStep::Continue);
-        assert_eq!(workflow.resume(&merge), Ok(None), "a merge has no steps");
-        workflow.refreshed(&[], None);
         assert_eq!(
-            workflow.resume(&CONTINUE),
+            resumed(&mut workflow, &stage),
+            Ok(resume(&["a"], left.clone()))
+        );
+
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &left);
+        let merge = RebaseOp::Step(Operation::Merge, OperationStep::Continue);
+        assert_eq!(
+            resumed(&mut workflow, &merge),
+            Ok(None),
+            "a merge has no steps"
+        );
+        workflow.refreshed(&[], None, &[]);
+        assert_eq!(
+            resumed(&mut workflow, &CONTINUE),
             Ok(None),
             "aborting forgets them"
         );
@@ -193,53 +258,52 @@ mod tests {
     fn takes_back_what_wasnt_resumed() {
         let mut workflow = Workflow::default();
         let left = vec![PatchStep::Continue, PatchStep::StashPop(None)];
-        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
-        let Ok(Some(RebaseOp::Resume { steps, .. })) = workflow.resume(&SKIP) else {
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &left);
+        let Ok(Some(RebaseOp::Resume { steps, .. })) = resumed(&mut workflow, &SKIP) else {
             panic!("nothing to resume");
         };
-        workflow.not_resumed(steps);
-        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left)));
+        workflow.not_resumed(steps, Some(at(Operation::Rebase)));
+        assert_eq!(resumed(&mut workflow, &CONTINUE), Ok(resume(&[], left)));
     }
 
     #[test]
     fn keeps_what_a_patchs_move_has_left_as_continuing_fails() {
         let mut workflow = Workflow::default();
         let left = vec![PatchStep::Continue, PatchStep::StashPop(None)];
-        workflow.saw(&Event::Rebased {
-            op: CONTINUE,
-            result: Err(RebaseFailure::StepFailed {
-                error: "file: needs merge".into(),
-                left: left.clone(),
-            }),
+        let failed = Err(RebaseFailure::StepFailed {
+            error: "file: needs merge".into(),
+            left: left.clone(),
         });
-        workflow.refreshed(&file_a(b"UU"), Some(Operation::Rebase));
-        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left)));
+        workflow.rebased(&CONTINUE, &failed, Some(at(Operation::Rebase)));
+        workflow.refreshed(&file_a(b"UU"), Some(&at(Operation::Rebase)), &[]);
+        assert_eq!(resumed(&mut workflow, &CONTINUE), Ok(resume(&[], left)));
     }
 
     #[test]
     fn keeps_what_a_patchs_move_has_left_through_another_operation() {
         let mut workflow = Workflow::default();
         let left = vec![PatchStep::Continue, PatchStep::StashPop(None)];
-        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &left);
         let merge = RebaseOp::Merge {
             branch: "feature".into(),
             variant: poorgit_git::MergeVariant::Regular,
         };
-        workflow.saw(&stopped(merge, Operation::Merge, Vec::new()));
-        workflow.refreshed(&[], Some(Operation::Rebase));
-        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left)));
+        let in_rebase = Stop {
+            operation: Operation::Merge,
+            ..at(Operation::Rebase)
+        };
+        stopped(&mut workflow, &merge, Some(in_rebase), &[]);
+        workflow.refreshed(&[], Some(&at(Operation::Rebase)), &[]);
+        assert_eq!(resumed(&mut workflow, &CONTINUE), Ok(resume(&[], left)));
     }
 
     #[test]
     fn skips_a_commit_a_patchs_move_stopped_at() {
         let mut workflow = Workflow::default();
-        workflow.saw(&stopped(
-            CONTINUE,
-            Operation::Rebase,
-            vec![PatchStep::Continue, PatchStep::StashPop(None)],
-        ));
+        let left = [PatchStep::Continue, PatchStep::StashPop(None)];
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &left);
         assert_eq!(
-            workflow.resume(&SKIP),
+            resumed(&mut workflow, &SKIP),
             Ok(resume(
                 &[],
                 vec![PatchStep::Skip, PatchStep::StashPop(None)]
@@ -247,33 +311,110 @@ mod tests {
         );
 
         let left = vec![PatchStep::AmendHead, PatchStep::Continue];
-        workflow.saw(&stopped(CONTINUE, Operation::Rebase, left.clone()));
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &left);
         assert!(
-            matches!(workflow.resume(&SKIP), Err(RebaseFailure::Failed(_))),
+            matches!(resumed(&mut workflow, &SKIP), Err(RebaseFailure::Failed(_))),
             "the patch itself conflicts"
         );
-        assert_eq!(workflow.resume(&CONTINUE), Ok(resume(&[], left)));
+        assert_eq!(resumed(&mut workflow, &CONTINUE), Ok(resume(&[], left)));
     }
 
     #[test]
     fn offers_to_continue_once_the_conflicts_it_stopped_for_are_resolved() {
         let mut workflow = Workflow::default();
-        workflow.saw(&stopped(CONTINUE, Operation::Rebase, Vec::new()));
-        let rebase = Some(Operation::Rebase);
-        assert_eq!(
-            workflow.refreshed(&file_a(b"UU"), rebase),
-            AfterRefresh::default()
-        );
-        assert_eq!(workflow.refreshed(&file_a(b"M "), rebase).resolved, rebase);
-        assert_eq!(workflow.refreshed(&file_a(b"M "), rebase).resolved, None);
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &[]);
+        let stop = at(Operation::Rebase);
+        let mut refreshed = |status| workflow.refreshed(&file_a(status), Some(&stop), &[]);
+        assert_eq!(refreshed(b"UU"), AfterRefresh::default());
+        assert_eq!(refreshed(b"M ").resolved, Some(stop.clone()));
+        assert_eq!(refreshed(b"M ").resolved, None);
     }
 
     #[test]
     fn leaves_conflicts_it_didnt_stop_for_to_be_continued_by_hand() {
         let mut workflow = Workflow::default();
-        let merge = Some(Operation::Merge);
-        workflow.refreshed(&file_a(b"UU"), merge);
-        assert_eq!(workflow.refreshed(&file_a(b"M "), merge).resolved, None);
+        let merge = at(Operation::Merge);
+        workflow.refreshed(&file_a(b"UU"), Some(&merge), &[]);
+        let refreshed = workflow.refreshed(&file_a(b"M "), Some(&merge), &[]);
+        assert_eq!(refreshed.resolved, None);
+
+        // Nor those that what it did stop for was continued to elsewhere, or another rebase's.
+        let here = at(Operation::Rebase);
+        for elsewhere in [
+            Stop {
+                at: "pick, then pick".into(),
+                ..here.clone()
+            },
+            Stop {
+                rebase: Some("another".into()),
+                ..here.clone()
+            },
+        ] {
+            stopped(&mut workflow, &CONTINUE, Some(here.clone()), &[]);
+            workflow.refreshed(&file_a(b"UU"), Some(&here), &[]);
+            workflow.refreshed(&file_a(b"UU"), Some(&elsewhere), &[]);
+            let refreshed = workflow.refreshed(&file_a(b"M "), Some(&elsewhere), &[]);
+            assert_eq!(refreshed.resolved, None);
+        }
+    }
+
+    #[test]
+    fn offers_to_continue_a_rebase_whose_merge_was_aborted_alone() {
+        let mut workflow = Workflow::default();
+        let rebase = at(Operation::Rebase);
+        let merge = Stop {
+            operation: Operation::Merge,
+            ..rebase.clone()
+        };
+        stopped(&mut workflow, &CONTINUE, Some(merge.clone()), &[]);
+        workflow.refreshed(&file_a(b"UU"), Some(&merge), &[]);
+        let refreshed = workflow.refreshed(&[], Some(&rebase), &[]);
+        assert_eq!(refreshed.resolved, Some(rebase));
+    }
+
+    #[test]
+    fn runs_what_a_patchs_move_has_left_in_no_other_rebase() {
+        let mut workflow = Workflow::default();
+        let left = [PatchStep::AmendHead, PatchStep::Continue];
+        stopped(&mut workflow, &CONTINUE, Some(at(Operation::Rebase)), &left);
+        let another = Stop {
+            rebase: Some("another".into()),
+            ..at(Operation::Rebase)
+        };
+        assert_eq!(workflow.resume(&CONTINUE, Some(&another)), Ok(None));
+        workflow.refreshed(&[], Some(&another), &[]);
+        assert_eq!(resumed(&mut workflow, &CONTINUE), Ok(None), "forgotten");
+    }
+
+    #[test]
+    fn says_what_a_patchs_move_given_up_on_left_stashed() {
+        let entry = ReflogEntry {
+            hash: "abc".into(),
+            timestamp: 0,
+            message: "On main: Auto-stashing changes".into(),
+            amends: None,
+        };
+        let stash = std::slice::from_ref(&entry);
+        let pop = PatchStep::StashPop(Some("abc".into()));
+        for (stop, left) in [
+            // Applying the patch to the index conflicted, its rebase done.
+            (None, vec![pop.clone()]),
+            (Some(at(Operation::Rebase)), vec![PatchStep::Continue, pop]),
+        ] {
+            let mut workflow = Workflow::default();
+            stopped(&mut workflow, &CONTINUE, stop.clone(), &left);
+            if stop.is_some() {
+                let refreshed = workflow.refreshed(&[], stop.as_ref(), stash);
+                assert_eq!(refreshed.left_stashed, None, "still to be put back");
+            }
+            let refreshed = workflow.refreshed(&[], None, stash);
+            assert_eq!(refreshed.left_stashed.as_ref(), Some(&entry.message));
+            assert_eq!(workflow.refreshed(&[], None, stash).left_stashed, None);
+
+            stopped(&mut workflow, &CONTINUE, stop, &left);
+            let refreshed = workflow.refreshed(&[], None, &[]);
+            assert_eq!(refreshed.left_stashed, None, "popped by hand");
+        }
     }
 
     #[test]
@@ -285,17 +426,18 @@ mod tests {
                 message: String::new(),
                 commit,
             };
-            workflow.saw(&stopped(squash, Operation::SquashMerge, Vec::new()));
-            workflow.refreshed(&file_a(b"UU"), Some(Operation::SquashMerge));
-            let refreshed = workflow.refreshed(&file_a(b"M "), Some(Operation::SquashMerge));
-            assert_eq!(refreshed.resolved, offered);
+            let stop = at(Operation::SquashMerge);
+            stopped(&mut workflow, &squash, Some(stop.clone()), &[]);
+            workflow.refreshed(&file_a(b"UU"), Some(&stop), &[]);
+            let refreshed = workflow.refreshed(&file_a(b"M "), Some(&stop), &[]);
+            assert_eq!(refreshed.resolved.map(|stop| stop.operation), offered);
         }
     }
 
     #[test]
     fn ends_a_squash_merge_whose_changes_are_all_discarded() {
         let mut workflow = Workflow::default();
-        let squash = Some(Operation::SquashMerge);
+        let squash = at(Operation::SquashMerge);
         workflow.saw(&Event::Discarded {
             op: DiscardOp::Files {
                 discards: poorgit_git::Discards::All,
@@ -306,11 +448,13 @@ mod tests {
         });
         assert!(
             workflow
-                .refreshed(&file_a(b"??"), squash)
+                .refreshed(&file_a(b"??"), Some(&squash), &[])
                 .aborts_squash_merge
         );
         assert!(
-            !workflow.refreshed(&[], squash).aborts_squash_merge,
+            !workflow
+                .refreshed(&[], Some(&squash), &[])
+                .aborts_squash_merge,
             "only on the refresh after a discard"
         );
     }

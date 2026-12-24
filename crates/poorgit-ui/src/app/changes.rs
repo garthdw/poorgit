@@ -375,9 +375,10 @@ pub(super) fn rebase_status(op: &RebaseOp) -> Option<&'static str> {
         | RebaseOp::ChangeTodos(_)
         | RebaseOp::MoveTodos { .. }
         | RebaseOp::DeleteUpdateRefs { .. } => return None,
-        RebaseOp::Step(operation, _)
-        | RebaseOp::StageAndContinue { operation, .. }
-        | RebaseOp::DiscardAndAbort { operation, .. } => wording::operation_status(*operation),
+        RebaseOp::StageAndContinue { stop, .. } => wording::operation_status(stop.operation),
+        RebaseOp::Step(operation, _) | RebaseOp::DiscardAndAbort { operation, .. } => {
+            wording::operation_status(*operation)
+        }
         RebaseOp::Patch {
             op: PatchOp::Apply { .. },
             ..

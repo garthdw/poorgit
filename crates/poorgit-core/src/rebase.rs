@@ -8,7 +8,7 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::{
     AuthorChange, DiscardLoss, Discards, FastForwardPreference, File, GitCommand, MergeVariant,
-    Operation, OperationStep, PatchStep, Ran, RebaseOnto, RebaseStop, Repo, TodoChange,
+    Operation, OperationStep, PatchStep, Ran, RebaseOnto, RebaseStop, Repo, Stop, TodoChange,
     TodoCommand, TodoEdit, TodoTarget, loses_more,
 };
 use poorgit_renderer::diff_options;
@@ -99,11 +99,8 @@ pub enum RebaseOp {
     /// Commits the index as a `fixup!` of this commit, at the end of the branch of the stack it is
     /// in, if any.
     CreateFixup(String),
-    /// Stages the files at `stage`, then continues what is under way.
-    StageAndContinue {
-        operation: Operation,
-        stage: Vec<BString>,
-    },
+    /// Stages the files at `stage`, then continues what is under way, if it is still at `stop`.
+    StageAndContinue { stop: Stop, stage: Vec<BString> },
     /// Does `op` with `patch`.
     Patch { patch: CustomPatch, op: PatchOp },
     /// Takes the steps left once the conflicts a custom patch's move stopped for are resolved,
@@ -431,11 +428,11 @@ impl<'run> Runner<'run> {
                     }
                 })
             }
-            RebaseOp::StageAndContinue { operation, stage } => {
-                let losses = repo.step_losses(*operation, OperationStep::Continue)?;
+            RebaseOp::StageAndContinue { stop, stage } => {
+                let losses = repo.step_losses(stop.operation, OperationStep::Continue)?;
                 Plan::new(losses, move || {
                     repo.stage_unstaged(stage)?;
-                    continue_operation(repo, *operation)
+                    continue_operation(repo, stop.operation)
                 })
             }
             RebaseOp::DiscardAndAbort { operation, files } => {

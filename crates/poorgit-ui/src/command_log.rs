@@ -377,7 +377,11 @@ mod tests {
         );
         assert_eq!(
             RebaseOp::StageAndContinue {
-                operation: poorgit_git::Operation::Merge,
+                stop: poorgit_git::Stop {
+                    operation: poorgit_git::Operation::Merge,
+                    rebase: None,
+                    at: String::new(),
+                },
                 stage: vec!["a".into()],
             }
             .action(),
