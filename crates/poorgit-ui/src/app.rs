@@ -10529,10 +10529,7 @@ impl App {
                 let shown = self.commit_files.as_ref()?;
                 Some((shown.parent.clone(), shown.hash.clone()))
             }
-            View::ReviewFiles => {
-                let (from, to) = self.reviews.selected_range()?;
-                Some((Some(from), to))
-            }
+            View::ReviewFiles => self.reviews.review()?.source()?.range(),
             _ => None,
         }
     }
@@ -10972,19 +10969,7 @@ impl App {
     fn show_selected_review(&mut self) -> Vec<Effect> {
         self.reviews.update_tab();
         let renderer = self.rendering_renderer();
-        let merge_base = self.reviews.selected_merge_base().cloned();
-        let range = self
-            .reviews
-            .list
-            .selected()
-            .zip(merge_base.as_ref())
-            .and_then(|(selected, merge_base)| {
-                Some(Source::CommitRange {
-                    first: selected.base.clone(),
-                    parent: Some(merge_base.as_ref().ok()?.clone()),
-                    last: selected.head.clone(),
-                })
-            });
+        let range = self.reviews.review().and_then(Review::source);
         // The root item stands for the whole diff, which opens with its stat.
         let limit = self
             .reviews
@@ -10995,10 +10980,11 @@ impl App {
         let (path, paths) = limit.unwrap_or_default();
         let shown = range.map(|range| (path, paths, range));
         let mut effects = self.show_in_main(shown, renderer);
-        if let Some(Err(error)) = merge_base {
-            self.notice = Some(error);
-        } else if merge_base.is_none() && self.reviews.list.selected().is_some() {
-            self.main.loading = true;
+        if let Some(review) = self.reviews.review() {
+            if let Some(error) = review.merge_base_error() {
+                self.notice = Some(error.to_owned());
+            }
+            self.main.loading |= review.wants_commits();
         }
         effects.extend(
             self.reviews

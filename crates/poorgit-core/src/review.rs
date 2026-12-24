@@ -23,6 +23,8 @@ use crate::{Command, ShownDiff, Source};
 pub struct Review {
     pub pull_request: Reviewable,
     pub commits: Commits,
+    /// Where the diff of `commits` starts, once they are fetched, or why that can't be found.
+    merge_base: Option<Result<String, String>>,
     pub threads: Option<Threads>,
     viewed: Option<BTreeMap<String, ViewedState>>,
     /// How many marks are being sent. What is loaded meanwhile may lack them.
@@ -43,6 +45,7 @@ impl Review {
                 head: pull_request.head.clone(),
             },
             pull_request,
+            merge_base: None,
             threads: None,
             viewed: None,
             marking: 0,
@@ -58,7 +61,54 @@ impl Review {
         let now = Self::new(pull_request, remote);
         self.wants_viewed |= now.commits.head != self.commits.head;
         self.pull_request = now.pull_request;
+        self.merge_base.take_if(|_| now.commits != self.commits);
         self.commits = now.commits;
+    }
+
+    /// Takes where the diff of `commits` starts, unless others are wanted by now, and says whether
+    /// it did.
+    pub fn fetched(&mut self, commits: &Commits, merge_base: Result<String, String>) -> bool {
+        let is_wanted = self.commits == *commits;
+        if is_wanted {
+            self.merge_base = Some(merge_base);
+        }
+        is_wanted
+    }
+
+    /// Whether to fetch the commits, as where the diff starts isn't known, nor why it can't be.
+    pub fn wants_commits(&self) -> bool {
+        self.merge_base.is_none()
+    }
+
+    /// Why where the diff starts can't be found.
+    pub fn merge_base_error(&self) -> Option<&str> {
+        self.merge_base.as_ref()?.as_ref().err().map(String::as_str)
+    }
+
+    /// Has the commits fetched again, if that failed.
+    pub fn retry_commits(&mut self) {
+        self.merge_base.take_if(|merge_base| merge_base.is_err());
+    }
+
+    fn merge_base(&self) -> Option<&String> {
+        self.merge_base.as_ref()?.as_ref().ok()
+    }
+
+    /// The whole diff, once the commits are fetched.
+    pub fn source(&self) -> Option<Source> {
+        Some(Source::CommitRange {
+            first: self.commits.base.clone(),
+            parent: Some(self.merge_base()?.clone()),
+            last: self.commits.head.clone(),
+        })
+    }
+
+    /// Lists the files, once the commits are fetched.
+    pub fn load_files(&self) -> Option<Command> {
+        Some(Command::LoadReviewFiles {
+            commits: self.commits.clone(),
+            merge_base: self.merge_base()?.clone(),
+        })
     }
 
     pub fn name(&self) -> String {
@@ -456,6 +506,40 @@ mod tests {
             remarks: Vec::new(),
         });
         review
+    }
+
+    #[test]
+    fn knows_where_its_diff_starts_until_its_commits_change() {
+        let mut review = review();
+        let commits = review.commits.clone();
+        let others = Commits {
+            head: "older".into(),
+            ..commits.clone()
+        };
+        assert!(!review.fetched(&others, Ok("start".into())));
+        assert!(review.wants_commits());
+        assert!(review.fetched(&commits, Err("offline".into())));
+        assert_eq!(review.merge_base_error(), Some("offline"));
+        assert!(!review.wants_commits(), "until it is retried");
+        review.retry_commits();
+        assert!(review.wants_commits());
+        assert_eq!(review.load_files(), None);
+
+        review.fetched(&commits, Ok("start".into()));
+        review.retry_commits();
+        let same = review.pull_request.clone();
+        review.reopen(same.clone(), "origin".into());
+        assert_eq!(
+            review.source().and_then(|source| source.range()),
+            Some((Some("start".into()), "head".into()))
+        );
+        let pushed = Reviewable {
+            head: "newer".into(),
+            ..same
+        };
+        review.reopen(pushed, "origin".into());
+        assert!(review.wants_commits());
+        assert_eq!(review.source(), None);
     }
 
     #[test]
