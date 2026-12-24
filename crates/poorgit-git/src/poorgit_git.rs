@@ -1091,8 +1091,7 @@ impl Repo {
     /// Renames remote `name` to `new_name`, if that differs, and points it at `url`.
     pub fn edit_remote(&self, name: &str, new_name: &str, url: &str) -> Result<()> {
         if name != new_name {
-            self.writing(&["remote", "rename", name, new_name])
-                .stdout()?;
+            self.run_git(&["remote", "rename", name, new_name])?;
         }
         self.run_git(&["remote", "set-url", new_name, url])
     }

@@ -205,15 +205,16 @@ fn log_options<'a>(
 }
 
 /// Reads the todos of what is under way, then the first `limit` commits that `filter` leaves, or
-/// all of them without one: of the log `from` a branch or commit, or `HEAD`'s.
+/// all of them without one: of the log that `bisect`, if any, looks in, or `HEAD`'s.
 fn read_log(
     repo: &Repo,
     refs: &Refs,
     git: &config::Git,
     filter: Option<&LogFilter>,
-    from: Option<&str>,
+    bisect: Option<&Bisect>,
     limit: Option<usize>,
 ) -> Result<Vec<Commit>> {
+    let from = bisect.and_then(|bisect| bisect.log_from.as_deref());
     let mut commits = Vec::new();
     // Todos aren't filtered, so as in lazygit, a filter by path leaves them out.
     if !matches!(filter, Some(LogFilter::Path(_))) {
@@ -239,10 +240,7 @@ fn read_filtered_commits(
 ) -> Result<GraphedCommits> {
     let refs = repo.refs()?;
     let bisect = repo.bisect(&refs)?;
-    let from = bisect
-        .as_ref()
-        .and_then(|bisect| bisect.log_from.as_deref());
-    let commits = read_log(repo, &refs, git, Some(filter), from, limit)?;
+    let commits = read_log(repo, &refs, git, Some(filter), bisect.as_ref(), limit)?;
     Ok(GraphedCommits::without_graph(commits))
 }
 
@@ -277,7 +275,7 @@ pub fn read_snapshot(
             _ => 0,
         };
         let commit_limit = commit_limit.map(|limit| limit + above);
-        let commits = read_log(&repo, &refs, git, None, from, commit_limit)?;
+        let commits = read_log(&repo, &refs, git, None, bisect.as_ref(), commit_limit)?;
         let stop = repo.stop();
         let snapshot = Snapshot {
             head: refs.head().clone(),

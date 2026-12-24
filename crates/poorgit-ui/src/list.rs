@@ -342,6 +342,12 @@ impl ListState {
         self.scroll_to_selection(len, height);
     }
 
+    /// As `select`, ending even a sticky range.
+    pub fn select_only(&mut self, index: usize, len: usize, height: usize) {
+        self.range = None;
+        self.select(index, len, height);
+    }
+
     fn move_to(&mut self, index: usize, len: usize) {
         if self.range.is_some_and(|range| !range.sticky) {
             self.range = None;

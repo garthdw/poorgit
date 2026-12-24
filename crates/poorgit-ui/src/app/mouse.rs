@@ -104,8 +104,7 @@ impl App {
                 // As lazygit, a click selects one row, ending a range.
                 self.focus_side_panel_at(panel, |list, len, height| {
                     if let Some(row) = row {
-                        list.range = None;
-                        list.select(row, len, height);
+                        list.select_only(row, len, height);
                     }
                 })
             }

@@ -243,7 +243,7 @@ impl App {
     /// The paths to show the diff of the selected commits of `list` at: none, for all of them,
     /// unless the log is filtered by path. A file that was renamed since is at its old one too.
     pub(super) fn filtered_paths(&self, list: &CommitList) -> Vec<BString> {
-        let Some(LogFilter::Path(path)) = self.log_filter() else {
+        let Some(path) = self.filtered_path() else {
             return Vec::new();
         };
         let mut paths = Vec::new();
@@ -301,7 +301,7 @@ mod tests {
     use super::super::tests::{
         app_with, app_with_branches, app_with_commits, changes, commits_panel, confirm_title,
         empty_snapshot, file, files_read, git_commit, key, labels_shown, pending_request,
-        type_text,
+        selected_commit, type_text,
     };
     use super::super::{CommitsOf, Message, Mode};
     use super::*;
@@ -325,10 +325,6 @@ mod tests {
     fn listed(app: &App) -> Vec<&str> {
         let commits = app.commits.listed.items.iter();
         commits.map(|commit| commit.hash.as_str()).collect()
-    }
-
-    fn selected(app: &App) -> Option<&str> {
-        app.commits.listed.selected().map(|it| it.hash.as_str())
     }
 
     /// The commits panel of `count` commits, filtered by `path` to those of `hashes`.
@@ -382,7 +378,7 @@ mod tests {
         assert_eq!(app.mode(), None);
         assert_eq!(app.screen_mode, ScreenMode::Normal);
         assert_eq!(listed(&app), ["c0", "c1", "c2", "c3"]);
-        assert_eq!(selected(&app), Some("c3"));
+        assert_eq!(selected_commit(&app), Some("c3"));
         assert!(pending_request(&app).paths.is_empty());
     }
 
@@ -392,9 +388,9 @@ mod tests {
         key(&mut app, "j");
         app.filter_log(Some(by_path("nowhere")));
         filtered(&mut app, &by_path("nowhere"), &[]);
-        assert_eq!(selected(&app), None);
+        assert_eq!(selected_commit(&app), None);
         key(&mut app, "<esc>");
-        assert_eq!(selected(&app), Some("c1"));
+        assert_eq!(selected_commit(&app), Some("c1"));
     }
 
     #[test]
@@ -459,7 +455,7 @@ mod tests {
         key(&mut app, "s");
         key(&mut app, "<enter>");
         assert_eq!(app.mode(), None);
-        assert_eq!(selected(&app), Some("c2"));
+        assert_eq!(selected_commit(&app), Some("c2"));
     }
 
     /// lazygit's `filter_by_path/show_diffs_for_renamed_file`.

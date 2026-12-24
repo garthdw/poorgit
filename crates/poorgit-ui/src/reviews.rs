@@ -87,8 +87,7 @@ impl Files {
         let row = path
             .and_then(|path| self.tree.reveal(path.as_ref()))
             .ok_or("You have viewed every file")?;
-        self.list.range = None;
-        self.list.select(row, self.tree.rows().len(), height);
+        self.list.select_only(row, self.tree.rows().len(), height);
         Ok(())
     }
 }

@@ -2073,6 +2073,11 @@ pub(super) fn commits_panel(count: usize) -> App {
     app
 }
 
+/// The hash of the commit selected in the commits panel.
+pub(super) fn selected_commit(app: &App) -> Option<&str> {
+    app.commits.listed.selected().map(|it| it.hash.as_str())
+}
+
 pub(super) fn confirm_title(app: &App) -> Option<&str> {
     match app.popups.shown() {
         Some(Popup::Confirm { title, .. }) => Some(title),

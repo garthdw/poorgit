@@ -481,15 +481,14 @@ impl Repo {
                 }
                 if *onto == Some(self.head_hash()?) {
                     // As a rebase commits, without the hooks that could refuse it.
-                    self.writing(&[
+                    self.run_git(&[
                         "commit",
                         "--no-verify",
                         "--allow-empty",
                         "--allow-empty-message",
                         "-C",
                         hash,
-                    ])
-                    .stdout()?;
+                    ])?;
                 }
             }
         }

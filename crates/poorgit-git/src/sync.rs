@@ -294,8 +294,7 @@ impl Repo {
             return Ok(());
         }
         let message = "Staged before pulling";
-        self.writing(&["stash", "store", "-m", message, stashed])
-            .stdout()?;
+        self.run_git(&["stash", "store", "-m", message, stashed])?;
         bail!("Some staged changes are now only in the stash, as '{message}'.")
     }
 

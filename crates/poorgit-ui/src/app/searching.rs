@@ -234,8 +234,7 @@ impl App {
                     return vec![];
                 };
                 self.focus_side_panel_at(self.focused, |list, len, height| {
-                    list.range = None;
-                    list.select(row, len, height);
+                    list.select_only(row, len, height);
                 })
             }
             Searched::Pane(_) => self.select_in_pane(Move::Match(to)),

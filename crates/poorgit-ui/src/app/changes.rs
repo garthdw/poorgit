@@ -250,7 +250,7 @@ fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
         Change::Discard { op, .. } => discard_status(op),
         Change::Sync(op) => Some(sync_status(op)),
         Change::Tag(op) => tag_status(op),
-        Change::Submodule(op) => submodule_status(op),
+        Change::Submodule(op) => Some(submodule_status(op)),
         Change::Rebase { op, .. } => rebase_status(op).map(in_footer),
         Change::Commit(op) => commit_status(op).map(in_footer),
         Change::Stash { op, .. } => Some(in_footer(stash_status(op))),
@@ -297,13 +297,13 @@ pub(super) fn discard_status(op: &DiscardOp) -> Option<(&'static str, Vec<Item>)
     }
 }
 
-pub(super) fn submodule_status(op: &SubmoduleOp) -> Option<(&'static str, Vec<Item>)> {
-    Some(in_footer(match op {
+pub(super) fn submodule_status(op: &SubmoduleOp) -> (&'static str, Vec<Item>) {
+    in_footer(match op {
         SubmoduleOp::Add { .. } => ADDING_SUBMODULE,
         SubmoduleOp::Init(_) => INITIALISING_SUBMODULES,
         SubmoduleOp::Update(_) | SubmoduleOp::UpdateAll { .. } => UPDATING_SUBMODULES,
         SubmoduleOp::SetUrl { .. } => UPDATING_URL,
-    }))
+    })
 }
 
 pub(super) fn tag_status(op: &TagOp) -> Option<(&'static str, Vec<Item>)> {

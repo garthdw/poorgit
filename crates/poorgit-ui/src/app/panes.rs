@@ -276,12 +276,13 @@ impl App {
                 short_hash(last)
             );
         }
-        let logs = self.all_branches_logs().len();
-        if self.focused == Panel::Status && self.shows_all_branches_log() && logs > 1 {
-            return format!("Log {} of {logs}", self.all_branches_log.index + 1);
+        if self.shows_all_branches_log() {
+            return match self.all_branches_logs().len() {
+                0 | 1 => "Log".to_owned(),
+                logs => format!("Log {} of {logs}", self.all_branches_log.index + 1),
+            };
         }
         let title = match pane {
-            _ if self.focused == Panel::Status && self.shows_all_branches_log() => "Log",
             _ if self.focused == Panel::Branches
                 && !matches!(
                     self.view(Panel::Branches),
@@ -1313,10 +1314,11 @@ impl App {
             .collect()
     }
 
-    /// Whether the status panel shows the log of all branches while it has focus.
+    /// Whether the status panel has focus and shows the log of all branches.
     pub(super) fn shows_all_branches_log(&self) -> bool {
-        self.all_branches_log.is_asked_for
-            || self.config.gui.status_panel_view == StatusPanelView::AllBranchesLog
+        self.focused == Panel::Status
+            && (self.all_branches_log.is_asked_for
+                || self.config.gui.status_panel_view == StatusPanelView::AllBranchesLog)
     }
 
     /// Shows the log of all branches, or if it is shown, the next or previous of them.

@@ -228,14 +228,13 @@ impl Repo {
         patch.flush()?;
         // git takes an empty patch for an error.
         if patch.as_file().metadata()?.len() > 0 {
-            self.writing(&[
+            self.run_git(&[
                 "apply",
                 "--reverse",
                 "--whitespace=nowarn",
                 "--no-ignore-whitespace",
                 &patch_path,
-            ])
-            .stdout()?;
+            ])?;
         }
         self.reset("HEAD", ResetMode::Mixed, None)
     }

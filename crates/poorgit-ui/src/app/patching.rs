@@ -26,21 +26,18 @@ pub(super) enum FilesFor {
         panel: Panel,
         compared: Option<DiffRange>,
     },
-    /// Show them in place of the ones shown, of the commit that has become this one, or of the
-    /// same one, `since` the one it is compared with.
-    Reload { since: Option<String> },
+    /// Show them in place of the ones shown, of the same commit or the one that has become it.
+    Reload,
 }
 
 impl App {
-    pub(super) fn load_files(&mut self, hash: String, then: FilesFor) -> Effect {
-        let since = match &then {
-            FilesFor::Open {
-                compared: Some((since, _)),
-                ..
-            } => since.clone(),
-            FilesFor::Open { compared: None, .. } => None,
-            FilesFor::Reload { since } => since.clone(),
-        };
+    /// Reads the files of commit `hash`, or those changed `since` another one.
+    pub(super) fn load_files(
+        &mut self,
+        hash: String,
+        since: Option<String>,
+        then: FilesFor,
+    ) -> Effect {
         let id = self.asked_files.ask(then);
         Effect::Core(Command::LoadCommitFiles { id, hash, since })
     }
@@ -53,7 +50,7 @@ impl App {
     ) -> Vec<Effect> {
         let (panel, compared) = match self.asked_files.answered(id) {
             Some(FilesFor::Open { panel, compared }) => (panel, compared),
-            Some(FilesFor::Reload { .. }) => return self.commit_files_reloaded(hash, result),
+            Some(FilesFor::Reload) => return self.commit_files_reloaded(hash, result),
             None => return vec![],
         };
         let view = self.view(panel);
@@ -128,7 +125,7 @@ impl App {
         let shown = self.commit_files.as_ref()?;
         let hash = shown.becomes.as_ref().unwrap_or(&shown.hash).clone();
         let since = shown.parent.clone().filter(|_| shown.compared);
-        Some(self.load_files(hash, FilesFor::Reload { since }))
+        Some(self.load_files(hash, since, FilesFor::Reload))
     }
 
     /// Shows the files of commit `hash`, which the one whose files are shown is or has become,
@@ -564,11 +561,11 @@ impl App {
             return vec![];
         };
         let compared = self.compared_range();
-        let hash = match &compared {
-            Some((_, to)) => to.clone(),
-            None => hash.to_owned(),
+        let (since, hash) = match &compared {
+            Some((since, to)) => (since.clone(), to.clone()),
+            None => (None, hash.to_owned()),
         };
-        vec![self.load_files(hash, FilesFor::Open { panel, compared })]
+        vec![self.load_files(hash, since, FilesFor::Open { panel, compared })]
     }
 
     pub(super) fn close_files(&mut self) -> Vec<Effect> {
