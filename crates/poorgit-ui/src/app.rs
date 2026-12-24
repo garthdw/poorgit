@@ -68,7 +68,7 @@ use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Leaving, Menu, MenuItem, MessageFor, PatchAction,
-    Popup, Prompted, Purpose, TextBox, ThreadReader, Written,
+    Popup, Prompted, Purpose, Task, TextBox, ThreadReader, Written,
 };
 use crate::popups::{Popups, Waiting};
 use crate::reviews::{self, Reviews};
@@ -2124,7 +2124,7 @@ impl App {
                     title: "Branch not found".into(),
                     prompt: format!("Branch not found. Create a new branch named {name}?"),
                     offset: 0,
-                    then: Confirmed::Branch(BranchOp::Create { name, base }),
+                    then: Confirmed::Do(Task::Branch(BranchOp::Create { name, base })),
                 });
             }
             (Err(BranchFailure::Losing(accepted)), op) => {
@@ -3988,7 +3988,7 @@ impl App {
                     "Amend last commit",
                     "Are you sure you want to amend last commit? Afterwards, you can \
                      change the commit message from the commits panel.",
-                    Confirmed::Commit(Commit::Amend),
+                    Confirmed::Do(Task::Commit(Commit::Amend)),
                 );
             }
             Action::OpenCommitFiles => {
@@ -4118,7 +4118,7 @@ impl App {
                 self.confirm(
                     "Amend commit",
                     "Are you sure you want to amend this commit with your staged files?",
-                    Confirmed::Commit(amend),
+                    Confirmed::Do(Task::Commit(amend)),
                 );
             }
             Action::QuickStartRebase => return self.quick_start_rebase(),
@@ -4340,7 +4340,7 @@ impl App {
                              '{}'?",
                             upstream.name()
                         ),
-                        Confirmed::Branch(BranchOp::SetUpstream { branch, upstream }),
+                        Confirmed::Do(Task::Branch(BranchOp::SetUpstream { branch, upstream })),
                     );
                 }
             }
@@ -5204,12 +5204,12 @@ impl App {
                     (
                         "fixup! commit",
                         Some('f'),
-                        Chosen::Commit(Commit::Fixup(hash.clone())),
+                        Chosen::Do(Task::Commit(Commit::Fixup(hash.clone()))),
                     ),
                     (
                         "amend! commit with changes",
                         Some('a'),
-                        Chosen::Commit(Commit::AmendOf(hash.clone())),
+                        Chosen::Do(Task::Commit(Commit::AmendOf(hash.clone()))),
                     ),
                     (
                         "amend! commit without changes (pure reword)",
@@ -5486,11 +5486,11 @@ impl App {
     /// Offers the ways to pull that git has no default for. The upstream is set by now.
     fn offer_to_reconcile(&mut self, name: &str) {
         let pull = |reconcile| {
-            Chosen::Sync(SyncOp::Pull {
+            Chosen::Do(Task::Sync(SyncOp::Pull {
                 branch: name.to_owned(),
                 upstream: None,
                 reconcile: Some(reconcile),
-            })
+            }))
         };
         self.open_menu(
             format!("'{name}' and its upstream have diverged"),
@@ -5876,11 +5876,11 @@ impl App {
                 key(&keys.confirm).unwrap_or_default()
             ),
             offset: 0,
-            then: Confirmed::Sync(SyncOp::Push {
+            then: Confirmed::Do(Task::Sync(SyncOp::Push {
                 branch,
                 lease: Some(replaced),
                 target,
-            }),
+            })),
         }
     }
 
@@ -5915,13 +5915,13 @@ impl App {
             ),
             (_, TodoCommand::Fixup, _) => {
                 let with_message = match edit("-C") {
-                    Ok(op) => Chosen::Rebase(op),
+                    Ok(op) => Chosen::Do(Task::Rebase(op)),
                     Err(refused) => Chosen::Refused(refused.into()),
                 };
                 self.open_menu(
                     "Fixup",
                     vec![
-                        ("Fixup", Some('f'), Chosen::Rebase(op)),
+                        ("Fixup", Some('f'), Chosen::Do(Task::Rebase(op))),
                         (
                             "Fixup and use this commit's message",
                             Some('c'),
@@ -5942,7 +5942,7 @@ impl App {
             ),
             _ => return self.start_rebase(op),
         };
-        self.confirm(title, prompt, Confirmed::Rebase(op));
+        self.confirm(title, prompt, Confirmed::Do(Task::Rebase(op)));
         vec![]
     }
 
@@ -6047,11 +6047,11 @@ impl App {
             } => (!deletion.names.iter().all(exists)).then_some(BRANCH_GONE),
             Popup::Confirm {
                 then:
-                    Confirmed::Sync(SyncOp::Push {
+                    Confirmed::Do(Task::Sync(SyncOp::Push {
                         branch,
                         lease: Some(_),
                         ..
-                    }),
+                    })),
                 ..
             } => (!exists(branch)).then_some(BRANCH_GONE),
             Popup::CommitMessage(
@@ -6920,7 +6920,7 @@ impl App {
         self.confirm(
             "Reword in editor",
             "Are you sure you want to reword this commit in your editor?",
-            Confirmed::Rebase(RebaseOp::RewordInEditor(hash)),
+            Confirmed::Do(Task::Rebase(RebaseOp::RewordInEditor(hash))),
         );
         vec![]
     }
@@ -6990,11 +6990,11 @@ impl App {
             return vec![];
         };
         let fixup = |flag: &str| {
-            Chosen::Rebase(RebaseOp::ChangeTodos(vec![TodoChange {
+            Chosen::Do(Task::Rebase(RebaseOp::ChangeTodos(vec![TodoChange {
                 hash: commit.hash.clone(),
                 command: TodoCommand::Fixup,
                 flag: flag.to_owned(),
-            }]))
+            }])))
         };
         let items = vec![
             (
@@ -7021,11 +7021,12 @@ impl App {
         let Some(selected) = self.selected_commit() else {
             return vec![];
         };
-        let above_selected =
-            Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Above(selected.hash.clone())));
+        let above_selected = Chosen::Do(Task::Rebase(RebaseOp::Autosquash(FixupsOf::Above(
+            selected.hash.clone(),
+        ))));
         let in_branch = match self.commit_rules().squash_branch() {
             Some(refused) => Chosen::Refused(refused.into()),
-            None => Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Branch)),
+            None => Chosen::Do(Task::Rebase(RebaseOp::Autosquash(FixupsOf::Branch))),
         };
         self.open_menu(
             "Apply fixup commits",
@@ -7156,9 +7157,9 @@ impl App {
                 "Are you sure you want to cherry-pick the {} copied commit(s) onto this branch?",
                 self.copied.hashes.len()
             ),
-            Confirmed::Rebase(RebaseOp::CherryPick(
+            Confirmed::Do(Task::Rebase(RebaseOp::CherryPick(
                 self.copied.hashes.iter().rev().cloned().collect(),
-            )),
+            ))),
         );
     }
 
@@ -7184,7 +7185,7 @@ impl App {
         self.confirm(
             "Revert commit",
             prompt,
-            Confirmed::Rebase(RebaseOp::Revert(hashes)),
+            Confirmed::Do(Task::Rebase(RebaseOp::Revert(hashes))),
         );
     }
 
@@ -7357,10 +7358,10 @@ impl App {
             (
                 "Reset author",
                 menu_key(&keys.reset_author),
-                Chosen::Rebase(RebaseOp::AmendAttribute {
+                Chosen::Do(Task::Rebase(RebaseOp::AmendAttribute {
                     hashes: hashes.clone(),
                     attribute: AuthorChange::Reset,
-                }),
+                })),
             ),
             ("Set author", menu_key(&keys.set_author), prompt(false)),
             ("Add co-author", menu_key(&keys.add_co_author), prompt(true)),
@@ -7399,7 +7400,7 @@ impl App {
                 marked_base: self.marked_base.clone(),
                 interactive,
             };
-            Chosen::Rebase(RebaseOp::Onto(rebase))
+            Chosen::Do(Task::Rebase(RebaseOp::Onto(rebase)))
         };
         let checked_out = self
             .current_branch()
@@ -7489,7 +7490,7 @@ impl App {
                 format!("Unset upstream of '{name}'"),
                 Some('u'),
                 match branch.upstream {
-                    Some(_) => Chosen::Branch(BranchOp::UnsetUpstream(name.to_owned())),
+                    Some(_) => Chosen::Do(Task::Branch(BranchOp::UnsetUpstream(name.to_owned()))),
                     None => Chosen::Refused("The selected branch has no upstream".into()),
                 },
             ),
@@ -7538,7 +7539,7 @@ impl App {
                     MergeKind::Squash => ("Squash merge and commit", 'S'),
                 };
                 let key = if index == 0 { 'm' } else { key };
-                let chosen = merge.map_or_else(Chosen::Refused, Chosen::Rebase);
+                let chosen = merge.map_or_else(Chosen::Refused, |op| Chosen::Do(Task::Rebase(op)));
                 (label, Some(key), chosen)
             });
         let items: Vec<_> = items.collect();
@@ -7680,7 +7681,7 @@ impl App {
         } else {
             format!("local and remote {branches}")
         };
-        let delete = |deletion| Chosen::Branch(BranchOp::Delete(deletion));
+        let delete = |deletion| Chosen::Do(Task::Branch(BranchOp::Delete(deletion)));
         self.open_menu(
             title,
             [
@@ -7717,7 +7718,7 @@ impl App {
                     .into(),
             ),
         };
-        let delete = Confirmed::Sync(SyncOp::DeleteRemoteBranches(branches));
+        let delete = Confirmed::Do(Task::Sync(SyncOp::DeleteRemoteBranches(branches)));
         self.confirm(title, prompt, delete);
     }
 
@@ -8262,7 +8263,7 @@ impl App {
     /// Does what was asked about, now that the answer is yes.
     fn confirmed(&mut self, then: Confirmed) -> Vec<Effect> {
         match then {
-            Confirmed::Commit(commit) => self.commit(commit),
+            Confirmed::Do(task) => self.carry_out(task),
             Confirmed::StageAllThen(commit) => self.stage_all_then(commit),
             Confirmed::DeleteBranches(deletion) => self.delete(deletion),
             Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
@@ -8281,7 +8282,6 @@ impl App {
             Confirmed::RemoveRemote(name) => {
                 self.send_change(Change::Remote(RemoteOp::Remove(name)))
             }
-            Confirmed::Sync(op) => self.sync(op),
             Confirmed::Leave(Leaving::Quit) => {
                 self.quit = true;
                 vec![Effect::Core(Command::DropWaiting)]
@@ -8290,14 +8290,12 @@ impl App {
                 opening,
                 drop_waiting: true,
             }],
-            Confirmed::Branch(op) => self.send_change(Change::Branch(op)),
             Confirmed::SwitchWorktree(path) => self.leave(Leaving::Open(Opening {
                 path,
                 going: Going::Across,
                 open_on: Some(OpenOn::LocalBranches),
             })),
             Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
-            Confirmed::Rebase(op) => self.start_rebase(op),
             Confirmed::ContinueAfterConflicts(operation) => {
                 vec![Effect::Core(Command::FindUnstaged(operation))]
             }
@@ -8323,12 +8321,21 @@ impl App {
         }
     }
 
+    fn carry_out(&mut self, task: Task) -> Vec<Effect> {
+        match task {
+            Task::Commit(commit) => self.commit(commit),
+            Task::Rebase(op) => self.start_rebase(op),
+            Task::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
+            Task::Branch(op) => self.send_change(Change::Branch(op)),
+            Task::Sync(op) => self.sync(op),
+        }
+    }
+
     /// Does what the menu item picked does.
     fn chosen(&mut self, chosen: Chosen) -> Vec<Effect> {
         match chosen {
             Chosen::Act(action) => self.act(action),
-            Chosen::Rebase(op) => self.start_rebase(op),
-            Chosen::Commit(commit) => self.commit(commit),
+            Chosen::Do(task) => self.carry_out(task),
             Chosen::EditMessage { hash, then } => vec![self.load_message(hash, then)],
             Chosen::Refused(why) => self.refuse(why),
             Chosen::CancelChange { id, name } => self.cancel_change(id, &name),
@@ -8361,9 +8368,6 @@ impl App {
             }
             Chosen::MergeTool => self.send_change(Change::Commit(CommitOp::MergeTool)),
             Chosen::ViewCommits(of) => vec![open_commits(of)],
-            Chosen::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
-            Chosen::Branch(op) => self.send_change(Change::Branch(op)),
-            Chosen::Sync(op) => self.sync(op),
             Chosen::DeleteBranches(upstreams) => self.delete_branches(upstreams),
             Chosen::DeleteRemoteBranches(branches) => {
                 self.confirm_remote_deletion(branches);
@@ -8455,7 +8459,7 @@ impl App {
                          you sure?\n\n- {}",
                         paths.join("\n- ")
                     ),
-                    Confirmed::Rebase(RebaseOp::DiscardAndAbort { operation, files }),
+                    Confirmed::Do(Task::Rebase(RebaseOp::DiscardAndAbort { operation, files })),
                 );
                 vec![]
             }
@@ -21531,7 +21535,7 @@ diff --git a/file1 b/file1
             name: "new".into(),
             base: None,
         };
-        app.confirmed(Confirmed::Branch(create.clone()));
+        app.confirmed(Confirmed::Do(Task::Branch(create.clone())));
         key(&mut app, "j");
         key(&mut app, "<space>");
         app.update(Message::Core(Event::BranchDone {

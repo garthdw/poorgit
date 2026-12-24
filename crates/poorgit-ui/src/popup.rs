@@ -204,17 +204,27 @@ pub struct MenuItem {
     pub section: Option<&'static str>,
 }
 
+/// What is done the same whether a menu item or a confirmation leads to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Task {
+    /// Commits, once there is something staged to commit.
+    Commit(Commit),
+    /// Starts a rebase, or takes a step of what is under way.
+    Rebase(RebaseOp),
+    /// Changes the branches.
+    Branch(BranchOp),
+    /// Fetches, pulls or pushes.
+    Sync(SyncOp),
+}
+
 /// What picking a menu item goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chosen {
     /// Does what a key would where focus is.
     Act(Action),
-    /// Starts a rebase.
-    Rebase(RebaseOp),
+    Do(Task),
     /// Discards changes in the working tree.
     Discard(DiscardOp),
-    /// Commits, once there is something staged to commit.
-    Commit(Commit),
     /// Opens the message of commit `hash` for `then`.
     EditMessage {
         hash: String,
@@ -255,10 +265,6 @@ pub enum Chosen {
     MergeTool,
     /// Lists commits in place of the branches.
     ViewCommits(CommitsOf),
-    /// Changes the branches.
-    Branch(BranchOp),
-    /// Fetches, pulls or pushes.
-    Sync(SyncOp),
     /// Deletes the selected local branches, after these remote branches.
     DeleteBranches(Vec<NewUpstream>),
     /// Asks before deleting these remote branches.
@@ -365,9 +371,8 @@ pub enum Leaving {
 /// What confirming a `Popup::Confirm` goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmed {
+    Do(Task),
     SendReview(Box<ReviewRequest>),
-    /// Commits, once there is something staged to commit.
-    Commit(Commit),
     /// Stages everything, then commits.
     StageAllThen(Commit),
     DeleteBranches(BranchDeletion),
@@ -386,20 +391,16 @@ pub enum Confirmed {
         id: String,
     },
     RemoveRemote(String),
-    Sync(SyncOp),
     /// Leaves the repository, dropping the changes that wait.
     Leave(Leaving),
     /// Opens the worktree at the path.
     SwitchWorktree(PathBuf),
-    Branch(BranchOp),
     /// Undoes, or redoes, as `step` says, if `HEAD` is still at commit `head`.
     Undo {
         step: undo::Step,
         redo: bool,
         head: Option<String>,
     },
-    /// Starts a rebase that drops or squashes commits.
-    Rebase(RebaseOp),
     /// Continues what is under way, its conflicts resolved.
     ContinueAfterConflicts(Operation),
     /// Stages the files at `stage`, then continues what is under way.
