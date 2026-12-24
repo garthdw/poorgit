@@ -22,8 +22,8 @@ use super::committing::commit_range;
 use super::files::reset_item;
 use super::keys::ViewKey;
 use super::{
-    Action, App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect, Going,
-    NO_BASE_BRANCH, OpenOn, Opening, View,
+    Action, App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect,
+    NO_BASE_BRANCH, View,
 };
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
@@ -32,7 +32,7 @@ use crate::list::ListState;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Prompted, Purpose};
 use crate::status;
-use crate::task::{Leaving, Task};
+use crate::task::{Going, Leaving, OpenOn, Opening, Task};
 use crate::text_input::TextInput;
 
 impl App {

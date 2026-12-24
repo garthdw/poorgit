@@ -1515,10 +1515,11 @@ mod tests {
         rebasing_app, refresh_commits, refresh_during, rendered, renders, rows, screen,
         shown_status, type_text, without_heads,
     };
-    use crate::app::{AMENDING, FilesTab, Going, Message, Mouse, OpenOn, Opening};
+    use crate::app::{AMENDING, FilesTab, Message, Mouse};
     use crate::keybindings::Key;
     use crate::pane::PaneId;
     use crate::status::Item;
+    use crate::task::{Going, OpenOn, Opening};
 
     #[test]
     fn commits_a_description_typed_after_toggling_focus() {

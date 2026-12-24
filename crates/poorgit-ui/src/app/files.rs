@@ -14,14 +14,14 @@ use poorgit_git::{
 use super::changes::{discard_status, stash_status};
 use super::committing::{is_conflicts_menu, menu_key};
 use super::keys::ViewKey;
-use super::{Action, App, Effect, Going, MergeKey, OpenOn, Opening, View, tree_options};
+use super::{Action, App, Effect, MergeKey, View, tree_options};
 use crate::layout::Panel;
 use crate::list::{ListState, StashEntry, rebuild_tree_in_view};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, Prompted};
 use crate::status;
-use crate::task::Leaving;
+use crate::task::{Going, Leaving, OpenOn, Opening};
 
 impl App {
     pub(super) fn staged(&mut self, result: Result<Vec<String>, String>) -> Vec<Effect> {

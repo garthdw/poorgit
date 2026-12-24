@@ -24,13 +24,14 @@ use poorgit_renderer::{Consumers, Update};
 use poorgit_term::Row;
 use ratatui::layout::Rect;
 
-use super::{App, BranchesTab, Effect, FilesTab, Going, Message, Mouse, OpenOn, Opening, View};
+use super::{App, BranchesTab, Effect, FilesTab, Message, Mouse, View};
 use crate::consumers::{ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode, Keybinding};
 use crate::layout::{self, Panel};
 use crate::pane::PaneId;
 use crate::popup::{CommitMessage, Popup, TextBox};
 use crate::status::Item;
+use crate::task::{Going, OpenOn, Opening};
 use crate::{Config, reviews, view};
 
 pub fn file(status: &[u8; 2], path: &str) -> File {

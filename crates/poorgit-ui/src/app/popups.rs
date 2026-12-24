@@ -13,7 +13,7 @@ use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewReq
 use super::branching::open_commits;
 use super::committing::without_merge_prompt;
 use super::panes::{ELSEWHERE, agent_item};
-use super::{App, DELETING, Effect, FilesTab, Going, OpenOn, Opening, SENDING_COMMENT};
+use super::{App, DELETING, Effect, FilesTab, SENDING_COMMENT};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};
 use crate::list::List;
@@ -23,7 +23,7 @@ use crate::popup::{
 use crate::popups::Waiting;
 use crate::search::SearchPrompt;
 use crate::status;
-use crate::task::{Leaving, Task};
+use crate::task::{Going, Leaving, OpenOn, Opening, Task};
 use crate::text_input::TextInput;
 use crate::widgets::message_box::MessageBox;
 use crate::widgets::{Outcome, text_field};
@@ -546,13 +546,6 @@ impl App {
                 self.continue_operation(operation, stage)
             }
             Confirmed::Discard { op, accepted } => self.discard(op, accepted),
-            Confirmed::DiscardFromCommit { hash, paths } => {
-                self.start_rebase(RebaseOp::DiscardFromCommit { hash, paths })
-            }
-            Confirmed::DiscardLinesFromCommit(patch) => self.start_rebase(RebaseOp::Patch {
-                patch,
-                op: PatchOp::Remove,
-            }),
             Confirmed::LosingRebase { op, accepted, head } => {
                 self.start_losing_rebase(op, accepted, head)
             }

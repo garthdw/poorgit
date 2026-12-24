@@ -53,7 +53,7 @@ use crate::reviews::{self, Reviews};
 use crate::scrolling::Scroll;
 use crate::search::{Match, SearchPrompt, Searched};
 use crate::status::{self, Statuses};
-use crate::task::{Commit, Leaving, MessageFor};
+use crate::task::{Commit, Leaving, MessageFor, OpenOn, Opening};
 use crate::theme::Theme;
 use crate::{Config, view};
 use changes::{Syncing, tag_status, undo_status};
@@ -669,14 +669,6 @@ const DROPPING: &str = "Dropping";
 /// reads the rest.
 const LOAD_ALL_COMMITS_MARGIN: usize = 100;
 
-/// The tab a repository switched to opens on, as lazygit's switch names the context to focus;
-/// without one, it opens as at startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenOn {
-    Worktrees,
-    LocalBranches,
-}
-
 /// The files panel's tabs, as lazygit's files window has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilesTab {
@@ -748,25 +740,6 @@ pub struct CommitFiles {
     /// As `CommitChanges` has them.
     pub versions: BTreeMap<BString, String>,
     pub list: ListState,
-}
-
-/// A repository to open in place of this one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opening {
-    pub path: PathBuf,
-    pub going: Going,
-    pub open_on: Option<OpenOn>,
-}
-
-/// Which way a repository opened in place of another is from it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Going {
-    /// Into its submodule, keeping it to return to.
-    Into,
-    /// Back to the one it was entered from.
-    Back,
-    /// To another worktree.
-    Across,
 }
 
 #[derive(Debug, PartialEq, Eq)]

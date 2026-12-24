@@ -7,7 +7,6 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::keybindings::Key;
 use poorgit_agents::{Agent, Comment as AgentComment};
-use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
@@ -532,13 +531,6 @@ pub enum Confirmed {
         op: DiscardOp,
         accepted: Vec<DiscardLoss>,
     },
-    /// Takes the changes to the files at `paths` out of commit `hash`.
-    DiscardFromCommit {
-        hash: String,
-        paths: Vec<BString>,
-    },
-    /// Takes these lines, which aren't those of the custom patch, out of their commit.
-    DiscardLinesFromCommit(CustomPatch),
     /// Does `op`, losing what is `accepted`, if `HEAD` is still at commit `head`.
     LosingRebase {
         op: RebaseOp,
@@ -621,9 +613,7 @@ impl Confirmed {
                 | DiscardOp::Submodule(_)
                 | DiscardOp::Reset(_) => "discard",
             },
-            Self::DiscardFromCommit { .. }
-            | Self::DiscardLinesFromCommit(_)
-            | Self::DiscardPatch(_) => "discard",
+            Self::DiscardPatch(_) => "discard",
             Self::LosingRebase { op, .. } => rebase_verb(op),
         }
     }

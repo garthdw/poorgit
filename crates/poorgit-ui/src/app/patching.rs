@@ -14,7 +14,7 @@ use crate::layout::Panel;
 use crate::list::{ListState, rebuild_tree};
 use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Purpose};
-use crate::task::PatchAction;
+use crate::task::{PatchAction, Task};
 
 /// What to do with the files of a commit once they are read.
 #[derive(Debug)]
@@ -202,7 +202,7 @@ impl App {
         self.confirm(
             "Discard file changes",
             prompt,
-            Confirmed::DiscardFromCommit { hash, paths },
+            Confirmed::Do(Task::Rebase(RebaseOp::DiscardFromCommit { hash, paths })),
         );
     }
 
@@ -232,7 +232,10 @@ impl App {
         self.confirm(
             "Discard lines from commit",
             prompt,
-            Confirmed::DiscardLinesFromCommit(patch),
+            Confirmed::Do(Task::Rebase(RebaseOp::Patch {
+                patch,
+                op: PatchOp::Remove,
+            })),
         );
     }
 
