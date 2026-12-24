@@ -80,6 +80,14 @@ impl App {
         reload: bool,
         result: Result<GraphedCommits, String>,
     ) -> Vec<Effect> {
+        if !reload {
+            if (self.branch_commits_wanted.as_ref()).is_some_and(|wanted| *wanted != of) {
+                return vec![];
+            }
+            if of.filter.as_ref() != self.log_filter() {
+                return vec![self.open_commits(of)];
+            }
+        }
         let height = self.branch_commits_height(of.diverged_from.is_some());
         let stack_branch_heads = match &result {
             Ok(read) if of.diverged_from.is_none() => {
@@ -705,12 +713,14 @@ impl App {
     }
 
     /// Shows the first commits `of` a branch or tag that the filter of the log leaves.
-    pub(super) fn open_commits(&self, of: CommitsOf) -> Effect {
+    pub(super) fn open_commits(&mut self, of: CommitsOf) -> Effect {
+        let of = CommitsOf {
+            filter: self.log_filter().cloned(),
+            ..of
+        };
+        self.branch_commits_wanted = Some(of.clone());
         Effect::Core(Command::LoadBranchCommits {
-            of: CommitsOf {
-                filter: self.log_filter().cloned(),
-                ..of
-            },
+            of,
             limit: Some(COMMIT_LIMIT),
             reload: false,
         })
