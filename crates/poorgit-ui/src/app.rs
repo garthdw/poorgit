@@ -1958,7 +1958,7 @@ impl App {
                     short_ref_name(&tip.of.branch),
                     tip.of.remote
                 );
-                self.open(self.force_push_popup(&replaced, branch, tip, target));
+                self.open(Self::force_push_popup(&replaced, branch, tip, target));
             }
             (Err(SyncFailure::Diverged), SyncOp::Pull { branch, .. }) => {
                 self.offer_to_reconcile(&branch);
@@ -2140,7 +2140,7 @@ impl App {
                 self.open(Popup::Confirm {
                     title: "Autostash?".into(),
                     prompt: "You must stash and pop your changes to bring them across. \
-                             Do this automatically? (enter/esc)"
+                             Do this automatically?"
                         .into(),
                     offset: 0,
                     then: Confirmed::Checkout(Checkout {
@@ -5832,7 +5832,7 @@ impl App {
                 } else {
                     "Your branch".into()
                 };
-                self.open(self.force_push_popup(
+                self.open(Self::force_push_popup(
                     &format!("{whose} has diverged from the remote branch."),
                     name,
                     replaced,
@@ -5862,21 +5862,14 @@ impl App {
 
     /// Asks whether to force push `branch` over `replaced`, as it has `diverged`.
     fn force_push_popup(
-        &self,
         diverged: &str,
         branch: String,
         replaced: RemoteTip,
         target: PushTarget,
     ) -> Popup {
-        let keys = &self.config.keybinding.universal;
-        let key = |binding: &Keybinding| binding.first().map(ToString::to_string);
         Popup::Confirm {
             title: "Force push".into(),
-            prompt: format!(
-                "{diverged} Press {} to cancel, or {} to force push.",
-                key(&keys.return_).unwrap_or_default(),
-                key(&keys.confirm).unwrap_or_default()
-            ),
+            prompt: format!("{diverged} Force push?"),
             offset: 0,
             then: Confirmed::Do(Task::Sync(SyncOp::Push {
                 branch,
@@ -21252,10 +21245,9 @@ diff --git a/file1 b/file1
             Some(Popup::Prompt { title, input, .. }) => format!("{title}: {}", input.text()),
             popup => format!("{popup:?}"),
         };
-        assert!(
-            asked(&app).starts_with("'old' has diverged"),
-            "{}",
-            asked(&app)
+        assert_eq!(
+            asked(&app),
+            "'old' has diverged from the remote branch. Force push?"
         );
         key(&mut app, "<esc>");
         assert!(
@@ -21497,7 +21489,7 @@ diff --git a/file1 b/file1
             Some(Popup::Confirm { title, prompt, .. })
                 if title == "Autostash?"
                     && prompt == "You must stash and pop your changes to bring them across. \
-                                  Do this automatically? (enter/esc)"
+                                  Do this automatically?"
         ));
         assert_eq!(key(&mut app, "<enter>").last(), Some(&answered(true)));
         assert_eq!(app.branch_operation("topic"), Some("Checking out"));

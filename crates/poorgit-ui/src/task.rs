@@ -1,6 +1,7 @@
 //! What is done, however a key, a menu or a confirmation came to ask for it.
 
 use poorgit_core::{BranchOp, RebaseOp, SyncOp};
+use poorgit_git::{OperationStep, TodoCommand};
 
 use crate::app::Opening;
 
@@ -15,6 +16,71 @@ pub enum Task {
     Branch(BranchOp),
     /// Fetches, pulls or pushes.
     Sync(SyncOp),
+}
+
+impl Task {
+    /// What it does, in a word or few.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Self::Commit(Commit::Amend | Commit::AmendTo(_)) => "amend",
+            Self::Commit(_) => "commit",
+            Self::Rebase(op) => rebase_verb(op),
+            Self::Branch(op) => match op {
+                BranchOp::Checkout(_)
+                | BranchOp::CheckoutPrevious
+                | BranchOp::CheckoutRemote(_) => "checkout",
+                BranchOp::Create { .. } => "create",
+                BranchOp::Rename { .. } => "rename",
+                BranchOp::SetUpstream { .. } => "set upstream",
+                BranchOp::UnsetUpstream(_) => "unset upstream",
+                BranchOp::Delete(_) => "delete",
+            },
+            Self::Sync(op) => match op {
+                SyncOp::Fetch | SyncOp::FetchRemote(_) => "fetch",
+                SyncOp::Pull { .. } => "pull",
+                SyncOp::Push { lease: Some(_), .. } => "force push",
+                SyncOp::Push { .. } | SyncOp::PushTag { .. } => "push",
+                SyncOp::DeleteRemoteBranches(_) | SyncOp::DeleteBranches(_) => "delete",
+                SyncOp::FastForward(_) => "fast-forward",
+            },
+        }
+    }
+}
+
+/// What `op` does, in a word or few.
+pub fn rebase_verb(op: &RebaseOp) -> &'static str {
+    let edits = |command| match command {
+        TodoCommand::Drop => "drop",
+        TodoCommand::Squash => "squash",
+        TodoCommand::Fixup => "fixup",
+        TodoCommand::Edit => "edit",
+        TodoCommand::Reword => "reword",
+        _ => "rebase",
+    };
+    match op {
+        RebaseOp::Edit { command, .. } => edits(*command),
+        RebaseOp::ChangeTodos(changes) => {
+            (changes.first()).map_or("rebase", |change| edits(change.command))
+        }
+        RebaseOp::EditBranch | RebaseOp::Onto(_) => "rebase",
+        RebaseOp::Move { .. } | RebaseOp::MoveTodos { .. } => "move",
+        RebaseOp::DiscardFromCommit { .. } => "discard",
+        RebaseOp::Step(_, OperationStep::Skip) => "skip",
+        RebaseOp::Step(_, OperationStep::Abort) | RebaseOp::DiscardAndAbort { .. } => "abort",
+        RebaseOp::Step(_, OperationStep::Continue)
+        | RebaseOp::StageAndContinue { .. }
+        | RebaseOp::Patch { .. }
+        | RebaseOp::Resume { .. } => "continue",
+        RebaseOp::Merge { .. } => "merge",
+        RebaseOp::SquashMerge { .. } => "squash merge",
+        RebaseOp::CherryPick(_) => "cherry-pick",
+        RebaseOp::Revert(_) => "revert",
+        RebaseOp::AmendAttribute { .. } | RebaseOp::AmendTo(_) => "amend",
+        RebaseOp::Reword { .. } | RebaseOp::RewordInEditor(_) => "reword",
+        RebaseOp::Autosquash(_) => "squash",
+        RebaseOp::DeleteUpdateRefs { .. } => "drop",
+        RebaseOp::CreateFixup(_) | RebaseOp::CreateAmend { .. } => "commit",
+    }
 }
 
 /// What the patch options menu does with the custom patch, as lazygit's.
