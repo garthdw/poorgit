@@ -18,8 +18,12 @@ pub enum CommitOp {
     /// Adds the index to `HEAD`, whichever commit it is by then. `RebaseOp::AmendTo` is for one
     /// chosen among the commits.
     Amend,
-    /// Commits the index with a message written in git's editor.
-    InEditor,
+    /// Commits the index with a message written in git's editor, which starts with `message` if
+    /// there is one.
+    InEditor {
+        message: Option<String>,
+        skip_hooks: bool,
+    },
     /// Runs `git mergetool` in the terminal.
     MergeTool,
 }
@@ -30,6 +34,9 @@ impl CommitOp {
         !matches!(
             self,
             Self::Commit {
+                skip_hooks: true,
+                ..
+            } | Self::InEditor {
                 skip_hooks: true,
                 ..
             }
@@ -51,7 +58,13 @@ pub fn commit_command(repo: &Repo, git: &config::Git, op: &CommitOp) -> Result<(
             signs()?,
         ),
         CommitOp::Amend => (repo.amend_command(), signs()?),
-        CommitOp::InEditor => (repo.commit_in_editor_command(), true),
+        CommitOp::InEditor {
+            message,
+            skip_hooks,
+        } => (
+            repo.commit_in_editor_command(message.as_deref(), *skip_hooks),
+            true,
+        ),
         CommitOp::MergeTool => (repo.mergetool_command(), true),
     })
 }

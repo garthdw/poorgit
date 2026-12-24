@@ -16,6 +16,7 @@ pub struct Keybindings {
     pub branches: BranchesKeys,
     pub commits: CommitsKeys,
     pub amend_attribute: AmendAttributeKeys,
+    pub commit_message: CommitMessageKeys,
     pub commit_files: CommitFilesKeys,
     pub stash: StashKeys,
     pub main: MainKeys,
@@ -134,6 +135,8 @@ pub struct UniversalKeys {
     pub prev_match: Keybinding,
     /// Opens the menu of the keys that work where focus is.
     pub option_menu: Keybinding,
+    /// Copies the name, path or hash of what is selected, or the selected lines of a diff.
+    pub copy_to_clipboard: Keybinding,
 }
 
 impl Default for UniversalKeys {
@@ -219,6 +222,7 @@ impl UniversalKeys {
             next_match: keys(&["n"]),
             prev_match: keys(&["N"]),
             option_menu: keys(&["?"]),
+            copy_to_clipboard: keys(&["<ctrl+o>"]),
         }
     }
 
@@ -265,6 +269,8 @@ pub struct FilesKeys {
     pub commit_changes_without_hook: Keybinding,
     pub amend_last_commit: Keybinding,
     pub commit_changes_with_editor: Keybinding,
+    /// Selects the commit that the uncommitted changes belong to.
+    pub find_base_commit_for_fixup: Keybinding,
     pub fetch: Keybinding,
     pub stash_all_changes: Keybinding,
     /// Opens the menu of which changes to stash.
@@ -277,6 +283,12 @@ pub struct FilesKeys {
     pub toggle_staged_all: Keybinding,
     /// Discards every change of the selected file or directory, from the discard menu.
     pub confirm_discard: Keybinding,
+    /// Opens the menu of what to copy of the selected file.
+    pub copy_file_info_to_clipboard: Keybinding,
+    /// Has git ignore the selected file or directory.
+    pub ignore_file: Keybinding,
+    /// Shows only the files with a status, such as staged.
+    pub open_status_filter: Keybinding,
 }
 
 impl Default for FilesKeys {
@@ -289,6 +301,7 @@ impl Default for FilesKeys {
             commit_changes_without_hook: keys(&["w"]),
             amend_last_commit: keys(&["A"]),
             commit_changes_with_editor: keys(&["C"]),
+            find_base_commit_for_fixup: keys(&["<ctrl+f>"]),
             fetch: keys(&["f"]),
             stash_all_changes: keys(&["s"]),
             view_stash_options: keys(&["S"]),
@@ -296,6 +309,9 @@ impl Default for FilesKeys {
             open_merge_options: keys(&["M"]),
             toggle_staged_all: keys(&["a"]),
             confirm_discard: keys(&["x"]),
+            ignore_file: keys(&["i"]),
+            copy_file_info_to_clipboard: keys(&["y"]),
+            open_status_filter: keys(&["<ctrl+b>"]),
         }
     }
 }
@@ -306,6 +322,10 @@ impl Default for FilesKeys {
 pub struct BranchesKeys {
     pub checkout_branch_by_name: Keybinding,
     pub checkout_previous_branch: Keybinding,
+    /// Checks out the selected branch, discarding the changes to tracked files.
+    pub force_checkout_branch: Keybinding,
+    /// Moves the commits not yet pushed to a new branch.
+    pub move_commits_to_new_branch: Keybinding,
     pub rename_branch: Keybinding,
     pub push_tag: Keybinding,
     pub fetch_remote: Keybinding,
@@ -332,6 +352,8 @@ impl Default for BranchesKeys {
         Self {
             checkout_branch_by_name: keys(&["c"]),
             checkout_previous_branch: keys(&["-"]),
+            force_checkout_branch: keys(&["F"]),
+            move_commits_to_new_branch: keys(&["N"]),
             rename_branch: keys(&["R"]),
             push_tag: keys(&["P"]),
             fetch_remote: keys(&["f"]),
@@ -354,6 +376,9 @@ impl Default for BranchesKeys {
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommitsKeys {
+    pub checkout_commit: Keybinding,
+    /// Opens the menu of what to copy of the selected commit.
+    pub copy_commit_attribute_to_clipboard: Keybinding,
     pub tag_commit: Keybinding,
     pub squash_down: Keybinding,
     pub mark_commit_as_fixup: Keybinding,
@@ -385,11 +410,17 @@ pub struct CommitsKeys {
     pub reset_commit_author: Keybinding,
     /// Opens the checked-out branch's pull request, fetched from GitHub.
     pub open_pull_request_in_browser: Keybinding,
+    /// Opens the selected commit's page on the hosting service.
+    pub open_in_browser: Keybinding,
+    /// Opens the menu of how the commits are listed.
+    pub open_log_menu: Keybinding,
 }
 
 impl Default for CommitsKeys {
     fn default() -> Self {
         Self {
+            checkout_commit: keys(&["<space>"]),
+            copy_commit_attribute_to_clipboard: keys(&["y"]),
             tag_commit: keys(&["T"]),
             squash_down: keys(&["s"]),
             mark_commit_as_fixup: keys(&["f"]),
@@ -411,6 +442,24 @@ impl Default for CommitsKeys {
             view_reset_options: keys(&["g"]),
             reset_commit_author: keys(&["a"]),
             open_pull_request_in_browser: keys(&["G"]),
+            open_in_browser: keys(&["o"]),
+            open_log_menu: keys(&["<ctrl+l>"]),
+        }
+    }
+}
+
+/// lazygit's `keybinding.commitMessage`, of the commit message popup.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CommitMessageKeys {
+    /// Opens the menu of what to do with the message typed.
+    pub commit_menu: Keybinding,
+}
+
+impl Default for CommitMessageKeys {
+    fn default() -> Self {
+        Self {
+            commit_menu: keys(&["<ctrl+o>"]),
         }
     }
 }

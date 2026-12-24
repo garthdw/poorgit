@@ -5,7 +5,7 @@ use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
-use poorgit_core::Review;
+use poorgit_core::{Review, wording};
 use poorgit_filetree::{FileTree, StatusFilter};
 use poorgit_git::Credential;
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
@@ -118,11 +118,16 @@ fn draw_hovered_row(frame: &mut Frame, app: &App) {
 fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     let is_focused = app.focused == panel;
     let lines = panel_lines(app, panel, area);
-    let only_conflicting = app.view(panel) == View::Files
-        && app.files.status_filter() == Some(StatusFilter::Conflicted);
+    let filter = (app.files.status_filter()).filter(|_| app.view(panel) == View::Files);
     let list = PanelList {
         border: panel_border(app, panel),
-        subtitle: only_conflicting.then_some("(only conflicting)"),
+        subtitle: filter.map(|filter| match filter {
+            StatusFilter::Staged => "(only staged)",
+            StatusFilter::Unstaged => "(only unstaged)",
+            StatusFilter::Tracked => "(only tracked)",
+            StatusFilter::Untracked => "(only untracked)",
+            StatusFilter::Conflicted => "(only conflicting)",
+        }),
         left: if is_focused { app.side_left } else { 0 },
         selection: app.list(panel).map(|list| {
             let len = app.list_len(panel);
@@ -795,15 +800,19 @@ fn has_rows(app: &App, panel: Panel) -> bool {
 
 /// lazygit's status of the mode under way, with its reset.
 fn mode_status(app: &App) -> Option<Line<'static>> {
-    let status = match (app.mode()?, app.copied.shown().len()) {
-        (Mode::MarkedBase, _) => "Marked a base commit for rebase".to_owned(),
-        (Mode::Copied, 1) => "1 commit copied".to_owned(),
-        (Mode::Copied, copied) => format!("{copied} commits copied"),
+    let palette = app.theme.palette;
+    let cyan = Style::new().fg(palette.cyan);
+    let yellow = Style::new().fg(palette.yellow);
+    let (status, style) = match (app.mode()?, app.copied.shown().len()) {
+        (Mode::Patch, _) => ("Building patch".to_owned(), yellow.bold()),
+        (Mode::MarkedBase, _) => ("Marked a base commit for rebase".to_owned(), cyan),
+        (Mode::Copied, 1) => ("1 commit copied".to_owned(), cyan),
+        (Mode::Copied, copied) => (format!("{copied} commits copied"), cyan),
+        (Mode::Stopped(operation), _) => (wording::operation_status(operation).to_owned(), yellow),
     };
-    let cyan = Style::new().fg(app.theme.palette.cyan);
     Some(Line::from(vec![
-        Span::styled(format!("{status} "), cyan),
-        Span::styled(crate::app::RESET, cyan.add_modifier(Modifier::UNDERLINED)),
+        Span::styled(format!("{status} "), style),
+        Span::styled(crate::app::RESET, style.add_modifier(Modifier::UNDERLINED)),
     ]))
 }
 
@@ -1263,13 +1272,12 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
     if app.config.gui.commit_length.show {
         subtitle.push(format!(" {} ", popup.summary.text().chars().count()));
     }
-    let toggle = app
-        .config
-        .keybinding
-        .universal
-        .toggle_panel
-        .first()
-        .map_or_else(String::new, |key| format!("{key} toggle focus"));
+    let keys = &app.config.keybinding;
+    let hints = [
+        key_hint(&keys.universal.toggle_panel, "toggle focus"),
+        key_hint(&keys.commit_message.commit_menu, "open menu"),
+    ];
+    let hints = Vec::from_iter(hints.into_iter().flatten()).join("─");
     let (summary_title, description_title) = popup.titles();
     for (input, area, title, subtitle, focused) in [
         (
@@ -1283,7 +1291,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
             &popup.description,
             description,
             description_title,
-            toggle,
+            hints,
             popup.in_description,
         ),
     ] {
@@ -1979,6 +1987,17 @@ mod tests {
         assert_eq!(buffer[(10, footer.y)].symbol(), "S");
         assert_eq!(buffer[(10, footer.y)].fg, app.theme.palette.red);
         Ok(())
+    }
+
+    #[test]
+    fn says_in_the_footer_what_escape_resets() {
+        let mut app = app_with_file(*b" M", 200, 40);
+        let shown = |app: &App| mode_status(app).map(|line| line.to_string());
+        assert_eq!(shown(&app), None);
+        app.operation = Some(poorgit_git::Operation::Rebase);
+        assert_eq!(shown(&app).as_deref(), Some("Rebasing (Reset)"));
+        app.patch = Some(poorgit_diff::CustomPatch::new("a".into(), true));
+        assert_eq!(shown(&app).as_deref(), Some("Building patch (Reset)"));
     }
 
     #[test]
@@ -3641,6 +3660,7 @@ mod tests {
                 tags: Vec::new(),
                 status: poorgit_git::CommitStatus::Pushed,
                 action: None,
+                off_head: false,
             })
             .collect();
         commits.into()
@@ -3824,6 +3844,7 @@ mod tests {
             tags: Vec::new(),
             status: poorgit_git::CommitStatus::Pushed,
             action: None,
+            off_head: false,
         };
         let branch = |name: &str, hash: &str, head: bool| poorgit_git::Branch {
             name: name.into(),
@@ -3928,7 +3949,7 @@ mod tests {
             description.starts_with("╭─Commit description──"),
             "{description}"
         );
-        assert!(description.ends_with("focus─────╮"), "{description}");
+        assert!(description.ends_with("menu─────╮"), "{description}");
         Ok(())
     }
 

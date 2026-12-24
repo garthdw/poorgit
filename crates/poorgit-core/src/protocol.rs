@@ -6,11 +6,11 @@ use std::collections::BTreeSet;
 
 #[cfg(feature = "agents")]
 use poorgit_agents::{Agent, Comment, Delivery};
-use poorgit_diff::CustomPatch;
+use poorgit_config as config;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    CommitChanges, Credential, DiscardLoss, File, GitCommand, IgnoreIn, LineCounts, MergeStrategy,
-    Resolution, Stop, undo,
+    CommitChanges, Credential, DiscardLoss, File, FixupBase, GitCommand, IgnoreIn, LineCounts,
+    MergeStrategy, Resolution, Stop, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::HostedRepo;
@@ -25,9 +25,12 @@ use poorgit_renderer::Consumers;
 use poorgit_renderer::Update;
 
 #[cfg(feature = "agents")]
-use crate::agents::{Agents, CommentOn};
+use crate::agents::Agents;
 use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::CommitOp;
+use crate::copying::TextToCopy;
+#[cfg(feature = "agents")]
+use crate::diff_selection::DiffSelection;
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests::PullRequests;
 use crate::queue::Unfinished;
@@ -88,6 +91,9 @@ pub enum Command {
     /// Finds the base branch of the checked-out one, after checking `branch` exists, answered by
     /// `Event::RebasePlanned`, which gives back `name`.
     PlanRebase { branch: String, name: String },
+    /// Finds the base branch of `branch`, the checked-out one, for its commits to be moved off,
+    /// answered by `Event::MoveCommitsPlanned`.
+    PlanMoveCommits(String),
     /// Finds the files with unstaged changes to stage before continuing from this stop, answered by
     /// `Event::UnstagedFound`.
     FindUnstaged(Stop),
@@ -157,6 +163,8 @@ pub enum Command {
         context: u32,
         ignore_whitespace: bool,
     },
+    /// Lists commits as this says from now on, answered by `Event::Refreshed`.
+    SetLog(config::Log),
     /// Delivers the outcome of the latest `Event::TerminalRequested`.
     TerminalFinished(Result<(), String>),
     /// Reads commit `hash`'s message, answered by `Event::CommitMessageLoaded`.
@@ -187,9 +195,12 @@ pub enum Command {
     /// Compares local branch `name` with the main branch it came from, answered by
     /// `Event::BranchCompared`.
     CompareBranch(String),
-    /// Builds the unified patch text of a custom patch, to copy, answered by `Event::PatchBuilt`
-    /// after `Event::Started`.
-    BuildPatch(CustomPatch),
+    /// Reads a text to copy to the clipboard, answered by `Event::TextRead` after
+    /// `Event::Started`.
+    ReadText(TextToCopy),
+    /// Finds the commit of the checked-out branch that the uncommitted changes belong to, answered
+    /// by `Event::FixupBaseFound`.
+    FindFixupBase,
     /// Starts rendering `request` in `slot`, reading at least `rows_wanted` rows, answered by
     /// `Event::Rendered` updates and `Event::RenderNotice` if a renderer falls back to git's diff.
     /// One that is `in_order` waits a moment for the order, then goes ahead by path, with
@@ -217,7 +228,7 @@ pub enum Command {
     /// Builds a comment with the excerpted diff lines it is on, answered by
     /// `Event::CommentWritten`.
     #[cfg(feature = "agents")]
-    WriteComment { on: CommentOn, text: String },
+    WriteComment { on: DiffSelection, text: String },
     /// Finds the coding agents that could be sent a comment, answered by `Event::AgentsFound`.
     #[cfg(feature = "agents")]
     FindAgents,
@@ -379,7 +390,7 @@ impl Change {
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             Self::SetGithubBaseRemote(_) => "Select base repository for pull requests",
             Self::Commit(op) => match op {
-                CommitOp::Commit { .. } | CommitOp::InEditor => "Commit",
+                CommitOp::Commit { .. } | CommitOp::InEditor { .. } => "Commit",
                 CommitOp::Amend => "Amend commit",
                 CommitOp::MergeTool => "Open merge tool",
             },
@@ -463,7 +474,7 @@ pub enum Event {
     /// Changes that waited will not be made, nor answered by their own events. Follows the event
     /// of the change that failed, the answer that declined it, or `Command::Cancel`.
     Cancelled(Cancelled),
-    /// A change is being made, by `Change::action`, or a patch copied, before the git commands
+    /// A change is being made, by `Change::action`, or a text copied, before the git commands
     /// that do so. One that would lose something says so only once it goes ahead.
     Started(&'static str),
     /// Staging finished with the warnings it gave, or why it failed.
@@ -519,6 +530,12 @@ pub enum Event {
     RebasePlanned {
         branch: String,
         name: String,
+        base_branch: Result<Option<String>, String>,
+    },
+    /// The base branch of the checked-out `branch`, by its full ref name, if any, for its commits
+    /// to be moved to a new branch.
+    MoveCommitsPlanned {
+        branch: String,
         base_branch: Result<Option<String>, String>,
     },
     /// The files with unstaged changes to stage before continuing from `stop`, or why they
@@ -692,8 +709,14 @@ pub enum Event {
         branch: String,
         result: Result<Option<BranchComparison>, String>,
     },
-    /// The unified patch text of a custom patch, or why it couldn't be built.
-    PatchBuilt(Result<String, String>),
+    /// The text of a `Command::ReadText`, with `TextToCopy::what` it is, or why it couldn't be
+    /// read.
+    TextRead {
+        what: &'static str,
+        result: Result<String, String>,
+    },
+    /// The commit that the uncommitted changes belong to, or why there isn't one.
+    FixupBaseFound(Result<FixupBase, String>),
     /// Rendered rows for `slot` and `request`, or why rendering failed.
     Rendered {
         slot: usize,

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff};
 use poorgit_core::{
-    Agents, Change, Command, CommentOn, DiffRequest, DiscardOp, EntityStaging, FileVersion, OfDiff,
-    SelectedLines, Source,
+    Agents, Change, Command, DiffRequest, DiffSelection, DiscardOp, EntityStaging, FileVersion,
+    OfDiff, SelectedLines, Source,
 };
 use poorgit_diff::FileLines;
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -545,13 +545,7 @@ impl App {
         }
         match self.comment_on() {
             Ok(on) => {
-                let files = match &on {
-                    CommentOn::Changes(files) => files.iter().map(|(_, lines)| lines).collect(),
-                    CommentOn::Commit { files, .. } | CommentOn::Range { files, .. } => {
-                        files.iter().collect::<Vec<_>>()
-                    }
-                };
-                let title = match files.as_slice() {
+                let title = match on.files().as_slice() {
                     [file] => format!("Comment on {} {}", file.path, file.describe()),
                     files => format!("Comment on {} files", files.len()),
                 };
@@ -562,14 +556,14 @@ impl App {
         }
     }
 
-    fn comment_on(&self) -> Result<CommentOn, String> {
+    fn comment_on(&self) -> Result<DiffSelection, String> {
         let pane = self.pane(self.focused_pane);
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return Err("There are no lines of a file to comment on".into());
         };
         let files = FileLines::of(shown.selected_lines(selection));
         match self.patch_commit(&shown.diff.request.source) {
-            Some(hash) if !files.is_empty() => Ok(CommentOn::Commit {
+            Some(hash) if !files.is_empty() => Ok(DiffSelection::Commit {
                 hash: hash.to_owned(),
                 files,
             }),
@@ -1565,7 +1559,10 @@ impl App {
                 Some("Comment to agent"),
             ));
         }
-        pane_keys.push((&universal.edit, Action::EditLine, None));
+        pane_keys.extend([
+            (&universal.copy_to_clipboard, Action::CopyDiffLines, None),
+            (&universal.edit, Action::EditLine, None),
+        ]);
         pane_keys.extend(
             [
                 (&keys.main.prev_hunk, Move::PrevHunk),
@@ -4614,7 +4611,7 @@ diff --git a/file1 b/file1
         let effects = key(&mut app, "<ctrl+s>");
         let [
             Effect::Core(Command::WriteComment {
-                on: CommentOn::Changes(files),
+                on: DiffSelection::Changes(files),
                 text,
             }),
         ] = effects.as_slice()

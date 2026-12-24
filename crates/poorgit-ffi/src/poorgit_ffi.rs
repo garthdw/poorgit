@@ -325,7 +325,10 @@ pub enum CommitOp {
         skip_hooks: bool,
     },
     Amend,
-    InEditor,
+    InEditor {
+        message: Option<String>,
+        skip_hooks: bool,
+    },
     MergeTool,
 }
 
@@ -1852,6 +1855,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::WorktreeAdded { .. }
         | Event::BranchCommitsLoaded { .. }
         | Event::BaseBranchFound { .. }
+        | Event::MoveCommitsPlanned { .. }
         | Event::Rebased { .. }
         | Event::MarkedBaseChecked { .. }
         | Event::MergePlanned { .. }
@@ -1867,7 +1871,8 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::TagDone { .. }
         | Event::RemoteDone { .. }
         | Event::Undone { .. }
-        | Event::PatchBuilt(_)
+        | Event::TextRead { .. }
+        | Event::FixupBaseFound(_)
         | Event::RendererProbed { .. } => None,
         // `answer_event`'s own, and the events of the core's optional features, which it has when
         // another crate in the same build turns them on, though this one doesn't.
@@ -2458,7 +2463,10 @@ mod tests {
         let dir = repository()?;
         let (session, events) = open(dir.path())?;
         session.send(FfiCommand::Commit {
-            op: CommitOp::InEditor,
+            op: CommitOp::InEditor {
+                message: None,
+                skip_hooks: false,
+            },
         });
         let failure = wait_for(&events, |event| match event {
             FfiEvent::Committed { failure, .. } => Some(failure),

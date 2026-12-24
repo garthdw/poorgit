@@ -1,6 +1,7 @@
 mod branching;
 mod changes;
 mod committing;
+mod copying;
 mod files;
 mod keys;
 mod mouse;
@@ -10,6 +11,7 @@ mod popups;
 mod reviewing;
 mod searching;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -62,7 +64,7 @@ use mouse::PaneDrag;
 use panes::{CarryOn, RendererChoice, Sides};
 use patching::FilesFor;
 
-pub use poorgit_core::{CommentOn, DiffRequest};
+pub use poorgit_core::DiffRequest;
 
 /// What a side panel shows: one of its tabs, or a subview opened from one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -176,12 +178,17 @@ pub enum Action {
     CommitWithoutHooks,
     AmendLastCommit,
     CommitInEditor,
+    FindFixupBase,
     OpenCommitFiles,
     /// Goes back from the files of a commit or a pull request.
     CloseFiles,
     CheckoutBranch,
     CheckoutByName,
     CheckoutPrevious,
+    ForceCheckout,
+    /// Offers to check out the selected commit, or a branch at it.
+    CheckoutCommit,
+    MoveCommitsToNewBranch,
     FastForward,
     RebaseOntoBranch,
     MergeIntoCurrentBranch,
@@ -209,18 +216,27 @@ pub enum Action {
     CreatePullRequest,
     PullRequestOptions,
     CopyPullRequestUrl,
+    /// Copies the name, path or hash of what is selected.
+    CopySelected,
+    CopyCommitMenu,
+    CopyFileMenu,
+    CopyDiffLines,
     OpenPullRequest,
     OpenPullRequestAtLine,
+    OpenCommitInBrowser,
+    /// How the commits are listed.
+    LogOptions,
     Fetch,
     Pull,
     Push,
     Stash(StashKind),
     StashOptions,
+    IgnoreOptions,
+    StatusFilterOptions,
     StashApply,
     StashPop,
     StashDrop,
     StashRename,
-    CheckoutReflogCommit,
     TagCommit,
     NewTag,
     DeleteTag,
@@ -299,8 +315,11 @@ impl Action {
                 | Action::CommitWithoutHooks
                 | Action::AmendLastCommit
                 | Action::CommitInEditor
+                | Action::FindFixupBase
+                | Action::LogOptions
                 | Action::Stash(_)
                 | Action::StashOptions
+                | Action::StatusFilterOptions
                 | Action::ResetOptions
                 | Action::NewWorktree
                 | Action::NewRemote
@@ -359,6 +378,7 @@ impl Action {
             Action::CommitWithoutHooks => "Commit changes without pre-commit hook",
             Action::AmendLastCommit => "Amend last commit",
             Action::CommitInEditor => "Commit changes using git editor",
+            Action::FindFixupBase => FIND_FIXUP_BASE,
             Action::Quit => "Quit",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
@@ -412,11 +432,13 @@ impl Action {
             Action::NextScreenMode => "Next screen mode (normal/half/fullscreen)",
             Action::PrevScreenMode => "Prev screen mode",
             Action::OpenCommitFiles => "View files",
-            Action::CheckoutBranch | Action::CheckoutReflogCommit | Action::CheckoutCommitFile => {
+            Action::CheckoutBranch | Action::CheckoutCommit | Action::CheckoutCommitFile => {
                 "Checkout"
             }
             Action::CheckoutByName => "Checkout by name",
             Action::CheckoutPrevious => "Checkout previous branch",
+            Action::ForceCheckout => "Force checkout",
+            Action::MoveCommitsToNewBranch => "Move commits to new branch",
             Action::FastForward => "Fast-forward",
             Action::RebaseOntoBranch => "Rebase branch",
             Action::MergeIntoCurrentBranch => "Merge",
@@ -440,13 +462,21 @@ impl Action {
             Action::CreatePullRequest => "Create pull request",
             Action::PullRequestOptions => "View create pull request options",
             Action::CopyPullRequestUrl => "Copy pull request URL",
+            Action::CopySelected => "Copy name, path or hash to clipboard",
+            Action::CopyCommitMenu => "Copy commit attribute to clipboard",
+            Action::CopyFileMenu => "Copy to clipboard",
+            Action::CopyDiffLines => "Copy selected diff lines to clipboard",
             Action::OpenPullRequest => "Open pull request in browser",
             Action::OpenPullRequestAtLine => "Open pull request at selected line",
+            Action::OpenCommitInBrowser => "Open commit in browser",
+            Action::LogOptions => "View log options",
             Action::Fetch | Action::FetchRemote => "Fetch",
             Action::Pull => "Pull",
             Action::Push => "Push",
             Action::Stash(_) => "Stash",
             Action::StashOptions => "View stash options",
+            Action::IgnoreOptions => "Ignore or exclude file",
+            Action::StatusFilterOptions => "Filter files by status",
             Action::StashApply => "Apply",
             Action::StashPop => "Pop",
             Action::StashDrop | Action::DropCommit => "Drop",
@@ -575,9 +605,10 @@ pub enum Message {
     RecheckReviews,
     /// `what`, such as `Patch`, is copied to the clipboard, or why not.
     Copied {
-        what: &'static str,
+        what: Cow<'static, str>,
         result: Result<(), String>,
     },
+    ClipboardRead(Result<String, String>),
     /// A toast has been shown long enough.
     StatusExpired(u64),
     /// Time for an autoscroll's tick of `generation`, if it is still the current one.
@@ -653,6 +684,8 @@ const RESETS_PATCH: &str = "\n\nNote: This will reset the active custom patch!";
 
 const CONFLICTS: &str = "Conflicts!";
 
+const FIND_FIXUP_BASE: &str = "Find base commit for fixup";
+
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
 
 const REWORDING: &str = "Rewording";
@@ -719,6 +752,17 @@ pub fn options_titles(operation: Operation) -> (&'static str, &'static str) {
         Operation::CherryPick => ("Cherry-pick options", "View cherry-pick options"),
         Operation::Revert => ("Revert options", "View revert options"),
         Operation::ApplyPatches => ("Applying patches", "View 'am' options"),
+    }
+}
+
+/// What aborting `operation` is called.
+pub(crate) fn abort_title(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Rebase => "Abort the rebase",
+        Operation::Merge | Operation::SquashMerge => "Abort the merge",
+        Operation::CherryPick => "Abort the cherry-pick",
+        Operation::Revert => "Abort the revert",
+        Operation::ApplyPatches => "Abort applying patches",
     }
 }
 
@@ -792,7 +836,14 @@ pub enum Effect {
     /// Copies `text`, which is `what`, such as `Pull request URL`, to the clipboard.
     Copy {
         text: String,
-        what: &'static str,
+        what: Cow<'static, str>,
+    },
+    /// Reads the text on the clipboard, answered by `Message::ClipboardRead`.
+    ReadClipboard,
+    /// Copies where `path` of the repository is in `worktree`, or in the one open.
+    CopyFullPath {
+        path: String,
+        worktree: Option<PathBuf>,
     },
     /// Saves whether the command log is `hidden` in `state.yml`, for the next run to start so.
     RememberCommandLog {
@@ -814,6 +865,7 @@ impl Effect {
                     | Command::AnswerCredential(_)
                     | Command::PlanMerge(_)
                     | Command::PlanRebase { .. }
+                    | Command::PlanMoveCommits(_)
                     | Command::FindBaseBranch(_)
                     | Command::Change(Change::StageAll)
                     | Command::FindConsumers(_)
@@ -1320,6 +1372,7 @@ impl App {
                 }
                 Err(error) => self.notice = Some(error),
             },
+            Message::ClipboardRead(result) => self.clipboard_read(result),
             Message::StatusExpired(id) => self.statuses.expire(id),
             Message::Autoscroll(generation) => {
                 return if self.commit_drag.is_some() {
@@ -1373,6 +1426,16 @@ impl App {
             Message::Core(Event::BaseBranchFound { branch, .. })
                 if !self
                     .may_open_planned(Effect::Core(Command::FindBaseBranch(branch.clone()))) => {}
+            Message::Core(Event::MoveCommitsPlanned { branch, .. })
+                if !self
+                    .may_open_planned(Effect::Core(Command::PlanMoveCommits(branch.clone()))) => {}
+            Message::Core(Event::MoveCommitsPlanned {
+                branch,
+                base_branch,
+            }) => match base_branch {
+                Ok(base_branch) => self.open_move_commits_menu(&branch, base_branch),
+                Err(error) => self.alert(error),
+            },
             Message::Core(Event::MergePlanned { branch, plan }) => match plan {
                 Ok(plan) => self.open_merge_menu(&branch, plan),
                 Err(error) => self.alert(error),
@@ -1415,7 +1478,7 @@ impl App {
             // The event loop answers these itself, as messages of its own.
             Message::Core(
                 Event::TerminalRequested(_)
-                | Event::PatchBuilt(_)
+                | Event::TextRead { .. }
                 | Event::Rendered { .. }
                 | Event::RenderNotice(_)
                 | Event::OrderReady { .. },
@@ -1427,6 +1490,7 @@ impl App {
                 | Event::BranchCompared { .. }
                 | Event::UncommittedFilesOrdered(_),
             ) => {}
+            Message::Core(Event::FixupBaseFound(found)) => return self.fixup_base_found(found),
             Message::Core(Event::Committed { op, result }) => self.committed(&op, result),
         }
         vec![]
@@ -1651,7 +1715,9 @@ impl App {
             Action::StartSearch => return self.start_search(),
             Action::Merge(key) => return self.merge_act(key),
             Action::KeybindingsMenu => self.open_keybindings_menu(),
-            Action::Return if !self.main_focused && self.mode().is_some() => self.reset_mode(),
+            Action::Return if !self.main_focused && self.mode().is_some() => {
+                return self.reset_mode();
+            }
             Action::Return if !self.main_focused => return self.return_to_parent(),
             Action::Return if self.review_page().is_some() => return self.leave_main(),
             Action::Return => return self.leave_selection(),
@@ -1697,6 +1763,7 @@ impl App {
             Action::CommitChanges => return self.commit(Commit::Message { skip_hooks: false }),
             Action::CommitWithoutHooks => return self.commit(Commit::Message { skip_hooks: true }),
             Action::CommitInEditor => return self.commit(Commit::InEditor),
+            Action::FindFixupBase => return vec![Effect::Core(Command::FindFixupBase)],
             Action::AmendLastCommit => return self.amend_last_commit(),
             Action::OpenCommitFiles => return self.open_commit_files(),
             Action::CloseFiles => return self.close_files(),
@@ -1705,6 +1772,9 @@ impl App {
                 self.ask("Branch name:", "", Prompted::CheckoutByName);
             }
             Action::CheckoutPrevious => return self.checkout(BranchOp::CheckoutPrevious),
+            Action::ForceCheckout => return self.force_checkout_selected(),
+            Action::CheckoutCommit => self.offer_commit_checkout(),
+            Action::MoveCommitsToNewBranch => return self.move_commits_to_new_branch(),
             Action::NewBranch => self.ask_for_new_branch(),
             Action::RenameBranch => self.ask_to_rename_branch(),
             Action::DeleteBranch => self.offer_branch_deletion(),
@@ -1715,7 +1785,6 @@ impl App {
             }
             Action::RemoveWorktree => return self.remove_worktree(),
             Action::EnterSubmodule => return self.enter_submodule(),
-            Action::CheckoutReflogCommit => self.confirm_checking_out_commit(),
             Action::TagCommit => {
                 if let Some(commit) = self.commits.listed.selected() {
                     self.open_tag_popup(Some(commit.hash.clone()));
@@ -1779,12 +1848,17 @@ impl App {
             Action::Stash(kind)
                 if !self.nested().has_changes_to_stash(kind, self.files.files()) =>
             {
-                return self.refuse("You have no files to stash");
+                return self.refuse(match kind {
+                    StashKind::Staged => "You have no tracked/staged files to stash",
+                    _ => "You have no files to stash",
+                });
             }
             Action::Stash(kind) => {
                 self.ask("Stash changes", "", Prompted::Stash(kind));
             }
             Action::StashOptions => self.open_stash_options(),
+            Action::IgnoreOptions => self.open_ignore_options(),
+            Action::StatusFilterOptions => self.open_status_filter_options(),
             Action::StashApply | Action::StashPop | Action::StashDrop | Action::StashRename => {
                 return self.act_on_stash(action);
             }
@@ -1798,6 +1872,12 @@ impl App {
             Action::OpenPullRequest => return self.open_pull_request(),
             Action::OpenPullRequestAtLine => return self.open_pull_request_at_line(),
             Action::CopyPullRequestUrl => return self.copy_pull_request_url(),
+            Action::CopySelected => return self.copy_selected(),
+            Action::CopyCommitMenu => self.open_copy_commit_menu(),
+            Action::OpenCommitInBrowser => return self.open_commit_in_browser(),
+            Action::LogOptions => self.open_log_menu(),
+            Action::CopyFileMenu => self.open_copy_file_menu(),
+            Action::CopyDiffLines => return self.copy_diff_lines(),
             Action::SetAsUpstream => self.confirm_setting_upstream(),
             Action::DiscardChanges => self.discard_changes(),
             Action::ResetOptions => self.open_reset_options(),
@@ -2185,10 +2265,14 @@ impl App {
 /// What stays on until it is reset, which the footer shows, as lazygit's modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
+    /// A custom patch is being built.
+    Patch,
     /// A commit is marked as the base of the next rebase.
     MarkedBase,
     /// Commits are copied.
     Copied,
+    /// git stopped partway through it.
+    Stopped(Operation),
 }
 
 /// The commits copied to paste onto the checked-out branch, as lazygit's cherry-picking mode.

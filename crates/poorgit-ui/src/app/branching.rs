@@ -35,6 +35,8 @@ use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening, Task};
 use crate::text_input::TextInput;
 
+const MOVE_COMMITS: &str = "Move commits to new branch";
+
 impl App {
     pub(super) fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
         self.stop_status(Some(sync_status(&op)));
@@ -244,7 +246,7 @@ impl App {
         match url {
             Ok(text) => vec![Effect::Copy {
                 text,
-                what: "Pull request URL",
+                what: "Pull request URL".into(),
             }],
             Err(error) => {
                 self.alert(error);
@@ -674,7 +676,7 @@ impl App {
 
     /// The full name of the branch or tag selected, which no other ref can be taken for, and its
     /// short one.
-    fn selected_ref(&self) -> Option<(String, String)> {
+    pub(super) fn selected_ref(&self) -> Option<(String, String)> {
         match self.view(self.focused) {
             View::LocalBranches => self
                 .branches
@@ -1169,15 +1171,19 @@ impl App {
         }
     }
 
+    /// Asks for the name of a branch off the selected branch or commit.
     pub(super) fn ask_for_new_branch(&mut self) {
-        if let Some(branch) = self.branches.selected() {
-            self.ask(
-                format!("New branch name (branch is off of '{}')", branch.name),
-                "",
-                Prompted::NewBranch {
-                    base: branch.revision(),
-                },
-            );
+        let from = match self.view(self.focused) {
+            View::LocalBranches => {
+                (self.branches.selected()).map(|branch| (branch.name.clone(), branch.revision()))
+            }
+            view => (self.selected_commit_name(view)).map(|(hash, subject)| {
+                let name = format!("{} {subject}", short_hash(hash));
+                (name, Some(hash.to_owned()))
+            }),
+        };
+        if let Some((name, base)) = from {
+            self.ask(new_branch_prompt(&name), "", Prompted::NewBranch { base });
         }
     }
 
@@ -1193,14 +1199,85 @@ impl App {
         }
     }
 
-    pub(super) fn confirm_checking_out_commit(&mut self) {
-        if let Some(entry) = self.reflog.selected() {
-            self.confirm(
-                "Checkout commit",
-                "Are you sure you want to checkout this commit?",
-                Confirmed::CheckoutCommit(entry.hash.clone()),
-            );
+    /// lazygit's `CreateCheckoutMenu`: the selected commit, or a branch at it.
+    pub(super) fn offer_commit_checkout(&mut self) {
+        let Some((hash, _)) = self.selected_commit_name(self.view(self.focused)) else {
+            return;
+        };
+        let checkout = |name: &str| Chosen::Do(Task::Branch(BranchOp::Checkout(name.to_owned())));
+        let mut items = vec![(
+            format!("Checkout commit {} as detached head", short_hash(hash)),
+            Some('d'),
+            checkout(hash),
+        )];
+        let branches = (self.branches.items.iter())
+            .filter(|branch| branch.is_real() && !branch.head && branch.hash == hash);
+        items.extend(branches.enumerate().map(|(index, branch)| {
+            let label = format!("Checkout branch '{}'", branch.name);
+            let key = char::from_digit(index as u32 + 1, 10);
+            (label, key, checkout(&branch.name))
+        }));
+        if items.len() == 1 {
+            let refused = Chosen::Refused("No branches found at selected commit.".into());
+            items.push(("Checkout branch".to_owned(), Some('1'), refused));
         }
+        self.open_menu("Checkout branch or commit", items);
+    }
+
+    pub(super) fn force_checkout_selected(&mut self) -> Vec<Effect> {
+        let branch = self.branches.selected().filter(|branch| branch.is_real());
+        branch
+            .map(|branch| BranchOp::ForceCheckout(branch.name.clone()))
+            .map(|op| self.checkout(op))
+            .unwrap_or_default()
+    }
+
+    /// lazygit's `MoveCommitsToNewBranch`: a main branch's commits can only stay where they are,
+    /// while another's may also go off its base branch.
+    pub(super) fn move_commits_to_new_branch(&mut self) -> Vec<Effect> {
+        if let Some(refused) = rules::move_commits_refusal(self.checked_out_branch()) {
+            return self.refuse(refused);
+        }
+        let Some(branch) = self.current_branch().map(str::to_owned) else {
+            return vec![];
+        };
+        if !self.config.git.main_branches.contains(&branch) {
+            return vec![Effect::Core(Command::PlanMoveCommits(branch))];
+        }
+        self.confirm(
+            MOVE_COMMITS,
+            format!(
+                "This will take all unpushed commits and move them to a new branch (off of \
+                 {branch}). It will then take {branch} back to its upstream branch. Do you want to \
+                 continue?"
+            ),
+            Confirmed::NameBranchToMoveTo(branch),
+        );
+        vec![]
+    }
+
+    pub(super) fn open_move_commits_menu(&mut self, branch: &str, base_branch: Option<String>) {
+        let name_it = |from: &str, base| Chosen::Prompt {
+            title: new_branch_prompt(from),
+            then: Prompted::MoveCommits { base },
+        };
+        let base_name = (base_branch.as_deref()).map_or(NO_BASE_BRANCH, short_ref_name);
+        let items = [
+            (
+                format!("New branch from base branch ({base_name})"),
+                Some('b'),
+                match &base_branch {
+                    Some(base) => name_it(base_name, Some(base.clone())),
+                    None => Chosen::Refused(NO_BASE_BRANCH.into()),
+                },
+            ),
+            (
+                format!("New branch stacked on current branch ({branch})"),
+                Some('s'),
+                name_it(branch, None),
+            ),
+        ];
+        self.open_menu(MOVE_COMMITS, items);
     }
 
     pub(super) fn ask_to_edit_remote(&mut self) {
@@ -1364,6 +1441,11 @@ impl App {
         vec![
             (&universal.select, Action::CheckoutBranch, Some("Checkout")),
             (&universal.new, Action::NewBranch, Some("New branch")),
+            (
+                &keys.branches.move_commits_to_new_branch,
+                Action::MoveCommitsToNewBranch,
+                None,
+            ),
             (&universal.remove, Action::DeleteBranch, Some("Delete")),
             (
                 &keys.branches.checkout_branch_by_name,
@@ -1373,6 +1455,11 @@ impl App {
             (
                 &keys.branches.checkout_previous_branch,
                 Action::CheckoutPrevious,
+                None,
+            ),
+            (
+                &keys.branches.force_checkout_branch,
+                Action::ForceCheckout,
                 None,
             ),
             (&keys.branches.rename_branch, Action::RenameBranch, None),
@@ -1412,6 +1499,7 @@ impl App {
                 Action::CopyPullRequestUrl,
                 None,
             ),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
             (
                 &keys.branches.open_pull_request_in_browser,
                 Action::OpenPullRequest,
@@ -1473,6 +1561,7 @@ impl App {
             ),
             (&universal.return_, Action::CloseRemote, None),
             (&universal.go_into, Action::OpenBranchCommits, None),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
         ]
     }
 
@@ -1481,6 +1570,12 @@ impl App {
         let universal = &keys.universal;
         vec![
             (&universal.go_into, Action::OpenCommitFiles, None),
+            (
+                &keys.commits.checkout_commit,
+                Action::CheckoutCommit,
+                Some("Checkout"),
+            ),
+            (&universal.new, Action::NewBranch, None),
             (
                 &keys.commits.view_reset_options,
                 Action::ResetToSelected,
@@ -1494,6 +1589,17 @@ impl App {
             (
                 &keys.commits.reset_cherry_pick,
                 Action::ResetCopiedCommits,
+                None,
+            ),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &keys.commits.copy_commit_attribute_to_clipboard,
+                Action::CopyCommitMenu,
+                None,
+            ),
+            (
+                &keys.commits.open_in_browser,
+                Action::OpenCommitInBrowser,
                 None,
             ),
             (&universal.return_, Action::CloseBranchCommits, None),
@@ -1514,8 +1620,13 @@ impl App {
                 Some("Reset"),
             ),
             (&universal.go_into, Action::OpenBranchCommits, None),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
         ]
     }
+}
+
+pub(super) fn new_branch_prompt(from: &str) -> String {
+    format!("New branch name (branch is off of '{from}')")
 }
 
 /// Shows the first commits `of` a branch or tag.
@@ -1551,8 +1662,8 @@ mod tests {
         file, files_read, git_commit, hosted_remotes, key, labels_shown, load_reviews, log_render,
         menu_labels, menu_title, merge_planned, mouse, pending_request, pick_upstream_option,
         pull_requests_found, push_effect, queue_changed, queued, rebase_effect, rebase_planned,
-        render_into, render_request, rendered, review_commits_fetched, review_source, reviewable,
-        shown_status, text_rows, topic_on_fork, tracking, tracking_on, type_text,
+        rebasing, render_into, render_request, rendered, review_commits_fetched, review_source,
+        reviewable, shown_status, text_rows, topic_on_fork, tracking, tracking_on, type_text,
     };
     use crate::app::{CommitsTab, Message, Mouse};
     use crate::status::Item;
@@ -1609,6 +1720,153 @@ mod tests {
                     to: "features".into()
                 }
             )))]
+        );
+    }
+
+    #[test]
+    fn checks_out_a_commit_or_a_branch_at_it_or_branches_off_it() {
+        let mut app = commits_panel(3);
+        let at = |name: &str, hash: &str, head| Branch {
+            hash: hash.into(),
+            ..branch(name, head)
+        };
+        app.branches.items = vec![
+            at("main", "c1", true),
+            at("topic", "c1", false),
+            at("other", "c2", false),
+        ];
+        let checks_out = |effects: Vec<Effect>, name: &str| {
+            let checkout = Change::Branch(BranchOp::Checkout(name.into()));
+            assert_eq!(
+                effects.last(),
+                Some(&Effect::Core(Command::Change(checkout)))
+            );
+        };
+        key(&mut app, "<space>");
+        assert_eq!(
+            labels_shown(&app),
+            ["Checkout commit c0 as detached head", "Checkout branch"]
+        );
+        checks_out(key(&mut app, "d"), "c0");
+        assert_eq!(app.focused, Panel::Branches);
+
+        key(&mut app, "4");
+        key(&mut app, "j");
+        key(&mut app, "<space>");
+        assert_eq!(
+            menu_labels(&app),
+            [
+                (Some('d'), "Checkout commit c1 as detached head".into()),
+                (Some('1'), "Checkout branch 'topic'".into()),
+            ]
+        );
+        checks_out(key(&mut app, "1"), "topic");
+
+        key(&mut app, "4");
+        key(&mut app, "n");
+        assert!(matches!(
+            app.popups.shown(),
+            Some(Popup::Prompt { title, .. })
+                if title == "New branch name (branch is off of 'c1 subject c1')"
+        ));
+        type_text(&mut app, "new");
+        let created = BranchOp::Create {
+            name: "new".into(),
+            base: Some("c1".into()),
+        };
+        assert_eq!(
+            key(&mut app, "<enter>").last(),
+            Some(&Effect::Core(Command::Change(Change::Branch(created))))
+        );
+        assert_eq!(app.focused, Panel::Branches, "where it will be");
+    }
+
+    #[test]
+    fn forces_a_checkout_and_asks_only_about_what_it_loses() {
+        let mut app = app_with_branches();
+        key(&mut app, "j");
+        let force = BranchOp::ForceCheckout("feature".into());
+        assert_eq!(
+            key(&mut app, "F").last(),
+            Some(&Effect::Core(Command::Change(Change::Branch(
+                force.clone()
+            ))))
+        );
+        let losses = vec![DiscardLoss::Uncommitted(vec!["file1".into()])];
+        app.update(Message::Core(Event::BranchDone {
+            op: force.clone(),
+            result: Err(BranchFailure::Losing(losses.clone())),
+        }));
+        assert_eq!(confirm_title(&app), Some("Force checkout branch"));
+        assert_eq!(
+            key(&mut app, "<enter>").last(),
+            Some(&Effect::Core(Command::Change(Change::Checkout(Checkout {
+                op: force,
+                stashes: false,
+                accepted: losses,
+            }))))
+        );
+    }
+
+    #[test]
+    fn moves_unpushed_commits_to_a_new_branch() {
+        let ahead = |name| {
+            tracking_on(
+                name,
+                true,
+                "origin",
+                UpstreamStatus::Tracking {
+                    ahead: 1,
+                    behind: 0,
+                },
+            )
+        };
+        let app_on = |name: &'static str| {
+            let mut app = app_with_local_branches(vec![ahead(name)]);
+            app.head = Some(Head::Branch(name.into()));
+            app
+        };
+        let moved = |app: &mut App, base: Option<&str>| {
+            type_text(app, "new one");
+            let op = RebaseOp::MoveCommits {
+                name: "new-one".into(),
+                base: base.map(str::to_owned),
+            };
+            assert_eq!(key(app, "<enter>"), [rebasing(op)]);
+        };
+
+        let mut app = app_on("main");
+        assert_eq!(key(&mut app, "N"), []);
+        assert_eq!(confirm_title(&app), Some(MOVE_COMMITS));
+        key(&mut app, "<enter>");
+        moved(&mut app, None);
+
+        for (item, base) in [("b", Some("refs/remotes/origin/main")), ("s", None)] {
+            let mut app = app_on("topic");
+            assert_eq!(
+                key(&mut app, "N"),
+                [Effect::Core(Command::PlanMoveCommits("topic".into()))]
+            );
+            app.update(Message::Core(Event::MoveCommitsPlanned {
+                branch: "topic".into(),
+                base_branch: Ok(Some("refs/remotes/origin/main".into())),
+            }));
+            assert_eq!(
+                labels_shown(&app),
+                [
+                    "New branch from base branch (origin/main)",
+                    "New branch stacked on current branch (topic)"
+                ]
+            );
+            key(&mut app, item);
+            moved(&mut app, base);
+        }
+
+        let mut app = app_with_branches();
+        assert_eq!(key(&mut app, "N"), []);
+        assert!(
+            app.notice
+                .is_some_and(|notice| notice.contains("no upstream"))
         );
     }
 
@@ -2498,7 +2756,7 @@ mod tests {
             key(&mut app, "<c-y>"),
             [Effect::Copy {
                 text: "https://github.com/parent/repo/pull/7".into(),
-                what: "Pull request URL",
+                what: "Pull request URL".into(),
             }]
         );
     }
@@ -2510,11 +2768,11 @@ mod tests {
             key(&mut app, "<c-y>"),
             [Effect::Copy {
                 text: "https://github.com/fork/repo/compare/main?expand=1".into(),
-                what: "Pull request URL",
+                what: "Pull request URL".into(),
             }]
         );
         let effects = app.update(Message::Copied {
-            what: "Pull request URL",
+            what: "Pull request URL".into(),
             result: Ok(()),
         });
         assert_eq!(
@@ -3411,7 +3669,7 @@ mod tests {
         key(&mut app, "]");
         assert_eq!(app.view(Panel::Commits), View::Reflog);
         key(&mut app, "<space>");
-        let effects = key(&mut app, "<enter>");
+        let effects = key(&mut app, "d");
         assert_eq!(app.focused, Panel::Branches);
         assert_eq!(
             effects.last(),

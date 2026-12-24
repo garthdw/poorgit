@@ -53,13 +53,7 @@ pub fn paths_to_open(
         .unwrap_or(workdir);
     let full: Vec<PathBuf> = paths
         .iter()
-        .map(|path| {
-            let path = Path::new(path);
-            // A renderer may state a diff's paths in full.
-            let full = worktree.join(path.strip_prefix(workdir).unwrap_or(path));
-            // Without the root's `.`.
-            full.components().collect()
-        })
+        .map(|path| full_path(workdir, worktree, path))
         .collect();
     if diff.is_none() {
         return Ok(full);
@@ -72,6 +66,15 @@ pub fn paths_to_open(
         }
     }
     Ok(existing)
+}
+
+/// Where `path`, of a file or directory of the repository at `workdir`, is in `worktree`.
+pub fn full_path(workdir: &Path, worktree: &Path, path: &str) -> PathBuf {
+    let path = Path::new(path);
+    // A renderer may state a diff's paths in full.
+    let full = worktree.join(path.strip_prefix(workdir).unwrap_or(path));
+    // Without the root's `.`.
+    full.components().collect()
 }
 
 /// Where line `line` of `diff` is in the file at `path` now, as lazygit's `AdjustLineNumber`.

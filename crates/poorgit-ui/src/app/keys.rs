@@ -5,10 +5,10 @@ use std::collections::HashSet;
 use poorgit_core::{pull_requests, rules};
 use poorgit_diff::selection;
 use poorgit_filetree::Layout;
-use poorgit_git::File;
+use poorgit_git::{File, ignore_refusal};
 
 use super::committing::rebase_command;
-use super::{Action, App, Mode, Move, NO_COMMENTS, View};
+use super::{Action, App, Mode, Move, NO_COMMENTS, View, abort_title};
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
@@ -23,6 +23,9 @@ pub(super) type ViewKey<'a> = (&'a Keybinding, Action, Option<&'static str>);
 
 /// Keys with the action each takes, in the order they are looked up.
 type Bindings<'a> = Vec<(&'a Keybinding, Action)>;
+
+pub(super) const ONLY_ONE: &str =
+    "Action does not support range selection, please select a single item";
 
 impl App {
     /// What `key` does, as lazygit looks it up: the focused panel's keys before the universal ones.
@@ -145,6 +148,13 @@ impl App {
                 Some(Layout::Ordered) => Some("Show dependency order"),
                 None => action.description(),
             },
+            Action::CopySelected => Some(match self.view(self.focused) {
+                View::Files | View::CommitFiles | View::ReviewFiles => "Copy path to clipboard",
+                View::LocalBranches | View::RemoteBranches => "Copy branch name to clipboard",
+                View::Tags => "Copy tag to clipboard",
+                View::Submodules => "Copy submodule name to clipboard",
+                _ => "Copy commit hash to clipboard",
+            }),
             Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
                 Some("Filter the current view by text")
             }
@@ -242,8 +252,10 @@ impl App {
         match self.view(self.focused) {
             view if view.is_subview() => Some("Exit subview"),
             _ => match self.mode() {
+                Some(Mode::Patch) => Some("Reset custom patch"),
                 Some(Mode::MarkedBase) => Some("Cancel marked base commit"),
                 Some(Mode::Copied) => Some("Reset copied commits"),
+                Some(Mode::Stopped(operation)) => Some(abort_title(operation)),
                 None => (!self.parent_repos.is_empty()).then_some("Back to parent repo"),
             },
         }
@@ -271,7 +283,10 @@ impl App {
             View::Status => return Vec::new(),
             View::Files => self.files_keys(),
             View::Worktrees => self.worktrees_keys(),
-            View::Submodules => vec![(&universal.go_into, Action::EnterSubmodule, Some("Enter"))],
+            View::Submodules => vec![
+                (&universal.go_into, Action::EnterSubmodule, Some("Enter")),
+                (&universal.copy_to_clipboard, Action::CopySelected, None),
+            ],
             View::LocalBranches => self.local_branches_keys(),
             View::Remotes => self.remotes_keys(),
             View::RemoteBranches => self.remote_branches_keys(),
@@ -328,11 +343,14 @@ impl App {
                 | Action::CreateFixupCommit
                 | Action::ToggleDirectory
                 | Action::MergeOptions
+                | Action::IgnoreOptions
                 | Action::ResetToSelected
                 | Action::MarkRebaseBase
                 | Action::UpstreamOptions
                 | Action::SetAsUpstream
                 | Action::CheckoutBranch
+                | Action::ForceCheckout
+                | Action::CheckoutCommit
                 | Action::NewBranch
                 | Action::RenameBranch
                 | Action::RebaseOntoBranch
@@ -341,6 +359,9 @@ impl App {
                 | Action::CreatePullRequest
                 | Action::PullRequestOptions
                 | Action::CopyPullRequestUrl
+                | Action::CopySelected
+                | Action::CopyCommitMenu
+                | Action::OpenCommitInBrowser
         ) || action == Action::OpenPullRequest
             && matches!(
                 self.view(self.focused),
@@ -352,7 +373,7 @@ impl App {
                 .list(self.focused)
                 .is_some_and(ListState::selects_several)
         {
-            return Some("Action does not support range selection, please select a single item");
+            return Some(ONLY_ONE);
         }
         // It would overwrite the files hidden too.
         if action == Action::CheckoutCommitFile
@@ -385,6 +406,14 @@ impl App {
             Action::ResetToSelected if self.view(self.focused) == View::Commits => {
                 (self.commit_rules()).reset_to(self.commits.listed.list.selected)
             }
+            Action::CheckoutCommit | Action::NewBranch
+                if self.view(self.focused) == View::Commits =>
+            {
+                (self.commit_rules()).check_out(self.commits.listed.list.selected)
+            }
+            Action::MoveCommitsToNewBranch => {
+                rules::move_commits_refusal(self.checked_out_branch())
+            }
             Action::ResetToUpstream => rules::reset_to_upstream_refusal(self.checked_out_branch()),
             Action::DeleteBranch | Action::FastForward
                 if self.view(self.focused) == View::LocalBranches =>
@@ -414,6 +443,7 @@ impl App {
                 .selected_files()
                 .is_empty()
                 .then_some("Cannot edit directories: you can only edit individual files"),
+            Action::IgnoreOptions => ignore_refusal(self.selected_node()?.path()),
             Action::MergeOptions => self
                 .selected_conflict()
                 .is_none()
@@ -623,7 +653,11 @@ mod tests {
     #[test]
     fn leaves_out_the_keys_refused_mid_rebase() {
         let mut app = rebasing_app();
-        assert_eq!(hint_names(&app), ["Drop"], "of an update-ref");
+        assert_eq!(
+            hint_names(&app),
+            ["Drop", "Abort the rebase"],
+            "of an update-ref"
+        );
         assert_eq!(key(&mut app, "C"), []);
         assert_eq!(
             app.notice.as_deref(),
@@ -638,7 +672,8 @@ mod tests {
                 "Drop",
                 "Edit",
                 "Reset",
-                "Copy (cherry-pick)"
+                "Copy (cherry-pick)",
+                "Abort the rebase"
             ],
             "of a pick"
         );
@@ -646,13 +681,19 @@ mod tests {
         key(&mut app, "j");
         assert_eq!(
             hint_names(&app),
-            ["Reword", "Amend", "Reset", "Copy (cherry-pick)"],
+            [
+                "Reword",
+                "Amend",
+                "Reset",
+                "Copy (cherry-pick)",
+                "Abort the rebase"
+            ],
             "of the head commit"
         );
         key(&mut app, "j");
         assert_eq!(
             hint_names(&app),
-            ["Reset", "Copy (cherry-pick)"],
+            ["Reset", "Copy (cherry-pick)", "Abort the rebase"],
             "below it"
         );
     }
@@ -777,7 +818,7 @@ mod tests {
         key(&mut app, "3");
         assert_eq!(
             hint_names(&app),
-            ["Reset", "Copy (cherry-pick)", "Exit subview"]
+            ["Checkout", "Reset", "Copy (cherry-pick)", "Exit subview"]
         );
     }
 

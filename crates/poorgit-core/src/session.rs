@@ -265,6 +265,14 @@ impl Session {
                     branch,
                 }
             }),
+            Command::PlanMoveCommits(branch) => self.shared.run(move |shared, repo| {
+                let reference = format!("refs/heads/{branch}");
+                let base_branch = repo.base_branch(&reference, &shared.git().main_branches);
+                Event::MoveCommitsPlanned {
+                    base_branch: base_branch.map_err(error_text),
+                    branch,
+                }
+            }),
             Command::CheckMarkedBase(hash) => self.shared.run(move |_, repo| {
                 let in_branch = repo.is_in_head(&hash).map_err(error_text);
                 Event::MarkedBaseChecked {
@@ -423,6 +431,10 @@ impl Session {
                 git.diff_context_size = context;
                 git.ignore_whitespace_in_diff_view = ignore_whitespace;
             }
+            Command::SetLog(log) => {
+                Arc::make_mut(&mut lock(&self.shared.git)).log = log;
+                self.shared.refresh();
+            }
             Command::TerminalFinished(result) => answer(&self.terminal_answer, result),
             Command::LoadCommitMessage { id, hash } => self.shared.run(move |_, repo| {
                 let result = repo.commit_message(&hash).map_err(error_text);
@@ -462,11 +474,17 @@ impl Session {
                 let result = branches::compare(repo, &shared.git(), &branch).map_err(error_text);
                 Event::BranchCompared { branch, result }
             }),
-            Command::BuildPatch(patch) => self.shared.run(move |shared, repo| {
-                (shared.on_event)(Event::Started("Copy patch to clipboard"));
-                let result =
-                    rebase::patch_text(repo, &shared.git(), &patch, false).map_err(error_text);
-                Event::PatchBuilt(result)
+            Command::ReadText(text) => self.shared.run(move |shared, repo| {
+                (shared.on_event)(Event::Started(text.action()));
+                Event::TextRead {
+                    what: text.what(),
+                    result: text.read(repo, &shared.git()).map_err(error_text),
+                }
+            }),
+            Command::FindFixupBase => self.shared.run(|shared, repo| {
+                let found = (repo.refs())
+                    .and_then(|refs| repo.fixup_base(&refs, &shared.git().main_branches));
+                Event::FixupBaseFound(found.map_err(error_text))
             }),
             Command::Render {
                 slot,
@@ -1160,10 +1178,10 @@ mod tests {
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
     use super::*;
-    #[cfg(feature = "agents")]
-    use crate::CommentOn;
     #[cfg(feature = "consumers")]
     use crate::ConsumersRequest;
+    #[cfg(feature = "agents")]
+    use crate::DiffSelection;
     #[cfg(feature = "pull-requests")]
     use crate::PullRequests;
     use crate::{
@@ -1301,6 +1319,29 @@ mod tests {
         session.send(Command::Refresh);
         let still_all = refreshed(&mut events).await?;
         assert_eq!(still_all.commits.commits.len(), COMMIT_LIMIT + 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lists_the_commits_of_every_branch_once_asked() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        git(dir.path(), &["checkout", "-q", "--orphan", "other"])?;
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "other"],
+        )?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Refresh);
+        assert_eq!(refreshed(&mut events).await?.commits.commits.len(), 1);
+
+        session.send(Command::SetLog(config::Log {
+            show_whole_graph: true,
+            ..config::Log::default()
+        }));
+        let whole = refreshed(&mut events).await?.commits.commits;
+        let off_head: Vec<bool> = whole.iter().map(|commit| commit.off_head).collect();
+        assert_eq!(off_head.len(), 2);
+        assert!(off_head.contains(&true) && off_head.contains(&false));
         Ok(())
     }
 
@@ -1976,7 +2017,10 @@ mod tests {
         let head = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
         session.send(Command::Change(Change::Rebase {
-            op: RebaseOp::RewordInEditor(head.clone()),
+            op: RebaseOp::RewordInEditor {
+                hash: head.clone(),
+                message: None,
+            },
             accepted: Vec::new(),
             head: Some(head),
         }));
@@ -3810,16 +3854,20 @@ mod tests {
             "update file1"
         );
 
-        session.send(Command::Change(Change::Commit(CommitOp::InEditor)));
+        session.send(Command::Change(Change::Commit(CommitOp::InEditor {
+            message: Some("typed".into()),
+            skip_hooks: true,
+        })));
         assert!(matches!(
             made(&mut events).await?,
-            Event::TerminalRequested(_)
+            Event::TerminalRequested(command)
+                if command.args == ["commit", "--no-verify", "--edit", "-m", "typed"]
         ));
         session.send(Command::TerminalFinished(Ok(())));
         assert!(matches!(
             next(&mut events).await?,
             Event::Committed {
-                op: CommitOp::InEditor,
+                op: CommitOp::InEditor { .. },
                 result: Ok(()),
             }
         ));
@@ -3973,14 +4021,20 @@ mod tests {
 
         let mut patch = CustomPatch::new(head.clone(), true);
         patch.set_file("file1", true);
-        session.send(Command::BuildPatch(patch));
+        session.send(Command::ReadText(crate::TextToCopy::Patch(patch)));
         assert!(matches!(
             next(&mut events).await?,
             Event::Started("Copy patch to clipboard")
         ));
         assert!(matches!(
             next(&mut events).await?,
-            Event::PatchBuilt(Ok(text)) if text.contains("file1")
+            Event::TextRead { what: "Patch", result: Ok(text) } if text.contains("file1")
+        ));
+
+        session.send(Command::FindFixupBase);
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::FixupBaseFound(Err(error)) if error == "No changed files"
         ));
 
         session.send(Command::Change(Change::Undo {
@@ -4062,7 +4116,7 @@ mod tests {
 
         #[cfg(feature = "agents")]
         {
-            let on = CommentOn::Changes(vec![(
+            let on = DiffSelection::Changes(vec![(
                 PaneFile {
                     path: "file1".into(),
                     previous_path: None,
@@ -4492,7 +4546,7 @@ mod tests {
         #[cfg(feature = "agents")]
         {
             session.send(Command::WriteComment {
-                on: CommentOn::Changes(Vec::new()),
+                on: DiffSelection::Changes(Vec::new()),
                 text: "hi".into(),
             });
             assert!(matches!(

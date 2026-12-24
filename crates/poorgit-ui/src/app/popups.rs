@@ -2,16 +2,16 @@
 
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
-    BranchOp, Change, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RemoteOp, SentChange,
-    StashOp, SyncOp, TagOp, wording,
+    BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RemoteOp,
+    SentChange, StashOp, SyncOp, TagOp, wording,
 };
 use poorgit_git::{
     AuthorChange, Credential, NewUpstream, OperationStep, PushTarget, short_ref_name,
 };
 use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
 
-use super::branching::open_commits;
-use super::committing::without_merge_prompt;
+use super::branching::{new_branch_prompt, open_commits};
+use super::committing::{split_message, without_merge_prompt};
 use super::panes::{ELSEWHERE, agent_item};
 use super::{App, DELETING, Effect, FilesTab, SENDING_COMMENT};
 use crate::keybindings::{Key, KeyCode};
@@ -101,10 +101,14 @@ impl App {
     /// Acts on the text typed into a prompt.
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
         match then {
-            Prompted::NewBranch { base } => self.send_change(Change::Branch(BranchOp::Create {
+            Prompted::NewBranch { base } => self.checkout(BranchOp::Create {
                 name: choices::branch_name(text),
                 base,
-            })),
+            }),
+            Prompted::MoveCommits { base } => self.start_rebase(RebaseOp::MoveCommits {
+                name: choices::branch_name(text),
+                base,
+            }),
             Prompted::CheckoutByName => {
                 let name = text.trim();
                 let op = match name.split_once('/') {
@@ -127,6 +131,12 @@ impl App {
                     AuthorChange::Set(author)
                 };
                 self.start_rebase(RebaseOp::AmendAttribute { hashes, attribute })
+            }
+            Prompted::CoAuthor => {
+                if let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() {
+                    popup.add_co_author(text.trim());
+                }
+                vec![]
             }
             Prompted::RenameBranch { from } => self.send_change(Change::Branch(BranchOp::Rename {
                 from,
@@ -329,6 +339,14 @@ impl App {
                 summary,
                 description,
             } => (Purpose::Reword { hash }, summary, description),
+            RebaseOp::RewordInEditor {
+                hash,
+                message: Some(message),
+            } => {
+                let (summary, description) = split_message(&message);
+                let purpose = Purpose::Reword { hash };
+                (purpose, summary.to_owned(), description.to_owned())
+            }
             RebaseOp::CreateAmend {
                 hash,
                 summary,
@@ -385,25 +403,11 @@ impl App {
         title: impl Into<String>,
         items: impl IntoIterator<Item = (impl Into<String>, Option<char>, Chosen)>,
     ) {
-        let items = items.into_iter().map(|(label, key, then)| MenuItem {
-            label: label.into(),
-            keys: key
-                .map(|char| Key::new(KeyCode::Char(char)))
-                .into_iter()
-                .collect(),
-            then,
-            section: None,
-        });
-        self.open_items_menu(title, items.collect());
+        self.open_items_menu(title, menu_items(items));
     }
 
     pub(super) fn open_items_menu(&mut self, title: impl Into<String>, items: Vec<MenuItem>) {
-        self.open(Popup::Menu(Menu {
-            title: title.into(),
-            items: items.into(),
-            left: 0,
-            filters_as_typed: false,
-        }));
+        self.open(Popup::Menu(Menu::new(title, items)));
     }
 
     /// Asks before `then` loses what it does.
@@ -509,15 +513,34 @@ impl App {
             Confirmed::Do(task) => self.carry_out(task),
             Confirmed::StageAllThen(commit) => self.stage_all_then(commit),
             Confirmed::DeleteBranches(deletion) => self.delete(deletion),
-            Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
             Confirmed::Checkout(checkout) => {
                 self.show_local_branches_and_send(Change::Checkout(checkout))
+            }
+            Confirmed::NameBranchToMoveTo(branch) => {
+                self.ask(
+                    new_branch_prompt(&branch),
+                    "",
+                    Prompted::MoveCommits { base: None },
+                );
+                vec![]
             }
             Confirmed::DeleteComment { pull_request, id } => {
                 self.statuses.start(DELETING);
                 vec![Effect::Core(Command::DeleteComment { pull_request, id })]
             }
             Confirmed::SendReview(request) => self.send_review(*request),
+            Confirmed::ReplaceMessage(message) => {
+                self.replace_message(&message);
+                vec![]
+            }
+            Confirmed::SelectFixupBase { hash, stage_all } => {
+                self.select_fixup_base(&hash, stage_all)
+            }
+            Confirmed::IgnoreTracked { path, ignore_in } => self.send_change(Change::Ignore {
+                path,
+                untrack: true,
+                ignore_in,
+            }),
             Confirmed::DeleteTag(name) => self.send_change(Change::Tag(TagOp::Delete(name))),
             Confirmed::Undo { step, redo, head } => {
                 self.send_change(Change::Undo { step, redo, head })
@@ -562,6 +585,9 @@ impl App {
             Task::Commit(commit) => self.commit(commit),
             Task::Rebase(op) => self.start_rebase(op),
             Task::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
+            Task::Branch(op @ (BranchOp::Checkout(_) | BranchOp::Create { .. })) => {
+                self.checkout(op)
+            }
             Task::Branch(op) => self.send_change(Change::Branch(op)),
             Task::Sync(op) => self.sync(op),
         }
@@ -574,6 +600,24 @@ impl App {
             Chosen::Do(task) => self.carry_out(task),
             Chosen::EditMessage { hash, then } => vec![self.load_message(hash, then)],
             Chosen::Refused(why) => self.refuse(why),
+            Chosen::Copy { text, what } => vec![Effect::Copy {
+                text,
+                what: what.into(),
+            }],
+            Chosen::CopyFullPath(path) => vec![self.copy_full_path(path)],
+            Chosen::ReadToCopy(text) => vec![Effect::Core(Command::ReadText(text))],
+            Chosen::Message(action) => self.act_on_message(action),
+            Chosen::SetLog(log) => self.set_log(log),
+            Chosen::GraphOptions => {
+                self.open_graph_menu();
+                vec![]
+            }
+            Chosen::LogOrderOptions => {
+                self.open_log_order_menu();
+                vec![]
+            }
+            Chosen::Ignore { path, ignore_in } => self.ignore(path, ignore_in),
+            Chosen::FilterFiles(filter) => self.change_tree(|tree| tree.set_status_filter(filter)),
             Chosen::CancelChange { id, name } => self.cancel_change(id, &name),
             Chosen::MergeFile(path, strategy) => {
                 let mut effects = self.leave_main();
@@ -591,7 +635,7 @@ impl App {
                 self.forget_draft(&comment);
                 vec![Effect::Copy {
                     text: comment.message(),
-                    what: "Comment",
+                    what: "Comment".into(),
                 }]
             }
             Chosen::AgentsElsewhere { agents, comment } => {
@@ -679,26 +723,7 @@ impl App {
                 );
                 vec![]
             }
-            Chosen::Step(operation, OperationStep::Abort) => {
-                let files = self
-                    .nested()
-                    .files_to_discard_before_abort(operation, self.files.files());
-                if files.is_empty() {
-                    return self.start_rebase(RebaseOp::Step(operation, OperationStep::Abort));
-                }
-                let name = wording::operation_name(operation);
-                let paths: Vec<String> = files.iter().map(|file| file.path.to_string()).collect();
-                self.confirm(
-                    format!("Abort {name}"),
-                    format!(
-                        "Aborting {name} also discards the unstaged changes of these files. Are \
-                         you sure?\n\n- {}",
-                        paths.join("\n- ")
-                    ),
-                    Confirmed::Do(Task::Rebase(RebaseOp::DiscardAndAbort { operation, files })),
-                );
-                vec![]
-            }
+            Chosen::Step(operation, OperationStep::Abort) => self.abort(operation, false),
             Chosen::Step(operation, step) => self.start_rebase(RebaseOp::Step(operation, step)),
             Chosen::Patch(action) => self.patch_action(action, false),
             // As lazygit's extras menu, whose toggle also leaves the log it hides.
@@ -903,6 +928,10 @@ impl App {
     /// A key while the commit message popup is open: typing, switching between the summary
     /// and the description, committing, or closing it with the message kept for next time.
     fn commit_message_key(&mut self, key: &Key) -> Vec<Effect> {
+        if (self.config.keybinding.commit_message.commit_menu).contains(key) {
+            self.open_commit_message_menu();
+            return vec![];
+        }
         let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() else {
             return vec![];
         };
@@ -1032,6 +1061,7 @@ fn losing_popup(then: Confirmed) -> Popup {
                 op @ (RebaseOp::Merge { .. }
                 | RebaseOp::SquashMerge { .. }
                 | RebaseOp::CherryPick(_)
+                | RebaseOp::MoveCommits { .. }
                 | RebaseOp::Revert(_)),
             ..
         } => (op.action(), "This discards the following for good."),
@@ -1046,6 +1076,13 @@ fn losing_popup(then: Confirmed) -> Popup {
             (op.action(), "Rebasing discards the following for good.")
         }
         Confirmed::Stash { op, .. } => (op.action(), "This discards the following for good."),
+        Confirmed::Checkout(Checkout {
+            op: BranchOp::ForceCheckout(_),
+            ..
+        }) => (
+            "Force checkout branch",
+            "This discards the following for good.",
+        ),
         Confirmed::Checkout(_) => (
             "Checkout branch",
             "Checking this out discards the following for good.",
@@ -1076,6 +1113,22 @@ pub(super) fn leaving_prompt(waiting: &[SentChange]) -> String {
          will finish. Are you sure?\n\n{}",
         wording::first_of(&waiting, "\n")
     )
+}
+
+/// The items of a menu, each given as its label, the key that picks it and what it does.
+pub(super) fn menu_items(
+    items: impl IntoIterator<Item = (impl Into<String>, Option<char>, Chosen)>,
+) -> Vec<MenuItem> {
+    let items = items.into_iter().map(|(label, key, then)| MenuItem {
+        label: label.into(),
+        keys: key
+            .map(|char| Key::new(KeyCode::Char(char)))
+            .into_iter()
+            .collect(),
+        then,
+        section: None,
+    });
+    items.collect()
 }
 
 #[cfg(test)]
@@ -1138,11 +1191,15 @@ mod tests {
         assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
     }
 
+    fn checkout() -> Confirmed {
+        Confirmed::Do(Task::Branch(BranchOp::Checkout("hash".into())))
+    }
+
     #[test]
     fn asks_a_question_with_a_popup_shown_at_once() {
         let mut app = app_with_branches();
         app.popups.ask(7);
-        app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
+        app.confirm("Undo", "Undo?", checkout());
         assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
         assert!(matches!(
             &key(&mut app, "<enter>")[..],
@@ -1156,7 +1213,7 @@ mod tests {
     #[test]
     fn declines_a_question_given_up_on_as_another_popup_is_confirmed() {
         let mut app = app_with_branches();
-        app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
+        app.confirm("Undo", "Undo?", checkout());
         app.update(asked(Event::StashDone {
             op: StashOp::Apply("hash".into()),
             result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),

@@ -426,12 +426,11 @@ impl Repo {
         GitCommand::new(&self.workdir, &args)
     }
 
-    /// Rewords `HEAD` in git's editor.
-    pub fn reword_head_in_editor_command(&self) -> GitCommand {
-        GitCommand::new(
-            &self.workdir,
-            ["commit", "--allow-empty", "--amend", "--only"],
-        )
+    /// Rewords `HEAD` in git's editor, which starts with `message`, or with the one it has.
+    pub fn reword_head_in_editor_command(&self, message: Option<&str>) -> GitCommand {
+        let mut args = vec!["commit", "--allow-empty", "--amend", "--only"];
+        args.extend(crate::editing(message));
+        GitCommand::new(&self.workdir, args)
     }
 
     /// Commits the index as a `fixup!` of `hash`.
@@ -488,6 +487,19 @@ impl Repo {
             );
         }
         Ok(())
+    }
+
+    /// The first paragraph of commit `hash`'s message, on one line.
+    pub fn commit_subject(&self, hash: &str) -> Result<String> {
+        let commit = self.find_commit(hash)?;
+        Ok(commit.message()?.summary().to_str_lossy().into_owned())
+    }
+
+    /// The author of commit `hash`, as `Name <email>`.
+    pub fn commit_author(&self, hash: &str) -> Result<String> {
+        let commit = self.find_commit(hash)?;
+        let author = commit.author()?;
+        Ok(format!("{} <{}>", author.name, author.email))
     }
 
     /// Commit `hash`'s whole message, with its line breaks as `\n`.
@@ -1027,6 +1039,7 @@ impl Repo {
                     tags: Vec::new(),
                     status,
                     action,
+                    off_head: false,
                 }));
             }
             _ if todo.commit.is_empty() => return Ok(None),
@@ -1048,6 +1061,7 @@ impl Repo {
             tags: Vec::new(),
             status,
             action,
+            off_head: false,
         }))
     }
 

@@ -7,23 +7,26 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::keybindings::Key;
 use poorgit_agents::{Agent, Comment as AgentComment};
+use poorgit_config::Log;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
-    Resolution, StashKind, Stop,
+    Credential, DiscardLoss, IgnoreIn, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
+    Resolution, StashKind, Stop, body_with_co_author,
 };
 
 use poorgit_core::choices::WorktreeBranch;
 use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
-    BranchDeletion, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
+    BranchDeletion, Checkout, CommitsOf, DiffSelection, DiscardOp, LeftWorktrees, RebaseOp,
+    StashOp, TextToCopy,
 };
+use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
     Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Stack, Thread,
     Verdict,
 };
 
-use crate::app::{Action, CommentOn, PatchToggle};
+use crate::app::{Action, PatchToggle};
 use crate::consumers::ConsumersPopup;
 use crate::layout;
 use crate::list::{List, Listed};
@@ -107,7 +110,7 @@ pub struct TextBox {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Written {
     /// Offers to give it, as a comment on these lines, to a coding agent.
-    AgentComment(CommentOn),
+    AgentComment(DiffSelection),
     /// Adds it as a comment to the pending review.
     ReviewComment {
         pull_request: Reviewable,
@@ -186,6 +189,15 @@ pub struct Menu {
 }
 
 impl Menu {
+    pub fn new(title: impl Into<String>, items: Vec<MenuItem>) -> Self {
+        Self {
+            title: title.into(),
+            items: items.into(),
+            left: 0,
+            filters_as_typed: false,
+        }
+    }
+
     /// The pull request that it offers ways to merge, and one of them, if it does.
     pub fn merge(&self) -> Option<(&Reviewable, &Merge)> {
         match &self.items.items.first()?.then {
@@ -330,6 +342,11 @@ pub struct MenuItem {
     pub section: Option<&'static str>,
 }
 
+/// A menu item's `label` marked as one of several to choose from, as lazygit's radio buttons.
+pub fn radio_label(label: &str, is_chosen: bool) -> String {
+    format!("{} {label}", if is_chosen { "(•)" } else { "( )" })
+}
+
 /// What picking a menu item goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chosen {
@@ -338,6 +355,13 @@ pub enum Chosen {
     Do(Task),
     /// Discards changes in the working tree.
     Discard(DiscardOp),
+    /// Has git ignore the file or directory at `path`, asking first if it is tracked.
+    Ignore {
+        path: BString,
+        ignore_in: IgnoreIn,
+    },
+    /// Shows only the files in the working tree with this status, or all of them.
+    FilterFiles(Option<StatusFilter>),
     /// Opens the message of commit `hash` for `then`.
     EditMessage {
         hash: String,
@@ -369,6 +393,23 @@ pub enum Chosen {
     },
     /// Copies the comment to the clipboard.
     CopyComment(AgentComment),
+    /// Copies `text`, which is `what`, such as `Commit URL`.
+    Copy {
+        text: String,
+        what: &'static str,
+    },
+    /// Copies where the file or directory at this path is in full.
+    CopyFullPath(String),
+    /// Does this with the message in the commit message popup.
+    Message(MessageAction),
+    /// Lists the commits so.
+    SetLog(Log),
+    /// Offers when to draw the graph of the commits.
+    GraphOptions,
+    /// Offers the orders of the commits.
+    LogOrderOptions,
+    /// Copies a text that has to be read first.
+    ReadToCopy(TextToCopy),
     /// Offers the agents that work outside the repository.
     AgentsElsewhere {
         agents: Vec<Agent>,
@@ -432,11 +473,26 @@ pub enum Chosen {
     FocusCommandLog,
 }
 
+/// What the menu of the commit message popup does with its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageAction {
+    /// Goes on writing it in git's editor.
+    OpenInEditor,
+    /// Asks for a co-author to add to it.
+    AddCoAuthor,
+    Copy,
+    /// Replaces it with the text on the clipboard.
+    Paste,
+    Clear,
+}
+
 /// What confirming a `Popup::Prompt` does with the text typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompted {
     /// Creates a branch of that name at `base`, or at `HEAD`.
     NewBranch { base: Option<String> },
+    /// Moves the commits not yet pushed to a new branch of that name, off `base` or where they are.
+    MoveCommits { base: Option<String> },
     /// Checks out the branch, remote branch, tag or commit of that name.
     CheckoutByName,
     /// Renames branch `from` to it.
@@ -472,6 +528,8 @@ pub enum Prompted {
         co_author: bool,
         hashes: Vec<String>,
     },
+    /// Adds it, `Name <email>`, as a co-author to the message in the commit message popup.
+    CoAuthor,
 }
 
 impl Popup {
@@ -499,9 +557,9 @@ pub enum Confirmed {
         op: StashOp,
         accepted: Vec<DiscardLoss>,
     },
-    /// Checks out a commit of the reflog, detaching `HEAD`.
-    CheckoutCommit(String),
     Checkout(Checkout),
+    /// Asks for the name of a new branch for the commits of this one that aren't pushed.
+    NameBranchToMoveTo(String),
     DeleteTag(String),
     /// Deletes comment `id` of the pending review of `pull_request`.
     DeleteComment {
@@ -536,6 +594,19 @@ pub enum Confirmed {
         op: RebaseOp,
         accepted: Vec<DiscardLoss>,
         head: Option<String>,
+    },
+    /// Replaces the message in the commit message popup with this one.
+    ReplaceMessage(String),
+    /// Selects commit `hash`, which the uncommitted changes belong to, once they are staged if
+    /// `stage_all`.
+    SelectFixupBase {
+        hash: String,
+        stage_all: bool,
+    },
+    /// Has git ignore the file or directory at `path` instead of tracking it.
+    IgnoreTracked {
+        path: BString,
+        ignore_in: IgnoreIn,
     },
     /// Discards the custom patch of another commit, to toggle this in a new one.
     DiscardPatch(PatchToggle),
@@ -593,7 +664,8 @@ impl Confirmed {
                 StashOp::Rename { .. } => "rename",
             },
             Self::Checkout(Checkout { stashes: true, .. }) => "stash and checkout",
-            Self::Checkout(_) | Self::CheckoutCommit(_) => "checkout",
+            Self::Checkout(_) => "checkout",
+            Self::NameBranchToMoveTo(_) => "continue",
             Self::RemoveRemote(_) => "remove",
             Self::Leave(Leaving::Quit) => "quit",
             Self::Leave(Leaving::Open(_)) => "leave",
@@ -615,6 +687,12 @@ impl Confirmed {
             },
             Self::DiscardPatch(_) => "discard",
             Self::LosingRebase { op, .. } => rebase_verb(op),
+            Self::ReplaceMessage(_) => "paste",
+            Self::SelectFixupBase { .. } => "proceed",
+            Self::IgnoreTracked { ignore_in, .. } => match ignore_in {
+                IgnoreIn::Gitignore => "ignore",
+                IgnoreIn::Exclude => "exclude",
+            },
         }
     }
 
@@ -687,6 +765,23 @@ impl CommitMessage {
             self.summary.text().to_owned(),
             self.description.text().to_owned(),
         )
+    }
+
+    /// The summary, and the description after a blank line.
+    pub fn whole_message(&self) -> String {
+        let message = format!("{}\n\n{}", self.summary.text(), self.description.text());
+        message.trim_end().to_owned()
+    }
+
+    pub fn clear(&mut self) {
+        self.summary = TextInput::new("", false);
+        self.description = TextInput::new("", true);
+        self.in_description = false;
+    }
+
+    pub fn add_co_author(&mut self, author: &str) {
+        let description = body_with_co_author(self.description.text(), author);
+        self.description = TextInput::new(&description, true);
     }
 
     /// Whether the commit skips the hooks: when asked to, or as lazygit does when the summary

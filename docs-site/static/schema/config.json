@@ -82,9 +82,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "forceCheckoutBranch": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Checks out the selected branch, discarding the changes to tracked files."
         },
         "mergeIntoCurrentBranch": {
           "$ref": "#/$defs/Keybinding"
@@ -93,9 +92,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "moveCommitsToNewBranch": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Moves the commits not yet pushed to a new branch."
         },
         "nextUnviewedFile": {
           "$ref": "#/$defs/Keybinding",
@@ -166,6 +164,17 @@
       },
       "type": "object"
     },
+    "CommitMessageKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.commitMessage`, of the commit message popup.",
+      "properties": {
+        "commitMenu": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of what to do with the message typed."
+        }
+      },
+      "type": "object"
+    },
     "CommitsKeys": {
       "additionalProperties": false,
       "description": "lazygit's `keybinding.commits`.",
@@ -175,18 +184,15 @@
           "description": "Amends the staged changes into the selected commit."
         },
         "checkoutCommit": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding"
         },
         "cherryPickCopy": {
           "$ref": "#/$defs/Keybinding",
           "description": "Copies the selected commits, or uncopies them, to paste with `paste_commits`."
         },
         "copyCommitAttributeToClipboard": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of what to copy of the selected commit."
         },
         "createFixupCommit": {
           "$ref": "#/$defs/Keybinding"
@@ -205,14 +211,12 @@
           "$ref": "#/$defs/Keybinding"
         },
         "openInBrowser": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the selected commit's page on the hosting service."
         },
         "openLogMenu": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of how the commits are listed."
         },
         "openPullRequestInBrowser": {
           "$ref": "#/$defs/Keybinding",
@@ -421,9 +425,8 @@
           "description": "Discards every change of the selected file or directory, from the discard menu."
         },
         "copyFileInfoToClipboard": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of what to copy of the selected file."
         },
         "expandAll": {
           "$ref": "#/$defs/Keybinding"
@@ -432,23 +435,20 @@
           "$ref": "#/$defs/Keybinding"
         },
         "findBaseCommitForFixup": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Selects the commit that the uncommitted changes belong to."
         },
         "ignoreFile": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Has git ignore the selected file or directory."
         },
         "openMergeOptions": {
           "$ref": "#/$defs/Keybinding",
           "description": "Resolves a conflicted file as a whole."
         },
         "openStatusFilter": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Shows only the files with a status, such as staged."
         },
         "refreshFiles": {
           "deprecated": true,
@@ -587,9 +587,7 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "log": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Log"
         },
         "mainBranches": {
           "default": [
@@ -638,9 +636,11 @@
           "type": "string"
         },
         "truncateCopiedCommitHashesTo": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "default": 12,
+          "description": "How many characters of a commit's hash to copy, or 0 for all of it.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -1013,9 +1013,7 @@
           "$ref": "#/$defs/CommitFilesKeys"
         },
         "commitMessage": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/CommitMessageKeys"
         },
         "commits": {
           "$ref": "#/$defs/CommitsKeys"
@@ -1044,6 +1042,42 @@
         }
       },
       "type": "object"
+    },
+    "Log": {
+      "additionalProperties": false,
+      "description": "lazygit's `git.log`: how the commits panel lists commits.",
+      "properties": {
+        "order": {
+          "$ref": "#/$defs/LogOrder"
+        },
+        "showGraph": {
+          "$ref": "#/$defs/ShowGraph"
+        },
+        "showWholeGraph": {
+          "default": false,
+          "description": "Whether to list the commits of every branch rather than those of the checked-out one.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LogOrder": {
+      "description": "The orders of `git log`.",
+      "oneOf": [
+        {
+          "enum": [
+            "topo-order",
+            "date-order",
+            "author-date-order"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "default",
+          "description": "The newest first. Any other takes reading the whole history.",
+          "type": "string"
+        }
+      ]
     },
     "MainKeys": {
       "additionalProperties": false,
@@ -1185,9 +1219,9 @@
           "type": "string"
         },
         "readFromClipboardCmd": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "default": "",
+          "description": "Prints the text on the clipboard; the platform's clipboard tool if empty.",
+          "type": "string"
         },
         "shellFunctionsFile": {
           "deprecated": true,
@@ -1263,6 +1297,23 @@
       "maximum": 100,
       "minimum": 0,
       "type": "integer"
+    },
+    "ShowGraph": {
+      "description": "lazygit's `git.log.showGraph`: when the lists of commits draw how they follow one another.",
+      "oneOf": [
+        {
+          "enum": [
+            "always",
+            "never"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "when-maximised",
+          "description": "In the half and full screen modes.",
+          "type": "string"
+        }
+      ]
     },
     "SplitDiff": {
       "oneOf": [
@@ -1467,9 +1518,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "copyToClipboard": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Copies the name, path or hash of what is selected, or the selected lines of a diff."
         },
         "createPatchOptionsMenu": {
           "$ref": "#/$defs/Keybinding",

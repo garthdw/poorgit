@@ -23,7 +23,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `FindBaseBranch` | `BaseBranchFound`, with the main branch's full ref name |
 | `CompareBranch` | `BranchCompared`, with how a local branch compares with the main branch `FindBaseBranch` finds for it: the merge base, the commits ahead and behind, and the files and line counts it changes since, as `git diff main...branch` shows them. `None` without a main branch. The desktop app shows it for a selected branch; the terminal app shows a branch's log instead and never asks |
 | `CheckMarkedBase` | `MarkedBaseChecked`, saying whether the marked commit is still in `HEAD` |
-| `PlanMerge`, `PlanRebase` | `MergePlanned` and `RebasePlanned`, with the fast-forward preference or base branch |
+| `PlanMerge`, `PlanRebase`, `PlanMoveCommits` | `MergePlanned`, `RebasePlanned` and `MoveCommitsPlanned`, with the fast-forward preference or base branch |
 | `FindUnstaged` | `UnstagedFound`, with the unstaged files to stage before continuing |
 | `LoadConflicts` | `ConflictsLoaded`, reading a conflicted file in the working tree |
 | `AnswerCredential` | Delivers the answer to the latest `CredentialRequested` |
@@ -39,11 +39,13 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `OrderUncommittedFiles` | `UncommittedFilesOrdered`, as `OrderFiles` for the changes since `HEAD`. Only the desktop app asks for it |
 | `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |
 | `MarkViewed` | `MarkedViewed`, marking files as viewed or not, one request at a time |
+| `SetLog` | `Refreshed`; every refresh and `LoadBranchCommits` after it lists commits in this order, and a refresh those of the whole graph if asked to |
 | `SetDiffOptions` | Updates the diff context size for the patches built after it. Patches keep whitespace, as lazygit's do, or their context wouldn't match the file. A render takes its context and whitespace setting from its `DiffRequest` |
 | `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
 | `LoadCommitMessage`, `LoadCommitFiles` | `CommitMessageLoaded` and `CommitFilesLoaded`, reading a commit's message or changed files. The answer has the request's `id`, as requests run at the same time and one commit can be asked about for different reasons. The terminal app keeps the reason by that id; the desktop app goes by the hash |
 | `LoadCommitLineCounts` | `CommitLineCountsLoaded`, counting the lines a commit adds and deletes in each file, against its first parent as `LoadCommitFiles` lists them. It is a command of its own so the file list doesn't wait for a diff of every file, and the terminal app, which shows no counts, never asks for it |
-| `BuildPatch` | `PatchBuilt`, building the unified patch text of a custom patch |
+| `ReadText` | `TextRead`, reading a `TextToCopy` for the clipboard, such as a custom patch or a commit's diff |
+| `FindFixupBase` | `FixupBaseFound`, with [the commit that the uncommitted changes belong to](rebase.md#finding-the-commit-to-fix-up) |
 | `Render`, `ReadRender`, `StopRender` | `Rendered` updates for a render slot, and `RenderNotice` if a configured renderer falls back to git's diff. `OrderReady` follows a render that went ahead without [the order of its files](commit-files.md#the-diff-of-every-file) |
 | `ProbeRenderer` | `RendererProbed`, checking whether a diff renderer speaks OSC 1717 |
 | `FindConsumers` | `ConsumersFound`, listing what depends on an entity via `consumersCommand` |
@@ -53,7 +55,7 @@ A callback, rather than a channel, lets each frontend choose where events go. Th
 
 The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its panels.
 
-`Started` says that a change is being made, by `Change::action`, which words it as lazygit's command log does, such as `Apply patch`. The TUI shows it in its command log above the git commands that follow, and the desktop app in its status until the change's own event. Reading a custom patch to copy sends it too.
+`Started` says that a change is being made, by `Change::action`, which words it as lazygit's command log does, such as `Apply patch`. The TUI shows it in its command log above the git commands that follow, and the desktop app in its status until the change's own event. Reading a text to copy sends it too.
 
 ## Changes
 
@@ -108,7 +110,7 @@ Staging and discarding live in `poorgit_core::staging`, branch changes in `poorg
 
 Two types hold what a frontend needs to comment on a diff, so that it only draws rows and passes on which are selected. Both the desktop app and the TUI use them.
 
-- `ShownDiff` is a rendering as far as it has been read, with the diff lines that each row shows. `update` gives the first row that changed, which can be before the update's own: whether a blank row at the end is a line of the file shows only once more is read. `comment_on` says what a comment for an agent is on.
+- `ShownDiff` is a rendering as far as it has been read, with the diff lines that each row shows. `update` gives the first row that changed, which can be before the update's own: whether a blank row at the end is a line of the file shows only once more is read. `selection` gives selected lines a form that they can be found by in the diff as git prints it (`DiffSelection`), and `comment_on` does so for a comment to an agent.
 - `Review` is an open pull request: the merge base its diff starts at, until its commits change, its files' viewed states, its threads and the rows they are on. It makes the commands for comments, replies, viewed marks and the review itself, and refuses those that [the head has moved on from](pull-requests.md#a-pull-requests-files).
 
 ## Selecting changes

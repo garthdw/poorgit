@@ -856,6 +856,7 @@ pub(super) fn git_commit(hash: &str, parents: &[&str]) -> GitCommit {
         tags: Vec::new(),
         status: poorgit_git::CommitStatus::Pushed,
         action: None,
+        off_head: false,
     }
 }
 

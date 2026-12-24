@@ -81,7 +81,7 @@ pub fn rebase_verb(op: &RebaseOp) -> &'static str {
         RebaseOp::CherryPick(_) => "cherry-pick",
         RebaseOp::Revert(_) => "revert",
         RebaseOp::AmendAttribute { .. } | RebaseOp::AmendTo(_) => "amend",
-        RebaseOp::Reword { .. } | RebaseOp::RewordInEditor(_) => "reword",
+        RebaseOp::Reword { .. } | RebaseOp::RewordInEditor { .. } => "reword",
         RebaseOp::Autosquash(_) => "squash",
         RebaseOp::DeleteUpdateRefs { .. } => "drop",
         RebaseOp::CreateFixup(_) | RebaseOp::CreateAmend { .. } => "commit",

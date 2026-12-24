@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::stdout;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,7 +18,8 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_config::{self as config, AppState, Background};
 use poorgit_core::{
-    Command, Event as CoreEvent, FetchTimes, Session, Settings, edit_command, paths_to_open,
+    Command, Event as CoreEvent, FetchTimes, Session, Settings, edit_command, full_path,
+    paths_to_open,
 };
 use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
@@ -425,6 +427,15 @@ impl Runner {
         );
     }
 
+    fn copy(&self, text: String, what: Cow<'static, str>) {
+        let os = self.os.clone();
+        let sender = self.sender.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = os.copy_to_clipboard(&text).map_err(error_text);
+            send(&sender, Message::Copied { what, result });
+        });
+    }
+
     fn send_after(&self, delay: Duration, message: Message) {
         let sender = self.sender.clone();
         tokio::spawn(async move {
@@ -506,13 +517,19 @@ impl Runner {
                 });
             }
             Effect::OpenLink(link) => run_in_background(&self.sender, self.os.open_link(&link)),
-            Effect::Copy { text, what } => {
+            Effect::Copy { text, what } => self.copy(text, what),
+            Effect::ReadClipboard => {
                 let os = self.os.clone();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let result = os.copy_to_clipboard(&text).map_err(error_text);
-                    send(&sender, Message::Copied { what, result });
+                    let result = os.read_clipboard().map_err(error_text);
+                    send(&sender, Message::ClipboardRead(result));
                 });
+            }
+            Effect::CopyFullPath { path, worktree } => {
+                let workdir = self.commands.workdir();
+                let path = full_path(workdir, worktree.as_deref().unwrap_or(workdir), &path);
+                self.copy(path.display().to_string(), "File path".into());
             }
             Effect::RememberCommandLog { hidden } => {
                 let Some(path) = self.state_path.clone() else {
@@ -607,11 +624,11 @@ fn open_session(
                 }
                 return;
             }
-            CoreEvent::PatchBuilt(result) => {
+            CoreEvent::TextRead { what, result } => {
                 let result =
                     result.and_then(|text| os.copy_to_clipboard(&text).map_err(error_text));
                 Message::Copied {
-                    what: "Patch",
+                    what: what.into(),
                     result,
                 }
             }
@@ -772,7 +789,10 @@ mod tests {
         )?;
         // Holds the session's repository lock until TerminalFinished arrives.
         runner.run(Effect::Core(Command::Change(Change::Commit(
-            CommitOp::InEditor,
+            CommitOp::InEditor {
+                message: None,
+                skip_hooks: false,
+            },
         ))));
         let asked = runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(5), terminal_requests.recv()).await

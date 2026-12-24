@@ -18,6 +18,7 @@ pub mod command_log;
 mod commit_files;
 mod conflicts;
 mod discard;
+mod fixup_base;
 mod generated;
 mod history;
 mod lock_errors;
@@ -89,6 +90,7 @@ pub mod test_support {
             tags: Vec::new(),
             status: CommitStatus::Unpushed,
             action: None,
+            off_head: false,
         }
     }
 
@@ -170,10 +172,11 @@ pub use conflicts::{
     Conflict, MARKER_SIZE, MergeStrategy, Resolution, find_conflicts, has_conflict_markers,
 };
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
+pub use fixup_base::FixupBase;
 pub use history::{
-    Branch, Commit, CommitChanges, CommitStatus, LineCounts, MainComparison, ReflogEntry, Refs,
-    Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus, amended_versions,
-    short_ref_name, stack_branch_heads, update_ref_branches,
+    Branch, Commit, CommitChanges, CommitStatus, LineCounts, LogOptions, MainComparison,
+    ReflogEntry, Refs, Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus,
+    amended_versions, short_ref_name, stack_branch_heads, update_ref_branches,
 };
 pub use lock_errors::LockRecovery;
 pub use merge::{FastForwardPreference, MergeVariant};
@@ -184,7 +187,7 @@ pub use rebase::{
 };
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
-pub use staging::IgnoreIn;
+pub use staging::{IgnoreIn, ignore_refusal};
 pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
     Stopper, Unpushed,
@@ -494,20 +497,28 @@ pub enum AuthorChange {
     AddCoAuthor(String),
 }
 
-/// `message` with a `Co-authored-by:` trailer for `author` after the others, or after a blank
-/// line, as lazygit's `AddCoAuthorToMessage`.
 fn with_co_author(message: &str, author: &str) -> String {
     let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
+    let body = body_with_co_author(body, author);
+    format!("{}\n\n{body}", subject.trim())
+}
+
+/// A commit message's `body` with a `Co-authored-by:` trailer for `author` after the others, or
+/// after a blank line, as lazygit's `AddCoAuthorToDescription`.
+pub fn body_with_co_author(body: &str, author: &str) -> String {
     let body = body.trim();
     let separator = match body.lines().last() {
         None => "",
         Some(last) if last.starts_with("Co-authored-by:") => "\n",
         Some(_) => "\n\n",
     };
-    format!(
-        "{}\n\n{body}{separator}Co-authored-by: {author}",
-        subject.trim()
-    )
+    format!("{body}{separator}Co-authored-by: {author}")
+}
+
+/// The arguments that have `git commit` open its editor on `message`, if there is one, rather
+/// than on what it would start with.
+pub(crate) fn editing(message: Option<&str>) -> Vec<&str> {
+    message.map_or_else(Vec::new, |message| vec!["--edit", "-m", message])
 }
 
 /// Which of a path's changes a diff shows.
@@ -747,9 +758,15 @@ impl Repo {
         }
     }
 
-    /// Commits the index with a message written in git's editor.
-    pub fn commit_in_editor_command(&self) -> GitCommand {
-        GitCommand::new(&self.workdir, ["commit"])
+    /// Commits the index with a message written in git's editor, which starts with `message` if
+    /// there is one.
+    pub fn commit_in_editor_command(&self, message: Option<&str>, skip_hooks: bool) -> GitCommand {
+        let mut args = vec!["commit"];
+        if skip_hooks {
+            args.push("--no-verify");
+        }
+        args.extend(editing(message));
+        GitCommand::new(&self.workdir, args)
     }
 
     /// Checks out `to` with `reflog_action` naming why in the reflog, stashing the changes to
@@ -1438,6 +1455,53 @@ impl Repo {
             );
         }
         String::from_utf8(output.stdout).context("can't build a patch from a diff that isn't UTF-8")
+    }
+
+    /// The names of the tags at commit `hash`, a line each.
+    pub fn tags_at(&self, hash: &str) -> Result<String> {
+        self.git_line(&["tag", "--points-at", hash])
+    }
+
+    /// What `git show` prints of commit `hash`, to copy.
+    pub fn shown_commit(&self, hash: &str) -> Result<String> {
+        let args = ["show", "--no-color", "--no-ext-diff", hash, "--"];
+        Ok(self.git_stdout(&args)?.to_str_lossy().into_owned())
+    }
+
+    /// The diff of the changes to tracked files at `paths`, or to all of them without any, to
+    /// copy: those staged, or where none is, the unstaged ones.
+    pub fn shown_changes(&self, paths: &[BString]) -> Result<String> {
+        let staged = self.shown_diff(&["--cached"], paths)?;
+        if staged.is_empty() {
+            self.shown_diff(&[], paths)
+        } else {
+            Ok(staged)
+        }
+    }
+
+    /// The diff of `paths`, or of everything without any, from commit `from`, or from nothing, to
+    /// commit `to`, to copy.
+    pub fn shown_range(&self, from: Option<&str>, to: &str, paths: &[BString]) -> Result<String> {
+        let from = from.map_or_else(|| self.empty_tree(), str::to_owned);
+        self.shown_diff(&[&from, to], paths)
+    }
+
+    fn shown_diff(&self, of: &[&str], paths: &[BString]) -> Result<String> {
+        let mut args = vec!["-c", "diff.noprefix=false", "diff"];
+        args.extend(["--no-color", "--no-ext-diff"]);
+        args.extend(of);
+        args.push("--");
+        let everything = [BString::from(".")];
+        let paths = if paths.is_empty() { &everything } else { paths };
+        let diff = self.git_on_paths(&args, paths)?;
+        Ok(diff.to_str_lossy().into_owned())
+    }
+
+    /// The file at `path` as commit `hash` has it.
+    pub fn content_at(&self, hash: &str, path: &BStr) -> Result<Vec<u8>> {
+        let entry = (self.find_commit(hash)?.tree()?).lookup_entry(path.split_str("/"))?;
+        let entry = entry.with_context(|| format!("{path} isn't in {}", short_hash(hash)))?;
+        Ok(entry.object()?.detach().data)
     }
 
     /// Applies `patch` to the index, or with `reverse` takes it out of the index.
@@ -3683,6 +3747,78 @@ mod tests {
     }
 
     #[test]
+    fn lists_commits_in_another_order_and_those_of_every_branch() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        let path = scratch.path();
+        let commit = |subject: &str, hour: u32| -> Result<()> {
+            let date = format!("2026-01-01T{hour:02}:00:00Z");
+            let mut command = test_support::git_command(path);
+            command.args(["commit", "-q", "--allow-empty", "-m", subject]);
+            let status = command.env("GIT_COMMITTER_DATE", date).status()?;
+            anyhow::ensure!(status.success(), "couldn't commit {subject}");
+            Ok(())
+        };
+        commit("base", 1)?;
+        scratch.git(&["checkout", "-q", "-b", "side"])?;
+        commit("side 1", 2)?;
+        commit("side 2", 4)?;
+        scratch.git(&["checkout", "-q", "-b", "topic", "main"])?;
+        commit("topic 1", 3)?;
+        scratch.git(&["merge", "-q", "--no-ff", "-m", "merge", "side"])?;
+        scratch.git(&["checkout", "-q", "-b", "other", "main"])?;
+        commit("other", 5)?;
+        scratch.git(&["checkout", "-q", "topic"])?;
+
+        let repo = Repo::open(path)?;
+        let log = |order, whole_graph, limit| -> Result<Vec<String>> {
+            let options = LogOptions { order, whole_graph };
+            let commits = repo.log(&repo.refs()?, options, limit, &main_branches())?;
+            let listed = commits.into_iter().map(|commit| {
+                let off_head = if commit.off_head { " off HEAD" } else { "" };
+                format!("{} {:?}{off_head}", commit.subject, commit.status)
+            });
+            Ok(listed.collect())
+        };
+        assert_eq!(
+            log(None, false, 300)?,
+            [
+                "merge Pushed",
+                "side 2 Pushed",
+                "topic 1 Pushed",
+                "side 1 Pushed",
+                "base Merged"
+            ]
+        );
+        assert_eq!(
+            log(Some("--topo-order"), false, 4)?,
+            [
+                "merge Pushed",
+                "side 2 Pushed",
+                "side 1 Pushed",
+                "topic 1 Pushed"
+            ]
+        );
+        let whole = log(None, true, 300)?;
+        assert_eq!(whole.len(), 6);
+        assert!(
+            whole.contains(&"other Pushed off HEAD".to_owned()),
+            "{whole:?}"
+        );
+        assert!(whole.contains(&"side 2 Pushed".to_owned()), "{whole:?}");
+        assert_eq!(whole.last().map(String::as_str), Some("base Merged"));
+
+        // One with no commits yet has none of its own.
+        scratch.git(&["checkout", "-q", "--orphan", "unborn"])?;
+        assert!(log(None, false, 300)?.is_empty());
+        let whole = log(None, true, 300)?;
+        assert!(
+            whole.iter().all(|commit| commit.ends_with("off HEAD")),
+            "{whole:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn finds_the_main_branch_that_another_came_from() -> Result<()> {
         let scratch = Scratch::new(&[])?;
         for script in [
@@ -4955,6 +5091,62 @@ mod tests {
                 let listed = Repo::open(scratch.path())?.reflog("refs/stash")?.remove(0);
                 assert_eq!(listed.message, "On main: wip");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stashes_staged_deletions_of_files_still_on_disk() -> Result<()> {
+        for (changes, left, stashed_files) in [
+            ("git rm -q --cached a", "", "D\ta\n"),
+            ("git rm -q --cached a; echo mine > a", " M a\n", "D\ta\n"),
+            (
+                "git rm -q --cached a; git rm -q b; echo new > c; git add c",
+                "",
+                "D\ta\nD\tb\nA\tc\n",
+            ),
+        ] {
+            let (scratch, _, stashed) = stashed_after(changes, StashKind::Staged)?;
+            let on_disk = || std::fs::read_to_string(scratch.path().join("a"));
+            stashed.with_context(|| changes.to_owned())?;
+            assert_eq!(
+                git(scratch.path(), &["status", "--porcelain"])?,
+                left,
+                "{changes}"
+            );
+            assert_eq!(on_disk()? == "mine\n", !left.is_empty(), "{changes}");
+            assert_eq!(
+                git(scratch.path(), &["stash", "show", "--name-status"])?,
+                stashed_files,
+                "{changes}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stashes_no_staged_deletion_with_a_directory_in_its_place() -> Result<()> {
+        let changes = "git rm -q a; mkdir a; echo mine > a/file";
+        let (scratch, before, stashed) = stashed_after(changes, StashKind::Staged)?;
+        assert!(stashed.is_err());
+        assert_eq!(changes_in(&scratch)?, before);
+        assert_eq!(git(scratch.path(), &["stash", "list"])?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn stashing_a_rename_of_case_alone_loses_no_file() -> Result<()> {
+        let (scratch, before, stashed) = stashed_after("git mv a A", StashKind::Staged)?;
+        let names = std::fs::read_dir(scratch.path())?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<Result<Vec<_>>>()?;
+        if stashed.is_err() {
+            assert_eq!(changes_in(&scratch)?, before);
+            assert!(names.contains(&"A".into()), "{names:?}");
+        } else {
+            // A file system that tells them apart.
+            assert_eq!(git(scratch.path(), &["status", "--porcelain"])?, "");
+            assert!(names.contains(&"a".into()), "{names:?}");
         }
         Ok(())
     }

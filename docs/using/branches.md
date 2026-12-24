@@ -15,10 +15,19 @@ Press `3` to focus the branches panel. Its tabs hold local branches, remotes, ta
 - Press `c` to type the name of a branch, tag or commit.
 - Press `-` to go back to the previous one.
 - Press `n` to create a branch from the selected one.
+- Press `F` to check it out and discard your changes to tracked files. poorgit lists what you would lose and asks first.
+
+Press `<ctrl+o>` to copy the name of the selected branch or tag to the clipboard.
 
 If your changes are in the way, poorgit offers to stash them, check out and put them back. If an ignored file is in the way of one that the branch has, poorgit names it and asks before git overwrites it. If another worktree has the branch checked out, poorgit offers to switch to that worktree.
 
 To check out a remote's branch, go to the Remotes tab, press `<enter>` on the remote, and press `<space>` on the branch.
+
+To check out a commit, or a branch at it, press `<space>` in the commits panel. Press `n` there to create a branch from the selected commit.
+
+## Move commits to a new branch
+
+If you committed to the wrong branch, press `N` in the branches or commits panel to move the commits that you haven't pushed to a new branch. Choose whether the new branch starts from the base branch, the closest of `git.mainBranches`, or stays on top of the current one. The old branch goes back to its upstream, so it needs one.
 
 ## Push and pull
 

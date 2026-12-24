@@ -187,6 +187,10 @@ impl Patch {
         self.changes().map(|(line, _)| line)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.hunks.is_empty()
+    }
+
     /// How many change lines the diff has.
     pub fn change_count(&self) -> usize {
         self.changes().count()
@@ -302,6 +306,35 @@ impl Patch {
             header: Vec::new(),
             hunks,
         }
+    }
+
+    /// [`Self::excerpt`] under the diff's own header.
+    pub fn excerpt_with_header(&self, wanted: impl Fn(&NumberedLine) -> bool) -> Self {
+        Self {
+            header: self.header.clone(),
+            ..self.excerpt(wanted)
+        }
+    }
+
+    /// The lines of its only hunk as they are in the file, without the `+`, `-` or space each
+    /// starts with, unless that tells some apart. `None` for more hunks.
+    pub fn to_plain_text(&self) -> Option<String> {
+        let [hunk] = self.hunks.as_slice() else {
+            return None;
+        };
+        let has = |kind| hunk.body.iter().any(|line| line.kind == kind);
+        let keeps_signs =
+            has(LineKind::NoNewline) || has(LineKind::Added) && has(LineKind::Deleted);
+        let lines = hunk.body.iter().map(|line| {
+            let content = line.content.as_str();
+            let text = if keeps_signs {
+                content
+            } else {
+                content.get(1..).unwrap_or_default()
+            };
+            format!("{text}\n")
+        });
+        Some(lines.collect())
     }
 
     /// The patch as `git apply` reads it, or nothing when it changes nothing.

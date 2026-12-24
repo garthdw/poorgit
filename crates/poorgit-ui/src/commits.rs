@@ -83,6 +83,7 @@ pub struct LineOptions<'a> {
     pub hash_length: i32,
     /// The Nerd Font icons to show, if any.
     pub icons: Option<Icons>,
+    pub shows_graph: bool,
 }
 
 /// Each commit's line: an arrow for the side it is on if its branches diverged, its abbreviated hash in the colour of its status, or as `copied` if it
@@ -106,6 +107,7 @@ pub fn lines<'a>(
         parse_emoji,
         hash_length,
         icons,
+        shows_graph,
     } = *options;
     let author_styles = RefCell::new(HashMap::new());
     let author_style = |commit: &'a Commit| -> Style {
@@ -120,19 +122,22 @@ pub fn lines<'a>(
     let highlight = Style::new()
         .fg(theme.palette.fg)
         .add_modifier(Modifier::BOLD);
-    let graph = graph.render(
-        from.saturating_sub(todos)..commits.len() - todos,
-        |row| {
-            let commit = &commits[todos + row];
-            (&commit.hash, author_style(commit))
-        },
-        selected,
-        theme.default_text,
-        highlight,
-    );
+    let graph = shows_graph.then(|| {
+        graph.render(
+            from.saturating_sub(todos)..commits.len() - todos,
+            |row| {
+                let commit = &commits[todos + row];
+                (&commit.hash, author_style(commit))
+            },
+            selected,
+            theme.default_text,
+            highlight,
+        )
+    });
     let graph = std::iter::repeat_with(Vec::new)
         .take(todos.saturating_sub(from))
-        .chain(graph);
+        .chain(graph.into_iter().flatten())
+        .chain(std::iter::repeat_with(Vec::new));
     let palette = theme.palette;
     commits
         .iter()
@@ -380,6 +385,7 @@ mod tests {
             parse_emoji: false,
             hash_length: 8,
             icons: None,
+            shows_graph: true,
         }
     }
 
@@ -403,6 +409,7 @@ mod tests {
             tags: Vec::new(),
             status: CommitStatus::Pushed,
             action: None,
+            off_head: false,
         }
     }
 
@@ -464,6 +471,30 @@ mod tests {
             merged("m1"),
         ];
         assert_eq!(stops(&rebase, &[]), [1, 4, 5, 6]);
+    }
+
+    #[test]
+    fn leaves_out_the_graph() {
+        let theme = Theme::new(&Default::default(), Background::Dark);
+        let options = LineOptions {
+            shows_graph: false,
+            ..options(&theme)
+        };
+        let commits = [
+            todo("aaaaaaaaaa", TodoCommand::Pick, "", "todo"),
+            commit("bbbbbbbbbb", &["c"], "newer"),
+            commit("cccccccccc", &[], "older"),
+        ];
+        let lines = graphed_lines(&commits, &HashSet::new(), &options);
+        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            text,
+            [
+                "aaaaaaaa pick todo",
+                "bbbbbbbb      newer",
+                "cccccccc      older"
+            ]
+        );
     }
 
     #[test]

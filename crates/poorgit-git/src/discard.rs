@@ -545,6 +545,18 @@ impl Repo {
         Ok(is_there.then_some(full))
     }
 
+    /// Whether `file_at` finds a file of that very name, rather than one that the file system takes
+    /// for the same, such as `A` for `a`.
+    pub(crate) fn is_file_named(&self, path: &BStr) -> Result<bool> {
+        let Some(file) = self.file_at(path)? else {
+            return Ok(false);
+        };
+        let named = self
+            .on_disk(&self.workdir)
+            .join(gix::path::from_bstr(path)?);
+        Ok(self.on_disk(&file) == named)
+    }
+
     /// What taking `path` back to `HEAD` would take out of the index besides what is `unstaged`: a
     /// directory can't have the name of a file there.
     pub(crate) fn unstaged_with(

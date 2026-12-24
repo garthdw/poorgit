@@ -1,6 +1,6 @@
 ---
 title: Layout
-description: How the windows share the screen, and the screen modes.
+description: How the windows share the screen, the modes that escape resets, and the screen modes.
 page_type: concept
 weight: 125
 ---
@@ -8,6 +8,12 @@ weight: 125
 # Layout
 
 `layout::areas` is lazygit's `GetWindowDimensions`: the side panels and the main window share the width by weight, and `layout::split` hands out a weight's remainder a cell at a time as boxlayout does, so the sizes match lazygit's to the cell. `App::pane_area` lays the diff panes out inside the main window; [Diff renderers](diff-renderers.md#the-panes-heights) has how they share it.
+
+## Modes
+
+With nothing of its own to close, such as a range, filter or subview, escape in a side panel resets what is under way (`App::mode`), as lazygit's `ModeHelper`: the custom patch, then the marked base, then the copied commits, then the operation git stopped partway through, which it asks to abort. The footer names the first of these in place of the version, with a `(Reset)` to click.
+
+An operation counts only while no `Change::Rebase` runs or waits. A refresh can find the rebase that poorgit runs to reword a commit, for example, and aborting it isn't up to the user. lazygit hides it likewise (`HideWorkingTreeState`), but blocks the keys too.
 
 ## Screen modes
 
@@ -20,4 +26,4 @@ weight: 125
 
 A mode change moves the windows as a resize does, through `App::relaid_out`. The diff renders again at its pane's new width, which a renderer that lays its output out to the width, or git's diffstat, needs, as the fork's `stat_follows_a_screen_mode_change` test pins down. Out of the normal mode, focus moving between a side panel and the main window moves the windows too, wherever the focus comes from. `App::update` renders the diff again once the main window's width differs from `diff_width`, its width when the diff was last asked for, while a pane is on screen. The command log, focused, takes the panes' room, so moving in and out of it renders nothing unless the width the panes come back to has changed. A render asked for twice at the same size, as a resize's is, starts once.
 
-lazygit also widens the commits and branches lists in the half and full modes, with author and date columns and `git.log.showGraph: when-maximised`. poorgit doesn't yet.
+With `git.log.showGraph: when-maximised`, the half and full modes draw the graph of the commits. lazygit also widens the commits and branches lists in them, with author and date columns. poorgit doesn't yet.

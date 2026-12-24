@@ -14,9 +14,14 @@ use poorgit_git::{Commit, Operation, ReflogEntry, amended_versions};
 pub fn version_among(commits: &[Commit], reflog: &[ReflogEntry], hash: &str) -> Option<String> {
     let mut versions = amended_versions(reflog, hash)
         .into_iter()
-        .filter(|version| commits.iter().any(|commit| commit.hash == *version));
+        .filter(|version| is_of_head(commits, version));
     let version = versions.next()?;
     versions.next().is_none().then(|| version.to_owned())
+}
+
+/// Whether commit `hash` is among `HEAD`'s `commits`, leaving out the others of the whole graph.
+fn is_of_head(commits: &[Commit], hash: &str) -> bool {
+    (commits.iter()).any(|commit| commit.hash == hash && !commit.off_head)
 }
 
 /// Where the commit marked as the base of the next rebase is.
@@ -38,7 +43,7 @@ pub fn marked_base(
     marked: &str,
 ) -> MarkedBase {
     // Aborting a rebase brings back the commits it has rewritten.
-    if operation.is_some() || commits.iter().any(|commit| commit.hash == marked) {
+    if operation.is_some() || is_of_head(commits, marked) {
         return MarkedBase::Stays;
     }
     version_among(commits, reflog, marked).map_or(MarkedBase::NotListed, MarkedBase::Became)
