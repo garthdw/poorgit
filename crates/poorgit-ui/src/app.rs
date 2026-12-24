@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{
-    Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
-    ScreenMode, SplitDiff,
+    Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, ScreenMode,
+    SplitDiff,
 };
 use poorgit_core::amended::{self, MarkedBase};
 use poorgit_core::choices::{
@@ -59,6 +59,7 @@ use crate::consumers::{ConsumersPopup, ConsumersRequest, Outcome};
 use crate::diffstat;
 use crate::icons::Icons;
 use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
+use crate::layout::{self, Panel, Size};
 use crate::list::{
     FilterOn, List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view,
 };
@@ -77,18 +78,8 @@ use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::status::{self, Item, Statuses};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
-use crate::view::{self, Size};
+use crate::view;
 use poorgit_git::undo;
-
-/// The side panels, top to bottom, as `1`–`5` jump to them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel {
-    Status,
-    Files,
-    Branches,
-    Commits,
-    Stash,
-}
 
 /// A key a view takes: its binding, the action it takes, and the options bar's name for it if
 /// the bar names it.
@@ -152,33 +143,6 @@ impl View {
                 | View::CommitFiles
                 | View::ReviewFiles
         )
-    }
-}
-
-impl Panel {
-    pub const ALL: [Panel; 5] = [
-        Panel::Status,
-        Panel::Files,
-        Panel::Branches,
-        Panel::Commits,
-        Panel::Stash,
-    ];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Panel::Status => "Status",
-            Panel::Files => "Files",
-            Panel::Branches => "Local branches",
-            Panel::Commits => "Commits",
-            Panel::Stash => "Stash",
-        }
-    }
-
-    pub fn index(self) -> usize {
-        Panel::ALL
-            .iter()
-            .position(|&panel| panel == self)
-            .unwrap_or_default()
     }
 }
 
@@ -1933,7 +1897,7 @@ impl App {
         {
             *prompt = leaving_prompt(waiting);
         }
-        let height = popup_height(self.body_area());
+        let height = layout::popup_rows(self.body_area());
         if let Some(Popup::Menu(menu)) = self.popups.shown_mut()
             && menu.title == QUEUE_MENU
         {
@@ -2482,7 +2446,7 @@ impl App {
 
     /// As many as the main pane shows, so that an image can be seen whole.
     fn picture_rows(&self) -> usize {
-        view::inner(self.areas().main).height.into()
+        layout::inner(self.areas().main).height.into()
     }
 
     /// The images of the diffs and text on screen.
@@ -2574,20 +2538,17 @@ impl App {
         if self.screen_mode == ScreenMode::Full && self.main_focused {
             return (pane == self.focused_pane).then_some(section);
         }
-        let (direction, sizes) = if self.side_by_side() {
-            (Direction::Horizontal, [Size::Weight(1); 2])
+        let [main, secondary] = if self.side_by_side() {
+            layout::split(section, Direction::Horizontal, [Size::Weight(1); 2])
         } else {
             let gui = &self.config.gui;
-            let weight = |pane: PaneId| {
+            let weights = PaneId::ALL.map(|pane| {
                 if gui.expand_focused_main_pane && self.main_focused && self.focused_pane == pane {
                     gui.expanded_main_pane_weight.max(1)
                 } else {
                     1
                 }
-            };
-            let main = Size::Weight(weight(PaneId::Main));
-            let secondary = Size::Weight(weight(PaneId::Secondary));
-            let [_, share] = view::split(section, Direction::Vertical, [main, secondary]);
+            });
             // Until a rendering is shown, or while it has rows left to read, how tall it is
             // isn't known, and the pane takes its share.
             let fitted = self
@@ -2595,14 +2556,9 @@ impl App {
                 .shown
                 .as_ref()
                 .filter(|shown| shown.done)
-                .and_then(|shown| u16::try_from(shown.height().max(1) + 2).ok())
-                .filter(|&fitted| fitted < share.height);
-            (
-                Direction::Vertical,
-                [main, fitted.map_or(secondary, Size::Fixed)],
-            )
+                .and_then(|shown| u16::try_from(shown.height().max(1) + 2).ok());
+            layout::stacked_panes(section, weights, fitted)
         };
-        let [main, secondary] = view::split(section, direction, sizes);
         Some(match pane {
             PaneId::Main => main,
             PaneId::Secondary => secondary,
@@ -2696,7 +2652,7 @@ impl App {
     /// How many rows `pane` shows at once.
     fn page(&self, pane: PaneId) -> usize {
         self.pane_area(pane)
-            .map_or(1, |area| usize::from(view::inner(area).height).max(1))
+            .map_or(1, |area| usize::from(layout::inner(area).height).max(1))
     }
 
     /// What `key` does, as lazygit looks it up: the focused panel's keys before the universal ones.
@@ -6646,7 +6602,7 @@ impl App {
 
     /// Where `pane`'s diff is drawn, beside the gutter if it has one.
     pub fn diff_area(&self, pane: PaneId) -> Option<Rect> {
-        let mut area = view::inner(self.pane_area(pane)?);
+        let mut area = layout::inner(self.pane_area(pane)?);
         if let Some(shown) = &self.pane(pane).shown {
             let gutter = self
                 .gutter_width(&shown.diff.request.source)
@@ -8528,7 +8484,7 @@ impl App {
             height: body.height.saturating_sub(menu.filter_rows()),
             ..body
         };
-        let (len, height) = (menu.items.len(), popup_height(body));
+        let (len, height) = (menu.items.len(), layout::popup_rows(body));
         let list = &mut menu.items.list;
         let chosen = if let Some(item) = by_key {
             Some(item.then.clone())
@@ -8542,9 +8498,9 @@ impl App {
             } else if let Some(to) = jump_in_popup(keys, key, list.selected, len, height) {
                 list.selected = to;
             } else if keys.scroll_left.contains(key) {
-                menu.left = menu.left.saturating_sub(view::popup_text_width(body) / 3);
+                menu.left = menu.left.saturating_sub(layout::popup_text_width(body) / 3);
             } else if keys.scroll_right.contains(key) {
-                menu.left += view::popup_text_width(body) / 3;
+                menu.left += layout::popup_text_width(body) / 3;
             } else if keys.start_search.contains(key) {
                 return self.start_search();
             } else if keys.return_.contains(key) {
@@ -8834,7 +8790,7 @@ impl App {
     /// A key while the consumers popup is open: moving, opening a consumer in the editor,
     /// changing the depth, or closing it.
     fn consumers_key(&mut self, key: &Key) -> Vec<Effect> {
-        let height = popup_height(self.body_area());
+        let height = layout::popup_rows(self.body_area());
         let Some(Popup::Consumers(popup)) = self.popups.shown_mut() else {
             return vec![];
         };
@@ -9424,7 +9380,7 @@ impl App {
         }
         if !self.main_focused {
             if self.list(self.focused).is_some() {
-                let panel = view::inner(self.areas().panel(self.focused));
+                let panel = layout::inner(self.areas().panel(self.focused));
                 self.side_left = scroll(self.side_left, usize::from(panel.width) / 3);
             }
             return;
@@ -9865,7 +9821,7 @@ impl App {
         };
         match kind {
             Mouse::Click => {
-                let inner = view::inner(areas.panel(panel));
+                let inner = layout::inner(areas.panel(panel));
                 let row = inner
                     .contains(position)
                     .then(|| self.item_at(panel, usize::from(position.y - inner.y)))
@@ -9900,7 +9856,7 @@ impl App {
     pub fn hover(&mut self, position: Position) -> bool {
         let areas = self.areas();
         let hovered = Panel::ALL.into_iter().find_map(|panel| {
-            let inner = view::inner(areas.panel(panel));
+            let inner = layout::inner(areas.panel(panel));
             inner
                 .contains(position)
                 .then(|| (panel, usize::from(position.y - inner.y)))
@@ -10098,7 +10054,7 @@ impl App {
         let Some(mut drag) = self.commit_drag.take() else {
             return vec![];
         };
-        let inner = view::inner(self.areas().panel(Panel::Commits));
+        let inner = layout::inner(self.areas().panel(Panel::Commits));
         let pointer = isize::from(i16::try_from(position.y).unwrap_or(i16::MAX))
             - isize::from(i16::try_from(inner.y).unwrap_or(i16::MAX));
         let pressed = isize::try_from(drag.pressed).unwrap_or(isize::MAX)
@@ -10222,7 +10178,7 @@ impl App {
         let Some(mut drag) = self.pane_drag.take() else {
             return vec![];
         };
-        let Some(inner) = self.pane_area(drag.pane).map(view::inner) else {
+        let Some(inner) = self.pane_area(drag.pane).map(layout::inner) else {
             return vec![];
         };
         let pointer = isize::from(i16::try_from(position.y).unwrap_or(i16::MAX))
@@ -10285,7 +10241,7 @@ impl App {
 
     /// The row of `pane`'s rendering at `position`.
     fn row_under(&self, pane: PaneId, position: Position) -> Option<usize> {
-        let inner = view::inner(self.pane_area(pane)?);
+        let inner = layout::inner(self.pane_area(pane)?);
         if !inner.contains(position) {
             return None;
         }
@@ -10583,14 +10539,14 @@ impl App {
             (View::BranchCommits, Some(branch_commits)) => {
                 self.branch_commits_height(branch_commits.local_from.is_some())
             }
-            _ => usize::from(view::inner(self.areas().panel(panel)).height),
+            _ => usize::from(layout::inner(self.areas().panel(panel)).height),
         }
     }
 
     /// How many of a branch's commits the branches panel has room for, whatever it shows now, beside
     /// the headings if they `diverged`.
     fn branch_commits_height(&self, diverged: bool) -> usize {
-        let rows = usize::from(view::inner(self.areas().panel(Panel::Branches)).height);
+        let rows = usize::from(layout::inner(self.areas().panel(Panel::Branches)).height);
         rows.saturating_sub(if diverged { DIVERGENCE_HEADINGS } else { 0 })
     }
 
@@ -10659,7 +10615,7 @@ impl App {
         };
         self.sides = sides;
         // Set once the sides are known, which decide whether the panes are side by side.
-        let section = view::inner(self.areas().main);
+        let section = layout::inner(self.areas().main);
         let request = |side, pane| DiffRequest {
             path: path.clone(),
             paths: paths.clone(),
@@ -10667,7 +10623,7 @@ impl App {
             renderer,
             columns: self
                 .pane_area(pane)
-                .map_or(section.width, |area| view::inner(area).width)
+                .map_or(section.width, |area| layout::inner(area).width)
                 .max(1),
             // The whole window's height rather than the pane's, which changes as the staged pane
             // fits its content, and would render again each time.
@@ -10936,7 +10892,7 @@ impl App {
         shown: Option<(BString, Vec<BString>, Source)>,
         renderer: Option<usize>,
     ) -> Vec<Effect> {
-        let section = view::inner(self.areas().main);
+        let section = layout::inner(self.areas().main);
         self.sides = Sides {
             unstaged: true,
             staged: false,
@@ -10998,8 +10954,8 @@ impl App {
         Rect::new(0, 0, self.width, self.areas().footer.y)
     }
 
-    pub fn areas(&self) -> view::Areas {
-        view::areas(
+    pub fn areas(&self) -> layout::Areas {
+        layout::areas(
             Rect::new(0, 0, self.width, self.height),
             self.focused,
             self.main_focused || self.command_log.focused,
@@ -11015,7 +10971,7 @@ impl App {
     fn command_log_height(&self) -> u16 {
         self.areas()
             .extras
-            .map_or(0, |extras| view::inner(extras).height)
+            .map_or(0, |extras| layout::inner(extras).height)
     }
 
     /// Gives up the command log's focus, following its last row again, as lazygit's
@@ -11035,19 +10991,15 @@ impl App {
         }
     }
 
-    /// Whether the staged and unstaged panes both show, side by side, as lazygit's
-    /// `splitMainPanelSideBySide` decides.
+    /// Whether the staged and unstaged panes both show, side by side.
     fn side_by_side(&self) -> bool {
-        if !(self.shows(PaneId::Main) && self.shows(PaneId::Secondary)) {
-            return false;
-        }
-        match self.config.gui.main_panel_split_mode {
-            MainPanelSplitMode::Vertical => false,
-            MainPanelSplitMode::Horizontal => true,
-            // Room for two 80-column panes beside 40 columns of side panels, or too short to
-            // stack them.
-            MainPanelSplitMode::Flexible => self.width >= 200 || self.height <= 30,
-        }
+        self.shows(PaneId::Main)
+            && self.shows(PaneId::Secondary)
+            && layout::puts_panes_side_by_side(
+                self.config.gui.main_panel_split_mode,
+                self.width,
+                self.height,
+            )
     }
 }
 
@@ -11310,11 +11262,6 @@ fn rebase_command(action: Action) -> TodoCommand {
         Action::DropCommit => TodoCommand::Drop,
         _ => TodoCommand::Pick,
     }
-}
-
-/// How many rows a popup over `body` can show inside its border.
-fn popup_height(body: Rect) -> usize {
-    usize::from(body.height).saturating_sub(2)
 }
 
 /// The item `key` pages or jumps to in a popup's list, which scrolls only to keep the selected
@@ -11702,7 +11649,7 @@ pub mod tests {
 
     use super::*;
     use crate::consumers::ConsumersRequest;
-    use poorgit_config::EnlargedSideViewLocation;
+    use poorgit_config::{EnlargedSideViewLocation, MainPanelSplitMode};
     use poorgit_hosting::pull_request::{Remark, RemarkKind, ThreadState};
     use poorgit_term::Row;
     use pretty_assertions::assert_eq;
@@ -11945,7 +11892,7 @@ pub mod tests {
 
     /// The screen position of the files panel's `index`th visible row.
     fn files_row(app: &App, index: u16) -> (u16, u16) {
-        let inner = view::inner(app.areas().panel(Panel::Files));
+        let inner = layout::inner(app.areas().panel(Panel::Files));
         (inner.x + 1, inner.y + index)
     }
 
@@ -12001,7 +11948,7 @@ pub mod tests {
 
     /// Clicks the cell `rendered_with_link` linked.
     fn click_link(app: &mut App) -> Vec<Effect> {
-        let main = view::inner(app.areas().main);
+        let main = layout::inner(app.areas().main);
         mouse(app, Mouse::Click, main.x + 5, main.y + 1)
     }
 
@@ -12070,7 +12017,7 @@ pub mod tests {
         );
         linked.extend(rows(2, "a"));
         rendered(&mut app, &render_request(&effects), 0, linked, true);
-        let main = view::inner(app.areas().main);
+        let main = layout::inner(app.areas().main);
         assert_eq!(
             mouse(&mut app, Mouse::Click, main.x + 4, main.y + 1),
             [Effect::OpenLink("https://example.com".into())]
@@ -12787,7 +12734,7 @@ pub mod tests {
         let effects = key(&mut app, "<esc>");
         let width = app
             .pane_area(PaneId::Main)
-            .map(|area| view::inner(area).width);
+            .map(|area| layout::inner(area).width);
         assert_eq!(width, Some(58), "beside the files again");
         assert_eq!(Some(render_into(&effects, PaneId::Main).columns), width);
     }
@@ -12798,7 +12745,7 @@ pub mod tests {
         let effects = key(&mut app, "+");
         let width = app
             .pane_area(PaneId::Main)
-            .map(|area| view::inner(area).width);
+            .map(|area| layout::inner(area).width);
         assert_eq!(Some(render_into(&effects, PaneId::Main).columns), width);
     }
 
@@ -13064,7 +13011,7 @@ pub mod tests {
         let shown = app.main.shown.as_mut().expect("a diff");
         shown.diff.rows_mut()[0] = Row::from("0123456789 a link");
         shown.diff.rows_mut()[0].link(13..17, "https://example.com");
-        let main = view::inner(app.areas().main);
+        let main = layout::inner(app.areas().main);
         let open = [Effect::OpenLink("https://example.com".into())];
         for (column, links) in [(2, false), (3, true), (6, true), (7, false)] {
             let effects = mouse(&mut app, Mouse::Click, main.x + column, main.y);
@@ -13288,7 +13235,7 @@ pub mod tests {
         let Some(area) = app.pane_area(PaneId::Main) else {
             panic!("the main pane is shown");
         };
-        let inner = view::inner(area);
+        let inner = layout::inner(area);
         let at = |row: u16| (inner.x + 1, inner.y + row);
         let (column, row) = at(18);
         mouse(&mut app, Mouse::Click, column, row);
@@ -13324,7 +13271,7 @@ pub mod tests {
         let Some(area) = app.pane_area(PaneId::Main) else {
             panic!("the main pane is shown");
         };
-        let inner = view::inner(area);
+        let inner = layout::inner(area);
         let page = app.page(PaneId::Main);
         mouse(&mut app, Mouse::Click, inner.x + 1, inner.y + 6);
         let effects = mouse(&mut app, Mouse::Drag, inner.x + 1, inner.bottom());
@@ -13797,7 +13744,7 @@ diff --git a/file2 b/file2
     #[test]
     fn a_wrapped_line_is_selected_and_staged_as_one() {
         let mut app = focused_on(wrapped_rows(&added_prose(3, 10), 20), true);
-        let inner = view::inner(app.pane_area(PaneId::Main).expect("the main pane"));
+        let inner = layout::inner(app.pane_area(PaneId::Main).expect("the main pane"));
         assert_eq!(selected(&app, PaneId::Main), Some((5..6, LINE)), "+000");
         // The file's header is on two rows, and each added line on three.
         mouse(&mut app, Mouse::Click, inner.x + 1, inner.y + 10);
@@ -16659,7 +16606,7 @@ diff --git a/file1 b/file1
             text_rows(&lines[..page * 2].join("\n")),
             false,
         );
-        let main = view::inner(app.areas().main);
+        let main = layout::inner(app.areas().main);
         let click = mouse(&mut app, Mouse::Click, main.x + 2, main.y + 5);
         assert_eq!(
             click,
@@ -19104,7 +19051,7 @@ diff --git a/file1 b/file1
         let request = &app.main.shown.as_ref().expect("a diff").diff.request;
         assert_eq!(
             request.columns + view::GUTTER_WIDTH,
-            view::inner(app.areas().main).width
+            layout::inner(app.areas().main).width
         );
         assert_eq!(marked_rows(&app), []);
         let (line, row) = first_added(&app);
@@ -20910,7 +20857,7 @@ diff --git a/file1 b/file1
             commits.selected().map(|commit| commit.hash.clone())
         };
         load(&mut app, false, &["r1", "r0"], &["l1", "l0"]);
-        let top = view::inner(app.areas().panel(Panel::Branches));
+        let top = layout::inner(app.areas().panel(Panel::Branches));
         for (row, expected) in [(1, "r1"), (5, "l0"), (3, "l0"), (4, "l1"), (6, "l1")] {
             mouse(&mut app, Mouse::Click, top.x, top.y + row);
             assert_eq!(selected(&app).as_deref(), Some(expected), "row {row}");
@@ -22973,7 +22920,7 @@ diff --git a/file1 b/file1
     #[test]
     fn selects_the_commit_clicked() {
         let mut app = app_with_commits(5, Some(300));
-        let inner = view::inner(app.areas().panel(Panel::Commits));
+        let inner = layout::inner(app.areas().panel(Panel::Commits));
         let effects = mouse(&mut app, Mouse::Click, inner.x + 1, inner.y + 2);
         assert_eq!(app.focused, Panel::Commits);
         assert_eq!(app.commits.list.selected, 2);
@@ -24050,7 +23997,7 @@ diff --git a/file1 b/file1
 
     /// Does `kind` with the pointer on the commits panel's `row`th visible row.
     fn on_commit_row(app: &mut App, kind: Mouse, row: u16) -> Vec<Effect> {
-        let inner = view::inner(app.areas().panel(Panel::Commits));
+        let inner = layout::inner(app.areas().panel(Panel::Commits));
         without_heads(mouse(app, kind, inner.x + 1, inner.y + row))
     }
 
@@ -26005,7 +25952,7 @@ index 1111111..2222222 100644
         linked[0].link(0..4, "https://example.com");
         rendered(&mut app, &request, 0, linked, true);
         app.main.offset = 0;
-        let main = view::inner(app.areas().main);
+        let main = layout::inner(app.areas().main);
         let open = [Effect::OpenLink("https://example.com".into())];
         for (column, links) in [(1, false), (2, true), (5, true), (6, false)] {
             let effects = mouse(&mut app, Mouse::Click, main.x + column, main.y);
@@ -26025,7 +25972,7 @@ index 1111111..2222222 100644
         rendered(&mut app, &request, 0, wrapped_rows(&diff, 20), true);
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))?;
         terminal.draw(|frame| view::draw(frame, &app))?;
-        let main = view::inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
+        let main = layout::inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
         let buffer = terminal.backend().buffer();
         let marked: Vec<u16> = (0..main.height)
             .filter(|y| buffer[(main.x, main.y + y)].symbol() == "✓")
@@ -26158,7 +26105,7 @@ index 1111111..2222222 100644
         assert_eq!(request.source, Source::Stash(0));
         assert_eq!(
             request.columns + view::GUTTER_WIDTH,
-            view::inner(app.areas().main).width,
+            layout::inner(app.areas().main).width,
             "the diff makes room for the patch's marks"
         );
         rendered(&mut app, &request, 0, text_rows(FILE1_DIFF), true);
