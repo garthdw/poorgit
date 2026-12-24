@@ -984,6 +984,13 @@ impl GitCommand {
     }
 }
 
+/// What merging two commits gives.
+pub(crate) struct MergedTree {
+    pub hash: String,
+    /// The files that conflict, which have conflict markers in the tree.
+    pub conflicts: BTreeSet<BString>,
+}
+
 impl Commands {
     /// The commit that `base` and `head`, the commits of a pull request, both come from, which
     /// is where GitHub starts its diff. Either that is missing is fetched from `remote` first,
@@ -1021,7 +1028,7 @@ impl Commands {
         self.conflicts(base, head)
     }
 
-    fn fetch_commits<'a>(
+    pub(crate) fn fetch_commits<'a>(
         &self,
         remote: &'a str,
         commits: impl IntoIterator<Item = &'a str>,
@@ -1034,9 +1041,19 @@ impl Commands {
     }
 
     fn conflicts(&self, base: &str, head: &str) -> Result<BTreeSet<BString>> {
-        let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages"];
-        let command =
-            GitCommand::reading(self.workdir(), args.into_iter().chain(["-z", base, head]));
+        Ok(self.merge_tree(&[base, head])?.conflicts)
+    }
+
+    /// Merges the commits that `args` ends with, without a working tree. Needs git 2.38.
+    pub(crate) fn merge_tree(&self, args: &[&str]) -> Result<MergedTree> {
+        let options = [
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+        ];
+        let command = GitCommand::reading(self.workdir(), options.iter().chain(args));
         let output = command.output()?;
         // git exits with 1 for conflicts, but for a commit it lacks too, then without a tree.
         let has_merged = output.status.code() == Some(1) && !output.stdout.is_empty();
@@ -1045,9 +1062,14 @@ impl Commands {
         } else {
             check_output(&command.args, output)?
         };
-        let paths = merged.split_str("\0").skip(1);
-        let paths = paths.filter(|path| !path.is_empty());
-        Ok(paths.map(BString::from).collect())
+        let mut parts = merged.split_str("\0");
+        let hash = parts.next().context("git merge-tree gave no tree")?;
+        Ok(MergedTree {
+            hash: hash.to_str()?.to_owned(),
+            conflicts: (parts.filter(|path| !path.is_empty()))
+                .map(BString::from)
+                .collect(),
+        })
     }
 
     fn merge_base(&self, base: &str, head: &str) -> Result<String> {
