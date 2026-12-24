@@ -1,11 +1,10 @@
-//! The repository's worktrees and submodules, as lazygit's panels for them list them.
+//! The repository's worktrees, as lazygit's panel for them lists them.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use gix::ObjectId;
-use gix::bstr::ByteSlice;
 
 use crate::rebase::rebased_branch_in;
 use crate::{DiscardLoss, Head, Repo, loses_more};
@@ -28,13 +27,6 @@ pub struct Worktree {
     pub current: bool,
     /// Whether its directory isn't there, as lazygit's `IsPathMissing`.
     pub missing: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Submodule {
-    pub name: String,
-    /// Where it is checked out, in the working tree.
-    pub path: PathBuf,
 }
 
 impl Repo {
@@ -76,37 +68,6 @@ impl Repo {
                     branch: checked_out.or(busy),
                     head,
                     main,
-                })
-            })
-            .collect()
-    }
-
-    /// The submodules `.gitmodules` names, by where they are in the working tree.
-    pub fn submodules(&self) -> Result<Vec<Submodule>> {
-        // With the file in neither the working tree nor the index, gix looks for it in `HEAD`,
-        // which it can't read from a reftable.
-        if self.uses_reftable()
-            && self.repo.open_modules_file()?.is_none()
-            && self
-                .repo
-                .index_or_empty()?
-                .entry_by_path(b".gitmodules".as_bstr())
-                .is_none()
-        {
-            return Ok(Vec::new());
-        }
-        let Some(submodules) = self.repo.submodules()? else {
-            return Ok(Vec::new());
-        };
-        submodules
-            .map(|submodule| {
-                let path = submodule.path()?;
-                Ok(Submodule {
-                    name: submodule.name().to_str_lossy().into_owned(),
-                    path: self.workdir.join(
-                        gix::path::from_bstr(path.as_bstr())
-                            .context("a submodule's path isn't a path here")?,
-                    ),
                 })
             })
             .collect()
