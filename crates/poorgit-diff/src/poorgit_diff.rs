@@ -143,7 +143,7 @@ impl DiffLine {
     }
 }
 
-pub use custom_patch::{CustomPatch, FileInPatch};
+pub use custom_patch::{CustomPatch, FileInPatch, ToggledFile};
 pub use patch::ChangeLine;
 
 /// Where line `line` of a file is after the changes `diff` makes to it, which is of the file alone

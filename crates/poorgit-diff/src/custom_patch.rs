@@ -33,6 +33,14 @@ pub enum FileInPatch {
     None,
 }
 
+/// What to toggle in a patch of the file at `path`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToggledFile {
+    pub path: String,
+    /// The lines, or `None` for the whole file.
+    pub lines: Option<Vec<ChangeLine>>,
+}
+
 impl CustomPatch {
     pub fn new(commit: String, can_rebase: bool) -> Self {
         Self {
@@ -56,6 +64,42 @@ impl CustomPatch {
             Some(file) if file.all && file.toggled.is_empty() => FileInPatch::Whole,
             Some(_) => FileInPatch::Part,
             None => FileInPatch::None,
+        }
+    }
+
+    /// How much of the files at `paths`, such as those of a directory, is in the patch.
+    pub fn files_status<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> FileInPatch {
+        paths
+            .into_iter()
+            .map(|path| self.file_status(path))
+            .reduce(|all, status| {
+                if all == status {
+                    all
+                } else {
+                    FileInPatch::Part
+                }
+            })
+            .unwrap_or(FileInPatch::None)
+    }
+
+    /// Puts `files` in the patch, as lazygit's patch building does, unless what is toggled is in
+    /// already, which takes it out: all of it for whole files, and the first line for lines.
+    pub fn toggle(&mut self, files: &[ToggledFile]) {
+        let is_in = |file: &ToggledFile| match &file.lines {
+            None => self.file_status(&file.path) == FileInPatch::Whole,
+            Some(lines) => lines
+                .first()
+                .is_some_and(|&line| self.includes(&file.path, line)),
+        };
+        let include = match files.first() {
+            Some(first) if first.lines.is_some() => !is_in(first),
+            _ => !files.iter().all(is_in),
+        };
+        for file in files {
+            match &file.lines {
+                None => self.set_file(&file.path, include),
+                Some(lines) => self.set_lines(&file.path, lines, include),
+            }
         }
     }
 
@@ -176,6 +220,36 @@ mod tests {
         patch.set_lines("file", &[deleted(2)], true);
         assert_eq!(patch.file_status("file"), FileInPatch::Whole);
         assert_eq!(patch.file_patch("file", DIFF, true).as_deref(), Some(DIFF));
+    }
+
+    #[test]
+    fn toggles_files_in_until_all_of_them_are() {
+        let files = ["a", "b"].map(|path| ToggledFile {
+            path: path.to_owned(),
+            lines: None,
+        });
+        let mut patch = CustomPatch::new("c0".into(), true);
+        assert_eq!(patch.files_status(["a", "b"]), FileInPatch::None);
+        patch.toggle(&files[..1]);
+        assert_eq!(patch.files_status(["a", "b"]), FileInPatch::Part);
+        patch.toggle(&files);
+        assert_eq!(patch.files_status(["a", "b"]), FileInPatch::Whole);
+        patch.toggle(&files);
+        assert!(patch.is_empty());
+    }
+
+    #[test]
+    fn toggles_lines_by_the_first_of_them() {
+        let lines = |lines: &[ChangeLine]| ToggledFile {
+            path: "file".to_owned(),
+            lines: Some(lines.to_vec()),
+        };
+        let mut patch = CustomPatch::new("c0".into(), true);
+        patch.toggle(&[lines(&[deleted(2)])]);
+        patch.toggle(&[lines(&[added(2), deleted(2)])]);
+        assert!(patch.includes("file", added(2)) && patch.includes("file", deleted(2)));
+        patch.toggle(&[lines(&[deleted(2), added(3)])]);
+        assert!(!patch.includes("file", deleted(2)) && patch.includes("file", added(2)));
     }
 
     #[test]
