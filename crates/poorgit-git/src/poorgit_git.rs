@@ -1008,55 +1008,75 @@ impl Repo {
     /// create` leaves the files alone, but can't take untracked ones, so they are added to what
     /// it makes.
     fn stash_snapshot(&self, message: &str) -> Result<()> {
-        let line = |args: &[&str]| -> Result<String> {
-            Ok(self.git_stdout(args)?.to_str_lossy().trim().to_owned())
-        };
-        let commit = |tree: &str, parents: &[&str], message: &str| {
-            let parents = parents.iter().flat_map(|parent| ["-p", *parent]);
-            let args = ["commit-tree", tree, "-m", message].into_iter();
-            line(&args.chain(parents).collect::<Vec<_>>())
-        };
-        let branch = match self.head()? {
-            Head::Branch(name) => name,
-            Head::Detached(_) => "(no branch)".into(),
-        };
-        let at = line(&["log", "-1", "--no-show-signature", "--format=%h %s"])?;
-        let at = format!("{branch}: {at}");
-        let message = match message.trim() {
-            "" => format!("WIP on {at}"),
-            message => format!("On {branch}: {message}"),
-        };
-
         let untracked = self.git_stdout(&["ls-files", "-z", "--others", "--exclude-standard"])?;
         // Those that end so are repositories, which git doesn't stash either.
         let untracked: Vec<&BStr> = discard::nul_separated(&untracked)
             .filter(|path| !path.ends_with(b"/"))
             .map(BStr::new)
             .collect();
-        let tracked = line(&["stash", "create"])?;
+        let tracked = self.git_line(&["stash", "create"])?;
         let (tree, index) = if tracked.is_empty() {
             if untracked.is_empty() {
                 bail!("There are no changes to stash");
             }
-            let tree = "HEAD^{tree}".to_owned();
-            let index = commit(&tree, &["HEAD"], &format!("index on {at}"))?;
-            (tree, index)
+            ("HEAD^{tree}".to_owned(), "HEAD^{tree}".to_owned())
         } else {
-            (format!("{tracked}^{{tree}}"), format!("{tracked}^2"))
+            (
+                format!("{tracked}^{{tree}}"),
+                format!("{tracked}^2^{{tree}}"),
+            )
         };
-        let mut parents = vec!["HEAD", &index];
-        let untracked_commit;
-        if !untracked.is_empty() {
+        let untracked_tree = if untracked.is_empty() {
+            None
+        } else {
             let tree = with_temporary_index(|env| {
                 self.git_on_paths_with(&["add", "--sparse", "--"], &untracked, env)?;
                 self.git_stdout_with(&["write-tree"], env)
             })?;
-            let tree = tree.to_str_lossy();
-            untracked_commit = commit(tree.trim(), &[], &format!("untracked files on {at}"))?;
-            parents.push(&untracked_commit);
-        }
-        let stash = commit(&tree, &parents, &message)?;
+            Some(tree.to_str_lossy().trim().to_owned())
+        };
+        self.store_stash("HEAD", &tree, &index, untracked_tree.as_deref(), message)
+    }
+
+    /// Stores a stash entry of the changes from commit `base` to `tree`, laid out and named as
+    /// git's own are, with the trees of the index and of any untracked files.
+    fn store_stash(
+        &self,
+        base: &str,
+        tree: &str,
+        index: &str,
+        untracked: Option<&str>,
+        message: &str,
+    ) -> Result<()> {
+        let branch = match self.head()? {
+            Head::Branch(name) => name,
+            Head::Detached(_) => "(no branch)".into(),
+        };
+        let at = self.git_line(&["log", "-1", "--no-show-signature", "--format=%h %s"])?;
+        let at = format!("{branch}: {at}");
+        let message = match message.trim() {
+            "" => format!("WIP on {at}"),
+            message => format!("On {branch}: {message}"),
+        };
+        let index = self.commit_tree(index, &[base], &format!("index on {at}"))?;
+        let untracked = untracked
+            .map(|tree| self.commit_tree(tree, &[], &format!("untracked files on {at}")))
+            .transpose()?;
+        let mut parents = vec![base, &index];
+        parents.extend(untracked.as_deref());
+        let stash = self.commit_tree(tree, &parents, &message)?;
         self.run_git(&["stash", "store", "-m", &message, &stash])
+    }
+
+    /// Makes a commit that nothing leads to yet.
+    fn commit_tree(&self, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+        let parents = parents.iter().flat_map(|parent| ["-p", *parent]);
+        let args = ["commit-tree", tree, "-m", message].into_iter();
+        self.git_line(&args.chain(parents).collect::<Vec<_>>())
+    }
+
+    fn git_line(&self, args: &[&str]) -> Result<String> {
+        Ok(self.git_stdout(args)?.to_str_lossy().trim().to_owned())
     }
 
     /// The index of the stash entry of commit `hash`, which changes as others come and go.
@@ -1084,8 +1104,7 @@ impl Repo {
     /// Gives stash entry `index` a new message, as lazygit does: dropped, then stored again with
     /// it, which makes it the newest.
     pub fn stash_rename(&self, index: usize, message: &str) -> Result<()> {
-        let hash = self.git_stdout(&["rev-parse", &stash_ref(index)])?;
-        let hash = hash.to_str_lossy().trim().to_owned();
+        let hash = self.git_line(&["rev-parse", &stash_ref(index)])?;
         self.stash_drop(index)?;
         let mut args = vec!["stash", "store"];
         let message = message.trim();
