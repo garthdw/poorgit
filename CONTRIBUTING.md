@@ -20,7 +20,7 @@ Some tasks need more:
 Build poorgit and run it on a repository that you don't mind changing:
 
 ```sh
-cargo run -- <repository>
+cargo run --bin poorgit -- <repository>
 ```
 
 The first build of each checkout or worktree also builds the terminal with Zig, which takes about a minute on a recent Mac. To build it only once, run `scripts/libghostty.sh` and add the config it prints to `~/.cargo/config.toml`. Every checkout then links that build, until a dependency bump moves to another Ghostty release and you run the script again.

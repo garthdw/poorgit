@@ -3128,6 +3128,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "poorgit-json"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libghostty-vt",
+ "poorgit-config",
+ "poorgit-core",
+ "poorgit-git",
+ "poorgit-hosting",
+ "poorgit-term",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "poorgit-platform"
 version = "0.1.0"
 dependencies = [
