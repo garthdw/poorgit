@@ -22,7 +22,7 @@ case $1 in
     cargo clippy --all-targets -- -D warnings
     cargo test --no-fail-fast
     ;;
-  swift) swift/build.sh test ;;
+  swift) apps/mac/build.sh test ;;
   *)
     echo "check: no check called $1" >&2
     exit 2

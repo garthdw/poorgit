@@ -7,15 +7,15 @@ weight: 7
 
 # The desktop app
 
-The macOS app in `swift/` is a SwiftUI frontend of [the core](core.md). `poorgit-ffi` is the bridge between them, with bindings that [UniFFI](https://mozilla.github.io/uniffi-rs/) generates. The app isn't released: `just run mac <repository>` builds and runs it. [#86](https://github.com/garthdw/poorgit/issues/86) tracks its decisions and what is left.
+The macOS app in `apps/mac` is a SwiftUI frontend of [the core](core.md). `poorgit-ffi` is the bridge between them, with bindings that [UniFFI](https://mozilla.github.io/uniffi-rs/) generates. The app isn't released: `just run mac <repository>` builds and runs it. [#86](https://github.com/garthdw/poorgit/issues/86) tracks its decisions and what is left.
 
 ## The parts
 
 | Part | Holds |
 | --- | --- |
 | `crates/poorgit-ffi` | `CoreSession`, which opens a repository and takes each `FfiCommand`. It answers through a `SessionListener` with an `FfiEvent`. |
-| `swift/Sources/PoorgitBindings`, `swift/Sources/PoorgitFFI` | The generated bindings, which aren't checked in. `swift/build.sh` writes them. |
-| `swift/Sources/PoorgitApp` | The views, and `PoorgitModel`, the state of one repository. Opening another makes a new model. |
+| `apps/mac/Sources/PoorgitBindings`, `apps/mac/Sources/PoorgitFFI` | The generated bindings, which aren't checked in. `apps/mac/build.sh` writes them. |
+| `apps/mac/Sources/PoorgitApp` | The views, and `PoorgitModel`, the state of one repository. Opening another makes a new model. |
 
 [Testing](../testing.md#try-the-desktop-app) covers its tests, and how to drive the app without taking the focus.
 

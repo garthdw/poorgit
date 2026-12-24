@@ -5,7 +5,7 @@ import PackageDescription
 /// Where `cargo build -p poorgit-ffi` puts the library, found at link time and at run time.
 let ffiLibraryDir = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
-    .appendingPathComponent("../target/debug")
+    .appendingPathComponent("../../target/debug")
     .standardizedFileURL.path
 
 let package = Package(

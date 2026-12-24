@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "crates/poorgit",
+    "apps/poorgit",
     "crates/poorgit-agents",
     "crates/poorgit-claude",
     "crates/poorgit-config",

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds poorgit-ffi, its Swift bindings and the Swift package. `swift/build.sh test` runs the
+# Builds poorgit-ffi, its Swift bindings and the Swift package. `apps/mac/build.sh test` runs the
 # package's tests too.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SWIFT_DIR="$ROOT/swift"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+SWIFT_DIR="$ROOT/apps/mac"
 TARGET_DIR="$ROOT/target/debug"
 FFI_OUT="$SWIFT_DIR/Sources/PoorgitFFI"
 SWIFT_GEN="$SWIFT_DIR/Sources/PoorgitBindings"
