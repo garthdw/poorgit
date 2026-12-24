@@ -5,7 +5,7 @@ use gix::ObjectId;
 use gix::bstr::ByteSlice as _;
 
 use crate::commit_files::Written;
-use crate::{DiscardLoss, GitCommand, LockRecovery, Reconcile, Repo};
+use crate::{DiscardLoss, GitCommand, LockRecovery, Repo};
 
 /// How a merge goes, as lazygit's `MergeVariant`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,60 +149,6 @@ impl Repo {
         }
     }
 
-    /// What pulling what `fetch_to_pull_command` has fetched into `branch`, the checked-out one,
-    /// would lose for good of the ignored files in the way. Nothing where git would first ask how
-    /// to reconcile the two.
-    pub fn pull_losses(
-        &self,
-        branch: &str,
-        reconcile: Option<Reconcile>,
-    ) -> Result<Vec<DiscardLoss>> {
-        let mut losses = Vec::new();
-        for tip in self.fetched_to_merge()? {
-            let is_ahead = match self.head_id()? {
-                Some(head) if self.repo.is_ancestor(tip, head)? => continue,
-                Some(head) => self.repo.is_ancestor(head, tip)?,
-                None => true,
-            };
-            losses.extend(
-                match reconcile.or_else(|| self.configured_reconcile(branch)) {
-                    _ if is_ahead => self.losses_merging(tip)?,
-                    Some(Reconcile::Merge) => self.losses_merging(tip)?,
-                    Some(Reconcile::Rebase) => self.losses_rebasing(&tip.to_string())?,
-                    None => Vec::new(),
-                },
-            );
-        }
-        Ok(losses)
-    }
-
-    /// The commits that the last fetch left for a pull to merge.
-    fn fetched_to_merge(&self) -> Result<Vec<ObjectId>> {
-        let path = self.repo.git_dir().join("FETCH_HEAD");
-        let fetched =
-            std::fs::read(&path).with_context(|| format!("couldn't read {}", path.display()))?;
-        fetched
-            .lines()
-            .filter_map(|line| line.split_once_str("\t"))
-            .filter(|(_, rest)| !rest.starts_with(b"not-for-merge"))
-            .map(|(id, _)| Ok(ObjectId::from_hex(id)?))
-            .collect()
-    }
-
-    /// How git's config says to pull into `branch` once it has diverged, if it does.
-    fn configured_reconcile(&self, branch: &str) -> Option<Reconcile> {
-        let config = self.repo.config_snapshot();
-        let branch_rebase = format!("branch.{branch}.rebase");
-        [branch_rebase.as_str(), "pull.rebase"]
-            .into_iter()
-            .find_map(|key| config.string(key))
-            .map(|value| match value.as_slice() {
-                b"false" | b"no" | b"off" | b"0" => Reconcile::Merge,
-                _ => Reconcile::Rebase,
-            })
-            .or_else(|| config.string("pull.ff").map(|_| Reconcile::Merge))
-    }
-
     /// What cherry-picking `hashes` would lose for good, as `merge_losses`.
     pub fn cherry_pick_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
         self.losses_replaying(hashes, false)
@@ -268,7 +214,7 @@ impl Repo {
 mod tests {
     use super::*;
     use crate::test_support::{ISOLATED, git};
-    use crate::{Diverged, Operation, OperationStep, Ran};
+    use crate::{Diverged, Operation, OperationStep, Ran, Reconcile};
     use pretty_assertions::assert_eq;
 
     fn run(repo: &Repo, mut command: GitCommand) -> Result<Ran> {

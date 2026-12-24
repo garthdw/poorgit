@@ -2458,8 +2458,7 @@ mod tests {
             [Effect::Core(Command::Change(Change::Sync(SyncOp::Pull {
                 branch: "main".into(),
                 upstream: None,
-                reconcile: None,
-                accepted: Vec::new(),
+                reconcile: None
             })))]
         );
     }

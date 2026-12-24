@@ -2403,7 +2403,6 @@ mod tests {
             branch: branch.into(),
             upstream: None,
             reconcile: None,
-            accepted: Vec::new(),
         }))
     }
 
