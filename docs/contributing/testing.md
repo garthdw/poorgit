@@ -15,7 +15,7 @@ CI runs only on Linux, because GitHub rarely has a Mac free. A pre-push hook run
 
 | Check | Runs | When a push changes |
 |-------|------|---------------------|
-| `just check` | Formatting, Clippy and the Rust tests | Anything but the docs and `apps/mac` |
+| `just check` | Formatting, Clippy, also for Windows, and the Rust tests | Anything but the docs and `apps/mac` |
 | `just check mac`, on a Mac | The desktop app's build and the tests of its bindings | Anything but the docs and the TUI's crates |
 
 The first `cargo build`, `cargo test` or `cargo clippy` in a clone turns the hook on, by setting `core.hooksPath`. It leaves a `core.hooksPath` of your own alone. To turn the hook off, set `core.hooksPath` to another folder. To skip it once, run `git push --no-verify`.
@@ -23,6 +23,14 @@ The first `cargo build`, `cargo test` or `cargo clippy` in a clone turns the hoo
 The hook doesn't repeat a check that already passed on the same files, so run the two commands before you commit and the push is immediate. A plain `cargo test` doesn't count, because only the two commands record what passed.
 
 `scripts/changed` lists the paths that each check skips. CI's two jobs use the same lists. Its `swift-bindings` job builds and tests the bindings on Linux, but not the app, because Linux has no SwiftUI.
+
+## Check the Windows build
+
+Clippy checks that poorgit compiles for Windows, from any system. It doesn't cover the tests, many of which need Unix. To build `poorgit.exe` without Windows, install [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild), whose zig is the linker:
+
+```sh
+cargo zigbuild --bin poorgit --target x86_64-pc-windows-gnu
+```
 
 ## Choose a test
 

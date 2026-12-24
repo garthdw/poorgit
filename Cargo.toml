@@ -63,6 +63,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 pretty_assertions = "1.4.1"
 regex = "1.13.2"
 ratatui = "0.30.2"
+same-file = "1.0.6"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.1.0"

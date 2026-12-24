@@ -3136,6 +3136,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "pretty_assertions",
+ "same-file",
  "tempfile",
 ]
 

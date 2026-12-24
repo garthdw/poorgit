@@ -2,7 +2,7 @@
 //! don't have to ask which one it is.
 
 use std::ffi::OsStr;
-use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _, PermissionsExt as _};
+use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod git;
 pub mod pty;
 pub mod shell;
+pub mod socket;
 
 /// What git has commands it runs, such as an alias or a hook, take for the repository to use.
 const INHERITED_REPOSITORY: [&str; 10] = [
@@ -37,20 +38,67 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 }
 
 /// Whether `path` is a file that can be run.
+#[cfg(unix)]
 pub fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
     path.metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+/// Whether `path` is a file, as Windows has no permission to run one.
+#[cfg(windows)]
+pub fn is_executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// The path of the file that `parent` has as `name`, spelled as it is on disk: a file system may
 /// ignore case, or how a letter's accents are encoded. A link isn't followed.
 pub fn spelled_on_disk(parent: &Path, name: &OsStr) -> Option<PathBuf> {
-    let found = parent.join(name).symlink_metadata().ok()?;
+    let found = file_id(&parent.join(name))?;
     let entries = std::fs::read_dir(parent).ok()?.filter_map(Result::ok);
     // Hard links are the same file too.
-    let same = entries.filter(|entry| entry.ino() == found.ino());
+    let same = entries.filter(|entry| entry_id(entry).as_ref() == Some(&found));
     same.max_by_key(|entry| entry.file_name() == name)
         .map(|entry| entry.path())
+}
+
+/// What tells the file at `path` from the others in its directory. A link isn't followed.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    Some(path.symlink_metadata().ok()?.ino())
+}
+
+#[cfg(unix)]
+fn entry_id(entry: &DirEntry) -> Option<u64> {
+    use std::os::unix::fs::DirEntryExt as _;
+
+    Some(entry.ino())
+}
+
+/// What tells the file at `path` from others, while this is held. A link isn't followed.
+#[cfg(windows)]
+fn file_id(path: &Path) -> Option<same_file::Handle> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    /// Without it, a directory can't be opened.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    let file = std::fs::OpenOptions::new()
+        // Enough to ask for the ID, and allowed on a file that can't be read.
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    same_file::Handle::from_file(file).ok()
+}
+
+#[cfg(windows)]
+fn entry_id(entry: &DirEntry) -> Option<same_file::Handle> {
+    file_id(&entry.path())
 }
 
 /// The first file called `program` in the directories of `PATH`.

@@ -5,10 +5,7 @@
 
 use std::{
     env, fs,
-    io::Write as _,
-    os::unix::{fs::FileTypeExt as _, net::UnixStream},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -17,8 +14,13 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 const PEER_PROTOCOL: u32 = 1;
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const ENVELOPE: &str = "cross-session-message";
+
+/// How bytes get to a session's inbox, which differs between systems.
+pub trait Transport {
+    /// Writes all of `message` to `inbox`, the path that the session gives for it.
+    fn send(&self, inbox: &Path, message: &[u8]) -> Result<()>;
+}
 
 /// A running session, as it registers itself in `sessions/<pid>.json`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -83,34 +85,29 @@ impl Registry {
             .with_context(|| format!("no Claude Code session has registered as process {pid}"))
     }
 
-    /// Puts `text` in the session's inbox, as a message from `sender`, and returns the message's ID.
+    /// Puts `text` in the session's inbox over `transport`, as a message from `sender`, and returns
+    /// the message's ID.
     ///
     /// Success doesn't mean that Claude reads it: the session may still hold or drop the message,
     /// and only tells senders that have an inbox of their own.
-    pub fn send(&self, session: &Session, sender: &str, text: &str) -> Result<Uuid> {
+    pub fn send(
+        &self,
+        transport: &impl Transport,
+        session: &Session,
+        sender: &str,
+        text: &str,
+    ) -> Result<Uuid> {
         ensure!(
             session.peer_protocol == Some(PEER_PROTOCOL),
             "the session speaks version {:?} of the messaging protocol, not {PEER_PROTOCOL}",
             session.peer_protocol
         );
-        let socket = session
+        let inbox = session
             .messaging_socket_path
             .as_deref()
             .context("the session has no inbox")?;
         let content = envelope(sender, text)?;
-        let key = self.key(session, socket)?;
-
-        ensure!(
-            fs::symlink_metadata(socket)
-                .with_context(|| format!("finding the inbox {}", socket.display()))?
-                .file_type()
-                .is_socket(),
-            "{} is not a socket",
-            socket.display()
-        );
-        let mut stream = UnixStream::connect(socket)
-            .with_context(|| format!("connecting to {}", socket.display()))?;
-        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        let key = self.key(session, inbox)?;
 
         let msg_id = Uuid::new_v4();
         let mut lines = Vec::new();
@@ -131,12 +128,14 @@ impl Registry {
             serde_json::to_writer(&mut lines, &frame)?;
             lines.push(b'\n');
         }
-        stream.write_all(&lines).context("sending the message")?;
+        transport
+            .send(inbox, &lines)
+            .context("sending the message")?;
         Ok(msg_id)
     }
 
-    fn key(&self, session: &Session, socket: &Path) -> Result<Key> {
-        let digest: String = Sha256::digest(socket.as_os_str().as_encoded_bytes())
+    fn key(&self, session: &Session, inbox: &Path) -> Result<Key> {
+        let digest: String = Sha256::digest(inbox.as_os_str().as_encoded_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -170,7 +169,7 @@ fn envelope(sender: &str, text: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Read as _, os::unix::net::UnixListener};
+    use std::cell::RefCell;
 
     use pretty_assertions::assert_eq;
     use serde_json::{Value, json};
@@ -184,7 +183,16 @@ mod tests {
     struct Inbox {
         _dir: TempDir,
         registry: Registry,
-        listener: UnixListener,
+        path: PathBuf,
+        received: RefCell<Vec<u8>>,
+    }
+
+    impl Transport for Inbox {
+        fn send(&self, inbox: &Path, message: &[u8]) -> Result<()> {
+            assert_eq!(inbox, self.path);
+            self.received.borrow_mut().extend_from_slice(message);
+            Ok(())
+        }
     }
 
     impl Inbox {
@@ -217,13 +225,15 @@ mod tests {
                 registry: Registry {
                     dir: dir.path().to_owned(),
                 },
-                listener: UnixListener::bind(socket)?,
+                path: socket,
+                received: RefCell::default(),
                 _dir: dir,
             })
         }
 
         fn send(&self, sender: &str, text: &str) -> Result<Uuid> {
-            self.registry.send(&self.registry.session(7)?, sender, text)
+            self.registry
+                .send(self, &self.registry.session(7)?, sender, text)
         }
     }
 
@@ -232,8 +242,7 @@ mod tests {
         let inbox = Inbox::new(1, STARTED)?;
         let msg_id = inbox.send("poorgit", "one \"quoted\"\n<two> & é")?;
 
-        let mut received = String::new();
-        inbox.listener.accept()?.0.read_to_string(&mut received)?;
+        let received = String::from_utf8(inbox.received.take())?;
         let frames = received
             .lines()
             .map(serde_json::from_str)

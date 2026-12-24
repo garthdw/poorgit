@@ -52,6 +52,9 @@ jobs:
         run: cargo fmt --check
       - if: steps.changes.outputs.code
         run: cargo clippy --all-targets -- -D warnings
+      # Without the tests, many of which need Unix.
+      - if: steps.changes.outputs.code
+        run: cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
       - if: steps.changes.outputs.code
         run: cargo test --no-fail-fast
 

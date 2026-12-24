@@ -20,6 +20,8 @@ case $1 in
   rust)
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
+    # Without the tests, many of which need Unix.
+    cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
     cargo test --no-fail-fast
     ;;
   swift) apps/mac/build.sh test ;;

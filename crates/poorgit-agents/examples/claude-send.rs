@@ -1,12 +1,13 @@
 //! Sends a running Claude Code session a message. `claude agents --json` lists their PIDs.
 //!
 //! ```sh
-//! cargo run -p poorgit-claude --example claude-send -- PID 'a message'
+//! cargo run -p poorgit-agents --example claude-send -- PID 'a message'
 //! ```
 
 use std::env;
 
 use anyhow::{Context as _, Result, bail};
+use poorgit_agents::LocalSocket;
 use poorgit_claude::Registry;
 
 fn main() -> Result<()> {
@@ -18,7 +19,7 @@ fn main() -> Result<()> {
         .parse()
         .context("the first argument is a session's PID")?;
     let registry = Registry::open()?;
-    let sent = registry.send(&registry.session(pid)?, "poorgit", text)?;
+    let sent = registry.send(&LocalSocket, &registry.session(pid)?, "poorgit", text)?;
     println!("sent {sent}");
     Ok(())
 }

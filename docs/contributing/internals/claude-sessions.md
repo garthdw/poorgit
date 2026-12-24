@@ -11,7 +11,7 @@ weight: 150
 
 ```sh
 claude agents --json
-cargo run -p poorgit-claude --example claude-send -- PID 'a message'
+cargo run -p poorgit-agents --example claude-send -- PID 'a message'
 ```
 
 Claude Code doesn't document the protocol, and any release may change it. This page describes what version 2.1.346 does on macOS.
@@ -28,6 +28,8 @@ Each session registers itself in `~/.claude/sessions`, or in `sessions` under `$
 Both files have the `procStart` of their process. `send` refuses a key whose `procStart` differs, because it belongs to an earlier process with the same ID. It also refuses any `peerProtocol` other than 1.
 
 ## Sending a message
+
+`poorgit-claude` writes the message, and leaves how it gets to the inbox to a `Transport`. `poorgit-agents` gives it one that uses `poorgit_platform::socket`.
 
 The inbox is a Unix socket that takes one JSON object per line. The first authenticates, and the second is the message:
 
