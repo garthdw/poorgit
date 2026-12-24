@@ -11,7 +11,7 @@ Run everything with `cargo test`. The tests make their own repositories in tempo
 
 ## Checks before a push
 
-CI runs only on Linux, because GitHub rarely has a Mac free. A pre-push hook runs the checks on your machine instead, and stops the push if one fails:
+CI doesn't run on macOS, because GitHub rarely has a Mac free. A pre-push hook runs the checks on your machine instead, and stops the push if one fails:
 
 | Check | Runs | When a push changes |
 |-------|------|---------------------|
@@ -22,11 +22,11 @@ The first `cargo build`, `cargo test` or `cargo clippy` in a clone turns the hoo
 
 The hook doesn't repeat a check that already passed on the same files, so run the two commands before you commit and the push is immediate. A plain `cargo test` doesn't count, because only the two commands record what passed.
 
-`scripts/changed` lists the paths that each check skips. CI's two jobs use the same lists. Its `swift-bindings` job builds and tests the bindings on Linux, but not the app, because Linux has no SwiftUI.
+`scripts/changed` lists the paths that each check skips. CI's jobs use the same lists. Its `swift-bindings` job builds and tests the bindings on Linux, but not the app, because Linux has no SwiftUI.
 
 ## Check the Windows build
 
-Clippy checks that poorgit compiles for Windows, from any system. It doesn't cover the tests, many of which need Unix. To build `poorgit.exe` without Windows, install [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild), whose zig is the linker:
+Clippy checks that poorgit compiles for Windows, from any system. It doesn't cover the tests, many of which need Unix. CI's `windows` job also builds poorgit with MSVC on Windows, and starts it with `--version`. To build `poorgit.exe` without Windows, install [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild), whose zig is the linker:
 
 ```sh
 cargo zigbuild --bin poorgit --target x86_64-pc-windows-gnu
