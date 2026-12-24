@@ -24,4 +24,6 @@ A confirmation or prompt that answers a key directly may be shown without `App::
 - `text_field`: a line or box of text to type.
 - `frame` and `scrolling_text`: the border, with its title, footer and scrollbar, and text to read. Panels use them too.
 
+The side panels have two of their own: `panel_list`, a list with its count, scrollbar and search matches, and `tree_row`, a row of a file tree.
+
 `Popups` keeps the popup in use and those that wait. Each has the number of the question it asks, if it answers an `Asked` ([changes](core.md#changes)): the first popup shown or made to wait while the event is handled takes it. Once no popup has the number, `App::answer_questions` answers the question.

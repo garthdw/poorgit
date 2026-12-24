@@ -1,12 +1,17 @@
 //! The border of a panel or popup, and what is drawn on it.
 
+use std::ops::Range;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
 
 use crate::layout::inner;
+use crate::theme::Palette;
 
 /// Clears `area` and draws a popup's border and title there.
 pub fn draw_popup_frame(
@@ -114,6 +119,66 @@ pub fn draw_scrollbar(frame: &mut Frame, area: Rect, content: usize, offset: usi
 pub fn highlight_row(frame: &mut Frame, area: Rect, row: usize, style: Style) {
     if let Some(line) = area.rows().nth(row) {
         frame.buffer_mut().set_style(line, style);
+    }
+}
+
+pub fn panel_block(border: Style, height: u16) -> Block<'static> {
+    // A squashed panel is only its title row, drawn as gocui draws a frame with no inside.
+    let block = if height == 1 {
+        Block::new()
+            .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)
+            .border_set(border::Set {
+                top_left: "╶",
+                top_right: "╴",
+                ..border::ROUNDED
+            })
+    } else {
+        Block::bordered().border_type(BorderType::Rounded)
+    };
+    block.border_style(border)
+}
+
+/// Highlights the `marks` in `text`, which `area` shows from column `left`: what was found, in
+/// order, and whether it is current. They are drawn over the selection, as the match gone to is
+/// selected.
+pub fn highlight_matches(
+    frame: &mut Frame,
+    palette: Palette,
+    area: Rect,
+    left: usize,
+    text: &str,
+    marks: impl Iterator<Item = (Range<usize>, bool)>,
+) {
+    let width = |range| text.get(range).map_or(0, str::width);
+    let right = left + usize::from(area.width);
+    // Where the last match ends, and on which column: a line can have thousands.
+    let (mut measured, mut column) = (0, 0);
+    for (found, is_current) in marks {
+        let start = column + width(measured..found.start);
+        if start >= right {
+            break;
+        }
+        measured = found.end;
+        column = start + width(found);
+        let columns = start.max(left)..column.min(right);
+        if columns.is_empty() {
+            continue;
+        }
+        let color = if is_current {
+            palette.cyan
+        } else {
+            palette.yellow
+        };
+        if let (Ok(x), Ok(width)) = (
+            u16::try_from(columns.start - left),
+            u16::try_from(columns.len()),
+        ) {
+            let cells = Rect::new(area.x + x, area.y, width, 1);
+            let style = Style::new().fg(Color::Black).bg(color);
+            frame
+                .buffer_mut()
+                .set_style(cells, style.remove_modifier(Modifier::REVERSED));
+        }
     }
 }
 
