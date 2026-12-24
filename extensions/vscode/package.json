@@ -1,0 +1,85 @@
+{
+  "name": "poorgit",
+  "displayName": "poorgit",
+  "description": "Review pull requests by meaning, with poorgit's diffs",
+  "version": "0.0.1",
+  "private": true,
+  "publisher": "garthdw",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/garthdw/poorgit",
+    "directory": "extensions/vscode"
+  },
+  "engines": {
+    "vscode": "^1.150.0"
+  },
+  "categories": [
+    "SCM Providers"
+  ],
+  "main": "./out/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "A repository's configuration can run commands."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "views": {
+      "scm": [
+        {
+          "id": "poorgit.pullRequests",
+          "name": "Pull Requests (poorgit)",
+          "icon": "$(git-pull-request)"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "poorgit.refresh",
+        "title": "Refresh Pull Requests",
+        "category": "poorgit",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "poorgit.refresh",
+          "when": "view == poorgit.pullRequests",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "poorgit",
+      "properties": {
+        "poorgit.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The `poorgit-json` to run. Empty for the debug build of the checkout that the extension runs from."
+        },
+        "poorgit.diffColumns": {
+          "type": "integer",
+          "default": 120,
+          "minimum": 20,
+          "maximum": 1000,
+          "description": "How many columns wide diffs are laid out. An extension isn't told how wide the editor is."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/vscode": "^1.150.0",
+    "typescript": "^7.1.2"
+  }
+}

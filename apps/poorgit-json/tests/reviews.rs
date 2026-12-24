@@ -1,0 +1,211 @@
+use std::io::{BufRead as _, BufReader, Lines, Write as _};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use anyhow::{Context as _, Result};
+use poorgit_git::test_support::{ISOLATED, git, write_executable};
+use pretty_assertions::assert_eq;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+struct Server {
+    process: Child,
+    stdin: ChildStdin,
+    stdout: Lines<BufReader<ChildStdout>>,
+}
+
+impl Server {
+    /// Starts it with none of the user's config, and the `gh` in `dir`.
+    fn start(dir: &Path) -> Result<Self> {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_poorgit-json"))
+            .envs(ISOLATED)
+            .env("XDG_CONFIG_HOME", dir)
+            .env("GH_PATH", dir.join("gh"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(Self {
+            stdin: process.stdin.take().context("no stdin")?,
+            stdout: BufReader::new(process.stdout.take().context("no stdout")?).lines(),
+            process,
+        })
+    }
+
+    fn send(&mut self, line: &str) -> Result<()> {
+        Ok(writeln!(self.stdin, "{line}")?)
+    }
+
+    fn receive(&mut self) -> Result<Value> {
+        let line = self.stdout.next().context("it stopped")??;
+        Ok(serde_json::from_str(&line)?)
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.send(&json!({ "id": 1, "method": method, "params": params }).to_string())?;
+        self.receive()
+    }
+
+    fn initialize(&mut self, repository: &Path) -> Result<Value> {
+        let options = json!({ "protocolVersion": 1, "repository": repository, "isDark": true });
+        self.call("initialize", options)
+    }
+}
+
+/// A repository with pull request #7, which changes the second line of `file` and has a thread on
+/// it, and an outdated one. `gh` knows of it.
+fn reviewed() -> Result<TempDir> {
+    let dir = tempfile::tempdir()?;
+    let repository = dir.path().join("repository");
+    std::fs::create_dir(&repository)?;
+    git(&repository, &["init", "-q", "-b", "main"])?;
+    git(
+        &repository,
+        &["remote", "add", "origin", "git@github.com:me/repo.git"],
+    )?;
+    for content in ["one\ntwo\nthree\n", "one\n2\nthree\n"] {
+        std::fs::write(repository.join("file"), content)?;
+        git(&repository, &["add", "file"])?;
+        git(&repository, &["commit", "-q", "-m", "change"])?;
+    }
+    let base = git(&repository, &["rev-parse", "HEAD~1"])?;
+    let head = git(&repository, &["rev-parse", "HEAD"])?;
+    let (base, head) = (base.trim(), head.trim());
+    let thread = |id: &str, line: Option<u32>| {
+        json!({
+            "id": id, "path": "file", "line": line, "startLine": null, "diffSide": "RIGHT",
+            "startDiffSide": null, "subjectType": "LINE", "isResolved": false,
+            "originalLine": 2, "originalStartLine": null,
+            "first": { "nodes": [{ "diffHunk": "@@ -1,3 +1,3 @@" }] },
+            "comments": { "nodes": [{
+                "id": "C", "author": { "login": "you" }, "createdAt": "1970-01-01T00:01:00Z",
+                "body": "Why?", "state": "SUBMITTED"
+            }] }
+        })
+    };
+    let threads = json!({ "data": { "node": {
+        "headRefOid": head,
+        "reviewThreads": { "nodes": [thread("on", Some(2)), thread("outdated", None)] },
+        "comments": { "nodes": [] },
+        "reviews": { "nodes": [{
+            "author": null, "createdAt": "1970-01-01T00:02:00Z", "body": "Good", "state": "APPROVED"
+        }] }
+    } } });
+    let pull_requests = json!({ "data": { "repository": { "pullRequests": { "nodes": [{
+        "id": "PR", "number": 7, "title": "Count", "headRefName": "topic", "state": "OPEN",
+        "isDraft": true, "url": "https://github.com/me/repo/pull/7", "headRef": null,
+        "headRepositoryOwner": { "login": "me" }, "body": "Uses digits.", "baseRefName": "main",
+        "baseRefOid": base, "headRefOid": head, "author": { "login": "me" },
+        "mergeable": "MERGEABLE", "autoMergeRequest": null, "reviews": { "nodes": [] }
+    }] } } } });
+    let script = format!(
+        "#!/bin/sh
+case \"$*\" in
+  *reviewThreads*) echo '{threads}' ;;
+  *) echo '{pull_requests}' ;;
+esac"
+    );
+    write_executable(&dir.path().join("gh"), &script)?;
+    Ok(dir)
+}
+
+#[test]
+fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()> {
+    let dir = reviewed()?;
+    let mut server = Server::start(dir.path())?;
+    let repository = dir.path().join("repository");
+    assert_eq!(
+        server.initialize(&repository)?,
+        json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1 } })
+    );
+    assert_eq!(
+        server.call("pullRequests", Value::Null)?["result"],
+        json!([{
+            "number": 7, "title": "Count", "author": "me", "body": "Uses digits.",
+            "headBranch": "topic", "baseBranch": "main",
+            "url": "https://github.com/me/repo/pull/7", "isDraft": true, "checks": null
+        }])
+    );
+
+    let opened = server.call("openPullRequest", json!({ "number": 7 }))?;
+    let comment = json!({ "author": "you", "created": 60, "body": "Why?" });
+    assert_eq!(
+        opened["result"],
+        json!({
+            "files": [{ "path": "file", "previousPath": null, "status": "M" }],
+            "threads": [
+                {
+                    "id": "on", "path": "file", "place": "file R2", "state": "open",
+                    "isOutdated": false, "comments": [comment]
+                },
+                {
+                    "id": "outdated", "path": "file", "place": "file R2", "state": "open",
+                    "isOutdated": true, "comments": [comment]
+                }
+            ],
+            "remarks": [{ "author": "", "created": 120, "body": "Good", "kind": "approved" }]
+        })
+    );
+
+    let params = json!({ "pullRequest": 7, "path": "file", "columns": 80 });
+    let diff = server.call("diff", params)?;
+    let rows = diff["result"]["rows"].as_array().context("no rows")?;
+    let text = |row: &Value| -> String {
+        let spans = row["spans"].as_array().into_iter().flatten();
+        spans.filter_map(|span| span["text"].as_str()).collect()
+    };
+    let added = rows.iter().position(|row| text(row) == "+2");
+    let added = added.context("the added line isn't shown")?;
+    assert_eq!(rows[added]["spans"][0]["foreground"], json!(2), "green");
+    assert_eq!(
+        diff["result"]["threads"],
+        json!([{ "thread": "on", "firstRow": added, "lastRow": added }])
+    );
+    Ok(())
+}
+
+#[test]
+fn answers_what_it_cant_do_with_an_error() -> Result<()> {
+    let dir = reviewed()?;
+    let mut server = Server::start(dir.path())?;
+    let error = |reply: Value| reply["error"]["message"].as_str().map(str::to_owned);
+
+    server.send("{")?;
+    let reply = server.receive()?;
+    assert_eq!(reply["id"], Value::Null);
+    assert!(error(reply).is_some_and(|error| error.starts_with("not JSON")));
+    let reply = server.call("merge", Value::Null)?;
+    assert_eq!(reply["id"], 1);
+    assert!(error(reply).is_some_and(|error| error.contains("unknown variant `merge`")));
+    let reply = server.call("pullRequests", Value::Null)?;
+    assert_eq!(error(reply).as_deref(), Some("Send `initialize` first"));
+    let options = json!({ "protocolVersion": 0, "repository": dir.path(), "isDark": true });
+    let reply = server.call("initialize", options)?;
+    assert!(error(reply).is_some_and(|error| error.contains("version 1 of the protocol, not 0")));
+
+    server.initialize(&dir.path().join("repository"))?;
+    let reply = server.call("openPullRequest", json!({ "number": 7 }))?;
+    assert_eq!(
+        error(reply).as_deref(),
+        Some("The pull requests haven't been listed yet")
+    );
+    server.call("pullRequests", Value::Null)?;
+    let reply = server.call("openPullRequest", json!({ "number": 8 }))?;
+    assert_eq!(error(reply).as_deref(), Some("Pull request #8 isn't open"));
+    let params = json!({ "pullRequest": 7, "path": "file", "columns": 80 });
+    let reply = server.call("diff", params)?;
+    assert_eq!(
+        error(reply).as_deref(),
+        Some("Pull request #7 hasn't been opened")
+    );
+    Ok(())
+}
+
+#[test]
+fn stops_when_the_frontend_goes() -> Result<()> {
+    let dir = reviewed()?;
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&dir.path().join("repository"))?;
+    drop(server.stdin);
+    assert!(server.process.wait()?.success());
+    Ok(())
+}

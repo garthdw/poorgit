@@ -11,6 +11,7 @@ These notes are for people who change poorgit. They record why each area works a
 
 - [The core](core.md): sessions, their commands and events, and their timers.
 - [The desktop app](desktop-app.md): the macOS app, and its bridge to the core.
+- [The JSON CLI and the VS Code extension](json-cli.md): the core for frontends that aren't written in Rust.
 - [Diff renderers](diff-renderers.md): probing renderers, wrapping their rows, and staging entities.
 - [The files panel](files.md): staging, stashing and discarding.
 - [Interactive rebase](rebase.md): poorgit as git's sequence editor.

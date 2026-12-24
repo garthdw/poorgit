@@ -26,7 +26,7 @@ build *args:
         cargo build "$@"
     fi
 
-# Run poorgit, or the desktop app with `mac` first, such as `just run <repository>` or `just run mac <repository>`
+# Run poorgit, the desktop app with `mac` first, or VS Code with the extension with `vscode`, such as `just run mac <repository>`
 run *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -34,6 +34,12 @@ run *args:
         shift
         apps/mac/build.sh
         swift run --package-path apps/mac PoorgitApp "$@"
+    elif [ "${1:-}" = vscode ]; then
+        shift
+        cargo build -p poorgit-json
+        pnpm --dir extensions/vscode install --frozen-lockfile
+        pnpm --dir extensions/vscode build
+        code --new-window --extensionDevelopmentPath="$PWD/extensions/vscode" "${1:-$PWD}"
     else
         cargo run -- "$@"
     fi
