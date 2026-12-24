@@ -47,7 +47,7 @@ pub use conflict_picker::{ConflictPicker, Pick};
 pub use copying::TextToCopy;
 pub use diff_selection::DiffSelection;
 pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
-pub use files_to_open::{FileVersion, OfDiff, edit_command, paths_to_open};
+pub use files_to_open::{FileVersion, OfDiff, edit_command, full_path, paths_to_open};
 pub use poorgit_filetree::{FileTree, Layout, Node, Options as TreeOptions, StatusFilter};
 pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
 pub use protocol::{Cancelled, Change, Command, Event};

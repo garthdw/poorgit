@@ -299,7 +299,12 @@ impl FileLines {
             return Some(String::new());
         }
         let diff: Vec<&str> = diff.lines().collect();
-        let excerpt = patch::Patch::parse(&diff)?.excerpt(|line| match line.kind {
+        let excerpt = patch::Patch::parse(&diff)?.excerpt(|line| self.has(line));
+        Some(excerpt.to_text()).filter(|excerpt| !excerpt.is_empty())
+    }
+
+    fn has(&self, line: &patch::NumberedLine) -> bool {
+        match line.kind {
             patch::LineKind::Added => self.changes.contains(&ChangeLine {
                 line: line.new_line,
                 deleted: false,
@@ -310,9 +315,29 @@ impl FileLines {
             }),
             patch::LineKind::Context => self.context.contains(&line.new_line),
             _ => false,
-        });
-        Some(excerpt.to_text()).filter(|excerpt| !excerpt.is_empty())
+        }
     }
+}
+
+/// The lines of `files` to copy, from the plain diff each comes with: a patch if it is of several
+/// files, of hunks apart or `as_patch`, and otherwise the lines as they are in the file. `None`
+/// when a diff has none of its file's lines, so isn't the one they are of.
+pub fn text_to_copy(files: &[(&FileLines, String)], as_patch: bool) -> Option<String> {
+    let files: Vec<_> = (files.iter())
+        .filter(|(lines, _)| lines.has_lines())
+        .collect();
+    let mut patches = Vec::new();
+    for (lines, diff) in &files {
+        let patch = patch::Patch::parse_text(diff)?.excerpt_with_header(|line| lines.has(line));
+        patches.push(Some(patch).filter(|patch| !patch.is_empty())?);
+    }
+    if let [patch] = patches.as_slice()
+        && !as_patch
+        && let Some(text) = patch.to_plain_text()
+    {
+        return Some(text);
+    }
+    Some(patches.iter().map(patch::Patch::to_text).collect())
 }
 
 /// How to put some change lines of a file into the index, or take them out of it.
@@ -942,6 +967,54 @@ mod tests {
             line("f", Kind::Context { new_line: Some(3) }).change_lines(),
             []
         );
+    }
+
+    #[test]
+    fn copies_lines_as_they_are_in_the_file_or_as_a_patch() {
+        let diff = "\
+diff --git a/f b/f
+--- a/f
++++ b/f
+@@ -1,3 +1,3 @@
+ a
+-b
++B
+ c
+@@ -8 +8,2 @@
+ h
++i
+";
+        let lines = |changes: &[(u32, bool)], context: &[u32]| FileLines {
+            path: "f".into(),
+            changes: (changes.iter())
+                .map(|&(line, deleted)| ChangeLine { line, deleted })
+                .collect(),
+            context: context.to_vec(),
+        };
+        let copy = |files: &[&FileLines], as_patch| {
+            let files: Vec<_> = files.iter().map(|&file| (file, diff.to_owned())).collect();
+            text_to_copy(&files, as_patch)
+        };
+        let added = lines(&[(2, false)], &[3]);
+        assert_eq!(copy(&[&added], false), Some("B\nc\n".into()));
+        let both = lines(&[(2, false), (2, true)], &[]);
+        assert_eq!(copy(&[&both], false), Some("-b\n+B\n".into()));
+
+        let header = "diff --git a/f b/f\n--- a/f\n+++ b/f\n";
+        let patch = format!("{header}@@ -3,1 +2,2 @@\n+B\n c\n");
+        assert_eq!(copy(&[&added], true), Some(patch.clone()));
+        assert_eq!(
+            copy(&[&added, &added], false),
+            Some(patch.repeat(2)),
+            "to tell the files apart"
+        );
+        let apart = lines(&[(2, false), (9, false)], &[]);
+        assert_eq!(
+            copy(&[&apart], false),
+            Some(format!("{header}@@ -2,0 +2 @@\n+B\n@@ -8,0 +9 @@\n+i\n"))
+        );
+        assert_eq!(copy(&[&lines(&[(5, false)], &[])], false), None);
+        assert_eq!(copy(&[&lines(&[], &[])], false), Some(String::new()));
     }
 
     #[test]

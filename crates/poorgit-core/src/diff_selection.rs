@@ -54,12 +54,9 @@ impl DiffSelection {
             }),
             Self::Range {
                 base, last, files, ..
-            } => {
-                let base = base.clone().unwrap_or_else(|| repo.empty_tree());
-                with_diffs(files, |paths| {
-                    repo.range_plain_diffs(&base, last, paths, &options)
-                })
-            }
+            } => with_diffs(files, |paths| {
+                repo.range_plain_diffs(base.as_deref(), last, paths, &options)
+            }),
         }
     }
 }

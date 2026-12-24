@@ -1443,6 +1443,11 @@ impl Repo {
         String::from_utf8(output.stdout).context("can't build a patch from a diff that isn't UTF-8")
     }
 
+    /// The names of the tags at commit `hash`, a line each.
+    pub fn tags_at(&self, hash: &str) -> Result<String> {
+        self.git_line(&["tag", "--points-at", hash])
+    }
+
     /// What `git show` prints of commit `hash`, to copy.
     pub fn shown_commit(&self, hash: &str) -> Result<String> {
         let args = ["show", "--no-color", "--no-ext-diff", hash, "--"];

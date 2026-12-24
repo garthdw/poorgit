@@ -6,6 +6,7 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::Repo;
 use poorgit_git::bstr::BString;
 
+use crate::DiffSelection;
 use crate::files::DiffRange;
 use crate::rebase;
 
@@ -16,8 +17,14 @@ pub enum TextToCopy {
     Patch(CustomPatch),
     /// The message of the commit whose hash this is.
     CommitMessage(String),
+    /// The first paragraph of its message.
+    CommitSubject(String),
     /// Its message below the subject.
     CommitBody(String),
+    /// Its author, as `Name <email>`.
+    CommitAuthor(String),
+    /// The tags at it, a line each.
+    CommitTags(String),
     /// What `git show` prints of it.
     CommitDiff(String),
     /// The changes to tracked files at these paths, or to all of them without any: those staged, or
@@ -30,6 +37,14 @@ pub enum TextToCopy {
     },
     /// The file at `path` as commit `hash` has it.
     FileContent { hash: String, path: BString },
+    /// The lines selected in a diff.
+    DiffLines {
+        /// What is selected above the first file, such as the commit's message.
+        above: String,
+        selection: DiffSelection,
+        /// Whether to copy a patch even of lines that need none.
+        as_patch: bool,
+    },
 }
 
 impl TextToCopy {
@@ -38,13 +53,17 @@ impl TextToCopy {
         match self {
             Self::Patch(_) => "Patch",
             Self::CommitMessage(_) => "Commit message",
+            Self::CommitSubject(_) => "Commit subject",
             Self::CommitBody(_) => "Commit message body",
+            Self::CommitAuthor(_) => "Commit author",
+            Self::CommitTags(_) => "Commit tags",
             Self::CommitDiff(_) => "Commit diff",
             Self::Changes(paths) | Self::CommitFiles { paths, .. } if paths.is_empty() => {
                 "All files diff"
             }
             Self::Changes(_) | Self::CommitFiles { .. } => "File diff",
             Self::FileContent { .. } => "File content",
+            Self::DiffLines { .. } => "Selected diff lines",
         }
     }
 
@@ -53,10 +72,14 @@ impl TextToCopy {
         match self {
             Self::Patch(_) => "Copy patch to clipboard",
             Self::CommitMessage(_) => "Copy commit message to clipboard",
+            Self::CommitSubject(_) => "Copy commit subject to clipboard",
             Self::CommitBody(_) => "Copy commit message body to clipboard",
+            Self::CommitAuthor(_) => "Copy commit author to clipboard",
+            Self::CommitTags(_) => "Copy commit tags to clipboard",
             Self::CommitDiff(_) => "Copy commit diff to clipboard",
             Self::Changes(_) | Self::CommitFiles { .. } => "Copy file diff to clipboard",
             Self::FileContent { .. } => "Copy file content to clipboard",
+            Self::DiffLines { .. } => "Copy selected text to clipboard",
         }
     }
 
@@ -64,6 +87,13 @@ impl TextToCopy {
         let text = match self {
             Self::Patch(patch) => return rebase::patch_text(repo, git, patch, false),
             Self::CommitMessage(hash) => repo.commit_message(hash)?,
+            Self::CommitSubject(hash) => repo.commit_subject(hash)?,
+            Self::CommitAuthor(hash) => repo.commit_author(hash)?,
+            Self::CommitTags(hash) => {
+                let tags = repo.tags_at(hash)?;
+                ensure!(!tags.is_empty(), "Commit has no tags");
+                tags
+            }
             Self::CommitBody(hash) => {
                 let message = repo.commit_message(hash)?;
                 let (_, body) = message.split_once('\n').unwrap_or_default();
@@ -79,6 +109,15 @@ impl TextToCopy {
             Self::FileContent { hash, path } => {
                 String::from_utf8(repo.content_at(hash, path.as_ref())?)
                     .context("Can't copy a file that isn't text")?
+            }
+            Self::DiffLines {
+                above,
+                selection,
+                as_patch,
+            } => {
+                let lines = poorgit_diff::text_to_copy(&selection.diffs(repo, git)?, *as_patch)
+                    .context("The diff has changed since it was shown")?;
+                format!("{above}{lines}")
             }
         };
         ensure!(!text.is_empty(), "Nothing to copy");
@@ -136,6 +175,47 @@ mod tests {
         assert_eq!(
             read(TextToCopy::CommitBody(first.clone())),
             Err("Commit has no message body".into())
+        );
+        assert_eq!(
+            read(TextToCopy::CommitSubject(head.clone())),
+            Ok("subject".into())
+        );
+        let author = git(path, &["show", "-s", "--format=%an <%ae>"])?;
+        assert_eq!(
+            read(TextToCopy::CommitAuthor(head.clone())),
+            Ok(author.trim().into())
+        );
+        assert_eq!(
+            read(TextToCopy::CommitTags(head.clone())),
+            Err("Commit has no tags".into())
+        );
+        git(path, &["tag", "v1"])?;
+        git(path, &["tag", "v2", "-m", "annotated"])?;
+        assert_eq!(
+            read(TextToCopy::CommitTags(head.clone())),
+            Ok("v1\nv2".into())
+        );
+        let lines = |line| TextToCopy::DiffLines {
+            above: String::new(),
+            selection: DiffSelection::Range {
+                name: None,
+                base: None,
+                last: head.clone(),
+                files: vec![poorgit_diff::FileLines {
+                    path: "file1".into(),
+                    changes: vec![poorgit_diff::ChangeLine {
+                        line,
+                        deleted: false,
+                    }],
+                    context: Vec::new(),
+                }],
+            },
+            as_patch: false,
+        };
+        assert_eq!(read(lines(1)), Ok("two\n".into()));
+        assert_eq!(
+            read(lines(7)),
+            Err("The diff has changed since it was shown".into())
         );
         let shown = read(TextToCopy::CommitDiff(head.clone()));
         assert!(shown.is_ok_and(|shown| {
