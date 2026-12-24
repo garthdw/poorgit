@@ -408,7 +408,7 @@ impl App {
 
     /// Steps to the next line or block of the focused pane, or the one before, once the rest of a
     /// block too tall for the pane has been scrolled through.
-    pub(super) fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
+    fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
         let id = self.focused_pane;
         let page = self.page(id);
         let pane = self.pane_mut(id);
@@ -592,7 +592,7 @@ impl App {
 
     /// Offers the `agents`, with none selected that may have nothing to do with the repository:
     /// those come after copying the comment.
-    pub(super) fn open_agents_menu(&mut self, comment: AgentComment, found: Agents) {
+    fn open_agents_menu(&mut self, comment: AgentComment, found: Agents) {
         let item = |agent, section| agent_item(agent, section, comment.clone());
         let mut items: Vec<MenuItem> = (found.in_repository.into_iter())
             .map(|agent| item(agent, "In this repository"))
@@ -932,7 +932,7 @@ impl App {
     }
 
     /// The pane the scroll keys scroll: the focused one, or the upper one shown from a side panel.
-    pub(super) fn scrolled_pane(&self) -> PaneId {
+    fn scrolled_pane(&self) -> PaneId {
         if self.main_focused {
             self.focused_pane
         } else {
@@ -1268,7 +1268,7 @@ impl App {
 
     /// The command that gives the session the diff's context and whitespace settings, for the
     /// patches it builds.
-    pub(super) fn diff_options(&self) -> Effect {
+    fn diff_options(&self) -> Effect {
         Effect::Core(Command::SetDiffOptions {
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
@@ -1602,7 +1602,7 @@ impl App {
     /// The select toggle's hint in the options bar while a diff pane has a selection: what it
     /// does, or where the renderer states entities, which of its three ways the selection is
     /// made.
-    pub fn select_mode_hint(&self) -> Option<&'static str> {
+    fn select_mode_hint(&self) -> Option<&'static str> {
         let pane = self.pane(self.focused_pane);
         let mode = pane.selection.filter(|_| self.main_focused)?.mode;
         Some(match mode {

@@ -781,7 +781,7 @@ impl App {
     }
 
     /// Commits the staged changes as `commit` says.
-    pub(super) fn start_commit(&mut self, commit: Commit) -> Vec<Effect> {
+    fn start_commit(&mut self, commit: Commit) -> Vec<Effect> {
         match commit {
             Commit::Message { skip_hooks } => {
                 let (summary, description) = match &self.preserved_message {
@@ -1184,7 +1184,7 @@ impl App {
     }
 
     /// The selected commit, unless it is an update-ref or exec todo, which has none.
-    pub(super) fn selected_commit(&self) -> Option<&GitCommit> {
+    fn selected_commit(&self) -> Option<&GitCommit> {
         self.commits
             .listed
             .selected()

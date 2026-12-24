@@ -29,7 +29,7 @@ use crate::{branches, reviews, status, view};
 
 impl App {
     /// Whether what has focus is over a pull request to review.
-    pub fn is_reviewing(&self) -> bool {
+    pub(super) fn is_reviewing(&self) -> bool {
         self.view(self.focused).is_of_reviews()
     }
 
@@ -79,7 +79,7 @@ impl App {
     }
 
     /// Loads what the open files of a pull request lack: the files, or which are viewed.
-    pub(super) fn load_review_files(&mut self) -> Vec<Effect> {
+    fn load_review_files(&mut self) -> Vec<Effect> {
         let files = self.reviews.list_files();
         let viewed = self.reviews.load_viewed();
         files.into_iter().chain(viewed).map(Effect::Core).collect()
@@ -175,7 +175,7 @@ impl App {
         self.show_unviewed(next)
     }
 
-    pub(super) fn load_review_threads(&mut self) -> Vec<Effect> {
+    fn load_review_threads(&mut self) -> Vec<Effect> {
         let load = self.reviews.load_threads();
         load.into_iter().map(Effect::Core).collect()
     }
@@ -383,7 +383,7 @@ impl App {
     }
 
     /// Selects item `index` of the comments tab, or the last, and brings it into view.
-    pub(super) fn select_review_item(&mut self, index: usize) {
+    fn select_review_item(&mut self, index: usize) {
         self.reviews.select_item(index);
         let rows = view::review_item_rows(self, self.reviews.item_index());
         let page = self.page(PaneId::Main);
@@ -546,7 +546,7 @@ impl App {
 
     /// Asks which of `merges` to merge `pull_request` by, if there are several, or whether to have
     /// it go into another branch first, if it goes into that of a merged one.
-    pub(super) fn offer_merges(&mut self, pull_request: &Reviewable, merges: Vec<Merge>) {
+    fn offer_merges(&mut self, pull_request: &Reviewable, merges: Vec<Merge>) {
         let base_merged = merges.first().and_then(|merge| merge.base_merged.clone());
         if let [merge] = &merges[..]
             && base_merged.is_none()
@@ -598,7 +598,7 @@ impl App {
     }
 
     /// The first that `merge` merges with `pull_request`, as it was listed, if it is listed.
-    pub(super) fn lowest_merged<'a>(
+    fn lowest_merged<'a>(
         &'a self,
         pull_request: &'a Reviewable,
         merge: &Merge,
@@ -647,11 +647,7 @@ impl App {
         self.open(popup);
     }
 
-    pub(super) fn ask_to_turn_off_auto_merge(
-        &mut self,
-        pull_request: Reviewable,
-        auto_merge: AutoMerge,
-    ) {
+    fn ask_to_turn_off_auto_merge(&mut self, pull_request: Reviewable, auto_merge: AutoMerge) {
         let numbers = listed(&auto_merge.covers);
         let prompt = match &auto_merge.covers[..] {
             [_] => format!("GitHub will no longer merge {numbers} once it is ready."),

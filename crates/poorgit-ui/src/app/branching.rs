@@ -359,7 +359,7 @@ impl App {
     }
 
     /// The page of the pull request that shows the main pane's diff, at its selected line.
-    pub(super) fn pull_request_line_url(&self) -> Option<String> {
+    fn pull_request_line_url(&self) -> Option<String> {
         let diff = self.pull_request_diff()?;
         let pull_request = self.pull_requests.of(diff.branch)?;
         let main = &self.main;
@@ -673,7 +673,7 @@ impl App {
 
     /// The full name of the branch or tag selected, which no other ref can be taken for, and its
     /// short one.
-    pub(super) fn selected_ref(&self) -> Option<(String, String)> {
+    fn selected_ref(&self) -> Option<(String, String)> {
         match self.view(self.focused) {
             View::LocalBranches => self
                 .branches
@@ -1095,7 +1095,7 @@ impl App {
         effects
     }
 
-    pub(super) fn selected_as_upstream(&self) -> Option<NewUpstream> {
+    fn selected_as_upstream(&self) -> Option<NewUpstream> {
         let open = self.remote_branches.as_ref()?;
         Some(NewUpstream {
             remote: open.remote.clone(),

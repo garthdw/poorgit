@@ -376,7 +376,7 @@ impl App {
     }
 
     /// The diff the focused panel's files are of, unless they are the working tree's own.
-    pub(super) fn diff_of_files(&self) -> Option<OfDiff> {
+    fn diff_of_files(&self) -> Option<OfDiff> {
         let commit_files = self
             .commit_files
             .as_ref()
@@ -526,7 +526,7 @@ impl App {
 
     /// Whether the main pane shows the files panel's selected changes, rather than what the
     /// commits panel has selected.
-    pub fn diffs_files(&self) -> bool {
+    pub(super) fn diffs_files(&self) -> bool {
         matches!(self.view(self.focused), View::Status | View::Files)
     }
 

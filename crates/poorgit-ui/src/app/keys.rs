@@ -125,7 +125,7 @@ impl App {
     }
 
     /// What the keybindings menu calls `action` where focus is now.
-    pub fn describe(&self, action: Action) -> Option<&'static str> {
+    pub(super) fn describe(&self, action: Action) -> Option<&'static str> {
         let staged = self.focused_pane == PaneId::Secondary;
         match action {
             Action::Return
@@ -220,7 +220,7 @@ impl App {
     }
 
     /// What escape does in the focused side panel or diff pane, as lazygit's `EscapeDescription`.
-    pub fn escape_hint(&self) -> Option<&'static str> {
+    pub(super) fn escape_hint(&self) -> Option<&'static str> {
         const DISMISS_RANGE: &str = "Dismiss range select";
         if self.main_focused {
             let selection = self.pane(self.focused_pane).selection;
@@ -314,7 +314,7 @@ impl App {
 
     /// Why `action` can't be done to what is selected, which leaves its key out of the options
     /// bar.
-    pub fn refusal(&self, action: Action) -> Option<&'static str> {
+    pub(super) fn refusal(&self, action: Action) -> Option<&'static str> {
         let acts_on_one = matches!(
             action,
             Action::Reword

@@ -241,7 +241,7 @@ impl App {
 
     /// The commit whose diff `pane` shows, which a custom patch can be built from: a commit, a
     /// reflog or stash entry, or one of their files.
-    pub fn patch_source(&self, pane: PaneId) -> Option<PatchSource> {
+    pub(super) fn patch_source(&self, pane: PaneId) -> Option<PatchSource> {
         let view = self.view(self.focused);
         let can_rebase = match view {
             View::Commits => true,
@@ -505,7 +505,7 @@ impl App {
     }
 
     /// Whether `panel` shows a commit's files, opened from its commits.
-    pub fn commit_files_in(&self, panel: Panel) -> bool {
+    pub(super) fn commit_files_in(&self, panel: Panel) -> bool {
         self.commit_files
             .as_ref()
             .is_some_and(|commit_files| commit_files.panel == panel)
