@@ -51,6 +51,14 @@ Run git in a test with `poorgit_git::test_support::git` or `git_command`, which 
 
 Write a script that a test runs as a program, such as a hook or a stand-in for `gh`, with `poorgit_git::test_support::write_executable`. Writing it with `std::fs::write` lets another test's process inherit the open file, so that Linux sometimes refuses to run the script with "Text file busy". A script run as `sh <script>` is only read, so `std::fs::write` is fine there.
 
+### Keep the tests fast
+
+Most of what the tests take is starting git, about 10,000 times for `poorgit-git` alone. macOS starts only so many programs a second, however many threads ask, so running more tests at once doesn't help. Start fewer programs:
+
+- Put cases that leave each other alone in one repository, a directory each, as `repo_with_each` in `discard.rs` does. Discard or stage them one at a time, so that a failure names its case.
+- Where each case needs a repository of its own, and together they take longer than the other tests, run them with `test_support::check_each`.
+- Don't pass git long lists of paths more often than the test needs. On macOS, a program takes about a millisecond longer to start for each KB of its arguments.
+
 ## Record renderers again
 
 After you upgrade semdiff, delta or difftastic:
