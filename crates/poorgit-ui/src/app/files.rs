@@ -854,12 +854,20 @@ impl App {
             ),
             (&universal.open_file, Action::OpenFile, None),
             (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
+        ]);
+        view_keys.extend(self.tree_keys());
+        view_keys.push((&keys.files.fetch, Action::Fetch, None));
+        view_keys
+    }
+
+    /// The keys folding the directories of any tree of files.
+    pub(super) fn tree_keys(&self) -> [ViewKey<'_>; 3] {
+        let keys = &self.config.keybinding;
+        [
             (&keys.files.collapse_all, Action::CollapseAll, None),
             (&keys.files.expand_all, Action::ExpandAll, None),
-            (&universal.go_into, Action::ToggleDirectory, None),
-            (&keys.files.fetch, Action::Fetch, None),
-        ]);
-        view_keys
+            (&keys.universal.go_into, Action::ToggleDirectory, None),
+        ]
     }
 
     pub(super) fn worktrees_keys(&self) -> Vec<ViewKey<'_>> {

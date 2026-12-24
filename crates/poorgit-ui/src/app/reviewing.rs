@@ -914,22 +914,28 @@ impl App {
     }
 
     pub(super) fn pull_requests_keys(&self) -> Vec<ViewKey<'_>> {
-        let keys = &self.config.keybinding;
-        let universal = &keys.universal;
-        vec![
-            (&universal.go_into, Action::Review, Some("Review")),
+        let review = &self.config.keybinding.universal.go_into;
+        let mut view_keys = vec![(review, Action::Review, Some("Review"))];
+        view_keys.extend(self.pull_request_keys());
+        view_keys
+    }
+
+    /// The keys acting on the pull request selected or under review.
+    fn pull_request_keys(&self) -> [ViewKey<'_>; 3] {
+        let keys = &self.config.keybinding.branches;
+        [
             (
-                &keys.branches.submit_review,
+                &keys.submit_review,
                 Action::SubmitReview,
                 Some("Submit review"),
             ),
             (
-                &keys.branches.merge_pull_request,
+                &keys.merge_pull_request,
                 Action::MergePullRequest,
                 Some("Merge"),
             ),
             (
-                &keys.branches.open_pull_request_in_browser,
+                &keys.open_pull_request_in_browser,
                 Action::OpenPullRequest,
                 Some("Open in browser"),
             ),
@@ -939,7 +945,7 @@ impl App {
     pub(super) fn review_files_keys(&self) -> Vec<ViewKey<'_>> {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
-        vec![
+        let mut view_keys = vec![
             (
                 &universal.select,
                 Action::ToggleViewed,
@@ -955,26 +961,11 @@ impl App {
                 Action::ToggleTreeView,
                 self.describe(Action::ToggleTreeView),
             ),
-            (
-                &keys.branches.submit_review,
-                Action::SubmitReview,
-                Some("Submit review"),
-            ),
-            (
-                &keys.branches.merge_pull_request,
-                Action::MergePullRequest,
-                Some("Merge"),
-            ),
-            (
-                &keys.branches.open_pull_request_in_browser,
-                Action::OpenPullRequest,
-                Some("Open in browser"),
-            ),
-            (&universal.return_, Action::CloseFiles, None),
-            (&keys.files.collapse_all, Action::CollapseAll, None),
-            (&keys.files.expand_all, Action::ExpandAll, None),
-            (&universal.go_into, Action::ToggleDirectory, None),
-        ]
+        ];
+        view_keys.extend(self.pull_request_keys());
+        view_keys.push((&universal.return_, Action::CloseFiles, None));
+        view_keys.extend(self.tree_keys());
+        view_keys
     }
 
     /// The keys of `tab`, shown in place of a pull request's diff.
@@ -996,22 +987,8 @@ impl App {
             .chain([
                 (&universal.next_tab, Action::NextTab, Some("Next tab")),
                 (&universal.prev_tab, Action::PrevTab, None),
-                (
-                    &keys.branches.submit_review,
-                    Action::SubmitReview,
-                    Some("Submit review"),
-                ),
-                (
-                    &keys.branches.merge_pull_request,
-                    Action::MergePullRequest,
-                    Some("Merge"),
-                ),
-                (
-                    &keys.branches.open_pull_request_in_browser,
-                    Action::OpenPullRequest,
-                    Some("Open in browser"),
-                ),
             ])
+            .chain(self.pull_request_keys())
             .collect()
     }
 }

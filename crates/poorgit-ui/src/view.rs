@@ -1672,9 +1672,9 @@ fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, pop
 }
 
 /// The keys that do something and what it `does`, for a border, if it has any.
-fn key_hint(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
-    let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
-    (!keys.is_empty()).then(|| format!("{} {does}", keys.join(" or ")))
+fn key_hint(binding: &Keybinding, does: &str) -> Option<String> {
+    binding.first()?;
+    Some(format!("{} {does}", binding.all()))
 }
 
 /// Where `text_box` goes in `area`, with the thread it replies to above it, if there is one and

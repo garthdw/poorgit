@@ -545,7 +545,7 @@ impl App {
     pub(super) fn commit_files_keys(&self) -> Vec<ViewKey<'_>> {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
-        vec![
+        let mut view_keys = vec![
             (
                 &keys.commit_files.checkout_commit_file,
                 Action::CheckoutCommitFile,
@@ -570,11 +570,10 @@ impl App {
             ),
             (&universal.open_file, Action::OpenFile, None),
             (&universal.return_, Action::CloseFiles, None),
-            (&keys.files.collapse_all, Action::CollapseAll, None),
-            (&keys.files.expand_all, Action::ExpandAll, None),
-            (&universal.go_into, Action::ToggleDirectory, None),
-            (&keys.files.toggle_staged_all, Action::TogglePatchAll, None),
-        ]
+        ];
+        view_keys.extend(self.tree_keys());
+        view_keys.push((&keys.files.toggle_staged_all, Action::TogglePatchAll, None));
+        view_keys
     }
 }
 
