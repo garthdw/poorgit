@@ -162,7 +162,7 @@ Dropping a session stops its timers and renders, even one waiting to read more r
 
 ## What can't be done
 
-`rules` says why something can't be done to a commit or a branch, such as squashing a merge or fast-forwarding a branch with no upstream. A frontend asks to leave the action out, or to say why. The functions only look at what a `Snapshot` has, so they can be asked for every frame. `CommitRules` also gives the `RebaseOp` that edits or moves the commits selected (`edit_op`, `move_op`), which is a change to their todos while a rebase is under way. What depends on a frontend's own selection, focus or open tab stays with it (`App::refusal` in the TUI).
+`rules` says why something can't be done to a commit or a branch, such as squashing a merge, moving a custom patch into one or fast-forwarding a branch with no upstream. A frontend asks to leave the action out, or to say why. The functions only look at what a `Snapshot` has, so they can be asked for every frame. `CommitRules` also gives the `RebaseOp` that edits or moves the commits selected (`edit_op`, `move_op`), which is a change to their todos while a rebase is under way. What depends on a frontend's own selection, focus or open tab stays with it (`App::refusal` in the TUI).
 
 ## Pull requests of the branches
 
