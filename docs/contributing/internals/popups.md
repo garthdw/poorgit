@@ -19,7 +19,7 @@ A confirmation or prompt that answers a key directly may be shown without `App::
 
 `src/widgets/` has the parts that popups are built from. A widget takes a theme, keys and its own state, never `App`, and says what a key did (`Outcome`), which `App` acts on:
 
-- `message_box`: a question or an error, which scrolls where it is too long for the screen.
+- `message_box`: a question, with the keys that answer it on its bottom border, or an error. `Confirmed::verb` names what the confirm key does, such as `amend`. It scrolls where it is too long for the screen.
 - `popup_list`: rows to select from. Headings and the like are rows too, so a page is what is on screen, but they can't be selected.
 - `text_field`: a line or box of text to type.
 - `frame` and `scrolling_text`: the border, with its title, footer and scrollbar, and text to read. Panels use them too.

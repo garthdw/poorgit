@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use super::Outcome;
-use super::frame::{draw_popup_frame, draw_scrollbar};
+use super::frame::{draw_list_footer, draw_popup_frame, draw_scrollbar};
 use super::scrolling_text::ScrollingText;
 use crate::keybindings::{Key, UniversalKeys};
 use crate::layout::{popup_of_rows, popup_rows, popup_text_area, popup_text_width};
@@ -16,11 +16,21 @@ use crate::theme::Theme;
 pub struct MessageBox<'a> {
     title: &'a str,
     text: &'a str,
+    footer: String,
 }
 
 impl<'a> MessageBox<'a> {
     pub fn new(title: &'a str, text: &'a str) -> Self {
-        Self { title, text }
+        Self {
+            title,
+            text,
+            footer: String::new(),
+        }
+    }
+
+    /// Draws `footer`, such as the keys that answer it, on the bottom border.
+    pub fn with_footer(self, footer: String) -> Self {
+        Self { footer, ..self }
     }
 
     /// What `key` does, scrolling the popup over `area` from row `offset` of its text.
@@ -48,6 +58,7 @@ impl<'a> MessageBox<'a> {
             .map(|line| Line::styled(line, theme.default_text).into());
         let text = ScrollingText::new(popup_text_area(popup), lines.collect(), offset);
         draw_popup_frame(frame, popup, self.title.to_owned(), theme.active_border);
+        draw_list_footer(frame, popup, &self.footer, theme.active_border);
         draw_scrollbar(frame, popup, rows, text.offset, theme.active_border);
         text.draw(frame);
     }

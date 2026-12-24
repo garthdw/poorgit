@@ -237,7 +237,15 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
             then,
         }) => {
             let text = confirmation_text(prompt, then, body);
-            MessageBox::new(title, &text).draw(frame, &app.theme, body, *offset);
+            let keys = &app.config.keybinding.universal;
+            let answers = [
+                key_hint(&keys.return_, "cancel"),
+                key_hint(&keys.confirm, then.verb()),
+            ];
+            let footer = Vec::from_iter(answers.into_iter().flatten()).join("─");
+            MessageBox::new(title, &text)
+                .with_footer(footer)
+                .draw(frame, &app.theme, body, *offset);
         }
         Some(Popup::Alert {
             title,
@@ -1397,7 +1405,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
         .universal
         .toggle_panel
         .first()
-        .map_or_else(String::new, |key| format!("Press {key} to toggle focus"));
+        .map_or_else(String::new, |key| format!("{key} toggle focus"));
     let (summary_title, description_title) = popup.titles();
     for (input, area, title, subtitle, focused) in [
         (
@@ -1773,7 +1781,7 @@ fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect)
     draw_thread(frame, app, thread, reader.offset, popup);
     let place = (reader.threads.len() > 1)
         .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
-    let reply = press_to(&app.config.keybinding.main.comment, "reply");
+    let reply = key_hint(&app.config.keybinding.main.comment, "reply");
     let footer: Vec<_> = [reply, place].into_iter().flatten().collect();
     draw_list_footer(frame, popup, &footer.join("─"), thread_border(app, thread));
 }
@@ -1791,10 +1799,10 @@ fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, pop
     text.draw(frame);
 }
 
-/// Tells which keys `does` something, if any.
-fn press_to(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
+/// The keys that do something and what it `does`, for a border, if it has any.
+fn key_hint(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
     let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
-    (!keys.is_empty()).then(|| format!("Press {} to {does}", keys.join(" or ")))
+    (!keys.is_empty()).then(|| format!("{} {does}", keys.join(" or ")))
 }
 
 /// Where `text_box` goes in `area`, with the thread it replies to above it, if there is one and
@@ -1839,7 +1847,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     }
     let border = app.theme.active_border;
     draw_popup_frame(frame, popup, text_box.title.clone(), border);
-    if let Some(hint) = press_to(&app.config.keybinding.universal.confirm_in_editor, "send") {
+    if let Some(hint) = key_hint(&app.config.keybinding.universal.confirm_in_editor, "send") {
         // The title may take up the top.
         let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
         draw_subtitle(frame, bottom, hint, border);
@@ -2059,7 +2067,7 @@ mod tests {
         );
         assert!(rows[summary + 1].contains("WIP!"));
         assert!(rows[summary + 3].contains("Commit description"));
-        assert!(rows[summary + 3].contains("Press <tab> to toggle focus"));
+        assert!(rows[summary + 3].contains("<tab> toggle focus"));
         terminal.backend_mut().assert_cursor_position((
             u16::try_from(
                 rows[summary + 1]
@@ -2859,10 +2867,7 @@ mod tests {
                 "Because".into(),
             ]
         );
-        assert!(
-            shown[8].ends_with("─Press t to reply─2 of 2─╯"),
-            "{shown:?}"
-        );
+        assert!(shown[8].ends_with("─t reply─2 of 2─╯"), "{shown:?}");
 
         let Some(Popup::Threads(reader)) = app.popups.close() else {
             panic!("closed");
@@ -3988,6 +3993,32 @@ mod tests {
             "{description}"
         );
         assert!(description.ends_with("focus─────╮"), "{description}");
+        Ok(())
+    }
+
+    #[test]
+    fn names_the_keys_that_answer_a_confirmation_on_its_border()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        let bottom_row = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
+            let rows = screen(app, 120, 40)?;
+            let text = rows.iter().position(|row| row.contains("Are you sure?"));
+            Ok(rows[text.ok_or("no question")? + 1].clone())
+        };
+        app.popups.show(Popup::Confirm {
+            title: "Amend".into(),
+            prompt: "Are you sure?".into(),
+            offset: 0,
+            then: Confirmed::DeleteTag("v1".into()),
+        });
+        let bottom = bottom_row(&app)?;
+        assert!(
+            bottom.contains("─<esc> cancel─<enter> delete─╯"),
+            "{bottom}"
+        );
+        app.config.keybinding.universal.confirm = Keybinding(vec![Key::parse("y").ok_or("a key")?]);
+        let bottom = bottom_row(&app)?;
+        assert!(bottom.contains("─<esc> cancel─y delete─"), "{bottom}");
         Ok(())
     }
 
