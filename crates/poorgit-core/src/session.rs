@@ -21,11 +21,11 @@ use poorgit_git::{
 #[cfg(feature = "reviews")]
 use poorgit_hosting::HostedRepo;
 #[cfg(feature = "reviews")]
-use poorgit_hosting::forge::HostedRemote;
+use poorgit_hosting::forge::Fetched;
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-use poorgit_hosting::forge::{Fetched, Forges};
+use poorgit_hosting::forge::{Forges, HostedRemote};
 #[cfg(feature = "pull-requests")]
-use poorgit_hosting::pull_request::{Cache, PullRequest};
+use poorgit_hosting::pull_request::Cache;
 #[cfg(feature = "reviews")]
 use poorgit_hosting::pull_request::{MergeOffer, ReviewRequest, Reviewable, Threads, ViewedState};
 #[cfg(feature = "consumers")]
@@ -40,7 +40,7 @@ use crate::agents::{self, CommentOn};
 use crate::branches::{self, BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::{self, CommitOp};
 #[cfg(feature = "pull-requests")]
-use crate::pull_requests;
+use crate::pull_requests::{self, PullRequests};
 use crate::queue::{Branches, Queue, Running, Unfinished};
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
@@ -58,6 +58,9 @@ use crate::{COMMIT_LIMIT, DiffRange, GraphedCommits, Snapshot, error_text, lock,
 pub enum Command {
     /// Reads the repository's state again, answered by `Event::Refreshed`.
     Refresh,
+    /// As `Refresh`, and fetches the branches' pull requests again, which is otherwise done only
+    /// when something may have changed them.
+    RefreshAll,
     /// Refreshes, reading every commit from now on rather than the first `COMMIT_LIMIT`.
     LoadAllCommits,
     /// Changes the repository, answered by the event that the `Change` names.
@@ -104,17 +107,10 @@ pub enum Command {
     LoadConflicts(String),
     /// Delivers the answer to the latest `Event::CredentialRequested`.
     AnswerCredential(String),
-    /// Reads the pull requests an earlier run cached, answered by `Event::PullRequestsCached`.
-    #[cfg(feature = "pull-requests")]
-    LoadCachedPullRequests,
-    /// Fetches the branches' pull requests from their forge and caches them, answered by
-    /// `Event::PullRequestsFetched`.
-    #[cfg(feature = "pull-requests")]
-    FetchPullRequests(pull_requests::Fetch),
     /// Lists the open pull requests into the base remote's repository, answered by
     /// `Event::ReviewsLoaded`.
     #[cfg(feature = "reviews")]
-    LoadReviews(Vec<HostedRemote>),
+    LoadReviews,
     /// Fetches the commits of a pull request to find their merge base, asking for credentials
     /// with `Event::CredentialRequested` if needed, answered by `Event::ReviewCommitsFetched`.
     #[cfg(feature = "reviews")]
@@ -211,13 +207,9 @@ pub enum Command {
     /// `Event::CommentWritten`.
     #[cfg(feature = "agents")]
     WriteComment { on: CommentOn, text: String },
-    /// Finds coding agents for `comment`'s workdir and `worktrees`, answered by
-    /// `Event::AgentsFound`.
+    /// Finds the coding agents that could be sent a comment, answered by `Event::AgentsFound`.
     #[cfg(feature = "agents")]
-    FindAgents {
-        comment: Comment,
-        worktrees: Vec<PathBuf>,
-    },
+    FindAgents,
     /// Sends `comment` to `agent`, answered by `Event::CommentSent`.
     #[cfg(feature = "agents")]
     SendComment { agent: Agent, comment: Comment },
@@ -432,8 +424,6 @@ pub enum Event {
     /// refresh says after `Refreshed`, for the frontend to offer to continue it, as lazygit does.
     /// A squash merge left uncommitted isn't offered: the user asked for its changes alone.
     ConflictsResolved(Operation),
-    /// The background fetch finished, whether or not it succeeded, and its refresh follows.
-    Fetched,
     /// Which changes are running, or wait for those before them, is different. Told while the queue
     /// is locked, so that the latest comes last: a listener that sends a `Change` before it returns
     /// would wait forever.
@@ -545,12 +535,14 @@ pub enum Event {
         op: RemoteOp,
         result: Result<(), String>,
     },
-    /// The pull requests an earlier run cached, or why they couldn't be read.
+    /// The local branches' pull requests are now these, or why finding them failed, after which
+    /// they are as they were.
     #[cfg(feature = "pull-requests")]
-    PullRequestsCached(Result<Vec<PullRequest>, String>),
-    /// What fetching the branches' pull requests found, or why it failed.
+    PullRequestsFound(Result<PullRequests, String>),
+    /// The branches' pull requests can't be found until `Change::SetGithubBaseRemote` says which of
+    /// these remotes they go into. Told once a session.
     #[cfg(feature = "pull-requests")]
-    PullRequestsFetched(Result<Fetched<Vec<PullRequest>>, String>),
+    BaseRemoteNeeded(Vec<HostedRemote>),
     /// The open pull requests to review, or why they couldn't be loaded.
     #[cfg(feature = "reviews")]
     ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
@@ -679,9 +671,9 @@ pub enum Event {
     /// A diff comment was built, or why it couldn't be.
     #[cfg(feature = "agents")]
     CommentWritten(Result<Comment, String>),
-    /// Coding agents found for `comment`.
+    /// The coding agents found, those in this repository's worktrees first.
     #[cfg(feature = "agents")]
-    AgentsFound { comment: Comment, found: Found },
+    AgentsFound(Found),
     /// `comment` was sent to agent `to`, or why it couldn't be.
     #[cfg(feature = "agents")]
     CommentSent {
@@ -893,6 +885,9 @@ pub struct Settings {
     pub features: config::Features,
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     pub forges: Forges,
+    /// The hosting service of each domain that its name doesn't tell, as lazygit's `services`.
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    pub services: BTreeMap<String, String>,
     /// Where pull requests are cached between runs, or `None` to cache nothing.
     #[cfg(feature = "pull-requests")]
     pub pull_request_cache: Option<Cache>,
@@ -911,6 +906,8 @@ impl Default for Settings {
             features: config::Features::default(),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges: Forges::default(),
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            services: BTreeMap::new(),
             #[cfg(feature = "pull-requests")]
             pull_request_cache: None,
             #[cfg(feature = "agents")]
@@ -978,8 +975,17 @@ struct Shared {
     capabilities: Capabilities,
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     forges: Forges,
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    services: BTreeMap<String, String>,
     #[cfg(feature = "pull-requests")]
     pull_request_cache: Option<Cache>,
+    /// Locked while the frontend is told of them, for it to learn of the latest last.
+    #[cfg(feature = "pull-requests")]
+    pull_requests: Mutex<pull_requests::Tracker>,
+    /// Whether to fetch them after the next refresh, whatever it reads. Apart from
+    /// `pull_requests`, as a frontend may send a command while it is told something.
+    #[cfg(feature = "pull-requests")]
+    pull_requests_wanted: AtomicBool,
     #[cfg(feature = "agents")]
     agents: Vec<config::AgentCommand>,
     background: config::Background,
@@ -990,7 +996,8 @@ struct Shared {
     fetching: Mutex<Option<Arc<Stopper>>>,
     /// Told once `fetching` is none.
     fetch_ended: Condvar,
-    /// To read what is checked out as a change starts, since `repo` is held across commands.
+    /// To read what is checked out as a change starts, and what else can't wait for a command to
+    /// end, since `repo` is held across them.
     head_repo: Mutex<Repo>,
     renders: Mutex<Renders>,
     orders: Mutex<HashMap<DiffRange, Order>>,
@@ -1028,6 +1035,8 @@ impl Session {
             features,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            services,
             #[cfg(feature = "pull-requests")]
             pull_request_cache,
             #[cfg(feature = "agents")]
@@ -1057,8 +1066,14 @@ impl Session {
             capabilities,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            services,
             #[cfg(feature = "pull-requests")]
             pull_request_cache,
+            #[cfg(feature = "pull-requests")]
+            pull_requests: Mutex::default(),
+            #[cfg(feature = "pull-requests")]
+            pull_requests_wanted: AtomicBool::new(false),
             #[cfg(feature = "agents")]
             agents,
             background,
@@ -1122,6 +1137,11 @@ impl Session {
         };
         match command {
             Command::Refresh => self.shared.refresh(),
+            Command::RefreshAll => {
+                #[cfg(feature = "pull-requests")]
+                self.shared.wants_pull_requests();
+                self.shared.refresh();
+            }
             Command::LoadAllCommits => {
                 self.shared.limit_commits.store(false, Ordering::Relaxed);
                 self.shared.refresh();
@@ -1180,32 +1200,12 @@ impl Session {
                 Event::ConflictsLoaded { path, result }
             }),
             Command::AnswerCredential(credential) => answer(&self.credential_answer, credential),
-            #[cfg(feature = "pull-requests")]
-            Command::LoadCachedPullRequests => self.shared.spawn(|shared| {
-                let cached = pull_requests::load_cached(
-                    shared.workdir(),
-                    shared.pull_request_cache.as_ref(),
-                )
-                .map_err(error_text);
-                Event::PullRequestsCached(cached)
-            }),
-            #[cfg(feature = "pull-requests")]
-            Command::FetchPullRequests(fetch) => self.shared.spawn_detached(move |shared| {
-                let fetched = pull_requests::fetch(
-                    &shared.repo,
-                    shared.workdir(),
-                    &shared.forges,
-                    shared.pull_request_cache.as_ref(),
-                    fetch,
-                )
-                .map_err(error_text);
-                Event::PullRequestsFetched(fetched)
-            }),
             #[cfg(feature = "reviews")]
-            Command::LoadReviews(remotes) => self.shared.spawn_detached(move |shared| {
-                let loaded =
-                    reviews::load(&shared.repo, &shared.forges, remotes).map_err(error_text);
-                Event::ReviewsLoaded(loaded)
+            Command::LoadReviews => self.shared.spawn_detached(|shared| {
+                let loaded = shared
+                    .hosted_remotes()
+                    .and_then(|remotes| reviews::load(&shared.repo, &shared.forges, remotes));
+                Event::ReviewsLoaded(loaded.map_err(error_text))
             }),
             #[cfg(feature = "reviews")]
             Command::FetchReviewCommits(commits) => {
@@ -1396,12 +1396,20 @@ impl Session {
                 Event::CommentWritten(result)
             }),
             #[cfg(feature = "agents")]
-            Command::FindAgents { comment, worktrees } => {
-                self.shared.spawn_detached(move |shared| {
-                    let found = agents::find_agents(&comment.workdir, &worktrees, &shared.agents);
-                    Event::AgentsFound { comment, found }
-                });
-            }
+            Command::FindAgents => self.shared.spawn_detached(|shared| {
+                let worktrees = lock(&shared.head_repo).worktrees();
+                let (worktrees, problem) = match worktrees {
+                    Ok(worktrees) => (worktrees, None),
+                    Err(error) => (Vec::new(), Some(error_text(error))),
+                };
+                let worktrees: Vec<PathBuf> = worktrees
+                    .into_iter()
+                    .map(|worktree| worktree.path)
+                    .collect();
+                let mut found = agents::find_agents(shared.workdir(), &worktrees, &shared.agents);
+                found.problems.extend(problem);
+                Event::AgentsFound(found)
+            }),
             #[cfg(feature = "agents")]
             Command::SendComment { agent, comment } => self.shared.spawn(move |_| {
                 let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
@@ -1417,14 +1425,6 @@ impl Session {
     /// `command`, unless it needs a subsystem that is off: then the frontend is told so instead.
     fn unless_disabled(&self, command: Command) -> Option<Command> {
         let checked: Result<Command, Event> = match command {
-            #[cfg(feature = "pull-requests")]
-            Command::LoadCachedPullRequests if !self.shared.capabilities.pull_requests => Err(
-                Event::PullRequestsCached(Err("Pull requests are disabled".into())),
-            ),
-            #[cfg(feature = "pull-requests")]
-            Command::FetchPullRequests(_) if !self.shared.capabilities.pull_requests => Err(
-                Event::PullRequestsFetched(Err("Pull requests are disabled".into())),
-            ),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             Command::Change(Change::SetGithubBaseRemote(_))
                 if !(self.shared.capabilities.pull_requests
@@ -1435,7 +1435,7 @@ impl Session {
                 )))
             }
             #[cfg(feature = "reviews")]
-            Command::LoadReviews(_) if !self.shared.capabilities.reviews => {
+            Command::LoadReviews if !self.shared.capabilities.reviews => {
                 Err(Event::ReviewsLoaded(Err("Reviews are disabled".into())))
             }
             #[cfg(feature = "reviews")]
@@ -1508,11 +1508,8 @@ impl Session {
                 Err(Event::CommentWritten(Err("Agents are disabled".into())))
             }
             #[cfg(feature = "agents")]
-            Command::FindAgents { comment, .. } if !self.shared.capabilities.agents => {
-                Err(Event::AgentsFound {
-                    comment,
-                    found: Found::default(),
-                })
+            Command::FindAgents if !self.shared.capabilities.agents => {
+                Err(Event::AgentsFound(Found::default()))
             }
             #[cfg(feature = "agents")]
             Command::SendComment { agent, comment } if !self.shared.capabilities.agents => {
@@ -1691,6 +1688,18 @@ impl Shared {
         std::thread::spawn(move || shared.tell(job(&shared)));
     }
 
+    /// The remotes on an enabled forge.
+    #[cfg(feature = "reviews")]
+    fn hosted_remotes(&self) -> anyhow::Result<Vec<HostedRemote>> {
+        let mut repo = lock(&self.head_repo);
+        repo.reopen()?;
+        let remotes = repo.remotes(&repo.refs()?)?;
+        let remotes = remotes
+            .iter()
+            .map(|remote| (remote.name.as_str(), remote.url.as_str()));
+        Ok(self.forges.remotes(remotes, &self.services))
+    }
+
     /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
     /// `Command::AnswerCredential`, or for nothing if another command asks meanwhile or the
     /// session is dropped.
@@ -1830,6 +1839,9 @@ impl Shared {
                     true => SyncFailure::Stopped,
                     false => failure,
                 });
+                // As lazygit's `PostFetchRefresh`, whatever the sync did.
+                #[cfg(feature = "pull-requests")]
+                self.wants_pull_requests();
                 Event::Synced { op, result }
             }
             Change::Stash { op, accepted } => {
@@ -2060,7 +2072,17 @@ impl Shared {
             .as_ref()
             .ok()
             .map(|snapshot| lock(&self.workflow).refreshed(&snapshot.files, snapshot.operation));
+        #[cfg(feature = "pull-requests")]
+        let basis = snapshot
+            .as_ref()
+            .ok()
+            .filter(|_| self.capabilities.pull_requests)
+            .map(|snapshot| pull_requests::Basis::of(&snapshot.branches, &snapshot.remotes));
         (self.on_event)(Event::Refreshed(snapshot));
+        #[cfg(feature = "pull-requests")]
+        if let Some(basis) = basis {
+            self.follow_pull_requests(basis);
+        }
         let Some(after) = after else {
             return;
         };
@@ -2073,6 +2095,63 @@ impl Shared {
                 accepted: Vec::new(),
                 head: None,
             });
+        }
+    }
+
+    #[cfg(feature = "pull-requests")]
+    fn wants_pull_requests(&self) {
+        self.pull_requests_wanted.store(true, Ordering::Relaxed);
+    }
+
+    /// Finds the pull requests of the branches that a refresh read: in the cache at first, then
+    /// from their forge when that may have others.
+    #[cfg(feature = "pull-requests")]
+    fn follow_pull_requests(self: &Arc<Self>, basis: pull_requests::Basis) {
+        let fetch = {
+            let mut tracker = lock(&self.pull_requests);
+            if tracker.is_new() {
+                let cache = self.pull_request_cache.as_ref();
+                match pull_requests::load_cached(self.workdir(), cache) {
+                    Ok(cached) => tracker.cached(cached),
+                    Err(error) => {
+                        (self.on_event)(Event::PullRequestsFound(Err(error_text(error))));
+                    }
+                }
+            }
+            let wanted = &self.pull_requests_wanted;
+            let fetch = tracker.refreshed(basis, wanted, &self.forges, &self.services);
+            self.tell_of_pull_requests(&mut tracker);
+            fetch
+        };
+        let Some(fetch) = fetch else {
+            return;
+        };
+        let shared = self.clone();
+        // A thread of its own, unlike tokio's blocking pool, which quitting would wait for.
+        std::thread::spawn(move || {
+            let fetched = pull_requests::fetch(
+                &shared.repo,
+                shared.workdir(),
+                &shared.forges,
+                shared.pull_request_cache.as_ref(),
+                fetch,
+            );
+            let mut tracker = lock(&shared.pull_requests);
+            match tracker.fetched(fetched) {
+                Ok(Some(remotes)) => (shared.on_event)(Event::BaseRemoteNeeded(remotes)),
+                Ok(None) => {}
+                Err(error) => {
+                    (shared.on_event)(Event::PullRequestsFound(Err(error_text(error))));
+                }
+            }
+            shared.tell_of_pull_requests(&mut tracker);
+        });
+    }
+
+    #[cfg(feature = "pull-requests")]
+    fn tell_of_pull_requests(&self, tracker: &mut pull_requests::Tracker) {
+        if let Some(found) = tracker.news().transpose() {
+            (self.on_event)(Event::PullRequestsFound(found.map_err(error_text)));
         }
     }
 
@@ -2100,7 +2179,8 @@ impl Shared {
             shared.fetch_ended.notify_all();
             // The sync that stopped it says how it went, and refreshes.
             if !stopper.is_stopped() {
-                (shared.on_event)(Event::Fetched);
+                #[cfg(feature = "pull-requests")]
+                shared.wants_pull_requests();
                 shared.refresh_now();
             }
         });
@@ -2137,6 +2217,8 @@ mod tests {
     use poorgit_diff::ChangeLine;
     use poorgit_git::test_support::{git, git_command, isolate};
     use poorgit_git::{DiffSide, Head, Reset, ResetMode};
+    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    use poorgit_hosting::pull_request::PullRequest;
     use pretty_assertions::assert_eq;
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -2335,8 +2417,6 @@ mod tests {
         let (remote, dir) = behind_its_remote()?;
         let (_session, mut events) = open(dir.path(), auto_fetching(), FetchTimes::default())?;
 
-        let fetched = next(&mut events).await?;
-        assert!(matches!(fetched, Event::Fetched), "{fetched:?}");
         let snapshot = refreshed(&mut events).await?;
 
         let origin = snapshot
@@ -4063,8 +4143,10 @@ mod tests {
     }
 
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    #[derive(Default)]
     struct FakeForge {
-        pull_requests: Vec<poorgit_hosting::pull_request::PullRequest>,
+        /// None while offline.
+        pull_requests: Option<Vec<poorgit_hosting::pull_request::PullRequest>>,
         reviewable: Vec<poorgit_hosting::pull_request::Reviewable>,
         threads: poorgit_hosting::pull_request::Threads,
         reviewed: Mutex<Vec<poorgit_hosting::pull_request::ReviewRequest>>,
@@ -4091,7 +4173,7 @@ mod tests {
             _repo: &poorgit_hosting::HostedRepo,
             _branches: &[String],
         ) -> Result<Vec<poorgit_hosting::pull_request::PullRequest>> {
-            Ok(self.pull_requests.clone())
+            self.pull_requests.clone().context("offline")
         }
 
         fn reviewable(
@@ -4125,8 +4207,8 @@ mod tests {
         fn merges(
             &self,
             _pull_request: &poorgit_hosting::pull_request::Reviewable,
-        ) -> Result<MergeOffer> {
-            Ok(MergeOffer::Ways(Vec::new()))
+        ) -> Result<poorgit_hosting::pull_request::MergeOffer> {
+            Ok(poorgit_hosting::pull_request::MergeOffer::Ways(Vec::new()))
         }
 
         fn viewed_files(
@@ -4171,7 +4253,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+    #[cfg(feature = "reviews")]
     fn hosted_remote(name: &str, url: &str) -> Result<poorgit_hosting::forge::HostedRemote> {
         Ok(poorgit_hosting::forge::HostedRemote {
             name: name.into(),
@@ -4202,7 +4284,7 @@ mod tests {
             provider: poorgit_hosting::Provider::GitHub,
         };
         let forge = Arc::new(FakeForge {
-            pull_requests: vec![pr.clone()],
+            pull_requests: Some(vec![pr.clone()]),
             reviewable: Vec::new(),
             threads: poorgit_hosting::pull_request::Threads::default(),
             reviewed: Mutex::default(),
@@ -4215,19 +4297,18 @@ mod tests {
             pull_request_cache: Some(Cache::at(cache.path().join("prs.json"))),
             ..quiet()
         };
-        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
-        let fetch = pull_requests::Fetch {
-            remotes: vec![
-                hosted_remote("origin", "git@github.com:me/repo.git")?,
-                hosted_remote("other", "git@github.com:them/repo.git")?,
-            ],
-            branches: vec!["topic".into()],
-        };
+        git(dir.path(), &["config", "branch.main.remote", "origin"])?;
+        git(
+            dir.path(),
+            &["config", "branch.main.merge", "refs/heads/topic"],
+        )?;
+        let (session, mut events) = open(dir.path(), settings.clone(), FetchTimes::default())?;
 
-        session.send(Command::FetchPullRequests(fetch.clone()));
+        session.send(Command::Refresh);
+        refreshed(&mut events).await?;
         assert!(matches!(
             next(&mut events).await?,
-            Event::PullRequestsFetched(Ok(Fetched::AskBase(remotes))) if remotes.len() == 2
+            Event::BaseRemoteNeeded(remotes) if remotes.len() == 2
         ));
 
         session.send(Command::Change(Change::SetGithubBaseRemote(
@@ -4238,16 +4319,33 @@ mod tests {
             Event::GithubBaseRemoteSet(Ok(()))
         ));
 
-        session.send(Command::FetchPullRequests(fetch));
+        let found: PullRequests = [("main".into(), pr)].into_iter().collect();
+        session.send(Command::Refresh);
+        refreshed(&mut events).await?;
+        session.send(Command::RefreshAll);
+        refreshed(&mut events).await?;
         assert!(matches!(
             next(&mut events).await?,
-            Event::PullRequestsFetched(Ok(Fetched::Found(found))) if found == [pr.clone()]
+            Event::PullRequestsFound(Ok(told)) if told == found
         ));
 
-        session.send(Command::LoadCachedPullRequests);
+        let offline = Settings {
+            forges: Forges::new(vec![Arc::new(FakeForge {
+                pull_requests: None,
+                ..FakeForge::default()
+            })]),
+            ..settings
+        };
+        let (session, mut events) = open(dir.path(), offline, FetchTimes::default())?;
+        session.send(Command::Refresh);
+        refreshed(&mut events).await?;
         assert!(matches!(
             next(&mut events).await?,
-            Event::PullRequestsCached(Ok(cached)) if cached == [pr]
+            Event::PullRequestsFound(Ok(cached)) if cached == found
+        ));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::PullRequestsFound(Err(error)) if error.contains("offline")
         ));
         Ok(())
     }
@@ -4256,7 +4354,8 @@ mod tests {
     #[tokio::test]
     async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
         let dir = repo_with_commits(1)?;
-        let origin = hosted_remote("origin", "git@github.com:me/repo.git")?;
+        let url = "git@github.com:me/repo.git";
+        let origin = hosted_remote("origin", url)?;
         let pr = Reviewable {
             repo: origin.repo.clone(),
             id: "PR_1".into(),
@@ -4287,7 +4386,7 @@ mod tests {
             remarks: Vec::new(),
         };
         let forge = Arc::new(FakeForge {
-            pull_requests: Vec::new(),
+            pull_requests: Some(Vec::new()),
             reviewable: vec![pr.clone()],
             threads: threads.clone(),
             reviewed: Mutex::default(),
@@ -4300,7 +4399,14 @@ mod tests {
         };
         let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
 
-        session.send(Command::LoadReviews(vec![origin]));
+        session.send(Command::LoadReviews);
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ReviewsLoaded(Ok(Fetched::NoRemotes))
+        ));
+
+        git(dir.path(), &["remote", "add", "origin", url])?;
+        session.send(Command::LoadReviews);
         assert!(matches!(
             next(&mut events).await?,
             Event::ReviewsLoaded(Ok(Fetched::Found(loaded)))
@@ -4463,7 +4569,7 @@ mod tests {
             .to_owned();
 
         let forge = Arc::new(FakeForge {
-            pull_requests: Vec::new(),
+            pull_requests: Some(Vec::new()),
             reviewable: Vec::new(),
             threads: Threads {
                 head: String::new(),
@@ -4781,13 +4887,10 @@ mod tests {
             };
             assert_eq!(comment.text, "note");
 
-            session.send(Command::FindAgents {
-                comment: comment.clone(),
-                worktrees: Vec::new(),
-            });
+            session.send(Command::FindAgents);
             assert!(matches!(
                 next(&mut events).await?,
-                Event::AgentsFound { found, .. }
+                Event::AgentsFound(found)
                     if found.agents.iter().any(|agent| agent.name == "custom")
             ));
         }
@@ -4997,17 +5100,9 @@ mod tests {
         let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
         assert_eq!(session.capabilities(), Capabilities::default());
 
-        #[cfg(feature = "pull-requests")]
-        {
-            session.send(Command::LoadCachedPullRequests);
-            assert!(matches!(
-                next(&mut events).await?,
-                Event::PullRequestsCached(Err(error)) if error.contains("disabled")
-            ));
-        }
         #[cfg(feature = "reviews")]
         {
-            session.send(Command::LoadReviews(Vec::new()));
+            session.send(Command::LoadReviews);
             assert!(matches!(
                 next(&mut events).await?,
                 Event::ReviewsLoaded(Err(error)) if error.contains("disabled")

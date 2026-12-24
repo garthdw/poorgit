@@ -409,6 +409,7 @@ impl Runner {
             refresher: config.refresher.clone(),
             features: config.features,
             forges,
+            services: config.services.clone(),
             pull_request_cache: pull_request::Cache::new(),
             agents: config.agents.clone(),
             background,

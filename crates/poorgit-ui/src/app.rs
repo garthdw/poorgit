@@ -1119,6 +1119,8 @@ pub struct App {
     /// What was typed in a box closed without sending it, to go on with. A comment to an agent is
     /// kept until one has it, or it is copied.
     unsent: Option<TextBox>,
+    /// The comment that agents are being looked for to send to.
+    unaddressed: Option<AgentComment>,
     /// The boxes of reviews being sent, to open again with the error if sending fails.
     sending_reviews: Vec<(ReviewRequest, TextBox)>,
     /// The rebase, merge or the like under way.
@@ -1257,6 +1259,7 @@ impl App {
             tags: Listed::default(),
             reviews: Reviews::default(),
             unsent: None,
+            unaddressed: None,
             sending_reviews: Vec::new(),
             operation: None,
             rebased_branch: None,
@@ -1319,11 +1322,7 @@ impl App {
 
     /// What to do as the app starts: read the repository, and probe the renderers.
     pub fn start(&self) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        if self.capabilities.pull_requests {
-            effects.push(Effect::Core(Command::LoadCachedPullRequests));
-        }
-        effects.push(Effect::Core(Command::Refresh));
+        let mut effects = vec![Effect::Core(Command::Refresh)];
         effects.extend(
             (0..self.config.git.diff_renderers.len())
                 .map(|value| Effect::Core(Command::ProbeRenderer(value))),
@@ -1452,7 +1451,6 @@ impl App {
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
             // As lazygit's `PostFetchRefresh`.
-            Message::Core(Event::Fetched) => self.pull_requests.want(),
             Message::Core(Event::ConflictsResolved(operation)) => {
                 self.offer_to_continue(operation);
             }
@@ -1517,9 +1515,11 @@ impl App {
                     None => self.alert(error),
                 }
             }
-            Message::Core(Event::AgentsFound { comment, found }) => {
+            Message::Core(Event::AgentsFound(found)) => {
                 self.statuses.stop(FINDING_AGENTS);
-                self.open_agents_menu(comment, found.agents);
+                if let Some(comment) = self.unaddressed.take() {
+                    self.open_agents_menu(comment, found.agents);
+                }
                 if !found.problems.is_empty() {
                     self.notice = Some(found.problems.join("; "));
                 }
@@ -1556,28 +1556,17 @@ impl App {
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(unfinished)) => self.queue_changed(unfinished),
             Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
-            Message::Core(Event::PullRequestsCached(cached)) => {
-                let matched = cached.and_then(|cached| {
-                    let (branches, remotes) = (&self.branches.items, &self.remotes.items);
-                    self.pull_requests.cached(cached, branches, remotes)
-                });
-                if let Err(error) = matched {
-                    self.pull_requests_failed(&error);
-                }
+            Message::Core(Event::PullRequestsFound(Ok(pull_requests))) => {
+                self.pull_requests = pull_requests;
                 return self.show_pull_request_header();
             }
-            Message::Core(Event::PullRequestsFetched(Ok(fetched))) => {
-                let (branches, remotes) = (&self.branches.items, &self.remotes.items);
-                match self.pull_requests.fetched(fetched, branches, remotes) {
-                    Ok(Some(remotes)) => self.ask_for_github_base_remote(remotes),
-                    Ok(None) => {}
-                    Err(error) => self.pull_requests_failed(&error),
-                }
-                return self.show_pull_request_header();
+            Message::Core(Event::PullRequestsFound(Err(error))) => {
+                self.command_log.log(Logged::Command(format!(
+                    "Error fetching pull requests from GitHub: {error}"
+                )));
             }
-            Message::Core(Event::PullRequestsFetched(Err(error))) => {
-                self.pull_requests.failed();
-                self.pull_requests_failed(&error);
+            Message::Core(Event::BaseRemoteNeeded(remotes)) => {
+                self.ask_for_github_base_remote(remotes);
             }
             Message::Core(Event::ReviewsLoaded(result)) => return self.reviews_loaded(result),
             Message::Core(Event::ReviewThreadsLoaded { id, threads }) => {
@@ -1951,19 +1940,6 @@ impl App {
         effects.extend(self.go_to_awaited_match(View::Commits));
         // As lazygit refreshes its sub-commits.
         effects.extend(self.branch_commits.as_ref().map(BranchCommits::reload));
-        if self.capabilities.pull_requests {
-            let fetch = self.pull_requests.refreshed(
-                &self.branches.items,
-                &self.remotes.items,
-                &self.forges,
-                &self.config.services,
-            );
-            match fetch {
-                Ok(fetch) => effects
-                    .extend(fetch.map(|value| Effect::Core(Command::FetchPullRequests(value)))),
-                Err(error) => self.pull_requests_failed(&error),
-            }
-        }
         effects
     }
 
@@ -2143,8 +2119,6 @@ impl App {
     fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
         self.stop_status(Some(sync_status(&op)));
         self.forget_sync(&op);
-        // As lazygit's `PostFetchRefresh`, whatever the sync did.
-        self.pull_requests.want();
         self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
         match (result, op) {
             (Ok(()), SyncOp::DeleteBranches(_)) => self.branches.list.collapse_to_top(),
@@ -4539,8 +4513,7 @@ impl App {
 
     /// Reads everything again, what is on GitHub included.
     fn refresh_asked_for(&mut self) -> Vec<Effect> {
-        self.pull_requests.want();
-        let mut effects = vec![Effect::Core(Command::Refresh)];
+        let mut effects = vec![Effect::Core(Command::RefreshAll)];
         if self.view(Panel::Branches).is_of_reviews() {
             self.reviews.want_viewed();
             effects.extend(self.load_reviews());
@@ -4558,25 +4531,17 @@ impl App {
         let mut effects = Vec::new();
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
-            effects.push(self.list_reviews());
+            effects.push(Effect::Core(Command::LoadReviews));
         }
         effects.extend(self.load_review_threads());
         effects.extend(self.load_review_files());
         effects
     }
 
-    fn list_reviews(&self) -> Effect {
-        let remotes = self.remotes.items.iter();
-        Effect::Core(Command::LoadReviews(self.forges.remotes(
-            remotes.map(|remote| (remote.name.as_str(), remote.url.as_str())),
-            &self.config.services,
-        )))
-    }
-
     /// Loads the open pull requests again without saying so, as the user didn't ask for it.
     fn recheck_reviews(&mut self) -> Vec<Effect> {
         if self.reviews.start_listing() {
-            vec![self.list_reviews()]
+            vec![Effect::Core(Command::LoadReviews)]
         } else {
             vec![]
         }
@@ -5611,12 +5576,6 @@ impl App {
 
     /// A failure to fetch, cache or match the pull requests, which goes to the command log as
     /// lazygit logs it, so that one in the background doesn't interrupt.
-    fn pull_requests_failed(&mut self, error: &str) {
-        self.command_log.log(Logged::Command(format!(
-            "Error fetching pull requests from GitHub: {error}"
-        )));
-    }
-
     /// lazygit's `promptForBaseGithubRepo`: asks which of `remotes` pull requests go into.
     fn ask_for_github_base_remote(&mut self, remotes: Vec<HostedRemote>) {
         let items = remotes.into_iter().map(|remote| {
@@ -8380,11 +8339,8 @@ impl App {
 
     fn find_agents(&mut self, comment: AgentComment) -> Effect {
         self.statuses.start(FINDING_AGENTS);
-        let worktrees = self.worktrees.items.iter();
-        Effect::Core(Command::FindAgents {
-            comment,
-            worktrees: worktrees.map(|worktree| worktree.path.clone()).collect(),
-        })
+        self.unaddressed = Some(comment);
+        Effect::Core(Command::FindAgents)
     }
 
     /// Offers the `agents`, with none selected that may have nothing to do with the repository:
@@ -11987,7 +11943,6 @@ fn agent_item(agent: Agent, comment: AgentComment) -> MenuItem {
 pub mod tests {
     use poorgit_agents::Found;
     use poorgit_core::MoveTo;
-    use poorgit_core::pull_requests::Fetch;
     use poorgit_git::{Credential, Discards, FastForwardPreference, MergeVariant, UpstreamStatus};
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
@@ -15896,10 +15851,7 @@ diff --git a/file1 b/file1
         };
         assert_eq!(
             app.update(Message::Core(Event::CommentWritten(Ok(comment.clone())))),
-            [Effect::Core(Command::FindAgents {
-                comment: comment.clone(),
-                worktrees: Vec::new()
-            })]
+            [Effect::Core(Command::FindAgents)]
         );
         let agent = Agent {
             name: "fix the bug".into(),
@@ -15908,13 +15860,10 @@ diff --git a/file1 b/file1
             status: Some("busy".into()),
             via: Via::ClaudeInbox(7),
         };
-        app.update(Message::Core(Event::AgentsFound {
-            comment: comment.clone(),
-            found: Found {
-                agents: vec![agent.clone()],
-                problems: Vec::new(),
-            },
-        }));
+        app.update(Message::Core(Event::AgentsFound(Found {
+            agents: vec![agent.clone()],
+            problems: Vec::new(),
+        })));
         let send = key(&mut app, "<enter>");
         assert_eq!(
             send,
@@ -15929,10 +15878,7 @@ diff --git a/file1 b/file1
             result: Err("gone".into()),
         }));
         assert!(
-            failed.contains(&Effect::Core(Command::FindAgents {
-                comment,
-                worktrees: Vec::new()
-            })),
+            failed.contains(&Effect::Core(Command::FindAgents)),
             "offered again, not lost"
         );
         assert!(matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "gone"));
@@ -15968,10 +15914,8 @@ diff --git a/file1 b/file1
             ],
             problems: vec!["Couldn't look in tmux".into()],
         };
-        app.update(Message::Core(Event::AgentsFound {
-            comment: comment_why(),
-            found: found.clone(),
-        }));
+        app.find_agents(comment_why());
+        app.update(Message::Core(Event::AgentsFound(found.clone())));
         assert_eq!(
             menu_labels(&app),
             [
@@ -15986,10 +15930,8 @@ diff --git a/file1 b/file1
             [Effect::Copy { .. }]
         ));
 
-        app.update(Message::Core(Event::AgentsFound {
-            comment: comment_why(),
-            found,
-        }));
+        app.find_agents(comment_why());
+        app.update(Message::Core(Event::AgentsFound(found)));
         assert_eq!(key(&mut app, "o"), []);
         assert_eq!(menu_labels(&app), [(None, "other in other".into())]);
         assert_eq!(
@@ -17740,8 +17682,6 @@ diff --git a/file1 b/file1
                 &["dev", "main"],
             ),
         ];
-        // Forgets the fetch the branches' first refresh started.
-        app.pull_requests = PullRequests::default();
         app
     }
 
@@ -17881,9 +17821,8 @@ diff --git a/file1 b/file1
     /// `app_with_pull_requests`, with pull request 7 fetched for `feature`.
     fn app_with_a_pull_request() -> App {
         let mut app = app_with_pull_requests();
-        refresh_pull_requests(&mut app);
-        let fetched = Fetched::Found(vec![fetched_pull_request("topic", "fork", 7)]);
-        app.update(Message::Core(Event::PullRequestsFetched(Ok(fetched))));
+        let found = [("feature", fetched_pull_request("topic", "fork", 7))];
+        pull_requests_found(&mut app, found);
         app
     }
 
@@ -17957,8 +17896,8 @@ diff --git a/file1 b/file1
             url: "git@github.com:fork/repo.git".into(),
             branches: Vec::new(),
         }];
-        let cached = vec![fetched_pull_request("topic", "fork", 7)];
-        app.update(Message::Core(Event::PullRequestsCached(Ok(cached))));
+        let found = [("topic", fetched_pull_request("topic", "fork", 7))];
+        pull_requests_found(&mut app, found);
         let request = pending_request(&app);
         let diff = "diff --git a/file1 b/file1\n--- a/file1\n+++ b/file1\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO";
         rendered(&mut app, &request, 0, text_rows(diff), true);
@@ -18042,18 +17981,15 @@ diff --git a/file1 b/file1
         assert!(matches!(effects[..], [Effect::ExpireStatus { .. }]));
     }
 
-    /// Refreshes, reading the branches and remotes the app has, giving the fetch of their pull
-    /// requests that follows, if any.
-    fn refresh_pull_requests(app: &mut App) -> Option<Fetch> {
-        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-            branches: app.branches.items.clone(),
-            remotes: app.remotes.items.clone(),
-            ..empty_snapshot(vec![])
-        })))));
-        effects.into_iter().find_map(|effect| match effect {
-            Effect::Core(Command::FetchPullRequests(fetch)) => Some(fetch),
-            _ => None,
-        })
+    /// The branches' pull requests are `found`.
+    fn pull_requests_found<const COUNT: usize>(
+        app: &mut App,
+        found: [(&str, PullRequest); COUNT],
+    ) -> Vec<Effect> {
+        let found = found.map(|(branch, pull_request)| (branch.to_owned(), pull_request));
+        app.update(Message::Core(Event::PullRequestsFound(Ok(found
+            .into_iter()
+            .collect()))))
     }
 
     fn fetched_pull_request(head: &str, owner: &str, number: u64) -> PullRequest {
@@ -18081,62 +18017,17 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn fetches_pull_requests_once_the_branches_are_read_and_again_once_their_upstreams_change() {
+    fn fetches_pull_requests_again_on_a_refresh_asked_for() {
         let mut app = app_with_pull_requests();
-        assert_eq!(
-            app.start()[0],
-            Effect::Core(Command::LoadCachedPullRequests)
-        );
-        let fetch = refresh_pull_requests(&mut app).expect("fetched at the first refresh");
-        let remotes: Vec<_> = fetch.remotes.iter().map(|remote| &remote.name).collect();
-        assert_eq!(remotes, ["origin", "upstream"]);
-        assert_eq!(fetch.branches, ["main", "topic"]);
-        // Not while one is under way, nor for what was fetched.
-        assert_eq!(refresh_pull_requests(&mut app), None);
-        let fetched = Fetched::Found(vec![fetched_pull_request("topic", "fork", 7)]);
-        app.update(Message::Core(Event::PullRequestsFetched(Ok(fetched))));
-        assert_eq!(app.pull_requests.of("feature").map(|pr| pr.number), Some(7));
-        assert_eq!(app.pull_requests.of("main"), None);
-        assert_eq!(refresh_pull_requests(&mut app), None);
-        app.branches.items[0].upstream = None;
-        let fetch = refresh_pull_requests(&mut app).expect("fetched for the new upstreams");
-        assert_eq!(fetch.branches, ["topic"]);
-    }
-
-    #[test]
-    fn fetches_pull_requests_again_after_any_fetch_or_a_refresh_asked_for() {
-        let mut app = app_with_pull_requests();
-        refresh_pull_requests(&mut app);
-        app.update(Message::Core(Event::PullRequestsFetched(Ok(
-            Fetched::NoRemotes,
-        ))));
         // In the branches panel, `R` renames.
         key(&mut app, "2");
-        assert_eq!(key(&mut app, "R"), [Effect::Core(Command::Refresh)]);
-        assert!(refresh_pull_requests(&mut app).is_some());
-        app.update(Message::Core(Event::PullRequestsFetched(Ok(
-            Fetched::NoRemotes,
-        ))));
-        app.update(Message::Core(Event::Synced {
-            op: SyncOp::Fetch,
-            result: Ok(()),
-        }));
-        assert!(refresh_pull_requests(&mut app).is_some());
-        app.update(Message::Core(Event::PullRequestsFetched(Ok(
-            Fetched::NoRemotes,
-        ))));
-        app.update(Message::Core(Event::Fetched));
-        assert!(
-            refresh_pull_requests(&mut app).is_some(),
-            "after a background fetch"
-        );
+        assert_eq!(key(&mut app, "R"), [Effect::Core(Command::RefreshAll)]);
     }
 
     #[test]
-    fn logs_a_failed_fetch_and_tries_again_only_once_asked_to() {
-        let mut app = app_with_pull_requests();
-        refresh_pull_requests(&mut app);
-        app.update(Message::Core(Event::PullRequestsFetched(Err(
+    fn logs_a_failed_fetch_of_pull_requests() {
+        let mut app = app_with_a_pull_request();
+        app.update(Message::Core(Event::PullRequestsFound(Err(
             "API rate limit exceeded".into(),
         ))));
         assert_eq!(app.popup, None);
@@ -18145,19 +18036,12 @@ diff --git a/file1 b/file1
             logged_commands(&app),
             ["Error fetching pull requests from GitHub: API rate limit exceeded"]
         );
-        // Not at every timed refresh, as a network that is down would fill the log.
-        assert_eq!(refresh_pull_requests(&mut app), None);
-        app.update(Message::Core(Event::Synced {
-            op: SyncOp::Fetch,
-            result: Ok(()),
-        }));
-        assert!(refresh_pull_requests(&mut app).is_some());
+        assert!(app.pull_requests.of("feature").is_some(), "the last found");
     }
 
     #[test]
     fn heads_a_branchs_log_with_its_pull_request_unless_a_main_branchs_is_done_with() {
         let mut app = app_with_pull_requests();
-        refresh_pull_requests(&mut app);
         let header = |effects: Vec<Effect>| {
             effects.into_iter().find_map(|effect| match effect {
                 Effect::Render {
@@ -18179,19 +18063,16 @@ diff --git a/file1 b/file1
             state: poorgit_hosting::pull_request::State::Merged,
             ..fetched_pull_request("main", "fork", 6)
         };
-        let fetched = Fetched::Found(vec![open.clone(), merged]);
+        let found = [("feature", open.clone()), ("main", merged)];
         let expected = branches::pull_request_header(&open, &app.forges, &app.theme.palette, None);
         assert_eq!(
-            header(app.update(Message::Core(Event::PullRequestsFetched(Ok(
-                fetched.clone()
-            ))))),
+            header(pull_requests_found(&mut app, found.clone())),
             Some(Some(expected))
         );
-        refresh_pull_requests(&mut app);
         let request = pending_request(&app);
         rendered(&mut app, &request, 0, Vec::new(), true);
         assert_eq!(
-            header(app.update(Message::Core(Event::PullRequestsFetched(Ok(fetched))))),
+            header(pull_requests_found(&mut app, found)),
             None,
             "the same header isn't rendered again"
         );
@@ -18199,15 +18080,10 @@ diff --git a/file1 b/file1
     }
 
     #[test]
-    fn asks_once_which_remote_pull_requests_go_into() {
+    fn asks_which_remote_pull_requests_go_into() {
         let mut app = app_with_pull_requests();
-        let fetch = refresh_pull_requests(&mut app).expect("fetched at the first refresh");
-        let ask = || {
-            Message::Core(Event::PullRequestsFetched(Ok(Fetched::AskBase(
-                fetch.remotes.clone(),
-            ))))
-        };
-        app.update(ask());
+        let remotes = hosted_remotes(&app);
+        app.update(Message::Core(Event::BaseRemoteNeeded(remotes)));
         assert!(matches!(
             &app.popup,
             Some(Popup::Menu(menu)) if menu.title == "Select base repository for pull requests"
@@ -18228,11 +18104,14 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(())))),
-            [Effect::Core(Command::Refresh)]
+            [Effect::Core(Command::RefreshAll)]
         );
-        assert!(refresh_pull_requests(&mut app).is_some());
-        app.update(ask());
-        assert_eq!(app.popup, None);
+    }
+
+    fn hosted_remotes(app: &App) -> Vec<HostedRemote> {
+        let remotes = app.remotes.items.iter();
+        let remotes = remotes.map(|remote| (remote.name.as_str(), remote.url.as_str()));
+        app.forges.remotes(remotes, &app.config.services)
     }
 
     /// Open pull request `number`, between commits `base` and `head` followed by its number.
@@ -18303,11 +18182,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_pull_requests();
         let effects = key(&mut app, "[");
         assert_eq!(app.view(Panel::Branches), View::PullRequests);
-        let Some(Effect::Core(Command::LoadReviews(remotes))) = effects.last() else {
-            panic!("{effects:?}");
-        };
-        let remotes: Vec<_> = remotes.iter().map(|remote| &remote.name).collect();
-        assert_eq!(remotes, ["origin", "upstream"]);
+        assert_eq!(effects.last(), Some(&Effect::Core(Command::LoadReviews)));
         app
     }
 
@@ -18384,19 +18259,19 @@ diff --git a/file1 b/file1
         assert!(matches!(
             &effects[..],
             [
-                Effect::Core(Command::Refresh),
-                Effect::Core(Command::LoadReviews(_))
+                Effect::Core(Command::RefreshAll),
+                Effect::Core(Command::LoadReviews)
             ]
         ));
         assert_eq!(
             key(&mut app, "R"),
-            [Effect::Core(Command::Refresh)],
+            [Effect::Core(Command::RefreshAll)],
             "they are being loaded already"
         );
         assert!(
             matches!(
                 &load_reviews(&mut app, &[7, 6])[..],
-                [Effect::Core(Command::LoadReviews(_)), Effect::Core(Command::FetchReviewCommits(commits))]
+                [Effect::Core(Command::LoadReviews), Effect::Core(Command::FetchReviewCommits(commits))]
                     if *commits == review_commits(7)
             ),
             "they are loaded again, for the second time asked"
@@ -18432,10 +18307,7 @@ diff --git a/file1 b/file1
             let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
             assert!(effects.contains(&Effect::WaitForService), "{effects:?}");
             let effects = app.update(Message::RecheckReviews);
-            assert!(matches!(
-                &effects[..],
-                [Effect::Core(Command::LoadReviews(_))]
-            ));
+            assert!(matches!(&effects[..], [Effect::Core(Command::LoadReviews)]));
             assert_eq!(shown_status(&app), None, "nobody asked for it");
             assert_eq!(app.update(Message::RecheckReviews), [], "it is loading");
         }
@@ -18458,11 +18330,12 @@ diff --git a/file1 b/file1
             app.notice.as_deref(),
             Some("No remote is on GitHub with gh logged in to its host")
         );
-        let Some(Effect::Core(Command::LoadReviews(remotes))) = key(&mut app, "R").pop() else {
-            panic!("not loaded again");
-        };
+        assert_eq!(
+            key(&mut app, "R").pop(),
+            Some(Effect::Core(Command::LoadReviews))
+        );
         app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::AskBase(
-            remotes,
+            hosted_remotes(&app),
         )))));
         assert!(matches!(
             &app.popup,
@@ -18472,8 +18345,8 @@ diff --git a/file1 b/file1
         assert!(matches!(
             &app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(()))))[..],
             [
-                Effect::Core(Command::Refresh),
-                Effect::Core(Command::LoadReviews(_))
+                Effect::Core(Command::RefreshAll),
+                Effect::Core(Command::LoadReviews)
             ]
         ));
     }
@@ -19109,7 +18982,7 @@ diff --git a/file1 b/file1
             request,
             result: Ok(()),
         }));
-        assert!(matches!(effects[0], Effect::Core(Command::LoadReviews(_))));
+        assert!(matches!(effects[0], Effect::Core(Command::LoadReviews)));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("Added to your pending review of #7")
@@ -19341,7 +19214,7 @@ diff --git a/file1 b/file1
 
         // One asked for before the last time everything was is out of date.
         assert_eq!(key(&mut app, "R").last(), Some(&load));
-        assert_eq!(key(&mut app, "R"), [Effect::Core(Command::Refresh)]);
+        assert_eq!(key(&mut app, "R"), [Effect::Core(Command::RefreshAll)]);
         assert_eq!(
             threads_loaded(&mut app, 7, "head7", threads(&[Open])),
             [load]
@@ -19680,7 +19553,7 @@ diff --git a/file1 b/file1
         assert!(
             effects
                 .iter()
-                .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews(_)))),
+                .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews))),
             "for it to leave the list"
         );
     }
@@ -19698,7 +19571,7 @@ diff --git a/file1 b/file1
                 merges: Ok(MergeOffer::Ways(vec![merge])),
             }));
             assert_eq!(
-                (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews(_)))),
+                (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews))),
                 is_listed_again,
                 "{effects:?}"
             );
@@ -19924,7 +19797,7 @@ diff --git a/file1 b/file1
         }));
         assert_eq!(shown_status(&app).as_deref(), Some("#7 goes into main now"));
         assert!(
-            (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews(_)))),
+            (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews))),
             "{effects:?}"
         );
     }
@@ -20104,21 +19977,6 @@ diff --git a/file1 b/file1
                 .collect();
             assert_eq!(numbers, shown);
         }
-    }
-
-    #[test]
-    fn shows_cached_pull_requests_until_a_fetch_answers() {
-        let mut app = app_with_pull_requests();
-        let cached = vec![fetched_pull_request("topic", "fork", 3)];
-        app.update(Message::Core(Event::PullRequestsCached(Ok(cached.clone()))));
-        assert_eq!(app.pull_requests.of("feature").map(|pr| pr.number), Some(3));
-        refresh_pull_requests(&mut app);
-        app.update(Message::Core(Event::PullRequestsFetched(Ok(
-            Fetched::NoRemotes,
-        ))));
-        assert_eq!(app.pull_requests.of("feature"), None);
-        app.update(Message::Core(Event::PullRequestsCached(Ok(cached))));
-        assert_eq!(app.pull_requests.of("feature"), None);
     }
 
     fn merge_planned(app: &mut App, can_fast_forward: bool, preference: FastForwardPreference) {

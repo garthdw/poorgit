@@ -535,7 +535,7 @@ mod tests {
     }
 
     fn state_reviewing() -> Mutex<BridgeState> {
-        let mut state = BridgeState::new(Forges::none(), BTreeMap::new(), true);
+        let mut state = BridgeState::new(Forges::none(), true);
         state.files_wanted = Some(FilesWanted::PullRequest("PR".into()));
         state.review = Some(review());
         Mutex::new(state)
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn lists_a_commits_files_by_path_until_their_order_comes() -> Result<(), String> {
-        let state = Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), true));
+        let state = Mutex::new(BridgeState::new(Forges::none(), true));
         lock(&state).files_wanted = Some(FilesWanted::Commit("b".into()));
         let loaded = Event::CommitFilesLoaded {
             hash: "b".into(),
@@ -667,7 +667,7 @@ mod tests {
 
     #[test]
     fn shows_a_commits_line_counts_only_with_its_own_files() -> Result<(), String> {
-        let state = Mutex::new(BridgeState::new(Forges::none(), BTreeMap::new(), false));
+        let state = Mutex::new(BridgeState::new(Forges::none(), false));
         select(&state, FilesWanted::Commit("head".into()));
         let counts = BTreeMap::from([(
             "a.rs".into(),
@@ -715,7 +715,7 @@ mod tests {
         let answer = answer_event(Event::CommentDeleted(Err("it is gone".into())), &state);
         assert!(matches!(
             answer.commands[..],
-            [Command::LoadReviewThreads(_), Command::LoadReviews(_)]
+            [Command::LoadReviewThreads(_), Command::LoadReviews]
         ));
     }
 
