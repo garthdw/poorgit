@@ -14900,6 +14900,39 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn reads_all_of_a_reviewed_files_diff_without_scrolling() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let request = app.main.latest_request().expect("a diff").clone();
+        let mut height = 2 * app.page(PaneId::Main);
+        let read = |app: &mut App, from, count| {
+            app.update(Message::Rendered {
+                pane: PaneId::Main,
+                request: request.clone(),
+                update: Ok(Update {
+                    from,
+                    rows: rows(count, "a"),
+                    images: Vec::new(),
+                    done: false,
+                }),
+            })
+        };
+        let mut effects = read(&mut app, 0, height);
+        for _ in 0..3 {
+            let [Effect::ReadRender { rows, .. }] = effects[..] else {
+                panic!("{effects:?}");
+            };
+            assert!(rows > height);
+            assert_eq!(
+                read(&mut app, height, 1),
+                [],
+                "it asks again once it has them"
+            );
+            effects = read(&mut app, height + 1, rows - height - 1);
+            height = rows;
+        }
+    }
+
+    #[test]
     fn collapses_the_selected_directory() {
         let (mut app, _) = app_with(vec![file(b" M", "dir/a"), file(b" M", "b")]);
         key(&mut app, "j");

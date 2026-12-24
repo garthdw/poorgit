@@ -17,9 +17,15 @@ With `gui.wrapLinesInDiffView` off, such a line runs past the edge instead, and 
 
 ## The panes' heights
 
-Stacked, the focused pane weighs `gui.expandedMainPaneWeight` against the other's 1 under `gui.expandFocusedMainPane`, which the fork lacks. The staged pane fits its rendering, frame included, where that is less than its share, as the fork's `fittedSecondaryPaneHeight`. Until the rendering is done its height isn't known, and the pane takes its share, since a pane reads only as many rows as it is tall.
+Stacked, the focused pane weighs `gui.expandedMainPaneWeight` against the other's 1 under `gui.expandFocusedMainPane`, which the fork lacks. The staged pane fits its rendering, frame included, where that is less than its share, as the fork's `fittedSecondaryPaneHeight`. Until the rendering is done its height isn't known, and the pane takes its share, since a pane reads the working tree's diff only a little past what it shows.
 
 A pane that grows, as the staged pane's fit or the focus changes, reads on to its new height. A render asks for the section's rows rather than the pane's, so a change of height doesn't render it again.
+
+## Reading ahead
+
+A render stops once it has the rows asked for, and `DiffPane::read_more` asks for more as the view nears the last of them. The scrollbar goes by the rows read, so its thumb would shrink with each batch. The diff of commits, which is what a review shows, is therefore read on in the background, twice as far each time, up to `READ_AHEAD` rows. Past that it is read as the view nears the end, as a generated file can take hundreds of megabytes.
+
+The working tree's diff isn't read ahead. Each refresh renders it again, so the thumb would start over every few seconds.
 
 ## Images
 

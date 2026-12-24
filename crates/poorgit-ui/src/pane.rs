@@ -19,6 +19,10 @@ use crate::restore::Restore;
 use crate::scrolling;
 use crate::search::{Match, Search};
 
+/// How many rows of the screen are read of a diff before the view nears them, so that one of
+/// generated files doesn't take hundreds of megabytes.
+const READ_AHEAD: usize = 100_000;
+
 /// A diff as its renderer has printed it so far.
 #[derive(Debug)]
 pub struct Rendering {
@@ -527,15 +531,19 @@ impl DiffPane {
     }
 
     /// Reads further into the rendering as the view, `page` rows tall, nears the end of what is
-    /// read, or for the rest of the selected block.
+    /// read, for the rest of the selected block, or so that the scrollbar shows how long the diff
+    /// of commits is. The rest is read in batches, for `take_in_rest` to look at each.
     pub fn read_more(&mut self, page: usize) -> Vec<Effect> {
         let Some(shown) = (self.shown.as_ref()).filter(|shown| !shown.done) else {
             return vec![];
         };
         let height = shown.height();
+        // The diff of the working tree is rendered again on each refresh, which would have the
+        // scrollbar start over.
+        let reads_ahead = shown.diff.request.source.is_of_commits() && height < READ_AHEAD;
         if self.pending.is_some() {
             vec![]
-        } else if self.selects_unread() && height >= shown.rows_wanted {
+        } else if (reads_ahead || self.selects_unread()) && height >= shown.rows_wanted {
             vec![self.read_until((2 * height).max(self.offset + 3 * page))]
         } else if self.offset + 2 * page > height {
             vec![self.read_until(self.offset + 3 * page)]
