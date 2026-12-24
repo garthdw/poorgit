@@ -12,11 +12,14 @@ import {
 import { Decorations } from "./decorations";
 
 const DIFF = "poorgit-diff";
-const CONVERSATION = "poorgit-conversation";
+const DESCRIPTION = "poorgit-description";
+const COMMENTS = "poorgit-comments";
+
+type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
 
 type Node =
-  | { kind: "pullRequest"; pullRequest: PullRequest }
-  | { kind: "conversation"; pullRequest: PullRequest }
+  | PullRequestNode
+  | { kind: "comments"; number: number }
   | { kind: "file"; number: number; file: ChangedFile; threads: number };
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -28,23 +31,33 @@ export function activate(context: vscode.ExtensionContext): void {
     view.message = problem;
   };
   const diffs = new DiffDocuments(reviews);
-  const conversations = new ConversationDocuments(reviews);
+  const providers = {
+    [DIFF]: diffs,
+    [DESCRIPTION]: new PageDocuments((number, changed) => description(reviews, number, changed)),
+    [COMMENTS]: new PageDocuments((number) => comments(reviews, number)),
+  };
   context.subscriptions.push(
     log,
     reviews,
     view,
     diffs,
-    vscode.workspace.registerTextDocumentContentProvider(DIFF, diffs),
-    vscode.workspace.registerTextDocumentContentProvider(CONVERSATION, conversations),
+    ...Object.entries(providers).map(([scheme, provider]) =>
+      vscode.workspace.registerTextDocumentContentProvider(scheme, provider),
+    ),
+    // VS Code expands an item that is clicked only if it has no command.
+    vscode.commands.registerCommand("poorgit.showPullRequest", async (node: PullRequestNode) => {
+      const { number } = node.pullRequest;
+      const { command, arguments: uri = [] } = showPage(DESCRIPTION, `Pull request #${number}`, number);
+      await Promise.all([
+        vscode.commands.executeCommand(command, ...uri),
+        view.reveal(node, { expand: true, select: false }),
+      ]);
+    }),
     vscode.commands.registerCommand("poorgit.refresh", () => {
       reviews.reset();
       tree.changed.fire();
       for (const { uri } of vscode.workspace.textDocuments) {
-        if (uri.scheme === DIFF) {
-          diffs.changed.fire(uri);
-        } else if (uri.scheme === CONVERSATION) {
-          conversations.changed.fire(uri);
-        }
+        providers[uri.scheme as keyof typeof providers]?.changed.fire(uri);
       }
     }),
   );
@@ -55,6 +68,7 @@ class Reviews implements vscode.Disposable {
   private client: Promise<Client> | undefined;
   private listed: Promise<PullRequest[]> | undefined;
   private readonly opened = new Map<number, Promise<OpenedPullRequest>>();
+  private readonly loadedReviews = new Map<number, OpenedPullRequest>();
 
   constructor(
     private readonly extensionPath: string,
@@ -72,8 +86,21 @@ class Reviews implements vscode.Disposable {
       // `poorgit-json` opens only what it has listed.
       opened = this.list().then(async () => (await this.start()).openPullRequest(number));
       this.opened.set(number, opened);
+      opened.then(
+        (loaded) => {
+          if (this.opened.get(number) === opened) {
+            this.loadedReviews.set(number, loaded);
+          }
+        },
+        () => {}, // Whoever asked for it is told why it failed.
+      );
     }
     return opened;
+  }
+
+  /** What `open` gives, if it is loaded by now. */
+  loaded(number: number): OpenedPullRequest | undefined {
+    return this.loadedReviews.get(number);
   }
 
   async diff(number: number, file: string): Promise<Diff> {
@@ -91,6 +118,7 @@ class Reviews implements vscode.Disposable {
     this.client = undefined;
     this.listed = undefined;
     this.opened.clear();
+    this.loadedReviews.clear();
   }
 
   dispose(): void {
@@ -141,6 +169,11 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
     }
   }
 
+  /** `reveal` asks for it, which is only given pull requests, and they are at the top. */
+  getParent(): undefined {
+    return undefined;
+  }
+
   private async children(parent?: Node): Promise<Node[]> {
     if (!parent) {
       const listed = await this.reviews.list();
@@ -152,7 +185,7 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
     const { pullRequest } = parent;
     const { files, threads } = await this.reviews.open(pullRequest.number);
     return [
-      { kind: "conversation", pullRequest },
+      { kind: "comments", number: pullRequest.number },
       ...files.map(
         (file): Node => ({
           kind: "file",
@@ -175,18 +208,13 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
           `\n\n${headBranch} → ${baseBranch}`,
         );
         item.iconPath = new vscode.ThemeIcon(isDraft ? "git-pull-request-draft" : "git-pull-request");
+        item.command = { command: "poorgit.showPullRequest", title: "Show Pull Request", arguments: [node] };
         return item;
       }
-      case "conversation": {
-        const item = new vscode.TreeItem("Conversation");
+      case "comments": {
+        const item = new vscode.TreeItem("Comments");
         item.iconPath = new vscode.ThemeIcon("comment-discussion");
-        const { number } = node.pullRequest;
-        const uri = vscode.Uri.from({
-          scheme: CONVERSATION,
-          path: `/Pull request #${number}.md`,
-          query: String(number),
-        });
-        item.command = { command: "markdown.showPreview", title: "Show Conversation", arguments: [uri] };
+        item.command = showPage(COMMENTS, `Comments on #${node.number}`, node.number);
         return item;
       }
       case "file": {
@@ -209,6 +237,12 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       }
     }
   }
+}
+
+/** Shows the document of `scheme` for a pull request as Markdown, in a tab named `name`. */
+function showPage(scheme: string, name: string, number: number): vscode.Command {
+  const uri = vscode.Uri.from({ scheme, path: `/${name}.md`, query: String(number) });
+  return { command: "markdown.showPreview", title: "Show", arguments: [uri] };
 }
 
 /** The suffix names it in its tab, and keeps VS Code from colouring it as the file's language. */
@@ -296,31 +330,90 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
   }
 }
 
-/** A pull request's description and every comment on it, those no longer on the diff included. */
-class ConversationDocuments implements vscode.TextDocumentContentProvider {
+/** Text about a pull request, whose number its URI's query is, for VS Code's Markdown preview. */
+class PageDocuments implements vscode.TextDocumentContentProvider {
   readonly changed = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this.changed.event;
 
-  constructor(private readonly reviews: Reviews) {}
+  constructor(private readonly write: (number: number, changed: () => void) => Promise<string>) {}
 
-  async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-    const number = Number(uri.query);
-    const { threads, remarks } = await this.reviews.open(number);
-    const pullRequest = (await this.reviews.list()).find((it) => it.number === number);
-    const said = (comment: Comment, how: string) =>
-      `**${authorOf(comment)}** ${how} on ${new Date(comment.created * 1000).toLocaleString()}\n\n${comment.body}`;
-    return [
-      `# ${pullRequest?.title}`,
-      pullRequest?.body || "_No description._",
-      ...remarks.map((remark) => `---\n\n${said(remark, remark.kind)}`),
-      ...threads.flatMap((thread) => [
-        `---\n\n### \`${thread.place}\` · ${thread.state}${thread.isOutdated ? " · outdated" : ""}`,
-        ...thread.comments.map((comment) => said(comment, "commented")),
-      ]),
-    ].join("\n\n");
+  provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+    return this.write(Number(uri.query), () => this.changed.fire(uri));
   }
 }
 
+/** Laid out as `description_rows` in `poorgit-ui`. The lines are counted later, and then `changed`. */
+async function description(reviews: Reviews, number: number, changed: () => void): Promise<string> {
+  const pullRequest = (await reviews.list()).find((it) => it.number === number);
+  if (!pullRequest) {
+    return `Pull request #${number} is no longer open.`;
+  }
+  const loaded = reviews.loaded(number);
+  if (!loaded) {
+    reviews.open(number).then(changed, () => {}); // The list of its files says why it failed.
+  }
+  const { title, author, headBranch, baseBranch, basedOn, stack, checks, hasConflicts, autoMerge } = pullRequest;
+  const by = [
+    `<b>${escapeHtml(author || DELETED)}</b>`,
+    loaded && `${colored("green", `+${loaded.added}`)} ${colored("red", `-${loaded.deleted}`)}`,
+    faint(`${headBranch} → ${baseBranch}${basedOn === null ? "" : ` (#${basedOn})`}`),
+  ];
+  const place = stack && `<b>${stack.position} of ${stack.size}</b> in a stack into <b>${escapeHtml(stack.base)}</b>`;
+  const status = [
+    checks && colored(...CHECKS[checks]),
+    hasConflicts && colored("red", "Conflicts"),
+    autoMerge && colored("purple", "Auto-merge"),
+  ];
+  const separated = (parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(faint(" · "));
+  // GitHub formats only the code in a title.
+  const heading = escapeHtml(title).replace(/`([^`]+)`/g, "<code>$1</code>");
+  return [
+    // Without a blank line, so that Markdown leaves all of it as HTML.
+    `<h1>${heading}</h1>\n<p>${[separated(by), place, separated(status)].filter(Boolean).join("<br>")}</p>`,
+    pullRequest.body.trim() || faint("No description"),
+  ].join("\n\n");
+}
+
+const CHECKS: Record<NonNullable<PullRequest["checks"]>, [color: string, words: string]> = {
+  SUCCESS: ["green", "✓ Passing"],
+  PENDING: ["yellow", "● Pending"],
+  FAILURE: ["red", "✗ Failing"],
+  ERROR: ["red", "! Error"],
+  EXPECTED: ["foreground", "○ Expected"],
+};
+
+/** `text` in one of the theme's `charts` colours. */
+function colored(color: string, text: string): string {
+  return `<span style="color: var(--vscode-charts-${color})">${text}</span>`;
+}
+
+function faint(text: string): string {
+  return `<span style="color: var(--vscode-descriptionForeground)">${escapeHtml(text)}</span>`;
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"]/g, (character) => `&#${character.charCodeAt(0)};`);
+}
+
+/** Every comment on a pull request, those no longer on the diff included. */
+async function comments(reviews: Reviews, number: number): Promise<string> {
+  const { threads, remarks } = await reviews.open(number);
+  const said = (comment: Comment, how: string) =>
+    `**${authorOf(comment)}** ${how} on ${new Date(comment.created * 1000).toLocaleString()}\n\n${comment.body}`;
+  const items = [
+    ...remarks.map((remark) => said(remark, remark.kind)),
+    ...threads.map((thread) =>
+      [
+        `### \`${thread.place}\` · ${thread.state}${thread.isOutdated ? " · lines changed since" : ""}`,
+        ...thread.comments.map((comment) => said(comment, "commented")),
+      ].join("\n\n"),
+    ),
+  ];
+  return items.join("\n\n---\n\n") || "No comments";
+}
+
+const DELETED = "a deleted account";
+
 function authorOf(comment: Comment): string {
-  return comment.author || "a deleted account";
+  return comment.author || DELETED;
 }

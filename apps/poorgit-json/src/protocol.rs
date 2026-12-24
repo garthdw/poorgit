@@ -2,6 +2,7 @@
 //! `extensions/vscode/src/client.ts` restates in TypeScript.
 
 use libghostty_vt::style::{Style as TermStyle, StyleColor, Underline};
+use poorgit_core::FileLineCounts;
 use poorgit_core::reviews::place_name;
 use poorgit_git::File;
 use poorgit_hosting::pull_request::{
@@ -62,6 +63,24 @@ pub struct PullRequest {
     pub url: String,
     pub is_draft: bool,
     pub checks: Option<Checks>,
+    /// Whether it can't be merged as both branches changed the same lines, as far as is known.
+    pub has_conflicts: bool,
+    /// Whether its hosting service will merge it by itself once it is ready.
+    pub auto_merge: bool,
+    /// The number of the open pull request whose branch it goes into, unless they are in a stack
+    /// together.
+    pub based_on: Option<u64>,
+    pub stack: Option<StackEntry>,
+}
+
+/// The place of a pull request in a stack.
+#[derive(Debug, Serialize)]
+pub struct StackEntry {
+    /// The branch that the stack goes into.
+    pub base: String,
+    /// From 1, the lowest.
+    pub position: usize,
+    pub size: usize,
 }
 
 impl From<&Reviewable> for PullRequest {
@@ -77,6 +96,14 @@ impl From<&Reviewable> for PullRequest {
             url: summary.url.clone(),
             is_draft: summary.state == State::Draft,
             checks: summary.checks,
+            has_conflicts: pull_request.conflicts == Some(true),
+            auto_merge: pull_request.auto_merge,
+            based_on: pull_request.based_on,
+            stack: pull_request.stack.as_ref().map(|stack| StackEntry {
+                base: stack.base.clone(),
+                position: stack.position,
+                size: stack.size,
+            }),
         }
     }
 }
@@ -88,14 +115,20 @@ pub struct OpenedPullRequest {
     pub threads: Vec<Thread>,
     /// The oldest first.
     pub remarks: Vec<Remark>,
+    /// How many lines it adds in all its files, and deletes.
+    pub added: u64,
+    pub deleted: u64,
 }
 
 impl OpenedPullRequest {
-    pub fn new(files: &[File], threads: &Threads) -> Self {
+    pub fn new(files: &[File], threads: &Threads, counts: &FileLineCounts) -> Self {
+        let counts = counts.values().flatten();
         Self {
             files: files.iter().map(Into::into).collect(),
             threads: threads.threads.iter().map(Into::into).collect(),
             remarks: threads.remarks.iter().map(Into::into).collect(),
+            added: counts.clone().map(|file| file.added).sum(),
+            deleted: counts.map(|file| file.deleted).sum(),
         }
     }
 }

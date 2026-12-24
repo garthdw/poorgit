@@ -8,7 +8,10 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use poorgit_config::{Background, Config};
 use poorgit_core::reviews::Loaded;
-use poorgit_core::{Command, DiffRequest, Event, FetchTimes, Review, Session, Settings, ShownDiff};
+use poorgit_core::{
+    Command, CountedDiff, DiffRange, DiffRequest, Event, FetchTimes, FileLineCounts, Review,
+    Session, Settings, ShownDiff,
+};
 use poorgit_git::bstr::ByteSlice as _;
 use poorgit_git::{File, Repo};
 use poorgit_hosting::forge::{Fetched, Forges};
@@ -53,6 +56,7 @@ pub struct Server {
 struct OpenReview {
     review: Review,
     files: Option<Vec<File>>,
+    line_counts: Option<FileLineCounts>,
     /// The calls waiting for it to be loaded.
     opening: Vec<Value>,
 }
@@ -144,6 +148,7 @@ impl Server {
             OpenReview {
                 review,
                 files: None,
+                line_counts: None,
                 opening,
             },
         );
@@ -211,10 +216,18 @@ impl Server {
                     if !open.review.fetched(&commits, merge_base.clone()) {
                         continue;
                     }
-                    match (&merge_base, open.review.load_files()) {
-                        (Err(error), _) => replies.extend(open.fail(error)),
-                        (Ok(_), Some(load)) => self.session.send(load),
-                        (Ok(_), None) => {}
+                    if let Err(error) = &merge_base {
+                        replies.extend(open.fail(error));
+                    }
+                    let count = open.range().map(|range| {
+                        Command::CountLines(CountedDiff {
+                            range,
+                            ignore_whitespace: self.ignore_whitespace,
+                            hides_generated: false,
+                        })
+                    });
+                    for command in open.review.load_files().into_iter().chain(count) {
+                        self.session.send(command);
                     }
                 }
                 replies
@@ -226,6 +239,19 @@ impl Server {
                     .flat_map(|open| match &files {
                         Ok(files) => {
                             open.files = Some(files.clone());
+                            open.opened()
+                        }
+                        Err(error) => open.fail(error),
+                    })
+                    .collect()
+            }
+            Event::LinesCounted { diff, result } => {
+                let opened = self.reviews.values_mut();
+                opened
+                    .filter(|open| open.range().as_ref() == Some(&diff.range))
+                    .flat_map(|open| match &result {
+                        Ok(counts) => {
+                            open.line_counts = Some(counts.clone());
                             open.opened()
                         }
                         Err(error) => open.fail(error),
@@ -319,12 +345,19 @@ impl Server {
 }
 
 impl OpenReview {
+    /// The commits its diff is between, once they are fetched.
+    fn range(&self) -> Option<DiffRange> {
+        self.review.source()?.range()
+    }
+
     /// Answers the calls to open it, once all of it is loaded.
     fn opened(&mut self) -> Vec<Reply> {
-        let (Some(files), Some(threads)) = (&self.files, &self.review.threads) else {
+        let (Some(files), Some(threads), Some(counts)) =
+            (&self.files, &self.review.threads, &self.line_counts)
+        else {
             return Vec::new();
         };
-        let opened = json!(OpenedPullRequest::new(files, threads));
+        let opened = json!(OpenedPullRequest::new(files, threads, counts));
         let calls = self.opening.drain(..);
         calls.map(|id| Reply::new(id, Ok(opened.clone()))).collect()
     }

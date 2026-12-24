@@ -122,7 +122,8 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
         json!([{
             "number": 7, "title": "Count", "author": "me", "body": "Uses digits.",
             "headBranch": "topic", "baseBranch": "main",
-            "url": "https://github.com/me/repo/pull/7", "isDraft": true, "checks": null
+            "url": "https://github.com/me/repo/pull/7", "isDraft": true, "checks": null,
+            "hasConflicts": false, "autoMerge": false, "basedOn": null, "stack": null
         }])
     );
 
@@ -142,7 +143,8 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
                     "isOutdated": true, "comments": [comment]
                 }
             ],
-            "remarks": [{ "author": "", "created": 120, "body": "Good", "kind": "approved" }]
+            "remarks": [{ "author": "", "created": 120, "body": "Good", "kind": "approved" }],
+            "added": 1, "deleted": 1
         })
     );
 

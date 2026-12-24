@@ -13,12 +13,18 @@ export interface PullRequest {
   url: string;
   isDraft: boolean;
   checks: "SUCCESS" | "PENDING" | "FAILURE" | "ERROR" | "EXPECTED" | null;
+  hasConflicts: boolean;
+  autoMerge: boolean;
+  basedOn: number | null;
+  stack: { base: string; position: number; size: number } | null;
 }
 
 export interface OpenedPullRequest {
   files: ChangedFile[];
   threads: Thread[];
   remarks: Remark[];
+  added: number;
+  deleted: number;
 }
 
 export interface ChangedFile {
