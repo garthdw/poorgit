@@ -3392,13 +3392,9 @@ mod tests {
     }
 
     #[cfg(feature = "reviews")]
-    #[tokio::test]
-    async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
-        let dir = repo_with_commits(1)?;
-        let url = "git@github.com:me/repo.git";
-        let origin = hosted_remote("origin", url)?;
-        let pr = Reviewable {
-            repo: origin.repo.clone(),
+    fn reviewable(repo: poorgit_hosting::HostedRepo) -> Reviewable {
+        Reviewable {
+            repo,
             id: "PR_1".into(),
             summary: PullRequest {
                 head_ref_name: "topic".into(),
@@ -3420,7 +3416,16 @@ mod tests {
             conflicts: Some(false),
             auto_merge: false,
             pending: 1,
-        };
+        }
+    }
+
+    #[cfg(feature = "reviews")]
+    #[tokio::test]
+    async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let url = "git@github.com:me/repo.git";
+        let origin = hosted_remote("origin", url)?;
+        let pr = reviewable(origin.repo.clone());
         let threads = Threads {
             head: "head".into(),
             threads: Vec::new(),
@@ -4357,6 +4362,92 @@ mod tests {
             ));
         }
         let _ = &mut events;
+        Ok(())
+    }
+
+    #[cfg(feature = "reviews")]
+    #[tokio::test]
+    async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let settings = Settings {
+            features: config::Features {
+                reviews: false,
+                ..config::Features::default()
+            },
+            forges: Forges::new(vec![Arc::new(FakeForge::default())]),
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        let repo = hosted_remote("origin", "git@github.com:me/repo.git")?.repo;
+        let pull_request = Box::new(reviewable(repo.clone()));
+        let commits = crate::reviews::Commits {
+            remote: "origin".into(),
+            base: "main".into(),
+            head: head(&dir)?,
+        };
+        let commands = [
+            Command::LoadReviews,
+            Command::FetchReviewCommits(commits.clone()),
+            Command::LoadReviewThreads(pull_request.clone()),
+            Command::DeleteComment {
+                pull_request: pull_request.clone(),
+                id: "C_1".into(),
+            },
+            Command::LoadMerges(pull_request.clone()),
+            Command::Review(Box::new(ReviewRequest {
+                pull_request: (*pull_request).clone(),
+                change: poorgit_hosting::pull_request::ReviewChange::ChangeBase("main".into()),
+            })),
+            Command::LoadReviewFiles {
+                merge_base: commits.head.clone(),
+                commits,
+            },
+            Command::LoadViewedFiles(pull_request.clone()),
+            Command::LoadImage {
+                repo,
+                url: "https://a.dev/cat".into(),
+            },
+            Command::MarkViewed {
+                pull_request,
+                paths: vec!["file1".into()],
+                viewed: true,
+            },
+        ];
+        for command in commands {
+            session.send(command.clone());
+            let refusal = match next(&mut events).await? {
+                Event::ReviewsLoaded(Err(error))
+                | Event::CommentDeleted(Err(error))
+                | Event::ReviewCommitsFetched {
+                    merge_base: Err(error),
+                    ..
+                }
+                | Event::ReviewThreadsLoaded {
+                    threads: Err(error),
+                    ..
+                }
+                | Event::MergesLoaded {
+                    merges: Err(error), ..
+                }
+                | Event::Reviewed {
+                    result: Err(error), ..
+                }
+                | Event::ReviewFilesLoaded {
+                    files: Err(error), ..
+                }
+                | Event::ViewedFilesLoaded {
+                    viewed: Err(error), ..
+                }
+                | Event::ImageLoaded {
+                    image: Err(error), ..
+                }
+                | Event::MarkedViewed {
+                    result: Err(error), ..
+                } => error,
+                event => anyhow::bail!("{event:?} answers {command:?}"),
+            };
+            assert_eq!(refusal, "Reviews are disabled", "{command:?}");
+        }
         Ok(())
     }
 
