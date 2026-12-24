@@ -1467,7 +1467,7 @@ impl App {
         let of_files = self.diffs_files();
         let of_patch = self.patch_source(PaneId::Main).is_some();
         let of_commits = self.shows_commit_diff();
-        let has_entities = selection::has_entities(&pane.select_rows());
+        let has_entities = pane.has_entities();
         let has_consumers = has_entities
             && (pane.shown.as_ref())
                 .and_then(|shown| shown.diff.request.renderer)
@@ -1606,7 +1606,7 @@ impl App {
         let pane = self.pane(self.focused_pane);
         let mode = pane.selection.filter(|_| self.main_focused)?.mode;
         Some(match mode {
-            _ if !selection::has_entities(&pane.select_rows()) => match mode {
+            _ if !pane.has_entities() => match mode {
                 selection::Mode::Hunk { .. } => "Select line-by-line",
                 _ => "Select hunks",
             },

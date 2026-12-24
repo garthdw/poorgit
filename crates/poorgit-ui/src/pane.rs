@@ -36,6 +36,8 @@ pub struct Rendering {
     ends: Vec<usize>,
     /// What each row stands for, from the diff's lines.
     select_rows: OnceCell<Arc<[SelectRow]>>,
+    /// Whether any of `select_rows` has an entity, asked for with every frame and key.
+    has_entities: OnceCell<bool>,
 }
 
 impl Rendering {
@@ -47,6 +49,12 @@ impl Rendering {
         self.select_rows
             .get_or_init(|| SelectRow::of_rendering(self.diff.lines()).into())
             .clone()
+    }
+
+    fn has_entities(&self) -> bool {
+        *self
+            .has_entities
+            .get_or_init(|| selection::has_entities(&self.select_rows()))
     }
 
     /// The runs of rows `selection` covers: a unit's rows can lie apart, around another's.
@@ -269,6 +277,7 @@ impl DiffPane {
                 rows_wanted,
                 ends: Vec::new(),
                 select_rows: OnceCell::new(),
+                has_entities: OnceCell::new(),
             },
             restore,
             starts_over: false,
@@ -559,6 +568,11 @@ impl DiffPane {
             .map_or_else(|| Arc::new([]), Rendering::select_rows)
     }
 
+    /// Whether the renderer states the entities of the rendering shown.
+    pub fn has_entities(&self) -> bool {
+        self.shown.as_ref().is_some_and(Rendering::has_entities)
+    }
+
     /// The row of the rendering on the view's `screen_row`.
     pub fn row_at(&self, screen_row: usize) -> Option<usize> {
         self.shown.as_ref()?.row_at(self.offset + screen_row)
@@ -787,6 +801,7 @@ fn apply(rendering: &mut Rendering, update: Update) {
     rendering.diff.read(update.from, update.rows);
     rendering.images.extend(update.images);
     rendering.select_rows = OnceCell::new();
+    rendering.has_entities = OnceCell::new();
     rendering.done = update.done;
     // Another, such as a long log, would be searched to its end for one on every update.
     if rendering.diff.request.opens_with_stat() {
