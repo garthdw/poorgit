@@ -72,6 +72,12 @@ Some actions take more than one git command, as lazygit's do:
 
 Where git signs commits (`commit.gpgSign`) and `git.overrideGpg` is off, the actions that stop a rebase to commit and then continue it, such as rewording an older commit, moving a custom patch and discarding a commit's changes, are refused before they start, as lazygit refuses them (`DisabledForGPG`): they run without the terminal, so gpg couldn't ask for a passphrase, and the rebase would stop partway. Other rebases are left to git, as in lazygit.
 
+## Finding the commit to fix up
+
+`Repo::fixup_base` finds the commit that the uncommitted changes belong to, as lazygit's `HandleFindBaseCommitForFixupPress`: the one that `git blame` says last changed the lines they take out. It looks at the staged changes, or at every change to a tracked file where none is staged. Changes that only add lines are looked at only if there are no others, and go by the newer of the commits of the lines around them.
+
+Commits on a main branch don't count. If several others are left, the error lists them, without the `fixup!` commits of the oldest. lazygit looks for the commits among those its panel has read, so it may say that one isn't in view; poorgit reads the branch's commits itself.
+
 ## Locks held by other git processes
 
 A git command that fails because another git process holds `index.lock` or a ref's lock runs up to 7 times in all, waiting 20 ms before the first retry and twice as long before each one after, as lazygit's command runner does (`GitCommand::run`, and every git `Repo` runs itself). Those that can be stopped, such as a fetch or push (`GitCommand::run_stoppable`), don't. Running a command that does several steps again could go wrong where the lock stopped it partway through, so it says what to run instead (`LockRecovery`), as lazygit's `RecoverFromLockErrorWith`:

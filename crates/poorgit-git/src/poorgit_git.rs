@@ -18,6 +18,7 @@ pub mod command_log;
 mod commit_files;
 mod conflicts;
 mod discard;
+mod fixup_base;
 mod generated;
 mod history;
 mod lock_errors;
@@ -170,6 +171,7 @@ pub use conflicts::{
     Conflict, MARKER_SIZE, MergeStrategy, Resolution, find_conflicts, has_conflict_markers,
 };
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
+pub use fixup_base::FixupBase;
 pub use history::{
     Branch, Commit, CommitChanges, CommitStatus, LineCounts, MainComparison, ReflogEntry, Refs,
     Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus, amended_versions,
