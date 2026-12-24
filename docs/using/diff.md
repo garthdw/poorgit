@@ -48,6 +48,17 @@ Select a folder to see the diff of everything in it. Press `n` and `N` in the di
 
 Press `e` to open the file at the selected line. In the diff of an old commit, poorgit finds where the line is now.
 
+## Open the diff in another tool
+
+Press `<ctrl+t>` in a side panel to open the diff that it shows with [`git difftool`](https://git-scm.com/docs/git-difftool), which starts the tool that `diff.tool` names in git's config. For example, to use VS Code:
+
+```sh
+git config --global diff.tool vscode
+git config --global difftool.vscode.cmd 'code --wait --diff "$LOCAL" "$REMOTE"'
+```
+
+A file opens on its own. A folder or commit opens as two folders to compare, which not every tool can. For a file with staged and unstaged changes, you get the unstaged ones. For a branch or tag, you get the differences between it and your files.
+
 ## Compare two commits
 
 You can compare any two commits, branches, tags, stash entries or reflog entries:

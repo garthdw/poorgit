@@ -1524,6 +1524,7 @@ impl App {
                 None,
             ),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.branches.open_pull_request_in_browser,
                 Action::OpenPullRequest,
@@ -1591,6 +1592,7 @@ impl App {
             (&universal.return_, Action::CloseRemote, None),
             (&universal.go_into, Action::OpenBranchCommits, None),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.commits.view_bisect_options,
                 Action::BisectOptions,
@@ -1626,6 +1628,7 @@ impl App {
                 None,
             ),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.commits.copy_commit_attribute_to_clipboard,
                 Action::CopyCommitMenu,
@@ -1660,6 +1663,7 @@ impl App {
             ),
             (&universal.go_into, Action::OpenBranchCommits, None),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.commits.view_bisect_options,
                 Action::BisectOptions,

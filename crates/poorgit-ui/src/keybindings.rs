@@ -163,6 +163,8 @@ pub struct UniversalKeys {
     pub open_recent_repos: Keybinding,
     /// Asks for a shell command to run.
     pub execute_shell_command: Keybinding,
+    /// Opens the diff of what is selected with `git difftool`.
+    pub open_diff_tool: Keybinding,
     pub edit_config: Keybinding,
     /// Goes back to the shell poorgit was started from, until it is continued.
     pub suspend_app: Keybinding,
@@ -268,6 +270,7 @@ impl UniversalKeys {
             refresh: keys(&["R"]),
             open_recent_repos: keys(&["<ctrl+r>"]),
             execute_shell_command: keys(&[":"]),
+            open_diff_tool: keys(&["<ctrl+t>"]),
             edit_config: keys(&["<alt+shift+c>"]),
             suspend_app: keys(&["<ctrl+z>"]),
             new: keys(&["n"]),

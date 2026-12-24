@@ -19,13 +19,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use poorgit_agents::Comment as AgentComment;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, RecentRepository, Snapshot, SubmoduleOp, SyncOp, Unfinished,
+    Event, OfDiff, RecentRepository, Snapshot, Source, SubmoduleOp, SyncOp, Unfinished,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -145,6 +146,8 @@ pub enum Action {
     RecentRepositories,
     ShellCommand,
     EditConfig,
+    /// Opens the diff shown in the tool that git's config names.
+    OpenDiffTool,
     Suspend,
     PrevItem,
     NextItem,
@@ -416,6 +419,7 @@ impl Action {
             Action::RecentRepositories => "Switch to a recent repo",
             Action::ShellCommand => "Execute shell command",
             Action::EditConfig => "Edit config file",
+            Action::OpenDiffTool => "Open external diff tool (git difftool)",
             Action::Suspend => "Suspend the application",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
@@ -852,6 +856,12 @@ pub enum TerminalUser {
     Editor(String),
     /// This command, typed into the shell prompt.
     Shell(String),
+    /// git's difftool, with this diff.
+    DiffTool {
+        source: Source,
+        paths: Arc<[BString]>,
+        is_of_one_file: bool,
+    },
     /// The shell that poorgit was started from, until it continues poorgit.
     StartingShell,
 }
@@ -1767,6 +1777,7 @@ impl App {
                     Some("What you change in config.yml applies once you restart poorgit".into());
                 return vec![Effect::EditConfig];
             }
+            Action::OpenDiffTool => return self.open_diff_tool(),
             Action::Suspend => {
                 return vec![Effect::GiveTerminal(TerminalUser::StartingShell)];
             }

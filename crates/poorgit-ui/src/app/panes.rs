@@ -22,7 +22,7 @@ use super::comparing::between;
 use super::keys::ViewKey;
 use super::{
     Action, App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY, SENDING_COMMENT,
-    STILL_READING, View,
+    STILL_READING, TerminalUser, View,
 };
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
@@ -1119,6 +1119,26 @@ impl App {
         }]
     }
 
+    /// Opens the diff of what is selected in the user's diff tool, the unstaged changes of a file
+    /// that has staged ones too.
+    pub(super) fn open_diff_tool(&mut self) -> Vec<Effect> {
+        let pane = if self.sides.unstaged {
+            PaneId::Main
+        } else {
+            PaneId::Secondary
+        };
+        let Some(request) = self.pane(pane).latest_request() else {
+            return self.refuse("There is no diff to open");
+        };
+        let is_of_one_file = !request.paths.is_empty()
+            && self.focused_node().is_some_and(|node| node.file.is_some());
+        vec![Effect::GiveTerminal(TerminalUser::DiffTool {
+            source: request.source.clone(),
+            paths: request.paths.clone(),
+            is_of_one_file,
+        })]
+    }
+
     fn finish_jump(&mut self, pane: PaneId) -> Vec<Effect> {
         let Some(entry) = self.pane_mut(pane).jump_to.take() else {
             return vec![];
@@ -1690,15 +1710,15 @@ mod tests {
     use crate::Config;
     use crate::app::tests::{
         EARLY, FILE1_DIFF, HUNK, TWO_ADDITIONS_AND_A_CHANGE, UNIT, UNVIEWED, added_prose, app_with,
-        app_with_branches, app_with_renderers, app_with_review_files, branch, commit_effect,
-        commit_files_app, commit_popup, commits_panel, configured_app, confirm_title,
-        consumers_app, consumers_popup, consumers_title, diff_app, diff_renderer, diff_request,
-        edit, empty_app, empty_snapshot, entity_app, entity_app_showing, entity_rows, file,
-        find_consumers, focused_on, forty_hunks, into_commit_file, key, log_render, menu_labels,
-        mouse, pane_of, patch_status, pending_request, plain_rows, read, refresh, render_into,
-        render_request, rendered, rendered_both_sides, renders, review_commits, row_text, rows,
-        selected, selected_review_path, shown_status, side_of, snapshot, text_box, text_row,
-        text_rows, type_text, wrapped_rows,
+        app_with_branches, app_with_commits, app_with_renderers, app_with_review_files, branch,
+        commit_effect, commit_files_app, commit_popup, commits_panel, configured_app,
+        confirm_title, consumers_app, consumers_popup, consumers_title, diff_app, diff_renderer,
+        diff_request, edit, empty_app, empty_snapshot, entity_app, entity_app_showing, entity_rows,
+        file, find_consumers, focused_on, forty_hunks, into_commit_file, key, log_render,
+        menu_labels, mouse, pane_of, patch_status, pending_request, plain_rows, read, refresh,
+        render_into, render_request, rendered, rendered_both_sides, renders, review_commits,
+        row_text, rows, selected, selected_review_path, shown_status, side_of, snapshot, text_box,
+        text_row, text_rows, type_text, wrapped_rows,
     };
     use crate::app::{Action, Message, Mouse};
     use crate::popup::CommitMessage;
@@ -3692,6 +3712,40 @@ diff --git a/file1 b/file1
                 "on the same row, as far as the top allows"
             );
         }
+    }
+
+    #[test]
+    fn opens_the_diff_shown_in_the_diff_tool() {
+        let opened = |app: &mut App| match &key(app, "<c-t>")[..] {
+            [
+                Effect::GiveTerminal(TerminalUser::DiffTool {
+                    source,
+                    paths,
+                    is_of_one_file,
+                }),
+            ] => (source.clone(), paths.to_vec(), *is_of_one_file),
+            effects => panic!("{effects:?}"),
+        };
+        let (mut app, _) = app_with(vec![file(b"MM", "dir/both"), file(b"M ", "dir/staged")]);
+        let staged = Source::Side(DiffSide::Staged);
+        let unstaged = Source::Side(DiffSide::Unstaged);
+        assert_eq!(
+            opened(&mut app),
+            (unstaged.clone(), vec!["dir".into()], false)
+        );
+        key(&mut app, "j");
+        assert_eq!(opened(&mut app), (unstaged, vec!["dir/both".into()], true));
+        key(&mut app, "j");
+        assert_eq!(opened(&mut app), (staged, vec!["dir/staged".into()], true));
+
+        let mut app = app_with_commits(3, Some(300));
+        key(&mut app, "4");
+        let commit = Source::Commit("c0".into());
+        assert_eq!(opened(&mut app), (commit, vec![], false));
+
+        let (mut app, _) = app_with(vec![]);
+        assert_eq!(key(&mut app, "<c-t>"), []);
+        assert!(app.notice.is_some());
     }
 
     #[test]

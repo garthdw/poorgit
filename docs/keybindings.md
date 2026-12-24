@@ -97,6 +97,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `M` | View merge conflict options |
 | `o` | Open file |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
 | `y` | Copy to clipboard |
 | `` ` `` | Switch between file tree and flat list |
 | `-` | Collapse all files |
@@ -155,6 +156,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `O` | View create pull request options |
 | `<ctrl+y>` | Copy pull request URL |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
 | `G` | Open pull request in browser |
 | `<enter>` | View commits |
 | `b` | View bisect options |
@@ -189,6 +191,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<esc>` | Cancel |
 | `<enter>` | View commits |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
 | `b` | View bisect options |
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
@@ -207,6 +210,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `g` | Reset |
 | `<enter>` | View commits |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
 | `b` | View bisect options |
 | `]` | Next tab |
 | `[` | Previous tab |
@@ -274,6 +278,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `a` | Amend commit attribute |
 | `<ctrl+r>` | Reset copied (cherry-picked) commits selection |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
 | `y` | Copy commit attribute to clipboard |
 | `o` | Open commit in browser |
 | `<ctrl+l>` | View log options |
@@ -295,6 +300,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `C` | Copy (cherry-pick) |
 | `<ctrl+r>` | Reset copied (cherry-picked) commits selection |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
 | `y` | Copy commit attribute to clipboard |
 | `o` | Open commit in browser |
 | `<esc>` | Cancel |
@@ -316,6 +322,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `` ` `` | Switch between file tree and flat list |
 | `o` | Open file |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
 | `y` | Copy to clipboard |
 | `<esc>` | Cancel |
 | `-` | Collapse all files |
@@ -337,6 +344,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `C` | Copy (cherry-pick) |
 | `<ctrl+r>` | Reset copied (cherry-picked) commits selection |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
 | `y` | Copy commit attribute to clipboard |
 | `o` | Open commit in browser |
 | `b` | View bisect options |

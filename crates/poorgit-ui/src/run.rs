@@ -18,8 +18,8 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_config::{self as config, AppState, Background, add_shell_command};
 use poorgit_core::{
-    Command, Event as CoreEvent, FetchTimes, Session, Settings, edit_command, full_path,
-    paths_to_open, recent_repositories,
+    Command, Event as CoreEvent, FetchTimes, Session, Settings, diff_tool_command, edit_command,
+    full_path, paths_to_open, recent_repositories,
 };
 use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
@@ -498,6 +498,19 @@ impl Runner {
                 return tokio::task::spawn_blocking(move || shell::run(&command, None)).await?;
             }
             TerminalUser::StartingShell => return Ok(poorgit_platform::suspend()?),
+            TerminalUser::DiffTool {
+                source,
+                paths,
+                is_of_one_file,
+            } => {
+                let commands = self.commands.clone();
+                return tokio::task::spawn_blocking(move || {
+                    let command = diff_tool_command(&commands, &source, &paths, is_of_one_file)?;
+                    command.log();
+                    run_shown(&command.display(), command.std_command(), prompt_to_return)
+                })
+                .await?;
+            }
             TerminalUser::Shell(command) => command,
         };
         let os = self.os.clone();

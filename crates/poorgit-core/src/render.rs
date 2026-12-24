@@ -8,11 +8,14 @@ use std::time::Duration;
 
 #[cfg(feature = "consumers")]
 use anyhow::Context as _;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use poorgit_config as config;
 use poorgit_filetree::parents;
 use poorgit_git::bstr::{BStr, BString};
-use poorgit_git::{Commands, DiffOptions, DiffSide, File, IndexCopy, LineCounts, OrderFile, Repo};
+use poorgit_git::{
+    Commands, DiffOptions, DiffSide, File, GitCommand, IndexCopy, LineCounts, OrderFile, Repo,
+    ToolDiff,
+};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::{
     Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
@@ -69,6 +72,37 @@ impl Source {
             Self::Commit(_) | Self::CommitFile { .. } | Self::CommitRange { .. }
         )
     }
+}
+
+/// The command that opens a diff in the user's diff tool: that of `source`, limited to `paths` if
+/// there are any, which are those of one file or not. A log is no diff, so the tool compares its
+/// branch with the files as they are.
+pub fn diff_tool_command(
+    commands: &Commands,
+    source: &Source,
+    paths: &[BString],
+    is_of_one_file: bool,
+) -> Result<GitCommand> {
+    let diff = match source.clone() {
+        Source::Side(DiffSide::Unstaged) => ToolDiff::Unstaged,
+        Source::Side(DiffSide::Staged) => ToolDiff::Staged,
+        Source::Side(DiffSide::Untracked) => {
+            bail!("git has nothing to compare an untracked file with")
+        }
+        Source::Commit(hash) => ToolDiff::Commit(hash),
+        Source::Log { branch, .. } => ToolDiff::WorkingTreeSince(branch),
+        Source::Stash(_) => bail!("git's diff tool can't show a stash entry"),
+        Source::CommitFile { hash, parent } => ToolDiff::Between {
+            from: parent,
+            to: hash,
+        },
+        Source::CommitRange { parent, last, .. } => ToolDiff::Between {
+            from: parent,
+            to: last,
+        },
+    };
+    let paths: Vec<&BStr> = paths.iter().map(AsRef::as_ref).collect();
+    commands.difftool_command(&diff, &paths, is_of_one_file)
 }
 
 /// What `Command::CountLines` counts the changed lines of, for every file of it at once.

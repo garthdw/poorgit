@@ -608,6 +608,7 @@ impl App {
             ),
             (&universal.open_file, Action::OpenFile, None),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.files.copy_file_info_to_clipboard,
                 Action::CopyFileMenu,

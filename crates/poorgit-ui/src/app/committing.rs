@@ -1749,6 +1749,7 @@ impl App {
                 None,
             ),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.commits.copy_commit_attribute_to_clipboard,
                 Action::CopyCommitMenu,
@@ -1800,6 +1801,7 @@ impl App {
                 None,
             ),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.commits.copy_commit_attribute_to_clipboard,
                 Action::CopyCommitMenu,
