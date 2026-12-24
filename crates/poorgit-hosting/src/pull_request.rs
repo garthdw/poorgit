@@ -97,6 +97,13 @@ pub struct Reviewable {
     pub pending: usize,
 }
 
+impl Reviewable {
+    /// Whether its branch is in another repository than the one it goes into.
+    pub fn is_from_fork(&self) -> bool {
+        !(self.summary.head_owner).eq_ignore_ascii_case(&self.repo.owner)
+    }
+}
+
 /// The place of a pull request in the stack that its hosting service keeps it in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackEntry {
@@ -306,6 +313,33 @@ pub struct StackMember {
     pub title: String,
 }
 
+/// Pull requests to keep in a stack from now on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackLink {
+    /// The top of the stack to add them to, or none to make one of them.
+    pub on: Option<StackTop>,
+    /// The branch that the stack goes into.
+    pub base: String,
+    /// The lowest first, each going into the branch of the one before.
+    pub pull_requests: Vec<StackMember>,
+}
+
+impl StackLink {
+    /// The numbers of those that it puts in the stack, the lowest first.
+    pub fn numbers(&self) -> Vec<u64> {
+        self.pull_requests.iter().map(|it| it.number).collect()
+    }
+}
+
+/// The highest pull request of a stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackTop {
+    /// The stack's own number in its repository.
+    pub stack: u64,
+    pub pull_request: u64,
+    pub position: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeMessage {
     pub headline: String,
@@ -314,7 +348,7 @@ pub struct MergeMessage {
 }
 
 /// A change to a pull request: to the user's pending review of it, which is started if there is
-/// none, or merging it now or later.
+/// none, merging it now or later, or what it goes into or with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewRequest {
     pub pull_request: Reviewable,
@@ -341,6 +375,8 @@ pub enum ReviewChange {
     TurnOffAutoMerge(AutoMerge),
     /// Having it go into this branch instead.
     ChangeBase(String),
+    /// Putting it in a stack with others.
+    LinkStack(StackLink),
 }
 
 /// A local branch's upstream, as its config names it.

@@ -444,8 +444,9 @@ impl App {
                 offset,
                 then,
             }) => {
-                let text = then.text(prompt, body);
-                let outcome = MessageBox::new(title, &text).key(keys, key, body, offset);
+                let outcome = MessageBox::new(title, prompt)
+                    .with_rows_above(then.rows_above(prompt, body))
+                    .key(keys, key, body, offset);
                 let then = then.clone();
                 match outcome {
                     Outcome::Confirmed => {

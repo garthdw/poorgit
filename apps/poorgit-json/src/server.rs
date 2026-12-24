@@ -154,8 +154,10 @@ impl Server {
             .unwrap_or_default();
         opening.push(call);
         let review = Review::new(pull_request.clone(), loaded.remote.clone());
-        self.session
-            .send(Command::FetchReviewCommits(review.commits.clone()));
+        self.session.send(Command::FetchReviewCommits {
+            commits: review.commits.clone(),
+            base_tip: None,
+        });
         self.session
             .send(Command::LoadReviewThreads(Box::new(pull_request.clone())));
         self.reviews.insert(

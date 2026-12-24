@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -12,8 +12,8 @@ use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
     AutoMerge, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer, MergedBase, Place,
-    Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, StackMember,
-    Thread, Threads, Verdict, ViewedState,
+    Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, StackLink,
+    StackMember, Thread, Threads, Verdict, ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
@@ -432,8 +432,8 @@ impl Gh {
             .collect();
         let branches: HashMap<_, _> = pull_requests
             .iter()
+            .filter(|it| !it.is_from_fork())
             .map(|it| &it.summary)
-            .filter(|it| it.head_owner == repo.owner)
             // One that brings the default branch into a release isn't what the others wait for.
             .filter(|it| Some(&it.head_ref_name) != default_branch.as_ref())
             .map(|it| (it.head_ref_name.clone(), it.number))
@@ -679,6 +679,7 @@ impl Gh {
                 self.turn_off_auto_merge(pull_request, auto_merge)
             }
             ReviewChange::ChangeBase(base) => self.change_base(pull_request, base),
+            ReviewChange::LinkStack(link) => self.link_stack(&pull_request.repo, link),
         }
     }
 
@@ -1068,6 +1069,40 @@ impl Gh {
         Ok(())
     }
 
+    fn link_stack(&self, repo: &HostedRepo, link: &StackLink) -> Result<()> {
+        let HostedRepo { owner, name, .. } = repo;
+        let stacks = format!("repos/{owner}/{name}/stacks");
+        let (path, not_found) = match &link.on {
+            Some(top) => (
+                format!("{stacks}/{}/add", top.stack),
+                format!(
+                    "GitHub can't find the stack of #{}. Refresh to see whether it is still there",
+                    top.pull_request
+                ),
+            ),
+            None => (
+                stacks,
+                format!("{owner}/{name} has no stacks, or you can't write to it"),
+            ),
+        };
+        let numbers = link.numbers().into_iter();
+        let fields: Vec<_> = numbers
+            .map(|number| format!("pull_requests[]={number}"))
+            .collect();
+        let mut arguments = vec!["--method", "POST"];
+        // `-F` sends them as numbers.
+        arguments.extend(fields.iter().flat_map(|field| ["-F", field]));
+        self.rest::<serde_json::Value>(&repo.web_domain, &path, &arguments)
+            .map_err(|error| {
+                if error.to_string().contains("(HTTP 404)") {
+                    anyhow!(not_found)
+                } else {
+                    error
+                }
+            })?;
+        Ok(())
+    }
+
     /// Adds a comment at `place` to the user's pending review of `pull_request`.
     fn comment(&self, pull_request: &Reviewable, place: &Place, body: &str) -> Result<()> {
         #[derive(Deserialize)]
@@ -1345,7 +1380,7 @@ mod tests {
     use super::*;
     use crate::Provider;
     use crate::github::fake_gh;
-    use crate::pull_request::{Checks, PullRequest, State, ThreadState};
+    use crate::pull_request::{Checks, PullRequest, StackTop, State, ThreadState};
 
     #[test]
     fn lists_the_open_pull_requests() -> Result<()> {
@@ -1465,7 +1500,7 @@ JSON"#,
                 nodes.join(",")
             ),
         )?;
-        let repo = HostedRepo::of_remote("git@github.com:me/repo.git", &BTreeMap::new())?;
+        let repo = HostedRepo::of_remote("git@github.com:Me/repo.git", &BTreeMap::new())?;
         let found = gh.reviewable(&repo)?;
         let based: Vec<_> = found
             .iter()
@@ -1940,6 +1975,68 @@ esac"#;
                 "updatePullRequest(input: {pullRequestId: $id, baseRefName: $base}) id=PR_2 \
                  -f base=main"
             ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn links_pull_requests_into_a_stack() -> Result<()> {
+        let link = |on: Option<StackTop>, answer: &str| -> Result<String> {
+            let dir = tempfile::tempdir()?;
+            let asked = dir.path().join("asked");
+            let gh = fake_gh(
+                dir.path(),
+                &format!("echo \"$*\" > '{}'\n{answer}", asked.display()),
+            )?;
+            let member = |number| StackMember {
+                number,
+                title: String::new(),
+            };
+            gh.review(&ReviewRequest {
+                pull_request: reviewed()?,
+                change: ReviewChange::LinkStack(StackLink {
+                    on,
+                    base: "main".into(),
+                    pull_requests: vec![member(1), member(2)],
+                }),
+            })?;
+            Ok(std::fs::read_to_string(asked)?.trim().to_owned())
+        };
+        let top = || {
+            Some(StackTop {
+                stack: 9,
+                pull_request: 8,
+                position: 3,
+            })
+        };
+        let fields =
+            "--hostname github.com --method POST -F pull_requests[]=1 -F pull_requests[]=2";
+        assert_eq!(
+            link(None, "echo '{}'")?,
+            format!("api repos/me/repo/stacks {fields}")
+        );
+        assert_eq!(
+            link(top(), "echo '{}'")?,
+            format!("api repos/me/repo/stacks/9/add {fields}")
+        );
+        let refused = |on, answer: &str| {
+            let answer = format!("echo 'gh: {answer}' >&2; exit 1");
+            link(on, &answer).map_err(|error| error.to_string())
+        };
+        assert_eq!(
+            refused(None, "Not Found (HTTP 404)"),
+            Err("me/repo has no stacks, or you can't write to it".into())
+        );
+        assert_eq!(
+            refused(top(), "Not Found (HTTP 404)"),
+            Err(
+                "GitHub can't find the stack of #8. Refresh to see whether it is still there"
+                    .into()
+            )
+        );
+        assert_eq!(
+            refused(None, "Pull requests must form a stack (HTTP 422)"),
+            Err("gh: Pull requests must form a stack (HTTP 422)".into())
         );
         Ok(())
     }

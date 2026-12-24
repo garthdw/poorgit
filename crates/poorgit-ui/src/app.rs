@@ -154,6 +154,8 @@ pub enum Action {
     DeleteComment,
     SubmitReview,
     MergePullRequest,
+    /// Puts the selected pull request in a stack with those that it builds on.
+    StackPullRequest,
     Select(Move),
     ScrollUpMain,
     ScrollDownMain,
@@ -396,6 +398,7 @@ impl Action {
             Action::DeleteComment => "Delete pending comment",
             Action::SubmitReview => "Submit review",
             Action::MergePullRequest => "Merge pull request",
+            Action::StackPullRequest => "Stack pull request",
             Action::Select(Move::PrevHunk) => "Go to previous hunk",
             Action::Select(Move::NextHunk) => "Go to next hunk",
             Action::Select(Move::PrevFile) => "Go to previous file",
@@ -1667,6 +1670,7 @@ impl App {
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::MergePullRequest => return self.load_merges(),
+            Action::StackPullRequest => return self.ask_to_stack(),
             Action::PrevItem | Action::NextItem => {
                 return self.step_in_panel(action == Action::NextItem);
             }

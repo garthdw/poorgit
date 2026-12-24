@@ -674,6 +674,35 @@ impl App {
         );
     }
 
+    /// Asks whether to put the selected pull request in a stack with those that it builds on.
+    pub(super) fn ask_to_stack(&mut self) -> Vec<Effect> {
+        let Some(pull_request) = self.reviews.list.selected().cloned() else {
+            return vec![];
+        };
+        let link = match reviews::stack_link(&self.reviews.list.items, &pull_request) {
+            Ok(link) => link,
+            Err(why) => return self.refuse(why),
+        };
+        let what = counted(&link.numbers());
+        let base = &link.base;
+        let title = match &link.on {
+            Some(top) => format!(
+                "Add {what} to the stack of #{} into {base}",
+                top.pull_request
+            ),
+            None => format!("Stack {what} into {base}"),
+        };
+        self.confirm(
+            title,
+            "Merging one will also merge those that it builds on.",
+            Confirmed::SendReview(Box::new(ReviewRequest {
+                pull_request,
+                change: ReviewChange::LinkStack(link),
+            })),
+        );
+        vec![]
+    }
+
     pub(super) fn reviewed(
         &mut self,
         request: &ReviewRequest,
@@ -724,6 +753,13 @@ impl App {
                 format!("Turned off auto-merge of {}", listed(&auto_merge.covers))
             }
             ReviewChange::ChangeBase(base) => format!("#{number} goes into {base} now"),
+            ReviewChange::LinkStack(link) => {
+                let numbers = listed(&link.numbers());
+                match &link.on {
+                    Some(top) => format!("Added {numbers} to the stack of #{}", top.pull_request),
+                    None => format!("Stacked {numbers}"),
+                }
+            }
         };
         let mut effects = Vec::new();
         if let ReviewChange::Merge(merge) = &request.change
@@ -934,9 +970,17 @@ impl App {
     }
 
     pub(super) fn pull_requests_keys(&self) -> Vec<ViewKey<'_>> {
-        let review = &self.config.keybinding.universal.go_into;
-        let mut view_keys = vec![(review, Action::Review, Some("Review"))];
+        let keys = &self.config.keybinding;
+        let mut view_keys = vec![(&keys.universal.go_into, Action::Review, Some("Review"))];
         view_keys.extend(self.pull_request_keys());
+        let list = &self.reviews.list;
+        let can_stack =
+            (list.selected()).is_some_and(|it| reviews::stack_link(&list.items, it).is_ok());
+        view_keys.push((
+            &keys.branches.stack_pull_request,
+            Action::StackPullRequest,
+            can_stack.then_some("Stack"),
+        ));
         view_keys
     }
 
@@ -1035,9 +1079,14 @@ fn when_ready(merge: &Merge) -> &'static str {
     if merge.when_ready { " when ready" } else { "" }
 }
 
-/// What a title calls the pull requests that `merge` merges: one by its number, more by how many.
+/// What a title calls the pull requests that `merge` merges.
 pub(super) fn merged(pull_request: &Reviewable, merge: &Merge) -> String {
-    match &merge.numbers(pull_request)[..] {
+    counted(&merge.numbers(pull_request))
+}
+
+/// What a title calls pull requests: one by its number, more by how many.
+fn counted(numbers: &[u64]) -> String {
+    match numbers {
         [number] => format!("#{number}"),
         numbers => format!("{} pull requests", numbers.len()),
     }
@@ -2757,6 +2806,44 @@ mod tests {
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("Merged #5, #6 and #7 into trunk")
+        );
+    }
+
+    #[test]
+    fn stacks_a_pull_request_with_those_that_it_builds_on() {
+        let mut app = app_reviewing(&[5, 6, 7]);
+        for (index, it) in app.reviews.list.items.iter_mut().enumerate() {
+            it.summary.head_owner = it.repo.owner.clone();
+            it.based_on = index.checked_sub(1).map(|_| it.summary.number - 1);
+        }
+        assert_eq!(key(&mut app, "s"), []);
+        assert!(app.popups.shown().is_none());
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("#5 doesn't build on another open pull request. Select the highest one to stack")
+        );
+
+        let prompt = "Merging one will also merge those that it builds on.";
+        app.reviews.list.list.selected = 2;
+        key(&mut app, "s");
+        let change = confirm_merge(&mut app, "Stack 3 pull requests into main", prompt);
+        let ReviewChange::LinkStack(link) = change else {
+            panic!("{change:?}");
+        };
+        assert_eq!(link.pull_requests.len(), 3);
+        assert_eq!(shown_status(&app).as_deref(), Some("Stacked #5, #6 and #7"));
+
+        app.reviews.list.items[1].stack = Some(StackEntry {
+            number: 1,
+            base: "trunk".into(),
+            position: 2,
+            size: 2,
+        });
+        key(&mut app, "s");
+        confirm_merge(&mut app, "Add #7 to the stack of #6 into trunk", prompt);
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("Added #7 to the stack of #6")
         );
     }
 

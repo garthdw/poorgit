@@ -106,6 +106,12 @@ In `poorgit-hosting`, `pull_request.rs` holds what is the same on any service: t
 
 lazygit logs a malformed `services` entry and goes on without it. poorgit also goes on without it, and names it in the error when no service matches the remote, as the entry may be the one meant for it.
 
+## Stacking
+
+`branches.stackPullRequest` (`s`), in the list only, puts the selected pull request in a GitHub stack. `reviews::stack_link` in `poorgit-core` works out which ones go in it (`StackLink`), following `Reviewable::based_on` down from the selected one. It ends at one that builds on no other, for a new stack, or at the highest of a stack, to add them to that one. Those above the selected one are left out, as several may build on the same one and a stack has no branches. The options bar names the key only where that works. Elsewhere the key says why it doesn't.
+
+GraphQL has no mutations for stacks, so `Gh::link_stack` uses the REST API: `POST stacks`, or `POST stacks/{number}/add`. It takes at least two for a new stack, and refuses with `422` those that don't each go into the branch of the one before. `stack_link` also refuses what `gh stack link` does: a pull request from a fork, or with auto-merge on. GitHub's own words show for any other refusal, such as `409` while something else changes the stack. A `404` for a new stack is that of a server or repository without stacks, or without write access.
+
 ## Merging
 
 `branches.mergePullRequest` (`m`) merges the selected pull request. `Gh::merges` first asks GitHub for its state, the branch it goes into, the methods that the repository allows and the message it suggests for each, as all of them can have changed since the list was loaded. If the branch (`Merge::base`) isn't the one listed, the list is loaded again too. `App::ask_to_merge` then offers the ways to merge in a menu if there are several. It opens a box with the message, or a yes or no where there is none to write: for a rebase, a merge queue, or a stack of which several merge. The merge is sent as a `ReviewChange`, so it goes one at a time with comments and reviews, and if it fails the box opens again with the error, or an alert shows it.
