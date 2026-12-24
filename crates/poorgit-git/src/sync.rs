@@ -495,15 +495,9 @@ impl Repo {
     /// works it out before fetching: refused for a branch with no upstream, or one being rebased
     /// or bisected in a worktree, whose detached `HEAD` the update would move instead.
     pub fn plan_fast_forward(&self, branch: &str) -> Result<FastForward> {
-        let config = self.repo.config_snapshot();
-        let setting = |key: &str| {
-            config
-                .string(format!("branch.{branch}.{key}").as_str())
-                .map(|value| value.to_str_lossy().into_owned())
-        };
-        let (Some(remote), Some(merge)) = (setting("remote"), setting("merge")) else {
-            bail!("Cannot fast-forward a branch with no upstream");
-        };
+        let to_upstream = self
+            .to_upstream(branch)
+            .context("Cannot fast-forward a branch with no upstream")?;
         let worktree = self
             .worktrees()?
             .into_iter()
@@ -519,14 +513,85 @@ impl Repo {
             );
         }
         Ok(FastForward {
+            worktree: worktree.map(|worktree| worktree.path),
+            ..to_upstream
+        })
+    }
+
+    /// Bringing `branch`, checked out in no worktree, to its upstream, if it has one.
+    fn to_upstream(&self, branch: &str) -> Option<FastForward> {
+        let config = self.repo.config_snapshot();
+        let setting = |key: &str| {
+            let value = config.string(format!("branch.{branch}.{key}").as_str())?;
+            Some(value.to_str_lossy().into_owned())
+        };
+        let merge = setting("merge")?;
+        Some(FastForward {
             branch: branch.to_owned(),
+            remote: setting("remote")?,
             remote_branch: merge
                 .strip_prefix("refs/heads/")
                 .unwrap_or(&merge)
                 .to_owned(),
-            remote,
-            worktree: worktree.map(|worktree| worktree.path),
+            worktree: None,
         })
+    }
+
+    /// Brings the local branches of `names`, or all of them, that are only behind their upstreams
+    /// there, calling `started` first if there are any, as lazygit's `AutoForwardBranches`. The
+    /// user didn't ask for it, so it leaves alone the branch checked out here, and any in another
+    /// worktree that has changes or can't be moved.
+    pub fn forward_behind(&self, names: Option<&[String]>, started: impl FnOnce()) -> Result<()> {
+        let refs = self.refs()?;
+        let mut behind = Vec::new();
+        for branch in refs.local_branches() {
+            if names.is_some_and(|names| !names.iter().any(|name| name == branch)) {
+                continue;
+            }
+            let Some(to_upstream) = self.to_upstream(branch) else {
+                continue;
+            };
+            let tip = refs.commit(&format!("refs/heads/{branch}"));
+            let upstream = refs.commit(&to_upstream.upstream_ref());
+            if let (Some(tip), Some(upstream)) = (tip, upstream)
+                && tip != upstream
+                && self.repo.is_ancestor(tip, upstream)?
+            {
+                behind.push(to_upstream);
+            }
+        }
+        // Most fetches find none, and a repository may have many worktrees to look through.
+        if behind.is_empty() {
+            return Ok(());
+        }
+        let worktrees = self.worktrees()?;
+        let mut forwards = Vec::new();
+        for forward in behind {
+            let branch = Some(forward.branch.as_str());
+            let worktree = (worktrees.iter()).find(|worktree| worktree.branch.as_deref() == branch);
+            if let Some(worktree) = worktree
+                && (worktree.current
+                    || worktree.rebasing_or_bisecting
+                    || worktree.missing
+                    || Repo::open(&worktree.path)?.has_changes_to_tracked_files()?)
+            {
+                continue;
+            }
+            forwards.push(FastForward {
+                worktree: worktree.map(|worktree| worktree.path.clone()),
+                ..forward
+            });
+        }
+        if forwards.is_empty() {
+            return Ok(());
+        }
+        started();
+        let failures: Vec<String> = (forwards.into_iter())
+            .filter_map(|forward| self.fast_forward(&[forward]).err())
+            .map(|error| format!("{error:#}"))
+            .collect();
+        ensure!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
     }
 
     /// Fetches the upstreams of `fast_forwards`' branches, a command for each remote, as lazygit's

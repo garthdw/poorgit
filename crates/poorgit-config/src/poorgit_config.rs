@@ -408,10 +408,22 @@ pub struct Git {
     pub auto_stage_resolved_conflicts: bool,
     /// Whether a fetch fetches every remote rather than the default one.
     pub fetch_all: bool,
+    /// Which local branches a fetch brings to their upstreams where they are only behind.
+    pub auto_forward_branches: AutoForwardBranches,
     /// Whether to commit in the background even when git signs commits, which needs the
     /// terminal for a passphrase otherwise.
     pub override_gpg: bool,
     pub merging: Merging,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoForwardBranches {
+    None,
+    /// Those of `git.mainBranches`.
+    #[default]
+    OnlyMainBranches,
+    AllBranches,
 }
 
 /// lazygit's `git.merging`.
@@ -449,6 +461,7 @@ impl Default for Git {
             auto_fetch: true,
             auto_stage_resolved_conflicts: true,
             fetch_all: true,
+            auto_forward_branches: AutoForwardBranches::default(),
             override_gpg: false,
             merging: Merging::default(),
         }

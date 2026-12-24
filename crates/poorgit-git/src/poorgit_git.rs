@@ -5468,6 +5468,47 @@ mod tests {
     }
 
     #[test]
+    fn forwards_only_what_is_behind_and_nobody_is_working_on() -> Result<()> {
+        let elsewhere = tempfile::tempdir()?;
+        let worktree = elsewhere.path().join("worktree");
+        let add_worktree = |local: &Scratch| {
+            local.git(&[
+                "worktree",
+                "add",
+                "-q",
+                &worktree.to_string_lossy(),
+                "feature",
+            ])
+        };
+        let (_upstream, local) = behind_its_upstream(no_setup)?;
+        let forward = |names: Option<&[String]>| -> Result<bool> {
+            let mut started = false;
+            Repo::open(local.path())?.forward_behind(names, || started = true)?;
+            Ok(started)
+        };
+        let is_forwarded = || -> Result<bool> { Ok(subjects(local.path(), "feature")?.len() == 3) };
+
+        assert!(!forward(Some(&["main".to_owned()]))?, "another branch");
+        local.git(&["switch", "-q", "feature"])?;
+        assert!(!forward(None)?, "checked out here");
+        local.git(&["switch", "-q", "main"])?;
+        add_worktree(&local)?;
+        std::fs::write(worktree.join("a"), "mine")?;
+        assert!(!forward(None)?, "changed in its worktree");
+        assert!(!is_forwarded()?);
+        git(&worktree, &["checkout", "-q", "--", "a"])?;
+        assert!(forward(None)?);
+        assert!(is_forwarded()?);
+        assert_eq!(git(&worktree, &["status", "--porcelain"])?, "");
+        assert!(!forward(None)?, "it is there already");
+
+        git(&worktree, &["reset", "-q", "--hard", "HEAD~1"])?;
+        git(&worktree, &["commit", "-q", "--allow-empty", "-m", "mine"])?;
+        assert!(!forward(None)?, "it has diverged");
+        Ok(())
+    }
+
+    #[test]
     fn fast_forwards_to_a_rewritten_upstream_over_no_ignored_file() -> Result<()> {
         let (_upstream, local) = rewritten_upstream(no_setup)?;
         local.git(&["switch", "-q", "--detach", "origin/feature"])?;

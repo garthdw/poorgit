@@ -33,6 +33,22 @@
       },
       "type": "object"
     },
+    "AutoForwardBranches": {
+      "oneOf": [
+        {
+          "enum": [
+            "none",
+            "allBranches"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "onlyMainBranches",
+          "description": "Those of `git.mainBranches`.",
+          "type": "string"
+        }
+      ]
+    },
     "BranchesKeys": {
       "additionalProperties": false,
       "description": "lazygit's `keybinding.branches`.",
@@ -494,9 +510,8 @@
           "type": "boolean"
         },
         "autoForwardBranches": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/AutoForwardBranches",
+          "description": "Which local branches a fetch brings to their upstreams where they are only behind."
         },
         "autoRefresh": {
           "default": true,
