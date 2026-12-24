@@ -69,7 +69,7 @@ pub(super) struct RendererChoice {
     /// `git.focusedDiffRenderer`; `None` once the user cycles.
     browsing: Option<usize>,
     /// What each one's probe found.
-    pub(super) speaks_osc1717: HashMap<usize, bool>,
+    speaks_osc1717: HashMap<usize, bool>,
 }
 
 impl App {
@@ -1035,6 +1035,15 @@ impl App {
         effects
     }
 
+    pub(super) fn renderer_probed(&mut self, renderer: usize, speaks: bool) -> Vec<Effect> {
+        self.renderer.speaks_osc1717.insert(renderer, speaks);
+        if !self.main_focused {
+            return vec![];
+        }
+        self.switch_to_focused_renderer();
+        self.show_selected_diff()
+    }
+
     fn speaks(&self, renderer: usize) -> bool {
         self.renderer.speaks_osc1717.get(&renderer) == Some(&true)
     }
@@ -1338,8 +1347,9 @@ impl App {
         effects
     }
 
-    pub(super) fn step_in_pane(&mut self, action: Action) -> Vec<Effect> {
-        let down = action == Action::NextItem;
+    /// Until a diff pane has a line to select, its items are its lines. A diff with nothing to
+    /// select is scrolled instead.
+    pub(super) fn step_in_pane(&mut self, down: bool) -> Vec<Effect> {
         match self.pane(self.focused_pane).selection {
             Some(_) => self.step_through_diff(down),
             None if down => self.scroll(self.focused_pane, Scroll::Down(1)),
@@ -1349,13 +1359,14 @@ impl App {
 
     pub(super) fn leave_selection(&mut self) -> Vec<Effect> {
         let pane = self.pane_mut(self.focused_pane);
-        match pane.selection.and_then(selection::escape) {
-            Some(selection) => pane.selection = Some(selection),
-            None => return self.leave_main(),
-        }
+        let Some(selection) = pane.selection.and_then(selection::escape) else {
+            return self.leave_main();
+        };
+        pane.selection = Some(selection);
         vec![]
     }
 
+    /// As the fork's `ContextLinesController`, the diffs render again, keeping their places.
     pub(super) fn change_context(&mut self, by: i32) -> Vec<Effect> {
         let git = &mut self.config.git;
         git.diff_context_size = git.diff_context_size.saturating_add_signed(by);
@@ -1365,6 +1376,7 @@ impl App {
         effects
     }
 
+    /// As the fork's `ToggleWhitespaceAction`, the diffs render again, keeping their places.
     pub(super) fn toggle_whitespace(&mut self) -> Vec<Effect> {
         let git = &mut self.config.git;
         git.ignore_whitespace_in_diff_view = !git.ignore_whitespace_in_diff_view;
@@ -1373,9 +1385,9 @@ impl App {
         effects
     }
 
-    pub(super) fn scroll_main(&mut self, action: Action) -> Vec<Effect> {
+    pub(super) fn scroll_main(&mut self, down: bool) -> Vec<Effect> {
         let rows = self.config.gui.scroll_height;
-        let scroll = if action == Action::ScrollDownMain {
+        let scroll = if down {
             Scroll::Down(rows)
         } else {
             Scroll::Up(rows)

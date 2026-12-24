@@ -162,15 +162,8 @@ impl App {
 
     /// The selected file of the commit's files the commits panel shows.
     pub(super) fn selected_commit_file(&self) -> Option<&File> {
-        let commit_files = self
-            .commit_files
-            .as_ref()
-            .filter(|_| self.view(self.focused) == View::CommitFiles)?;
-        commit_files
-            .files
-            .rows()
-            .get(commit_files.list.selected)?
-            .node
+        self.focused_node()
+            .filter(|_| self.view(self.focused) == View::CommitFiles)?
             .file
             .as_ref()
     }
@@ -516,27 +509,25 @@ impl App {
     }
 
     pub(super) fn checkout_commit_file(&mut self) -> Vec<Effect> {
-        if let Some(commit_files) = &self.commit_files
-            && let Some(row) = commit_files.files.rows().get(commit_files.list.selected)
-        {
-            return self.send_change(Change::Discard {
-                op: DiscardOp::Checkout {
-                    hash: commit_files.hash.clone(),
-                    path: row.node.path().to_owned(),
-                },
-                accepted: Vec::new(),
-            });
-        }
-        vec![]
+        let (Some(commit_files), Some(node)) = (&self.commit_files, self.focused_node()) else {
+            return vec![];
+        };
+        self.send_change(Change::Discard {
+            op: DiscardOp::Checkout {
+                hash: commit_files.hash.clone(),
+                path: node.path().to_owned(),
+            },
+            accepted: Vec::new(),
+        })
     }
 
     pub(super) fn open_commit_files(&mut self) -> Vec<Effect> {
         let panel = self.focused;
-        if let Some(hash) = self.selected_hash(self.view(panel)) {
-            let hash = hash.to_owned();
-            return vec![self.load_files(hash, FilesFor::Open(panel))];
-        }
-        vec![]
+        let Some(hash) = self.selected_hash(self.view(panel)) else {
+            return vec![];
+        };
+        let hash = hash.to_owned();
+        vec![self.load_files(hash, FilesFor::Open(panel))]
     }
 
     pub(super) fn close_files(&mut self) -> Vec<Effect> {

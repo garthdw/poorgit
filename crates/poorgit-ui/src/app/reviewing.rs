@@ -21,7 +21,6 @@ use super::{
 };
 use crate::keybindings::Key;
 use crate::layout::Panel;
-use crate::markdown::Look;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, TextBox, ThreadReader, Written};
 use crate::scrolling::{self, Scroll};
@@ -741,10 +740,7 @@ impl App {
     /// A key while comments are read: scrolling, showing the next thread, replying to the one
     /// shown, or closing them.
     pub(super) fn threads_key(&mut self, key: &Key) -> Vec<Effect> {
-        let body = self.body_area();
-        let keys = &self.config.keybinding.universal;
-        let picture_rows = self.picture_rows();
-        let Some(Popup::Threads(reader)) = self.popups.shown_mut() else {
+        let Some(Popup::Threads(reader)) = self.popups.shown() else {
             return vec![];
         };
         let Some(thread) = reader.thread() else {
@@ -755,13 +751,11 @@ impl App {
             self.reply(reader);
             return vec![];
         }
-        let look = Look {
-            theme: &self.theme,
-            tab_width: self.config.gui.tab_width,
-            pictures: &self.pictures,
-            picture_rows,
+        let (page, rows) = view::thread_page_and_rows(self.body_area(), thread, self.look());
+        let keys = &self.config.keybinding.universal;
+        let Some(Popup::Threads(reader)) = self.popups.shown_mut() else {
+            return vec![];
         };
-        let (page, rows) = view::thread_page_and_rows(body, thread, look);
         let Some(scroll) = Scroll::by_key(keys, key, page) else {
             let last = reader.threads.len() - 1;
             let shown = if keys.prev_block.contains(key) {

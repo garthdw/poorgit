@@ -989,17 +989,13 @@ impl App {
     pub(super) fn open_command_log_menu(&mut self) {
         self.open_menu(
             "Command log",
-            vec![
+            [
                 (
-                    "Toggle show/hide command log".to_owned(),
+                    "Toggle show/hide command log",
                     Some('t'),
                     Chosen::ToggleCommandLog,
                 ),
-                (
-                    "Focus command log".to_owned(),
-                    Some('f'),
-                    Chosen::FocusCommandLog,
-                ),
+                ("Focus command log", Some('f'), Chosen::FocusCommandLog),
             ],
         );
     }
@@ -1011,13 +1007,12 @@ impl App {
         };
         if !self.in_use() {
             self.open(popup);
-        } else {
-            // Before anything else, as git waits for the answer.
-            self.popups.wait_first(popup);
-            let toast = "git needs credentials, asked for once this is closed".into();
-            return vec![self.toast(toast, status::Kind::Toast)];
+            return vec![];
         }
-        vec![]
+        // Before anything else, as git waits for the answer.
+        self.popups.wait_first(popup);
+        let toast = "git needs credentials, asked for once this is closed".into();
+        vec![self.toast(toast, status::Kind::Toast)]
     }
 }
 

@@ -695,18 +695,22 @@ impl App {
         self.files.nodes(self.files_list.selected_range())
     }
 
+    /// As lazygit, escape in a submodule goes back to the repository it was entered from.
     pub(super) fn return_to_parent(&mut self) -> Vec<Effect> {
-        if let Some(parent) = self.parent_repos.last() {
-            return self.leave(Leaving::Open(Opening {
-                path: parent.clone(),
-                going: Going::Back,
-                open_on: None,
-            }));
-        }
-        vec![]
+        let Some(parent) = self.parent_repos.last() else {
+            return vec![];
+        };
+        self.leave(Leaving::Open(Opening {
+            path: parent.clone(),
+            going: Going::Back,
+            open_on: None,
+        }))
     }
 
     pub(super) fn edit_files(&mut self) -> Vec<Effect> {
+        if self.list_len(self.focused) == 0 {
+            return vec![];
+        }
         let paths = self
             .selected_files()
             .into_iter()
@@ -720,13 +724,13 @@ impl App {
     }
 
     pub(super) fn open_file(&mut self) -> Vec<Effect> {
-        if let Some(node) = self.focused_node() {
-            return vec![Effect::OpenFile {
-                path: node.path().to_string(),
-                diff: self.diff_of_files(),
-            }];
-        }
-        vec![]
+        let Some(node) = self.focused_node() else {
+            return vec![];
+        };
+        vec![Effect::OpenFile {
+            path: node.path().to_string(),
+            diff: self.diff_of_files(),
+        }]
     }
 
     pub(super) fn toggle_directory(&mut self) {
@@ -738,48 +742,42 @@ impl App {
     }
 
     pub(super) fn switch_worktree(&mut self) -> Vec<Effect> {
-        match self.worktrees.selected() {
-            Some(worktree) if worktree.current => {
-                return self.refuse("You are already in the selected worktree");
-            }
-            Some(worktree) => {
-                return self.leave(Leaving::Open(Opening {
-                    path: worktree.path.clone(),
-                    going: Going::Across,
-                    open_on: Some(OpenOn::Worktrees),
-                }));
-            }
-            None => {}
+        let Some(worktree) = self.worktrees.selected() else {
+            return vec![];
+        };
+        if worktree.current {
+            return self.refuse("You are already in the selected worktree");
         }
-        vec![]
+        self.leave(Leaving::Open(Opening {
+            path: worktree.path.clone(),
+            going: Going::Across,
+            open_on: Some(OpenOn::Worktrees),
+        }))
     }
 
     pub(super) fn remove_worktree(&mut self) -> Vec<Effect> {
-        match self.worktrees.selected() {
-            Some(worktree) if worktree.main => {
-                return self.refuse("You cannot remove the main worktree!");
-            }
-            Some(worktree) if worktree.current => {
-                return self.refuse("You cannot remove the current worktree!");
-            }
-            Some(worktree) => {
-                let path = worktree.path.clone();
-                return self.discard(DiscardOp::Worktree(path), Vec::new());
-            }
-            None => {}
+        let Some(worktree) = self.worktrees.selected() else {
+            return vec![];
+        };
+        if worktree.main {
+            return self.refuse("You cannot remove the main worktree!");
         }
-        vec![]
+        if worktree.current {
+            return self.refuse("You cannot remove the current worktree!");
+        }
+        let path = worktree.path.clone();
+        self.discard(DiscardOp::Worktree(path), Vec::new())
     }
 
     pub(super) fn enter_submodule(&mut self) -> Vec<Effect> {
-        if let Some(submodule) = self.submodules.selected() {
-            return self.leave(Leaving::Open(Opening {
-                path: submodule.path.clone(),
-                going: Going::Into,
-                open_on: None,
-            }));
-        }
-        vec![]
+        let Some(submodule) = self.submodules.selected() else {
+            return vec![];
+        };
+        self.leave(Leaving::Open(Opening {
+            path: submodule.path.clone(),
+            going: Going::Into,
+            open_on: None,
+        }))
     }
 
     pub(super) fn open_stash_options(&mut self) {

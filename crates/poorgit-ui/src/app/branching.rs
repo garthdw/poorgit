@@ -1267,10 +1267,10 @@ impl App {
         let branches: Vec<_> = (self.branches.selected_items().into_iter())
             .cloned()
             .collect();
-        if !branches.is_empty() {
-            return self.fast_forward(&branches).unwrap_or_default();
+        if branches.is_empty() {
+            return vec![];
         }
-        vec![]
+        self.fast_forward(&branches).unwrap_or_default()
     }
 
     pub(super) fn plan_rebase_onto_selected(&mut self) -> Vec<Effect> {
@@ -1295,11 +1295,11 @@ impl App {
     }
 
     pub(super) fn create_pull_request_of_selected(&mut self) -> Vec<Effect> {
-        if let Some(branch) = self.branches.selected() {
-            let from = branch.name.clone();
-            return self.create_pull_request(&from, &PullRequestInto::DefaultBranch);
-        }
-        vec![]
+        let Some(branch) = self.branches.selected() else {
+            return vec![];
+        };
+        let from = branch.name.clone();
+        self.create_pull_request(&from, &PullRequestInto::DefaultBranch)
     }
 
     pub(super) fn open_pull_request(&mut self) -> Vec<Effect> {
@@ -1354,9 +1354,7 @@ impl App {
         match (result, op) {
             (Err(error), _) => self.alert(error),
             // As lazygit, a remote added is fetched at once.
-            (Ok(()), RemoteOp::Add { name, .. }) => {
-                return self.sync(SyncOp::FetchRemote(name));
-            }
+            (Ok(()), RemoteOp::Add { name, .. }) => return self.sync(SyncOp::FetchRemote(name)),
             (Ok(()), _) => {}
         }
         vec![]

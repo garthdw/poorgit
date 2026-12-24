@@ -737,9 +737,9 @@ pub fn options_titles(operation: Operation) -> (&'static str, &'static str) {
     }
 }
 
-/// Why a branch's pull request can't be acted on, as lazygit's `NoPullRequestForBranch`.
 const NO_COMMENTS: &str = "There are no comments to read";
 
+/// Why a branch's pull request can't be acted on, as lazygit's `NoPullRequestForBranch`.
 const NO_PULL_REQUEST: &str = "No pull request found for this branch";
 
 /// The files a commit changes, shown in place of the commits.
@@ -1263,11 +1263,7 @@ impl App {
                 return self.pane_mut(pane).order_ready(initial, page);
             }
             Message::Core(Event::RendererProbed { renderer, speaks }) => {
-                self.renderer.speaks_osc1717.insert(renderer, speaks);
-                if self.main_focused {
-                    self.switch_to_focused_renderer();
-                    return self.show_selected_diff();
-                }
+                return self.renderer_probed(renderer, speaks);
             }
             Message::Core(Event::ConsumersFound { request, report }) => {
                 self.consumers_found(request, report)
@@ -1609,10 +1605,8 @@ impl App {
             {
                 return self.scroll_review_page(action);
             }
-            // Until a diff pane has a line to select, its items are its lines.
-            // A diff with nothing to select is scrolled instead.
             Action::PrevItem | Action::NextItem if self.main_focused => {
-                return self.step_in_pane(action);
+                return self.step_in_pane(action == Action::NextItem);
             }
             Action::Select(to) if !self.main_focused => return self.select_in_panel(to),
             Action::Select(to) => return self.select_in_pane(to),
@@ -1629,7 +1623,9 @@ impl App {
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::MergePullRequest => return self.load_merges(),
-            Action::PrevItem | Action::NextItem => return self.step_in_panel(action),
+            Action::PrevItem | Action::NextItem => {
+                return self.step_in_panel(action == Action::NextItem);
+            }
             Action::PrevBlock | Action::NextBlock => {
                 let forward = action == Action::NextBlock;
                 return self.focus_side_panel(cycle(&Panel::ALL, self.focused, forward));
@@ -1676,24 +1672,23 @@ impl App {
             Action::Merge(key) => return self.merge_act(key),
             Action::KeybindingsMenu => self.open_keybindings_menu(),
             Action::Return if !self.main_focused && self.mode().is_some() => self.reset_mode(),
-            // As lazygit, escape in a submodule goes back to the repository it was entered from.
             Action::Return if !self.main_focused => return self.return_to_parent(),
             Action::Return if self.review_page().is_some() => return self.leave_main(),
             Action::Return => return self.leave_selection(),
             Action::CycleDiffRenderers => return self.cycle_renderers(1),
-            // As the fork's `ContextLinesController` and `ToggleWhitespaceAction`: the diffs
-            // render again, keeping their places.
             Action::ChangeContext(by) => return self.change_context(by),
             Action::ToggleWhitespace => return self.toggle_whitespace(),
             Action::ToggleGenerated => return self.toggle_generated(),
             Action::NextScreenMode | Action::PrevScreenMode => {
-                return self.change_screen_mode(action);
+                return self.change_screen_mode(action == Action::NextScreenMode);
             }
             Action::CycleDiffRenderersReverse => {
                 let renderers = self.config.git.diff_renderers.len();
                 return self.cycle_renderers(renderers.saturating_sub(1));
             }
-            Action::ScrollUpMain | Action::ScrollDownMain => return self.scroll_main(action),
+            Action::ScrollUpMain | Action::ScrollDownMain => {
+                return self.scroll_main(action == Action::ScrollDownMain);
+            }
             Action::ScrollLeft => self.scroll_sideways(usize::saturating_sub),
             Action::ScrollRight => self.scroll_sideways(usize::saturating_add),
             // As lazygit, a conflicted file opens its merge conflicts view, another its diff to
@@ -1710,8 +1705,7 @@ impl App {
             }
             Action::CheckoutCommitFile => return self.checkout_commit_file(),
             Action::DiscardCommitFiles => self.confirm_discarding_commit_files(),
-            Action::EditFiles if self.list_len(self.focused) > 0 => return self.edit_files(),
-            Action::EditFiles => {}
+            Action::EditFiles => return self.edit_files(),
             Action::OpenFile => return self.open_file(),
             Action::EditLine => return self.edit_line(),
             Action::PatchOptions => return self.open_patch_options(),
@@ -1723,10 +1717,7 @@ impl App {
             Action::CommitChanges => return self.commit(Commit::Message { skip_hooks: false }),
             Action::CommitWithoutHooks => return self.commit(Commit::Message { skip_hooks: true }),
             Action::CommitInEditor => return self.commit(Commit::InEditor),
-            Action::AmendLastCommit if self.config.gui.skip_amend_warning => {
-                return self.commit(Commit::Amend);
-            }
-            Action::AmendLastCommit => self.confirm_amending(),
+            Action::AmendLastCommit => return self.amend_last_commit(),
             Action::OpenCommitFiles => return self.open_commit_files(),
             Action::CloseFiles => return self.close_files(),
             Action::CheckoutBranch => return self.checkout_selected(),
@@ -1834,12 +1825,11 @@ impl App {
             Action::ResetToUpstream => self.reset_to_upstream(),
             Action::ResetToSelected => self.reset_to_selected(),
             Action::AmendAttribute => return self.amend_attribute(),
-            // As lazygit, marking it again unmarks it.
             Action::MarkRebaseBase => self.mark_rebase_base(),
             Action::CopyCommits => self.copy_commits(),
             Action::PasteCommits => self.paste_commits(),
             Action::ResetCopiedCommits => self.copied = Copied::default(),
-            Action::RevertCommits => self.revert_commits(),
+            Action::RevertCommits => return self.revert_commits(),
             Action::Pull => return self.pull(),
             Action::Push => return self.push(),
         }
@@ -2196,15 +2186,15 @@ impl App {
         })
     }
 
-    fn step_in_panel(&mut self, action: Action) -> Vec<Effect> {
+    fn step_in_panel(&mut self, down: bool) -> Vec<Effect> {
         let scroll_off = self.config.gui.scroll_off();
         self.focus_side_panel_at(self.focused, |list, len, height| {
-            list.step(action == Action::NextItem, len, height, scroll_off);
+            list.step(down, len, height, scroll_off);
         })
     }
 
-    fn change_screen_mode(&mut self, action: Action) -> Vec<Effect> {
-        self.screen_mode = if action == Action::NextScreenMode {
+    fn change_screen_mode(&mut self, forward: bool) -> Vec<Effect> {
+        self.screen_mode = if forward {
             self.screen_mode.next()
         } else {
             self.screen_mode.previous()
