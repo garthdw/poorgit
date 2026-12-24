@@ -523,6 +523,52 @@ mod tests {
     }
 
     #[test]
+    fn opens_only_the_branch_asked_for_last_as_the_filter_is_by_then() {
+        let mut app = app_with_branches();
+        let main = CommitsOf {
+            filter: Some(by_path("file")),
+            ..CommitsOf::new("refs/heads/main")
+        };
+        let feature = CommitsOf {
+            reference: "refs/heads/feature".into(),
+            ..main.clone()
+        };
+        let loaded = |app: &mut App, of: &CommitsOf| {
+            app.update(Message::Core(Event::BranchCommitsLoaded {
+                of: of.clone(),
+                limit: Some(COMMIT_LIMIT),
+                reload: false,
+                result: Ok(vec![git_commit("c1", &[])].into()),
+            }))
+        };
+        let shown = |app: &App| app.branch_commits.as_ref().map(|shown| shown.of.clone());
+        app.filter_log(Some(by_path("file")));
+        key(&mut app, "3");
+        key(&mut app, "<enter>");
+        key(&mut app, "j");
+        key(&mut app, "<enter>");
+        loaded(&mut app, &feature);
+        assert_eq!(loaded(&mut app, &main), []);
+        assert_eq!(shown(&app).as_ref(), Some(&feature));
+
+        key(&mut app, "<esc>");
+        key(&mut app, "<enter>");
+        app.stop_filtering();
+        let unfiltered = CommitsOf::new("refs/heads/feature");
+        assert_eq!(
+            loaded(&mut app, &feature),
+            [Effect::Core(Command::LoadBranchCommits {
+                of: unfiltered.clone(),
+                limit: Some(COMMIT_LIMIT),
+                reload: false,
+            })]
+        );
+        assert_eq!(shown(&app), None);
+        loaded(&mut app, &unfiltered);
+        assert_eq!(shown(&app), Some(unfiltered));
+    }
+
+    #[test]
     fn limits_a_comparison_to_the_path() {
         let mut app = filtered_app(4, "file", &["c0", "c2"]);
         key(&mut app, "W");
