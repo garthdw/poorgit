@@ -2,3 +2,4 @@
 //! panel can use them.
 
 pub mod frame;
+pub mod scrolling_text;

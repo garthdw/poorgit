@@ -3,6 +3,7 @@
 
 use crate::Config;
 use crate::keybindings::Keybinding;
+use crate::scrolling::Scroll;
 use poorgit_git::command_log::Logged;
 
 /// What the command log shows, oldest first.
@@ -158,12 +159,11 @@ impl CommandLog {
         self.offset.map_or(last, |offset| offset.min(last))
     }
 
-    /// Scrolls `by` rows, down if positive, in a window `height` rows tall, following the last
-    /// row again once scrolled to it.
-    pub fn scroll(&mut self, by: isize, height: usize) {
-        let last = self.rows().saturating_sub(height);
-        let offset = self.offset(height).saturating_add_signed(by).min(last);
-        self.offset = (offset < last).then_some(offset);
+    /// Scrolls a window `height` rows tall, following the last row again once scrolled to it.
+    pub fn scroll(&mut self, scroll: Scroll, height: usize) {
+        let rows = self.rows();
+        let offset = scroll.from_offset(self.offset(height), height, rows);
+        self.offset = (offset < rows.saturating_sub(height)).then_some(offset);
     }
 
     /// Follows the last row again, as lazygit does once the log loses focus.
@@ -290,11 +290,11 @@ mod tests {
         }
         assert_eq!(log.rows(), 12);
         assert_eq!(log.offset(4), 8, "the last four rows");
-        log.scroll(-3, 4);
+        log.scroll(Scroll::Up(3), 4);
         assert_eq!(log.offset(4), 5);
         log.log(Logged::Command("git push".into()));
         assert_eq!(log.offset(4), 5, "scrolled, it stays");
-        log.scroll(10, 4);
+        log.scroll(Scroll::Down(10), 4);
         log.log(Logged::Command("git fetch".into()));
         assert_eq!(log.offset(4), 10, "back at the end, it follows again");
     }

@@ -73,7 +73,7 @@ use crate::popup::{
 };
 use crate::popups::{Popups, Waiting};
 use crate::reviews::{self, Reviews};
-use crate::scrolling;
+use crate::scrolling::{self, Scroll};
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::status::{self, Item, Statuses};
 use crate::text_input::TextInput;
@@ -547,12 +547,6 @@ pub enum Move {
     Top,
     Bottom,
     Match(Match),
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Scroll {
-    Up(usize),
-    Down(usize),
 }
 
 /// What the mouse did, at a position on screen.
@@ -4029,16 +4023,15 @@ impl App {
             }
             Action::ScrollCommandLog(to) => {
                 let height = usize::from(self.command_log_height());
-                let page = isize::try_from(height).unwrap_or(isize::MAX);
-                let by = match to {
-                    LogMove::Up => -1,
-                    LogMove::Down => 1,
-                    LogMove::PageUp => -page,
-                    LogMove::PageDown => page,
-                    LogMove::Top => isize::MIN,
-                    LogMove::Bottom => isize::MAX,
+                let scroll = match to {
+                    LogMove::Up => Scroll::Up(1),
+                    LogMove::Down => Scroll::Down(1),
+                    LogMove::PageUp => Scroll::Up(height),
+                    LogMove::PageDown => Scroll::Down(height),
+                    LogMove::Top => Scroll::Up(usize::MAX),
+                    LogMove::Bottom => Scroll::Down(usize::MAX),
                 };
-                self.command_log.scroll(by, height);
+                self.command_log.scroll(scroll, height);
             }
             Action::LeaveCommandLog => self.leave_command_log(),
             Action::RebaseOptions => match self.operation {
@@ -8574,22 +8567,8 @@ impl App {
             pictures: &self.pictures,
             picture_rows,
         };
-        let (page, limit) = view::thread_page_and_limit(body, thread, look);
-        // It may be past the end of a popup that has grown since.
-        let offset = reader.offset.min(limit);
-        let scrolled = if keys.prev_item.contains(key) {
-            offset.saturating_sub(1)
-        } else if keys.next_item.contains(key) {
-            offset + 1
-        } else if keys.prev_page.contains(key) {
-            offset.saturating_sub(page)
-        } else if keys.next_page.contains(key) {
-            offset + page
-        } else if keys.goto_top.contains(key) {
-            0
-        } else if keys.goto_bottom.contains(key) {
-            limit
-        } else {
+        let (page, rows) = view::thread_page_and_rows(body, thread, look);
+        let Some(scroll) = Scroll::by_key(keys, key, page) else {
             let last = reader.threads.len() - 1;
             let shown = if keys.prev_block.contains(key) {
                 reader.shown.saturating_sub(1)
@@ -8610,7 +8589,7 @@ impl App {
             let thread = reader.threads[shown].clone();
             return self.select_thread(&thread);
         };
-        reader.offset = scrolled.min(limit);
+        reader.offset = scroll.from_offset(reader.offset, page, rows);
         vec![]
     }
 
@@ -9341,24 +9320,16 @@ impl App {
     fn scroll(&mut self, pane: PaneId, scroll: Scroll) -> Vec<Effect> {
         let page = self.page(pane);
         if self.review_page().is_some() {
-            let last = view::review_page_rows(self).len().saturating_sub(page);
-            // It may be past the end of a pane that has grown since.
-            let offset = self.reviews.offset.min(last);
-            self.reviews.offset = match scroll {
-                Scroll::Up(rows) => offset.saturating_sub(rows),
-                Scroll::Down(rows) => offset.saturating_add(rows).min(last),
-            };
+            let rows = view::review_page_rows(self).len();
+            self.reviews.offset = scroll.from_offset(self.reviews.offset, page, rows);
             return vec![];
         }
         if pane == PaneId::Main
             && self.diffs_files()
             && let Some(merge) = &mut self.merge
         {
-            let last = merge.picker.lines().len().saturating_sub(page);
-            merge.offset = match scroll {
-                Scroll::Up(rows) => merge.offset.saturating_sub(rows),
-                Scroll::Down(rows) => (merge.offset + rows).min(last),
-            };
+            let rows = merge.picker.lines().len();
+            merge.offset = scroll.from_offset(merge.offset, page, rows);
             return vec![];
         }
         let pane = self.pane_mut(pane);

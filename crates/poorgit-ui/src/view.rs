@@ -33,7 +33,8 @@ use crate::consumers::{self, ConsumersPopup, Item};
 use crate::emoji::emojize;
 use crate::icons::{self, FileKind};
 use crate::layout::{
-    Panel, clear_of, inner, popup_of_rows, popup_rows, popup_text_width, popup_width, scroll_limit,
+    Panel, clear_of, inner, popup_of_rows, popup_rows, popup_text_area, popup_text_width,
+    popup_width, scroll_limit,
 };
 use crate::list::{List, ListState, StashEntry};
 use crate::markdown::{self, Look, TextRow};
@@ -49,6 +50,7 @@ use crate::text_input::TextInput;
 use crate::widgets::frame::{
     draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title, highlight_row,
 };
+use crate::widgets::scrolling_text::ScrollingText;
 use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
 use poorgit_core::wording;
 
@@ -1640,7 +1642,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         let text = review_page_text(app, area);
         frame.render_widget(block, area);
         let offset = text.offset;
-        draw_text(frame, text);
+        text.draw(frame);
         if app.review_page() == Some(Tab::Comments) && app.main_focused {
             let selected = review_item_rows(app, app.reviews.item_index());
             for row in selected.start.max(offset)..selected.end.min(offset + height) {
@@ -2178,7 +2180,7 @@ fn draw_popup_lines(
     lines: Vec<Line>,
     selected: usize,
 ) -> usize {
-    let inner = Block::bordered().inner(popup).inner(Margin::new(1, 0));
+    let inner = popup_text_area(popup);
     let offset = (selected + 1).saturating_sub(usize::from(inner.height));
     let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
     frame.render_widget(Paragraph::new(visible).style(app.theme.default_text), inner);
@@ -2207,7 +2209,7 @@ fn draw_message(frame: &mut Frame, app: &App, title: &str, text: &str, offset: u
     draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
     frame.render_widget(
         Paragraph::new(lines).style(app.theme.default_text),
-        Block::bordered().inner(popup).inner(Margin::new(1, 0)),
+        popup_text_area(popup),
     );
 }
 
@@ -2259,7 +2261,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
         };
         draw_popup_frame(frame, area, title, border);
         draw_subtitle(frame, area, subtitle, border);
-        draw_text_input(frame, app, input, Block::bordered().inner(area), focused);
+        draw_text_input(frame, app, input, inner(area), focused);
     }
 }
 
@@ -2278,7 +2280,7 @@ fn author_span(author: &str, theme: &Theme) -> Span<'static> {
 
 fn review_page_width(app: &App) -> usize {
     app.pane_area(PaneId::Main)
-        .map_or(0, |area| inner(area).inner(Margin::new(1, 0)).width.into())
+        .map_or(0, |area| popup_text_area(area).width.into())
 }
 
 /// The rows of the tab of the selected pull request that is shown in place of its diff.
@@ -2312,32 +2314,6 @@ pub fn review_page_rows(app: &App) -> Vec<TextRow> {
         },
         _ => Vec::new(),
     }
-}
-
-/// Rows of text on screen.
-struct ShownText {
-    area: Rect,
-    rows: Vec<TextRow>,
-    /// The first of them in view.
-    offset: usize,
-}
-
-impl ShownText {
-    /// `rows` in `area`, from row `offset` or as near as fills it.
-    fn new(area: Rect, rows: Vec<TextRow>, offset: usize) -> Self {
-        let last = rows.len().saturating_sub(area.height.into());
-        Self {
-            area,
-            rows,
-            offset: offset.min(last),
-        }
-    }
-}
-
-fn draw_text(frame: &mut Frame, text: ShownText) {
-    let rows = text.rows.into_iter().skip(text.offset);
-    let lines: Vec<_> = rows.map(|row| row.line).collect();
-    frame.render_widget(Paragraph::new(lines), text.area);
 }
 
 /// Where the images are that what is on screen of a pull request's description or comments has the
@@ -2387,9 +2363,9 @@ pub fn link_at(app: &App, position: Position) -> Option<String> {
 }
 
 /// The tab shown in place of a pull request's diff, in the pane at `area`.
-fn review_page_text(app: &App, area: Rect) -> ShownText {
-    let text = inner(area).inner(Margin::new(1, 0));
-    ShownText::new(text, review_page_rows(app), app.reviews.offset)
+fn review_page_text(app: &App, area: Rect) -> ScrollingText {
+    let text = popup_text_area(area);
+    ScrollingText::new(text, review_page_rows(app), app.reviews.offset)
 }
 
 /// Which rows of the comments tab its item `index` takes.
@@ -2554,11 +2530,11 @@ fn thread_layout(area: Rect, thread: &Thread, look: Look) -> (Rect, Vec<TextRow>
     (popup_of_rows(area, rows.len()), rows)
 }
 
-/// How many rows of `thread` the popup over `area` shows at once, and how far it scrolls.
-pub fn thread_page_and_limit(area: Rect, thread: &Thread, look: Look) -> (usize, usize) {
+/// How many rows of `thread` the popup over `area` shows at once, and how many it has.
+pub fn thread_page_and_rows(area: Rect, thread: &Thread, look: Look) -> (usize, usize) {
     let (popup, rows) = thread_layout(area, thread, look);
     let page = popup.height.saturating_sub(2).max(1).into();
-    (page, scroll_limit(popup, rows.len()))
+    (page, rows.len())
 }
 
 /// The runs of rows that the selection of `id` takes of its view `height` rows tall, from the
@@ -2611,9 +2587,9 @@ fn threads_popup(app: &App, thread: &Thread, area: Rect) -> Rect {
 }
 
 /// The rows of `thread` in `popup`, from row `offset` or as near as fills it.
-fn thread_text(app: &App, thread: &Thread, offset: usize, popup: Rect) -> ShownText {
-    let area = Block::bordered().inner(popup).inner(Margin::new(1, 0));
-    ShownText::new(
+fn thread_text(app: &App, thread: &Thread, offset: usize, popup: Rect) -> ScrollingText {
+    let area = popup_text_area(popup);
+    ScrollingText::new(
         area,
         thread_rows(thread, area.width.into(), app.look()),
         offset,
@@ -2621,7 +2597,7 @@ fn thread_text(app: &App, thread: &Thread, offset: usize, popup: Rect) -> ShownT
 }
 
 /// What is in view of the thread that `reader` shows.
-fn threads_text(app: &App, reader: &ThreadReader) -> Option<ShownText> {
+fn threads_text(app: &App, reader: &ThreadReader) -> Option<ScrollingText> {
     let thread = reader.thread()?;
     let popup = threads_popup(app, thread, app.body_area());
     Some(thread_text(app, thread, reader.offset, popup))
@@ -2648,7 +2624,7 @@ fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, pop
         title.push_str(" · resolved");
     }
     draw_popup_frame(frame, popup, title, thread_border(app, thread));
-    draw_text(frame, thread_text(app, thread, offset, popup));
+    thread_text(app, thread, offset, popup).draw(frame);
 }
 
 /// Tells which keys `does` something, if any.
@@ -2704,7 +2680,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
         let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
         draw_subtitle(frame, bottom, hint, border);
     }
-    let inside = Block::bordered().inner(popup);
+    let inside = inner(popup);
     let failed = text_box.failed.as_deref().unwrap_or_default();
     let failed = wrap(failed, inside.width.into());
     let [typing, below] = Layout::vertical([
@@ -2747,7 +2723,7 @@ fn draw_prompt(
     } else {
         input.clone()
     };
-    draw_text_input(frame, app, &shown, Block::bordered().inner(popup), true);
+    draw_text_input(frame, app, &shown, inner(popup), true);
 }
 
 /// `input`'s text, scrolled to keep its cursor in view, with the terminal's cursor on it if
