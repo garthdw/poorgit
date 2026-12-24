@@ -12,9 +12,9 @@ use poorgit_git::File;
 use poorgit_renderer::Update;
 use poorgit_term::Row;
 
+use crate::DiffRequest;
 #[cfg(feature = "agents")]
-use crate::{CommentOn, PaneFile};
-use crate::{DiffRequest, Source};
+use crate::{CommentOn, PaneFile, Source};
 
 /// The diff lines that each of `rows`, all those of a rendering so far, shows.
 pub fn diff_lines(rows: &[Row]) -> Vec<Vec<DiffLine>> {
@@ -134,6 +134,7 @@ mod tests {
     use poorgit_git::bstr::BString;
 
     use super::*;
+    use crate::Source;
 
     #[test]
     fn says_an_earlier_row_changed_once_later_ones_show_what_it_is() {

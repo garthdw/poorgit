@@ -684,8 +684,8 @@ impl Diffs {
     fn changed_between(&self, git: &config::Git, (from, to): &DiffRange) -> Result<Changed> {
         let threshold = git.rename_similarity_threshold;
         let repo = lock(&self.repo).clone();
-        let mut files = repo.changes_between(from.as_deref(), to, threshold)?.files;
-        repo.mark_generated(to, &mut files)?;
+        let changes = repo.changes_between(from.as_deref(), to, threshold)?;
+        let files = repo.mark_generated(to, changes)?.files;
         let generated: Vec<_> = (files.iter())
             .filter(|file| file.is_generated)
             .flat_map(File::paths)

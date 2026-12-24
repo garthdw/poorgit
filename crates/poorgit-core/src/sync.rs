@@ -3,9 +3,13 @@
 use std::sync::Mutex;
 
 use anyhow::Result;
-use poorgit_git::{Diverged, Head, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo, Stopper};
+use poorgit_config as config;
+use poorgit_git::{
+    Diverged, GitCommand, Head, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo, Stopper,
+};
 
 use crate::branches::{BranchDeletion, BranchFailure, check_deletion, delete_branches};
+use crate::rebase::signs_in_terminal;
 use crate::{error_text, lock};
 
 /// A change to the remotes.
@@ -231,23 +235,70 @@ pub fn change_remote(repo: &Repo, op: &RemoteOp) -> Result<()> {
     }
 }
 
-/// Applies `op` to `repo`'s tags.
-pub fn change_tag(repo: &Repo, op: &TagOp) -> Result<()> {
+/// Applies `op` to `repo`'s tags, through `run_in_terminal` where git asks for a passphrase to
+/// sign one. It signs only those with a message.
+pub fn change_tag(
+    repo: &Repo,
+    git: &config::Git,
+    op: &TagOp,
+    run_in_terminal: impl FnOnce(GitCommand) -> Result<(), String>,
+) -> Result<(), String> {
     match op {
         TagOp::Create { name, at, message } => {
-            repo.create_tag_command(name, at.as_deref(), message).run()
+            let command = repo.create_tag_command(name, at.as_deref(), message);
+            let in_terminal = !message.trim().is_empty()
+                && signs_in_terminal(git, || repo.signs_tags()).map_err(error_text)?;
+            if in_terminal {
+                run_in_terminal(command)
+            } else {
+                command.run().map_err(error_text)
+            }
         }
-        TagOp::Delete(name) => repo.delete_tag(name),
+        TagOp::Delete(name) => repo.delete_tag(name).map_err(error_text),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use poorgit_git::test_support::git;
+    use std::cell::Cell;
+
+    use poorgit_git::test_support::{git, repo_with_commits};
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::branches::LeftWorktrees;
+
+    #[test]
+    fn signs_only_tags_with_a_message_in_the_terminal() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let repo = Repo::open(dir.path())?;
+        let created_in_terminal = |git: &config::Git, message: &str| {
+            let op = TagOp::Create {
+                name: "v1.0".into(),
+                at: None,
+                message: message.into(),
+            };
+            let asked = Cell::new(false);
+            let changed = change_tag(&repo, git, &op, |_| {
+                asked.set(true);
+                Ok(())
+            });
+            changed.map_err(anyhow::Error::msg)?;
+            if !asked.get() {
+                repo.delete_tag("v1.0")?;
+            }
+            anyhow::Ok(asked.get())
+        };
+        let git_config = config::Git::default();
+
+        git(dir.path(), &["config", "tag.gpgSign", "true"])?;
+        assert!(created_in_terminal(&git_config, "Release")?);
+        assert!(!created_in_terminal(&git_config, " ")?);
+
+        git(dir.path(), &["config", "tag.gpgSign", "false"])?;
+        assert!(!created_in_terminal(&git_config, "Release")?);
+        Ok(())
+    }
 
     #[test]
     fn deletes_no_remote_branch_while_its_local_one_would_lose_commits() -> Result<()> {
