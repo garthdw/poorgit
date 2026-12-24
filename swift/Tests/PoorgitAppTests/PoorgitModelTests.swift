@@ -96,7 +96,7 @@ struct PoorgitModelTests {
     @Test func aRefusedCheckoutSaysWhy() throws {
         let model = try PoorgitModel(repoPath: repository())
         model.apply(.branchDone(op: .checkout("topic"), failure: .losing([.overwritten(["a", "b"])])))
-        #expect(model.errorMessage == "It would lose what git has no copy of:\na\nb")
+        #expect(model.errorMessage == "It would discard the following for good.\n\n- overwritten, with no copy in git: a, b")
     }
 
     @Test func collapsingAFolderSelectsItInPlaceOfItsFile() async throws {

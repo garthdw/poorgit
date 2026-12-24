@@ -24,7 +24,7 @@ use poorgit_core::{
     StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, refs_at, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
-use poorgit_core::{CommitRules, rules};
+use poorgit_core::{CommitRules, rules, wording};
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -780,64 +780,15 @@ pub struct PatchFile {
     pub lines: Option<Vec<ChangeLine>>,
 }
 
-/// What is said of an operation under way, as lazygit words it.
-pub struct OperationWords {
-    /// Its waiting status, such as `Rebasing`.
-    pub status: &'static str,
-    /// As the status panel names it, in parentheses.
-    pub lowercase: &'static str,
-    /// The title of its options menu.
-    pub options: &'static str,
-    /// The options bar's name for the key that opens the menu.
-    pub view_options: &'static str,
-    /// As in "Abort the rebase".
-    pub name: &'static str,
-}
-
-pub fn operation_words(operation: Operation) -> OperationWords {
-    let (status, lowercase, options, view_options, name) = match operation {
-        Operation::Rebase => (
-            "Rebasing",
-            "rebasing",
-            "Rebase options",
-            "View rebase options",
-            "the rebase",
-        ),
-        Operation::Merge | Operation::SquashMerge => (
-            "Merging",
-            "merging",
-            "Merge options",
-            "View merge options",
-            "the merge",
-        ),
-        Operation::CherryPick => (
-            "Cherry-picking",
-            "cherry-picking",
-            "Cherry-pick options",
-            "View cherry-pick options",
-            "the cherry-pick",
-        ),
-        Operation::Revert => (
-            "Reverting",
-            "reverting",
-            "Revert options",
-            "View revert options",
-            "the revert",
-        ),
-        Operation::ApplyPatches => (
-            "Applying patches",
-            "applying patches",
-            "Applying patches",
-            "View 'am' options",
-            "applying patches",
-        ),
-    };
-    OperationWords {
-        status,
-        lowercase,
-        options,
-        view_options,
-        name,
+/// lazygit's title of `operation`'s options menu, and the options bar's name for the key that opens
+/// it.
+pub fn options_titles(operation: Operation) -> (&'static str, &'static str) {
+    match operation {
+        Operation::Rebase => ("Rebase options", "View rebase options"),
+        Operation::Merge | Operation::SquashMerge => ("Merge options", "View merge options"),
+        Operation::CherryPick => ("Cherry-pick options", "View cherry-pick options"),
+        Operation::Revert => ("Revert options", "View revert options"),
+        Operation::ApplyPatches => ("Applying patches", "View 'am' options"),
     }
 }
 
@@ -1712,7 +1663,7 @@ impl App {
                         title: "Continue".into(),
                         prompt: format!(
                             "These files have unstaged changes. Stage them and continue?\n\n{}",
-                            first_of(&paths, "\n")
+                            wording::first_of(&paths, "\n")
                         ),
                         then: Confirmed::StageAndContinue { operation, stage },
                     });
@@ -2491,7 +2442,7 @@ impl App {
             Err(RebaseFailure::Conflicts { operation, .. }) => {
                 let abort = operation.map(|operation| {
                     (
-                        format!("Abort {}", operation_words(operation).name),
+                        format!("Abort {}", wording::operation_name(operation)),
                         Some('a'),
                         Chosen::Step(operation, OperationStep::Abort),
                     )
@@ -4208,7 +4159,8 @@ impl App {
                         .map(|(label, key, step)| {
                             (label, Some(key), Chosen::Step(operation, step))
                         });
-                    self.open_menu(operation_words(operation).options, items);
+                    let (title, _) = options_titles(operation);
+                    self.open_menu(title, items);
                 }
             },
             Action::Undo | Action::Redo => return self.confirm_undo(action == Action::Redo),
@@ -6517,7 +6469,7 @@ impl App {
                 || {
                     format!(
                         "All merge conflicts resolved. Continue {}?",
-                        operation_words(operation).name
+                        wording::operation_name(operation)
                     )
                 },
                 without_merge_prompt,
@@ -7005,7 +6957,6 @@ impl App {
                 return self.show_selected_diff();
             }
             PatchAction::Copy => {
-                self.command_log.action("Copy patch to clipboard");
                 return vec![Effect::Core(Command::BuildPatch(patch.clone()))];
             }
             PatchAction::Apply { reverse } => {
@@ -8698,7 +8649,7 @@ impl App {
                 if files.is_empty() {
                     return self.start_rebase(RebaseOp::Step(operation, OperationStep::Abort));
                 }
-                let name = operation_words(operation).name;
+                let name = wording::operation_name(operation);
                 let paths: Vec<String> = files.iter().map(|file| file.path.to_string()).collect();
                 self.confirm(
                     format!("Abort {name}"),
@@ -11619,48 +11570,7 @@ fn losing_popup(then: Confirmed) -> Popup {
             "Discarding this also discards the following.",
         ),
     };
-    let lost: Vec<String> = then
-        .losses()
-        .iter()
-        .map(|loss| match loss {
-            DiscardLoss::History(path) => {
-                format!("- '{path}': the repository with all of its history")
-            }
-            DiscardLoss::Submodules(path) => {
-                format!("- '{path}': the history of its submodules")
-            }
-            DiscardLoss::Changes(path) => format!("- '{path}': uncommitted changes"),
-            DiscardLoss::Commits(path) => {
-                format!("- '{path}': commits that are on no branch")
-            }
-            DiscardLoss::Ignored(paths) => format!("- ignored: {}", first_of(paths, ", ")),
-            DiscardLoss::Uncommitted(paths) => {
-                format!("- uncommitted changes: {}", first_of(paths, ", "))
-            }
-            DiscardLoss::Staged(paths) => {
-                format!(
-                    "- what is staged of files changed since: {}",
-                    first_of(paths, ", ")
-                )
-            }
-            DiscardLoss::Untracked(paths) => {
-                format!("- untracked: {}", first_of(paths, ", "))
-            }
-            DiscardLoss::Operation(operation) => {
-                format!("- {}, which ends", operation_words(*operation).name)
-            }
-            DiscardLoss::Lines { paths, .. } => {
-                format!("- the selected lines of: {}", first_of(paths, ", "))
-            }
-            DiscardLoss::Overwritten(paths) => {
-                format!(
-                    "- overwritten, with no copy in git: {}",
-                    first_of(paths, ", ")
-                )
-            }
-        })
-        .collect();
-    let lost = first_of(&lost, "\n");
+    let lost = wording::list_losses(then.losses());
     Popup::Confirm {
         title: title.into(),
         prompt: format!("{loses} Are you sure?\n\n{lost}"),
@@ -11716,18 +11626,8 @@ fn leaving_prompt(waiting: &[SentChange]) -> String {
     format!(
         "These changes are queued, and won't be made if you leave now. What is already running \
          will finish. Are you sure?\n\n{}",
-        first_of(&waiting, "\n")
+        wording::first_of(&waiting, "\n")
     )
-}
-
-/// As many of `items` as a popup has room for, and how many more there are.
-fn first_of(items: &[String], separator: &str) -> String {
-    const MOST: usize = 10;
-    let mut shown = items[..items.len().min(MOST)].join(separator);
-    if items.len() > MOST {
-        shown.push_str(&format!("{separator}and {} more", items.len() - MOST));
-    }
-    shown
 }
 
 /// A range being selected by dragging in a diff pane, from the row clicked.
@@ -11856,7 +11756,7 @@ fn rebase_status(op: &RebaseOp) -> Option<&'static str> {
         | RebaseOp::DeleteUpdateRefs { .. } => return None,
         RebaseOp::Step(operation, _)
         | RebaseOp::StageAndContinue { operation, .. }
-        | RebaseOp::DiscardAndAbort { operation, .. } => operation_words(*operation).status,
+        | RebaseOp::DiscardAndAbort { operation, .. } => wording::operation_status(*operation),
         RebaseOp::Patch {
             op: PatchOp::Apply { .. },
             ..

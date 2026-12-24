@@ -123,7 +123,7 @@ private struct StatusBar: View {
             if let snapshot = model.snapshot {
                 Label(snapshot.branchName, systemImage: "arrow.triangle.branch")
                 if let operation = snapshot.operation {
-                    Text("• \(operation.status)")
+                    Text("• \(operationStatus(operation: operation))")
                         .foregroundStyle(.orange)
                 }
             }
@@ -140,18 +140,5 @@ private struct StatusBar: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
-    }
-}
-
-extension Operation {
-    /// The status bar's word for it, as the terminal app's.
-    var status: String {
-        switch self {
-        case .rebase: "Rebasing"
-        case .merge, .squashMerge: "Merging"
-        case .cherryPick: "Cherry-picking"
-        case .revert: "Reverting"
-        case .applyPatches: "Applying patches"
-        }
     }
 }

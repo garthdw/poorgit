@@ -2,6 +2,7 @@
 //! branch's commits.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
 
 use poorgit_config as config;
@@ -11,7 +12,7 @@ use poorgit_git::{
     WouldLose, loses_more, short_ref_name,
 };
 
-use crate::{GraphedCommits, error_text};
+use crate::{GraphedCommits, error_text, wording};
 
 /// A change to the branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +99,26 @@ impl BranchFailure {
     /// Whether the user can say to go ahead some other way.
     pub(crate) fn is_question(&self) -> bool {
         !matches!(self, Self::Failed(_))
+    }
+}
+
+impl fmt::Display for BranchFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => formatter.write_str("The branch no longer exists."),
+            Self::ChangesInTheWay { .. } => {
+                formatter.write_str("It would overwrite uncommitted changes. Commit them first.")
+            }
+            Self::NotMerged => formatter.write_str("The branch has commits that aren't merged."),
+            Self::Losing(losses) => {
+                let losses = wording::list_losses(losses);
+                write!(
+                    formatter,
+                    "It would discard the following for good.\n\n{losses}"
+                )
+            }
+            Self::Failed(error) => formatter.write_str(error),
+        }
     }
 }
 

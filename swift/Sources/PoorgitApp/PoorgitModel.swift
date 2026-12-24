@@ -743,7 +743,7 @@ final class PoorgitModel {
         case .branchDone(_, let failure):
             statusMessage = nil
             if let failure {
-                errorMessage = failure.message
+                errorMessage = describeBranchFailure(failure: failure)
             }
         case .rendered(let update):
             applyRendered(update)
