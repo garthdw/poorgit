@@ -3,15 +3,23 @@
 use std::io::{Read, Write};
 
 use anyhow::{Context as _, Result};
+#[cfg(target_os = "macos")]
+use portable_pty::SlavePty;
 use portable_pty::{Child, ExitStatus, MasterPty, PtySize, native_pty_system};
 
 pub use portable_pty::CommandBuilder;
 
-/// A program running in a pty, whose output is read from this. Reading ends once nothing holds the
-/// pty's other side any more.
+/// A program running in a pty, whose output is read from this. Reading ends once the program has
+/// exited, and it may not exit before it is all read.
 pub struct Pty {
     reader: Box<dyn Read + Send>,
     master: Box<dyn MasterPty + Send>,
+    /// Held because macOS drops what is still to be read when the last to hold this side closes
+    /// it: at once for a program that exits before we have closed ours, and otherwise after half
+    /// a second or so, as when a render waits to be scrolled. Reading still ends, as the program
+    /// leads the pty's session, whose end closes this side for everyone.
+    #[cfg(target_os = "macos")]
+    slave: Box<dyn SlavePty + Send>,
     child: Box<dyn Child + Send + Sync>,
 }
 
@@ -26,11 +34,14 @@ impl Pty {
             })
             .context("opening a pty")?;
         let child = pair.slave.spawn_command(command)?;
-        // Only the program may hold the pty's other side, so that reading ends when it exits.
+        // Elsewhere only the program may hold this, or reading wouldn't end when it exits.
+        #[cfg(not(target_os = "macos"))]
         drop(pair.slave);
         Ok(Self {
             reader: pair.master.try_clone_reader()?,
             master: pair.master,
+            #[cfg(target_os = "macos")]
+            slave: pair.slave,
             child,
         })
     }
@@ -51,7 +62,7 @@ impl Pty {
         self.child.kill()
     }
 
-    /// Waits for the program to exit.
+    /// Waits for the program to exit, which it may not before its output is read to the end.
     pub fn wait(&mut self) -> std::io::Result<ExitStatus> {
         self.child.wait()
     }
@@ -61,11 +72,18 @@ impl Pty {
         let Self {
             reader,
             master,
+            #[cfg(target_os = "macos")]
+            slave,
             mut child,
         } = self;
         drop(reader);
         drop(master);
-        child.wait()
+        let status = child.wait();
+        // The program's exit closes this side for everyone, which must not come once macOS can
+        // have given the same pty to another program.
+        #[cfg(target_os = "macos")]
+        drop(slave);
+        status
     }
 }
 
@@ -91,5 +109,36 @@ impl ProcessGroup {
             // there is nothing to do about.
             unsafe { libc::killpg(group, libc::SIGHUP) };
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Duration;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn keeps_what_a_program_that_has_exited_printed() -> Result<()> {
+        let mut command = CommandBuilder::new("printf");
+        command.arg("printed");
+        let mut pty = Pty::spawn(command, 24, 80)?;
+        // Longer than macOS waits for a pty to be read before it drops what is in it.
+        std::thread::sleep(Duration::from_secs(1));
+        let mut output = String::new();
+        pty.read_to_string(&mut output)?;
+        assert_eq!(output, "printed");
+        assert!(pty.close()?.success());
+        Ok(())
+    }
+
+    #[test]
+    fn closes_without_reading_what_was_printed() -> Result<()> {
+        let mut command = CommandBuilder::new("printf");
+        command.arg("printed");
+        Pty::spawn(command, 24, 80)?.close()?;
+        Ok(())
     }
 }
