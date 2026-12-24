@@ -5,14 +5,65 @@ use crate::icons::Icons;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+use crate::list::Listed;
 use crate::theme::{Palette, Theme};
 use md5::{Digest as _, Md5};
 use poorgit_config::Background;
-use poorgit_core::todo_count;
+use poorgit_core::{GraphedCommits, todo_count};
 use poorgit_git::{Commit, CommitStatus, TodoCommand};
 use poorgit_graph::Graph;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+
+/// Commits a panel lists, with what is known of them all.
+#[derive(Debug, Default)]
+pub struct CommitList {
+    pub listed: Listed<Commit>,
+    pub graph: Graph,
+    /// How many were read at most, or `None` once they all are.
+    pub limit: Option<usize>,
+    /// Those whose line marks them as the head of a branch of the stack.
+    pub stack_branch_heads: HashSet<String>,
+}
+
+impl CommitList {
+    /// Whether it has commits that reading at most `limit` leaves out, as when that was asked for
+    /// before all of them were.
+    pub fn has_more_than(&self, limit: Option<usize>) -> bool {
+        !self.listed.items.is_empty() && self.limit.is_none() && limit.is_some()
+    }
+
+    /// Lists those `read`, at most `limit`, in a view `height` rows tall.
+    pub fn set(&mut self, read: GraphedCommits, limit: Option<usize>, height: usize) {
+        self.listed.set(read.commits, height);
+        self.graph = read.graph;
+        self.limit = limit;
+    }
+
+    /// The row that going to the bottom selects, as lazygit's `indexForGotoBottomInCommits`: the
+    /// last of the rebase's todos, of a branch of the stack, of the commits not merged yet or of
+    /// those above `local_from`, whichever comes first, or of them all.
+    pub fn section_end(&self, local_from: Option<usize>) -> usize {
+        let commits = &self.listed.items;
+        let head = todo_count(commits);
+        let first_merged = commits
+            .iter()
+            .position(|commit| commit.status == CommitStatus::Merged);
+        commits
+            .windows(2)
+            .enumerate()
+            .skip(self.listed.list.selected + 1)
+            .find(|(index, pair)| {
+                let next = index + 1;
+                next == head
+                    || Some(next) == first_merged
+                    || Some(next) == local_from
+                    || (pair[1].is_update_ref() && !pair[0].is_update_ref())
+                    || (!pair[1].is_todo() && self.stack_branch_heads.contains(&pair[1].hash))
+            })
+            .map_or(commits.len().saturating_sub(1), |(index, _)| index)
+    }
+}
 
 /// How the commits panel draws its lines, whichever commits it shows.
 #[derive(Clone, Copy)]
@@ -177,35 +228,6 @@ pub fn lines<'a>(
             Line::from(spans)
         })
         .collect()
-}
-
-/// The row that going to the bottom from `selected` selects, as lazygit's
-/// `indexForGotoBottomInCommits`: the last of the rebase's todos, of a branch of the stack, of
-/// the commits not merged yet or of those above `local_from`, whichever comes first, or of them
-/// all.
-pub fn section_end(
-    commits: &[Commit],
-    selected: usize,
-    branch_heads: &HashSet<String>,
-    local_from: Option<usize>,
-) -> usize {
-    let head = todo_count(commits);
-    let first_merged = commits
-        .iter()
-        .position(|commit| commit.status == CommitStatus::Merged);
-    commits
-        .windows(2)
-        .enumerate()
-        .skip(selected + 1)
-        .find(|(index, pair)| {
-            let next = index + 1;
-            next == head
-                || Some(next) == first_merged
-                || Some(next) == local_from
-                || (pair[1].is_update_ref() && !pair[0].is_update_ref())
-                || (!pair[1].is_todo() && branch_heads.contains(&pair[1].hash))
-        })
-        .map_or(commits.len().saturating_sub(1), |(index, _)| index)
 }
 
 /// The commits the hash and action columns are as wide as. Only todos have actions or lack a
@@ -397,9 +419,14 @@ mod tests {
 
     /// Where `section_end` stops on its way down `commits`.
     fn stops(commits: &[Commit], branch_heads: &[&str]) -> Vec<usize> {
-        let heads = branch_heads.iter().map(|&head| head.to_owned()).collect();
+        let mut list = CommitList {
+            listed: commits.to_vec().into(),
+            stack_branch_heads: branch_heads.iter().map(|&head| head.to_owned()).collect(),
+            ..CommitList::default()
+        };
         let next = |&selected: &usize| {
-            Some(section_end(commits, selected, &heads, None)).filter(|&end| end != selected)
+            list.listed.list.selected = selected;
+            Some(list.section_end(None)).filter(|&end| end != selected)
         };
         std::iter::successors(Some(0), next).skip(1).collect()
     }
