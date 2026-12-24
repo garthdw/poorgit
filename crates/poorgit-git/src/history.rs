@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use gix::ObjectId;
 use gix::bstr::{BStr, BString, ByteSlice};
 
+use crate::commit_files::is_within;
 use crate::discard::nul_separated;
 use crate::{File, Head, RemoteTip, Repo, TodoCommand, Worktree};
 
@@ -724,8 +725,9 @@ impl Repo {
             let count = if is_rename_or_copy { 2 } else { 1 };
             paths.extend(fields.by_ref().take(count).map(BString::from));
         }
+        let path = path.strip_suffix(b"/").unwrap_or(path).as_bstr();
         for (_, paths) in &mut listed {
-            if paths.iter().all(|changed| changed.starts_with(path)) {
+            if (paths.iter()).all(|changed| is_within(changed.as_bstr(), path)) {
                 paths.clear();
             }
         }
