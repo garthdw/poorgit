@@ -17,7 +17,6 @@ use ratatui::Frame;
 use ratatui::buffer::Cell;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
@@ -50,17 +49,17 @@ use crate::status;
 use crate::text::{expand_tabs, scrolled, wrap};
 use crate::text_input::TextInput;
 use crate::widgets::frame::{
-    draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title, highlight_row,
+    draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title,
+    highlight_matches, highlight_row, panel_block,
 };
 use crate::widgets::message_box::MessageBox;
+use crate::widgets::panel_list::{PanelList, Selection};
 use crate::widgets::popup_list::{PopupList, draw_list};
 use crate::widgets::scrolling_text::ScrollingText;
 use crate::widgets::text_field::{draw_prompt, draw_text_input, draw_wrapped_input};
+use crate::widgets::tree_row::TreeRow;
 use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
 use poorgit_core::wording;
-
-const EXPANDED_ARROW: &str = "▼";
-const COLLAPSED_ARROW: &str = "▶";
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let areas = app.areas();
@@ -156,62 +155,73 @@ fn draw_hovered_row(frame: &mut Frame, app: &App) {
 }
 
 fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
-    let border = panel_border(app, panel);
+    let is_focused = app.focused == panel;
     let lines = panel_lines(app, panel, area);
-    let left = if app.focused == panel {
-        app.side_left
-    } else {
-        0
+    let only_conflicting = app.view(panel) == View::Files && app.files.shown_only().is_some();
+    let list = PanelList {
+        border: panel_border(app, panel),
+        subtitle: only_conflicting.then_some("(only conflicting)"),
+        left: if is_focused { app.side_left } else { 0 },
+        selection: app.list(panel).map(|list| {
+            let len = app.list_len(panel);
+            let index = if len == 0 { 0 } else { list.selected + 1 };
+            let go_back = &app.config.keybinding.universal.return_;
+            Selection {
+                count: format!("{index} of {len}"),
+                go_back: first(go_back).filter(|_| app.goes_back(panel)),
+                rows: app.commit_rows(panel).map_or(len, |rows| rows.len()),
+                offset: list.offset,
+                selected: selected_rows(app, panel, list),
+                // lazygit's `selectedLineBgColor`, or bold while the panel isn't focused.
+                style: if is_focused {
+                    app.theme.selected_line
+                } else {
+                    app.theme.inactive_selected_line
+                },
+            }
+        }),
+        matches: panel_matches(app, panel, &lines),
+        lines,
     };
-    let width = inner(area).width.into();
-    let scrolled_lines: Vec<Line> = lines
-        .iter()
-        .map(|line| scrolled(line, left, width))
-        .collect();
-    let text = Paragraph::new(scrolled_lines).style(app.theme.default_text);
-    frame.render_widget(text.block(panel_block(border, area.height)), area);
-    let count = app.list(panel).map(|list| {
-        let len = app.list_len(panel);
-        let index = if len == 0 { 0 } else { list.selected + 1 };
-        format!("{index} of {len}")
+    list.draw(frame, &app.theme, area, |width| {
+        panel_title(app, panel, width)
     });
-    // On a squashed panel's only row, the count is over the end of the title.
-    let covered = (count.as_ref())
-        .filter(|_| area.height == 1)
-        .map_or(0, |count| count.len() + 1);
-    let title = panel_title(
-        app,
-        panel,
-        usize::from(area.width).saturating_sub(4 + covered),
-    );
-    draw_title(frame, area, title, border);
-    if app.view(panel) == View::Files && app.files.shown_only().is_some() {
-        draw_subtitle(frame, area, "(only conflicting)", border);
+}
+
+/// Which rows in view of `panel` are selected, from the top of the view.
+fn selected_rows(app: &App, panel: Panel, list: &ListState) -> Vec<usize> {
+    if !has_rows(app, panel) {
+        return Vec::new();
     }
-    if let Some(count) = count {
-        draw_list_footer(frame, area, &count, border);
-        if app.goes_back(panel) {
-            draw_go_back(frame, app, area, count.len(), border);
-        }
+    let selected = list.selected_range();
+    match app.commit_rows(panel) {
+        Some(rows) => rows[first_row_shown(&rows, list.offset)..]
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, CommitRow::Commit(index) if selected.contains(index)))
+            .map(|(row, _)| row)
+            .collect(),
+        None => (selected.start().saturating_sub(list.offset)
+            ..(selected.end() + 1).saturating_sub(list.offset))
+            .collect(),
     }
-    if let Some(list) = app.list(panel) {
-        let rows = (app.commit_rows(panel)).map_or(app.list_len(panel), |rows| rows.len());
-        draw_scrollbar(frame, area, rows, list.offset, border);
-        if has_rows(app, panel) {
-            highlight_selected(frame, app, panel, list, inner(area));
-        }
-    }
-    if let Some((search, cursor)) = app.search(Searched::View(app.view(panel))) {
-        let current = search.current(cursor);
-        for (y, (line, area)) in lines.iter().zip(inner(area).rows()).enumerate() {
-            let Some(row) = app.item_at(panel, y) else {
-                continue;
-            };
-            let text: String = line.spans.iter().map(|span| &*span.content).collect();
-            let marks = search.marks(row, &text, current);
-            highlight_matches(frame, app, area, left, &text, marks.into_iter());
-        }
-    }
+}
+
+/// Where each of `lines` of `panel` has what is searched for, and whether that is the current
+/// match.
+fn panel_matches(app: &App, panel: Panel, lines: &[Line]) -> Vec<Vec<(Range<usize>, bool)>> {
+    let Some((search, cursor)) = app.search(Searched::View(app.view(panel))) else {
+        return Vec::new();
+    };
+    let current = search.current(cursor);
+    let matches = lines.iter().enumerate().map(|(y, line)| {
+        let Some(row) = app.item_at(panel, y) else {
+            return Vec::new();
+        };
+        let text: String = line.spans.iter().map(|span| &*span.content).collect();
+        search.marks(row, &text, current)
+    });
+    matches.collect()
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
@@ -667,67 +677,6 @@ fn draw_search_prompt(frame: &mut Frame, app: &App, prompt: &SearchPrompt, area:
     draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
 }
 
-/// Highlights the `marks` in `text`, which `area` shows from column `left`: what was found, in
-/// order, and whether it is current. They are drawn over the selection, as the match gone to is
-/// selected.
-fn highlight_matches(
-    frame: &mut Frame,
-    app: &App,
-    area: Rect,
-    left: usize,
-    text: &str,
-    marks: impl Iterator<Item = (Range<usize>, bool)>,
-) {
-    let width = |range| text.get(range).map_or(0, str::width);
-    let right = left + usize::from(area.width);
-    // Where the last match ends, and on which column: a line can have thousands.
-    let (mut measured, mut column) = (0, 0);
-    for (found, is_current) in marks {
-        let start = column + width(measured..found.start);
-        if start >= right {
-            break;
-        }
-        measured = found.end;
-        column = start + width(found);
-        let columns = start.max(left)..column.min(right);
-        if columns.is_empty() {
-            continue;
-        }
-        let palette = app.theme.palette;
-        let color = if is_current {
-            palette.cyan
-        } else {
-            palette.yellow
-        };
-        if let (Ok(x), Ok(width)) = (
-            u16::try_from(columns.start - left),
-            u16::try_from(columns.len()),
-        ) {
-            let cells = Rect::new(area.x + x, area.y, width, 1);
-            let style = Style::new().fg(Color::Black).bg(color);
-            frame
-                .buffer_mut()
-                .set_style(cells, style.remove_modifier(Modifier::REVERSED));
-        }
-    }
-}
-
-fn panel_block(border: Style, height: u16) -> Block<'static> {
-    // A squashed panel is only its title row, drawn as gocui draws a frame with no inside.
-    let block = if height == 1 {
-        Block::new()
-            .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)
-            .border_set(border::Set {
-                top_left: "╶",
-                top_right: "╴",
-                ..border::ROUNDED
-            })
-    } else {
-        Block::bordered().border_type(BorderType::Rounded)
-    };
-    block.border_style(border)
-}
-
 /// As `highlight_row`, keeping some of the background the renderer gave the text in `text`, so
 /// that its colours still say what changed.
 fn highlight_diff_row(
@@ -791,22 +740,6 @@ fn select_text_cells(cells: &mut [Cell], style: Style, selection: Color, blend: 
         };
         cell.set_style(style.bg(background));
     }
-}
-
-/// Says how to leave a view opened in a panel, on the start of `area`'s bottom border, if there is
-/// room beside the list's footer of `footer` columns.
-fn draw_go_back(frame: &mut Frame, app: &App, area: Rect, footer: usize, border: Style) {
-    let Some(key) = first(&app.config.keybinding.universal.return_) else {
-        return;
-    };
-    let hint = format!("Go back: {key}");
-    // Each corner and a line beside it, and a line between the two.
-    let width = u16::try_from(hint.width()).unwrap_or(u16::MAX);
-    if area.height < 2 || usize::from(width) + footer + 5 > area.width.into() {
-        return;
-    }
-    let row = Rect::new(area.x + 2, area.bottom() - 1, width, 1);
-    frame.render_widget(Paragraph::new(hint).style(border), row);
 }
 
 /// The scrollbar of a diff pane, or of the merge view in it.
@@ -1206,18 +1139,24 @@ fn review_file_lines(app: &App, files: &reviews::Files, height: usize) -> Vec<Li
                 }
                 Some(ViewedState::Unviewed) | None => (Span::raw("  "), default),
             };
-            let status = match &row.node.file {
-                None => directory_arrow(&files.tree, row.node, style),
-                Some(file) if viewed == Some(ViewedState::Viewed) => {
-                    change_status(app, file).style(grey)
+            let status = row.node.file.as_ref().map(|file| {
+                let status = change_status(app, file);
+                match viewed {
+                    Some(ViewedState::Viewed) => status.style(grey),
+                    _ => status,
                 }
-                Some(file) => change_status(app, file),
-            };
-            let mut spans = vec![mark, Span::raw("  ".repeat(row.depth)), status];
-            spans.extend(file_icon(app, row, false, Style::new()));
-            spans.push(Span::styled(row.name().to_string(), style));
-            spans.extend(generated_label(app, row.node));
-            Line::from(spans)
+            });
+            let mut line = TreeRow {
+                tree: &files.tree,
+                row,
+                status: Vec::from_iter(status),
+                icon: file_icon(app, row, false, Style::new()),
+                style,
+                generated: is_generated(row.node).then_some(grey),
+            }
+            .line();
+            line.spans.insert(0, mark);
+            line
         })
         .collect()
 }
@@ -1487,40 +1426,26 @@ fn commit_file_lines(app: &App, commit_files: &CommitFiles, area: Rect) -> Vec<L
                 FileInPatch::None if is_generated(row.node) => app.theme.inactive_border,
                 FileInPatch::None => app.theme.default_text,
             };
-            let mut spans = vec![Span::raw("  ".repeat(row.depth))];
-            match &row.node.file {
-                None => spans.push(directory_arrow(tree, row.node, name_style)),
-                Some(_) if in_patch == FileInPatch::Whole => {
-                    spans.push(Span::styled("● ", name_style));
-                }
-                Some(_) if in_patch == FileInPatch::Part => {
-                    spans.push(Span::styled("◐ ", name_style));
-                }
-                Some(file) => spans.push(change_status(app, file)),
+            let status = row.node.file.as_ref().map(|file| match in_patch {
+                FileInPatch::Whole => Span::styled("● ", name_style),
+                FileInPatch::Part => Span::styled("◐ ", name_style),
+                FileInPatch::None => change_status(app, file),
+            });
+            TreeRow {
+                tree,
+                row,
+                status: Vec::from_iter(status),
+                icon: file_icon(app, row, false, Style::new()),
+                style: name_style,
+                generated: is_generated(row.node).then_some(app.theme.inactive_border),
             }
-            spans.extend(file_icon(app, row, false, Style::new()));
-            spans.push(Span::styled(row.name().to_string(), name_style));
-            spans.extend(generated_label(app, row.node));
-            Line::from(spans)
+            .line()
         })
         .collect()
 }
 
 fn is_generated(node: &Node) -> bool {
     node.file.as_ref().is_some_and(|file| file.is_generated)
-}
-
-fn generated_label(app: &App, node: &Node) -> Option<Span<'static>> {
-    is_generated(node).then(|| Span::styled(" generated", app.theme.inactive_border))
-}
-
-fn directory_arrow(tree: &FileTree, node: &Node, style: Style) -> Span<'static> {
-    let arrow = if tree.is_collapsed(node) {
-        COLLAPSED_ARROW
-    } else {
-        EXPANDED_ARROW
-    };
-    Span::styled(format!("{arrow} "), style)
 }
 
 /// How a commit or a pull request changes `file`, in its colour.
@@ -1548,31 +1473,6 @@ fn file_lines(app: &App, height: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// lazygit's `selectedLineBgColor` across the panel's width on each selected row, or bold while
-/// it isn't focused.
-fn highlight_selected(frame: &mut Frame, app: &App, panel: Panel, list: &ListState, area: Rect) {
-    let style = if app.focused == panel {
-        app.theme.selected_line
-    } else {
-        app.theme.inactive_selected_line
-    };
-    let selected = list.selected_range();
-    let rows: Vec<usize> = match app.commit_rows(panel) {
-        Some(rows) => rows[first_row_shown(&rows, list.offset)..]
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| matches!(row, CommitRow::Commit(index) if selected.contains(index)))
-            .map(|(row, _)| row)
-            .collect(),
-        None => (selected.start().saturating_sub(list.offset)
-            ..(selected.end() + 1).saturating_sub(list.offset))
-            .collect(),
-    };
-    for row in rows {
-        highlight_row(frame, area, row, style);
-    }
-}
-
 /// As lazygit's `getFileLine`: green once all of it is staged, yellow while only some is.
 fn file_line(app: &App, row: &Row) -> Line<'static> {
     let staged = row.node.files().any(File::has_staged_changes);
@@ -1583,37 +1483,38 @@ fn file_line(app: &App, row: &Row) -> Line<'static> {
         (true, true) => Style::new().fg(palette.yellow),
         _ => app.theme.default_text,
     };
-    let mut spans = vec![Span::raw("  ".repeat(row.depth))];
-    match &row.node.file {
-        None => spans.push(directory_arrow(&app.files, row.node, name_style)),
-        Some(file) => {
-            let [index, worktree] = file.short_status;
-            let index_style = match index {
-                b'?' => app.theme.unstaged_changes,
-                b' ' => name_style,
-                _ => Style::new().fg(palette.green),
-            };
-            let worktree_style = if worktree == b' ' {
-                name_style
-            } else {
-                app.theme.unstaged_changes
-            };
-            spans.push(Span::styled(char::from(index).to_string(), index_style));
-            spans.push(Span::styled(
-                char::from(worktree).to_string(),
-                worktree_style,
-            ));
-            spans.push(Span::styled(" ", name_style));
-        }
-    }
+    let status = row.node.file.as_ref().map(|file| {
+        let [index, worktree] = file.short_status;
+        let index_style = match index {
+            b'?' => app.theme.unstaged_changes,
+            b' ' => name_style,
+            _ => Style::new().fg(palette.green),
+        };
+        let worktree_style = if worktree == b' ' {
+            name_style
+        } else {
+            app.theme.unstaged_changes
+        };
+        [
+            Span::styled(char::from(index).to_string(), index_style),
+            Span::styled(char::from(worktree).to_string(), worktree_style),
+            Span::styled(" ", name_style),
+        ]
+    });
     let submodule = app
         .submodules
         .items
         .iter()
         .any(|submodule| *submodule.path.as_os_str().as_encoded_bytes() == row.node.path()[..]);
-    spans.extend(file_icon(app, row, submodule, name_style));
-    spans.push(Span::styled(row.name().to_string(), name_style));
-    Line::from(spans)
+    TreeRow {
+        tree: &app.files,
+        row,
+        status: status.into_iter().flatten().collect(),
+        icon: file_icon(app, row, submodule, name_style),
+        style: name_style,
+        generated: None,
+    }
+    .line()
 }
 
 /// A file row's Nerd Font icon in its colour and a space after it, as lazygit draws one before
@@ -1756,7 +1657,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
                         ..found.end.min(shown.end) - shown.start;
                     (found, *is_current)
                 });
-            highlight_matches(frame, app, area, pane.left, text, marks);
+            highlight_matches(frame, app.theme.palette, area, pane.left, text, marks);
         }
     }
 }

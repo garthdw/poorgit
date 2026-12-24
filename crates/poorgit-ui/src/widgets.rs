@@ -3,9 +3,11 @@
 
 pub mod frame;
 pub mod message_box;
+pub mod panel_list;
 pub mod popup_list;
 pub mod scrolling_text;
 pub mod text_field;
+pub mod tree_row;
 
 /// What a key does to a popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
