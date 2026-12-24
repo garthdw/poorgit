@@ -68,6 +68,7 @@ Some actions take more than one git command, as lazygit's do:
 - Deleting an update-ref mid-rebase goes through `git rebase --edit-todo` (`TodoEdit::Write`), so that git forgets the branch it was to move.
 - A new `fixup!` or `amend!` commit of a commit in a stacked branch is made on top, then moved to the end of that branch (`TodoEdit::MoveFixupDown`), so that it stays in the branch it fixes, as the fork of lazygit's `moveFixupCommitToOwnerStackedBranch`. This needs `rebase.updateRefs`, without which the move would leave the branch behind.
 - Amending an attribute of commits (`a`: reset the author, set it, or add a `Co-authored-by:` trailer) amends `HEAD` alone directly, and otherwise starts a rebase that stops at each selected commit, amends it and continues, as lazygit's `GenericAmend`. Like rewording an older commit, it is refused where git signs commits and `git.overrideGpg` is off.
+- Rewording an older commit in the editor marks its todo `reword`, and the whole rebase runs in the terminal. From a message typed in the popup, which such a todo can't start with, the rebase stops at the commit instead, and only the amend runs in the terminal. The rebase continues even if the editor gave no message.
 - Applying fixup commits is `git rebase --autosquash` with `GIT_SEQUENCE_EDITOR=true`, taking the order git lines up.
 
 Where git signs commits (`commit.gpgSign`) and `git.overrideGpg` is off, the actions that stop a rebase to commit and then continue it, such as rewording an older commit, moving a custom patch and discarding a commit's changes, are refused before they start, as lazygit refuses them (`DisabledForGPG`): they run without the terminal, so gpg couldn't ask for a passphrase, and the rebase would stop partway. Other rebases are left to git, as in lazygit.
@@ -76,7 +77,7 @@ Where git signs commits (`commit.gpgSign`) and `git.overrideGpg` is off, the act
 
 `Repo::fixup_base` finds the commit that the uncommitted changes belong to, as lazygit's `HandleFindBaseCommitForFixupPress`: the one that `git blame` says last changed the lines they take out. It looks at the staged changes, or at every change to a tracked file where none is staged. Changes that only add lines are looked at only if there are no others, and go by the newer of the commits of the lines around them.
 
-Commits on a main branch don't count. If several others are left, the error lists them, without the `fixup!` commits of the oldest. lazygit looks for the commits among those its panel has read, so it may say that one isn't in view; poorgit reads the branch's commits itself.
+Commits on a main branch don't count. If several others are left, the error lists them, without the `fixup!` commits of the oldest. lazygit looks for the commits among those its panel has read, so it may say that one isn't in view; poorgit reads the branch's commits itself, though the TUI too can only select one its panel has read.
 
 ## Locks held by other git processes
 

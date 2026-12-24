@@ -3,23 +3,26 @@
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
+use poorgit_config::{Log, LogOrder, ScreenMode, ShowGraph};
 use poorgit_core::amended::{self, MarkedBase};
+use poorgit_core::pull_requests::commit_page;
 use poorgit_core::{
     Change, Command, CommitOp, CommitRules, Destination, FixupsOf, PatchOp, RebaseFailure,
     RebaseOp, Source, refs_at, rules, wording,
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    AuthorChange, Commit as GitCommit, DiscardLoss, File, OperationStep, Stop, TodoChange,
-    TodoCommand, short_hash, undo,
+    AuthorChange, Commit as GitCommit, DiscardLoss, File, FixupBase, OperationStep, Stop,
+    TodoChange, TodoCommand, short_hash, undo,
 };
 use ratatui::layout::Position;
 
 use super::changes::{commit_status, in_footer, rebase_status};
 use super::keys::ViewKey;
 use super::patching::FilesFor;
+use super::popups::menu_items;
 use super::{
-    Action, App, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, Effect,
+    Action, App, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, Effect, FIND_FIXUP_BASE,
     LOAD_ALL_COMMITS_MARGIN, Mode, View, first_row_shown, options_titles,
 };
 use crate::autoscroll::Autoscroll;
@@ -28,8 +31,19 @@ use crate::keybindings::{KeyCode, Keybinding};
 use crate::layout::{self, Panel};
 use crate::list::ListState;
 use crate::list::{List, Listed};
-use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Prompted, Purpose};
+use crate::popup::{
+    Chosen, CommitMessage, Confirmed, Menu, MessageAction, Popup, Prompted, Purpose, radio_label,
+};
 use crate::task::{Commit, MessageFor, Task};
+use crate::text_input::TextInput;
+
+const ADD_CO_AUTHOR: &str = "Add co-author (must look like 'Name <Email>')";
+
+const PASTE_MESSAGE: &str = "Paste commit message from clipboard";
+
+const LOG_MENU: &str = "Commit Log Options";
+
+const NOT_LISTED: &str = "Base commit is not in current view";
 
 /// A drag of the selected commits, as the lazygit fork's `commitDragState`.
 #[derive(Debug)]
@@ -95,11 +109,7 @@ impl App {
         };
         match result {
             Ok(message) => {
-                let (summary, description) = message
-                    .split_once('\n')
-                    .map_or((message.as_str(), ""), |(summary, rest)| {
-                        (summary, rest.trim_start_matches('\n'))
-                    });
+                let (summary, description) = split_message(&message);
                 let purpose = match then {
                     MessageFor::Reword => Purpose::Reword { hash },
                     MessageFor::Amend { with_changes } => {
@@ -170,11 +180,7 @@ impl App {
                 if let RebaseOp::Onto(rebase) = &op
                     && rebase.interactive
                 {
-                    self.commits_tab = CommitsTab::Commits;
-                    if self.commit_files_in(Panel::Commits) {
-                        self.commit_files = None;
-                    }
-                    return self.focus_side_panel(Panel::Commits);
+                    return self.focus_commits(|_, _, _| {});
                 }
                 // The new branch, which is checked out, comes first.
                 if let RebaseOp::MoveCommits { .. } = &op {
@@ -454,13 +460,17 @@ impl App {
         if !in_editor {
             return vec![self.load_message(hash, MessageFor::Reword)];
         }
+        let op = RebaseOp::RewordInEditor {
+            hash,
+            message: None,
+        };
         if self.config.gui.skip_reword_in_editor_warning {
-            return self.start_rebase(RebaseOp::RewordInEditor(hash));
+            return self.start_rebase(op);
         }
         self.confirm(
             "Reword in editor",
             "Are you sure you want to reword this commit in your editor?",
-            Confirmed::Do(Task::Rebase(RebaseOp::RewordInEditor(hash))),
+            Confirmed::Do(Task::Rebase(op)),
         );
         vec![]
     }
@@ -720,7 +730,7 @@ impl App {
         let keys = &self.config.keybinding.amend_attribute;
         let prompt = |co_author: bool| Chosen::Prompt {
             title: if co_author {
-                "Add co-author (must look like 'Name <Email>')"
+                ADD_CO_AUTHOR
             } else {
                 "Set author (must look like 'Name <Email>')"
             }
@@ -794,7 +804,10 @@ impl App {
             Commit::InEditor => {
                 // What is written in the editor can't be told apart from what was preserved.
                 self.preserved_message = (String::new(), String::new());
-                self.send_change(Change::Commit(CommitOp::InEditor))
+                self.send_change(Change::Commit(CommitOp::InEditor {
+                    message: None,
+                    skip_hooks: false,
+                }))
             }
             Commit::AmendTo(hash) => self.start_rebase(RebaseOp::AmendTo(hash)),
             Commit::Fixup(hash) => self.start_rebase(RebaseOp::CreateFixup(hash)),
@@ -1172,6 +1185,11 @@ impl App {
             parse_emoji: self.config.git.parse_emoji,
             hash_length: self.config.gui.commit_hash_length,
             icons: self.icons(),
+            shows_graph: match self.config.git.log.show_graph {
+                ShowGraph::Always => true,
+                ShowGraph::Never => false,
+                ShowGraph::WhenMaximised => self.screen_mode != ScreenMode::Normal,
+            },
         }
     }
 
@@ -1283,6 +1301,253 @@ impl App {
                 self.notice = Some(error);
                 vec![]
             }
+        }
+    }
+
+    /// Shows the branch's commits in their panel and focuses it, changing the selection as
+    /// `focus_side_panel_at` does.
+    fn focus_commits(&mut self, change: impl FnOnce(&mut ListState, usize, usize)) -> Vec<Effect> {
+        self.commits_tab = CommitsTab::Commits;
+        if self.commit_files_in(Panel::Commits) {
+            self.commit_files = None;
+        }
+        self.focus_side_panel_at(Panel::Commits, change)
+    }
+
+    /// lazygit's `HandleFindBaseCommitForFixupPress`, once the commit is found.
+    pub(super) fn fixup_base_found(&mut self, found: Result<FixupBase, String>) -> Vec<Effect> {
+        let FixupBase {
+            hash,
+            is_staged,
+            has_additions,
+        } = match found {
+            Ok(base) => base,
+            Err(error) => {
+                self.alert(error);
+                return vec![];
+            }
+        };
+        if self.position_of(&hash).is_none() {
+            self.alert(NOT_LISTED.into());
+            return vec![];
+        }
+        let stage_all = !is_staged;
+        if !has_additions {
+            return self.select_fixup_base(&hash, stage_all);
+        }
+        self.open(Popup::confirm(
+            FIND_FIXUP_BASE,
+            "There are ranges of only added lines in the diff; be careful to check that these \
+             belong in the found base commit.\n\nProceed?",
+            Confirmed::SelectFixupBase { hash, stage_all },
+        ));
+        vec![]
+    }
+
+    pub(super) fn select_fixup_base(&mut self, hash: &str, stage_all: bool) -> Vec<Effect> {
+        let Some(position) = self.position_of(hash) else {
+            return self.refuse(NOT_LISTED);
+        };
+        let mut effects = if stage_all {
+            self.send_change(Change::StageAll)
+        } else {
+            vec![]
+        };
+        effects.extend(self.focus_commits(|list, len, height| {
+            list.range = None;
+            list.select(position, len, height);
+        }));
+        effects
+    }
+
+    pub(super) fn open_commit_in_browser(&mut self) -> Vec<Effect> {
+        let hash = self.selected_hash(self.view(self.focused));
+        // Some todo items of a rebase have no commit.
+        let Some(hash) = hash.filter(|hash| !hash.is_empty()) else {
+            return vec![];
+        };
+        match commit_page(hash, &self.remotes.items, &self.config.services) {
+            Ok(url) => vec![Effect::OpenLink(url)],
+            Err(error) => self.refuse(error),
+        }
+    }
+
+    /// lazygit's `handleOpenLogMenu`.
+    pub(super) fn open_log_menu(&mut self) {
+        let log = self.config.git.log;
+        let items = [
+            (
+                "Toggle show whole git graph (pass the `--all` flag to `git log`)",
+                None,
+                Chosen::SetLog(Log {
+                    show_whole_graph: !log.show_whole_graph,
+                    ..log
+                }),
+            ),
+            ("Show git graph", None, Chosen::GraphOptions),
+            ("Commit sort order", None, Chosen::LogOrderOptions),
+        ];
+        self.open_menu(LOG_MENU, items);
+    }
+
+    pub(super) fn open_graph_menu(&mut self) {
+        let log = self.config.git.log;
+        let items = [
+            ("always", ShowGraph::Always),
+            ("never", ShowGraph::Never),
+            ("when maximised", ShowGraph::WhenMaximised),
+        ]
+        .map(|(label, show_graph)| {
+            let label = radio_label(label, show_graph == log.show_graph);
+            (label, None, Chosen::SetLog(Log { show_graph, ..log }))
+        });
+        self.open_menu(LOG_MENU, items);
+    }
+
+    pub(super) fn open_log_order_menu(&mut self) {
+        let log = self.config.git.log;
+        let items = [
+            ("topological (topo-order)", LogOrder::TopoOrder),
+            ("date-order", LogOrder::DateOrder),
+            ("author-date-order", LogOrder::AuthorDateOrder),
+            ("default", LogOrder::Default),
+        ]
+        .map(|(label, order)| {
+            let label = radio_label(label, order == log.order);
+            (label, None, Chosen::SetLog(Log { order, ..log }))
+        });
+        self.open_menu(LOG_MENU, items);
+    }
+
+    /// Lists the commits as `log` says until poorgit quits.
+    pub(super) fn set_log(&mut self, log: Log) -> Vec<Effect> {
+        let before = std::mem::replace(&mut self.config.git.log, log);
+        let is_read_the_same = Log {
+            show_graph: before.show_graph,
+            ..log
+        } == before;
+        if is_read_the_same {
+            return vec![];
+        }
+        let mut effects = vec![Effect::Core(Command::SetLog(log))];
+        // As lazygit, or the newest commits of other branches could leave out the branch's own.
+        if log.show_whole_graph && self.commits.limit.take().is_some() {
+            self.commits.listed.start_reading();
+            effects.push(Effect::Core(Command::LoadAllCommits));
+        }
+        effects
+    }
+
+    /// lazygit's `OpenCommitMenu`, over the commit message popup.
+    pub(super) fn open_commit_message_menu(&mut self) {
+        let Some(Popup::CommitMessage(popup)) = self.popups.shown() else {
+            return;
+        };
+        let open_in_editor = match popup.purpose {
+            Purpose::Commit { .. } | Purpose::Reword { .. } => {
+                Chosen::Message(MessageAction::OpenInEditor)
+            }
+            Purpose::Tag { .. } | Purpose::AmendCommit { .. } | Purpose::PatchCommit { .. } => {
+                Chosen::Refused("This command doesn't support switching to the editor".into())
+            }
+        };
+        let items = [
+            ("Open in editor", 'e', open_in_editor),
+            (
+                "Add co-author",
+                'c',
+                Chosen::Message(MessageAction::AddCoAuthor),
+            ),
+            (
+                "Copy commit message to clipboard",
+                'C',
+                Chosen::Message(MessageAction::Copy),
+            ),
+            (PASTE_MESSAGE, 'V', Chosen::Message(MessageAction::Paste)),
+            (
+                "Clear commit message",
+                'd',
+                Chosen::Message(MessageAction::Clear),
+            ),
+        ];
+        let items = menu_items(items.map(|(label, key, then)| (label, Some(key), then)));
+        self.popups
+            .show_over(Popup::Menu(Menu::new("Commit Menu", items)));
+    }
+
+    pub(super) fn act_on_message(&mut self, action: MessageAction) -> Vec<Effect> {
+        let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() else {
+            return vec![];
+        };
+        match action {
+            MessageAction::OpenInEditor => return self.open_message_in_editor(),
+            MessageAction::AddCoAuthor => self.popups.show_over(Popup::Prompt {
+                title: ADD_CO_AUTHOR.into(),
+                input: TextInput::new("", false),
+                then: Prompted::CoAuthor,
+            }),
+            MessageAction::Copy => {
+                return vec![Effect::Copy {
+                    text: popup.whole_message(),
+                    what: "Commit message".into(),
+                }];
+            }
+            MessageAction::Paste => return vec![Effect::ReadClipboard],
+            MessageAction::Clear => popup.clear(),
+        }
+        vec![]
+    }
+
+    /// Goes on in git's editor with the message typed into the commit message popup.
+    fn open_message_in_editor(&mut self) -> Vec<Effect> {
+        let Some(Popup::CommitMessage(popup)) = self.popups.close() else {
+            return vec![];
+        };
+        let message = Some(popup.whole_message()).filter(|message| !message.is_empty());
+        if let Purpose::Reword { hash } = popup.purpose {
+            return self.start_rebase(RebaseOp::RewordInEditor { hash, message });
+        }
+        // Kept until the commit succeeds, as when it is made from the popup.
+        self.preserved_message = popup.message();
+        let skip_hooks = popup.skips_hooks(&self.config.git.skip_hook_prefix);
+        self.send_change(Change::Commit(CommitOp::InEditor {
+            message,
+            skip_hooks,
+        }))
+    }
+
+    /// Pastes the text read from the clipboard over the message in the commit message popup, if
+    /// that is still open, asking first if there is one.
+    pub(super) fn clipboard_read(&mut self, result: Result<String, String>) {
+        let text = match result {
+            Ok(text) => text,
+            Err(error) => {
+                self.notice = Some(error);
+                return;
+            }
+        };
+        let Some(Popup::CommitMessage(popup)) = self.popups.shown() else {
+            return;
+        };
+        let message = text.trim_matches(['\r', '\n']);
+        if message.is_empty() {
+            return;
+        }
+        if popup.whole_message().is_empty() {
+            self.replace_message(message);
+            return;
+        }
+        self.popups.show_over(Popup::confirm(
+            PASTE_MESSAGE,
+            "Pasting will overwrite the current commit message, continue?",
+            Confirmed::ReplaceMessage(message.to_owned()),
+        ));
+    }
+
+    pub(super) fn replace_message(&mut self, message: &str) {
+        if let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() {
+            popup.clear();
+            popup.paste(message);
         }
     }
 
@@ -1417,6 +1682,12 @@ impl App {
                 Action::CopyCommitMenu,
                 None,
             ),
+            (
+                &keys.commits.open_in_browser,
+                Action::OpenCommitInBrowser,
+                None,
+            ),
+            (&keys.commits.open_log_menu, Action::LogOptions, None),
         ];
         // As lazygit, the key picks a todo while rebasing, and pulls otherwise.
         if self.operation.is_some() {
@@ -1457,8 +1728,22 @@ impl App {
                 Action::CopyCommitMenu,
                 None,
             ),
+            (
+                &keys.commits.open_in_browser,
+                Action::OpenCommitInBrowser,
+                None,
+            ),
         ]
     }
+}
+
+/// The summary and the description of a commit's `message`.
+pub(super) fn split_message(message: &str) -> (&str, &str) {
+    message
+        .split_once('\n')
+        .map_or((message, ""), |(summary, rest)| {
+            (summary, rest.trim_start_matches('\n'))
+        })
 }
 
 /// Asks whether to continue a rebase that goes on without `merge`, aborted in it.
@@ -1530,7 +1815,7 @@ mod tests {
     use poorgit_diff::CustomPatch;
     use poorgit_git::{
         Branch, CommitStatus, DiffSide, Discards, FastForwardPreference, Head, MergeVariant,
-        Operation, Reset, TodoTarget, UpstreamStatus,
+        Operation, Remote, Reset, TodoTarget, UpstreamStatus,
     };
 
     use crate::Config;
@@ -1539,9 +1824,9 @@ mod tests {
         app_with_worktrees, below, branch, branch_not_found, changes, commit_effect,
         commit_file_render, commit_files_app, commit_popup, commit_render, commits_panel,
         configured_app, confirm_title, conflicts, diff_app, diff_request, discard, edit, empty_app,
-        empty_snapshot, file, files_read, git_commit, key, key_with_heads, menu_labels,
-        merge_planned, merging_app, message_read, mouse, patched_app, rebase_effect, rebasing,
-        rebasing_app, refresh_commits, refresh_during, rendered, renders, rows, screen,
+        empty_snapshot, file, files_read, git_commit, key, key_with_heads, labels_shown,
+        menu_labels, merge_planned, merging_app, message_read, mouse, patched_app, rebase_effect,
+        rebasing, rebasing_app, refresh_commits, refresh_during, rendered, renders, rows, screen,
         shown_status, stopped_at, type_text, without_heads,
     };
     use crate::app::{AMENDING, FilesTab, Message, Mouse};
@@ -1605,6 +1890,254 @@ mod tests {
         assert_eq!(
             key(&mut app, "<enter>"),
             [commit_effect("WIP again", "", true)]
+        );
+    }
+
+    fn typed_message(app: &App) -> Option<(String, String)> {
+        commit_popup(app).map(CommitMessage::message)
+    }
+
+    #[test]
+    fn goes_back_to_the_commit_message_from_its_menu() {
+        let (mut app, _) = app_with(vec![file(b"M ", "a")]);
+        key(&mut app, "c");
+        type_text(&mut app, "Fix it");
+        key(&mut app, "<ctrl+o>");
+        assert_eq!(
+            labels_shown(&app),
+            [
+                "Open in editor",
+                "Add co-author",
+                "Copy commit message to clipboard",
+                "Paste commit message from clipboard",
+                "Clear commit message",
+            ]
+        );
+        key(&mut app, "<esc>");
+        let typed = |description: &str| Some(("Fix it".to_owned(), description.to_owned()));
+        assert_eq!(typed_message(&app), typed(""));
+
+        key(&mut app, "<ctrl+o>");
+        key(&mut app, "c");
+        key(&mut app, "<esc>");
+        assert_eq!(typed_message(&app), typed(""));
+
+        for author in ["Ada <ada@example.com>", "Bo <bo@example.com>"] {
+            key(&mut app, "<ctrl+o>");
+            key(&mut app, "c");
+            type_text(&mut app, author);
+            key(&mut app, "<enter>");
+        }
+        let authors = "Co-authored-by: Ada <ada@example.com>\nCo-authored-by: Bo <bo@example.com>";
+        assert_eq!(typed_message(&app), typed(authors));
+
+        key(&mut app, "<ctrl+o>");
+        assert_eq!(
+            key(&mut app, "C"),
+            [Effect::Copy {
+                text: format!("Fix it\n\n{authors}"),
+                what: "Commit message".into(),
+            }]
+        );
+        key(&mut app, "<ctrl+o>");
+        key(&mut app, "d");
+        assert_eq!(typed_message(&app), Some(Default::default()));
+    }
+
+    #[test]
+    fn asks_before_pasting_over_a_commit_message() {
+        let (mut app, _) = app_with(vec![file(b"M ", "a")]);
+        key(&mut app, "c");
+        let paste = |app: &mut App, text: &str| {
+            key(app, "<ctrl+o>");
+            assert_eq!(key(app, "V"), [Effect::ReadClipboard]);
+            app.update(Message::ClipboardRead(Ok(text.into())));
+        };
+        paste(&mut app, "\n");
+        assert_eq!(typed_message(&app), Some(Default::default()));
+        paste(&mut app, "One\n\nWhy\n");
+        let one = Some(("One".to_owned(), "Why".to_owned()));
+        assert_eq!(typed_message(&app), one);
+
+        paste(&mut app, "Two");
+        assert_eq!(confirm_title(&app), Some(PASTE_MESSAGE));
+        key(&mut app, "<esc>");
+        assert_eq!(typed_message(&app), one);
+        paste(&mut app, "Two");
+        key(&mut app, "<enter>");
+        assert_eq!(typed_message(&app), Some(("Two".into(), String::new())));
+
+        key(&mut app, "<esc>");
+        app.update(Message::ClipboardRead(Ok("late".into())));
+        assert_eq!(app.popups.shown(), None);
+    }
+
+    #[test]
+    fn goes_on_with_a_typed_message_in_the_editor() {
+        let (mut app, _) = app_with(vec![file(b"M ", "a")]);
+        key(&mut app, "w");
+        type_text(&mut app, ": fix it");
+        key(&mut app, "<ctrl+o>");
+        let op = CommitOp::InEditor {
+            message: Some("WIP: fix it".into()),
+            skip_hooks: true,
+        };
+        assert_eq!(
+            key(&mut app, "e"),
+            [Effect::Core(Command::Change(Change::Commit(op.clone())))]
+        );
+        app.update(Message::Core(Event::Committed {
+            op,
+            result: Err("no message".into()),
+        }));
+        key(&mut app, "<esc>");
+        key(&mut app, "c");
+        let kept = ("WIP: fix it".into(), String::new());
+        assert_eq!(typed_message(&app), Some(kept));
+    }
+
+    #[test]
+    fn rewords_in_the_editor_from_a_typed_message() {
+        let mut app = commits_panel(2);
+        key(&mut app, "r");
+        message_read(&mut app, "c0", "Old\n\nbody\n");
+        key(&mut app, "<ctrl+o>");
+        let op = RebaseOp::RewordInEditor {
+            hash: "c0".into(),
+            message: Some("Old\n\nbody".into()),
+        };
+        assert_eq!(key(&mut app, "e"), rebase_effect(op.clone()));
+        app.update(Message::Core(Event::Rebased {
+            op,
+            result: Err(RebaseFailure::Failed("no message".into())),
+        }));
+        key(&mut app, "<esc>");
+        assert_eq!(typed_message(&app), Some(("Old".into(), "body".into())));
+
+        key(&mut app, "<esc>");
+        key(&mut app, "T");
+        key(&mut app, "<ctrl+o>");
+        key(&mut app, "e");
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("This command doesn't support switching to the editor")
+        );
+        assert!(commit_popup(&app).is_some(), "the tag's");
+    }
+
+    #[test]
+    fn selects_the_commit_that_the_changes_belong_to() {
+        let found = |has_additions, is_staged, hash: &str| {
+            Message::Core(Event::FixupBaseFound(Ok(FixupBase {
+                hash: hash.into(),
+                is_staged,
+                has_additions,
+            })))
+        };
+        let stages =
+            |effects: &[Effect]| effects.contains(&Effect::Core(Command::Change(Change::StageAll)));
+        let mut app = commits_panel(3);
+        key(&mut app, "]");
+        key(&mut app, "2");
+        assert_eq!(
+            key(&mut app, "<ctrl+f>"),
+            [Effect::Core(Command::FindFixupBase)]
+        );
+        let effects = app.update(found(false, true, "c1"));
+        assert!(!stages(&effects));
+        assert_eq!(app.view(app.focused), View::Commits);
+        assert_eq!(app.commits.listed.list.selected, 1);
+
+        key(&mut app, "2");
+        app.update(found(true, false, "c2"));
+        assert_eq!(confirm_title(&app), Some(FIND_FIXUP_BASE));
+        assert_eq!(app.focused, Panel::Files);
+        app.popups.read_all();
+        assert!(stages(&key(&mut app, "<enter>")));
+        assert_eq!(app.focused, Panel::Commits);
+        assert_eq!(app.commits.listed.list.selected, 2);
+
+        app.update(found(false, false, "older"));
+        assert!(matches!(
+            app.popups.shown(),
+            Some(Popup::Alert { message, .. }) if message == NOT_LISTED
+        ));
+    }
+
+    #[test]
+    fn opens_a_commit_in_the_browser() {
+        let mut app = commits_panel(2);
+        assert_eq!(key(&mut app, "o"), []);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("A remote named 'origin' does not exist")
+        );
+        app.remotes.items = vec![Remote {
+            name: "origin".into(),
+            url: "git@github.com:me/repo.git".into(),
+            branches: Vec::new(),
+        }];
+        assert_eq!(
+            key(&mut app, "o"),
+            [Effect::OpenLink(
+                "https://github.com/me/repo/commit/c0".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn changes_how_commits_are_listed() {
+        let mut app = commits_panel(2);
+        // The items have no keys of their own.
+        let pick = |app: &mut App, keys: &[&str]| {
+            key(app, "<ctrl+l>");
+            for label in keys {
+                key(app, label);
+            }
+            key(app, "<enter>")
+        };
+        let log = Log {
+            order: LogOrder::DateOrder,
+            ..Log::default()
+        };
+        assert_eq!(
+            pick(&mut app, &["j", "j", "<enter>", "j"]),
+            [Effect::Core(Command::SetLog(log))]
+        );
+        pick(&mut app, &["j", "j"]);
+        assert_eq!(
+            labels_shown(&app),
+            [
+                "( ) topological (topo-order)",
+                "(•) date-order",
+                "( ) author-date-order",
+                "( ) default",
+            ]
+        );
+        key(&mut app, "<esc>");
+
+        assert!(app.commit_line_options().shows_graph);
+        assert_eq!(
+            pick(&mut app, &["j", "<enter>", "j", "j"]),
+            [],
+            "only drawn differently"
+        );
+        assert!(!app.commit_line_options().shows_graph);
+        app.screen_mode = ScreenMode::Half;
+        assert!(app.commit_line_options().shows_graph);
+
+        app.commits.limit = Some(300);
+        let log = Log {
+            show_whole_graph: true,
+            show_graph: ShowGraph::WhenMaximised,
+            ..log
+        };
+        assert_eq!(
+            pick(&mut app, &[]),
+            [
+                Effect::Core(Command::SetLog(log)),
+                Effect::Core(Command::LoadAllCommits)
+            ]
         );
     }
 
@@ -1771,7 +2304,10 @@ mod tests {
         assert_eq!(
             key(&mut app, "C"),
             [Effect::Core(Command::Change(Change::Commit(
-                CommitOp::InEditor
+                CommitOp::InEditor {
+                    message: None,
+                    skip_hooks: false,
+                }
             )))]
         );
     }
@@ -2796,7 +3332,7 @@ mod tests {
     #[test]
     fn changes_the_commit_asked_about_once_others_come_above_it() {
         let amend = RebaseOp::AmendTo("c1".into());
-        let reword = RebaseOp::RewordInEditor("c1".into());
+        let reword = reword_in_editor("c1");
         for (label, op) in [("A", amend), ("R", reword)] {
             let mut app = commits_panel(3);
             key(&mut app, "j");
@@ -2808,6 +3344,13 @@ mod tests {
         }
     }
 
+    fn reword_in_editor(hash: &str) -> RebaseOp {
+        RebaseOp::RewordInEditor {
+            hash: hash.into(),
+            message: None,
+        }
+    }
+
     #[test]
     fn rewords_in_the_editor_once_confirmed() {
         let mut app = commits_panel(3);
@@ -2815,13 +3358,13 @@ mod tests {
         assert_eq!(confirm_title(&app), Some("Reword in editor"));
         assert_eq!(
             key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::RewordInEditor("c0".into()))
+            rebase_effect(reword_in_editor("c0"))
         );
         key(&mut app, "j");
         key(&mut app, "R");
         assert_eq!(
             key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::RewordInEditor("c1".into()))
+            rebase_effect(reword_in_editor("c1"))
         );
     }
 

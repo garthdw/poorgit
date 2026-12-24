@@ -11,7 +11,7 @@ use poorgit_git::{
 use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
 
 use super::branching::{new_branch_prompt, open_commits};
-use super::committing::without_merge_prompt;
+use super::committing::{split_message, without_merge_prompt};
 use super::panes::{ELSEWHERE, agent_item};
 use super::{App, DELETING, Effect, FilesTab, SENDING_COMMENT};
 use crate::keybindings::{Key, KeyCode};
@@ -131,6 +131,12 @@ impl App {
                     AuthorChange::Set(author)
                 };
                 self.start_rebase(RebaseOp::AmendAttribute { hashes, attribute })
+            }
+            Prompted::CoAuthor => {
+                if let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() {
+                    popup.add_co_author(text.trim());
+                }
+                vec![]
             }
             Prompted::RenameBranch { from } => self.send_change(Change::Branch(BranchOp::Rename {
                 from,
@@ -333,6 +339,14 @@ impl App {
                 summary,
                 description,
             } => (Purpose::Reword { hash }, summary, description),
+            RebaseOp::RewordInEditor {
+                hash,
+                message: Some(message),
+            } => {
+                let (summary, description) = split_message(&message);
+                let purpose = Purpose::Reword { hash };
+                (purpose, summary.to_owned(), description.to_owned())
+            }
             RebaseOp::CreateAmend {
                 hash,
                 summary,
@@ -389,25 +403,11 @@ impl App {
         title: impl Into<String>,
         items: impl IntoIterator<Item = (impl Into<String>, Option<char>, Chosen)>,
     ) {
-        let items = items.into_iter().map(|(label, key, then)| MenuItem {
-            label: label.into(),
-            keys: key
-                .map(|char| Key::new(KeyCode::Char(char)))
-                .into_iter()
-                .collect(),
-            then,
-            section: None,
-        });
-        self.open_items_menu(title, items.collect());
+        self.open_items_menu(title, menu_items(items));
     }
 
     pub(super) fn open_items_menu(&mut self, title: impl Into<String>, items: Vec<MenuItem>) {
-        self.open(Popup::Menu(Menu {
-            title: title.into(),
-            items: items.into(),
-            left: 0,
-            filters_as_typed: false,
-        }));
+        self.open(Popup::Menu(Menu::new(title, items)));
     }
 
     /// Asks before `then` loses what it does.
@@ -529,6 +529,13 @@ impl App {
                 vec![Effect::Core(Command::DeleteComment { pull_request, id })]
             }
             Confirmed::SendReview(request) => self.send_review(*request),
+            Confirmed::ReplaceMessage(message) => {
+                self.replace_message(&message);
+                vec![]
+            }
+            Confirmed::SelectFixupBase { hash, stage_all } => {
+                self.select_fixup_base(&hash, stage_all)
+            }
             Confirmed::IgnoreTracked { path, ignore_in } => self.send_change(Change::Ignore {
                 path,
                 untrack: true,
@@ -599,6 +606,16 @@ impl App {
             }],
             Chosen::CopyFullPath(path) => vec![self.copy_full_path(path)],
             Chosen::ReadToCopy(text) => vec![Effect::Core(Command::ReadText(text))],
+            Chosen::Message(action) => self.act_on_message(action),
+            Chosen::SetLog(log) => self.set_log(log),
+            Chosen::GraphOptions => {
+                self.open_graph_menu();
+                vec![]
+            }
+            Chosen::LogOrderOptions => {
+                self.open_log_order_menu();
+                vec![]
+            }
             Chosen::Ignore { path, ignore_in } => self.ignore(path, ignore_in),
             Chosen::FilterFiles(filter) => self.change_tree(|tree| tree.set_status_filter(filter)),
             Chosen::CancelChange { id, name } => self.cancel_change(id, &name),
@@ -930,6 +947,10 @@ impl App {
     /// A key while the commit message popup is open: typing, switching between the summary
     /// and the description, committing, or closing it with the message kept for next time.
     fn commit_message_key(&mut self, key: &Key) -> Vec<Effect> {
+        if (self.config.keybinding.commit_message.commit_menu).contains(key) {
+            self.open_commit_message_menu();
+            return vec![];
+        }
         let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() else {
             return vec![];
         };
@@ -1111,6 +1132,22 @@ pub(super) fn leaving_prompt(waiting: &[SentChange]) -> String {
          will finish. Are you sure?\n\n{}",
         wording::first_of(&waiting, "\n")
     )
+}
+
+/// The items of a menu, each given as its label, the key that picks it and what it does.
+pub(super) fn menu_items(
+    items: impl IntoIterator<Item = (impl Into<String>, Option<char>, Chosen)>,
+) -> Vec<MenuItem> {
+    let items = items.into_iter().map(|(label, key, then)| MenuItem {
+        label: label.into(),
+        keys: key
+            .map(|char| Key::new(KeyCode::Char(char)))
+            .into_iter()
+            .collect(),
+        then,
+        section: None,
+    });
+    items.collect()
 }
 
 #[cfg(test)]

@@ -10,6 +10,8 @@ use crate::popup::Popup;
 #[derive(Debug, Default)]
 pub struct Popups {
     shown: Option<Asking<Popup>>,
+    /// Those that the popup in use was opened over, the last of which comes back once it closes.
+    beneath: Vec<Asking<Popup>>,
     /// What opens once the popup in use is closed.
     waiting: VecDeque<Asking<Waiting>>,
     /// The question of the event being handled, until a popup is to ask it.
@@ -80,13 +82,22 @@ impl Popups {
         self.shown = Some(Asking { popup, question });
     }
 
+    /// Shows `popup` over the one in use, which comes back once it closes.
+    pub fn show_over(&mut self, popup: Popup) {
+        self.beneath.extend(self.shown.take());
+        self.show_asking(popup, None);
+    }
+
     pub fn close(&mut self) -> Option<Popup> {
-        Some(self.shown.take()?.popup)
+        let closed = std::mem::replace(&mut self.shown, self.beneath.pop());
+        Some(closed?.popup)
     }
 
     /// Closes the popup in use, and forgets any that waits for it to close, if it is `outdated`.
     pub fn close_if(&mut self, outdated: impl Fn(&Popup) -> bool) {
-        self.shown.take_if(|shown| outdated(&shown.popup));
+        if self.shown().is_some_and(&outdated) {
+            self.close();
+        }
         self.forget_waiting(outdated);
     }
 
@@ -139,12 +150,14 @@ impl Popups {
     /// Takes the questions that nothing asks any more.
     pub fn take_closed(&mut self) -> Vec<u64> {
         self.unasked = None;
-        let shown = self.question();
-        let waiting = &self.waiting;
+        let open = self.shown.iter().chain(&self.beneath);
+        let asked: Vec<u64> = open
+            .map(|it| it.question)
+            .chain(self.waiting.iter().map(|it| it.question))
+            .flatten()
+            .collect();
         self.unanswered
-            .extract_if(.., |question| {
-                shown != Some(*question) && waiting.iter().all(|it| it.question != Some(*question))
-            })
+            .extract_if(.., |question| !asked.contains(question))
             .collect()
     }
 

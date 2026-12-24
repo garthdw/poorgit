@@ -359,6 +359,7 @@ impl App {
                 | Action::CopyPullRequestUrl
                 | Action::CopySelected
                 | Action::CopyCommitMenu
+                | Action::OpenCommitInBrowser
         ) || action == Action::OpenPullRequest
             && matches!(
                 self.view(self.focused),

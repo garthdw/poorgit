@@ -1597,6 +1597,11 @@ impl App {
                 Action::CopyCommitMenu,
                 None,
             ),
+            (
+                &keys.commits.open_in_browser,
+                Action::OpenCommitInBrowser,
+                None,
+            ),
             (&universal.return_, Action::CloseBranchCommits, None),
         ]
     }

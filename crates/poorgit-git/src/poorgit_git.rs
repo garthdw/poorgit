@@ -497,20 +497,28 @@ pub enum AuthorChange {
     AddCoAuthor(String),
 }
 
-/// `message` with a `Co-authored-by:` trailer for `author` after the others, or after a blank
-/// line, as lazygit's `AddCoAuthorToMessage`.
 fn with_co_author(message: &str, author: &str) -> String {
     let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
+    let body = body_with_co_author(body, author);
+    format!("{}\n\n{body}", subject.trim())
+}
+
+/// A commit message's `body` with a `Co-authored-by:` trailer for `author` after the others, or
+/// after a blank line, as lazygit's `AddCoAuthorToDescription`.
+pub fn body_with_co_author(body: &str, author: &str) -> String {
     let body = body.trim();
     let separator = match body.lines().last() {
         None => "",
         Some(last) if last.starts_with("Co-authored-by:") => "\n",
         Some(_) => "\n\n",
     };
-    format!(
-        "{}\n\n{body}{separator}Co-authored-by: {author}",
-        subject.trim()
-    )
+    format!("{body}{separator}Co-authored-by: {author}")
+}
+
+/// The arguments that have `git commit` open its editor on `message`, if there is one, rather
+/// than on what it would start with.
+pub(crate) fn editing(message: Option<&str>) -> Vec<&str> {
+    message.map_or_else(Vec::new, |message| vec!["--edit", "-m", message])
 }
 
 /// Which of a path's changes a diff shows.
@@ -750,9 +758,15 @@ impl Repo {
         }
     }
 
-    /// Commits the index with a message written in git's editor.
-    pub fn commit_in_editor_command(&self) -> GitCommand {
-        GitCommand::new(&self.workdir, ["commit"])
+    /// Commits the index with a message written in git's editor, which starts with `message` if
+    /// there is one.
+    pub fn commit_in_editor_command(&self, message: Option<&str>, skip_hooks: bool) -> GitCommand {
+        let mut args = vec!["commit"];
+        if skip_hooks {
+            args.push("--no-verify");
+        }
+        args.extend(editing(message));
+        GitCommand::new(&self.workdir, args)
     }
 
     /// Checks out `to` with `reflog_action` naming why in the reflog, stashing the changes to

@@ -7,10 +7,11 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::keybindings::Key;
 use poorgit_agents::{Agent, Comment as AgentComment};
+use poorgit_config::Log;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Credential, DiscardLoss, IgnoreIn, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
-    Resolution, StashKind, Stop,
+    Resolution, StashKind, Stop, body_with_co_author,
 };
 
 use poorgit_core::choices::WorktreeBranch;
@@ -188,6 +189,15 @@ pub struct Menu {
 }
 
 impl Menu {
+    pub fn new(title: impl Into<String>, items: Vec<MenuItem>) -> Self {
+        Self {
+            title: title.into(),
+            items: items.into(),
+            left: 0,
+            filters_as_typed: false,
+        }
+    }
+
     /// The pull request that it offers ways to merge, and one of them, if it does.
     pub fn merge(&self) -> Option<(&Reviewable, &Merge)> {
         match &self.items.items.first()?.then {
@@ -390,6 +400,14 @@ pub enum Chosen {
     },
     /// Copies where the file or directory at this path is in full.
     CopyFullPath(String),
+    /// Does this with the message in the commit message popup.
+    Message(MessageAction),
+    /// Lists the commits so.
+    SetLog(Log),
+    /// Offers when to draw the graph of the commits.
+    GraphOptions,
+    /// Offers the orders of the commits.
+    LogOrderOptions,
     /// Copies a text that has to be read first.
     ReadToCopy(TextToCopy),
     /// Offers the agents that work outside the repository.
@@ -455,6 +473,19 @@ pub enum Chosen {
     FocusCommandLog,
 }
 
+/// What the menu of the commit message popup does with its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageAction {
+    /// Goes on writing it in git's editor.
+    OpenInEditor,
+    /// Asks for a co-author to add to it.
+    AddCoAuthor,
+    Copy,
+    /// Replaces it with the text on the clipboard.
+    Paste,
+    Clear,
+}
+
 /// What confirming a `Popup::Prompt` does with the text typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompted {
@@ -497,6 +528,8 @@ pub enum Prompted {
         co_author: bool,
         hashes: Vec<String>,
     },
+    /// Adds it, `Name <email>`, as a co-author to the message in the commit message popup.
+    CoAuthor,
 }
 
 impl Popup {
@@ -561,6 +594,14 @@ pub enum Confirmed {
         op: RebaseOp,
         accepted: Vec<DiscardLoss>,
         head: Option<String>,
+    },
+    /// Replaces the message in the commit message popup with this one.
+    ReplaceMessage(String),
+    /// Selects commit `hash`, which the uncommitted changes belong to, once they are staged if
+    /// `stage_all`.
+    SelectFixupBase {
+        hash: String,
+        stage_all: bool,
     },
     /// Has git ignore the file or directory at `path` instead of tracking it.
     IgnoreTracked {
@@ -646,6 +687,8 @@ impl Confirmed {
             },
             Self::DiscardPatch(_) => "discard",
             Self::LosingRebase { op, .. } => rebase_verb(op),
+            Self::ReplaceMessage(_) => "paste",
+            Self::SelectFixupBase { .. } => "proceed",
             Self::IgnoreTracked { ignore_in, .. } => match ignore_in {
                 IgnoreIn::Gitignore => "ignore",
                 IgnoreIn::Exclude => "exclude",
@@ -722,6 +765,23 @@ impl CommitMessage {
             self.summary.text().to_owned(),
             self.description.text().to_owned(),
         )
+    }
+
+    /// The summary, and the description after a blank line.
+    pub fn whole_message(&self) -> String {
+        let message = format!("{}\n\n{}", self.summary.text(), self.description.text());
+        message.trim_end().to_owned()
+    }
+
+    pub fn clear(&mut self) {
+        self.summary = TextInput::new("", false);
+        self.description = TextInput::new("", true);
+        self.in_description = false;
+    }
+
+    pub fn add_co_author(&mut self, author: &str) {
+        let description = body_with_co_author(self.description.text(), author);
+        self.description = TextInput::new(&description, true);
     }
 
     /// Whether the commit skips the hooks: when asked to, or as lazygit does when the summary

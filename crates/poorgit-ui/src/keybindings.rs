@@ -16,6 +16,7 @@ pub struct Keybindings {
     pub branches: BranchesKeys,
     pub commits: CommitsKeys,
     pub amend_attribute: AmendAttributeKeys,
+    pub commit_message: CommitMessageKeys,
     pub commit_files: CommitFilesKeys,
     pub stash: StashKeys,
     pub main: MainKeys,
@@ -268,6 +269,8 @@ pub struct FilesKeys {
     pub commit_changes_without_hook: Keybinding,
     pub amend_last_commit: Keybinding,
     pub commit_changes_with_editor: Keybinding,
+    /// Selects the commit that the uncommitted changes belong to.
+    pub find_base_commit_for_fixup: Keybinding,
     pub fetch: Keybinding,
     pub stash_all_changes: Keybinding,
     /// Opens the menu of which changes to stash.
@@ -298,6 +301,7 @@ impl Default for FilesKeys {
             commit_changes_without_hook: keys(&["w"]),
             amend_last_commit: keys(&["A"]),
             commit_changes_with_editor: keys(&["C"]),
+            find_base_commit_for_fixup: keys(&["<ctrl+f>"]),
             fetch: keys(&["f"]),
             stash_all_changes: keys(&["s"]),
             view_stash_options: keys(&["S"]),
@@ -406,6 +410,10 @@ pub struct CommitsKeys {
     pub reset_commit_author: Keybinding,
     /// Opens the checked-out branch's pull request, fetched from GitHub.
     pub open_pull_request_in_browser: Keybinding,
+    /// Opens the selected commit's page on the hosting service.
+    pub open_in_browser: Keybinding,
+    /// Opens the menu of how the commits are listed.
+    pub open_log_menu: Keybinding,
 }
 
 impl Default for CommitsKeys {
@@ -434,6 +442,24 @@ impl Default for CommitsKeys {
             view_reset_options: keys(&["g"]),
             reset_commit_author: keys(&["a"]),
             open_pull_request_in_browser: keys(&["G"]),
+            open_in_browser: keys(&["o"]),
+            open_log_menu: keys(&["<ctrl+l>"]),
+        }
+    }
+}
+
+/// lazygit's `keybinding.commitMessage`, of the commit message popup.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CommitMessageKeys {
+    /// Opens the menu of what to do with the message typed.
+    pub commit_menu: Keybinding,
+}
+
+impl Default for CommitMessageKeys {
+    fn default() -> Self {
+        Self {
+            commit_menu: keys(&["<ctrl+o>"]),
         }
     }
 }

@@ -1997,7 +1997,10 @@ mod tests {
         let head = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
         session.send(Command::Change(Change::Rebase {
-            op: RebaseOp::RewordInEditor(head.clone()),
+            op: RebaseOp::RewordInEditor {
+                hash: head.clone(),
+                message: None,
+            },
             accepted: Vec::new(),
             head: Some(head),
         }));
@@ -3771,16 +3774,20 @@ mod tests {
             "update file1"
         );
 
-        session.send(Command::Change(Change::Commit(CommitOp::InEditor)));
+        session.send(Command::Change(Change::Commit(CommitOp::InEditor {
+            message: Some("typed".into()),
+            skip_hooks: true,
+        })));
         assert!(matches!(
             made(&mut events).await?,
-            Event::TerminalRequested(_)
+            Event::TerminalRequested(command)
+                if command.args == ["commit", "--no-verify", "--edit", "-m", "typed"]
         ));
         session.send(Command::TerminalFinished(Ok(())));
         assert!(matches!(
             next(&mut events).await?,
             Event::Committed {
-                op: CommitOp::InEditor,
+                op: CommitOp::InEditor { .. },
                 result: Ok(()),
             }
         ));

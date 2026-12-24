@@ -86,8 +86,12 @@ pub enum RebaseOp {
         summary: String,
         description: String,
     },
-    /// Rewords this commit in git's editor, in the terminal, by a rebase unless it is `HEAD`.
-    RewordInEditor(String),
+    /// Rewords commit `hash` in git's editor, in the terminal, by a rebase unless it is `HEAD`.
+    /// The editor starts with `message`, or with the one the commit has.
+    RewordInEditor {
+        hash: String,
+        message: Option<String>,
+    },
     /// Amends this commit with the index: `HEAD` in place, and another by melding a fixup in.
     AmendTo(String),
     /// Melds `fixup!` commits into theirs.
@@ -194,7 +198,7 @@ impl RebaseOp {
                 AuthorChange::Set(_) => "Set commit author",
                 AuthorChange::AddCoAuthor(_) => "Add commit co-author",
             },
-            Self::Reword { .. } | Self::RewordInEditor(_) => "Reword commit",
+            Self::Reword { .. } | Self::RewordInEditor { .. } => "Reword commit",
             Self::AmendTo(_) => "Amend commit",
             Self::DiscardFromCommit { .. } => "Discard file changes",
             Self::Onto(_) => REBASE_BRANCH,
@@ -596,12 +600,32 @@ impl<'run> Runner<'run> {
                     }
                 }),
             },
-            RebaseOp::RewordInEditor(hash) if commits.is_head(hash)? => {
+            RebaseOp::RewordInEditor { hash, message } if commits.is_head(hash)? => {
                 Plan::losing_nothing(move || {
-                    self.run_in_terminal(repo.reword_head_in_editor_command())
+                    self.run_in_terminal(repo.reword_head_in_editor_command(message.as_deref()))
                 })
             }
-            RebaseOp::RewordInEditor(hash) => {
+            RebaseOp::RewordInEditor {
+                hash,
+                message: Some(message),
+            } => {
+                let stop = commits.stop_at(hash)?;
+                Plan::new(replaying(&stop.base)?, move || {
+                    self.start(&stop)?;
+                    let command = repo.reword_head_in_editor_command(Some(message));
+                    let reworded = self.run_in_terminal(command);
+                    // The commit keeps its message where the editor gave none, and the rebase
+                    // isn't left for the user to finish.
+                    let step = OperationStep::Continue;
+                    run_through(repo, repo.operation_command(Operation::Rebase, step))?;
+                    reworded
+                })
+                .committing_partway()
+            }
+            RebaseOp::RewordInEditor {
+                hash,
+                message: None,
+            } => {
                 let base = commits.base_of(hash)?;
                 Plan::new(replaying(&base)?, move || {
                     let reword = TodoEdit::Change(vec![TodoChange::new(hash, TodoCommand::Reword)]);
@@ -679,7 +703,7 @@ impl RebaseOp {
             | Self::SquashMerge { .. }
             | Self::AmendAttribute { .. }
             | Self::Reword { .. }
-            | Self::RewordInEditor(_)
+            | Self::RewordInEditor { .. }
             | Self::AmendTo(_)
             | Self::Autosquash(_)
             | Self::CreateFixup(_)
@@ -867,6 +891,59 @@ mod tests {
             let op = RebaseOp::Step(operation, step);
             run(&self.repo, &op)
         }
+    }
+
+    #[test]
+    fn finishes_rewording_an_older_commit_whether_or_not_the_editor_gives_a_message() -> Result<()>
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = Conflicting::new()?;
+        dir.git(&["config", "commit.gpgSign", "false"])?;
+        for name in ["older", "newer"] {
+            dir.git(&["commit", "-q", "--allow-empty", "-m", name])?;
+        }
+        let tools = tempfile::tempdir()?;
+        let stops_at_first = tools.path().join("stop-at-first");
+        let script = "#!/bin/sh\nperl -pi -e 's/^pick/edit/ if /^pick/ && !$done++' \"$2\"\n";
+        std::fs::write(&stops_at_first, script)?;
+        std::fs::set_permissions(&stops_at_first, std::fs::Permissions::from_mode(0o755))?;
+        let reword_with = |editor: &'static str| -> Result<Result<(), RebaseFailure>> {
+            let in_terminal = |mut command: GitCommand| {
+                command.env.push(("GIT_EDITOR".into(), editor.into()));
+                command.run().map_err(error_text)
+            };
+            let op = RebaseOp::RewordInEditor {
+                hash: dir.git(&["rev-parse", "HEAD~1"])?.trim().to_owned(),
+                message: Some("typed".into()),
+            };
+            let git = config::Git::default();
+            let runner = Runner {
+                sequence_editor: Some(&stops_at_first),
+                run_in_terminal: &in_terminal,
+                ..runner(&dir.repo, &git)
+            };
+            Ok(runner.rebase(&op, &[], || ()))
+        };
+        let subjects = || dir.git(&["log", "--format=%s", "-2"]);
+
+        let unedited = reword_with("false")?;
+        assert!(
+            matches!(&unedited, Err(RebaseFailure::Failed(error)) if error.contains("editor")),
+            "{unedited:?}"
+        );
+        assert_eq!(
+            (subjects()?.as_str(), dir.repo.operation()),
+            ("newer\nolder\n", None)
+        );
+
+        assert_eq!(
+            reword_with("perl -pi -e 's/typed/typed and edited/'")?,
+            Ok(())
+        );
+        let edited = "newer\ntyped and edited\n";
+        assert_eq!((subjects()?.as_str(), dir.repo.operation()), (edited, None));
+        Ok(())
     }
 
     fn conflicts(operation: Operation) -> Result<(), RebaseFailure> {
@@ -1255,6 +1332,10 @@ mod tests {
             hashes: vec![hash.to_owned()],
             attribute: AuthorChange::Reset,
         };
+        let reword_in_editor = |hash: &str, message: Option<&str>| RebaseOp::RewordInEditor {
+            hash: hash.to_owned(),
+            message: message.map(str::to_owned),
+        };
         let patch = |op| RebaseOp::Patch {
             patch: CustomPatch::new(hash.clone(), true),
             op,
@@ -1267,7 +1348,8 @@ mod tests {
         };
         for op in [
             reword(&head),
-            RebaseOp::RewordInEditor(head.clone()),
+            reword_in_editor(&head, None),
+            reword_in_editor(&head, Some("typed")),
             RebaseOp::AmendTo(head.clone()),
             RebaseOp::ChangeTodos(Vec::new()),
             RebaseOp::CreateFixup(hash.clone()),
@@ -1297,7 +1379,8 @@ mod tests {
                 by: 1,
             },
             reword(&hash),
-            RebaseOp::RewordInEditor(hash.clone()),
+            reword_in_editor(&hash, None),
+            reword_in_editor(&hash, Some("typed")),
             RebaseOp::Autosquash(FixupsOf::Above(root)),
             RebaseOp::Autosquash(FixupsOf::Above(hash.clone())),
             amend_attribute(&hash),

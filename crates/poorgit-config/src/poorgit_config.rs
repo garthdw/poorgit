@@ -436,6 +436,18 @@ pub struct Log {
     pub order: LogOrder,
     /// Whether to list the commits of every branch rather than those of the checked-out one.
     pub show_whole_graph: bool,
+    pub show_graph: ShowGraph,
+}
+
+/// lazygit's `git.log.showGraph`: when the lists of commits draw how they follow one another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShowGraph {
+    #[default]
+    Always,
+    Never,
+    /// In the half and full screen modes.
+    WhenMaximised,
 }
 
 /// The orders of `git log`.

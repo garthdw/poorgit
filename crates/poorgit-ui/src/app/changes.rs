@@ -376,7 +376,7 @@ pub(super) fn rebase_status(op: &RebaseOp) -> Option<&'static str> {
         RebaseOp::DiscardFromCommit { .. } => REBASING,
         RebaseOp::Autosquash(_) => SQUASHING,
         RebaseOp::CreateFixup(_) | RebaseOp::CreateAmend { .. } => CREATING_FIXUP_COMMIT,
-        RebaseOp::RewordInEditor(_)
+        RebaseOp::RewordInEditor { .. }
         | RebaseOp::ChangeTodos(_)
         | RebaseOp::MoveTodos { .. }
         | RebaseOp::DeleteUpdateRefs { .. } => return None,
