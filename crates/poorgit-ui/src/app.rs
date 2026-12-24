@@ -3487,18 +3487,14 @@ impl App {
                 .reword(self.commits.listed.list.selected),
             Action::AmendTo => self.commit_rules().amend(self.commits.listed.list.selected),
             Action::CopyCommits if self.view(self.focused) == View::Commits => {
-                let range = self.commits.listed.list.selected_range();
-                (self.commits.listed.items.get(range)?)
-                    .iter()
-                    .any(|commit| commit.hash.is_empty())
-                    .then_some("Cannot cherry-pick this kind of todo item")
+                (self.commit_rules()).copy(&self.commits.listed.list.selected_range())
             }
-            Action::MarkRebaseBase => (self.commits.listed.selected()?.is_todo())
-                .then_some("Cannot rebase from a todo: select a commit below them"),
-            Action::ResetToSelected if self.view(self.focused) == View::Commits => self
-                .selected_commit()
-                .is_none()
-                .then_some("Cannot reset to this kind of todo item"),
+            Action::MarkRebaseBase => {
+                (self.commit_rules()).mark_base(self.commits.listed.list.selected)
+            }
+            Action::ResetToSelected if self.view(self.focused) == View::Commits => {
+                (self.commit_rules()).reset_to(self.commits.listed.list.selected)
+            }
             Action::ResetToUpstream => rules::reset_to_upstream_refusal(self.checked_out_branch()),
             Action::DeleteBranch | Action::FastForward
                 if self.view(self.focused) == View::LocalBranches =>
@@ -5099,29 +5095,20 @@ impl App {
         if let Some(refused) = self.commit_rules().rebase() {
             return self.refuse(refused);
         }
-        let edit_key = self
-            .config
-            .keybinding
-            .universal
-            .edit
-            .first()
-            .map_or_else(String::new, ToString::to_string);
-        if self.commit_rules().has_own_commits() {
-            self.start_rebase(RebaseOp::EditBranch)
-        } else {
-            self.refuse(format!(
-                "Cannot start interactive rebase: the HEAD commit is a merge commit or is \
-                 present on the main branch, so there is no appropriate base commit to \
-                 start the rebase from. You can start an interactive rebase from a \
-                 specific commit by selecting the commit and pressing `{edit_key}`."
-            ))
-        }
+        let Some(refused) = self.commit_rules().rebase_branch() else {
+            return self.start_rebase(RebaseOp::EditBranch);
+        };
+        let edit = &self.config.keybinding.universal.edit;
+        let edit_key = edit.first().map(ToString::to_string).unwrap_or_default();
+        self.refuse(format!(
+            "{refused} You can start an interactive rebase from a specific commit by selecting \
+             the commit and pressing `{edit_key}`."
+        ))
     }
 
     fn confirm_undo(&mut self, redo: bool) -> Vec<Effect> {
-        if self.operation.is_some() {
-            let verb = if redo { "redo" } else { "undo" };
-            return self.refuse(format!("Can't {verb} while rebasing"));
+        if let Some(refused) = self.commit_rules().undo(redo) {
+            return self.refuse(refused);
         }
         let planned = if redo {
             undo::redo(&self.reflog.items)
@@ -6860,19 +6847,13 @@ impl App {
 
     /// lazygit's set-fixup-message menu, for a fixup todo of the rebase under way.
     fn set_fixup_message(&mut self) -> Vec<Effect> {
+        let selected = self.commits.listed.list.selected;
+        if let Some(refused) = self.commit_rules().set_fixup_message(selected) {
+            return self.refuse(refused);
+        }
         let Some(commit) = self.commits.listed.selected() else {
             return vec![];
         };
-        if self.operation.is_none() {
-            return self.refuse("This action only works during an interactive rebase");
-        }
-        if commit
-            .action
-            .as_ref()
-            .is_none_or(|todo| todo.command != TodoCommand::Fixup)
-        {
-            return self.refuse("This action only works on fixup commits");
-        }
         let fixup = |flag: &str| {
             Chosen::Rebase(RebaseOp::ChangeTodos(vec![TodoChange {
                 hash: commit.hash.clone(),
@@ -6907,14 +6888,9 @@ impl App {
         };
         let above_selected =
             Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Above(selected.hash.clone())));
-        let in_branch = if self.commit_rules().has_own_commits() {
-            Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Branch))
-        } else {
-            Chosen::Refused(
-                "Cannot squash commits in current branch: the HEAD commit is a merge commit or \
-                 is present on the main branch."
-                    .into(),
-            )
+        let in_branch = match self.commit_rules().squash_branch() {
+            Some(refused) => Chosen::Refused(refused.into()),
+            None => Chosen::Rebase(RebaseOp::Autosquash(FixupsOf::Branch)),
         };
         self.open_menu(
             "Apply fixup commits",
@@ -7054,18 +7030,14 @@ impl App {
     /// lazygit's revert of the selected commits, once confirmed, stashing the changes in the
     /// working tree around it.
     fn revert_commits(&mut self) {
-        let Some(commits) = self
-            .commits
-            .listed
-            .items
-            .get(self.commits.listed.list.selected_range())
-        else {
-            return;
-        };
-        if commits.iter().any(|commit| commit.hash.is_empty()) {
-            self.notice = Some("Can't revert an update-ref or exec todo".into());
+        let range = self.commits.listed.list.selected_range();
+        if let Some(refused) = self.commit_rules().revert(&range) {
+            self.notice = Some(refused.into());
             return;
         }
+        let Some(commits) = self.commits.listed.items.get(range) else {
+            return;
+        };
         let prompt = match commits {
             [commit] => format!(
                 "Are you sure you want to revert {}?",

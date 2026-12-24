@@ -40,7 +40,7 @@ impl<'snapshot> CommitRules<'snapshot> {
     }
 
     /// Whether the checked-out branch has commits of its own, for a rebase to start from the first.
-    pub fn has_own_commits(&self) -> bool {
+    fn has_own_commits(&self) -> bool {
         let first_off_branch = self.commits.iter().position(is_off_branch);
         first_off_branch.is_some_and(|index| index > 0)
     }
@@ -52,6 +52,78 @@ impl<'snapshot> CommitRules<'snapshot> {
     /// Why no rebase can start.
     pub fn rebase(&self) -> Option<&'static str> {
         self.operation.map(|_| ALREADY_REBASING)
+    }
+
+    /// Why no rebase can start from the first of the checked-out branch's own commits.
+    pub fn rebase_branch(&self) -> Option<&'static str> {
+        self.rebase().or_else(|| {
+            (!self.has_own_commits()).then_some(
+                "Cannot start interactive rebase: the HEAD commit is a merge commit or is present \
+                 on the main branch, so there is no appropriate base commit to start the rebase \
+                 from.",
+            )
+        })
+    }
+
+    /// Why the `fixup!` commits of the checked-out branch can't be melded into theirs.
+    pub fn squash_branch(&self) -> Option<&'static str> {
+        self.rebase().or_else(|| {
+            (!self.has_own_commits()).then_some(
+                "Cannot squash commits in current branch: the HEAD commit is a merge commit or is \
+                 present on the main branch.",
+            )
+        })
+    }
+
+    /// Why the last change can't be undone, or with `redo`, the last undone be done again.
+    pub fn undo(&self, redo: bool) -> Option<&'static str> {
+        self.operation.map(|_| match redo {
+            true => "Can't redo while rebasing",
+            false => "Can't undo while rebasing",
+        })
+    }
+
+    /// Whether any of the commits at `range` is a todo without a commit, such as an update-ref.
+    fn has_no_commit(&self, range: &RangeInclusive<usize>) -> bool {
+        let mut selected = self.selected(range).iter();
+        selected.any(|commit| commit.hash.is_empty())
+    }
+
+    /// Why the commits at `range` can't be copied to cherry-pick.
+    pub fn copy(&self, range: &RangeInclusive<usize>) -> Option<&'static str> {
+        self.has_no_commit(range)
+            .then_some("Cannot cherry-pick this kind of todo item")
+    }
+
+    /// Why the commits at `range` can't be reverted.
+    pub fn revert(&self, range: &RangeInclusive<usize>) -> Option<&'static str> {
+        self.has_no_commit(range)
+            .then_some("Can't revert an update-ref or exec todo")
+    }
+
+    /// Why the branch can't be reset to the commit at `index`.
+    pub fn reset_to(&self, index: usize) -> Option<&'static str> {
+        (self.commits.get(index))
+            .is_none_or(|commit| commit.hash.is_empty())
+            .then_some("Cannot reset to this kind of todo item")
+    }
+
+    /// Why the commit at `index` can't be the base that a rebase onto a branch leaves behind.
+    pub fn mark_base(&self, index: usize) -> Option<&'static str> {
+        (self.commits.get(index)?.is_todo())
+            .then_some("Cannot rebase from a todo: select a commit below them")
+    }
+
+    /// Why the message that the todo at `index` leaves can't be chosen, which only a fixup's can.
+    pub fn set_fixup_message(&self, index: usize) -> Option<&'static str> {
+        let commit = self.commits.get(index)?;
+        if self.operation.is_none() {
+            return Some("This action only works during an interactive rebase");
+        }
+        let action = commit.action.as_ref();
+        action
+            .is_none_or(|todo| todo.command != TodoCommand::Fixup)
+            .then_some("This action only works on fixup commits")
     }
 
     /// Why the commits at `range` can't be given `command`, as lazygit's `midRebaseCommandEnabled`,
@@ -394,12 +466,45 @@ mod tests {
         assert!(rules.move_patch("top", "merge").is_some());
         assert_eq!(rules.move_patch("root", "merge"), None, "up into a merge");
         assert_eq!(rules.move_patch("top", "root"), None);
-        assert!(rules.has_own_commits());
+        assert_eq!(rules.rebase_branch(), None);
+        assert_eq!(rules.squash_branch(), None);
         let from_merge = CommitRules {
             commits: &commits[1..],
             ..rules
         };
-        assert!(!from_merge.has_own_commits());
+        assert!(from_merge.rebase_branch().is_some());
+        assert!(from_merge.squash_branch().is_some());
+    }
+
+    #[test]
+    fn says_which_todos_have_no_commit_to_act_on() {
+        let commits = [
+            todo("", TodoCommand::UpdateRef),
+            todo("fixup", TodoCommand::Fixup),
+            commit("top", &["root"]),
+        ];
+        let rules = CommitRules {
+            commits: &commits,
+            operation: Some(Operation::Rebase),
+        };
+        assert!(rules.copy(&(0..=1)).is_some());
+        assert_eq!(rules.copy(&(1..=2)), None);
+        assert!(rules.revert(&(0..=0)).is_some());
+        assert_eq!(rules.revert(&(2..=2)), None);
+        assert!(rules.reset_to(0).is_some());
+        assert_eq!(rules.reset_to(1), None);
+        assert!(rules.mark_base(1).is_some());
+        assert_eq!(rules.mark_base(2), None);
+        assert_eq!(rules.set_fixup_message(1), None);
+        assert!(rules.set_fixup_message(2).is_some());
+        assert_eq!(rules.undo(false), Some("Can't undo while rebasing"));
+
+        let at_rest = CommitRules {
+            operation: None,
+            ..rules
+        };
+        assert!(at_rest.set_fixup_message(1).is_some());
+        assert_eq!(at_rest.undo(true), None);
     }
 
     #[test]
