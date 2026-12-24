@@ -592,6 +592,37 @@ mod tests {
     }
 
     #[test]
+    fn unstages_a_file_and_the_directory_that_took_each_others_place() -> Result<()> {
+        let (dir, repo) = repo_with("one\n", "one\n")?;
+        let path = dir.path();
+        std::fs::create_dir(path.join("dir"))?;
+        for name in ["dir/y", "was_file"] {
+            std::fs::write(path.join(name), "old\n")?;
+        }
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "two"])?;
+        std::fs::remove_dir_all(path.join("dir"))?;
+        std::fs::remove_file(path.join("was_file"))?;
+        std::fs::create_dir(path.join("was_file"))?;
+        for name in ["dir", "was_file/new"] {
+            std::fs::write(path.join(name), "new\nnewer\n")?;
+        }
+        git(path, &["add", "-A"])?;
+        let unstage = |path: &str, lines| {
+            let files = [file(path, DiffSide::Staged, lines)];
+            stage(&repo, &config::Git::default(), &files)
+        };
+        unstage("dir", vec![added(1)])?;
+        assert_eq!(git(path, &["show", ":dir"])?, "newer\n");
+        unstage("dir", vec![added(1)])?;
+        assert_eq!(
+            git(path, &["diff", "--cached", "--name-status", "--no-renames"])?,
+            "D\tdir/y\nD\twas_file\nA\twas_file/new\n"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn stages_and_unstages_a_line_that_ends_in_a_carriage_return() -> Result<()> {
         let (dir, repo) = repo_with("one\r\ntwo\r\n", "one\r\nADD1\r\nADD2\r\ntwo\r\n")?;
         let git_config = config::Git::default();

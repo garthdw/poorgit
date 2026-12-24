@@ -223,6 +223,42 @@ mod tests {
         Ok(())
     }
 
+    /// `x` beside a file committed with the accent of its `é` as a character of its own, both
+    /// changed.
+    const DECOMPOSED: &str = "\
+        N=$(printf 'e\\314\\201'); raw() { git -c core.precomposeunicode=false \"$@\"; }; \
+        git config core.precomposeunicode true; echo 1 > $N; raw add .; git commit -qm n; \
+        echo 2 > $N; echo 2 > x";
+
+    #[test]
+    fn stages_and_unstages_a_name_with_decomposed_accents() -> Result<()> {
+        if !poorgit_platform::git::CAN_COMPOSE_ACCENTS {
+            return Ok(());
+        }
+        let (dir, repo) = repo_after(DECOMPOSED)?;
+        let statuses = || -> Result<Vec<(String, [u8; 2])>> {
+            let files = repo.status(50)?.into_iter();
+            Ok(files
+                .map(|file| (file.path.to_string(), file.short_status))
+                .collect())
+        };
+        let changed = |status: &[u8; 2]| [("e\u{301}".to_owned(), *status), ("x".into(), *b" M")];
+        assert_eq!(statuses()?, changed(b" M"));
+        let shown = listed(&repo, &["e\u{301}"])?;
+        assert!(toggle_shown(&repo, &shown)?);
+        assert_eq!(statuses()?, changed(b"M "));
+        assert!(!toggle_shown(&repo, &shown)?);
+        assert_eq!(statuses()?, changed(b" M"));
+
+        std::fs::write(dir.path().join("new"), "1\n")?;
+        repo.stage_all()?;
+        let index = git(dir.path(), &["ls-files", "-z"])?;
+        let index: Vec<&str> = index.split_terminator('\0').collect();
+        assert_eq!(index, ["dir/y", "e\u{301}", "moved", "new", "x"]);
+        assert!(!repo.status(50)?.iter().any(File::has_unstaged_changes));
+        Ok(())
+    }
+
     #[test]
     fn stages_beside_deletions_already_staged() -> Result<()> {
         let script = "git rm -q moved; mkdir moved; echo 1 > moved/new; echo 2 > x";

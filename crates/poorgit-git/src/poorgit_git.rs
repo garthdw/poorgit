@@ -601,6 +601,13 @@ impl Repo {
         } else {
             self.gix_status(rename_threshold)
         }?;
+        if files
+            .iter()
+            .any(|file| file.is_untracked() && !file.path.is_ascii())
+        {
+            let recomposed = self.recomposed_names()?;
+            files.retain(|file| !file.is_untracked() || !recomposed.contains(&file.path));
+        }
         let conflicted: Vec<&mut File> = files
             .iter_mut()
             .filter(|file| file.has_inline_merge_conflicts())
@@ -730,6 +737,7 @@ impl Repo {
         Commands {
             workdir: self.workdir.clone(),
             object_hash: self.repo.object_hash(),
+            composes_accents: self.composes_accents(),
         }
     }
 
@@ -1068,7 +1076,15 @@ impl Repo {
     /// Stages every change, untracked files included, unless there are conflicts to resolve.
     pub fn stage_all(&self) -> Result<()> {
         self.check_resolved(&self.status(50)?)?;
-        self.run_git(&["add", "-A"])
+        let mut args = vec!["add".to_owned(), "-A".to_owned()];
+        let recomposed = self.recomposed_names()?;
+        if !recomposed.is_empty() {
+            args.extend(["--".to_owned(), ".".to_owned()]);
+            for name in recomposed {
+                args.push(format!(":(exclude,literal){}", name.to_str()?));
+            }
+        }
+        self.run_git(&args)
     }
 
     /// The files of the index whose changes in the working tree aren't staged, leaving out those
@@ -1286,17 +1302,21 @@ impl Repo {
             .transpose()
     }
 
-    /// The diff of `paths` on `side` as git prints it for patches to be built from: with the
-    /// options it is shown with, but no colour, external diff or extra arguments.
+    /// The diff of the files at `paths` on `side` as git prints it for patches to be built from:
+    /// with the options it is shown with, but no colour, external diff or extra arguments.
     pub fn plain_diff(
         &self,
         paths: &[&BStr],
         side: DiffSide,
         options: &DiffOptions,
     ) -> Result<String> {
-        let command = self
+        let mut command = self
             .commands()
             .diff_command(paths, side, &options.plain())?;
+        // `--no-index` takes files, not pathspecs.
+        if side != DiffSide::Untracked {
+            only_files(&mut command, paths)?;
+        }
         let output = self.git(&command.args)?;
         // `--no-index` exits with 1 when the files differ, as an untracked file does from nothing.
         let differs = side == DiffSide::Untracked && output.status.code() == Some(1);
@@ -1490,6 +1510,7 @@ fn check_output(args: &[impl AsRef<OsStr>], output: Output) -> Result<Vec<u8>> {
 pub struct Commands {
     workdir: PathBuf,
     object_hash: gix::hash::Kind,
+    composes_accents: bool,
 }
 
 impl Commands {
@@ -1731,6 +1752,8 @@ impl Commands {
             .iter()
             .map(|path| Ok(gix::path::from_bstr(*path)?.into_owned().into_os_string()))
             .collect::<Result<Vec<_>>>()?;
+        let as_spelled = discard::as_spelled(&args, &paths, self.composes_accents);
+        args.splice(0..0, as_spelled.iter().map(OsString::from));
         let size: usize = paths.iter().map(|path| size_in_arguments(path)).sum();
         if size > PATHS_SIZE_LIMIT {
             let mut file = tempfile::NamedTempFile::new().context("couldn't make a file")?;
@@ -1745,6 +1768,32 @@ impl Commands {
         }
         Ok(GitCommand::new(&self.workdir, args))
     }
+}
+
+/// Has `command`, a diff of `paths`, leave out what is in a directory that took the place of one of
+/// them, or that one of them took the place of: a literal pathspec is of those files too.
+pub(crate) fn only_files(command: &mut GitCommand, paths: &[&BStr]) -> Result<()> {
+    let args = &mut command.args;
+    args.retain(|arg| arg != "--literal-pathspecs");
+    args.truncate(args.len().saturating_sub(paths.len()));
+    let pathspec = |parts: &[&[u8]]| -> Result<OsString> {
+        let pathspec = parts.concat();
+        Ok(gix::path::from_bstr(pathspec.as_bstr())?
+            .into_owned()
+            .into())
+    };
+    for path in paths {
+        args.push(pathspec(&[b":(literal)", path])?);
+        // `?` matches them too. Not `<path>/`, which a submodule at the path matches.
+        let mut escaped = path.to_vec();
+        for byte in &mut escaped {
+            if matches!(byte, b'\\' | b'*' | b'[') {
+                *byte = b'?';
+            }
+        }
+        args.push(pathspec(&[b":(exclude,glob)", &escaped, b"/**"])?);
+    }
+    Ok(())
 }
 
 /// How much of a command's arguments paths may take. macOS takes 1 MiB, the environment included.

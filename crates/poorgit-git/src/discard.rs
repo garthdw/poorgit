@@ -212,22 +212,47 @@ impl Repo {
             && config.boolean("core.precomposeUnicode") == Some(true)
     }
 
-    /// Fails if git, or the file system, takes one of `files` for another for how its accents are
-    /// encoded, as macOS does. git lists such a file as untracked though it has it, and doesn't
-    /// find it by its name.
+    /// The names by which git lists tracked files as untracked too: it composes the accents of the
+    /// names it finds on disk, but not of those in the index.
+    pub(crate) fn recomposed_names(&self) -> Result<BTreeSet<BString>> {
+        let mut names = BTreeSet::new();
+        if !self.composes_accents() {
+            return Ok(names);
+        }
+        let index = self.repo.index_or_empty()?;
+        for entry in index.entries() {
+            let path = entry.path(&index);
+            if path.is_ascii() {
+                continue;
+            }
+            let name = composed(path);
+            if name != path
+                && self.is_checked_out(path, entry)?
+                && self.full_path(name.as_bstr())? == self.full_path(path)?
+            {
+                names.insert(name);
+            }
+        }
+        Ok(names)
+    }
+
+    /// Whether a file, or for a submodule a directory, is at the `path` of `entry`.
+    fn is_checked_out(&self, path: &BStr, entry: &gix::index::Entry) -> Result<bool> {
+        let full = self.full_path(path)?;
+        let is_repository = entry.mode == gix::index::entry::Mode::COMMIT;
+        Ok(exists(&full) && is_directory(&full) == is_repository)
+    }
+
+    /// Fails if the file system takes one of `files` for a tracked one whose name has its accents
+    /// encoded otherwise, as macOS does.
     fn check_accents(&self, files: &[File]) -> Result<()> {
-        let composes = self.composes_accents();
         let mut chosen = BTreeMap::new();
         for path in files
             .iter()
             .flat_map(File::paths)
             .filter(|path| !path.is_ascii())
         {
-            let name = composed(path);
-            if composes && name != path {
-                bail!("git on macOS doesn't find {path}, for how its accents are encoded");
-            }
-            chosen.insert(name, path);
+            chosen.insert(composed(path), path);
         }
         if chosen.is_empty() {
             return Ok(());
@@ -244,10 +269,7 @@ impl Repo {
                 let Some(path) = chosen.get(&composed(above)).filter(|path| **path != above) else {
                     continue;
                 };
-                let full = self.full_path(tracked)?;
-                let is_repository = entry.mode == gix::index::entry::Mode::COMMIT;
-                if exists(&full)
-                    && is_directory(&full) == is_repository
+                if self.is_checked_out(tracked, entry)?
                     && self.full_path(above)? == self.full_path(path)?
                 {
                     bail!("{path} has a tracked file, with its accents encoded differently");
@@ -630,6 +652,7 @@ impl Repo {
             .map(|path| gix::path::from_bstr(path.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         let literally = [&[("GIT_LITERAL_PATHSPECS", "1")], env].concat();
+        let as_spelled = as_spelled(args, &paths, self.composes_accents());
         let mut batches = vec![Vec::new()];
         let mut size = 0;
         for path in &paths {
@@ -656,7 +679,8 @@ impl Repo {
         }
         let mut output = Vec::new();
         for batch in batches {
-            let args: Vec<&OsStr> = args.iter().map(OsStr::new).chain(batch).collect();
+            let options = as_spelled.iter().chain(args);
+            let args: Vec<&OsStr> = options.map(OsStr::new).chain(batch).collect();
             output.extend(self.git_stdout_with(&args, &literally)?);
         }
         Ok(output)
@@ -730,6 +754,28 @@ fn left_at(path: &Path, deleted: &impl Fn(&Path) -> bool) -> Result<Option<PathB
 /// `path` with its accents composed.
 pub(crate) fn composed(path: &BStr) -> BString {
     gix::utils::str::precompose_bstr(path.into()).into_owned()
+}
+
+/// What has git, run with `args`, look for `paths` as they are spelled where it `composes` the
+/// accents of its arguments, or it wouldn't find a file committed with decomposed ones. Untracked
+/// files are left to it, as it lists them by their composed names.
+pub(crate) fn as_spelled(
+    args: &[impl AsRef<OsStr>],
+    paths: &[impl AsRef<Path>],
+    composes: bool,
+) -> &'static [&'static str] {
+    let is_decomposed = |path: &Path| {
+        let path = path.as_os_str().as_encoded_bytes().as_bstr();
+        !path.is_ascii() && composed(path) != path
+    };
+    if composes
+        && !args.iter().any(|arg| arg.as_ref() == "--others")
+        && paths.iter().any(|path| is_decomposed(path.as_ref()))
+    {
+        &["-c", "core.precomposeUnicode=false"]
+    } else {
+        &[]
+    }
 }
 
 pub(crate) fn nul_separated(output: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -1243,45 +1289,79 @@ mod tests {
         git config core.precomposeunicode true; seq 9 > $N; raw add .; git commit -qm n; ";
 
     #[test]
-    fn refuses_names_with_decomposed_accents() -> Result<()> {
+    fn discards_names_with_decomposed_accents() -> Result<()> {
         if !poorgit_platform::git::CAN_COMPOSE_ACCENTS {
             return Ok(());
         }
         let conflict = "git checkout -qb theirs; echo 1 >> $N; git commit -qam 1; \
                         git checkout -q main; echo 2 >> $N; git commit -qam 2; git merge theirs";
-        let directory = "raw rm -qr $N; mkdir $N; seq 9 > $N/f; raw add .; git commit -qm d; \
-                         git config status.showUntrackedFiles normal; ";
-        for changed in [
-            "true",
-            "echo 1 >> $N",
-            "rm $N",
-            "echo 1 >> $N; raw add -u",
-            "raw rm -q $N",
-            "raw rm -q --cached $N",
-            "raw mv $N z",
-            "raw mv x a$N; raw add .",
-            conflict,
-            &format!("{directory} true"),
-            &format!("{directory} echo 1 >> $N/f"),
-            &format!("{directory} git init -q $N/nested"),
+        // With what is left where only the unstaged changes are discarded, unless that is refused.
+        for (changed, left) in [
+            ("echo 1 >> $N", Some("")),
+            ("rm $N", Some("")),
+            ("echo 1 >> $N; raw add -u", Some("M  e\u{301}")),
+            ("raw rm -q $N", Some("D  e\u{301}")),
+            ("raw rm -q --cached $N", Some("D  e\u{301}")),
+            ("raw mv $N z", Some("R  z")),
+            ("raw mv x a$N; raw add .", Some("R  ae\u{301}")),
+            (conflict, None),
         ] {
             for ref_format in ["files", "reftable"] {
                 let script = format!("{DECOMPOSED}{changed}; echo 2 >> y");
                 let (_dir, repo) = repo_stored_in(ref_format, &script)?;
                 let files = repo.status(50)?;
-                assert!(files.len() > 1, "{script}");
-                for discards in [Discards::All, Discards::Unstaged] {
-                    assert!(discard(&repo, discards, &files, &[]).is_err(), "{script}");
-                    for file in files.chunks(1) {
-                        let [File { path, .. }] = file else { continue };
-                        let is_new = path == "\u{e9}" && changed.contains("--cached")
-                            || path == "\u{e9}/nested";
-                        let planned = repo.plan_discard(discards, file, &[]);
-                        assert_eq!(planned.is_ok(), path == "y" || is_new, "{path}, {script}");
-                    }
+                let unstaged = discard(&repo, Discards::Unstaged, &files, &[]);
+                assert_eq!(unstaged.is_ok(), left.is_some(), "{unstaged:?}, {script}");
+                if let Some(left) = left {
+                    assert_eq!(statuses(&repo)?.join(""), left, "{script}");
                 }
+                discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+                assert_eq!(statuses(&repo)?, [""; 0], "{script}");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn deletes_no_tracked_files_for_how_their_directorys_accents_are_encoded() -> Result<()> {
+        if !poorgit_platform::git::CAN_COMPOSE_ACCENTS {
+            return Ok(());
+        }
+        let directory = "raw rm -qr $N; mkdir $N; seq 9 > $N/f; raw add .; git commit -qm d; \
+                         git config status.showUntrackedFiles normal; ";
+        for changed in ["true", "echo 1 >> $N/f", "git init -q $N/nested"] {
+            for ref_format in ["files", "reftable"] {
+                let script = format!("{DECOMPOSED}{directory}{changed}");
+                let (dir, repo) = repo_stored_in(ref_format, &script)?;
+                let (untracked, tracked): (Vec<File>, Vec<File>) =
+                    repo.status(50)?.into_iter().partition(File::is_untracked);
+                assert_eq!(untracked.len(), 1, "{script}");
+                let discarded = discard(&repo, Discards::All, &untracked, &[]);
+                let is_directory = untracked[0].path == "\u{e9}";
+                assert_eq!(discarded.is_err(), is_directory, "{discarded:?}, {script}");
+                assert!(dir.path().join("e\u{301}/f").exists(), "{script}");
+                discard(&repo, Discards::All, &tracked, &[])?;
+                assert!(repo.status(50)?.iter().all(File::is_untracked), "{script}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resets_a_submodule_whose_name_has_decomposed_accents() -> Result<()> {
+        if !poorgit_platform::git::CAN_COMPOSE_ACCENTS {
+            return Ok(());
+        }
+        let (dir, repo) = repo_after(
+            "N=$(printf 'e\\314\\201'); git config core.precomposeunicode false; \
+             git -c protocol.file.allow=always submodule --quiet add \"$PWD\" $N; \
+             git commit -qm sub; git config core.precomposeunicode true; echo 2 >> $N/x",
+        )?;
+        assert_eq!(statuses(&repo)?, [" M e\u{301}"]);
+        repo.reset_submodule("e\u{301}".into())?;
+        assert_eq!(statuses(&repo)?, [""; 0]);
+        let stash = git(&dir.path().join("e\u{301}"), &["stash", "list"])?;
+        assert_eq!(stash.lines().count(), 1);
         Ok(())
     }
 

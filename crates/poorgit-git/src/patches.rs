@@ -269,12 +269,13 @@ impl Repo {
                         format!("{path} isn't among the files changed from {from} to {to}")
                     })?;
                 let paths: Vec<&BStr> = file.paths().collect();
-                let command = self.commands().commit_diff_command(
+                let mut command = self.commands().commit_diff_command(
                     hash,
                     changes.parent.as_deref(),
                     &paths,
                     &options.plain(),
                 )?;
+                crate::only_files(&mut command, &paths)?;
                 let output = self.git_stdout(&command.args)?;
                 String::from_utf8(output)
                     .context("can't build a patch from a diff that isn't UTF-8")
