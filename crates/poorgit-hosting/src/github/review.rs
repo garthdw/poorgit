@@ -433,7 +433,7 @@ impl Gh {
         let branches: HashMap<_, _> = pull_requests
             .iter()
             .map(|it| &it.summary)
-            .filter(|it| it.head_owner == repo.owner)
+            .filter(|it| it.head_owner.eq_ignore_ascii_case(&repo.owner))
             // One that brings the default branch into a release isn't what the others wait for.
             .filter(|it| Some(&it.head_ref_name) != default_branch.as_ref())
             .map(|it| (it.head_ref_name.clone(), it.number))
@@ -1465,7 +1465,7 @@ JSON"#,
                 nodes.join(",")
             ),
         )?;
-        let repo = HostedRepo::of_remote("git@github.com:me/repo.git", &BTreeMap::new())?;
+        let repo = HostedRepo::of_remote("git@github.com:Me/repo.git", &BTreeMap::new())?;
         let found = gh.reviewable(&repo)?;
         let based: Vec<_> = found
             .iter()
