@@ -385,9 +385,9 @@ impl App {
 
     /// Offers to continue `operation`, whose conflicts are all resolved.
     pub(super) fn offer_to_continue(&mut self, operation: Operation) {
-        self.open(Popup::Confirm {
-            title: "Continue".into(),
-            prompt: self.aborted_merge.as_deref().map_or_else(
+        self.open(Popup::confirm(
+            "Continue",
+            self.aborted_merge.as_deref().map_or_else(
                 || {
                     format!(
                         "All merge conflicts resolved. Continue {}?",
@@ -396,9 +396,8 @@ impl App {
                 },
                 without_merge_prompt,
             ),
-            offset: 0,
-            then: Confirmed::ContinueAfterConflicts(operation),
-        });
+            Confirmed::ContinueAfterConflicts(operation),
+        ));
     }
 
     /// Marks what the marked base was amended to, or finds whether it is still in the branch where
@@ -1290,15 +1289,14 @@ impl App {
             }
             Ok(stage) => {
                 let paths: Vec<String> = stage.iter().map(|path| format!("- {path}")).collect();
-                self.open(Popup::Confirm {
-                    title: "Continue".into(),
-                    prompt: format!(
+                self.open(Popup::confirm(
+                    "Continue",
+                    format!(
                         "These files have unstaged changes. Stage them and continue?\n\n{}",
                         wording::first_of(&paths, "\n")
                     ),
-                    offset: 0,
-                    then: Confirmed::StageAndContinue { operation, stage },
-                });
+                    Confirmed::StageAndContinue { operation, stage },
+                ));
             }
             Err(error) => self.notice = Some(error),
         }

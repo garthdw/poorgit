@@ -157,12 +157,11 @@ impl App {
             // As lazygit's `checkoutByName`, the branch can be made off the selected one.
             (Err(BranchFailure::NotFound), BranchOp::Checkout(name)) => {
                 let base = self.branches.selected().and_then(Branch::revision);
-                self.open(Popup::Confirm {
-                    title: "Branch not found".into(),
-                    prompt: format!("Branch not found. Create a new branch named {name}?"),
-                    offset: 0,
-                    then: Confirmed::Do(Task::Branch(BranchOp::Create { name, base })),
-                });
+                self.open(Popup::confirm(
+                    "Branch not found",
+                    format!("Branch not found. Create a new branch named {name}?"),
+                    Confirmed::Do(Task::Branch(BranchOp::Create { name, base })),
+                ));
             }
             (Err(BranchFailure::Losing(accepted)), op) => {
                 self.confirm_losing(Confirmed::Checkout(Checkout {
@@ -172,18 +171,16 @@ impl App {
                 }));
             }
             (Err(BranchFailure::ChangesInTheWay { accepted }), op) => {
-                self.open(Popup::Confirm {
-                    title: "Autostash?".into(),
-                    prompt: "You must stash and pop your changes to bring them across. \
-                             Do this automatically?"
-                        .into(),
-                    offset: 0,
-                    then: Confirmed::Checkout(Checkout {
+                self.open(Popup::confirm(
+                    "Autostash?",
+                    "You must stash and pop your changes to bring them across. \
+                     Do this automatically?",
+                    Confirmed::Checkout(Checkout {
                         op,
                         stashes: true,
                         accepted,
                     }),
-                });
+                ));
             }
             (Err(BranchFailure::NotFound | BranchFailure::NotMerged), _) => {}
             (Err(BranchFailure::Failed(error)), _) => {
@@ -641,16 +638,15 @@ impl App {
         replaced: RemoteTip,
         target: PushTarget,
     ) -> Popup {
-        Popup::Confirm {
-            title: "Force push".into(),
-            prompt: format!("{diverged} Force push?"),
-            offset: 0,
-            then: Confirmed::Do(Task::Sync(SyncOp::Push {
+        Popup::confirm(
+            "Force push",
+            format!("{diverged} Force push?"),
+            Confirmed::Do(Task::Sync(SyncOp::Push {
                 branch,
                 lease: Some(replaced),
                 target,
             })),
-        }
+        )
     }
 
     pub(super) fn current_branch(&self) -> Option<&str> {
@@ -909,15 +905,14 @@ impl App {
                           want to delete them?"
                         .into(),
                 };
-                self.open(Popup::Confirm {
-                    title: "Force delete branch".into(),
+                self.open(Popup::confirm(
+                    "Force delete branch",
                     prompt,
-                    offset: 0,
-                    then: Confirmed::DeleteBranches(BranchDeletion {
+                    Confirmed::DeleteBranches(BranchDeletion {
                         force: true,
                         ..deletion
                     }),
-                });
+                ));
             }
             BranchFailure::Losing(losses) => {
                 if let LeftWorktrees::Remove { accepted, .. } = &mut deletion.worktrees {

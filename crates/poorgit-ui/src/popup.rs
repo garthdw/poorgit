@@ -348,6 +348,18 @@ pub enum Prompted {
     },
 }
 
+impl Popup {
+    /// A question whose yes goes on to `then`.
+    pub fn confirm(title: impl Into<String>, prompt: impl Into<String>, then: Confirmed) -> Self {
+        Self::Confirm {
+            title: title.into(),
+            prompt: prompt.into(),
+            offset: 0,
+            then,
+        }
+    }
+}
+
 /// What confirming a `Popup::Confirm` goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmed {

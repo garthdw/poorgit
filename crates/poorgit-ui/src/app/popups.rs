@@ -79,12 +79,11 @@ impl App {
                 Leaving::Quit => "Quit",
                 Leaving::Open(_) => "Leave repository",
             };
-            self.open(Popup::Confirm {
-                title: title.into(),
-                prompt: leaving_prompt(waiting),
-                offset: 0,
-                then: Confirmed::Leave(leaving),
-            });
+            self.open(Popup::confirm(
+                title,
+                leaving_prompt(waiting),
+                Confirmed::Leave(leaving),
+            ));
             return vec![];
         }
         match leaving {
@@ -238,12 +237,7 @@ impl App {
         prompt: impl Into<String>,
         then: Confirmed,
     ) {
-        self.popups.show(Popup::Confirm {
-            title: title.into(),
-            prompt: prompt.into(),
-            offset: 0,
-            then,
-        });
+        self.popups.show(Popup::confirm(title, prompt, then));
     }
 
     /// Asks for a line of text, starting as `initial`, in place of any popup open.
@@ -1071,12 +1065,7 @@ fn losing_popup(then: Confirmed) -> Popup {
         ),
     };
     let lost = wording::list_losses(then.losses());
-    Popup::Confirm {
-        title: title.into(),
-        prompt: format!("{loses} Are you sure?\n\n{lost}"),
-        offset: 0,
-        then,
-    }
+    Popup::confirm(title, format!("{loses} Are you sure?\n\n{lost}"), then)
 }
 
 /// Asks whether to leave while the changes of `waiting` are queued.

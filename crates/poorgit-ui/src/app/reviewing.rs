@@ -636,15 +636,14 @@ impl App {
                 };
                 self.text_box(title, suggested.trim_end(), then)
             }
-            None => Popup::Confirm {
+            None => Popup::confirm(
                 title,
-                prompt: merge_prompt(&pull_request, &merge),
-                offset: 0,
-                then: Confirmed::SendReview(Box::new(ReviewRequest {
+                merge_prompt(&pull_request, &merge),
+                Confirmed::SendReview(Box::new(ReviewRequest {
                     pull_request,
                     change: ReviewChange::Merge(merge),
                 })),
-            },
+            ),
         };
         self.open(popup);
     }
