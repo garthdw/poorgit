@@ -180,9 +180,8 @@
           "description": "Copies the selected commits, or uncopies them, to paste with `paste_commits`."
         },
         "copyCommitAttributeToClipboard": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of what to copy of the selected commit."
         },
         "createFixupCommit": {
           "$ref": "#/$defs/Keybinding"
@@ -417,9 +416,8 @@
           "description": "Discards every change of the selected file or directory, from the discard menu."
         },
         "copyFileInfoToClipboard": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of what to copy of the selected file."
         },
         "expandAll": {
           "$ref": "#/$defs/Keybinding"
@@ -630,9 +628,11 @@
           "type": "string"
         },
         "truncateCopiedCommitHashesTo": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "default": 12,
+          "description": "How many characters of a commit's hash to copy, or 0 for all of it.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -1497,9 +1497,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "copyToClipboard": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Copies the name, path or hash of what is selected, or the selected lines of a diff."
         },
         "createPatchOptionsMenu": {
           "$ref": "#/$defs/Keybinding",

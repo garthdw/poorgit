@@ -353,7 +353,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    use poorgit_core::{CommentOn, DiffRequest, Event, Source};
+    use poorgit_core::{DiffRequest, DiffSelection, Event, Source};
     use poorgit_git::DiffSide;
     use poorgit_git::bstr::BString;
     use poorgit_hosting::forge::Forges;
@@ -517,14 +517,14 @@ mod tests {
         let rows = FfiCommentTarget::Rows { first: 7, last: 7 };
         let unstaged = rendering(Source::Side(DiffSide::Unstaged), None);
         let (on, _) = write(rows.clone(), &unstaged, None)?;
-        let CommentOn::Changes(files) = on else {
+        let DiffSelection::Changes(files) = on else {
             return Err("not on the working tree's changes".into());
         };
         assert_eq!(files[0].0.side, DiffSide::Unstaged);
         assert_eq!(files[0].1.describe(), "line 2");
 
         let hunk = FfiCommentTarget::Rows { first: 4, last: 4 };
-        let CommentOn::Changes(files) = write(hunk, &unstaged, None)?.0 else {
+        let DiffSelection::Changes(files) = write(hunk, &unstaged, None)?.0 else {
             return Err("not on the working tree's changes".into());
         };
         assert_eq!(files[0].1.describe(), "line 1", "the hunk's first");
@@ -532,7 +532,7 @@ mod tests {
         let (on, _) = write(rows, &review_rendering(), Some(&review))?;
         assert!(matches!(
             on,
-            CommentOn::Range { base, last, .. } if base == "start" && last == "head"
+            DiffSelection::Range { base, last, .. } if base.as_deref() == Some("start") && last == "head"
         ));
 
         let thread = FfiCommentTarget::Thread {
@@ -543,7 +543,7 @@ mod tests {
             text,
             "Fix\n\nThe review comment is on a.rs R3:\n\nyou wrote:\n> Why?\n> Really"
         );
-        let CommentOn::Range { files, .. } = on else {
+        let DiffSelection::Range { files, .. } = on else {
             return Err("not on the pull request".into());
         };
         assert_eq!(files[0].describe(), "", "its lines have changed since");

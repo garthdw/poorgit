@@ -395,7 +395,7 @@ impl App {
 
     /// The other worktree that has the branch whose commit is shown checked out, and so the files
     /// as the branch has them, as lazygit's `otherWorktreeOfDiff`.
-    fn other_worktree_of_diff(&self) -> Option<&Worktree> {
+    pub(super) fn other_worktree_of_diff(&self) -> Option<&Worktree> {
         let branch_commits = self
             .branch_commits
             .as_ref()
@@ -562,7 +562,7 @@ impl App {
     }
 
     /// The commits that the files `view` shows change between.
-    fn range_of(&self, view: View) -> Option<DiffRange> {
+    pub(super) fn range_of(&self, view: View) -> Option<DiffRange> {
         match view {
             View::CommitFiles => {
                 let shown = self.commit_files.as_ref()?;
@@ -930,6 +930,12 @@ impl App {
                 Some("View merge conflict options"),
             ),
             (&universal.open_file, Action::OpenFile, None),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &keys.files.copy_file_info_to_clipboard,
+                Action::CopyFileMenu,
+                None,
+            ),
             (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
         ]);
         view_keys.extend(self.tree_keys());

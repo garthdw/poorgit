@@ -246,7 +246,7 @@ impl App {
         match url {
             Ok(text) => vec![Effect::Copy {
                 text,
-                what: "Pull request URL",
+                what: "Pull request URL".into(),
             }],
             Err(error) => {
                 self.alert(error);
@@ -676,7 +676,7 @@ impl App {
 
     /// The full name of the branch or tag selected, which no other ref can be taken for, and its
     /// short one.
-    fn selected_ref(&self) -> Option<(String, String)> {
+    pub(super) fn selected_ref(&self) -> Option<(String, String)> {
         match self.view(self.focused) {
             View::LocalBranches => self
                 .branches
@@ -1499,6 +1499,7 @@ impl App {
                 Action::CopyPullRequestUrl,
                 None,
             ),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
             (
                 &keys.branches.open_pull_request_in_browser,
                 Action::OpenPullRequest,
@@ -1560,6 +1561,7 @@ impl App {
             ),
             (&universal.return_, Action::CloseRemote, None),
             (&universal.go_into, Action::OpenBranchCommits, None),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
         ]
     }
 
@@ -1589,6 +1591,12 @@ impl App {
                 Action::ResetCopiedCommits,
                 None,
             ),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &keys.commits.copy_commit_attribute_to_clipboard,
+                Action::CopyCommitMenu,
+                None,
+            ),
             (&universal.return_, Action::CloseBranchCommits, None),
         ]
     }
@@ -1607,6 +1615,7 @@ impl App {
                 Some("Reset"),
             ),
             (&universal.go_into, Action::OpenBranchCommits, None),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
         ]
     }
 }
@@ -2743,7 +2752,7 @@ mod tests {
             key(&mut app, "<c-y>"),
             [Effect::Copy {
                 text: "https://github.com/parent/repo/pull/7".into(),
-                what: "Pull request URL",
+                what: "Pull request URL".into(),
             }]
         );
     }
@@ -2755,11 +2764,11 @@ mod tests {
             key(&mut app, "<c-y>"),
             [Effect::Copy {
                 text: "https://github.com/fork/repo/compare/main?expand=1".into(),
-                what: "Pull request URL",
+                what: "Pull request URL".into(),
             }]
         );
         let effects = app.update(Message::Copied {
-            what: "Pull request URL",
+            what: "Pull request URL".into(),
             result: Ok(()),
         });
         assert_eq!(

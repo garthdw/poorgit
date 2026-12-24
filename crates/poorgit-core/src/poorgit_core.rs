@@ -11,6 +11,7 @@ mod commit_moves;
 mod commits;
 mod conflict_picker;
 mod copying;
+mod diff_selection;
 mod files;
 mod files_to_open;
 mod protocol;
@@ -35,7 +36,7 @@ pub mod wording;
 mod workflow;
 
 #[cfg(feature = "agents")]
-pub use agents::{Agents, CommentOn};
+pub use agents::Agents;
 pub use background_fetch::FetchTimes;
 pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
@@ -44,8 +45,9 @@ pub use commit_moves::{Destination, MoveTo, refs_at};
 pub use commits::CommitOp;
 pub use conflict_picker::{ConflictPicker, Pick};
 pub use copying::TextToCopy;
+pub use diff_selection::DiffSelection;
 pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
-pub use files_to_open::{FileVersion, OfDiff, edit_command, paths_to_open};
+pub use files_to_open::{FileVersion, OfDiff, edit_command, full_path, paths_to_open};
 pub use poorgit_filetree::{FileTree, Layout, Node, Options as TreeOptions, StatusFilter};
 pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
 pub use protocol::{Cancelled, Change, Command, Event};

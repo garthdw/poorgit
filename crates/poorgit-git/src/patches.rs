@@ -233,16 +233,16 @@ impl Repo {
         self.plain_diffs_of(&changes, hash, paths, options)
     }
 
-    /// The diffs of the files at `paths` from commit `base` to commit `hash`, as
+    /// The diffs of the files at `paths` from commit `base`, or from nothing, to commit `hash`, as
     /// `commit_plain_diffs` gives those of one commit.
     pub fn range_plain_diffs(
         &self,
-        base: &str,
+        base: Option<&str>,
         hash: &str,
         paths: &[&BStr],
         options: &DiffOptions,
     ) -> Result<Vec<String>> {
-        let changes = self.changes_between(Some(base), hash, options.rename_threshold)?;
+        let changes = self.changes_between(base, hash, options.rename_threshold)?;
         self.plain_diffs_of(&changes, hash, paths, options)
     }
 
@@ -614,7 +614,7 @@ mod tests {
         git(&["commit", "-q", "-am", "three"])?;
         let first = git(&["rev-parse", "HEAD~2"])?;
         let range = repo.range_plain_diffs(
-            first.trim(),
+            Some(first.trim()),
             &repo.head_hash()?,
             &[b"b".as_bstr()],
             &options,

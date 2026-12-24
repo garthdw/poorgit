@@ -23,10 +23,12 @@ use poorgit_renderer::Consumers;
 use poorgit_renderer::Update;
 
 #[cfg(feature = "agents")]
-use crate::agents::{Agents, CommentOn};
+use crate::agents::Agents;
 use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::CommitOp;
 use crate::copying::TextToCopy;
+#[cfg(feature = "agents")]
+use crate::diff_selection::DiffSelection;
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests::PullRequests;
 use crate::queue::Unfinished;
@@ -215,7 +217,7 @@ pub enum Command {
     /// Builds a comment with the excerpted diff lines it is on, answered by
     /// `Event::CommentWritten`.
     #[cfg(feature = "agents")]
-    WriteComment { on: CommentOn, text: String },
+    WriteComment { on: DiffSelection, text: String },
     /// Finds the coding agents that could be sent a comment, answered by `Event::AgentsFound`.
     #[cfg(feature = "agents")]
     FindAgents,

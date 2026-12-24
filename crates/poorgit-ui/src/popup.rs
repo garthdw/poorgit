@@ -16,7 +16,8 @@ use poorgit_git::{
 use poorgit_core::choices::WorktreeBranch;
 use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
-    BranchDeletion, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
+    BranchDeletion, Checkout, CommitsOf, DiffSelection, DiscardOp, LeftWorktrees, RebaseOp,
+    StashOp, TextToCopy,
 };
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
@@ -24,7 +25,7 @@ use poorgit_hosting::pull_request::{
     Verdict,
 };
 
-use crate::app::{Action, CommentOn, PatchToggle};
+use crate::app::{Action, PatchToggle};
 use crate::consumers::ConsumersPopup;
 use crate::layout;
 use crate::list::{List, Listed};
@@ -108,7 +109,7 @@ pub struct TextBox {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Written {
     /// Offers to give it, as a comment on these lines, to a coding agent.
-    AgentComment(CommentOn),
+    AgentComment(DiffSelection),
     /// Adds it as a comment to the pending review.
     ReviewComment {
         pull_request: Reviewable,
@@ -382,6 +383,15 @@ pub enum Chosen {
     },
     /// Copies the comment to the clipboard.
     CopyComment(AgentComment),
+    /// Copies `text`, which is `what`, such as `Commit URL`.
+    Copy {
+        text: String,
+        what: &'static str,
+    },
+    /// Copies where the file or directory at this path is in full.
+    CopyFullPath(String),
+    /// Copies a text that has to be read first.
+    ReadToCopy(TextToCopy),
     /// Offers the agents that work outside the repository.
     AgentsElsewhere {
         agents: Vec<Agent>,

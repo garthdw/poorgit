@@ -959,7 +959,15 @@ impl App {
             ),
         ];
         view_keys.extend(self.pull_request_keys());
-        view_keys.push((&universal.return_, Action::CloseFiles, None));
+        view_keys.extend([
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &keys.files.copy_file_info_to_clipboard,
+                Action::CopyFileMenu,
+                None,
+            ),
+            (&universal.return_, Action::CloseFiles, None),
+        ]);
         view_keys.extend(self.tree_keys());
         view_keys
     }

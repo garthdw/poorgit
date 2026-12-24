@@ -490,6 +490,19 @@ impl Repo {
         Ok(())
     }
 
+    /// The first paragraph of commit `hash`'s message, on one line.
+    pub fn commit_subject(&self, hash: &str) -> Result<String> {
+        let commit = self.find_commit(hash)?;
+        Ok(commit.message()?.summary().to_str_lossy().into_owned())
+    }
+
+    /// The author of commit `hash`, as `Name <email>`.
+    pub fn commit_author(&self, hash: &str) -> Result<String> {
+        let commit = self.find_commit(hash)?;
+        let author = commit.author()?;
+        Ok(format!("{} <{}>", author.name, author.email))
+    }
+
     /// Commit `hash`'s whole message, with its line breaks as `\n`.
     pub fn commit_message(&self, hash: &str) -> Result<String> {
         Ok(self

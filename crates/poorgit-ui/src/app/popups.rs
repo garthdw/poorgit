@@ -593,6 +593,12 @@ impl App {
             Chosen::Do(task) => self.carry_out(task),
             Chosen::EditMessage { hash, then } => vec![self.load_message(hash, then)],
             Chosen::Refused(why) => self.refuse(why),
+            Chosen::Copy { text, what } => vec![Effect::Copy {
+                text,
+                what: what.into(),
+            }],
+            Chosen::CopyFullPath(path) => vec![self.copy_full_path(path)],
+            Chosen::ReadToCopy(text) => vec![Effect::Core(Command::ReadText(text))],
             Chosen::Ignore { path, ignore_in } => self.ignore(path, ignore_in),
             Chosen::FilterFiles(filter) => self.change_tree(|tree| tree.set_status_filter(filter)),
             Chosen::CancelChange { id, name } => self.cancel_change(id, &name),
@@ -612,7 +618,7 @@ impl App {
                 self.forget_draft(&comment);
                 vec![Effect::Copy {
                     text: comment.message(),
-                    what: "Comment",
+                    what: "Comment".into(),
                 }]
             }
             Chosen::AgentsElsewhere { agents, comment } => {

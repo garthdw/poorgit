@@ -5,71 +5,34 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config as config;
-use poorgit_diff::FileLines;
-use poorgit_git::bstr::{BStr, ByteSlice};
 use poorgit_git::{DiffSide, Repo};
-use poorgit_renderer::diff_options;
 
-use crate::PaneFile;
-
-/// The lines of a diff that a comment is on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommentOn {
-    Changes(Vec<(PaneFile, FileLines)>),
-    Commit {
-        hash: String,
-        files: Vec<FileLines>,
-    },
-    /// The changes from commit `base` to commit `last`.
-    Range {
-        /// What they are to the user, such as `pull request #7`.
-        name: String,
-        base: String,
-        last: String,
-        files: Vec<FileLines>,
-    },
-}
+use crate::DiffSelection;
 
 /// The comment `text` with the lines it is on, from each file's plain diff.
 pub fn write_comment(
     repo: &Repo,
     git: &config::Git,
-    on: &CommentOn,
+    on: &DiffSelection,
     text: String,
 ) -> Result<Comment> {
-    let options = diff_options(None, git);
-    let (of, diffs): (String, Vec<(&FileLines, String)>) = match on {
-        CommentOn::Changes(files) => {
+    let of = match on {
+        DiffSelection::Changes(files) => {
             let staged = files.iter().any(|(file, _)| file.side == DiffSide::Staged);
             let of = if staged { "staged" } else { "unstaged" };
-            let diffs = files
-                .iter()
-                .map(|(file, lines)| {
-                    Ok((lines, repo.plain_diff(&file.paths(), file.side, &options)?))
-                })
-                .collect::<Result<_>>()?;
-            (format!("{of} changes"), diffs)
+            format!("{of} changes")
         }
-        CommentOn::Commit { hash, files } => {
-            let diffs = with_diffs(files, |paths| {
-                repo.commit_plain_diffs(hash, paths, &options)
-            })?;
-            (format!("commit {hash}"), diffs)
-        }
-        CommentOn::Range {
-            name,
-            base,
-            last,
-            files,
+        DiffSelection::Commit { hash, .. } => format!("commit {hash}"),
+        DiffSelection::Range {
+            name, base, last, ..
         } => {
-            let diffs = with_diffs(files, |paths| {
-                repo.range_plain_diffs(base, last, paths, &options)
-            })?;
-            let of = format!("{name} (git diff {base} {last})");
-            (of, diffs)
+            let base = base.clone().unwrap_or_else(|| repo.empty_tree());
+            let name = name.as_deref().unwrap_or("changes of several commits");
+            format!("{name} (git diff {base} {last})")
         }
     };
-    let files = diffs
+    let files = on
+        .diffs(repo, git)?
         .into_iter()
         .map(|(lines, diff)| {
             Ok(CommentedFile {
@@ -87,25 +50,6 @@ pub fn write_comment(
         of,
         files,
     })
-}
-
-/// Each of `files` with the diff that `read` gives for its path. One without lines needs none, and
-/// may not be in the diff any more, as the file of an outdated review comment.
-fn with_diffs(
-    files: &[FileLines],
-    read: impl FnOnce(&[&BStr]) -> Result<Vec<String>>,
-) -> Result<Vec<(&FileLines, String)>> {
-    let paths: Vec<_> = files
-        .iter()
-        .filter(|lines| lines.has_lines())
-        .map(|lines| lines.path.as_bytes().as_bstr())
-        .collect();
-    let mut diffs = read(&paths)?.into_iter();
-    let files = files.iter().map(|lines| {
-        let diff = lines.has_lines().then(|| diffs.next()).flatten();
-        (lines, diff.unwrap_or_default())
-    });
-    Ok(files.collect())
 }
 
 /// The coding agents found, by how likely they are to know about the repository's changes.
@@ -171,10 +115,12 @@ fn grouped(agents: impl Iterator<Item = Agent>, problems: Vec<String>) -> Agents
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
+    use poorgit_diff::FileLines;
     use poorgit_git::test_support::git;
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::PaneFile;
 
     #[test]
     fn offers_an_agent_in_the_repository_first_and_none_outside_it() {
@@ -215,7 +161,7 @@ mod tests {
                 previous_path: None,
                 side: DiffSide::Unstaged,
             };
-            let on = CommentOn::Changes(vec![(file, lines)]);
+            let on = DiffSelection::Changes(vec![(file, lines)]);
             write_comment(&repo, &config::Git::default(), &on, "why".into())
         };
         let added = |line| poorgit_diff::ChangeLine {
@@ -261,9 +207,9 @@ mod tests {
             line,
             deleted: false,
         };
-        let on = CommentOn::Range {
-            name: "pull request #7".into(),
-            base: base.clone(),
+        let on = DiffSelection::Range {
+            name: Some("pull request #7".into()),
+            base: Some(base.clone()),
             last: last.clone(),
             files: vec![FileLines {
                 path: "a".into(),
@@ -285,9 +231,9 @@ mod tests {
                 diff: "@@ -1,0 +2,2 @@\n+2\n+3\n".into(),
             }]
         );
-        let gone = CommentOn::Range {
-            name: "pull request #7".into(),
-            base,
+        let gone = DiffSelection::Range {
+            name: Some("pull request #7".into()),
+            base: Some(base),
             last,
             files: vec![FileLines {
                 path: "gone".into(),

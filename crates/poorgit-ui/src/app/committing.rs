@@ -1411,6 +1411,12 @@ impl App {
                 Action::ResetCopiedCommits,
                 None,
             ),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &keys.commits.copy_commit_attribute_to_clipboard,
+                Action::CopyCommitMenu,
+                None,
+            ),
         ];
         // As lazygit, the key picks a todo while rebasing, and pulls otherwise.
         if self.operation.is_some() {
@@ -1443,6 +1449,12 @@ impl App {
             (
                 &keys.commits.reset_cherry_pick,
                 Action::ResetCopiedCommits,
+                None,
+            ),
+            (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &keys.commits.copy_commit_attribute_to_clipboard,
+                Action::CopyCommitMenu,
                 None,
             ),
         ]

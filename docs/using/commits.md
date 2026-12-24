@@ -49,6 +49,10 @@ If git signs your commits, poorgit refuses those that stop the rebase to commit,
 
 To rebase onto another branch, see [Branches](branches.md#rebase-onto-a-branch).
 
+## Copy a commit's details
+
+Press `<ctrl+o>` to copy the hash of the selected commit to the clipboard, cut to 12 characters. To copy more or fewer, set [`git.truncateCopiedCommitHashesTo`](../configuration.md). Press `y` to copy the whole hash, or its message, web page, diff, author or tags.
+
 ## Check out a commit
 
 Press `<space>` on a commit to check it out, or a branch that points at it. Press `n` to create a branch from it.

@@ -414,6 +414,8 @@ pub struct Git {
     /// Whether to commit in the background even when git signs commits, which needs the
     /// terminal for a passphrase otherwise.
     pub override_gpg: bool,
+    /// How many characters of a commit's hash to copy, or 0 for all of it.
+    pub truncate_copied_commit_hashes_to: usize,
     pub merging: Merging,
 }
 
@@ -498,6 +500,7 @@ impl Default for Git {
             auto_forward_branches: AutoForwardBranches::default(),
             log: Log::default(),
             override_gpg: false,
+            truncate_copied_commit_hashes_to: 12,
             merging: Merging::default(),
         }
     }
