@@ -169,7 +169,7 @@ impl App {
 }
 
 /// The status shown before the key hints.
-fn shown_status(app: &App) -> Option<String> {
+pub(super) fn shown_status(app: &App) -> Option<String> {
     let shown = app.statuses.shown(std::time::Instant::now());
     shown.map(|(message, _)| message.into_owned())
 }
@@ -254,12 +254,12 @@ fn keeps_the_selected_path_when_switching_to_a_flat_list() {
     );
 }
 
-fn mouse(app: &mut App, kind: Mouse, column: u16, row: u16) -> Vec<Effect> {
+pub(super) fn mouse(app: &mut App, kind: Mouse, column: u16, row: u16) -> Vec<Effect> {
     app.update(Message::Mouse { kind, column, row })
 }
 
 /// The screen position of the files panel's `index`th visible row.
-fn files_row(app: &App, index: u16) -> (u16, u16) {
+pub(super) fn files_row(app: &App, index: u16) -> (u16, u16) {
     let inner = layout::inner(app.areas().panel(Panel::Files));
     (inner.x + 1, inner.y + index)
 }
@@ -279,172 +279,6 @@ fn selects_the_file_row_clicked() {
         "below the last row"
     );
     assert_eq!(app.files_list.selected, 2);
-}
-
-/// lazygit's `ShouldHandleMouseEvent`.
-#[test]
-fn ignores_clicks_behind_a_popup() {
-    let (mut app, _) = app_with(vec![file(b" M", "a"), file(b" M", "b")]);
-    let selected = app.files_list.selected;
-    app.alert("error".into());
-    let (column, row) = files_row(&app, 2);
-    assert_eq!(mouse(&mut app, Mouse::Click, column, row), []);
-    assert_eq!(app.files_list.selected, selected);
-}
-
-#[test]
-fn focuses_the_panel_or_main_pane_clicked() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    let commits = app.areas().panel(Panel::Commits);
-    mouse(&mut app, Mouse::Click, commits.x + 2, commits.y + 1);
-    assert_eq!(app.focused, Panel::Commits);
-    let main = app.areas().main;
-    mouse(&mut app, Mouse::Click, main.x + 2, main.y + 2);
-    assert!(app.main_focused);
-    let (column, row) = files_row(&app, 0);
-    mouse(&mut app, Mouse::Click, column, row);
-    assert!(!app.main_focused);
-    assert_eq!(app.focused, Panel::Files);
-}
-
-/// A rendering whose second row has a cell linking to `link`, five cells in.
-fn rendered_with_link(app: &mut App, request: &DiffRequest, link: &str) {
-    let mut linked = text_rows("\nxxxxxxxxxx");
-    linked[1].link(5..6, link);
-    rendered(app, request, 0, linked, true);
-}
-
-/// Clicks the cell `rendered_with_link` linked.
-fn click_link(app: &mut App) -> Vec<Effect> {
-    let main = layout::inner(app.areas().main);
-    mouse(app, Mouse::Click, main.x + 5, main.y + 1)
-}
-
-#[test]
-fn opens_the_editor_at_an_edit_links_line() {
-    for (link, path, line) in [
-        ("lazygit-edit://src/a.rs:12", "src/a.rs", Some(12)),
-        ("poorgit-edit://b.txt", "b.txt", None),
-        ("lazygit-edit:///abs/c.txt:", "/abs/c.txt", None),
-    ] {
-        let (mut app, effects) = app_with(vec![file(b" M", "a")]);
-        rendered_with_link(&mut app, &render_request(&effects), link);
-        assert_eq!(
-            click_link(&mut app),
-            [Effect::Edit {
-                paths: vec![path.into()],
-                line,
-                diff: Some(OfDiff {
-                    worktree: None,
-                    version: FileVersion::WorkingTree,
-                }),
-            }],
-            "{link}"
-        );
-        assert!(
-            !app.main_focused,
-            "a link opens without focusing the main pane"
-        );
-    }
-}
-
-#[test]
-fn opens_a_commits_edit_link_at_the_commits_line() {
-    let mut app = commit_files_app();
-    let request = pending_request(&app);
-    rendered_with_link(&mut app, &request, "lazygit-edit://file1:2");
-    assert_eq!(
-        click_link(&mut app),
-        [Effect::Edit {
-            paths: vec!["file1".into()],
-            line: Some(2),
-            diff: Some(OfDiff {
-                worktree: None,
-                version: FileVersion::Commit("c1".into()),
-            }),
-        }]
-    );
-}
-
-#[test]
-fn opens_other_links_with_the_link_opener() {
-    let (mut app, effects) = app_with(vec![file(b" M", "a")]);
-    rendered_with_link(&mut app, &render_request(&effects), "https://example.com");
-    assert_eq!(
-        click_link(&mut app),
-        [Effect::OpenLink("https://example.com".into())]
-    );
-}
-
-#[test]
-fn opens_a_link_on_a_wrapped_lines_next_row() {
-    let (mut app, effects) = app_with(vec![file(b" M", "a")]);
-    let mut linked = wrapped_rows(
-        "+one two \x1b]8;;https://example.com\x1b\\three\x1b]8;;\x1b\\ four\n",
-        10,
-    );
-    linked.extend(rows(2, "a"));
-    rendered(&mut app, &render_request(&effects), 0, linked, true);
-    let main = layout::inner(app.areas().main);
-    assert_eq!(
-        mouse(&mut app, Mouse::Click, main.x + 4, main.y + 1),
-        [Effect::OpenLink("https://example.com".into())]
-    );
-}
-
-#[test]
-fn says_when_an_edit_link_is_malformed() {
-    let (mut app, effects) = app_with(vec![file(b" M", "a")]);
-    rendered_with_link(&mut app, &render_request(&effects), "lazygit-edit://");
-    assert_eq!(click_link(&mut app), []);
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("Invalid lazygit-edit URL format: lazygit-edit://")
-    );
-}
-
-#[test]
-fn scrolls_the_pane_under_the_wheel() {
-    let files: Vec<File> = (0..100)
-        .map(|index| file(b" M", &format!("f{index:03}")))
-        .collect();
-    let (mut app, effects) = app_with(files.clone());
-    rendered(&mut app, &render_request(&effects), 0, rows(200, "a"), true);
-    let main = app.areas().main;
-    mouse(&mut app, Mouse::ScrollDown, main.x + 2, main.y + 2);
-    assert_eq!(app.main.offset, 2);
-    mouse(&mut app, Mouse::ScrollUp, main.x + 2, main.y + 2);
-    assert_eq!(app.main.offset, 0);
-    let (column, row) = files_row(&app, 0);
-    for _ in 0..10 {
-        mouse(&mut app, Mouse::ScrollDown, column, row);
-    }
-    assert_eq!(
-        (app.files_list.offset, app.files_list.selected),
-        (20, 0),
-        "the selection stays put"
-    );
-    app.update(Message::Core(Event::Refreshed(Ok(Box::new(
-        empty_snapshot(files),
-    )))));
-    assert_eq!(
-        app.files_list.offset, 20,
-        "a refresh leaves the view where the wheel put it"
-    );
-}
-
-#[test]
-fn keeps_the_selected_path_across_refreshes() {
-    let (mut app, _) = app_with(vec![file(b" M", "b"), file(b" M", "c")]);
-    key(&mut app, "j");
-    key(&mut app, "j");
-    app.update(Message::Core(Event::Refreshed(Ok(Box::new(
-        empty_snapshot(vec![file(b" M", "a"), file(b" M", "b"), file(b" M", "c")]),
-    )))));
-    assert_eq!(
-        app.selected_node().map(|node| node.path().to_string()),
-        Some("c".into())
-    );
 }
 
 #[test]
@@ -590,7 +424,7 @@ fn record_rows(diff: &[(String, String)], banner: usize) -> Vec<Row> {
         .collect()
 }
 
-fn row_text(app: &App, row: usize) -> Option<String> {
+pub(super) fn row_text(app: &App, row: usize) -> Option<String> {
     let main = app.main.shown.as_ref()?;
     Some(main.diff.rows().get(row)?.text.clone())
 }
@@ -3365,7 +3199,7 @@ fn quits() {
 /// unit 1 is a deletion and an addition and whose unit 2 is a `~` row alone, and its `late`
 /// entity, of one unit. Its id has a `;` in it, percent-encoded. `breadcrumbs` adds the `b`
 /// records naming them, the first by a name holding the id's separator.
-fn entity_rows(breadcrumbs: bool) -> Vec<Row> {
+pub(super) fn entity_rows(breadcrumbs: bool) -> Vec<Row> {
     let early = "file1::fn::early%3B1";
     let late = "file1::fn::late";
     let header = |id: &str, name: &str| {
@@ -3408,11 +3242,15 @@ fn entity_rows(breadcrumbs: bool) -> Vec<Row> {
 
 /// An app showing `entity_rows` in the panes of `files`'s first, drawn by a renderer with an
 /// `entityPatchCommand`, with `configure`'s config.
-fn entity_app(files: Vec<File>, breadcrumbs: bool, configure: impl FnOnce(&mut Config)) -> App {
+pub(super) fn entity_app(
+    files: Vec<File>,
+    breadcrumbs: bool,
+    configure: impl FnOnce(&mut Config),
+) -> App {
     entity_app_showing(files, entity_rows(breadcrumbs), configure)
 }
 
-fn entity_app_showing(
+pub(super) fn entity_app_showing(
     files: Vec<File>,
     rows: Vec<Row>,
     configure: impl FnOnce(&mut Config),
@@ -3673,7 +3511,7 @@ fn stages(stagings: Vec<EntityStaging>) -> Vec<Effect> {
     }))]
 }
 
-const EARLY: &str = "file1::fn::early;1";
+pub(super) const EARLY: &str = "file1::fn::early;1";
 
 const LATE: &str = "file1::fn::late";
 
@@ -11320,7 +11158,7 @@ fn selects_the_commit_clicked() {
     assert_eq!(effects.len(), 2, "{effects:?}");
 }
 
-fn consumers_report(depth: u32) -> Consumers {
+pub(super) fn consumers_report(depth: u32) -> Consumers {
     let json = match depth {
         1 => {
             r#"{"schemaVersion": 1, "entity": {"name": "early", "breadcrumb": ["file1", "Outer", "early"]},
@@ -11350,7 +11188,7 @@ fn consumers_report(depth: u32) -> Consumers {
     serde_json::from_str(json).unwrap_or_else(|error| panic!("{error}"))
 }
 
-fn consumers_app(command: &str) -> App {
+pub(super) fn consumers_app(command: &str) -> App {
     let command = command.to_owned();
     entity_app(vec![file(b" M", "file1")], false, |config| {
         config.git.diff_renderers[0].consumers_command = command;
@@ -11359,7 +11197,7 @@ fn consumers_app(command: &str) -> App {
 }
 
 /// Answers the `FindConsumers` among `effects` with the stand-in's report.
-fn find_consumers(app: &mut App, effects: &[Effect]) -> ConsumersRequest {
+pub(super) fn find_consumers(app: &mut App, effects: &[Effect]) -> ConsumersRequest {
     let [Effect::Core(Command::FindConsumers(request))] = effects else {
         panic!("expected the consumers asked for, got {effects:?}");
     };
@@ -11370,58 +11208,15 @@ fn find_consumers(app: &mut App, effects: &[Effect]) -> ConsumersRequest {
     request.clone()
 }
 
-fn consumers_popup(app: &App) -> Option<&ConsumersPopup> {
+pub(super) fn consumers_popup(app: &App) -> Option<&ConsumersPopup> {
     match app.popups.shown() {
         Some(Popup::Consumers(popup)) => Some(popup),
         _ => None,
     }
 }
 
-fn consumers_title(app: &App) -> Option<String> {
+pub(super) fn consumers_title(app: &App) -> Option<String> {
     Some(consumers_popup(app)?.title())
-}
-
-#[test]
-fn shows_the_consumers_of_the_selected_rows_entity_and_opens_one() {
-    let mut app = consumers_app("consumers {{ entity }} {{ depth }}");
-    key(&mut app, "0");
-    key(&mut app, "a");
-    key(&mut app, "a");
-    key(&mut app, "j");
-    assert_eq!(row_text(&app, 2).as_deref(), Some("-three"));
-    let effects = key(&mut app, "i");
-    assert_eq!(shown_status(&app).as_deref(), Some("Finding consumers"));
-    let request = find_consumers(&mut app, &effects);
-    assert_eq!(
-        request,
-        ConsumersRequest {
-            renderer: 0,
-            entity: EARLY.into(),
-            path: "file1".into(),
-            depth: 1,
-        }
-    );
-    assert_eq!(
-        consumers_title(&app).as_deref(),
-        Some("Consumers of Outer › early depth ≤ 1")
-    );
-    assert_eq!(shown_status(&app), None, "found");
-    key(&mut app, "j");
-    key(&mut app, "j");
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [Effect::Edit {
-            paths: vec!["src/events.ts".into()],
-            line: Some(33),
-            diff: Some(OfDiff {
-                worktree: None,
-                version: FileVersion::WorkingTree,
-            }),
-        }],
-        "the possible caller at its one site, past the INCOMPLETE heading"
-    );
-    assert_eq!(app.popups.shown(), None);
-    assert!(app.main_focused);
 }
 
 #[test]
@@ -13859,7 +13654,7 @@ index 1111111..2222222 100644
 ";
 
 /// The commits panel showing the files of `c1`, `file1` and `file2`, the first selected.
-fn commit_files_app() -> App {
+pub(super) fn commit_files_app() -> App {
     let mut app = commits_panel(3);
     key(&mut app, "j");
     key(&mut app, "<enter>");
