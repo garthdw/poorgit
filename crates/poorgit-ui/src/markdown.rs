@@ -12,8 +12,8 @@ use ratatui::text::{Line, Span};
 use regex::Regex;
 
 use crate::pictures::{Fit, Pictures};
+use crate::text::{expand_tabs, wrapped_lines};
 use crate::theme::Theme;
-use crate::view::{expand_tabs, wrapped_lines};
 
 /// A row of text, some of which may be links.
 #[derive(Debug, Clone, Default)]
