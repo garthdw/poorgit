@@ -1598,9 +1598,7 @@
           "$ref": "#/$defs/Keybinding"
         },
         "editConfig": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding"
         },
         "executeShellCommand": {
           "$ref": "#/$defs/Keybinding",

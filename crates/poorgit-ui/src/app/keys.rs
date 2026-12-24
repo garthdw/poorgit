@@ -65,6 +65,7 @@ impl App {
             (&universal.refresh, Action::Refresh),
             (&universal.open_recent_repos, Action::RecentRepositories),
             (&universal.execute_shell_command, Action::ShellCommand),
+            (&universal.edit_config, Action::EditConfig),
             (&universal.suspend_app, Action::Suspend),
             (&universal.undo, Action::Undo),
             (&universal.redo, Action::Redo),
@@ -292,11 +293,18 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         let mut view_keys = match view {
-            View::Status => vec![(
-                &keys.status.recent_repos,
-                Action::RecentRepositories,
-                Some("Switch to a recent repo"),
-            )],
+            View::Status => vec![
+                (
+                    &universal.edit,
+                    Action::EditConfig,
+                    Some("Edit config file"),
+                ),
+                (
+                    &keys.status.recent_repos,
+                    Action::RecentRepositories,
+                    Some("Switch to a recent repo"),
+                ),
+            ],
             View::Files => self.files_keys(),
             View::Worktrees => self.worktrees_keys(),
             View::Submodules => self.submodules_keys(),

@@ -144,6 +144,7 @@ pub enum Action {
     /// Offers the repositories opened before, to switch to one.
     RecentRepositories,
     ShellCommand,
+    EditConfig,
     Suspend,
     PrevItem,
     NextItem,
@@ -413,6 +414,7 @@ impl Action {
             Action::FilterLogOptions => "View filter options",
             Action::RecentRepositories => "Switch to a recent repo",
             Action::ShellCommand => "Execute shell command",
+            Action::EditConfig => "Edit config file",
             Action::Suspend => "Suspend the application",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
@@ -887,6 +889,8 @@ pub enum Effect {
         line: Option<u32>,
         diff: Option<OfDiff>,
     },
+    /// Opens `config.yml` in the editor.
+    EditConfig,
     /// Gives the terminal to it.
     GiveTerminal(TerminalUser),
     /// Opens a file or directory of the repository in its default program.
@@ -1755,6 +1759,11 @@ impl App {
             Action::FilterLogOptions => self.open_filter_menu(),
             Action::RecentRepositories => return vec![Effect::FindRecentRepositories],
             Action::ShellCommand => self.ask("Shell command:", "", Prompted::ShellCommand),
+            Action::EditConfig => {
+                self.notice =
+                    Some("What you change in config.yml applies once you restart poorgit".into());
+                return vec![Effect::EditConfig];
+            }
             Action::Suspend => {
                 return vec![Effect::GiveTerminal(TerminalUser::StartingShell)];
             }

@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use poorgit_config::ScreenMode;
@@ -82,16 +82,12 @@ fn main() -> Result<()> {
     if let Some(screen_mode) = screen_mode {
         config.config.gui.screen_mode = screen_mode;
     }
-    run(
-        Repo::open(&path)?,
-        config,
-        poorgit_config::AppState::path(config_dir.as_deref()),
-    )
+    run(Repo::open(&path)?, config, config_dir.as_deref())
 }
 
 #[tokio::main]
-async fn run(repo: Repo, config: poorgit_ui::Loaded, state_path: Option<PathBuf>) -> Result<()> {
-    poorgit_ui::run(repo, config, state_path).await
+async fn run(repo: Repo, config: poorgit_ui::Loaded, config_dir: Option<&Path>) -> Result<()> {
+    poorgit_ui::run(repo, config, config_dir).await
 }
 
 #[cfg(test)]

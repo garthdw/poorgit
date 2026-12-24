@@ -41,6 +41,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `R` | Refresh |
 | `<ctrl+r>` | Switch to a recent repo |
 | `:` | Execute shell command |
+| `<alt+shift+c>` | Edit config file |
 | `<ctrl+z>` | Suspend the application |
 | `z` | Undo |
 | `Z` | Redo |
@@ -69,6 +70,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 
 | Key | Action |
 |-----|--------|
+| `e` | Edit config file |
 | `<enter>` | Switch to a recent repo |
 
 ## Files

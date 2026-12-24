@@ -15,6 +15,8 @@ poorgit reads `config.yml` from the first of these folders that applies:
 2. `$XDG_CONFIG_HOME/poorgit/`, if you set that variable.
 3. `~/Library/Application Support/poorgit/` on macOS, or `~/.config/poorgit/` on Linux.
 
+To open the file from poorgit, press `<alt+shift+c>`, or press `1` to focus the status panel, then `e`. poorgit reads it when it starts, so restart poorgit once you have saved it.
+
 Without a file, every setting has its default. This one shows icons, uses delta and fetches every five minutes:
 
 ```yaml
@@ -205,7 +207,7 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 
 | Section | Names |
 |---------|-------|
-| `universal` | `quit`, `quitWithoutChangingDirectory`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `toggleGeneratedInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `openRecentRepos`, `executeShellCommand`, `suspendApp`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `diffingMenu`, `filteringMenu`, `extrasMenu`, `queueMenu`, `startSearch`, `nextMatch`, `prevMatch` |
+| `universal` | `quit`, `quitWithoutChangingDirectory`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `toggleGeneratedInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `openRecentRepos`, `executeShellCommand`, `editConfig`, `suspendApp`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `diffingMenu`, `filteringMenu`, `extrasMenu`, `queueMenu`, `startSearch`, `nextMatch`, `prevMatch` |
 | `status` | `recentRepos` |
 | `files` | `toggleTreeView`, `collapseAll`, `expandAll`, `commitChanges`, `commitChangesWithoutHook`, `amendLastCommit`, `commitChangesWithEditor`, `fetch`, `stashAllChanges`, `viewStashOptions`, `viewResetOptions`, `openMergeOptions`, `toggleStagedAll`, `confirmDiscard` |
 | `branches` | `checkoutBranchByName`, `checkoutPreviousBranch`, `renameBranch`, `pushTag`, `fetchRemote`, `fastForward`, `rebaseBranch`, `mergeIntoCurrentBranch`, `setUpstream`, `createPullRequest`, `viewPullRequestOptions`, `copyPullRequestURL`, `openPullRequestInBrowser`, `submitReview`, `mergePullRequest`, `stackPullRequest`, `nextUnviewedFile` |

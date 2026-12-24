@@ -1786,6 +1786,16 @@ fn enters_a_submodule_and_escapes_back_to_its_parent() {
 }
 
 #[test]
+fn edits_the_config_from_anywhere() {
+    let mut app = app_with_worktrees();
+    assert_eq!(key(&mut app, "<alt+shift+c>"), [Effect::EditConfig]);
+    assert!(app.notice.is_some_and(|notice| notice.contains("restart")));
+    app.notice = None;
+    key(&mut app, "1");
+    assert_eq!(key(&mut app, "e"), [Effect::EditConfig]);
+}
+
+#[test]
 fn switches_to_a_recent_repository_with_nothing_to_go_back_to() {
     let mut app = app_with_worktrees();
     app.parent_repos = vec!["/code/parent".into()];
