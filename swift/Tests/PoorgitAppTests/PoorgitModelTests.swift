@@ -202,6 +202,25 @@ struct PoorgitModelTests {
         try await wait { model.diffDone && model.text.contains("one") }
     }
 
+    @Test func aCommitsDiffIsReadWithoutScrollingAndItsLinesAreCounted() async throws {
+        let lines = (1...3000).map { "line \($0)\n" }.joined()
+        let folder = try repository(files: ["a": lines, "b": "one\n"])
+        try git(["add", "."], in: folder)
+        try git(["commit", "--quiet", "--message", "Add a"], in: folder)
+        let model = try await opened(folder)
+        model.useRenderer(nil)
+        model.selectCommit(commit: try #require(model.snapshot?.commits.first))
+        try await wait { model.diffDone }
+        try await wait { model.changedFiles != nil && model.diffLineCounts?.added == 3001 }
+
+        model.selectChange(path: Data("b".utf8))
+        try await wait { model.diffDone && model.diffLineCounts?.added == 1 }
+        #expect(model.diffLineCounts?.deleted == 0)
+
+        model.selectFiles(staged: false)
+        #expect(model.diffLineCounts == nil)
+    }
+
     @Test func aLongDiffIsRedrawnAsFarAsItWasRead() async throws {
         let lines = String(repeating: "line\n", count: 1000)
         let folder = try repository(files: ["a": lines])

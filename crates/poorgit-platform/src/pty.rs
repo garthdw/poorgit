@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 #[cfg(target_os = "macos")]
@@ -59,6 +60,22 @@ impl Pty {
     /// What types into the pty. It can be taken once.
     pub fn take_writer(&self) -> Result<Box<dyn Write + Send>> {
         self.master.take_writer()
+    }
+
+    /// Waits up to `timeout` for a read not to block, there being output or an end to it. False if
+    /// it can't tell.
+    pub fn is_ready_within(&self, timeout: Duration) -> bool {
+        let Some(descriptor) = self.master.as_raw_fd() else {
+            return false;
+        };
+        let mut polled = libc::pollfd {
+            fd: descriptor,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: `polled` is the one entry it is told of, and `master` keeps its descriptor open.
+        unsafe { libc::poll(&raw mut polled, 1, timeout) > 0 }
     }
 
     /// The program and what it has started, to stop them while another thread reads.
@@ -124,8 +141,6 @@ impl ProcessGroup {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::time::Duration;
-
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -141,6 +156,28 @@ mod tests {
         pty.read_to_string(&mut output)?;
         assert_eq!(output, "printed");
         assert!(pty.close()?.success());
+        Ok(())
+    }
+
+    #[test]
+    fn is_ready_once_there_is_output_or_its_end() -> Result<()> {
+        let mut command = CommandBuilder::new("sh");
+        command.args(["-c", "read line; printf printed; read line"]);
+        let mut pty = Pty::spawn(command, 24, 80)?;
+        let mut writer = pty.take_writer()?;
+        assert!(!pty.is_ready_within(Duration::from_millis(50)));
+        writer.write_all(b"\n")?;
+        let mut output = Vec::new();
+        while !output.ends_with(b"printed") {
+            assert!(pty.is_ready_within(Duration::from_secs(10)));
+            let mut buffer = [0; 64];
+            let read = pty.read(&mut buffer)?;
+            output.extend_from_slice(buffer.get(..read).unwrap_or_default());
+        }
+        assert!(!pty.is_ready_within(Duration::from_millis(50)));
+        writer.write_all(b"\n")?;
+        while pty.read(&mut [0; 64])? > 0 {}
+        assert!(pty.is_ready_within(Duration::from_secs(10)));
         Ok(())
     }
 

@@ -130,3 +130,23 @@ extension Layout {
         }
     }
 }
+
+/// How many lines a change adds and deletes.
+struct LineCountsView: View {
+    let counts: FfiLineCounts
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if counts.added > 0 {
+                Text("+\(counts.added)")
+                    .foregroundStyle(.green)
+            }
+            if counts.deleted > 0 {
+                Text("-\(counts.deleted)")
+                    .foregroundStyle(.red)
+            }
+        }
+        .font(.system(.callout, design: .monospaced))
+        .fixedSize()
+    }
+}

@@ -41,6 +41,8 @@ struct PullRequestDetail {
     var tab = Tab.conversation
     /// The commits its diff is between, once they are fetched.
     var range: (mergeBase: String, head: String)?
+    /// How many lines it adds and deletes, once counted.
+    var lineCounts: FfiLineCounts?
     /// `nil` until they are loaded.
     var threads: [FfiThread]?
     var remarks: [FfiRemark] = []
@@ -65,6 +67,8 @@ final class PoorgitModel {
     private(set) var diffSections: [DiffSection] = []
     var diffTitle: String = ""
     private(set) var diffDone: Bool = true
+    /// How many lines the diff adds and deletes, once counted, if it is between commits.
+    private(set) var diffLineCounts: FfiLineCounts?
     /// Whether rows asked for are still to come, rather than waiting to be scrolled to.
     var diffLoading: Bool { !diffDone && diffRows.count < diffRowsWanted }
     /// The names of the renderers to choose from, besides git's own diff.
@@ -113,6 +117,10 @@ final class PoorgitModel {
 
     /// The rows of a diff shown at once, which the core reads four times over before waiting.
     private static let diffPageRows: UInt16 = 40
+
+    /// How many rows are read of a diff before the view nears them, so that one of generated files
+    /// doesn't fill the memory or keep the app busy: each update goes through all the rows read.
+    private static let readAheadRows = 100_000
 
     private var diffRowsWanted = 0
     /// The commit to select once every commit is loaded, as it wasn't among those loaded.
@@ -358,7 +366,20 @@ final class PoorgitModel {
 
     func readMoreDiff() {
         guard !diffDone else { return }
-        diffRowsWanted = diffRows.count + Int(Self.diffPageRows) * 4
+        diffRowsWanted = max(diffRowsWanted, diffRows.count + Int(Self.diffPageRows) * 4)
+        sendReadDiff()
+    }
+
+    /// Reads on through the diff of commits, so that the scroll bar shows how long it is. The
+    /// uncommitted changes are drawn again with each refresh, which would have it start over.
+    private func readAhead() {
+        guard !diffDone, !diffLoading, selection?.isUncommitted == false,
+              diffRows.count < Self.readAheadRows else { return }
+        diffRowsWanted = diffRows.count * 2
+        sendReadDiff()
+    }
+
+    private func sendReadDiff() {
         session?.send(command: .readDiff(rows: UInt32(diffRowsWanted)))
     }
 
@@ -421,6 +442,7 @@ final class PoorgitModel {
         rowsToComment = nil
         isOutdated = false
         diffDone = true
+        diffLineCounts = nil
         diffTitle = ""
         session?.send(command: .stopDiff)
     }
@@ -455,6 +477,7 @@ final class PoorgitModel {
             }
         }
         placeThreads(update.threads)
+        readAhead()
     }
 
     func place(ofRow row: Int) -> FfiRowPlace? {
@@ -748,6 +771,11 @@ final class PoorgitModel {
             }
         case .rendered(let update):
             applyRendered(update)
+        case .diffLinesCounted(let id, let counts, let whole):
+            if id == diffID {
+                diffLineCounts = counts
+                pullRequestDetail?.lineCounts = whole
+            }
         case .renderNotice(let message):
             statusMessage = message
         case .diffOrderReady(let id):
