@@ -28,7 +28,7 @@ impl Scroll {
 
     /// Where a view `page` tall of `len` rows scrolls to from `offset`, which may be past the end
     /// of a view that has grown since.
-    pub fn from_offset(self, offset: usize, page: usize, len: usize) -> usize {
+    pub fn apply(self, offset: usize, page: usize, len: usize) -> usize {
         let last = len.saturating_sub(page);
         match self {
             Self::Up(rows) => offset.min(last).saturating_sub(rows),

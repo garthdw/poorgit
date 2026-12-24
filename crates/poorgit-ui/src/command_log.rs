@@ -162,7 +162,7 @@ impl CommandLog {
     /// Scrolls a window `height` rows tall, following the last row again once scrolled to it.
     pub fn scroll(&mut self, scroll: Scroll, height: usize) {
         let rows = self.rows();
-        let offset = scroll.from_offset(self.offset(height), height, rows);
+        let offset = scroll.apply(self.offset(height), height, rows);
         self.offset = (offset < rows.saturating_sub(height)).then_some(offset);
     }
 

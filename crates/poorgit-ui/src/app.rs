@@ -79,8 +79,8 @@ use crate::status::{self, Item, Statuses};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::view;
-use crate::widgets::Outcome;
 use crate::widgets::message_box::MessageBox;
+use crate::widgets::{Outcome, text_field};
 use poorgit_git::undo;
 
 /// A key a view takes: its binding, the action it takes, and the options bar's name for it if
@@ -8219,34 +8219,27 @@ impl App {
             Some(Popup::Menu(_)) => self.menu_key(key),
             Some(Popup::Credential { input, .. }) => {
                 // As lazygit, closing the popup answers with nothing rather than stopping git.
-                let answer = if keys.confirm.contains(key) {
-                    Some(input.text().to_owned())
-                } else if keys.return_.contains(key) {
-                    Some(String::new())
-                } else {
-                    input.key(key);
-                    None
+                let answer = match text_field::key(input, key, &keys.confirm, &keys.return_) {
+                    Outcome::Confirmed => input.text().to_owned(),
+                    Outcome::Closed => String::new(),
+                    Outcome::Stays => return vec![],
                 };
-                match answer {
-                    Some(answer) => {
-                        self.popups.close();
-                        vec![Effect::Core(Command::AnswerCredential(answer))]
-                    }
-                    None => vec![],
-                }
+                self.popups.close();
+                vec![Effect::Core(Command::AnswerCredential(answer))]
             }
             Some(Popup::Prompt { input, then, .. }) => {
-                if keys.confirm.contains(key) {
-                    let (text, then) = (input.text().to_owned(), then.clone());
-                    self.popups.close();
-                    return self.prompted(&text, then);
+                match text_field::key(input, key, &keys.confirm, &keys.return_) {
+                    Outcome::Confirmed => {
+                        let (text, then) = (input.text().to_owned(), then.clone());
+                        self.popups.close();
+                        self.prompted(&text, then)
+                    }
+                    Outcome::Closed => {
+                        self.popups.close();
+                        vec![]
+                    }
+                    Outcome::Stays => vec![],
                 }
-                if keys.return_.contains(key) {
-                    self.popups.close();
-                } else {
-                    input.key(key);
-                }
-                vec![]
             }
             None => vec![],
         }
@@ -8603,7 +8596,7 @@ impl App {
             let thread = reader.threads[shown].clone();
             return self.select_thread(&thread);
         };
-        reader.offset = scroll.from_offset(reader.offset, page, rows);
+        reader.offset = scroll.apply(reader.offset, page, rows);
         vec![]
     }
 
@@ -8611,13 +8604,19 @@ impl App {
     /// kept for next time. A reply then goes back to the comments it is to.
     fn text_box_key(&mut self, key: &Key) -> Vec<Effect> {
         let keys = &self.config.keybinding.universal;
-        let sends = keys.confirm_in_editor.contains(key);
-        if !sends && !keys.return_.contains(key) {
-            if let Some(Popup::TextBox(text_box)) = self.popups.shown_mut() {
-                text_box.input.key(key);
-            }
+        let Some(Popup::TextBox(text_box)) = self.popups.shown_mut() else {
             return vec![];
-        }
+        };
+        let sends = match text_field::key(
+            &mut text_box.input,
+            key,
+            &keys.confirm_in_editor,
+            &keys.return_,
+        ) {
+            Outcome::Confirmed => true,
+            Outcome::Closed => false,
+            Outcome::Stays => return vec![],
+        };
         let Some(Popup::TextBox(text_box)) = self.popups.close() else {
             return vec![];
         };
@@ -9327,7 +9326,7 @@ impl App {
         let page = self.page(pane);
         if self.review_page().is_some() {
             let rows = view::review_page_rows(self).len();
-            self.reviews.offset = scroll.from_offset(self.reviews.offset, page, rows);
+            self.reviews.offset = scroll.apply(self.reviews.offset, page, rows);
             return vec![];
         }
         if pane == PaneId::Main
@@ -9335,7 +9334,7 @@ impl App {
             && let Some(merge) = &mut self.merge
         {
             let rows = merge.picker.lines().len();
-            merge.offset = scroll.from_offset(merge.offset, page, rows);
+            merge.offset = scroll.apply(merge.offset, page, rows);
             return vec![];
         }
         let pane = self.pane_mut(pane);

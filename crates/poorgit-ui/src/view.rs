@@ -55,6 +55,7 @@ use crate::widgets::frame::{
 use crate::widgets::message_box::MessageBox;
 use crate::widgets::popup_list::{PopupList, draw_list};
 use crate::widgets::scrolling_text::ScrollingText;
+use crate::widgets::text_field::{draw_prompt, draw_text_input, draw_wrapped_input};
 use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
 use poorgit_core::wording;
 
@@ -277,7 +278,7 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
         Some(Popup::TextBox(text_box)) => draw_text_box(frame, app, text_box, body),
         Some(Popup::Threads(reader)) => draw_threads(frame, app, reader, body),
         Some(Popup::Prompt { title, input, .. }) => {
-            draw_prompt(frame, app, title, input, false, body);
+            draw_prompt(frame, &app.theme, title, input, body);
         }
         Some(Popup::Credential { credential, input }) => {
             let title = match credential {
@@ -287,7 +288,9 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
                 Credential::Pin => "Enter PIN for SSH key",
                 Credential::Token => "Enter Token for SSH key",
             };
-            draw_prompt(frame, app, title, input, credential.is_secret(), body);
+            let masked = credential.is_secret().then(|| TextInput::masked(input));
+            let input = masked.as_ref().unwrap_or(input);
+            draw_prompt(frame, &app.theme, title, input, body);
         }
         Some(Popup::Menu(menu)) => draw_menu(frame, app, menu, body),
         None => {}
@@ -661,7 +664,7 @@ fn draw_search_prompt(frame: &mut Frame, app: &App, prompt: &SearchPrompt, area:
         Layout::horizontal([Constraint::Length(8), Constraint::Fill(1)]).areas(area);
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(prefix, cyan), label);
-    draw_text_input(frame, app, &prompt.input, input, true);
+    draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
 }
 
 /// Highlights the `marks` in `text`, which `area` shows from column `left`: what was found, in
@@ -2079,7 +2082,7 @@ fn draw_menu_filter(
         Layout::horizontal([Constraint::Length(label_width), Constraint::Fill(1)]).areas(row);
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(label, cyan), label_area);
-    draw_text_input(frame, app, &prompt.input, input, true);
+    draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
 }
 
 /// The pull requests that `merge` merges with `pull_request`, in the order they do, then those of
@@ -2240,7 +2243,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
         };
         draw_popup_frame(frame, area, title, border);
         draw_subtitle(frame, area, subtitle, border);
-        draw_text_input(frame, app, input, inner(area), focused);
+        draw_text_input(frame, input, inner(area), app.theme.default_text, focused);
     }
 }
 
@@ -2674,58 +2677,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     let failed: Vec<Line> = failed.into_iter().map(Line::raw).collect();
     frame.render_widget(Paragraph::new(failed).style(red), below);
 
-    // A column is left for the cursor after a full row.
-    let (rows, (row, column)) = text_box
-        .input
-        .wrapped(typing.width.saturating_sub(1).into());
-    let top = (row + 1).saturating_sub(typing.height.into());
-    let rows: Vec<Line> = rows.into_iter().skip(top).map(Line::raw).collect();
-    frame.render_widget(Paragraph::new(rows).style(app.theme.default_text), typing);
-    if let (Ok(y), Ok(x)) = (u16::try_from(row - top), u16::try_from(column)) {
-        frame.set_cursor_position((typing.x + x, typing.y + y));
-    }
-}
-
-/// A line of text to type, under its title, shown as `*`s if `masked`.
-fn draw_prompt(
-    frame: &mut Frame,
-    app: &App,
-    title: &str,
-    input: &TextInput,
-    masked: bool,
-    area: Rect,
-) {
-    let popup = area.centered(
-        Constraint::Length(popup_width(area)),
-        Constraint::Length(3.min(area.height)),
-    );
-    draw_popup_frame(frame, popup, title.to_owned(), app.theme.active_border);
-    let shown = if masked {
-        TextInput::masked(input)
-    } else {
-        input.clone()
-    };
-    draw_text_input(frame, app, &shown, inner(popup), true);
-}
-
-/// `input`'s text, scrolled to keep its cursor in view, with the terminal's cursor on it if
-/// `focused`.
-fn draw_text_input(frame: &mut Frame, app: &App, input: &TextInput, area: Rect, focused: bool) {
-    let (line, column) = input.cursor_position();
-    let scroll = |at: usize, size: u16| {
-        u16::try_from((at + 1).saturating_sub(usize::from(size.max(1)))).unwrap_or(u16::MAX)
-    };
-    let (top, left) = (scroll(line, area.height), scroll(column, area.width));
-    let lines: Vec<Line> = input.text().split('\n').map(Line::raw).collect();
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(app.theme.default_text)
-            .scroll((top, left)),
-        area,
-    );
-    if focused && let (Ok(y), Ok(x)) = (u16::try_from(line), u16::try_from(column)) {
-        frame.set_cursor_position((area.x + x - left, area.y + y - top));
-    }
+    draw_wrapped_input(frame, &text_box.input, typing, app.theme.default_text);
 }
 
 /// One of the lines a renderer's row is shown on, from column `left` of it, in a pane `width`

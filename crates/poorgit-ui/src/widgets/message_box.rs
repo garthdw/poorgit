@@ -34,7 +34,7 @@ impl<'a> MessageBox<'a> {
         let page = popup_rows(area);
         if let Some(scroll) = Scroll::by_key(keys, key, page) {
             let rows = wrap(self.text, popup_text_width(area)).len();
-            *offset = scroll.from_offset(*offset, page, rows);
+            *offset = scroll.apply(*offset, page, rows);
         }
         Outcome::Stays
     }
