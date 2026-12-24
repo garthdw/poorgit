@@ -42,7 +42,7 @@ use crate::reviews::{self, Reviews};
 use crate::settings::{Capabilities, Settings};
 use crate::staging;
 use crate::stash;
-use crate::sync::{self, SyncFailure, TagOp};
+use crate::sync::{self, SyncFailure};
 use crate::workflow::Workflow;
 use crate::{COMMIT_LIMIT, error_text, lock, read_snapshot};
 
@@ -883,19 +883,8 @@ impl Shared {
             }
             Change::Tag(op) => {
                 let repo = &lock(&self.repo);
-                let in_terminal = match &op {
-                    TagOp::Create { message, .. } if !message.trim().is_empty() => {
-                        rebase::signs_in_terminal(&self.git(), || repo.signs_tags())
-                    }
-                    _ => Ok(false),
-                };
-                let result = match (&op, in_terminal) {
-                    (_, Err(error)) => Err(error_text(error)),
-                    (TagOp::Create { name, at, message }, Ok(true)) => {
-                        self.run_in_terminal(repo.create_tag_command(name, at.as_deref(), message))
-                    }
-                    _ => sync::change_tag(repo, &op).map_err(error_text),
-                };
+                let in_terminal = |command| self.run_in_terminal(command);
+                let result = sync::change_tag(repo, &self.git(), &op, in_terminal);
                 Event::TagDone { op, result }
             }
             Change::Remote(op) => {
@@ -1108,7 +1097,7 @@ mod tests {
     use crate::{
         BranchFailure, BranchOp, Cancelled, CommitsOf, CountedDiff, DiffRequest, DiscardOp,
         PaneFile, RebaseFailure, RemoteOp, SelectedLines, SentChange, Snapshot, Source, StashOp,
-        SyncOp, Unfinished,
+        SyncOp, TagOp, Unfinished,
     };
 
     /// Settings that neither refresh nor fetch on their own.
