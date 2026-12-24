@@ -808,9 +808,16 @@ fn mouse(event: &MouseEvent) -> Option<Mouse> {
     }
 }
 
-/// The config's key for a terminal's key event. Shift is in a character's case already.
+/// The config's key for a terminal's key event. Shift is in a character's case already, but the
+/// config has it apart where a letter goes with another modifier, as in `<alt+shift+c>`.
 fn key(event: &KeyEvent) -> Option<Key> {
+    let modifiers = event.modifiers;
+    let is_shifted_letter = matches!(event.code, KeyCode::Char('A'..='Z'))
+        && modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::META);
     let code = match event.code {
+        KeyCode::Char(letter) if is_shifted_letter => {
+            keybindings::KeyCode::Char(letter.to_ascii_lowercase())
+        }
         KeyCode::Char(character) => keybindings::KeyCode::Char(character),
         KeyCode::F(number) => keybindings::KeyCode::F(number),
         KeyCode::Insert => keybindings::KeyCode::Insert,
@@ -830,16 +837,16 @@ fn key(event: &KeyEvent) -> Option<Key> {
         KeyCode::Backspace => keybindings::KeyCode::Backspace,
         _ => return None,
     };
-    let modifiers = event.modifiers;
     Some(Key {
         code,
         ctrl: modifiers.contains(KeyModifiers::CONTROL),
         alt: modifiers.contains(KeyModifiers::ALT),
-        shift: modifiers.contains(KeyModifiers::SHIFT)
-            && !matches!(
-                code,
-                keybindings::KeyCode::Char(_) | keybindings::KeyCode::BackTab
-            ),
+        shift: is_shifted_letter
+            || modifiers.contains(KeyModifiers::SHIFT)
+                && !matches!(
+                    code,
+                    keybindings::KeyCode::Char(_) | keybindings::KeyCode::BackTab
+                ),
         meta: modifiers.contains(KeyModifiers::META),
     })
 }
@@ -859,6 +866,23 @@ mod tests {
             channel,
             terminal: mpsc::unbounded_channel().0,
             repo: 0,
+        }
+    }
+
+    #[test]
+    fn reads_shift_from_a_capital_letter_pressed_with_another_modifier() {
+        for (character, modifiers, expected) in [
+            (
+                'C',
+                KeyModifiers::ALT | KeyModifiers::SHIFT,
+                "<alt+shift+c>",
+            ),
+            ('C', KeyModifiers::ALT, "<alt+shift+c>"),
+            ('c', KeyModifiers::ALT, "<alt+c>"),
+            ('C', KeyModifiers::SHIFT, "C"),
+        ] {
+            let pressed = KeyEvent::new(KeyCode::Char(character), modifiers);
+            assert_eq!(key(&pressed), Key::parse(expected));
         }
     }
 
