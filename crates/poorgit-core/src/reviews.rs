@@ -178,7 +178,7 @@ pub fn stack_link(
     }
     for it in &linked {
         let number = it.summary.number;
-        if !(it.summary.head_owner).eq_ignore_ascii_case(&it.repo.owner) {
+        if it.is_from_fork() {
             return Err(format!(
                 "#{number} is from a fork, which can't be in a stack"
             ));

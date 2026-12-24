@@ -25,7 +25,7 @@ use poorgit_core::{
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
     Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Stack, StackLink,
-    Thread, Verdict,
+    StackMember, Thread, Verdict,
 };
 
 use crate::app::{Action, PatchToggle};
@@ -280,8 +280,11 @@ pub fn merge_order(
     let mut merging = Vec::new();
     if !below.is_empty() {
         let own = &pull_request.summary;
-        let below = below.iter().map(|it| (it.number, it.title.as_str()));
-        let members: Vec<_> = below.chain([(own.number, own.title.as_str())]).collect();
+        let mut members = below.clone();
+        members.push(StackMember {
+            number: own.number,
+            title: own.title.clone(),
+        });
         merging = numbered(1, &members, width);
     }
     let mut staying: Vec<Line> = above
@@ -314,9 +317,7 @@ pub fn merge_order(
 /// `width` columns wide and `room` rows high.
 fn stacking_order(link: &StackLink, width: usize, room: usize) -> Vec<Line<'static>> {
     let first = link.on.as_ref().map_or(0, |top| top.position) + 1;
-    let members = link.pull_requests.iter();
-    let members: Vec<_> = members.map(|it| (it.number, it.title.as_str())).collect();
-    let mut rows = numbered(first, &members, width);
+    let mut rows = numbered(first, &link.pull_requests, width);
     shorten_rows(&mut rows, room.saturating_sub(1));
     rows.push(Line::default());
     rows
@@ -324,21 +325,19 @@ fn stacking_order(link: &StackLink, width: usize, room: usize) -> Vec<Line<'stat
 
 /// A row for each pull request, by its number and title, counting from `first`, at most `width`
 /// columns wide. The last is the selected one.
-fn numbered(first: usize, pull_requests: &[(u64, &str)], width: usize) -> Vec<Line<'static>> {
+fn numbered(first: usize, pull_requests: &[StackMember], width: usize) -> Vec<Line<'static>> {
     const SELECTED: &str = "  ← selected";
     let last = first + pull_requests.len().saturating_sub(1);
     let number_width = last.to_string().len();
-    let rows = (first..)
-        .zip(pull_requests)
-        .map(|(place, (number, title))| {
-            let row = format!("{place:>number_width$}. #{number} {title}");
-            if place == last {
-                let row = shorten(&row, width.saturating_sub(SELECTED.width()));
-                Line::from(vec![row.bold(), SELECTED.into()])
-            } else {
-                Line::raw(shorten(&row, width))
-            }
-        });
+    let rows = (first..).zip(pull_requests).map(|(place, it)| {
+        let row = format!("{place:>number_width$}. #{} {}", it.number, it.title);
+        if place == last {
+            let row = shorten(&row, width.saturating_sub(SELECTED.width()));
+            Line::from(vec![row.bold(), SELECTED.into()])
+        } else {
+            Line::raw(shorten(&row, width))
+        }
+    });
     rows.collect()
 }
 

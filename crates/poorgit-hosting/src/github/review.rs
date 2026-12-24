@@ -432,8 +432,8 @@ impl Gh {
             .collect();
         let branches: HashMap<_, _> = pull_requests
             .iter()
+            .filter(|it| !it.is_from_fork())
             .map(|it| &it.summary)
-            .filter(|it| it.head_owner.eq_ignore_ascii_case(&repo.owner))
             // One that brings the default branch into a release isn't what the others wait for.
             .filter(|it| Some(&it.head_ref_name) != default_branch.as_ref())
             .map(|it| (it.head_ref_name.clone(), it.number))
@@ -1085,17 +1085,20 @@ impl Gh {
                 format!("{owner}/{name} has no stacks, or you can't write to it"),
             ),
         };
-        let numbers = link.pull_requests.iter();
+        let numbers = link.numbers().into_iter();
         let fields: Vec<_> = numbers
-            .map(|it| format!("pull_requests[]={}", it.number))
+            .map(|number| format!("pull_requests[]={number}"))
             .collect();
         let mut arguments = vec!["--method", "POST"];
         // `-F` sends them as numbers.
         arguments.extend(fields.iter().flat_map(|field| ["-F", field]));
         self.rest::<serde_json::Value>(&repo.web_domain, &path, &arguments)
-            .map_err(|error| match error.to_string() {
-                error if error.contains("(HTTP 404)") => anyhow!(not_found),
-                _ => error,
+            .map_err(|error| {
+                if error.to_string().contains("(HTTP 404)") {
+                    anyhow!(not_found)
+                } else {
+                    error
+                }
             })?;
         Ok(())
     }

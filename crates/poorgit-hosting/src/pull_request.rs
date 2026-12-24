@@ -97,6 +97,13 @@ pub struct Reviewable {
     pub pending: usize,
 }
 
+impl Reviewable {
+    /// Whether its branch is in another repository than the one it goes into.
+    pub fn is_from_fork(&self) -> bool {
+        !(self.summary.head_owner).eq_ignore_ascii_case(&self.repo.owner)
+    }
+}
+
 /// The place of a pull request in the stack that its hosting service keeps it in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackEntry {
@@ -315,6 +322,13 @@ pub struct StackLink {
     pub base: String,
     /// The lowest first, each going into the branch of the one before.
     pub pull_requests: Vec<StackMember>,
+}
+
+impl StackLink {
+    /// The numbers of those that it puts in the stack, the lowest first.
+    pub fn numbers(&self) -> Vec<u64> {
+        self.pull_requests.iter().map(|it| it.number).collect()
+    }
 }
 
 /// The highest pull request of a stack.

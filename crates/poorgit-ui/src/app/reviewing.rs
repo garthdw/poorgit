@@ -683,10 +683,7 @@ impl App {
             Ok(link) => link,
             Err(why) => return self.refuse(why),
         };
-        let what = match &link.pull_requests[..] {
-            [one] => format!("#{}", one.number),
-            several => format!("{} pull requests", several.len()),
-        };
+        let what = counted(&link.numbers());
         let base = &link.base;
         let title = match &link.on {
             Some(top) => format!(
@@ -757,8 +754,7 @@ impl App {
             }
             ReviewChange::ChangeBase(base) => format!("#{number} goes into {base} now"),
             ReviewChange::LinkStack(link) => {
-                let numbers: Vec<_> = link.pull_requests.iter().map(|it| it.number).collect();
-                let numbers = listed(&numbers);
+                let numbers = listed(&link.numbers());
                 match &link.on {
                     Some(top) => format!("Added {numbers} to the stack of #{}", top.pull_request),
                     None => format!("Stacked {numbers}"),
@@ -1083,9 +1079,14 @@ fn when_ready(merge: &Merge) -> &'static str {
     if merge.when_ready { " when ready" } else { "" }
 }
 
-/// What a title calls the pull requests that `merge` merges: one by its number, more by how many.
+/// What a title calls the pull requests that `merge` merges.
 pub(super) fn merged(pull_request: &Reviewable, merge: &Merge) -> String {
-    match &merge.numbers(pull_request)[..] {
+    counted(&merge.numbers(pull_request))
+}
+
+/// What a title calls pull requests: one by its number, more by how many.
+fn counted(numbers: &[u64]) -> String {
+    match numbers {
         [number] => format!("#{number}"),
         numbers => format!("{} pull requests", numbers.len()),
     }
