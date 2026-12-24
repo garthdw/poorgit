@@ -328,6 +328,7 @@ impl Change {
                 BranchOp::Checkout(_)
                 | BranchOp::CheckoutPrevious
                 | BranchOp::CheckoutRemote(_) => "Checkout branch",
+                BranchOp::ForceCheckout(_) => "Force checkout branch",
                 BranchOp::Create { .. } => "Create branch",
                 BranchOp::Rename { .. } => "Rename branch",
                 BranchOp::SetUpstream { .. } => "Set branch upstream",

@@ -23,6 +23,14 @@ git refuses to check out a branch another worktree has checked out, so space on 
 
 `c` checks out a branch, tag or commit by name, as lazygit's `checkoutByName`. A name that starts with a remote's, such as `origin/main`, is that remote branch, checked out as the local branch of its name if there is one, as space on a remote branch does, or else as a new one tracking it. A name that names nothing offers to create a branch of that name off the selected one; poorgit asks git whether the name resolves, where lazygit reads git's English error. `-` checks out what was checked out before: by its name if it was a local branch, else detached, as `git checkout -`.
 
+A force checkout discards every change to tracked files (`Repo::force_checkout`). lazygit asks before each one; poorgit lists what it would lose, as other checkouts do, and goes ahead if that is nothing.
+
+## Moving commits to a new branch
+
+`RebaseOp::MoveCommits` moves the commits that the checked-out branch has yet to push to a new branch, as lazygit's `MoveCommitsToNewBranch`, and takes the old one back to its upstream. The new branch starts where the commits are, or off the base branch, with the commits cherry-picked onto it. The commits are found as it starts, and a merge among them becomes one commit with what it merged.
+
+lazygit resets the old branch hard while it is still checked out, stashing changes around that. poorgit checks out the new branch first, then moves the old one, which nothing has checked out by then. So a branch that stays on its commits changes no file and stashes nothing, and a name that git refuses leaves everything as it was.
+
 ## Deleting
 
 `d` offers lazygit's menu: delete the selected branches (`c`), their remote branches (`r`) or both (`b`). Deleting them asks only as lazygit's "Force delete branch", if any has commits that neither `HEAD` nor its upstream has (`Repo::is_merged`). The checked-out branch can't be deleted, alone or in a range, though its remote branch can.

@@ -140,6 +140,7 @@ impl App {
             (
                 Ok(()),
                 BranchOp::Checkout(_)
+                | BranchOp::ForceCheckout(_)
                 | BranchOp::CheckoutPrevious
                 | BranchOp::CheckoutRemote(_)
                 | BranchOp::Create { .. },

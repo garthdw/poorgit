@@ -45,7 +45,7 @@ impl Change {
                 ) => None,
             },
             Self::Branch(op) | Self::Checkout(Checkout { op, .. }) => match op {
-                BranchOp::Checkout(name) => Some(revision(name)),
+                BranchOp::Checkout(name) | BranchOp::ForceCheckout(name) => Some(revision(name)),
                 BranchOp::CheckoutPrevious => None,
                 BranchOp::CheckoutRemote(name) | BranchOp::Create { name, .. } => {
                     Some(name.clone())

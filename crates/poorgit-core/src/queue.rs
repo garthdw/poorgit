@@ -49,7 +49,9 @@ impl Lane {
             | Change::Stash { .. }
             | Change::Commit(_) => Self::Local,
             Change::Branch(op) => match op {
-                BranchOp::Checkout(_) | BranchOp::CheckoutPrevious => Self::Local,
+                BranchOp::Checkout(_) | BranchOp::ForceCheckout(_) | BranchOp::CheckoutPrevious => {
+                    Self::Local
+                }
                 // These write to git's config, as a push that sets an upstream does, or delete
                 // refs.
                 BranchOp::CheckoutRemote(_)
@@ -122,7 +124,9 @@ impl Branches {
     fn after(self, change: &Change) -> Self {
         match change {
             Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
-                BranchOp::Checkout(name) | BranchOp::Create { name, .. } => Self::only([name]),
+                BranchOp::Checkout(name)
+                | BranchOp::ForceCheckout(name)
+                | BranchOp::Create { name, .. } => Self::only([name]),
                 BranchOp::CheckoutRemote(name) => Self::only([&tracking_branch(name)]),
                 BranchOp::CheckoutPrevious => Self::Any,
                 BranchOp::Rename { from, to } if self == Self::only([from]) => Self::only([to]),
@@ -181,7 +185,9 @@ impl Touched {
             // Even one that only drops an entry: applying it may be what failed.
             | Change::Stash { .. } => working_tree(),
             Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
-                BranchOp::Checkout(_) | BranchOp::CheckoutPrevious => working_tree(),
+                BranchOp::Checkout(_)
+                | BranchOp::ForceCheckout(_)
+                | BranchOp::CheckoutPrevious => working_tree(),
                 BranchOp::CheckoutRemote(name) => Self {
                     working_tree: true,
                     branches: Branches::only([&tracking_branch(name)]),

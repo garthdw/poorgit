@@ -909,6 +909,20 @@ impl Repo {
     }
 
     pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
+    /// Checks out local branch `name`, discarding every change to tracked files and what else is in
+    /// its way, unless that is more than is `accepted`, as lazygit's force checkout.
+    pub fn force_checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
+        let plan = self.plan_reset(&Reset::To {
+            to: format!("refs/heads/{name}"),
+            mode: ResetMode::Hard,
+            head: None,
+        })?;
+        if loses_more(plan.losses(), accepted) {
+            return Err(WouldLose(plan.losses().to_vec()).into());
+        }
+        self.run_git(&["checkout", "--force", "--no-recurse-submodules", name, "--"])
+    }
+
         self.run_git(&["branch", "--move", from, to])
     }
 
@@ -5050,6 +5064,42 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn forces_a_checkout_once_what_it_loses_is_accepted() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        scratch.write("a", "one")?;
+        scratch.commit_all("one")?;
+        scratch.git(&["switch", "-q", "-c", "topic"])?;
+        scratch.write("a", "topic")?;
+        scratch.write("ignored", "topic's")?;
+        scratch.commit_all("two")?;
+        scratch.git(&["switch", "-q", "main"])?;
+        scratch.write(".git/info/exclude", "ignored")?;
+        scratch.write("ignored", "mine")?;
+        scratch.write("a", "mine")?;
+        scratch.write("untracked", "mine")?;
+        let repo = Repo::open(scratch.path())?;
+
+        let refused = repo.force_checkout("topic", &[]).err().context("forced")?;
+        let WouldLose(losses) = refused.downcast()?;
+        assert_eq!(
+            losses,
+            [
+                DiscardLoss::Uncommitted(vec!["a".into()]),
+                DiscardLoss::Overwritten(vec!["ignored".into()]),
+            ]
+        );
+        assert_eq!(head_name(scratch.path())?, "main");
+
+        repo.force_checkout("topic", &losses)?;
+        assert_eq!(head_name(scratch.path())?, "topic");
+        assert_eq!(
+            git(scratch.path(), &["status", "--porcelain"])?,
+            "?? untracked\n"
+        );
+        repo.force_checkout("main", &[]).context("nothing to lose")
+    }
+
     fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()> {
         let scratch = Scratch::new(&[])?;
         scratch.write("a", "1\n2\n3\n4\n5\n")?;

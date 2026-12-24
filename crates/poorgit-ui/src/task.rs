@@ -29,6 +29,7 @@ impl Task {
                 BranchOp::Checkout(_)
                 | BranchOp::CheckoutPrevious
                 | BranchOp::CheckoutRemote(_) => "checkout",
+                BranchOp::ForceCheckout(_) => "force checkout",
                 BranchOp::Create { .. } => "create",
                 BranchOp::Rename { .. } => "rename",
                 BranchOp::SetUpstream { .. } => "set upstream",
