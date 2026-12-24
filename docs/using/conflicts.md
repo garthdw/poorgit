@@ -23,7 +23,7 @@ Some conflicts have no sides to pick from, such as a deleted file or an image. P
 
 ## Continue
 
-Once you resolve the last conflict, poorgit stages the files and offers to continue. To decide yourself, press `m` and choose to continue, skip or abort.
+Once you resolve the last conflict, poorgit stages the files and offers to continue. To decide yourself, press `m` and choose to continue, skip or abort. In a side panel with nothing else to close, `<esc>` also offers to abort.
 
 Aborting puts the branch back where it was. You lose changes that you made since git stopped, and poorgit asks about those first.
 

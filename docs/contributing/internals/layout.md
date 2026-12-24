@@ -1,6 +1,6 @@
 ---
 title: Layout
-description: How the windows share the screen, and the screen modes.
+description: How the windows share the screen, the modes that escape resets, and the screen modes.
 page_type: concept
 weight: 125
 ---
@@ -8,6 +8,12 @@ weight: 125
 # Layout
 
 `layout::areas` is lazygit's `GetWindowDimensions`: the side panels and the main window share the width by weight, and `layout::split` hands out a weight's remainder a cell at a time as boxlayout does, so the sizes match lazygit's to the cell. `App::pane_area` lays the diff panes out inside the main window; [Diff renderers](diff-renderers.md#the-panes-heights) has how they share it.
+
+## Modes
+
+With nothing of its own to close, such as a range, filter or subview, escape in a side panel resets what is under way (`App::mode`), as lazygit's `ModeHelper`: the custom patch, then the marked base, then the copied commits, then the operation git stopped partway through, which it asks to abort. The footer names the first of these in place of the version, with a `(Reset)` to click.
+
+An operation counts only while no `Change::Rebase` runs or waits. A refresh can find the rebase that poorgit runs to reword a commit, for example, and aborting it isn't up to the user. lazygit hides it likewise (`HideWorkingTreeState`), but blocks the keys too.
 
 ## Screen modes
 

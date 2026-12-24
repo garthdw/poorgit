@@ -27,7 +27,7 @@ Press `<ctrl+p>` and choose what to do with it:
 - Move it into a new commit, after or before its own.
 - Move it into the commit selected in the commits panel.
 - Copy it to the clipboard.
-- Reset it, to start again.
+- Reset it, to start again. In a side panel with nothing else to close, `<esc>` does this too, without asking.
 
 If moving the patch causes conflicts, [resolve them](conflicts.md) and continue. poorgit then finishes the move.
 

@@ -755,6 +755,17 @@ pub fn options_titles(operation: Operation) -> (&'static str, &'static str) {
     }
 }
 
+/// What aborting `operation` is called.
+pub(crate) fn abort_title(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Rebase => "Abort the rebase",
+        Operation::Merge | Operation::SquashMerge => "Abort the merge",
+        Operation::CherryPick => "Abort the cherry-pick",
+        Operation::Revert => "Abort the revert",
+        Operation::ApplyPatches => "Abort applying patches",
+    }
+}
+
 const NO_COMMENTS: &str = "There are no comments to read";
 
 /// The files a commit changes, shown in place of the commits.
@@ -1700,7 +1711,9 @@ impl App {
             Action::StartSearch => return self.start_search(),
             Action::Merge(key) => return self.merge_act(key),
             Action::KeybindingsMenu => self.open_keybindings_menu(),
-            Action::Return if !self.main_focused && self.mode().is_some() => self.reset_mode(),
+            Action::Return if !self.main_focused && self.mode().is_some() => {
+                return self.reset_mode();
+            }
             Action::Return if !self.main_focused => return self.return_to_parent(),
             Action::Return if self.review_page().is_some() => return self.leave_main(),
             Action::Return => return self.leave_selection(),
@@ -2248,10 +2261,14 @@ impl App {
 /// What stays on until it is reset, which the footer shows, as lazygit's modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
+    /// A custom patch is being built.
+    Patch,
     /// A commit is marked as the base of the next rebase.
     MarkedBase,
     /// Commits are copied.
     Copied,
+    /// git stopped partway through it.
+    Stopped(Operation),
 }
 
 /// The commits copied to paste onto the checked-out branch, as lazygit's cherry-picking mode.

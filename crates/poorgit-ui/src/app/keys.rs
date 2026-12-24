@@ -8,7 +8,7 @@ use poorgit_filetree::Layout;
 use poorgit_git::{File, ignore_refusal};
 
 use super::committing::rebase_command;
-use super::{Action, App, Mode, Move, NO_COMMENTS, View};
+use super::{Action, App, Mode, Move, NO_COMMENTS, View, abort_title};
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
@@ -252,8 +252,10 @@ impl App {
         match self.view(self.focused) {
             view if view.is_subview() => Some("Exit subview"),
             _ => match self.mode() {
+                Some(Mode::Patch) => Some("Reset custom patch"),
                 Some(Mode::MarkedBase) => Some("Cancel marked base commit"),
                 Some(Mode::Copied) => Some("Reset copied commits"),
+                Some(Mode::Stopped(operation)) => Some(abort_title(operation)),
                 None => (!self.parent_repos.is_empty()).then_some("Back to parent repo"),
             },
         }
@@ -651,7 +653,11 @@ mod tests {
     #[test]
     fn leaves_out_the_keys_refused_mid_rebase() {
         let mut app = rebasing_app();
-        assert_eq!(hint_names(&app), ["Drop"], "of an update-ref");
+        assert_eq!(
+            hint_names(&app),
+            ["Drop", "Abort the rebase"],
+            "of an update-ref"
+        );
         assert_eq!(key(&mut app, "C"), []);
         assert_eq!(
             app.notice.as_deref(),
@@ -666,7 +672,8 @@ mod tests {
                 "Drop",
                 "Edit",
                 "Reset",
-                "Copy (cherry-pick)"
+                "Copy (cherry-pick)",
+                "Abort the rebase"
             ],
             "of a pick"
         );
@@ -674,13 +681,19 @@ mod tests {
         key(&mut app, "j");
         assert_eq!(
             hint_names(&app),
-            ["Reword", "Amend", "Reset", "Copy (cherry-pick)"],
+            [
+                "Reword",
+                "Amend",
+                "Reset",
+                "Copy (cherry-pick)",
+                "Abort the rebase"
+            ],
             "of the head commit"
         );
         key(&mut app, "j");
         assert_eq!(
             hint_names(&app),
-            ["Reset", "Copy (cherry-pick)"],
+            ["Reset", "Copy (cherry-pick)", "Abort the rebase"],
             "below it"
         );
     }

@@ -8,12 +8,12 @@ use poorgit_core::amended::{self, MarkedBase};
 use poorgit_core::pull_requests::commit_page;
 use poorgit_core::{
     Change, Command, CommitOp, CommitRules, Destination, FixupsOf, PatchOp, RebaseFailure,
-    RebaseOp, Source, refs_at, rules, wording,
+    RebaseOp, Source, Unfinished, refs_at, rules, wording,
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    AuthorChange, Commit as GitCommit, DiscardLoss, File, FixupBase, OperationStep, Stop,
-    TodoChange, TodoCommand, short_hash, undo,
+    AuthorChange, Commit as GitCommit, DiscardLoss, File, FixupBase, Operation, OperationStep,
+    Stop, TodoChange, TodoCommand, short_hash, undo,
 };
 use ratatui::layout::Position;
 
@@ -23,7 +23,7 @@ use super::patching::FilesFor;
 use super::popups::menu_items;
 use super::{
     Action, App, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, Effect, FIND_FIXUP_BASE,
-    LOAD_ALL_COMMITS_MARGIN, Mode, View, first_row_shown, options_titles,
+    LOAD_ALL_COMMITS_MARGIN, Mode, View, abort_title, first_row_shown, options_titles,
 };
 use crate::autoscroll::Autoscroll;
 use crate::commits;
@@ -34,7 +34,7 @@ use crate::list::{List, Listed};
 use crate::popup::{
     Chosen, CommitMessage, Confirmed, Menu, MessageAction, Popup, Prompted, Purpose, radio_label,
 };
-use crate::task::{Commit, MessageFor, Task};
+use crate::task::{Commit, MessageFor, PatchAction, Task};
 use crate::text_input::TextInput;
 
 const ADD_CO_AUTHOR: &str = "Add co-author (must look like 'Name <Email>')";
@@ -218,7 +218,7 @@ impl App {
             Err(RebaseFailure::Conflicts { operation, .. }) => {
                 let abort = operation.map(|operation| {
                     (
-                        format!("Abort {}", wording::operation_name(operation)),
+                        abort_title(operation).to_owned(),
                         Some('a'),
                         Chosen::Step(operation, OperationStep::Abort),
                     )
@@ -609,19 +609,66 @@ impl App {
 
     /// The mode under way, or the one to reset first, as lazygit's `GetActiveMode`.
     pub fn mode(&self) -> Option<Mode> {
-        if self.marked_base.is_some() {
+        if self.patch.is_some() {
+            Some(Mode::Patch)
+        } else if self.marked_base.is_some() {
             Some(Mode::MarkedBase)
+        } else if !self.copied.shown().is_empty() {
+            Some(Mode::Copied)
         } else {
-            (!self.copied.shown().is_empty()).then_some(Mode::Copied)
+            self.operation
+                .filter(|_| !self.is_rebasing())
+                .map(Mode::Stopped)
         }
     }
 
-    pub(super) fn reset_mode(&mut self) {
+    /// Whether a rebase, or another change like it, runs or waits. A refresh meanwhile can find an
+    /// operation under way that isn't the user's to abort.
+    fn is_rebasing(&self) -> bool {
+        let Unfinished { running, waiting } = &self.unfinished;
+        (running.iter().chain(waiting)).any(|sent| matches!(*sent.change, Change::Rebase { .. }))
+    }
+
+    pub(super) fn reset_mode(&mut self) -> Vec<Effect> {
         match self.mode() {
+            Some(Mode::Patch) => return self.patch_action(PatchAction::Reset, false),
             Some(Mode::MarkedBase) => self.marked_base = None,
             Some(Mode::Copied) => self.copied = Copied::default(),
+            Some(Mode::Stopped(operation)) => return self.abort(operation, true),
             None => {}
         }
+        vec![]
+    }
+
+    /// As lazygit's `abortMergeOrRebase`: asks first if it discards changes, or if `asks`.
+    pub(super) fn abort(&mut self, operation: Operation, asks: bool) -> Vec<Effect> {
+        let files = self
+            .nested()
+            .files_to_discard_before_abort(operation, self.files.files());
+        let name = wording::operation_name(operation);
+        let (prompt, op) = if files.is_empty() {
+            let abort = RebaseOp::Step(operation, OperationStep::Abort);
+            if !asks {
+                return self.start_rebase(abort);
+            }
+            (format!("Are you sure you want to abort {name}?"), abort)
+        } else {
+            let paths: Vec<String> = files.iter().map(|file| file.path.to_string()).collect();
+            (
+                format!(
+                    "Aborting {name} also discards the unstaged changes of these files. Are \
+                     you sure?\n\n- {}",
+                    paths.join("\n- ")
+                ),
+                RebaseOp::DiscardAndAbort { operation, files },
+            )
+        };
+        self.confirm(
+            abort_title(operation),
+            prompt,
+            Confirmed::Do(Task::Rebase(op)),
+        );
+        vec![]
     }
 
     /// lazygit's `CopyRange`: copies the selected commits, or uncopies them if all are copied,
@@ -1825,9 +1872,9 @@ mod tests {
         commit_file_render, commit_files_app, commit_popup, commit_render, commits_panel,
         configured_app, confirm_title, conflicts, diff_app, diff_request, discard, edit, empty_app,
         empty_snapshot, file, files_read, git_commit, key, key_with_heads, labels_shown,
-        menu_labels, merge_planned, merging_app, message_read, mouse, patched_app, rebase_effect,
-        rebasing, rebasing_app, refresh_commits, refresh_during, rendered, renders, rows, screen,
-        shown_status, stopped_at, type_text, without_heads,
+        menu_labels, merge_planned, merging_app, message_read, mouse, patched_app, queue_changed,
+        rebase_effect, rebasing, rebasing_app, refresh_commits, refresh_during, rendered, renders,
+        rows, screen, shown_status, stopped_at, type_text, without_heads,
     };
     use crate::app::{AMENDING, FilesTab, Message, Mouse};
     use crate::keybindings::Key;
@@ -2689,6 +2736,93 @@ mod tests {
         key(&mut app, "<esc>");
         assert_eq!(app.marked_base, None);
         assert_eq!(app.mode(), Some(Mode::Copied), "the other mode stays");
+    }
+
+    #[test]
+    fn escape_resets_what_is_under_way_one_at_a_time() {
+        let mut app = patched_app();
+        key(&mut app, "B");
+        key(&mut app, "C");
+        app.operation = Some(Operation::Rebase);
+        for (hint, mode) in [
+            ("Reset custom patch", Mode::Patch),
+            ("Cancel marked base commit", Mode::MarkedBase),
+            ("Reset copied commits", Mode::Copied),
+        ] {
+            assert_eq!((app.escape_hint(), app.mode()), (Some(hint), Some(mode)));
+            key(&mut app, "<esc>");
+        }
+        assert_eq!(app.patch, None);
+        assert_eq!(app.mode(), Some(Mode::Stopped(Operation::Rebase)));
+    }
+
+    #[test]
+    fn escape_leaves_a_range_before_it_resets_a_patch() {
+        let mut app = patched_app();
+        key(&mut app, "v");
+        key(&mut app, "<esc>");
+        assert!(app.patch.is_some());
+        key(&mut app, "<esc>");
+        assert_eq!(app.patch, None);
+    }
+
+    #[test]
+    fn escape_asks_before_it_aborts() {
+        let mut app = commits_panel(3);
+        app.files.set_files(Vec::new());
+        app.operation = Some(Operation::CherryPick);
+        assert_eq!(app.escape_hint(), Some("Abort the cherry-pick"));
+        assert_eq!(key(&mut app, "<esc>"), []);
+        assert!(matches!(
+            app.popups.shown(),
+            Some(Popup::Confirm { title, prompt, .. })
+                if title == "Abort the cherry-pick"
+                    && prompt == "Are you sure you want to abort the cherry-pick?"
+        ));
+        assert_eq!(key(&mut app, "<esc>"), []);
+        assert_eq!(app.popups.shown(), None);
+        key(&mut app, "<esc>");
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            rebase_effect(RebaseOp::Step(Operation::CherryPick, OperationStep::Abort))
+        );
+    }
+
+    #[test]
+    fn escape_asks_once_about_an_abort_that_discards_changes() {
+        let mut app = commits_panel(3);
+        app.operation = Some(Operation::Merge);
+        let both = file(b"MM", "both");
+        app.files.set_files(vec![both.clone()]);
+        key(&mut app, "<esc>");
+        assert!(matches!(
+            app.popups.shown(),
+            Some(Popup::Confirm { prompt, .. }) if prompt.ends_with("- both")
+        ));
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            rebase_effect(RebaseOp::DiscardAndAbort {
+                operation: Operation::Merge,
+                files: vec![both],
+            })
+        );
+    }
+
+    #[test]
+    fn offers_no_abort_of_a_rebase_that_still_runs() {
+        let mut app = commits_panel(3);
+        app.operation = Some(Operation::Rebase);
+        let rebase = || Change::Rebase {
+            op: RebaseOp::EditBranch,
+            accepted: Vec::new(),
+            head: None,
+        };
+        for (running, waiting) in [(vec![rebase()], vec![]), (vec![], vec![rebase()])] {
+            app.update(queue_changed(running, waiting));
+            assert_eq!((app.mode(), app.escape_hint()), (None, None));
+        }
+        app.update(queue_changed(vec![Change::StageAll], vec![]));
+        assert_eq!(app.mode(), Some(Mode::Stopped(Operation::Rebase)));
     }
 
     #[test]

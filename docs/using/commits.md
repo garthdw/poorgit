@@ -48,7 +48,7 @@ If git signs your commits, poorgit refuses those that stop the rebase to commit,
 
 1. Select a commit and press `e` to stop the rebase there, or press `i` to start one of the whole branch.
 2. Mark the commits above with `s`, `f`, `d`, `e` or `p` (pick), and move them.
-3. Press `m` and choose to continue, skip or abort.
+3. Press `m` and choose to continue, skip or abort. In a side panel with nothing else to close, `<esc>` also offers to abort.
 
 To rebase onto another branch, see [Branches](branches.md#rebase-onto-a-branch).
 

@@ -64,8 +64,7 @@ impl App {
             && areas.footer.contains(position)
             && position.x >= areas.footer.right().saturating_sub(reset_width)
         {
-            self.reset_mode();
-            return vec![];
+            return self.reset_mode();
         }
         let scroll = self.config.gui.scroll_height;
         if let Some(pane) = PaneId::ALL.into_iter().find(|&pane| {
