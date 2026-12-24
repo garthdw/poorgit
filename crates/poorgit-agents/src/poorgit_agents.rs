@@ -8,8 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use poorgit_claude::Registry;
-use poorgit_platform::{command, shell::shell_command};
+use poorgit_claude::{Registry, Transport};
+use poorgit_platform::{command, shell::shell_command, socket};
 use serde::Deserialize;
 
 /// A comment on some lines of a diff.
@@ -228,13 +228,22 @@ fn without_panes_of_sessions(agents: Vec<Agent>) -> Vec<Agent> {
         .collect()
 }
 
+/// This system's way to a Claude Code session's inbox.
+pub struct LocalSocket;
+
+impl Transport for LocalSocket {
+    fn send(&self, inbox: &Path, message: &[u8]) -> Result<()> {
+        socket::send(inbox, message)
+    }
+}
+
 /// Gives `agent` the comment.
 pub fn send(agent: &Agent, comment: &Comment) -> Result<Delivery> {
     let message = comment.message();
     match &agent.via {
         Via::ClaudeInbox(pid) => {
             let registry = Registry::open()?;
-            registry.send(&registry.session(*pid)?, "poorgit", &message)?;
+            registry.send(&LocalSocket, &registry.session(*pid)?, "poorgit", &message)?;
         }
         Via::Tmux { pane } => {
             paste_in_tmux(pane, &message)?;

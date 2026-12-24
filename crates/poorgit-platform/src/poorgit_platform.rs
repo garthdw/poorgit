@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod git;
 pub mod pty;
 pub mod shell;
+pub mod socket;
 
 /// What git has commands it runs, such as an alias or a hook, take for the repository to use.
 const INHERITED_REPOSITORY: [&str; 10] = [

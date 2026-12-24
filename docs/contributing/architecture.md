@@ -61,7 +61,7 @@ Everything poorgit does lives in library crates under `crates/`, each owning one
 | `poorgit-agents` | Finding the coding agents running on this machine, and giving them a comment on a diff ([notes](internals/agents.md)). |
 | `poorgit-claude` | Sending messages to running Claude Code sessions ([notes](internals/claude-sessions.md)). |
 | `poorgit-config` | `config.yml` and `state.yml`, as data, with no UI types. A frontend reads the `keybinding` section into its own type; `poorgit-ui` has the default keys, turns the theme's settings into styles and asks the terminal for its background. |
-| `poorgit-platform` | What differs between systems: the shell and quoting for it, ptys, finding git, openers and the clipboard, file identity and permissions, and poorgit's directories. A difference goes here rather than behind a check in the crate that meets it. |
+| `poorgit-platform` | What differs between systems: the shell and quoting for it, ptys, sockets, finding git, openers and the clipboard, file identity and permissions, and poorgit's directories. A difference goes here rather than behind a check in the crate that meets it. |
 | `poorgit-git-hooks` | No code: its build script turns on the hooks in `.githooks` ([checks before a push](testing.md#checks-before-a-push)). |
 
 Library crates name their root after the crate (`[lib] path = "src/poorgit_term.rs"`).
