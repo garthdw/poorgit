@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
 
-use crate::{DiscardLoss, GitCommand, Repo, loses_more};
+use crate::{DiscardLoss, GitCommand, Repo, loses_more, repository_in};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submodule {
@@ -132,10 +132,24 @@ impl Repo {
         }
         let path = self.submodule_path(name)?;
         let section = format!("submodule.{name}");
+        let git_dir = self.submodule_git_dir(name)?;
         // First, as git refuses while `.gitmodules` has changes that aren't staged.
         if self.is_submodule(path.as_bstr())? {
             self.git_on_paths(self.writing(&["rm", "--force", "--quiet", "--"]), &[path])?;
         } else {
+            let unchanged = ["diff", "--quiet", "--", ".gitmodules"];
+            if self.reading(&unchanged).stdout().is_err() {
+                bail!("Stage or discard your changes to .gitmodules first");
+            }
+            let checkout = self.submodule(name)?.path;
+            // `.gitmodules` can name any directory.
+            if let Ok([found, _]) = repository_in(&checkout)
+                && git_dir.exists()
+                && found.canonicalize()? == git_dir.canonicalize()?
+            {
+                std::fs::remove_dir_all(&checkout)
+                    .with_context(|| format!("couldn't delete {}", checkout.display()))?;
+            }
             self.run_git(&[
                 "config",
                 "--file",
@@ -143,6 +157,8 @@ impl Repo {
                 "--remove-section",
                 &section,
             ])?;
+            // Not one that git doesn't track.
+            self.run_git(&["add", "--update", "--", ".gitmodules"])?;
         }
         let config = self
             .reading(&["config", "--local", "--name-only", "--list"])
@@ -151,7 +167,6 @@ impl Repo {
         if config.lines().any(|key| key.starts_with(prefix.as_bytes())) {
             self.run_git(&["config", "--local", "--remove-section", &section])?;
         }
-        let git_dir = self.submodule_git_dir(name)?;
         if git_dir.exists() {
             std::fs::remove_dir_all(&git_dir)
                 .with_context(|| format!("couldn't delete {}", git_dir.display()))?;
@@ -285,6 +300,35 @@ mod tests {
         assert!(repo.remove_submodule("lib", &losses).is_err());
         assert_eq!(repo.submodule_losses("lib")?, losses);
         assert_eq!(status(&dir)?, " M .gitmodules\n");
+        Ok(())
+    }
+
+    #[test]
+    fn removes_a_submodule_that_the_index_does_not_have() -> Result<()> {
+        let (dir, _upstream, repo) = repo_with_a_submodule()?;
+        git(dir.path(), &["rm", "-q", "--cached", "deps/lib"])?;
+        let losses = repo.submodule_losses("lib")?;
+        repo.remove_submodule("lib", &losses)?;
+        assert_eq!(status(&dir)?, "M  .gitmodules\nD  deps/lib\n");
+        assert!(!dir.path().join("deps/lib").exists());
+        assert!(!dir.path().join(".git/modules/lib").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_a_directory_that_is_not_the_submodules_it_removes() -> Result<()> {
+        let (dir, _upstream, repo) = repo_with_a_submodule()?;
+        std::fs::create_dir(dir.path().join("mine"))?;
+        std::fs::write(dir.path().join("mine/file"), "mine\n")?;
+        let path = ["config", "--file", ".gitmodules", "submodule.lib.path"];
+        git(dir.path(), &[&path[..], &["mine"]].concat())?;
+        let losses = repo.submodule_losses("lib")?;
+        assert!(repo.remove_submodule("lib", &losses).is_err());
+        assert!(dir.path().join(".git/modules/lib").exists());
+
+        git(dir.path(), &["add", ".gitmodules"])?;
+        repo.remove_submodule("lib", &losses)?;
+        assert!(dir.path().join("mine/file").exists());
         Ok(())
     }
 
