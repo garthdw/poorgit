@@ -36,7 +36,14 @@ impl Commands {
     /// brought in.
     pub fn commits_since(&self, merge_base: &str, head: &str) -> Result<Vec<CommitSubject>> {
         let range = format!("{merge_base}..{head}");
-        let args = ["log", "--first-parent", "-z", "--format=%H %s", &range];
+        let args = [
+            "log",
+            "--no-show-signature",
+            "--first-parent",
+            "-z",
+            "--format=%H %s",
+            &range,
+        ];
         let log = GitCommand::reading(self.workdir(), args).stdout()?;
         let commits = log.split_str("\0").filter_map(|commit| {
             let (hash, subject) = commit.split_once_str(" ")?;
@@ -259,6 +266,35 @@ mod tests {
                 subject(first, "change")
             ]
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lists_commits_without_their_signatures() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let it = PullRequest::new()?;
+        let base = it.git(&["rev-parse", "main"])?;
+        let head = it.commit(&[("a", " one")])?;
+        let commit = it.git(&["cat-file", "commit", &head])?;
+        let signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----";
+        let signed = commit.replacen("\n\n", &format!("\n{signature}\n\n"), 1);
+        let signed = Repo::open(it.0.path())?.write_commit(&format!("{signed}\n"))?;
+        let gpg = it.0.path().join("gpg");
+        std::fs::write(&gpg, "#!/bin/sh\necho 'Good signature' >&2\n")?;
+        std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755))?;
+        it.git(&["config", "gpg.program", &gpg.display().to_string()])?;
+        it.git(&["config", "log.showSignature", "true"])?;
+        assert!(it.git(&["log", "-1", &signed])?.contains("Good signature"));
+        let commits = Repo::open(it.0.path())?
+            .commands()
+            .commits_since(&base, &signed)?;
+        let subject = CommitSubject {
+            hash: signed,
+            subject: "change".into(),
+        };
+        assert_eq!(commits, [subject]);
         Ok(())
     }
 }
