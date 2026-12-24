@@ -1,6 +1,7 @@
 mod branching;
 mod changes;
 mod committing;
+mod copying;
 mod files;
 mod keys;
 mod mouse;
@@ -10,6 +11,7 @@ mod popups;
 mod reviewing;
 mod searching;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -213,6 +215,11 @@ pub enum Action {
     CreatePullRequest,
     PullRequestOptions,
     CopyPullRequestUrl,
+    /// Copies the name, path or hash of what is selected.
+    CopySelected,
+    CopyCommitMenu,
+    CopyFileMenu,
+    CopyDiffLines,
     OpenPullRequest,
     OpenPullRequestAtLine,
     Fetch,
@@ -448,6 +455,10 @@ impl Action {
             Action::CreatePullRequest => "Create pull request",
             Action::PullRequestOptions => "View create pull request options",
             Action::CopyPullRequestUrl => "Copy pull request URL",
+            Action::CopySelected => "Copy name, path or hash to clipboard",
+            Action::CopyCommitMenu => "Copy commit attribute to clipboard",
+            Action::CopyFileMenu => "Copy to clipboard",
+            Action::CopyDiffLines => "Copy selected diff lines to clipboard",
             Action::OpenPullRequest => "Open pull request in browser",
             Action::OpenPullRequestAtLine => "Open pull request at selected line",
             Action::Fetch | Action::FetchRemote => "Fetch",
@@ -585,7 +596,7 @@ pub enum Message {
     RecheckReviews,
     /// `what`, such as `Patch`, is copied to the clipboard, or why not.
     Copied {
-        what: &'static str,
+        what: Cow<'static, str>,
         result: Result<(), String>,
     },
     /// A toast has been shown long enough.
@@ -802,7 +813,12 @@ pub enum Effect {
     /// Copies `text`, which is `what`, such as `Pull request URL`, to the clipboard.
     Copy {
         text: String,
-        what: &'static str,
+        what: Cow<'static, str>,
+    },
+    /// Copies where `path` of the repository is in `worktree`, or in the one open.
+    CopyFullPath {
+        path: String,
+        worktree: Option<PathBuf>,
     },
     /// Saves whether the command log is `hidden` in `state.yml`, for the next run to start so.
     RememberCommandLog {
@@ -1823,6 +1839,10 @@ impl App {
             Action::OpenPullRequest => return self.open_pull_request(),
             Action::OpenPullRequestAtLine => return self.open_pull_request_at_line(),
             Action::CopyPullRequestUrl => return self.copy_pull_request_url(),
+            Action::CopySelected => return self.copy_selected(),
+            Action::CopyCommitMenu => self.open_copy_commit_menu(),
+            Action::CopyFileMenu => self.open_copy_file_menu(),
+            Action::CopyDiffLines => return self.copy_diff_lines(),
             Action::SetAsUpstream => self.confirm_setting_upstream(),
             Action::DiscardChanges => self.discard_changes(),
             Action::ResetOptions => self.open_reset_options(),

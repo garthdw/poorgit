@@ -1559,7 +1559,10 @@ impl App {
                 Some("Comment to agent"),
             ));
         }
-        pane_keys.push((&universal.edit, Action::EditLine, None));
+        pane_keys.extend([
+            (&universal.copy_to_clipboard, Action::CopyDiffLines, None),
+            (&universal.edit, Action::EditLine, None),
+        ]);
         pane_keys.extend(
             [
                 (&keys.main.prev_hunk, Move::PrevHunk),

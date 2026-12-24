@@ -89,6 +89,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 |---------|---------|-------------|
 | `git.mainBranches` | `[master, main]` | Branches whose commits count as merged, and that you rebase onto. |
 | `git.skipHookPrefix` | `WIP` | A commit whose summary starts with this skips its hooks. |
+| `git.truncateCopiedCommitHashesTo` | `12` | How many characters of a commit's hash `<ctrl+o>` copies. `0` copies all of it. |
 | `git.overrideGpg` | `false` | Runs signed commits without the terminal. Set it if your signing never asks for a passphrase. |
 | `git.log.order` | `default` | The order of commits: `default` for the newest first, `topo-order`, `date-order` or `author-date-order`. All but `default` read the whole history, which is slow in a large repository. |
 | `git.log.showWholeGraph` | `false` | Lists the commits of every branch, not only the one you are on. |

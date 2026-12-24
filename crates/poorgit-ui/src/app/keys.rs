@@ -24,6 +24,9 @@ pub(super) type ViewKey<'a> = (&'a Keybinding, Action, Option<&'static str>);
 /// Keys with the action each takes, in the order they are looked up.
 type Bindings<'a> = Vec<(&'a Keybinding, Action)>;
 
+pub(super) const ONLY_ONE: &str =
+    "Action does not support range selection, please select a single item";
+
 impl App {
     /// What `key` does, as lazygit looks it up: the focused panel's keys before the universal ones.
     pub(super) fn action(&self, key: &Key) -> Option<Action> {
@@ -145,6 +148,13 @@ impl App {
                 Some(Layout::Ordered) => Some("Show dependency order"),
                 None => action.description(),
             },
+            Action::CopySelected => Some(match self.view(self.focused) {
+                View::Files | View::CommitFiles | View::ReviewFiles => "Copy path to clipboard",
+                View::LocalBranches | View::RemoteBranches => "Copy branch name to clipboard",
+                View::Tags => "Copy tag to clipboard",
+                View::Submodules => "Copy submodule name to clipboard",
+                _ => "Copy commit hash to clipboard",
+            }),
             Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
                 Some("Filter the current view by text")
             }
@@ -271,7 +281,10 @@ impl App {
             View::Status => return Vec::new(),
             View::Files => self.files_keys(),
             View::Worktrees => self.worktrees_keys(),
-            View::Submodules => vec![(&universal.go_into, Action::EnterSubmodule, Some("Enter"))],
+            View::Submodules => vec![
+                (&universal.go_into, Action::EnterSubmodule, Some("Enter")),
+                (&universal.copy_to_clipboard, Action::CopySelected, None),
+            ],
             View::LocalBranches => self.local_branches_keys(),
             View::Remotes => self.remotes_keys(),
             View::RemoteBranches => self.remote_branches_keys(),
@@ -344,6 +357,8 @@ impl App {
                 | Action::CreatePullRequest
                 | Action::PullRequestOptions
                 | Action::CopyPullRequestUrl
+                | Action::CopySelected
+                | Action::CopyCommitMenu
         ) || action == Action::OpenPullRequest
             && matches!(
                 self.view(self.focused),
@@ -355,7 +370,7 @@ impl App {
                 .list(self.focused)
                 .is_some_and(ListState::selects_several)
         {
-            return Some("Action does not support range selection, please select a single item");
+            return Some(ONLY_ONE);
         }
         // It would overwrite the files hidden too.
         if action == Action::CheckoutCommitFile

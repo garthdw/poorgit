@@ -43,7 +43,7 @@ poorgit doesn't have these features of lazygit:
 | Branches | The log of all branches |
 | Submodules | Adding, updating and removing them |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
-| Everywhere | Copying hashes, names and paths to the clipboard, custom commands, running a shell command, recent repositories, suspending with `ctrl+z`, git-flow, translations, Windows |
+| Everywhere | Custom commands, running a shell command, recent repositories, suspending with `ctrl+z`, git-flow, translations, Windows |
 
 [The issues](https://github.com/garthdw/poorgit/issues) track the planned ones.
 
@@ -72,6 +72,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 - **Pushing and pulling.** In the branches panel, `P` and `p` act on the selected branch rather than the checked-out one. With a range selected, they act on each branch in it. Pulling a branch that isn't checked out fast-forwards it, as `f` does. You can start more while one runs, and they wait their turn. A checkout waits for a pull too, where lazygit refuses it.
 - **Forced pushes.** poorgit replaces only the commit that was there when it asked you. If someone pushes meanwhile, it asks again, even if a background fetch has already brought in their commits.
 - **Force checkout.** `F` lists what it would discard and asks, or goes ahead if that is nothing. lazygit always asks, without saying what.
+- **Copying lines of a diff.** Lines of one hunk are copied as they are in the file. If the selection has a header in it, or lines of several hunks or files, poorgit copies a patch that `git apply` can read.
 - **Deleting branches.** A range with branches checked out in other worktrees gets one menu for all of them.
 - **Pull requests.** A tab of the branches panel lists the repository's open pull requests, which you can [review](using/pull-requests.md#review-a-pull-request).
 - **Undo.** Undoing a hard reset doesn't leave the commits it dropped behind as staged changes.

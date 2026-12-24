@@ -23,6 +23,10 @@ To stage part of a file, focus its [diff](diff.md).
 
 poorgit uses git's `core.editor`, then `$GIT_EDITOR`, `$VISUAL` and `$EDITOR`. To choose another, set [`os.editPreset`](../configuration.md#editor-and-programs).
 
+## Copy a path or diff
+
+Press `<ctrl+o>` to copy the path of the selected file or folder to the clipboard. Press `y` to copy its name, full path or diff, or the diff of all files. In the files of a commit or pull request, you can also copy the file as the commit has it.
+
 ## Stash changes
 
 Press `s` to stash the changes to tracked files. Press `S` for more choices:

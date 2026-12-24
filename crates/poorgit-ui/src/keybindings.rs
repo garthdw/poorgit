@@ -134,6 +134,8 @@ pub struct UniversalKeys {
     pub prev_match: Keybinding,
     /// Opens the menu of the keys that work where focus is.
     pub option_menu: Keybinding,
+    /// Copies the name, path or hash of what is selected, or the selected lines of a diff.
+    pub copy_to_clipboard: Keybinding,
 }
 
 impl Default for UniversalKeys {
@@ -219,6 +221,7 @@ impl UniversalKeys {
             next_match: keys(&["n"]),
             prev_match: keys(&["N"]),
             option_menu: keys(&["?"]),
+            copy_to_clipboard: keys(&["<ctrl+o>"]),
         }
     }
 
@@ -277,6 +280,8 @@ pub struct FilesKeys {
     pub toggle_staged_all: Keybinding,
     /// Discards every change of the selected file or directory, from the discard menu.
     pub confirm_discard: Keybinding,
+    /// Opens the menu of what to copy of the selected file.
+    pub copy_file_info_to_clipboard: Keybinding,
     /// Has git ignore the selected file or directory.
     pub ignore_file: Keybinding,
     /// Shows only the files with a status, such as staged.
@@ -301,6 +306,7 @@ impl Default for FilesKeys {
             toggle_staged_all: keys(&["a"]),
             confirm_discard: keys(&["x"]),
             ignore_file: keys(&["i"]),
+            copy_file_info_to_clipboard: keys(&["y"]),
             open_status_filter: keys(&["<ctrl+b>"]),
         }
     }
@@ -367,6 +373,8 @@ impl Default for BranchesKeys {
 #[serde(default, rename_all = "camelCase")]
 pub struct CommitsKeys {
     pub checkout_commit: Keybinding,
+    /// Opens the menu of what to copy of the selected commit.
+    pub copy_commit_attribute_to_clipboard: Keybinding,
     pub tag_commit: Keybinding,
     pub squash_down: Keybinding,
     pub mark_commit_as_fixup: Keybinding,
@@ -404,6 +412,7 @@ impl Default for CommitsKeys {
     fn default() -> Self {
         Self {
             checkout_commit: keys(&["<space>"]),
+            copy_commit_attribute_to_clipboard: keys(&["y"]),
             tag_commit: keys(&["T"]),
             squash_down: keys(&["s"]),
             mark_commit_as_fixup: keys(&["f"]),
