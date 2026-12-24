@@ -6,7 +6,7 @@ use gix::attrs::StateRef;
 use gix::bstr::{BStr, ByteSlice as _};
 use gix::worktree::stack::state::attributes::Source;
 
-use crate::{File, Repo};
+use crate::{CommitChanges, Repo};
 
 /// Those that GitHub's linguist takes to be generated, and `yarn.lock`, which it leaves out.
 const LOCKFILES: [&str; 23] = [
@@ -36,15 +36,15 @@ const LOCKFILES: [&str; 23] = [
 ];
 
 impl Repo {
-    /// Says which of `files` are generated, by the attributes in commit `hash`. It needn't be
-    /// checked out, as a pull request's seldom is.
-    pub fn mark_generated(&self, hash: &str, files: &mut [File]) -> Result<()> {
+    /// `changes`, saying which of their files are generated, by the attributes in commit `hash`. It
+    /// needn't be checked out, as a pull request's seldom is.
+    pub fn mark_generated(&self, hash: &str, mut changes: CommitChanges) -> Result<CommitChanges> {
         let index = self
             .repo
             .index_from_tree(&self.find_commit(hash)?.tree_id()?)?;
         let mut stack = self.repo.attributes_only(&index, Source::IdMapping)?;
         let mut outcome = stack.selected_attribute_matches(["linguist-generated"]);
-        for file in files {
+        for file in &mut changes.files {
             stack
                 .at_entry(file.path.as_bstr(), None)?
                 .matching_attributes(&mut outcome);
@@ -58,7 +58,7 @@ impl Repo {
                 });
             file.is_generated = stated.unwrap_or_else(|| is_lockfile(file.path.as_bstr()));
         }
-        Ok(())
+        Ok(changes)
     }
 }
 
@@ -69,7 +69,10 @@ fn is_lockfile(path: &BStr) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::File;
     use crate::test_support::git;
 
     #[test]
@@ -100,7 +103,7 @@ mod tests {
 
         let repo = Repo::open(path)?;
         let generated = |hash: &str| -> Result<Vec<String>> {
-            let mut files = [
+            let files = [
                 "a.made",
                 "api/a",
                 "api/deep/b",
@@ -112,8 +115,13 @@ mod tests {
                 "yarn.lock",
             ]
             .map(|path| File::new(path.into(), *b"M "));
-            repo.mark_generated(hash.trim(), &mut files)?;
-            let generated = files.iter().filter(|file| file.is_generated);
+            let changes = CommitChanges {
+                parent: None,
+                files: files.into(),
+                versions: BTreeMap::new(),
+            };
+            let changes = repo.mark_generated(hash.trim(), changes)?;
+            let generated = changes.files.iter().filter(|file| file.is_generated);
             Ok(generated.map(|file| file.path.to_string()).collect())
         };
         assert_eq!(

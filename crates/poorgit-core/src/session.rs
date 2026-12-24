@@ -357,10 +357,8 @@ impl Session {
                 let threshold = shared.git().rename_similarity_threshold;
                 let files = (shared.reviews())
                     .and_then(|_| repo.changes_between(Some(&merge_base), &commits.head, threshold))
-                    .and_then(|mut changes| {
-                        repo.mark_generated(&commits.head, &mut changes.files)?;
-                        Ok(changes.files)
-                    })
+                    .and_then(|changes| repo.mark_generated(&commits.head, changes))
+                    .map(|changes| changes.files)
                     .map_err(error_text);
                 Event::ReviewFilesLoaded { commits, files }
             }),
@@ -423,10 +421,7 @@ impl Session {
             Command::LoadCommitFiles { id, hash } => self.shared.run(move |shared, repo| {
                 let result = repo
                     .commit_files(&hash, shared.git().rename_similarity_threshold)
-                    .and_then(|mut changes| {
-                        repo.mark_generated(&hash, &mut changes.files)?;
-                        Ok(changes)
-                    })
+                    .and_then(|changes| repo.mark_generated(&hash, changes))
                     .map_err(error_text);
                 Event::CommitFilesLoaded { id, hash, result }
             }),
