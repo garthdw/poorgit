@@ -80,6 +80,7 @@ Every change starts with `Started`. `ToggleStaged`, `Discard`, `Rebase` and `Sta
 | `Stage`, `StageEntities` | `Staged`, with the warnings an `entityStageCommand` or `entityPatchCommand` gave, or why it failed |
 | `ToggleStaged` | `Started`, saying whether it stages or unstages, then `Staged` |
 | `StageAll` | `StagedAll` |
+| `Ignore` | `FileWritten`, for `.gitignore` or `info/exclude` |
 | `Discard` | `Discarded`, after `Started` if it went ahead |
 | `Branch` | `BranchDone`; a checkout this way goes ahead only if it loses nothing |
 | `Checkout` | `BranchDone`, stashing around the checkout if the user chose to |

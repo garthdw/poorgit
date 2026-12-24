@@ -778,6 +778,15 @@ impl Shared {
                 let repo = &lock(&self.repo);
                 Event::StagedAll(repo.stage_all().map_err(error_text))
             }
+            Change::Ignore {
+                path,
+                untrack,
+                ignore_in,
+            } => {
+                let repo = &lock(&self.repo);
+                let ignored = repo.ignore(path.as_bstr(), untrack, ignore_in);
+                Event::FileWritten(ignored.map_err(error_text))
+            }
             Change::Discard { op, accepted } => {
                 let repo = &lock(&self.repo);
                 let started = || (self.on_event)(Event::Started(op.action()));
@@ -1473,6 +1482,30 @@ mod tests {
             git(dir.path(), &["status", "--short"])?,
             "M  file1\nA  new\n"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ignores_a_file() -> Result<()> {
+        let dir = repo_with_file("one\n", "two\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let ignore = |path: &str| {
+            session.send(Command::Change(Change::Ignore {
+                path: path.into(),
+                untrack: true,
+                ignore_in: poorgit_git::IgnoreIn::Exclude,
+            }));
+        };
+
+        ignore("file1");
+        let ignored = made(&mut events).await?;
+        assert!(matches!(ignored, Event::FileWritten(Ok(()))), "{ignored:?}");
+        assert_eq!(git(dir.path(), &["status", "--short"])?, "D  file1\n");
+        refreshed(&mut events).await?;
+
+        ignore(".gitignore");
+        let refused = made(&mut events).await?;
+        assert!(matches!(refused, Event::FileWritten(Err(_))), "{refused:?}");
         Ok(())
     }
 

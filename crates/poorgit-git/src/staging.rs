@@ -1,13 +1,42 @@
 use std::collections::HashSet;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, ByteSlice};
 use gix::index::entry::Mode;
 
 use crate::discard::{exists, is_directory, nul_separated};
 use crate::{File, Repo};
 
+/// Where to say that git is to ignore a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoreIn {
+    /// The `.gitignore` at the root, which is committed.
+    Gitignore,
+    /// The repository's own `info/exclude`.
+    Exclude,
+}
+
 impl Repo {
+    /// Has git ignore the file or directory at `path`, which `untrack` first takes out of the index.
+    pub fn ignore(&self, path: &BStr, untrack: bool, ignore_in: IgnoreIn) -> Result<()> {
+        let list = match ignore_in {
+            IgnoreIn::Gitignore => self.workdir.join(".gitignore"),
+            IgnoreIn::Exclude => {
+                let list = self.git_line(&["rev-parse", "--git-path", "info/exclude"])?;
+                self.workdir.join(list)
+            }
+        };
+        let pattern = ignore_pattern(path)?;
+        if untrack {
+            // Refused where the index has a version of a file that is nowhere else.
+            let rm = ["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--"];
+            self.git_on_paths(&rm, &[path])?;
+        }
+        append_line(&list, &pattern).with_context(|| format!("couldn't write {}", list.display()))
+    }
+
     /// The changes there are now to the files `shown`, which other processes may have changed
     /// since they were listed.
     pub fn changes_to(&self, shown: &[File], rename_threshold: u32) -> Result<Vec<File>> {
@@ -132,6 +161,49 @@ fn path(file: &File) -> &BStr {
     file.path.as_bstr()
 }
 
+/// The line of a `.gitignore` that matches `path` alone.
+fn ignore_pattern(path: &BStr) -> Result<Vec<u8>> {
+    if path == "." {
+        bail!("Cannot ignore the whole repository");
+    }
+    if path == ".gitignore" {
+        bail!("Cannot ignore .gitignore");
+    }
+    if path.contains(&b'\n') || path.ends_with(b"\r") {
+        bail!("A .gitignore can't have a name with a line break, such as {path:?}");
+    }
+    let trailing_spaces = path.len() - path.trim_end_with(|character| character == ' ').len();
+    let mut pattern = vec![b'/'];
+    for (index, &byte) in path.iter().enumerate() {
+        let is_trailing_space = index >= path.len() - trailing_spaces;
+        if matches!(byte, b'\\' | b'*' | b'?' | b'[') || is_trailing_space {
+            pattern.push(b'\\');
+        }
+        pattern.push(byte);
+    }
+    Ok(pattern)
+}
+
+/// Adds `line` to the end of the file at `path`, made if it isn't there.
+fn append_line(path: &PathBuf, line: &[u8]) -> Result<()> {
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path)?;
+    let mut last = *b"\n";
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+    }
+    let before: &[u8] = if last == *b"\n" { b"" } else { b"\n" };
+    file.write_all(&[before, line, b"\n"].concat())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +240,82 @@ mod tests {
             repo.workdir(),
             &["status", "--short", "--untracked-files=all"],
         )
+    }
+
+    #[test]
+    fn ignores_only_the_file_or_directory_at_a_path() -> Result<()> {
+        for (path, others) in [
+            ("new", &["dir/new"][..]),
+            ("new dir", &["dir/new dir/a"]),
+            ("*.[ab]?", &["x.ab"]),
+            (r"back\slash", &["backslash"]),
+            ("#hash", &[]),
+            ("!not", &[]),
+            ("spaces  ", &["spaces"]),
+            ("é", &["e"]),
+        ] {
+            for ignore_in in [IgnoreIn::Gitignore, IgnoreIn::Exclude] {
+                let (dir, repo) =
+                    repo_after("printf old > .gitignore; git add .; git commit -qm 2")?;
+                let write = |path: &str| -> Result<()> {
+                    let full = dir.path().join(path);
+                    std::fs::create_dir_all(full.parent().unwrap_or(dir.path()))?;
+                    Ok(std::fs::write(full, "")?)
+                };
+                if path == "new dir" {
+                    write("new dir/a")?;
+                } else {
+                    write(path)?;
+                }
+                for other in others {
+                    write(other)?;
+                }
+                repo.ignore(path.into(), false, ignore_in)?;
+                let untracked = git(dir.path(), &["ls-files", "-z", "-o", "--exclude-standard"])?;
+                let untracked: Vec<&str> = untracked.split_terminator('\0').collect();
+                assert_eq!(untracked, others, "{path:?} {ignore_in:?}");
+                let changed = git(dir.path(), &["diff", "--name-only"])?;
+                let is_shared = ignore_in == IgnoreIn::Gitignore;
+                assert_eq!(changed, if is_shared { ".gitignore\n" } else { "" });
+                if is_shared {
+                    let list = std::fs::read_to_string(dir.path().join(".gitignore"))?;
+                    assert!(list.starts_with("old\n/"), "{list:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn takes_a_tracked_file_it_ignores_out_of_the_index() -> Result<()> {
+        for (script, path, left) in [
+            ("echo 2 > x", "x", "D  x\n?? .gitignore\n"),
+            ("echo 2 > x; git add x", "x", "D  x\n?? .gitignore\n"),
+            ("echo > n; git add n", "n", "?? .gitignore\n"),
+            ("echo 2 > dir/y", "dir", "D  dir/y\n?? .gitignore\n"),
+            ("echo > n", "n", "?? .gitignore\n"),
+        ] {
+            let (dir, repo) = repo_after(script)?;
+            repo.ignore(path.into(), true, IgnoreIn::Gitignore)?;
+            assert_eq!(status(&repo)?, left, "{script}");
+            assert!(dir.path().join(path).exists(), "{script}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_to_ignore_what_it_cannot_without_changing_anything() -> Result<()> {
+        for path in ["x", ".", ".gitignore", "line\nbreak"] {
+            let (dir, repo) = repo_after("echo staged > x; git add x; echo changed > x")?;
+            let before = status(&repo)?;
+            assert!(
+                repo.ignore(path.into(), true, IgnoreIn::Gitignore).is_err(),
+                "{path:?}"
+            );
+            assert_eq!(status(&repo)?, before, "{path:?}");
+            assert!(!dir.path().join(".gitignore").exists(), "{path:?}");
+        }
+        Ok(())
     }
 
     /// The changed files at `paths` or in them, as the files panel lists them.

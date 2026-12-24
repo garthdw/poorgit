@@ -7,7 +7,7 @@ use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    CommitChanges, Credential, DiscardLoss, File, GitCommand, LineCounts, MergeStrategy,
+    CommitChanges, Credential, DiscardLoss, File, GitCommand, IgnoreIn, LineCounts, MergeStrategy,
     Resolution, Stop, undo,
 };
 #[cfg(feature = "reviews")]
@@ -231,6 +231,13 @@ pub enum Change {
     ToggleStaged(Vec<File>),
     /// Stages every change, answered by `Event::StagedAll`.
     StageAll,
+    /// Has git ignore the file or directory at `path`, taking it out of the index first if
+    /// `untrack`, answered by `Event::FileWritten`.
+    Ignore {
+        path: BString,
+        untrack: bool,
+        ignore_in: IgnoreIn,
+    },
     /// Does `op` unless it would lose more than is `accepted`, answered by `Event::Discarded`,
     /// after `Event::Started` if it went ahead.
     Discard {
@@ -312,6 +319,10 @@ impl Change {
             Self::Stage(_) | Self::StageEntities { .. } => "Apply patch",
             Self::ToggleStaged(_) => "Stage or unstage files",
             Self::StageAll => "Stage all files",
+            Self::Ignore { ignore_in, .. } => match ignore_in {
+                IgnoreIn::Gitignore => "Ignore file",
+                IgnoreIn::Exclude => "Exclude file",
+            },
             Self::Discard { op, .. } => op.action(),
             Self::Branch(op) | Self::Checkout(Checkout { op, .. }) => match op {
                 BranchOp::Checkout(_)
@@ -509,7 +520,7 @@ pub enum Event {
         path: String,
         result: Result<String, String>,
     },
-    /// A `Change::WriteFile` finished, or why it couldn't be written.
+    /// A `Change::WriteFile` or `Change::Ignore` finished, or why it couldn't be written.
     FileWritten(Result<(), String>),
     /// A `Change::MergeFile` or `Change::ResolveConflict` finished, or why it failed.
     ConflictResolved(Result<(), String>),

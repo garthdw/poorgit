@@ -184,6 +184,7 @@ pub use rebase::{
 };
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
+pub use staging::IgnoreIn;
 pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip, Stopper,
 };

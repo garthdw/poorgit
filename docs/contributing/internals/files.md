@@ -32,6 +32,13 @@ The panel's list may be out of date, so the status of the files shown is read ag
 
 `FileTree::set_status_filter` shows only the staged, unstaged, tracked, untracked or conflicted files, as lazygit's display filters. [Conflicts](conflicts.md#only-the-conflicted-files) set the last themselves, unless another is set. A file that is staged but not committed yet counts as tracked, as in lazygit. Where `status.showUntrackedFiles` is `no`, the untracked filter shows nothing, while lazygit's lists them for it.
 
+## Ignoring files
+
+`Repo::ignore` adds a file or directory to the root `.gitignore`, or to `info/exclude`, as lazygit's `i`. Unlike lazygit:
+
+- The pattern is anchored to the root, and what git takes for a wildcard in it is escaped, so that it ignores nothing else.
+- A tracked file is taken out of the index first, with `git rm --cached`. That is refused where the staged version is neither what is on disk nor in `HEAD`, as it would be lost.
+
 ## Editing and opening
 
 `e` opens the selected files in the editor (`os.edit`, [Configuration](../../configuration.md)), leaving out directories. As in lazygit, a deleted file opens too, for the editor to make anew; a commit's files ([commit-files.md](commit-files.md)) open only if they exist.
