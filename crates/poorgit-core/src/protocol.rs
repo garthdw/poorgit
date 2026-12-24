@@ -414,6 +414,9 @@ impl Cancelled {
     }
 }
 
+/// How a session tells its frontend something, from whichever thread it happens on.
+pub(crate) type OnEvent = dyn Fn(Event) + Send + Sync;
+
 /// What a session tells its frontend.
 #[derive(Debug)]
 pub enum Event {

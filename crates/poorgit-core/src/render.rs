@@ -3,23 +3,25 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "consumers")]
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::Duration;
 
 #[cfg(feature = "consumers")]
 use anyhow::Context as _;
 use anyhow::Result;
 use poorgit_config as config;
 use poorgit_filetree::parents;
-use poorgit_git::Commands;
 use poorgit_git::bstr::{BStr, BString};
-use poorgit_git::{DiffOptions, DiffSide, File, IndexCopy, LineCounts, OrderFile};
+use poorgit_git::{Commands, DiffOptions, DiffSide, File, IndexCopy, LineCounts, OrderFile, Repo};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::{
     Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
 };
-use poorgit_renderer::{Render, Update, Values, diff_options};
+use poorgit_renderer::{Render, Update, Values, diff_options, file_order};
+use tokio::runtime::Handle;
 
-use crate::{Command, DiffRange, error_text};
+use crate::protocol::{Command, Event, OnEvent};
+use crate::{DiffRange, error_text, lock};
 
 /// What a diff is of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,7 +235,7 @@ impl ConsumersRequest {
 
 /// The active renders, keyed by the frontend's pane/slot identifier.
 #[derive(Default)]
-pub(crate) struct Renders {
+struct Renders {
     slots: HashMap<usize, RenderSlot>,
 }
 
@@ -246,7 +248,7 @@ struct RenderSlot {
 }
 
 /// A render, and the files its git command reads, if any, which go once it stops.
-pub(crate) struct Running {
+struct Running {
     render: Render,
     _index: Option<IndexCopy>,
     _order: Option<Arc<OrderFile>>,
@@ -254,7 +256,7 @@ pub(crate) struct Running {
 
 impl Renders {
     /// Cancels any render in `slot` and returns its new generation.
-    pub(crate) fn begin(&mut self, slot: usize) -> u64 {
+    fn begin(&mut self, slot: usize) -> u64 {
         let entry = self.slots.entry(slot).or_default();
         entry.generation += 1;
         entry.current = None;
@@ -262,12 +264,12 @@ impl Renders {
     }
 
     /// Whether no newer render has started in `slot` since `generation`, nor was it stopped.
-    pub(crate) fn is_current(&self, slot: usize, generation: u64) -> bool {
+    fn is_current(&self, slot: usize, generation: u64) -> bool {
         (self.slots.get(&slot)).is_some_and(|entry| entry.generation == generation)
     }
 
     /// Stores `render` in `slot` if no newer render has started since `generation`.
-    pub(crate) fn install(&mut self, slot: usize, generation: u64, render: Running) {
+    fn install(&mut self, slot: usize, generation: u64, render: Running) {
         let entry = self.slots.entry(slot).or_default();
         if entry.generation == generation {
             entry.current = Some(render);
@@ -275,7 +277,7 @@ impl Renders {
     }
 
     /// Asks the render in `slot`, if any, to read at least `rows` rows.
-    pub(crate) fn read_until(&self, slot: usize, rows: usize) {
+    fn read_until(&self, slot: usize, rows: usize) {
         if let Some(render) = self
             .slots
             .get(&slot)
@@ -286,7 +288,7 @@ impl Renders {
     }
 
     /// Stops any render in `slot`.
-    pub(crate) fn stop(&mut self, slot: usize) {
+    fn stop(&mut self, slot: usize) {
         let entry = self.slots.entry(slot).or_default();
         entry.generation += 1;
         entry.current = None;
@@ -294,14 +296,14 @@ impl Renders {
 }
 
 /// The files that change between two commits.
-pub(crate) struct Changed {
-    pub files: Vec<File>,
+struct Changed {
+    files: Vec<File>,
     /// How many lines change in the generated ones, by path, `None` for a binary one.
-    pub generated: FileLineCounts,
+    generated: FileLineCounts,
 }
 
 /// The diff without its generated files.
-pub(crate) struct Hidden {
+struct Hidden {
     /// Names those left out, as terminal output.
     notice: String,
     /// What there is besides them.
@@ -311,7 +313,7 @@ pub(crate) struct Hidden {
 impl Hidden {
     /// What to show for `request`, a diff of files `changed`, or `None` if none of those is
     /// generated.
-    pub(crate) fn of(request: &DiffRequest, hint: &str, changed: &Changed) -> Option<Self> {
+    fn of(request: &DiffRequest, hint: &str, changed: &Changed) -> Option<Self> {
         let is_shown = |file: &&File| {
             request.paths.is_empty()
                 || (file.paths()).any(|path| request.paths.iter().any(|shown| is_in(path, shown)))
@@ -360,17 +362,17 @@ fn is_in(path: &BStr, of: &BString) -> bool {
 }
 
 /// What a render is to show.
-pub(crate) struct Wanted<'a> {
-    pub request: &'a DiffRequest,
+struct Wanted<'a> {
+    request: &'a DiffRequest,
     /// The paths of its files in the order to show them, any others after them.
-    pub order: Option<&'a [String]>,
-    pub hidden: Option<Hidden>,
-    pub rows: usize,
+    order: Option<&'a [String]>,
+    hidden: Option<Hidden>,
+    rows: usize,
 }
 
 /// Starts rendering what is `wanted`, falling back to git's own diff if a configured renderer fails to
 /// start, reporting that fallback through `on_notice`.
-pub(crate) fn start_render(
+fn start_render(
     commands: &Commands,
     git: &config::Git,
     values: &Values,
@@ -469,6 +471,304 @@ pub(crate) fn start_render(
             start(command(None)?, None)
         }
         result => result,
+    }
+}
+
+/// The order to read files in, or why there is none, once whoever asked for it first has found it.
+type Order = Arc<OnceLock<Result<Vec<String>, String>>>;
+
+/// How long a diff waits for the order of its files, so that most show in it from the start.
+const ORDER_WAIT: Duration = Duration::from_millis(300);
+
+/// A `Command::Render`, and which of its slot's it is.
+struct RenderJob {
+    slot: usize,
+    generation: u64,
+    git: Arc<config::Git>,
+    id: u32,
+    request: DiffRequest,
+    rows_wanted: usize,
+}
+
+/// How a session's diffs look, whatever each is of.
+pub(crate) struct DiffLook {
+    pub background: config::Background,
+    pub tab_width: u16,
+    pub wrap_diffs: bool,
+}
+
+/// The diffs a session renders, and what it has read of their files.
+pub(crate) struct Diffs {
+    commands: Commands,
+    /// One that isn't held across commands, which a diff can't wait for.
+    repo: Arc<Mutex<Repo>>,
+    look: DiffLook,
+    renders: Mutex<Renders>,
+    orders: Mutex<HashMap<DiffRange, Order>>,
+    /// The files of the range rendered last, for the renders of each that follow.
+    changed: Mutex<Option<(DiffRange, Arc<Changed>)>>,
+    /// The latest order of the uncommitted changes.
+    uncommitted_order: Mutex<Option<Vec<String>>>,
+    on_event: Arc<OnEvent>,
+    runtime: Handle,
+}
+
+impl Diffs {
+    /// Renders on the tokio runtime this is called on.
+    pub(crate) fn new(
+        commands: Commands,
+        repo: Arc<Mutex<Repo>>,
+        look: DiffLook,
+        on_event: Arc<OnEvent>,
+    ) -> Self {
+        Self {
+            commands,
+            repo,
+            look,
+            renders: Mutex::default(),
+            orders: Mutex::default(),
+            changed: Mutex::default(),
+            uncommitted_order: Mutex::default(),
+            on_event,
+            runtime: Handle::current(),
+        }
+    }
+
+    /// Renders `request` in `slot`, in place of what it renders now.
+    pub(crate) fn render(
+        self: &Arc<Self>,
+        git: Arc<config::Git>,
+        slot: usize,
+        id: u32,
+        request: DiffRequest,
+        rows_wanted: usize,
+    ) {
+        let job = RenderJob {
+            slot,
+            generation: lock(&self.renders).begin(slot),
+            git,
+            id,
+            request,
+            rows_wanted,
+        };
+        let diffs = self.clone();
+        match job.request.source.range().filter(|_| job.request.in_order) {
+            // A thread of its own, unlike tokio's blocking pool, which quitting would wait for:
+            // the order can take long.
+            Some(range) => {
+                std::thread::spawn(move || diffs.start_in_order(&job, range));
+            }
+            None => {
+                self.runtime.spawn_blocking(move || {
+                    let order = (job.request.in_order)
+                        .then(|| lock(&diffs.uncommitted_order).clone())
+                        .flatten();
+                    diffs.start(&job, order.as_deref());
+                });
+            }
+        }
+    }
+
+    /// Asks the render in `slot`, if any, to read at least `rows` rows.
+    pub(crate) fn read_until(&self, slot: usize, rows: usize) {
+        lock(&self.renders).read_until(slot, rows);
+    }
+
+    /// Stops any render in `slot`.
+    pub(crate) fn stop(&self, slot: usize) {
+        lock(&self.renders).stop(slot);
+    }
+
+    /// Starts `job`, with its files in `order` or else by path, unless a newer one took its place.
+    fn start(&self, job: &RenderJob, order: Option<&[String]>) {
+        let &RenderJob {
+            slot,
+            generation,
+            ref git,
+            id,
+            ref request,
+            rows_wanted,
+        } = job;
+        if !lock(&self.renders).is_current(slot, generation) {
+            return;
+        }
+        let values = Values {
+            width: request.columns,
+            height: request.rows,
+            tab_width: self.look.tab_width,
+            wrap: request.wraps(self.look.wrap_diffs),
+            background: self.look.background,
+            diff_context: request.context,
+        };
+        let on_update = {
+            // Weak, for a session that was dropped to tell nothing more.
+            let on_event = Arc::downgrade(&self.on_event);
+            let request = request.clone();
+            move |update| {
+                let Some(on_event) = on_event.upgrade() else {
+                    return;
+                };
+                on_event(Event::Rendered {
+                    slot,
+                    id,
+                    request: request.clone(),
+                    update,
+                });
+            }
+        };
+        let hidden = self.hidden_in(git, request).unwrap_or_else(|error| {
+            (self.on_event)(Event::RenderNotice(error_text(error)));
+            None
+        });
+        let wanted = Wanted {
+            request,
+            order,
+            hidden,
+            rows: rows_wanted,
+        };
+        let on_notice = |notice| (self.on_event)(Event::RenderNotice(notice));
+        match start_render(&self.commands, git, &values, &wanted, on_update, on_notice) {
+            Ok(render) => lock(&self.renders).install(slot, generation, render),
+            Err(error) => (self.on_event)(Event::Rendered {
+                slot,
+                id,
+                request: request.clone(),
+                update: Err(error_text(error)),
+            }),
+        }
+    }
+
+    /// The generated files to leave out of the diff `request` is for, if any.
+    fn hidden_in(&self, git: &config::Git, request: &DiffRequest) -> Result<Option<Hidden>> {
+        let Some((hint, range)) = (request.hides_generated.as_ref()).zip(request.source.range())
+        else {
+            return Ok(None);
+        };
+        Ok(Hidden::of(request, hint, &*self.changed_in(git, range)?))
+    }
+
+    /// The files of `range`, read again only where the last ones were of another.
+    fn changed_in(&self, git: &config::Git, range: DiffRange) -> Result<Arc<Changed>> {
+        let known = lock(&self.changed).clone();
+        Ok(match known.filter(|(of, _)| *of == range) {
+            Some((_, changed)) => changed,
+            None => {
+                let changed = Arc::new(self.changed_between(git, &range)?);
+                *lock(&self.changed) = Some((range, changed.clone()));
+                changed
+            }
+        })
+    }
+
+    /// How many lines `diff` changes in each file that it doesn't leave out.
+    pub(crate) fn count_lines(
+        &self,
+        repo: &Repo,
+        git: &config::Git,
+        diff: &CountedDiff,
+    ) -> Result<FileLineCounts> {
+        let (from, to) = &diff.range;
+        let from = from.clone().unwrap_or_else(|| repo.empty_tree());
+        let threshold = git.rename_similarity_threshold;
+        let mut counts =
+            repo.line_counts_between(&from, to, &[], threshold, diff.ignore_whitespace)?;
+        if diff.hides_generated {
+            let changed = self.changed_in(git, diff.range.clone())?;
+            for file in changed.files.iter().filter(|file| file.is_generated) {
+                counts.remove(&file.path);
+            }
+        }
+        Ok(counts)
+    }
+
+    fn changed_between(&self, git: &config::Git, (from, to): &DiffRange) -> Result<Changed> {
+        let threshold = git.rename_similarity_threshold;
+        let repo = lock(&self.repo).clone();
+        let mut files = repo.changes_between(from.as_deref(), to, threshold)?.files;
+        repo.mark_generated(to, &mut files)?;
+        let generated: Vec<_> = (files.iter())
+            .filter(|file| file.is_generated)
+            .flat_map(File::paths)
+            .collect();
+        let generated = if generated.is_empty() {
+            BTreeMap::new()
+        } else {
+            let from = from.clone().unwrap_or_else(|| repo.empty_tree());
+            repo.line_counts_between(&from, to, &generated, threshold, false)?
+        };
+        Ok(Changed { files, generated })
+    }
+
+    /// Starts `job` with its files in the order of `range`, or by path if that takes longer than
+    /// `ORDER_WAIT`, and then tells the frontend once it is known.
+    fn start_in_order(self: &Arc<Self>, job: &RenderJob, range: DiffRange) {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn({
+            let (diffs, git) = (self.clone(), job.git.clone());
+            // The receiver waits for it, however long it takes.
+            move || sender.send(diffs.order_between(&git, &range)).ok()
+        });
+        let in_time = receiver.recv_timeout(ORDER_WAIT).ok();
+        let is_late = in_time.is_none();
+        if is_late {
+            self.start(job, None);
+        }
+        let Some(order) = in_time.or_else(|| receiver.recv().ok()) else {
+            return;
+        };
+        if !lock(&self.renders).is_current(job.slot, job.generation) {
+            return;
+        }
+        match order {
+            Ok(_) if is_late => (self.on_event)(Event::OrderReady {
+                slot: job.slot,
+                id: job.id,
+            }),
+            Ok(order) => self.start(job, Some(&order)),
+            Err(error) => {
+                (self.on_event)(Event::RenderNotice(error));
+                if !is_late {
+                    self.start(job, None);
+                }
+            }
+        }
+    }
+
+    /// The order to read the files that change over `range` in. The list of them and their diff can
+    /// both ask for it at once, and share an answer. One that failed is worked out again when it is
+    /// next asked for.
+    pub(crate) fn order_between(
+        &self,
+        git: &config::Git,
+        range: &DiffRange,
+    ) -> Result<Vec<String>, String> {
+        let order = lock(&self.orders).entry(range.clone()).or_default().clone();
+        let paths = order.get_or_init(|| {
+            let (from, to) = range;
+            let start = (from.clone()).unwrap_or_else(|| lock(&self.repo).empty_tree());
+            self.order_files(git, &start, Some(to)).map_err(error_text)
+        });
+        if paths.is_err() {
+            let mut orders = lock(&self.orders);
+            if (orders.get(range)).is_some_and(|known| Arc::ptr_eq(known, &order)) {
+                orders.remove(range);
+            }
+        }
+        paths.clone()
+    }
+
+    /// The order to read the uncommitted changes in, against `head`, which their diffs then have.
+    pub(crate) fn order_uncommitted(&self, git: &config::Git, head: &str) -> Result<Vec<String>> {
+        let paths = self.order_files(git, head, None)?;
+        *lock(&self.uncommitted_order) = Some(paths.clone());
+        Ok(paths)
+    }
+
+    fn order_files(&self, git: &config::Git, from: &str, to: Option<&str>) -> Result<Vec<String>> {
+        let renderer = git
+            .file_orderer()
+            .ok_or_else(|| anyhow::anyhow!("No diff renderer has a fileOrderCommand"))?;
+        file_order(renderer, self.commands.workdir(), from, to)
     }
 }
 
