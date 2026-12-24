@@ -8,9 +8,7 @@ use poorgit_filetree::Layout;
 use poorgit_git::{CommitStatus, File};
 
 use super::committing::rebase_command;
-use super::{
-    Action, App, LogMove, Mode, Move, NO_BRANCH_CHECKED_OUT, NO_COMMENTS, NO_PULL_REQUEST, View,
-};
+use super::{Action, App, Mode, Move, NO_BRANCH_CHECKED_OUT, NO_COMMENTS, NO_PULL_REQUEST, View};
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
@@ -102,7 +100,8 @@ impl App {
     /// them.
     fn focused_keys(&self) -> Vec<ViewKey<'_>> {
         let mut focused = if self.command_log.focused {
-            self.command_log_keys()
+            let universal = &self.config.keybinding.universal;
+            vec![(&universal.return_, Action::LeaveCommandLog, None)]
         } else if !self.main_focused {
             self.view_keys(self.view(self.focused))
         } else if let Some(tab) = self.review_page() {
@@ -117,22 +116,6 @@ impl App {
         };
         focused.retain(|(_, action, _)| self.offers(*action));
         focused
-    }
-
-    fn command_log_keys(&self) -> Vec<ViewKey<'_>> {
-        let universal = &self.config.keybinding.universal;
-        [
-            (&universal.prev_item, LogMove::Up),
-            (&universal.next_item, LogMove::Down),
-            (&universal.prev_page, LogMove::PageUp),
-            (&universal.next_page, LogMove::PageDown),
-            (&universal.goto_top, LogMove::Top),
-            (&universal.goto_bottom, LogMove::Bottom),
-        ]
-        .map(|(binding, to)| (binding, Action::ScrollCommandLog(to), None))
-        .into_iter()
-        .chain([(&universal.return_, Action::LeaveCommandLog, None)])
-        .collect()
     }
 
     /// Whether the key of `action` is for it: with a rebase or merge under way, the one that merges

@@ -829,15 +829,8 @@ impl App {
     }
 
     pub(super) fn scroll_review_page(&mut self, action: Action) -> Vec<Effect> {
-        let page = self.page(PaneId::Main);
-        let scroll = match action {
-            Action::PrevItem => Scroll::Up(1),
-            Action::NextItem => Scroll::Down(1),
-            Action::Select(Move::PrevPage) => Scroll::Up(page),
-            Action::Select(Move::NextPage) => Scroll::Down(page),
-            Action::Select(Move::Top) => Scroll::Up(usize::MAX),
-            Action::Select(Move::Bottom) => Scroll::Down(usize::MAX),
-            _ => return vec![],
+        let Some(scroll) = action.scroll(self.page(PaneId::Main)) else {
+            return vec![];
         };
         self.scroll(PaneId::Main, scroll)
     }

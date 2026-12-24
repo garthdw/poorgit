@@ -1514,6 +1514,8 @@ fn hides_and_focuses_the_command_log_from_its_menu() {
         last - 1,
         "scrolled up a row"
     );
+    key(&mut app, "<");
+    assert_eq!(app.command_log.offset(height), 0, "scrolled to the top");
     key(&mut app, "<esc>");
     assert!(!app.command_log.focused);
     assert_eq!(

@@ -247,7 +247,6 @@ pub enum Action {
     /// The changes that are running and queued, to cancel one.
     QueueMenu,
     /// A move through the focused command log.
-    ScrollCommandLog(LogMove),
     LeaveCommandLog,
     Reword,
     RewordInEditor,
@@ -321,7 +320,6 @@ impl Action {
                 | Action::NextItem
                 | Action::ScrollLeft
                 | Action::ScrollRight
-                | Action::ScrollCommandLog(_)
                 | Action::Select(
                     Move::PrevPage
                         | Move::NextPage
@@ -334,6 +332,19 @@ impl Action {
         )
     }
 
+    /// How it scrolls a view `page` rows tall that has nothing to select, if it moves.
+    fn scroll(self, page: usize) -> Option<Scroll> {
+        Some(match self {
+            Action::PrevItem => Scroll::Up(1),
+            Action::NextItem => Scroll::Down(1),
+            Action::Select(Move::PrevPage) => Scroll::Up(page),
+            Action::Select(Move::NextPage) => Scroll::Down(page),
+            Action::Select(Move::Top) => Scroll::Up(usize::MAX),
+            Action::Select(Move::Bottom) => Scroll::Down(usize::MAX),
+            _ => return None,
+        })
+    }
+
     /// lazygit's description of the binding, which the keybindings menu lists it as; `None`
     /// where lazygit gives none, which leaves it out.
     fn description(self) -> Option<&'static str> {
@@ -343,8 +354,7 @@ impl Action {
             | Action::PrevBlock
             | Action::NextBlock
             | Action::JumpToBlock(_)
-            | Action::Select(Move::Match(_))
-            | Action::ScrollCommandLog(LogMove::Up | LogMove::Down) => return None,
+            | Action::Select(Move::Match(_)) => return None,
             Action::CommitChanges => "Commit",
             Action::CommitWithoutHooks => "Commit changes without pre-commit hook",
             Action::AmendLastCommit => "Amend last commit",
@@ -374,16 +384,10 @@ impl Action {
             Action::Select(Move::ToggleRange) => "Toggle range select",
             Action::Select(Move::ExtendUp) => "Range select up",
             Action::Select(Move::ExtendDown) => "Range select down",
-            Action::Select(Move::PrevPage) | Action::ScrollCommandLog(LogMove::PageUp) => {
-                "Previous page"
-            }
-            Action::Select(Move::NextPage) | Action::ScrollCommandLog(LogMove::PageDown) => {
-                "Next page"
-            }
-            Action::Select(Move::Top) | Action::ScrollCommandLog(LogMove::Top) => "Scroll to top",
-            Action::Select(Move::Bottom) | Action::ScrollCommandLog(LogMove::Bottom) => {
-                "Scroll to bottom"
-            }
+            Action::Select(Move::PrevPage) => "Previous page",
+            Action::Select(Move::NextPage) => "Next page",
+            Action::Select(Move::Top) => "Scroll to top",
+            Action::Select(Move::Bottom) => "Scroll to bottom",
             Action::ScrollUpMain => "Scroll up main window",
             Action::ScrollDownMain => "Scroll down main window",
             Action::ScrollLeft => "Scroll left",
@@ -494,17 +498,6 @@ impl Action {
             Action::KeybindingsMenu => "Open keybindings menu",
         })
     }
-}
-
-/// A move through the focused command log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogMove {
-    Up,
-    Down,
-    PageUp,
-    PageDown,
-    Top,
-    Bottom,
 }
 
 /// A move of the selection in the focused diff pane.
@@ -1593,6 +1586,13 @@ impl App {
         if resolves && self.open_unmarked_menu() {
             return vec![];
         }
+        if self.command_log.focused {
+            let height = usize::from(self.command_log_height());
+            if let Some(scroll) = action.scroll(height) {
+                self.command_log.scroll(scroll, height);
+                return vec![];
+            }
+        }
         match action {
             Action::Quit => return self.leave(Leaving::Quit),
             Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
@@ -1765,7 +1765,6 @@ impl App {
             Action::QuickStartRebase => return self.quick_start_rebase(),
             Action::QueueMenu => return self.open_queue_menu(),
             Action::CommandLogMenu => self.open_command_log_menu(),
-            Action::ScrollCommandLog(to) => self.scroll_command_log(to),
             Action::LeaveCommandLog => self.leave_command_log(),
             Action::RebaseOptions => return self.open_rebase_options(),
             Action::Undo | Action::Redo => return self.confirm_undo(action == Action::Redo),
@@ -2200,19 +2199,6 @@ impl App {
             self.screen_mode.previous()
         };
         self.relaid_out()
-    }
-
-    fn scroll_command_log(&mut self, to: LogMove) {
-        let height = usize::from(self.command_log_height());
-        let scroll = match to {
-            LogMove::Up => Scroll::Up(1),
-            LogMove::Down => Scroll::Down(1),
-            LogMove::PageUp => Scroll::Up(height),
-            LogMove::PageDown => Scroll::Down(height),
-            LogMove::Top => Scroll::Up(usize::MAX),
-            LogMove::Bottom => Scroll::Down(usize::MAX),
-        };
-        self.command_log.scroll(scroll, height);
     }
 }
 
