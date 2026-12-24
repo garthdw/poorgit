@@ -13,6 +13,7 @@ use poorgit_git::{
 
 use super::changes::{discard_status, stash_status};
 use super::committing::{is_conflicts_menu, menu_key};
+use super::keys::ViewKey;
 use super::{Action, App, Effect, Going, MergeKey, OpenOn, Opening, View, tree_options};
 use crate::layout::Panel;
 use crate::list::{ListState, StashEntry, rebuild_tree_in_view};
@@ -819,6 +820,127 @@ impl App {
                 vec![]
             }
         }
+    }
+
+    pub(super) fn files_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        let mut view_keys = vec![
+            (&universal.select, Action::ToggleStaged, Some("Stage")),
+            (&keys.files.toggle_staged_all, Action::ToggleStagedAll, None),
+        ];
+        view_keys.extend(self.commit_keys());
+        view_keys.extend([
+            (&universal.edit, Action::EditFiles, Some("Edit")),
+            (
+                &keys.files.stash_all_changes,
+                Action::Stash(StashKind::Tracked),
+                Some("Stash"),
+            ),
+            (&keys.files.view_stash_options, Action::StashOptions, None),
+            (&universal.remove, Action::DiscardChanges, Some("Discard")),
+            (
+                &keys.commits.view_reset_options,
+                Action::ResetToUpstream,
+                None,
+            ),
+            (
+                &keys.files.view_reset_options,
+                Action::ResetOptions,
+                Some("Reset"),
+            ),
+            (
+                &keys.files.open_merge_options,
+                Action::MergeOptions,
+                Some("View merge conflict options"),
+            ),
+            (&universal.open_file, Action::OpenFile, None),
+            (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
+            (&keys.files.collapse_all, Action::CollapseAll, None),
+            (&keys.files.expand_all, Action::ExpandAll, None),
+            (&universal.go_into, Action::ToggleDirectory, None),
+            (&keys.files.fetch, Action::Fetch, None),
+        ]);
+        view_keys
+    }
+
+    pub(super) fn worktrees_keys(&self) -> Vec<ViewKey<'_>> {
+        let universal = &self.config.keybinding.universal;
+        vec![
+            (&universal.new, Action::NewWorktree, Some("New worktree")),
+            (&universal.select, Action::SwitchWorktree, Some("Switch")),
+            (&universal.remove, Action::RemoveWorktree, Some("Remove")),
+            (&universal.go_into, Action::SwitchWorktree, None),
+        ]
+    }
+
+    pub(super) fn stash_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (&universal.select, Action::StashApply, Some("Apply")),
+            (&keys.stash.pop_stash, Action::StashPop, Some("Pop")),
+            (&universal.remove, Action::StashDrop, Some("Drop")),
+            (&keys.stash.rename_stash, Action::StashRename, None),
+            (&universal.go_into, Action::OpenCommitFiles, None),
+        ]
+    }
+
+    /// The keys committing the staged changes take, the first named in the options bar.
+    pub(super) fn commit_keys(&self) -> [ViewKey<'_>; 4] {
+        let keys = &self.config.keybinding.files;
+        [
+            (&keys.commit_changes, Action::CommitChanges, Some("Commit")),
+            (
+                &keys.commit_changes_without_hook,
+                Action::CommitWithoutHooks,
+                None,
+            ),
+            (&keys.amend_last_commit, Action::AmendLastCommit, None),
+            (
+                &keys.commit_changes_with_editor,
+                Action::CommitInEditor,
+                None,
+            ),
+        ]
+    }
+
+    pub(super) fn merge_keys(&self) -> [ViewKey<'_>; 10] {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        [
+            (&universal.select, MergeKey::PickHunk, Some("Pick hunk")),
+            (
+                &keys.main.pick_both_hunks,
+                MergeKey::PickBoth,
+                Some("Pick both hunks"),
+            ),
+            (
+                &universal.prev_item,
+                MergeKey::PrevHunk,
+                Some("Previous hunk"),
+            ),
+            (&universal.next_item, MergeKey::NextHunk, Some("Next hunk")),
+            (
+                &keys.main.prev_hunk,
+                MergeKey::PrevConflict,
+                Some("Previous conflict"),
+            ),
+            (
+                &keys.main.next_hunk,
+                MergeKey::NextConflict,
+                Some("Next conflict"),
+            ),
+            (&universal.undo, MergeKey::Undo, Some("Undo")),
+            (&universal.edit, MergeKey::Edit, Some("Edit file")),
+            (&universal.open_file, MergeKey::OpenFile, None),
+            (
+                &keys.files.open_merge_options,
+                MergeKey::Options,
+                Some("View merge conflict options"),
+            ),
+        ]
+        .map(|(binding, key, hint)| (binding, Action::Merge(key), hint))
     }
 }
 

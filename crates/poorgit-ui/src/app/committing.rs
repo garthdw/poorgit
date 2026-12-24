@@ -16,6 +16,7 @@ use poorgit_git::{
 use ratatui::layout::Position;
 
 use super::changes::{commit_status, in_footer, rebase_status};
+use super::keys::ViewKey;
 use super::patching::FilesFor;
 use super::{
     Action, App, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, Effect,
@@ -1312,6 +1313,125 @@ impl App {
                 self.alert(error);
             }
         }
+    }
+
+    pub(super) fn commits_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        let mut view_keys = vec![
+            (
+                &keys.commits.squash_down,
+                Action::SquashDown,
+                Some("Squash"),
+            ),
+            (
+                &keys.commits.mark_commit_as_fixup,
+                Action::Fixup,
+                Some("Fixup"),
+            ),
+            (&keys.commits.rename_commit, Action::Reword, Some("Reword")),
+            (&universal.remove, Action::DropCommit, Some("Drop")),
+            (&universal.edit, Action::EditCommit, Some("Edit")),
+            (
+                &keys.commits.amend_to_commit,
+                Action::AmendTo,
+                Some("Amend"),
+            ),
+            (&universal.go_into, Action::OpenCommitFiles, None),
+            (&keys.commits.tag_commit, Action::TagCommit, None),
+            (
+                &keys.commits.open_pull_request_in_browser,
+                Action::OpenPullRequest,
+                None,
+            ),
+            (
+                &keys.commits.rename_commit_with_editor,
+                Action::RewordInEditor,
+                None,
+            ),
+            (
+                &keys.commits.set_fixup_message,
+                Action::SetFixupMessage,
+                None,
+            ),
+            (
+                &keys.commits.create_fixup_commit,
+                Action::CreateFixupCommit,
+                None,
+            ),
+            (
+                &keys.commits.squash_above_commits,
+                Action::SquashAbove,
+                None,
+            ),
+            (&keys.commits.move_down_commit, Action::MoveCommitDown, None),
+            (&keys.commits.move_up_commit, Action::MoveCommitUp, None),
+            (
+                &keys.commits.start_interactive_rebase,
+                Action::QuickStartRebase,
+                None,
+            ),
+            (
+                &keys.commits.mark_commit_as_base_for_rebase,
+                Action::MarkRebaseBase,
+                None,
+            ),
+            (
+                &keys.commits.view_reset_options,
+                Action::ResetToSelected,
+                Some("Reset"),
+            ),
+            (
+                &keys.commits.cherry_pick_copy,
+                Action::CopyCommits,
+                Some("Copy (cherry-pick)"),
+            ),
+            (&keys.commits.paste_commits, Action::PasteCommits, None),
+            (&keys.commits.revert_commit, Action::RevertCommits, None),
+            (
+                &keys.commits.reset_commit_author,
+                Action::AmendAttribute,
+                None,
+            ),
+            (
+                &keys.commits.reset_cherry_pick,
+                Action::ResetCopiedCommits,
+                None,
+            ),
+        ];
+        // As lazygit, the key picks a todo while rebasing, and pulls otherwise.
+        if self.operation.is_some() {
+            view_keys.push((&keys.commits.pick_commit, Action::PickCommit, None));
+        }
+        view_keys
+    }
+
+    pub(super) fn reflog_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (
+                &universal.select,
+                Action::CheckoutReflogCommit,
+                Some("Checkout"),
+            ),
+            (&universal.go_into, Action::OpenCommitFiles, None),
+            (
+                &keys.commits.view_reset_options,
+                Action::ResetToSelected,
+                Some("Reset"),
+            ),
+            (
+                &keys.commits.cherry_pick_copy,
+                Action::CopyCommits,
+                Some("Copy (cherry-pick)"),
+            ),
+            (
+                &keys.commits.reset_cherry_pick,
+                Action::ResetCopiedCommits,
+                None,
+            ),
+        ]
     }
 }
 

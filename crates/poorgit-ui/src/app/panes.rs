@@ -18,6 +18,7 @@ use poorgit_hosting::pull_request::Reviewable;
 use poorgit_renderer::{Consumers, Update};
 use ratatui::layout::{Direction, Rect};
 
+use super::keys::ViewKey;
 use super::{
     Action, App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY, SENDING_COMMENT,
     STILL_READING, View,
@@ -1430,6 +1431,167 @@ impl App {
             }
         };
         vec![self.toast(toast, status::Kind::Toast)]
+    }
+
+    /// The keys of a focused diff pane.
+    pub(super) fn pane_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        let pane = self.pane(self.focused_pane);
+        let selects = pane.selection.is_some();
+        let of_files = self.diffs_files();
+        let of_patch = self.patch_source(PaneId::Main).is_some();
+        let of_commits = self.shows_commit_diff();
+        let has_entities = selection::has_entities(&pane.select_rows());
+        let has_consumers = has_entities
+            && (pane.shown.as_ref())
+                .and_then(|shown| shown.diff.request.renderer)
+                .and_then(|renderer| self.config.git.diff_renderers.get(renderer))
+                .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty());
+        let named = |action, is_named: bool| is_named.then(|| self.describe(action)).flatten();
+
+        let mut pane_keys = vec![(
+            &universal.toggle_panel,
+            Action::TogglePanel,
+            (self.shows(PaneId::Secondary)).then_some("Switch diff pane"),
+        )];
+        if self.is_reviewing() {
+            pane_keys.push((
+                &universal.go_into,
+                Action::ReadComments,
+                selects.then_some("Read comments"),
+            ));
+            if self.view(self.focused) == View::ReviewFiles {
+                pane_keys.push((
+                    &universal.select,
+                    Action::ToggleFileViewed,
+                    Some("Toggle viewed"),
+                ));
+            }
+            pane_keys.extend([
+                (
+                    &keys.main.comment,
+                    Action::Comment,
+                    selects.then_some("Comment"),
+                ),
+                (
+                    &universal.remove,
+                    Action::DeleteComment,
+                    selects.then_some("Delete comment"),
+                ),
+            ]);
+        }
+        pane_keys.push((
+            &keys.main.toggle_select_hunk,
+            Action::Select(Move::ToggleHunk),
+            self.select_mode_hint(),
+        ));
+        if self.is_reviewing() {
+            pane_keys.extend([
+                (
+                    &keys.branches.submit_review,
+                    Action::SubmitReview,
+                    selects.then_some("Submit review"),
+                ),
+                (
+                    &keys.branches.merge_pull_request,
+                    Action::MergePullRequest,
+                    None,
+                ),
+            ]);
+        }
+        if self.view(self.focused) != View::ReviewFiles {
+            pane_keys.push((
+                &universal.select,
+                Action::Stage,
+                named(Action::Stage, of_files || of_patch),
+            ));
+        }
+        if of_files || of_patch || of_commits {
+            // In the staged pane it does what staging's key does.
+            let discards = self.focused_pane == PaneId::Main;
+            pane_keys.push((
+                &universal.remove,
+                Action::DiscardLines,
+                named(Action::DiscardLines, discards),
+            ));
+        }
+        pane_keys.extend([
+            (
+                &keys.main.stage_entity,
+                Action::StageEntity,
+                named(Action::StageEntity, of_files && has_entities),
+            ),
+            (
+                &keys.main.stage_change_unit,
+                Action::StageChangeUnit,
+                named(Action::StageChangeUnit, of_files && has_entities),
+            ),
+            (
+                &keys.main.show_consumers,
+                Action::ShowConsumers,
+                has_consumers.then_some("Show consumers"),
+            ),
+        ]);
+        if !self.is_reviewing() {
+            pane_keys.push((
+                &keys.main.comment,
+                Action::Comment,
+                Some("Comment to agent"),
+            ));
+        }
+        pane_keys.push((&universal.edit, Action::EditLine, None));
+        pane_keys.extend(
+            [
+                (&keys.main.prev_hunk, Move::PrevHunk),
+                (&keys.main.next_hunk, Move::NextHunk),
+                (&keys.main.prev_file, Move::PrevFile),
+                (&keys.main.next_file, Move::NextFile),
+                (&universal.toggle_range_select, Move::ToggleRange),
+                (&universal.range_select_up, Move::ExtendUp),
+                (&universal.range_select_down, Move::ExtendDown),
+            ]
+            .map(|(binding, to)| (binding, Action::Select(to), None)),
+        );
+        if of_files {
+            // As in lazygit, the files' diff commits as the files panel does.
+            let commit_keys = self.commit_keys();
+            pane_keys.extend(commit_keys.map(|(binding, action, _)| (binding, action, None)));
+        }
+        if self.review_tab().is_some() {
+            pane_keys.extend([
+                (&universal.next_tab, Action::NextTab, None),
+                (&universal.prev_tab, Action::PrevTab, None),
+            ]);
+        }
+        if of_commits {
+            pane_keys.push((
+                &keys.commits.open_pull_request_in_browser,
+                Action::OpenPullRequestAtLine,
+                None,
+            ));
+        }
+        pane_keys
+    }
+
+    /// The select toggle's hint in the options bar while a diff pane has a selection: what it
+    /// does, or where the renderer states entities, which of its three ways the selection is
+    /// made.
+    pub fn select_mode_hint(&self) -> Option<&'static str> {
+        let pane = self.pane(self.focused_pane);
+        let mode = pane.selection.filter(|_| self.main_focused)?.mode;
+        Some(match mode {
+            _ if !selection::has_entities(&pane.select_rows()) => match mode {
+                selection::Mode::Hunk { .. } => "Select line-by-line",
+                _ => "Select hunks",
+            },
+            selection::Mode::Hunk {
+                blocks: selection::Blocks::Entities,
+                ..
+            } => "Selecting entities",
+            selection::Mode::Hunk { .. } => "Selecting change units",
+            _ => "Selecting lines",
+        })
     }
 }
 

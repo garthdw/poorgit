@@ -14,6 +14,7 @@ use poorgit_hosting::pull_request::{
     ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
 };
 
+use super::keys::ViewKey;
 use super::{
     Action, App, DELETING, Effect, LOADING_MERGES, LOADING_REVIEWS, Move, NO_COMMENTS, SENDING,
     STILL_READING, View,
@@ -924,6 +925,108 @@ impl App {
             self.alert(error);
         }
         load.into_iter().map(Effect::Core).collect()
+    }
+
+    pub(super) fn pull_requests_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (&universal.go_into, Action::Review, Some("Review")),
+            (
+                &keys.branches.submit_review,
+                Action::SubmitReview,
+                Some("Submit review"),
+            ),
+            (
+                &keys.branches.merge_pull_request,
+                Action::MergePullRequest,
+                Some("Merge"),
+            ),
+            (
+                &keys.branches.open_pull_request_in_browser,
+                Action::OpenPullRequest,
+                Some("Open in browser"),
+            ),
+        ]
+    }
+
+    pub(super) fn review_files_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (
+                &universal.select,
+                Action::ToggleViewed,
+                Some("Toggle viewed"),
+            ),
+            (
+                &keys.branches.next_unviewed_file,
+                Action::NextUnviewed,
+                Some("Next unviewed"),
+            ),
+            (
+                &keys.files.toggle_tree_view,
+                Action::ToggleTreeView,
+                self.describe(Action::ToggleTreeView),
+            ),
+            (
+                &keys.branches.submit_review,
+                Action::SubmitReview,
+                Some("Submit review"),
+            ),
+            (
+                &keys.branches.merge_pull_request,
+                Action::MergePullRequest,
+                Some("Merge"),
+            ),
+            (
+                &keys.branches.open_pull_request_in_browser,
+                Action::OpenPullRequest,
+                Some("Open in browser"),
+            ),
+            (&universal.return_, Action::CloseFiles, None),
+            (&keys.files.collapse_all, Action::CollapseAll, None),
+            (&keys.files.expand_all, Action::ExpandAll, None),
+            (&universal.go_into, Action::ToggleDirectory, None),
+        ]
+    }
+
+    /// The keys of `tab`, shown in place of a pull request's diff.
+    pub(super) fn review_page_keys(&self, tab: reviews::Tab) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        let of_comments = [
+            (&keys.main.comment, Action::Comment, Some("Reply")),
+            (&universal.go_into, Action::GoToComment, Some("Go to lines")),
+            (
+                &universal.remove,
+                Action::DeleteComment,
+                Some("Delete comment"),
+            ),
+        ];
+        of_comments
+            .into_iter()
+            .filter(|_| tab == reviews::Tab::Comments)
+            .chain([
+                (&universal.next_tab, Action::NextTab, Some("Next tab")),
+                (&universal.prev_tab, Action::PrevTab, None),
+                (
+                    &keys.branches.submit_review,
+                    Action::SubmitReview,
+                    Some("Submit review"),
+                ),
+                (
+                    &keys.branches.merge_pull_request,
+                    Action::MergePullRequest,
+                    Some("Merge"),
+                ),
+                (
+                    &keys.branches.open_pull_request_in_browser,
+                    Action::OpenPullRequest,
+                    Some("Open in browser"),
+                ),
+            ])
+            .collect()
     }
 }
 

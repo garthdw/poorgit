@@ -20,8 +20,9 @@ use poorgit_hosting::pull_request::PullRequest;
 use super::changes::{branch_status, sync_status};
 use super::committing::commit_range;
 use super::files::reset_item;
+use super::keys::ViewKey;
 use super::{
-    App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect, Going,
+    Action, App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect, Going,
     NO_BASE_BRANCH, NO_BRANCH_CHECKED_OUT, OpenOn, Opening, View,
 };
 use crate::branches::{self, BranchLook};
@@ -1372,6 +1373,165 @@ impl App {
             (Ok(()), _) => {}
         }
         vec![]
+    }
+
+    pub(super) fn local_branches_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (&universal.select, Action::CheckoutBranch, Some("Checkout")),
+            (&universal.new, Action::NewBranch, Some("New branch")),
+            (&universal.remove, Action::DeleteBranch, Some("Delete")),
+            (
+                &keys.branches.checkout_branch_by_name,
+                Action::CheckoutByName,
+                None,
+            ),
+            (
+                &keys.branches.checkout_previous_branch,
+                Action::CheckoutPrevious,
+                None,
+            ),
+            (&keys.branches.rename_branch, Action::RenameBranch, None),
+            (&keys.branches.fast_forward, Action::FastForward, None),
+            (
+                &keys.branches.rebase_branch,
+                Action::RebaseOntoBranch,
+                Some("Rebase"),
+            ),
+            (
+                &keys.branches.merge_into_current_branch,
+                Action::MergeIntoCurrentBranch,
+                Some("Merge"),
+            ),
+            (
+                &keys.commits.view_reset_options,
+                Action::ResetToSelected,
+                Some("Reset"),
+            ),
+            (
+                &keys.branches.set_upstream,
+                Action::UpstreamOptions,
+                Some("Upstream"),
+            ),
+            (
+                &keys.branches.create_pull_request,
+                Action::CreatePullRequest,
+                None,
+            ),
+            (
+                &keys.branches.view_pull_request_options,
+                Action::PullRequestOptions,
+                None,
+            ),
+            (
+                &keys.branches.copy_pull_request_url,
+                Action::CopyPullRequestUrl,
+                None,
+            ),
+            (
+                &keys.branches.open_pull_request_in_browser,
+                Action::OpenPullRequest,
+                None,
+            ),
+            (&universal.go_into, Action::OpenBranchCommits, None),
+        ]
+    }
+
+    pub(super) fn remotes_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (
+                &universal.go_into,
+                Action::OpenRemote,
+                Some("View branches"),
+            ),
+            (&universal.new, Action::NewRemote, Some("New remote")),
+            (&universal.remove, Action::RemoveRemote, Some("Remove")),
+            (&universal.edit, Action::EditRemote, Some("Edit")),
+            (
+                &keys.branches.fetch_remote,
+                Action::FetchRemote,
+                Some("Fetch"),
+            ),
+        ]
+    }
+
+    pub(super) fn remote_branches_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (&universal.select, Action::CheckoutBranch, Some("Checkout")),
+            (
+                &keys.branches.rebase_branch,
+                Action::RebaseOntoBranch,
+                Some("Rebase"),
+            ),
+            (
+                &keys.branches.merge_into_current_branch,
+                Action::MergeIntoCurrentBranch,
+                Some("Merge"),
+            ),
+            (
+                &keys.commits.view_reset_options,
+                Action::ResetToSelected,
+                None,
+            ),
+            (
+                &universal.remove,
+                Action::DeleteRemoteBranches,
+                Some("Delete"),
+            ),
+            (
+                &keys.branches.set_upstream,
+                Action::SetAsUpstream,
+                Some("Set as upstream"),
+            ),
+            (&universal.return_, Action::CloseRemote, None),
+            (&universal.go_into, Action::OpenBranchCommits, None),
+        ]
+    }
+
+    pub(super) fn branch_commits_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (&universal.go_into, Action::OpenCommitFiles, None),
+            (
+                &keys.commits.view_reset_options,
+                Action::ResetToSelected,
+                Some("Reset"),
+            ),
+            (
+                &keys.commits.cherry_pick_copy,
+                Action::CopyCommits,
+                Some("Copy (cherry-pick)"),
+            ),
+            (
+                &keys.commits.reset_cherry_pick,
+                Action::ResetCopiedCommits,
+                None,
+            ),
+            (&universal.return_, Action::CloseBranchCommits, None),
+        ]
+    }
+
+    pub(super) fn tags_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (&universal.select, Action::CheckoutBranch, Some("Checkout")),
+            (&universal.new, Action::NewTag, Some("New tag")),
+            (&universal.remove, Action::DeleteTag, Some("Delete")),
+            (&keys.branches.push_tag, Action::PushTag, Some("Push tag")),
+            (
+                &keys.commits.view_reset_options,
+                Action::ResetToSelected,
+                Some("Reset"),
+            ),
+            (&universal.go_into, Action::OpenBranchCommits, None),
+        ]
     }
 }
 

@@ -6,8 +6,9 @@ use poorgit_filetree::{FileTree, Node};
 use poorgit_git::bstr::BString;
 use poorgit_git::{CommitChanges, File, StashKind, short_hash};
 
+use super::keys::ViewKey;
 use super::{
-    App, CommitFiles, Effect, PatchSource, PatchToggle, RESETS_PATCH, STILL_READING, View,
+    Action, App, CommitFiles, Effect, PatchSource, PatchToggle, RESETS_PATCH, STILL_READING, View,
 };
 use crate::layout::Panel;
 use crate::list::{ListState, rebuild_tree};
@@ -545,6 +546,41 @@ impl App {
             self.commit_files = None;
         }
         self.show_selected_diff()
+    }
+
+    pub(super) fn commit_files_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        vec![
+            (
+                &keys.commit_files.checkout_commit_file,
+                Action::CheckoutCommitFile,
+                Some("Checkout"),
+            ),
+            (
+                &universal.remove,
+                Action::DiscardCommitFiles,
+                Some("Discard"),
+            ),
+            (&universal.edit, Action::EditFiles, Some("Edit")),
+            (
+                &universal.select,
+                Action::TogglePatchFile,
+                Some("Toggle file included in patch"),
+            ),
+            (
+                &keys.files.toggle_tree_view,
+                Action::ToggleTreeView,
+                (self.config.git.file_orderer())
+                    .and_then(|_| self.describe(Action::ToggleTreeView)),
+            ),
+            (&universal.open_file, Action::OpenFile, None),
+            (&universal.return_, Action::CloseFiles, None),
+            (&keys.files.collapse_all, Action::CollapseAll, None),
+            (&keys.files.expand_all, Action::ExpandAll, None),
+            (&universal.go_into, Action::ToggleDirectory, None),
+            (&keys.files.toggle_staged_all, Action::TogglePatchAll, None),
+        ]
     }
 }
 
