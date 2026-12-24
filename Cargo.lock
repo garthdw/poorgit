@@ -3156,6 +3156,7 @@ dependencies = [
  "pretty_assertions",
  "same-file",
  "tempfile",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
