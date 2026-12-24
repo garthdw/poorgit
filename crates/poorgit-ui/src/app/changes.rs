@@ -535,10 +535,9 @@ mod tests {
             Some(Popup::Prompt { title, input, .. }) => format!("{title}: {}", input.text()),
             popup => format!("{popup:?}"),
         };
-        assert!(
-            asked(&app).starts_with("'old' has diverged"),
-            "{}",
-            asked(&app)
+        assert_eq!(
+            asked(&app),
+            "'old' has diverged from the remote branch. Force push?"
         );
         key(&mut app, "<esc>");
         assert!(
