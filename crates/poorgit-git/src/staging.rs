@@ -18,6 +18,15 @@ pub enum IgnoreIn {
     Exclude,
 }
 
+/// Why git can't be told to ignore the file or directory at `path`.
+pub fn ignore_refusal(path: &BStr) -> Option<&'static str> {
+    match path.as_bytes() {
+        b"." => Some("Cannot ignore the whole repository"),
+        b".gitignore" => Some("Cannot ignore .gitignore"),
+        _ => None,
+    }
+}
+
 impl Repo {
     /// Has git ignore the file or directory at `path`, which `untrack` first takes out of the index.
     pub fn ignore(&self, path: &BStr, untrack: bool, ignore_in: IgnoreIn) -> Result<()> {
@@ -163,11 +172,8 @@ fn path(file: &File) -> &BStr {
 
 /// The line of a `.gitignore` that matches `path` alone.
 fn ignore_pattern(path: &BStr) -> Result<Vec<u8>> {
-    if path == "." {
-        bail!("Cannot ignore the whole repository");
-    }
-    if path == ".gitignore" {
-        bail!("Cannot ignore .gitignore");
+    if let Some(refused) = ignore_refusal(path) {
+        bail!(refused);
     }
     if path.contains(&b'\n') || path.ends_with(b"\r") {
         bail!("A .gitignore can't have a name with a line break, such as {path:?}");

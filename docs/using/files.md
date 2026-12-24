@@ -32,9 +32,15 @@ Press `s` to stash the changes to tracked files. Press `S` for more choices:
 | `a`: all changes | Changes to tracked files | Untracked files |
 | `i`: all, and keep the index | Changes to tracked files | Staged changes, and untracked files |
 | `U`: all, with untracked files | Every change | Ignored files |
+| `s`: staged changes | Staged changes | Unstaged changes, and untracked files |
+| `u`: unstaged changes | Unstaged changes to tracked files | Staged changes, and untracked files |
 | `p`: a snapshot | Every change | Everything |
 
 Press `5` to focus the stash. Press `<space>` to apply an entry, `g` to pop it and `d` to drop it.
+
+## Ignore files
+
+Press `i` on a file or folder to have git ignore it. Press `i` again to add it to `.gitignore`, which you commit, or `e` to add it to `.git/info/exclude`, which only this repository on your computer uses. If git tracks the file, poorgit asks first, then stops tracking it. The file stays on disk.
 
 ## Discard changes
 
@@ -50,6 +56,7 @@ If that would lose something you didn't select, such as an ignored file in a new
 - Press `` ` `` to switch between a tree and a flat list.
 - Press `-` to collapse every folder, and `=` to expand them.
 - Press `/` to [filter by path](search.md).
+- Press `<ctrl+b>` to show only the files that are staged, unstaged, tracked or untracked. Press `r` in the menu to show all of them again.
 
 ## Worktrees and submodules
 

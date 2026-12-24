@@ -220,6 +220,8 @@ pub enum Action {
     Push,
     Stash(StashKind),
     StashOptions,
+    IgnoreOptions,
+    StatusFilterOptions,
     StashApply,
     StashPop,
     StashDrop,
@@ -304,6 +306,7 @@ impl Action {
                 | Action::CommitInEditor
                 | Action::Stash(_)
                 | Action::StashOptions
+                | Action::StatusFilterOptions
                 | Action::ResetOptions
                 | Action::NewWorktree
                 | Action::NewRemote
@@ -452,6 +455,8 @@ impl Action {
             Action::Push => "Push",
             Action::Stash(_) => "Stash",
             Action::StashOptions => "View stash options",
+            Action::IgnoreOptions => "Ignore or exclude file",
+            Action::StatusFilterOptions => "Filter files by status",
             Action::StashApply => "Apply",
             Action::StashPop => "Pop",
             Action::StashDrop | Action::DropCommit => "Drop",
@@ -1794,12 +1799,17 @@ impl App {
             Action::Stash(kind)
                 if !self.nested().has_changes_to_stash(kind, self.files.files()) =>
             {
-                return self.refuse("You have no files to stash");
+                return self.refuse(match kind {
+                    StashKind::Staged => "You have no tracked/staged files to stash",
+                    _ => "You have no files to stash",
+                });
             }
             Action::Stash(kind) => {
                 self.ask("Stash changes", "", Prompted::Stash(kind));
             }
             Action::StashOptions => self.open_stash_options(),
+            Action::IgnoreOptions => self.open_ignore_options(),
+            Action::StatusFilterOptions => self.open_status_filter_options(),
             Action::StashApply | Action::StashPop | Action::StashDrop | Action::StashRename => {
                 return self.act_on_stash(action);
             }

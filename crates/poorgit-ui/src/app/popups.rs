@@ -529,6 +529,11 @@ impl App {
                 vec![Effect::Core(Command::DeleteComment { pull_request, id })]
             }
             Confirmed::SendReview(request) => self.send_review(*request),
+            Confirmed::IgnoreTracked { path, ignore_in } => self.send_change(Change::Ignore {
+                path,
+                untrack: true,
+                ignore_in,
+            }),
             Confirmed::DeleteTag(name) => self.send_change(Change::Tag(TagOp::Delete(name))),
             Confirmed::Undo { step, redo, head } => {
                 self.send_change(Change::Undo { step, redo, head })
@@ -588,6 +593,8 @@ impl App {
             Chosen::Do(task) => self.carry_out(task),
             Chosen::EditMessage { hash, then } => vec![self.load_message(hash, then)],
             Chosen::Refused(why) => self.refuse(why),
+            Chosen::Ignore { path, ignore_in } => self.ignore(path, ignore_in),
+            Chosen::FilterFiles(filter) => self.change_tree(|tree| tree.set_status_filter(filter)),
             Chosen::CancelChange { id, name } => self.cancel_change(id, &name),
             Chosen::MergeFile(path, strategy) => {
                 let mut effects = self.leave_main();

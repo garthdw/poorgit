@@ -433,18 +433,16 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "ignoreFile": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Has git ignore the selected file or directory."
         },
         "openMergeOptions": {
           "$ref": "#/$defs/Keybinding",
           "description": "Resolves a conflicted file as a whole."
         },
         "openStatusFilter": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Shows only the files with a status, such as staged."
         },
         "refreshFiles": {
           "deprecated": true,

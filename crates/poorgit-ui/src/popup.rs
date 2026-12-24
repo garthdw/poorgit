@@ -9,7 +9,7 @@ use crate::keybindings::Key;
 use poorgit_agents::{Agent, Comment as AgentComment};
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
+    Credential, DiscardLoss, IgnoreIn, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
     Resolution, StashKind, Stop,
 };
 
@@ -18,6 +18,7 @@ use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
     BranchDeletion, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
 };
+use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
     Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Stack, Thread,
     Verdict,
@@ -330,6 +331,11 @@ pub struct MenuItem {
     pub section: Option<&'static str>,
 }
 
+/// A menu item's `label` marked as one of several to choose from, as lazygit's radio buttons.
+pub fn radio_label(label: &str, is_chosen: bool) -> String {
+    format!("{} {label}", if is_chosen { "(•)" } else { "( )" })
+}
+
 /// What picking a menu item goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chosen {
@@ -338,6 +344,13 @@ pub enum Chosen {
     Do(Task),
     /// Discards changes in the working tree.
     Discard(DiscardOp),
+    /// Has git ignore the file or directory at `path`, asking first if it is tracked.
+    Ignore {
+        path: BString,
+        ignore_in: IgnoreIn,
+    },
+    /// Shows only the files in the working tree with this status, or all of them.
+    FilterFiles(Option<StatusFilter>),
     /// Opens the message of commit `hash` for `then`.
     EditMessage {
         hash: String,
@@ -539,6 +552,11 @@ pub enum Confirmed {
         accepted: Vec<DiscardLoss>,
         head: Option<String>,
     },
+    /// Has git ignore the file or directory at `path` instead of tracking it.
+    IgnoreTracked {
+        path: BString,
+        ignore_in: IgnoreIn,
+    },
     /// Discards the custom patch of another commit, to toggle this in a new one.
     DiscardPatch(PatchToggle),
     /// Does this with the custom patch, once the files it touches are staged, or the changes
@@ -618,6 +636,10 @@ impl Confirmed {
             },
             Self::DiscardPatch(_) => "discard",
             Self::LosingRebase { op, .. } => rebase_verb(op),
+            Self::IgnoreTracked { ignore_in, .. } => match ignore_in {
+                IgnoreIn::Gitignore => "ignore",
+                IgnoreIn::Exclude => "exclude",
+            },
         }
     }
 
