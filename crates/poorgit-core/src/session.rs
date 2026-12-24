@@ -1,18 +1,20 @@
 //! A repository open in a frontend: it takes commands and answers with events.
 
-use std::collections::{BTreeMap, HashMap};
+#[cfg(any(feature = "pull-requests", feature = "reviews"))]
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use poorgit_config as config;
 use poorgit_git::bstr::ByteSlice;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Commands, Credential, File, GitCommand, Head, Operation, OperationStep, Repo, Stopper,
+    Commands, Credential, GitCommand, Head, Operation, OperationStep, Repo, Stopper,
 };
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
 use poorgit_hosting::forge::Forges;
@@ -20,7 +22,7 @@ use poorgit_hosting::forge::Forges;
 use poorgit_hosting::forge::HostedRemote;
 #[cfg(feature = "pull-requests")]
 use poorgit_hosting::pull_request::Cache;
-use poorgit_renderer::{Values, file_order, speaks_osc1717};
+use poorgit_renderer::speaks_osc1717;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
@@ -29,14 +31,14 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 use crate::agents::{self, Agents};
 use crate::branches::{self, Checkout};
 use crate::commits::{self, CommitOp};
-use crate::protocol::{Change, Command, Event};
+use crate::protocol::{Change, Command, Event, OnEvent};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests;
 use crate::queue::{Branches, Queue, Running};
 use crate::rebase::{self, RebaseOp, Runner};
-use crate::render::{
-    self, Changed, CountedDiff, DiffRequest, FileLineCounts, Hidden, Renders, Wanted,
-};
+#[cfg(feature = "consumers")]
+use crate::render;
+use crate::render::{DiffLook, Diffs};
 #[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::settings::{Capabilities, Settings};
@@ -44,7 +46,7 @@ use crate::staging;
 use crate::stash;
 use crate::sync::{self, SyncFailure, TagOp};
 use crate::workflow::Workflow;
-use crate::{COMMIT_LIMIT, DiffRange, error_text, lock, read_snapshot};
+use crate::{COMMIT_LIMIT, error_text, lock, read_snapshot};
 
 /// When each working tree was last fetched in the background, shared by the sessions of one
 /// process so that a repository opened again isn't fetched again within the interval.
@@ -79,21 +81,6 @@ pub struct Session {
     terminal_answer: Arc<Answer<Result<(), String>>>,
 }
 
-/// The order to read files in, or why there is none, once whoever asked for it first has found it.
-type Order = Arc<OnceLock<Result<Vec<String>, String>>>;
-
-/// How long a diff waits for the order of its files, so that most show in it from the start.
-const ORDER_WAIT: Duration = Duration::from_millis(300);
-
-/// A `Command::Render`, and which of its slot's it is.
-struct RenderJob {
-    slot: usize,
-    generation: u64,
-    id: u32,
-    request: DiffRequest,
-    rows_wanted: usize,
-}
-
 struct Shared {
     repo: Mutex<Repo>,
     commands: Commands,
@@ -115,9 +102,6 @@ struct Shared {
     pull_requests_wanted: AtomicBool,
     #[cfg(feature = "agents")]
     agents: Vec<config::AgentCommand>,
-    background: config::Background,
-    tab_width: u16,
-    wrap_diffs: bool,
     sequence_editor: Option<PathBuf>,
     changes: Mutex<Queue>,
     /// What stops the background fetch under way, if any.
@@ -126,18 +110,13 @@ struct Shared {
     fetch_ended: Condvar,
     /// To read what is checked out as a change starts, and what else can't wait for a command to
     /// end, since `repo` is held across them.
-    head_repo: Mutex<Repo>,
-    renders: Mutex<Renders>,
-    orders: Mutex<HashMap<DiffRange, Order>>,
-    /// The files of the range rendered last, for the renders of each that follow.
-    changed: Mutex<Option<(DiffRange, Arc<Changed>)>>,
-    /// The latest order of the uncommitted changes.
-    uncommitted_order: Mutex<Option<Vec<String>>>,
+    head_repo: Arc<Mutex<Repo>>,
+    diffs: Arc<Diffs>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     #[cfg(feature = "reviews")]
     reviewing: Mutex<()>,
-    on_event: Box<dyn Fn(Event) + Send + Sync>,
+    on_event: Arc<OnEvent>,
     runtime: Handle,
     /// Whether a refresh reads only the first commits.
     limit_commits: AtomicBool,
@@ -189,8 +168,20 @@ impl Session {
         let workdir = repo.workdir().to_owned();
         let credential_answer = Arc::default();
         let terminal_answer = Arc::default();
+        let head_repo = Arc::new(Mutex::new(repo.clone()));
+        let on_event: Arc<OnEvent> = Arc::new(on_event);
+        let diffs = Arc::new(Diffs::new(
+            commands.clone(),
+            head_repo.clone(),
+            DiffLook {
+                background,
+                tab_width,
+                wrap_diffs,
+            },
+            on_event.clone(),
+        ));
         let shared = Arc::new(Shared {
-            head_repo: Mutex::new(repo.clone()),
+            head_repo,
             repo: Mutex::new(repo),
             commands,
             git: Mutex::new(Arc::new(git)),
@@ -207,20 +198,14 @@ impl Session {
             pull_requests_wanted: AtomicBool::new(false),
             #[cfg(feature = "agents")]
             agents,
-            background,
-            tab_width,
-            wrap_diffs,
             sequence_editor,
             changes: Mutex::default(),
             fetching: Mutex::default(),
             fetch_ended: Condvar::new(),
-            renders: Mutex::default(),
-            orders: Mutex::default(),
-            changed: Mutex::default(),
-            uncommitted_order: Mutex::default(),
+            diffs,
             #[cfg(feature = "reviews")]
             reviewing: Mutex::new(()),
-            on_event: Box::new(on_event),
+            on_event,
             runtime: Handle::current(),
             limit_commits: AtomicBool::new(true),
             refresh_queued: AtomicBool::new(false),
@@ -444,15 +429,14 @@ impl Session {
                 Event::CommitMessageLoaded { id, hash, result }
             }),
             Command::OrderFiles { from, to } => self.shared.spawn_detached(move |shared| {
-                let paths = shared.order_between(&(from.clone(), to.clone()));
+                let paths =
+                    (shared.diffs).order_between(&shared.git(), &(from.clone(), to.clone()));
                 Event::FilesOrdered { from, to, paths }
             }),
             Command::OrderUncommittedFiles => self.shared.spawn_detached(|shared| {
                 let head = lock(&shared.repo).head_or_empty_tree();
-                let paths = head.and_then(|head| shared.order_files(&head, None));
-                if let Ok(paths) = &paths {
-                    *lock(&shared.uncommitted_order) = Some(paths.clone());
-                }
+                let paths =
+                    head.and_then(|head| shared.diffs.order_uncommitted(&shared.git(), &head));
                 Event::UncommittedFilesOrdered(paths.map_err(error_text))
             }),
             Command::LoadCommitFiles { id, hash } => self.shared.run(move |shared, repo| {
@@ -472,7 +456,9 @@ impl Session {
                 Event::CommitLineCountsLoaded { hash, result }
             }),
             Command::CountLines(diff) => self.shared.run(move |shared, repo| {
-                let result = shared.count_lines(repo, &diff).map_err(error_text);
+                let result = (shared.diffs)
+                    .count_lines(repo, &shared.git(), &diff)
+                    .map_err(error_text);
                 Event::LinesCounted { diff, result }
             }),
             Command::CompareBranch(branch) => self.shared.run(move |shared, repo| {
@@ -491,35 +477,11 @@ impl Session {
                 request,
                 rows_wanted,
             } => {
-                let job = RenderJob {
-                    slot,
-                    generation: lock(&self.shared.renders).begin(slot),
-                    id,
-                    request,
-                    rows_wanted,
-                };
-                let shared = self.shared.clone();
-                match job.request.source.range().filter(|_| job.request.in_order) {
-                    // Off the blocking pool, as in `spawn_detached`: the order can take long.
-                    Some(range) => {
-                        std::thread::spawn(move || shared.render_in_order(&job, range));
-                    }
-                    None => {
-                        self.shared.runtime.spawn_blocking(move || {
-                            let order = (job.request.in_order)
-                                .then(|| lock(&shared.uncommitted_order).clone())
-                                .flatten();
-                            shared.render(&job, order.as_deref());
-                        });
-                    }
-                }
+                let git = self.shared.git();
+                (self.shared.diffs).render(git, slot, id, request, rows_wanted);
             }
-            Command::ReadRender { slot, rows } => {
-                lock(&self.shared.renders).read_until(slot, rows);
-            }
-            Command::StopRender(slot) => {
-                lock(&self.shared.renders).stop(slot);
-            }
+            Command::ReadRender { slot, rows } => self.shared.diffs.read_until(slot, rows),
+            Command::StopRender(slot) => self.shared.diffs.stop(slot),
             Command::ProbeRenderer(renderer) => self.shared.spawn_detached(move |shared| {
                 let speaks = shared
                     .git()
@@ -1053,190 +1015,6 @@ impl Shared {
         }
     }
 
-    /// Starts `job`, with its files in `order` or else by path, unless a newer one took its place.
-    fn render(self: &Arc<Self>, job: &RenderJob, order: Option<&[String]>) {
-        let &RenderJob {
-            slot,
-            generation,
-            id,
-            ref request,
-            rows_wanted,
-        } = job;
-        if !lock(&self.renders).is_current(slot, generation) {
-            return;
-        }
-        let values = Values {
-            width: request.columns,
-            height: request.rows,
-            tab_width: self.tab_width,
-            wrap: request.wraps(self.wrap_diffs),
-            background: self.background,
-            diff_context: request.context,
-        };
-        let on_update = {
-            // Weak, since `self.renders` owns the render that keeps this: dropping the session drops
-            // the render, which stops it.
-            let shared = Arc::downgrade(self);
-            let request = request.clone();
-            move |update| {
-                let Some(shared) = shared.upgrade() else {
-                    return;
-                };
-                (shared.on_event)(Event::Rendered {
-                    slot,
-                    id,
-                    request: request.clone(),
-                    update,
-                });
-            }
-        };
-        let hidden = self.hidden_in(request).unwrap_or_else(|error| {
-            (self.on_event)(Event::RenderNotice(error_text(error)));
-            None
-        });
-        let wanted = Wanted {
-            request,
-            order,
-            hidden,
-            rows: rows_wanted,
-        };
-        let on_notice = |notice| (self.on_event)(Event::RenderNotice(notice));
-        match render::start_render(
-            &self.commands,
-            &self.git(),
-            &values,
-            &wanted,
-            on_update,
-            on_notice,
-        ) {
-            Ok(render) => lock(&self.renders).install(slot, generation, render),
-            Err(error) => (self.on_event)(Event::Rendered {
-                slot,
-                id,
-                request: request.clone(),
-                update: Err(error_text(error)),
-            }),
-        }
-    }
-
-    /// The generated files to leave out of the diff `request` is for, if any.
-    fn hidden_in(&self, request: &DiffRequest) -> anyhow::Result<Option<Hidden>> {
-        let Some((hint, range)) = (request.hides_generated.as_ref()).zip(request.source.range())
-        else {
-            return Ok(None);
-        };
-        Ok(Hidden::of(request, hint, &*self.changed_in(range)?))
-    }
-
-    /// The files of `range`, read again only where the last ones were of another.
-    fn changed_in(&self, range: DiffRange) -> anyhow::Result<Arc<Changed>> {
-        let known = lock(&self.changed).clone();
-        Ok(match known.filter(|(of, _)| *of == range) {
-            Some((_, changed)) => changed,
-            None => {
-                let changed = Arc::new(self.changed_between(&range)?);
-                *lock(&self.changed) = Some((range, changed.clone()));
-                changed
-            }
-        })
-    }
-
-    /// How many lines `diff` changes in each file that it doesn't leave out.
-    fn count_lines(&self, repo: &Repo, diff: &CountedDiff) -> anyhow::Result<FileLineCounts> {
-        let (from, to) = &diff.range;
-        let from = from.clone().unwrap_or_else(|| repo.empty_tree());
-        let threshold = self.git().rename_similarity_threshold;
-        let mut counts =
-            repo.line_counts_between(&from, to, &[], threshold, diff.ignore_whitespace)?;
-        if diff.hides_generated {
-            let changed = self.changed_in(diff.range.clone())?;
-            for file in changed.files.iter().filter(|file| file.is_generated) {
-                counts.remove(&file.path);
-            }
-        }
-        Ok(counts)
-    }
-
-    fn changed_between(&self, (from, to): &DiffRange) -> anyhow::Result<Changed> {
-        let threshold = self.git().rename_similarity_threshold;
-        let repo = lock(&self.head_repo).clone();
-        let mut files = repo.changes_between(from.as_deref(), to, threshold)?.files;
-        repo.mark_generated(to, &mut files)?;
-        let generated: Vec<_> = (files.iter())
-            .filter(|file| file.is_generated)
-            .flat_map(File::paths)
-            .collect();
-        let generated = if generated.is_empty() {
-            BTreeMap::new()
-        } else {
-            let from = from.clone().unwrap_or_else(|| repo.empty_tree());
-            repo.line_counts_between(&from, to, &generated, threshold, false)?
-        };
-        Ok(Changed { files, generated })
-    }
-
-    /// Starts `job` with its files in the order of `range`, or by path if that takes longer than
-    /// `ORDER_WAIT`, and then tells the frontend once it is known.
-    fn render_in_order(self: &Arc<Self>, job: &RenderJob, range: DiffRange) {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn({
-            let shared = self.clone();
-            // The receiver waits for it, however long it takes.
-            move || sender.send(shared.order_between(&range)).ok()
-        });
-        let in_time = receiver.recv_timeout(ORDER_WAIT).ok();
-        let is_late = in_time.is_none();
-        if is_late {
-            self.render(job, None);
-        }
-        let Some(order) = in_time.or_else(|| receiver.recv().ok()) else {
-            return;
-        };
-        if !lock(&self.renders).is_current(job.slot, job.generation) {
-            return;
-        }
-        match order {
-            Ok(_) if is_late => (self.on_event)(Event::OrderReady {
-                slot: job.slot,
-                id: job.id,
-            }),
-            Ok(order) => self.render(job, Some(&order)),
-            Err(error) => {
-                (self.on_event)(Event::RenderNotice(error));
-                if !is_late {
-                    self.render(job, None);
-                }
-            }
-        }
-    }
-
-    /// The order to read the files that change over `range` in. The list of them and their diff can
-    /// both ask for it at once, and share an answer. One that failed is worked out again when it is
-    /// next asked for.
-    fn order_between(&self, range: &DiffRange) -> Result<Vec<String>, String> {
-        let order = lock(&self.orders).entry(range.clone()).or_default().clone();
-        let paths = order.get_or_init(|| {
-            let (from, to) = range;
-            let start = (from.clone()).unwrap_or_else(|| lock(&self.repo).empty_tree());
-            self.order_files(&start, Some(to)).map_err(error_text)
-        });
-        if paths.is_err() {
-            let mut orders = lock(&self.orders);
-            if (orders.get(range)).is_some_and(|known| Arc::ptr_eq(known, &order)) {
-                orders.remove(range);
-            }
-        }
-        paths.clone()
-    }
-
-    fn order_files(&self, from: &str, to: Option<&str>) -> anyhow::Result<Vec<String>> {
-        let git = self.git();
-        let renderer = git
-            .file_orderer()
-            .ok_or_else(|| anyhow::anyhow!("No diff renderer has a fileOrderCommand"))?;
-        file_order(renderer, self.workdir(), from, to)
-    }
-
     /// Tells the frontend `event`, then what the repository has become if it changed.
     fn tell(self: &Arc<Self>, event: Event) {
         let answer = match &event {
@@ -1428,7 +1206,7 @@ mod tests {
     use poorgit_git::bstr::BString;
     use poorgit_git::test_support::{git, isolate, repo_with_commits};
     use poorgit_git::{
-        DiffSide, DiscardLoss, Head, LineCounts, MergeStrategy, Reset, ResetMode, undo,
+        DiffSide, DiscardLoss, File, Head, LineCounts, MergeStrategy, Reset, ResetMode, undo,
     };
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     use poorgit_hosting::pull_request::PullRequest;
@@ -1448,8 +1226,9 @@ mod tests {
     #[cfg(feature = "pull-requests")]
     use crate::PullRequests;
     use crate::{
-        BranchFailure, BranchOp, Cancelled, CommitsOf, DiscardOp, PaneFile, RebaseFailure,
-        RemoteOp, SelectedLines, SentChange, Snapshot, StashOp, SyncOp, Unfinished,
+        BranchFailure, BranchOp, Cancelled, CommitsOf, CountedDiff, DiffRequest, DiscardOp,
+        PaneFile, RebaseFailure, RemoteOp, SelectedLines, SentChange, Snapshot, Source, StashOp,
+        SyncOp, Unfinished,
     };
 
     /// Settings that neither refresh nor fetch on their own.
@@ -4096,7 +3875,7 @@ mod tests {
         let request = DiffRequest {
             path: "file1".into(),
             paths: ["file1".into()].into(),
-            source: render::Source::Side(DiffSide::Unstaged),
+            source: Source::Side(DiffSide::Unstaged),
             renderer: None,
             columns: 80,
             rows: 20,
@@ -4175,7 +3954,7 @@ mod tests {
     }
 
     /// A request for git's own diff of `path` in `source`, 40 columns wide.
-    fn plain_diff(source: render::Source, path: &str) -> DiffRequest {
+    fn plain_diff(source: Source, path: &str) -> DiffRequest {
         DiffRequest {
             path: path.into(),
             paths: [path.into()].into(),
@@ -4231,7 +4010,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("dir"))?;
         std::fs::write(dir.path().join("dir/new"), "untracked line\n")?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-        let request = plain_diff(render::Source::Side(DiffSide::Unstaged), "dir");
+        let request = plain_diff(Source::Side(DiffSide::Unstaged), "dir");
         let rows = rendered(&session, &mut events, request).await?;
         assert!(
             rows.iter()
@@ -4251,11 +4030,11 @@ mod tests {
             ..quiet()
         };
         let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
-        let log = render::Source::Log {
+        let log = Source::Log {
             branch: "main".into(),
             header: None,
         };
-        let unstaged = render::Source::Side(DiffSide::Unstaged);
+        let unstaged = Source::Side(DiffSide::Unstaged);
         for (source, path, wraps) in [(log, "", true), (unstaged, "file1", false)] {
             let request = plain_diff(source, path);
             let rows = rendered(&session, &mut events, request).await?;
@@ -4272,7 +4051,7 @@ mod tests {
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
         let request = DiffRequest {
             context: 1,
-            ..plain_diff(render::Source::Side(DiffSide::Unstaged), "file1")
+            ..plain_diff(Source::Side(DiffSide::Unstaged), "file1")
         };
         let rows = rendered(&session, &mut events, request).await?;
         assert!(
@@ -4338,7 +4117,7 @@ mod tests {
             },
             rows_wanted: usize::MAX,
         };
-        let commit = render::Source::CommitFile {
+        let commit = Source::CommitFile {
             hash: head,
             parent: Some(parent),
         };
@@ -4349,7 +4128,7 @@ mod tests {
         session.send(render(commit.clone(), false));
         assert_eq!(next_diff(&mut events).await?, ["a", "b", "c"]);
 
-        let unstaged = render::Source::Side(DiffSide::Unstaged);
+        let unstaged = Source::Side(DiffSide::Unstaged);
         session.send(render(unstaged.clone(), true));
         assert_eq!(
             next_diff(&mut events).await?,
@@ -4400,12 +4179,12 @@ mod tests {
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
         let last = Repo::open(dir.path())?.head_hash()?;
         let parent = git(dir.path(), &["rev-parse", "HEAD~"])?.trim().to_owned();
-        let whole = |parent| render::Source::CommitRange {
+        let whole = |parent| Source::CommitRange {
             first: last.clone(),
             parent,
             last: last.clone(),
         };
-        let file = render::Source::CommitFile {
+        let file = Source::CommitFile {
             hash: last.clone(),
             parent: Some(parent.clone()),
         };
@@ -4493,7 +4272,7 @@ mod tests {
             request: DiffRequest {
                 path: "file1".into(),
                 paths: ["file1".into()].into(),
-                source: render::Source::Side(DiffSide::Unstaged),
+                source: Source::Side(DiffSide::Unstaged),
                 renderer: None,
                 columns: 80,
                 rows: 20,
@@ -4511,14 +4290,14 @@ mod tests {
             event => anyhow::bail!("{event:?} rather than a render"),
         }
 
-        let shared = Arc::downgrade(&session.shared);
+        let diffs = Arc::downgrade(&session.shared.diffs);
         drop(session);
 
         let deadline = Instant::now() + Duration::from_secs(10);
-        while shared.strong_count() > 0 {
+        while diffs.strong_count() > 0 {
             anyhow::ensure!(
                 Instant::now() < deadline,
-                "the paused render kept the session"
+                "the paused render kept itself going"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
