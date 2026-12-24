@@ -1,3 +1,4 @@
+mod changes;
 mod keys;
 mod mouse;
 mod popups;
@@ -21,12 +22,12 @@ use poorgit_core::choices::{
 };
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequestInto, PullRequests};
 use poorgit_core::{
-    Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
-    Checkout, Command, CommitLayout, CommitOp, CommitRules, CommitsOf, ConflictPicker,
-    CountedLines, Destination, DiffRange, DiscardOp, EntityStaging, Event, FileVersion, FixupsOf,
-    GraphedCommits, LeftWorktrees, MergePlan, OfDiff, PatchOp, Pick, RebaseFailure, RebaseOp,
-    RemoteOp, Review, SelectedLines, SentChange, Snapshot, Source, StashOp, SyncFailure, SyncOp,
-    TagOp, Unfinished, WantedOrder, refs_at, rules, stash_label, wording,
+    Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Change, Checkout,
+    Command, CommitLayout, CommitOp, CommitRules, CommitsOf, ConflictPicker, CountedLines,
+    Destination, DiffRange, DiscardOp, EntityStaging, Event, FileVersion, FixupsOf, GraphedCommits,
+    LeftWorktrees, MergePlan, OfDiff, PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review,
+    SelectedLines, Snapshot, Source, StashOp, SyncFailure, SyncOp, Unfinished, WantedOrder,
+    refs_at, rules, stash_label, wording,
 };
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{CustomPatch, FileLines, ToggledFile};
@@ -69,14 +70,17 @@ use crate::popups::Popups;
 use crate::reviews::{self, Reviews};
 use crate::scrolling::{self, Scroll};
 use crate::search::{Match, SearchPrompt, Searched};
-use crate::status::{self, Item, Statuses};
+use crate::status::{self, Statuses};
 use crate::task::{Commit, Leaving, MessageFor, PatchAction, Task};
 use crate::text::shorten;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::{Config, diffstat, view};
+use changes::{
+    Syncing, branch_status, commit_status, discard_status, in_footer, rebase_status, stash_status,
+    sync_status, tag_status, undo_status,
+};
 use mouse::PaneDrag;
-use popups::leaving_prompt;
 
 pub use poorgit_core::{CommentOn, DiffRequest};
 
@@ -744,10 +748,6 @@ pub enum BranchesTab {
     PullRequests,
 }
 
-fn deletion_items(deletion: &BranchDeletion) -> Vec<Item> {
-    deletion.names.iter().cloned().map(Item::Branch).collect()
-}
-
 /// A change to the custom patch: files of `commit` to put in whole, or take out if all of them
 /// are in, or lines of them to put in, or take out if the first of them is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -943,14 +943,6 @@ enum FilesFor {
     Open(Panel),
     /// Show them in place of those of the commit that has become this one.
     Reload,
-}
-
-/// A fetch, pull or push under way or queued.
-#[derive(Debug)]
-struct Syncing {
-    op: SyncOp,
-    /// Whether another change was sent since, so that it could do more if it were sent again.
-    changed_since: bool,
 }
 
 /// Which sides of a diff have changes.
@@ -1788,113 +1780,6 @@ impl App {
             }
         }
         vec![]
-    }
-
-    /// Lets go of what waits for changes that will not be made, and says which they were.
-    fn cancelled(&mut self, cancelled: &Cancelled) {
-        for change in &cancelled.changes {
-            self.stop_status(change_status(change));
-            match change {
-                Change::Stage(_)
-                | Change::StageEntities { .. }
-                | Change::ToggleStaged(_)
-                | Change::MergeFile { .. }
-                | Change::ResolveConflict { .. }
-                | Change::Discard { .. } => self.carry_on = None,
-                Change::StageAll => self.commit_once_staged = None,
-                Change::Sync(op) => self.forget_sync(op),
-                Change::Branch(_)
-                | Change::Checkout(_)
-                | Change::Rebase { .. }
-                | Change::Stash { .. }
-                | Change::Tag(_)
-                | Change::Commit(_)
-                | Change::Undo { .. }
-                | Change::AddWorktree { .. }
-                | Change::WriteFile { .. }
-                | Change::Remote(_)
-                | Change::SetGithubBaseRemote(_) => {}
-            }
-        }
-        if let Some(message) = cancelled.message() {
-            self.open(Popup::Alert {
-                title: "Cancelled".into(),
-                message,
-                offset: 0,
-            });
-        }
-    }
-
-    /// Sends `change`, showing its status until `stop_status` is called with it.
-    fn send_change(&mut self, change: Change) -> Vec<Effect> {
-        if let Some((status, items)) = change_status(&change) {
-            self.start_on(status, items);
-        }
-        vec![Effect::Core(Command::Change(change))]
-    }
-
-    fn stop_status(&mut self, status: Option<(&str, Vec<Item>)>) {
-        if let Some((status, items)) = status {
-            self.statuses.stop_on(status, &items);
-        }
-    }
-
-    fn forget_sync(&mut self, op: &SyncOp) {
-        if let Some(index) = self.syncing.iter().position(|syncing| syncing.op == *op) {
-            self.syncing.remove(index);
-        }
-    }
-
-    /// Takes in which changes run or wait, to show it on what they are about.
-    fn queue_changed(&mut self, unfinished: Unfinished) {
-        self.unfinished = unfinished;
-        let waiting = &self.unfinished.waiting;
-        self.statuses
-            .queue(waiting.iter().map(|sent| sent.change.name()).collect());
-        if let Some(Popup::Confirm {
-            prompt,
-            then: Confirmed::Leave(_),
-            ..
-        }) = self.popups.shown_mut()
-        {
-            *prompt = leaving_prompt(waiting);
-        }
-        let height = layout::popup_rows(self.body_area());
-        if let Some(Popup::Menu(menu)) = self.popups.shown_mut()
-            && menu.title == QUEUE_MENU
-        {
-            let shown = std::mem::take(&mut menu.items.items);
-            menu.items.set(queue_items(&self.unfinished, shown), height);
-        }
-        for sent in waiting {
-            if let Some((status, items)) = change_status(&sent.change) {
-                self.statuses.mark_queued_on(status, &items);
-            }
-        }
-    }
-
-    /// Offers to cancel each change that runs or waits.
-    fn open_queue_menu(&mut self) -> Vec<Effect> {
-        let items = queue_items(&self.unfinished, Vec::new());
-        if items.is_empty() {
-            return self.refuse("Nothing is running or queued");
-        }
-        self.open_items_menu(QUEUE_MENU, items);
-        vec![]
-    }
-
-    fn cancel_change(&mut self, id: u64, name: &str) -> Vec<Effect> {
-        let Unfinished { running, waiting } = &self.unfinished;
-        let is_it = |sent: &&SentChange| sent.id == id;
-        match running.iter().find(is_it) {
-            Some(sent) if !sent.change.can_be_stopped() => self.refuse(format!(
-                "'{name}' is already running, and stopping it could leave it half done"
-            )),
-            None if !waiting.iter().any(|sent| sent.id == id) => {
-                self.refuse(format!("'{name}' has already finished"))
-            }
-            _ => vec![Effect::Core(Command::Cancel(id))],
-        }
     }
 
     fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
@@ -4679,39 +4564,6 @@ impl App {
         vec![]
     }
 
-    /// Why `popup` isn't worth opening any more.
-    fn too_late_for(&self, popup: &Popup) -> Option<&'static str> {
-        let exists = |name: &String| {
-            self.branches
-                .items
-                .iter()
-                .any(|branch| branch.name == *name)
-        };
-        match popup {
-            Popup::Confirm {
-                then: Confirmed::DeleteBranches(deletion),
-                ..
-            } => (!deletion.names.iter().all(exists)).then_some(BRANCH_GONE),
-            Popup::Confirm {
-                then:
-                    Confirmed::Do(Task::Sync(SyncOp::Push {
-                        branch,
-                        lease: Some(_),
-                        ..
-                    })),
-                ..
-            } => (!exists(branch)).then_some(BRANCH_GONE),
-            Popup::CommitMessage(
-                popup @ CommitMessage {
-                    purpose: Purpose::Reword { hash } | Purpose::AmendCommit { hash, .. },
-                    ..
-                },
-            ) => (self.position_of(hash).is_none() && popup.message() == popup.initial)
-                .then_some(COMMIT_CHANGED),
-            _ => None,
-        }
-    }
-
     /// Says why the action can't be done.
     fn refuse(&mut self, why: impl Into<String>) -> Vec<Effect> {
         self.notice = Some(why.into());
@@ -6284,71 +6136,6 @@ impl App {
         }
         let names = branches.iter().map(|branch| branch.name.clone()).collect();
         Some(self.sync(SyncOp::FastForward(names)))
-    }
-
-    /// Sends `op`, unless it was the last change sent and isn't done, as if a key was pressed
-    /// twice.
-    fn sync(&mut self, op: SyncOp) -> Vec<Effect> {
-        if (self.syncing.iter()).any(|syncing| syncing.op == op && !syncing.changed_since) {
-            return self.refuse("That is already under way or queued");
-        }
-        // Only a fetch or a push leaves the others with nothing more to do.
-        if !op.can_be_stopped() {
-            self.changed_since_syncs();
-        }
-        self.syncing.push(Syncing {
-            op: op.clone(),
-            changed_since: false,
-        });
-        self.send_change(Change::Sync(op))
-    }
-
-    fn changed_since_syncs(&mut self) {
-        for syncing in &mut self.syncing {
-            syncing.changed_since = true;
-        }
-    }
-
-    /// Shows `status` on `items` while it is under way, as lazygit's `WithInlineStatus`: if the
-    /// first is in sight as it starts, else in the footer.
-    fn start_on(&mut self, status: &str, items: Vec<Item>) {
-        let height = self.panel_height(Panel::Branches);
-        let in_sight = items.first().is_some_and(|item| match item {
-            Item::Branch(name) => {
-                self.view(Panel::Branches) == View::LocalBranches
-                    && self
-                        .branches
-                        .visible(height)
-                        .any(|branch| &branch.name == name)
-            }
-            Item::Remote(name) => {
-                self.view(Panel::Branches) == View::Remotes
-                    && self
-                        .remotes
-                        .visible(height)
-                        .any(|remote| &remote.name == name)
-            }
-            Item::RemoteBranch(_) => {
-                self.view(Panel::Branches) == View::RemoteBranches
-                    && self.remote_branches.as_ref().is_some_and(|open| {
-                        open.branches
-                            .visible(height)
-                            .any(|branch| Item::remote_branch(&open.remote, &branch.name) == *item)
-                    })
-            }
-            Item::Tag(name) => {
-                self.view(Panel::Branches) == View::Tags
-                    && self.tags.visible(height).any(|tag| &tag.name == name)
-            }
-            Item::Worktree(path) => {
-                self.view(Panel::Files) == View::Worktrees
-                    && self
-                        .worktrees
-                        .visible(self.panel_height(Panel::Files))
-                        .any(|worktree| &worktree.path == path)
-            }
-        });
-        self.statuses.start_on(status, items, in_sight);
     }
 
     fn stage_all_then(&mut self, commit: Commit) -> Vec<Effect> {
@@ -8462,83 +8249,6 @@ impl App {
     }
 }
 
-/// The status that `change` shows until it is made, and the items it is about.
-fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
-    match change {
-        Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => branch_status(op),
-        Change::Discard { op, .. } => discard_status(op),
-        Change::Sync(op) => Some(sync_status(op)),
-        Change::Tag(op) => tag_status(op),
-        Change::Rebase { op, .. } => rebase_status(op).map(in_footer),
-        Change::Commit(op) => commit_status(op).map(in_footer),
-        Change::Stash { op, .. } => Some(in_footer(stash_status(op))),
-        Change::Undo { redo, .. } => Some(in_footer(undo_status(*redo))),
-        Change::Stage(_)
-        | Change::StageEntities { .. }
-        | Change::ToggleStaged(_)
-        | Change::StageAll
-        | Change::AddWorktree { .. }
-        | Change::WriteFile { .. }
-        | Change::MergeFile { .. }
-        | Change::ResolveConflict { .. }
-        | Change::Remote(_)
-        | Change::SetGithubBaseRemote(_) => None,
-    }
-}
-
-/// `status`, about no item that could show it.
-fn in_footer(status: &'static str) -> (&'static str, Vec<Item>) {
-    (status, Vec::new())
-}
-
-fn branch_status(op: &BranchOp) -> Option<(&'static str, Vec<Item>)> {
-    match op {
-        BranchOp::Checkout(name) => Some((CHECKING_OUT, vec![Item::Branch(name.clone())])),
-        BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) | BranchOp::Create { .. } => {
-            Some(in_footer(CHECKING_OUT))
-        }
-        BranchOp::Delete(deletion) => Some((DELETING, deletion_items(deletion))),
-        BranchOp::Rename { .. } | BranchOp::SetUpstream { .. } | BranchOp::UnsetUpstream(_) => None,
-    }
-}
-
-fn discard_status(op: &DiscardOp) -> Option<(&'static str, Vec<Item>)> {
-    match op {
-        DiscardOp::Reset(_) => Some(in_footer(RESETTING)),
-        DiscardOp::Worktree(path) => Some((DELETING, vec![Item::Worktree(path.clone())])),
-        _ => None,
-    }
-}
-
-fn tag_status(op: &TagOp) -> Option<(&'static str, Vec<Item>)> {
-    match op {
-        TagOp::Create { .. } => None,
-        TagOp::Delete(name) => Some((DELETING, vec![Item::Tag(name.clone())])),
-    }
-}
-
-fn stash_status(op: &StashOp) -> &'static str {
-    match op {
-        StashOp::Apply(_) => APPLYING_STASH,
-        StashOp::Pop(_) => POPPING_STASH,
-        // lazygit has no status for these; the stashing one fits as well as any.
-        StashOp::Push { .. } | StashOp::Drop(_) | StashOp::Rename { .. } => STASHING,
-    }
-}
-
-fn undo_status(redo: bool) -> &'static str {
-    if redo { REDOING } else { UNDOING }
-}
-
-/// The waiting status a commit or amend run by `effect` shows until its `Committed`.
-fn commit_status(op: &CommitOp) -> Option<&'static str> {
-    match op {
-        CommitOp::Commit { .. } => Some(COMMITTING),
-        CommitOp::Amend => Some(AMENDING),
-        _ => None,
-    }
-}
-
 /// What stays on until it is reset, which the footer shows, as lazygit's modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -8734,43 +8444,6 @@ fn is_conflicts_menu(popup: &Popup) -> bool {
     matches!(popup, Popup::Menu(menu) if menu.title == CONFLICTS)
 }
 
-const QUEUE_MENU: &str = "Cancel a change";
-
-/// The queue menu's items: those already `shown`, so that none moves from under the key about to
-/// pick it, then the changes sent since.
-fn queue_items(unfinished: &Unfinished, shown: Vec<MenuItem>) -> Vec<MenuItem> {
-    let Unfinished { running, waiting } = unfinished;
-    let mut changes: Vec<_> = (shown.into_iter())
-        .filter_map(|item| match item.then {
-            Chosen::CancelChange { id, name } => Some((id, name)),
-            _ => None,
-        })
-        .collect();
-    for sent in running.iter().chain(waiting) {
-        if !changes.iter().any(|(id, _)| *id == sent.id) {
-            changes.push((sent.id, sent.change.name()));
-        }
-    }
-    let among = |changes: &[SentChange], id| changes.iter().any(|sent| sent.id == id);
-    (changes.into_iter())
-        .map(|(id, name)| {
-            let state = if among(running, id) {
-                "running"
-            } else if among(waiting, id) {
-                "queued"
-            } else {
-                "finished"
-            };
-            MenuItem {
-                label: format!("{name} ({state})"),
-                keys: Vec::new(),
-                then: Chosen::CancelChange { id, name },
-                section: None,
-            }
-        })
-        .collect()
-}
-
 /// A drag of the selected commits, as the lazygit fork's `commitDragState`.
 #[derive(Debug)]
 struct CommitDrag {
@@ -8861,62 +8534,6 @@ pub fn first_row_shown(rows: &[CommitRow], offset: usize) -> usize {
     rows.iter()
         .position(|row| row.index() >= offset)
         .unwrap_or(rows.len())
-}
-
-/// The waiting status a rebase shows, as lazygit's: what it does to the commit acted on, or
-/// for a step of what is under way, what that is. A change of todos is too quick for one.
-fn rebase_status(op: &RebaseOp) -> Option<&'static str> {
-    Some(match op {
-        RebaseOp::Edit { command, .. } => match command {
-            TodoCommand::Squash => SQUASHING,
-            TodoCommand::Fixup => FIXING_UP,
-            TodoCommand::Drop => DROPPING,
-            _ => REBASING,
-        },
-        RebaseOp::Move { .. } => MOVING,
-        RebaseOp::EditBranch | RebaseOp::Onto(_) => REBASING,
-        RebaseOp::Reword { .. } => REWORDING,
-        RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. } => MERGING,
-        RebaseOp::CherryPick(_) => CHERRY_PICKING,
-        RebaseOp::Revert(_) => REVERTING,
-        RebaseOp::AmendTo(_) | RebaseOp::AmendAttribute { .. } => AMENDING,
-        RebaseOp::DiscardFromCommit { .. } => REBASING,
-        RebaseOp::Autosquash(_) => SQUASHING,
-        RebaseOp::CreateFixup(_) | RebaseOp::CreateAmend { .. } => CREATING_FIXUP_COMMIT,
-        RebaseOp::RewordInEditor(_)
-        | RebaseOp::ChangeTodos(_)
-        | RebaseOp::MoveTodos { .. }
-        | RebaseOp::DeleteUpdateRefs { .. } => return None,
-        RebaseOp::Step(operation, _)
-        | RebaseOp::StageAndContinue { operation, .. }
-        | RebaseOp::DiscardAndAbort { operation, .. } => wording::operation_status(*operation),
-        RebaseOp::Patch {
-            op: PatchOp::Apply { .. },
-            ..
-        } => return None,
-        RebaseOp::Patch { .. } | RebaseOp::Resume { .. } => REBASING,
-    })
-}
-
-fn sync_status(op: &SyncOp) -> (&'static str, Vec<Item>) {
-    match op {
-        SyncOp::Fetch => in_footer(FETCHING),
-        SyncOp::FetchRemote(remote) => (FETCHING, vec![Item::Remote(remote.clone())]),
-        SyncOp::Pull { branch, .. } => (PULLING, vec![Item::Branch(branch.clone())]),
-        SyncOp::Push { branch, .. } => (PUSHING, vec![Item::Branch(branch.clone())]),
-        SyncOp::PushTag { tag, .. } => (PUSHING, vec![Item::Tag(tag.clone())]),
-        SyncOp::FastForward(names) => (
-            FAST_FORWARDING,
-            names.iter().cloned().map(Item::Branch).collect(),
-        ),
-        SyncOp::DeleteBranches(deletion) => (DELETING, deletion_items(deletion)),
-        SyncOp::DeleteRemoteBranches(branches) => (
-            DELETING,
-            (branches.iter())
-                .map(|branch| Item::remote_branch(&branch.remote, &branch.branch))
-                .collect(),
-        ),
-    }
 }
 
 /// How the files panel lays out its tree.

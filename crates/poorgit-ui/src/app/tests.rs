@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use poorgit_agents::Place;
 use poorgit_config::{EnlargedSideViewLocation, MainPanelSplitMode};
-use poorgit_core::{CountedDiff, MoveTo, PaneFile};
+use poorgit_core::{Cancelled, CountedDiff, MoveTo, PaneFile, SentChange, TagOp};
 use poorgit_diff::{ChangeLine, FileInPatch};
 use poorgit_git::{
     CommitStatus, Credential, Discards, FastForwardPreference, MergeVariant, TodoTarget,
@@ -20,6 +20,7 @@ use poorgit_renderer::Consumers;
 use poorgit_term::Row;
 
 use crate::consumers::ConsumersRequest;
+use crate::status::Item;
 
 pub fn file(status: &[u8; 2], path: &str) -> File {
     File {
@@ -4208,13 +4209,6 @@ fn answers_the_question_that_a_popup_asks() {
 }
 
 #[test]
-fn says_there_is_nothing_to_commit() {
-    let (mut app, _) = app_with(vec![]);
-    assert_eq!(key(&mut app, "c"), []);
-    assert_eq!(app.notice.as_deref(), Some("No files staged"));
-}
-
-#[test]
 fn asks_before_amending() {
     let (mut app, _) = app_with(vec![file(b"M ", "a")]);
     assert_eq!(key(&mut app, "A"), []);
@@ -4794,7 +4788,7 @@ pub(super) fn deleting(names: &[&str], force: bool, worktrees: LeftWorktrees) ->
     })
 }
 
-fn tracking_on(name: &str, head: bool, remote: &str, status: UpstreamStatus) -> Branch {
+pub(super) fn tracking_on(name: &str, head: bool, remote: &str, status: UpstreamStatus) -> Branch {
     Branch {
         upstream: Some(poorgit_git::Upstream {
             reference: format!("refs/remotes/{remote}/{name}-there"),
@@ -5359,7 +5353,10 @@ fn checks_out_the_local_branch_of_a_remote_branchs_name() {
     );
 }
 
-fn app_on_branch(upstream: Option<poorgit_git::Upstream>, pushes_to_current: bool) -> App {
+pub(super) fn app_on_branch(
+    upstream: Option<poorgit_git::Upstream>,
+    pushes_to_current: bool,
+) -> App {
     let mut app = empty_app();
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
         head: Head::Branch("topic".into()),
@@ -5411,7 +5408,7 @@ fn tracking_local() -> Option<poorgit_git::Upstream> {
     })
 }
 
-fn push_effect(lease: Option<RemoteTip>, target: PushTarget) -> Vec<Effect> {
+pub(super) fn push_effect(lease: Option<RemoteTip>, target: PushTarget) -> Vec<Effect> {
     vec![Effect::Core(Command::Change(Change::Sync(SyncOp::Push {
         branch: "topic".into(),
         lease,
@@ -6833,7 +6830,7 @@ fn text_box(app: &App) -> &TextBox {
 }
 
 /// What the key that sends the box sends.
-fn sent(app: &mut App) -> Box<ReviewRequest> {
+pub(super) fn sent(app: &mut App) -> Box<ReviewRequest> {
     match &key(app, "<ctrl+s>")[..] {
         [Effect::Core(Command::Review(request))] => request.clone(),
         effects => panic!("{effects:?}"),
@@ -8898,12 +8895,12 @@ fn pushes_to_the_upstream_and_not_twice() {
 }
 
 /// That these changes wait, and none runs.
-fn queued(waiting: Vec<Change>) -> Message {
+pub(super) fn queued(waiting: Vec<Change>) -> Message {
     queue_changed(Vec::new(), waiting)
 }
 
 /// That these changes run and wait, numbered from 1.
-fn queue_changed(running: Vec<Change>, waiting: Vec<Change>) -> Message {
+pub(super) fn queue_changed(running: Vec<Change>, waiting: Vec<Change>) -> Message {
     let running_count = running.len();
     let mut sent = (1..)
         .zip(running.into_iter().chain(waiting))
@@ -8958,145 +8955,6 @@ fn cancels_a_change_from_the_queue_menu() {
 }
 
 #[test]
-fn keeps_the_queue_menu_in_place_as_changes_finish() {
-    let mut app = app_with_branches();
-    app.update(queue_changed(
-        vec![Change::StageAll],
-        vec![Change::Sync(SyncOp::Fetch)],
-    ));
-    key(&mut app, "&");
-    app.update(Message::Core(Event::QueueChanged(Unfinished {
-        running: vec![SentChange {
-            id: 2,
-            change: Change::Sync(SyncOp::Fetch).into(),
-        }],
-        waiting: vec![SentChange {
-            id: 3,
-            change: Change::Commit(CommitOp::Amend).into(),
-        }],
-    })));
-    assert_eq!(
-        labels_shown(&app),
-        [
-            "Stage all files (finished)",
-            "Fetch (running)",
-            "Amend commit (queued)"
-        ]
-    );
-    assert_eq!(key(&mut app, "<enter>"), []);
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("'Stage all files' has already finished")
-    );
-}
-
-#[test]
-fn says_only_what_else_was_cancelled_with_a_change() {
-    let fetch = || Change::Sync(SyncOp::Fetch);
-    let mut app = app_with_branches();
-    app.sync(SyncOp::Fetch);
-    let cancelled = |changes| {
-        Message::Core(Event::Cancelled(Cancelled {
-            after: "Fetch".into(),
-            by_user: true,
-            changes,
-        }))
-    };
-    app.update(cancelled(vec![fetch()]));
-    assert_eq!(app.popups.shown(), None);
-    assert_eq!(app.sync(SyncOp::Fetch).len(), 1, "it is no longer queued");
-    app.update(cancelled(vec![fetch(), Change::StageAll]));
-    assert_eq!(
-        alert_message(&app),
-        Some(
-            "'Fetch' was cancelled. What was queued after it and depends on it was \
-             cancelled too:\n\n- Stage all files"
-        )
-    );
-}
-
-#[test]
-fn says_that_a_sync_was_stopped_without_an_alert() {
-    let mut app = app_with_branches();
-    app.sync(SyncOp::Fetch);
-    app.update(Message::Core(Event::Synced {
-        op: SyncOp::Fetch,
-        result: Err(SyncFailure::Stopped),
-    }));
-    assert_eq!(app.popups.shown(), None);
-    assert_eq!(shown_status(&app).as_deref(), Some("Stopped: Fetch"));
-}
-
-#[test]
-fn pushes_each_selected_branch_and_asks_about_each_in_turn() {
-    let stored = |ahead, behind| UpstreamStatus::Tracking { ahead, behind };
-    let diverged = |name: &str| {
-        let mut branch = tracking_on(name, false, "origin", stored(1, 1));
-        if let Some(upstream) = &mut branch.upstream {
-            upstream.push_replaces = Some(topic_on_fork(name));
-        }
-        branch
-    };
-    let push = |name: &str, lease, target| {
-        Effect::Core(Command::Change(Change::Sync(SyncOp::Push {
-            branch: name.into(),
-            lease,
-            target,
-        })))
-    };
-    let mut app = app_with_local_branches(vec![
-        tracking_on("main", true, "origin", stored(1, 0)),
-        diverged("old"),
-        diverged("older"),
-        branch("new", false),
-        tracking_on("topic", false, "origin", stored(1, 0)),
-    ]);
-    for _ in 0..4 {
-        key(&mut app, "<shift+down>");
-    }
-    let plain = |name| push(name, None, PushTarget::Upstream);
-    assert_eq!(key(&mut app, "P"), [plain("main"), plain("topic")]);
-
-    let asked = |app: &App| match app.popups.shown() {
-        Some(Popup::Confirm { prompt, .. }) => prompt.clone(),
-        Some(Popup::Prompt { title, input, .. }) => format!("{title}: {}", input.text()),
-        popup => format!("{popup:?}"),
-    };
-    assert!(
-        asked(&app).starts_with("'old' has diverged"),
-        "{}",
-        asked(&app)
-    );
-    key(&mut app, "<esc>");
-    assert!(
-        asked(&app).starts_with("'older' has diverged"),
-        "{}",
-        asked(&app)
-    );
-    assert_eq!(
-        key_at_once(&mut app, "<enter>"),
-        [],
-        "it can't have been read yet"
-    );
-    let forced = push("older", Some(topic_on_fork("older")), PushTarget::Upstream);
-    let effects = key(&mut app, "<enter>");
-    assert!(effects.contains(&forced), "{effects:?}");
-    assert_eq!(
-        asked(&app),
-        "Enter upstream of 'new' as '<remote> <branchname>': origin new"
-    );
-    let upstream = NewUpstream {
-        remote: "origin".into(),
-        branch: "new".into(),
-    };
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [push("new", None, PushTarget::New(upstream))]
-    );
-    assert_eq!(app.popups.shown(), None);
-}
-
-#[test]
 fn queues_syncs_behind_one_another() {
     let push = |name: &str| SyncOp::Push {
         branch: name.into(),
@@ -9133,103 +8991,6 @@ fn queues_syncs_behind_one_another() {
         changes: vec![Change::Sync(push("topic")), Change::Sync(push("topic"))],
     })));
     assert_eq!(app.branch_operation_later("topic"), None);
-}
-
-#[test]
-fn shows_the_pushes_of_a_branch_in_one_place_whichever_ends_first() {
-    let push = |lease, target| SyncOp::Push {
-        branch: "main".into(),
-        lease,
-        target,
-    };
-    let to = |remote: &str| {
-        let (remote, branch) = (remote.into(), "main".into());
-        push(None, PushTarget::New(NewUpstream { remote, branch }))
-    };
-    let app_pushing_twice = || {
-        let mut app = app_with_local_branches(vec![branch("main", true)]);
-        key(&mut app, "3");
-        app.sync(to("origin"));
-        key(&mut app, "]");
-        assert_eq!(app.view(Panel::Branches), View::Remotes);
-        app.sync(to("fork"));
-        app
-    };
-
-    let mut app = app_pushing_twice();
-    app.update(Message::Core(Event::Cancelled(Cancelled {
-        after: "Push main".into(),
-        by_user: true,
-        changes: vec![Change::Sync(to("fork"))],
-    })));
-    assert_eq!(app.branch_operation("main"), Some("Pushing"));
-    assert_eq!(shown_status(&app), None);
-
-    let mut app = app_pushing_twice();
-    key(&mut app, "[");
-    app.update(Message::Core(Event::Synced {
-        op: to("origin"),
-        result: Ok(()),
-    }));
-    app.sync(push(Some(topic_on_fork("main")), PushTarget::Upstream));
-    app.update(queued(vec![Change::Sync(to("fork"))]));
-    assert_eq!(
-        app.branch_operation_later("main"),
-        Some("Pushing"),
-        "an answer goes ahead of what waits"
-    );
-}
-
-#[test]
-fn shows_that_deletions_and_checkouts_wait() {
-    let mut app = app_with_branches();
-    app.focus_side_panel(Panel::Branches);
-    let deletion = BranchDeletion {
-        names: vec!["feature".into()],
-        force: false,
-        worktrees: LeftWorktrees::default(),
-        upstreams: Vec::new(),
-    };
-    app.delete(deletion.clone());
-    for (waiting, expected) in [
-        (vec![Change::Branch(BranchOp::Delete(deletion))], "Queued"),
-        (vec![], "Deleting"),
-    ] {
-        app.update(queued(waiting));
-        assert_eq!(app.branch_operation_later("feature"), Some(expected));
-    }
-}
-
-#[test]
-fn offers_to_merge_or_rebase_a_pull_that_must_be_told() {
-    let pull = |reconcile| SyncOp::Pull {
-        branch: "topic".into(),
-        upstream: None,
-        reconcile,
-    };
-    for (chosen, reconcile) in [("m", Reconcile::Merge), ("r", Reconcile::Rebase)] {
-        let mut app = app_on_branch(tracking(1, 1), false);
-        assert_eq!(
-            key(&mut app, "p"),
-            [Effect::Core(Command::Change(Change::Sync(pull(None))))]
-        );
-        app.update(Message::Core(Event::Synced {
-            op: pull(None),
-            result: Err(SyncFailure::Diverged),
-        }));
-        assert_eq!(app.branch_operation("topic"), None);
-        assert!(matches!(
-            app.popups.shown(),
-            Some(Popup::Menu(menu)) if menu.title == "'topic' and its upstream have diverged"
-        ));
-        assert_eq!(
-            key(&mut app, chosen),
-            [Effect::Core(Command::Change(Change::Sync(pull(Some(
-                reconcile
-            )))))]
-        );
-        assert_eq!(app.popups.shown(), None);
-    }
 }
 
 #[test]
@@ -9336,192 +9097,6 @@ fn shows_a_checkout_on_the_local_branch_it_checks_out() {
         shown_status(&app).as_deref(),
         Some("Checking out"),
         "in the footer, as no branch is named"
-    );
-}
-
-#[test]
-fn keeps_showing_a_checkout_that_waits_as_a_branch_is_created() {
-    let mut app = app_with_local_branches(vec![branch("main", true), branch("topic", false)]);
-    key(&mut app, "3");
-    let create = BranchOp::Create {
-        name: "new".into(),
-        base: None,
-    };
-    app.confirmed(Confirmed::Do(Task::Branch(create.clone())));
-    key(&mut app, "j");
-    key(&mut app, "<space>");
-    app.update(Message::Core(Event::BranchDone {
-        op: create,
-        result: Ok(()),
-    }));
-    assert_eq!(app.branch_operation("topic"), Some("Checking out"));
-    assert_eq!(shown_status(&app), None);
-}
-
-#[test]
-fn keeps_showing_a_branch_deletion_as_a_comment_is_deleted() {
-    let mut app = app_with_local_branches(vec![branch("main", true), branch("topic", false)]);
-    key(&mut app, "3");
-    app.start_on(DELETING, vec![Item::Branch("topic".into())]);
-    app.statuses.start(DELETING);
-    app.update(Message::Core(Event::CommentDeleted(Ok(()))));
-    assert_eq!(app.branch_operation("topic"), Some("Deleting"));
-    assert_ne!(shown_status(&app).as_deref(), Some("Deleting"));
-}
-
-#[test]
-fn shows_a_deletion_on_the_branches_it_deletes() {
-    let topic = Branch {
-        upstream: tracking(0, 0),
-        ..branch("topic", false)
-    };
-    let mut app = app_with_local_branches(vec![branch("main", true), topic]);
-    key(&mut app, "3");
-    key(&mut app, "j");
-    key(&mut app, "d");
-    let local = deleting(&["topic"], false, LeftWorktrees::None);
-    assert_eq!(
-        key(&mut app, "c"),
-        [Effect::Core(Command::Change(Change::Branch(local.clone())))]
-    );
-    assert_eq!(app.branch_operation("topic"), Some("Deleting"));
-    assert_eq!(shown_status(&app), None, "shown on the branch instead");
-    app.update(Message::Core(Event::BranchDone {
-        op: local,
-        result: Err(BranchFailure::NotMerged),
-    }));
-    assert_eq!(app.branch_operation("topic"), None);
-    app.popups.close();
-
-    key(&mut app, "d");
-    key(&mut app, "b");
-    let both = SyncOp::DeleteBranches(BranchDeletion {
-        names: vec!["topic".into()],
-        force: false,
-        worktrees: LeftWorktrees::None,
-        upstreams: vec![NewUpstream {
-            remote: "fork".into(),
-            branch: "topic".into(),
-        }],
-    });
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [Effect::Core(Command::Change(Change::Sync(both.clone())))]
-    );
-    assert_eq!(app.branch_operation("topic"), Some("Deleting"));
-    app.update(Message::Core(Event::Synced {
-        op: both,
-        result: Ok(()),
-    }));
-    assert_eq!(app.branch_operation("topic"), None);
-}
-
-#[test]
-fn queues_a_checkout_while_pulling_the_checked_out_branch() {
-    let mut app = app_with_local_branches(vec![
-        Branch {
-            upstream: tracking(0, 1),
-            ..branch("main", true)
-        },
-        branch("topic", false),
-    ]);
-    key(&mut app, "3");
-    key(&mut app, "p");
-    assert_eq!(app.branch_operation("main"), Some("Pulling"));
-    key(&mut app, "j");
-    assert!(matches!(
-        key(&mut app, "<space>")[..],
-        [Effect::Core(Command::Change(Change::Branch(
-            BranchOp::Checkout(_)
-        )))]
-    ));
-    assert_eq!(app.branch_operation("main"), Some("Pulling"));
-    assert_eq!(app.branch_operation("topic"), Some("Checking out"));
-}
-
-#[test]
-fn shows_a_sync_in_the_footer_while_its_branch_is_out_of_sight() {
-    let mut app = app_on_branch(tracking(1, 0), false);
-    key(&mut app, "3");
-    key(&mut app, "]");
-    assert_eq!(app.view(Panel::Branches), View::Remotes);
-    key(&mut app, "2");
-    assert_eq!(key(&mut app, "P"), push_effect(None, PushTarget::Upstream));
-    assert_eq!(shown_status(&app).as_deref(), Some("Pushing"));
-    key(&mut app, "3");
-    key(&mut app, "[");
-    assert_eq!(
-        shown_status(&app).as_deref(),
-        Some("Pushing"),
-        "as lazygit, which picks where to show it as it starts"
-    );
-    app.update(Message::Core(Event::Synced {
-        op: SyncOp::Push {
-            branch: "topic".into(),
-            lease: None,
-            target: PushTarget::Upstream,
-        },
-        result: Ok(()),
-    }));
-    assert_eq!(shown_status(&app), None);
-}
-
-#[test]
-fn pushes_and_pulls_the_selected_branch_in_the_branches_panel() {
-    let with_upstream = |name: &str, head, upstream| Branch {
-        upstream,
-        ..branch(name, head)
-    };
-    let mut app = app_with_local_branches(vec![
-        with_upstream("main", true, tracking(0, 0)),
-        with_upstream("feature", false, tracking(0, 0)),
-    ]);
-    let synced = |app: &mut App| {
-        app.update(Message::Core(Event::Synced {
-            op: SyncOp::Fetch,
-            result: Ok(()),
-        }));
-    };
-    key(&mut app, "j");
-    assert_eq!(
-        key(&mut app, "P"),
-        [Effect::Core(Command::Change(Change::Sync(SyncOp::Push {
-            branch: "feature".into(),
-            lease: None,
-            target: PushTarget::Upstream,
-        })))]
-    );
-    assert_eq!(app.branch_operation("feature"), Some("Pushing"));
-    synced(&mut app);
-    assert_eq!(
-        key(&mut app, "p"),
-        [Effect::Core(Command::Change(Change::Sync(
-            SyncOp::FastForward(vec!["feature".into()])
-        )))],
-        "git can only fast-forward a branch that isn't checked out"
-    );
-    synced(&mut app);
-    key(&mut app, "k");
-    let pull = SyncOp::Pull {
-        branch: "main".into(),
-        upstream: None,
-        reconcile: None,
-    };
-    assert_eq!(
-        key(&mut app, "p"),
-        [Effect::Core(Command::Change(Change::Sync(pull)))]
-    );
-    synced(&mut app);
-    key(&mut app, "j");
-    key(&mut app, "2");
-    assert_eq!(
-        key(&mut app, "P"),
-        [Effect::Core(Command::Change(Change::Sync(SyncOp::Push {
-            branch: "main".into(),
-            lease: None,
-            target: PushTarget::Upstream,
-        })))],
-        "the checked-out branch outside the branches panel"
     );
 }
 
@@ -9709,7 +9284,7 @@ fn asks_for_credentials_masking_secrets_and_shows_failures() {
     ));
 }
 
-const NEWEST_STASH: &str = "On main: newest-hash";
+pub(super) const NEWEST_STASH: &str = "On main: newest-hash";
 
 pub(super) const OLDER_STASH: &str = "On main: older-hash";
 
@@ -9735,29 +9310,6 @@ pub(super) fn stash_effect(op: StashOp) -> Effect {
         op,
         accepted: Vec::new(),
     }))
-}
-
-#[test]
-fn asks_before_a_stash_entry_overwrites_ignored_files() {
-    let mut app = app_with_stash();
-    key(&mut app, "5");
-    key(&mut app, "g");
-    key(&mut app, "<enter>");
-    let op = StashOp::Pop(NEWEST_STASH.into());
-    let accepted = vec![DiscardLoss::Ignored(vec![".env".into()])];
-    app.update(Message::Core(Event::StashDone {
-        op: op.clone(),
-        result: Ok(accepted.clone()),
-    }));
-    assert_eq!(app.focused, Panel::Stash, "nothing is popped yet");
-    assert_eq!(confirm_title(&app), Some("Pop stash"));
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [Effect::Core(Command::Change(Change::Stash {
-            op,
-            accepted
-        }))]
-    );
 }
 
 #[test]
@@ -10346,38 +9898,6 @@ fn keeps_a_deletion_shown_until_it_ends_though_a_later_one_ends_first() {
 }
 
 #[test]
-fn deletes_the_selected_remote_branches_at_once() {
-    let mut app = app_with_branches();
-    app.remote_branches = app.remotes.items.first().map(|remote| {
-        let mut remote = remote.clone();
-        remote.branches.push(poorgit_git::RemoteBranch {
-            name: "other".into(),
-            hash: "other-hash".into(),
-            timestamp: 0,
-        });
-        RemoteBranches::of(&remote)
-    });
-    key(&mut app, "]");
-    key(&mut app, "v");
-    key(&mut app, "j");
-    key(&mut app, "d");
-    assert_eq!(confirm_title(&app), Some("Delete selected branches?"));
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [Effect::Core(Command::Change(Change::Sync(
-            SyncOp::DeleteRemoteBranches(
-                ["topic", "other"]
-                    .map(|branch| NewUpstream {
-                        remote: "origin".into(),
-                        branch: branch.into()
-                    })
-                    .into()
-            )
-        )))]
-    );
-}
-
-#[test]
 fn undoes_and_redoes_through_the_reflog_and_not_mid_rebase() {
     let mut app = app_with_reflog_and_tags();
     assert_eq!(key(&mut app, "Z"), [], "nothing undone to redo");
@@ -10904,12 +10424,12 @@ pub(super) fn confirm_title(app: &App) -> Option<&str> {
     }
 }
 
-fn labels_shown(app: &App) -> Vec<String> {
+pub(super) fn labels_shown(app: &App) -> Vec<String> {
     let labels = menu_labels(app).into_iter();
     labels.map(|(_, label)| label).collect()
 }
 
-fn menu_labels(app: &App) -> Vec<(Option<char>, String)> {
+pub(super) fn menu_labels(app: &App) -> Vec<(Option<char>, String)> {
     match app.popups.shown() {
         Some(Popup::Menu(menu)) => menu
             .items
