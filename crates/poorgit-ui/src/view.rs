@@ -1267,13 +1267,12 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
     if app.config.gui.commit_length.show {
         subtitle.push(format!(" {} ", popup.summary.text().chars().count()));
     }
-    let toggle = app
-        .config
-        .keybinding
-        .universal
-        .toggle_panel
-        .first()
-        .map_or_else(String::new, |key| format!("{key} toggle focus"));
+    let keys = &app.config.keybinding;
+    let hints = [
+        key_hint(&keys.universal.toggle_panel, "toggle focus"),
+        key_hint(&keys.commit_message.commit_menu, "open menu"),
+    ];
+    let hints = Vec::from_iter(hints.into_iter().flatten()).join("─");
     let (summary_title, description_title) = popup.titles();
     for (input, area, title, subtitle, focused) in [
         (
@@ -1287,7 +1286,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
             &popup.description,
             description,
             description_title,
-            toggle,
+            hints,
             popup.in_description,
         ),
     ] {
@@ -3844,7 +3843,7 @@ mod tests {
             description.starts_with("╭─Commit description──"),
             "{description}"
         );
-        assert!(description.ends_with("focus─────╮"), "{description}");
+        assert!(description.ends_with("menu─────╮"), "{description}");
         Ok(())
     }
 

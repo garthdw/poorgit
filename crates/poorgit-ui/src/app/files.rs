@@ -976,7 +976,7 @@ impl App {
     }
 
     /// The keys committing the staged changes take, the first named in the options bar.
-    pub(super) fn commit_keys(&self) -> [ViewKey<'_>; 4] {
+    pub(super) fn commit_keys(&self) -> [ViewKey<'_>; 5] {
         let keys = &self.config.keybinding.files;
         [
             (&keys.commit_changes, Action::CommitChanges, Some("Commit")),
@@ -989,6 +989,11 @@ impl App {
             (
                 &keys.commit_changes_with_editor,
                 Action::CommitInEditor,
+                None,
+            ),
+            (
+                &keys.find_base_commit_for_fixup,
+                Action::FindFixupBase,
                 None,
             ),
         ]

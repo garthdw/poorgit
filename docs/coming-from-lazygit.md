@@ -39,7 +39,7 @@ poorgit doesn't have these features of lazygit:
 | Area | Missing |
 |------|---------|
 | Diff | Comparing any two refs, the external diff tool |
-| Commits | Bisect, filtering the log by path or author, finding the commit to fix up |
+| Commits | Bisect, filtering the log by path or author |
 | Branches | The log of all branches |
 | Submodules | Adding, updating and removing them |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
@@ -67,6 +67,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 - **Stashing.** `S` can also stash a snapshot of your changes and leave them in place.
 - **Conflicts.** A binary file or link in conflict stays in conflict until you choose a side. lazygit stages your side.
 - **The order of commits.** `git.log.order` is `default`, the newest first, where lazygit has `topo-order`, which reads the whole history at each refresh.
+- **A commit message in the editor.** If you close the editor without a message, poorgit keeps what you typed in the popup. A commit you were rewording keeps its own message, where lazygit leaves the rebase stopped at it.
 - **Generated files.** The diffs of pull requests, ranges of commits and a commit's files leave out the changes to [generated files](using/commits.md#generated-files) until you press `<ctrl+g>`. lazygit shows them.
 - **Diverged pulls.** When git's config doesn't say how to pull a diverged branch, poorgit offers to merge or rebase. lazygit shows git's error.
 - **Pushing and pulling.** In the branches panel, `P` and `p` act on the selected branch rather than the checked-out one. With a range selected, they act on each branch in it. Pulling a branch that isn't checked out fast-forwards it, as `f` does. You can start more while one runs, and they wait their turn. A checkout waits for a pull too, where lazygit refuses it.

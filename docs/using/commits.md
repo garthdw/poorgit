@@ -17,6 +17,8 @@ Press `c` in the files panel or the diff, type a summary, and press `<enter>`. P
 
 A message that you cancel comes back the next time you press `c`.
 
+Press `<ctrl+o>` in the popup for a menu that adds a co-author, clears the message, copies it or pastes one, or goes on with it in your editor.
+
 ## Change older commits
 
 Press `4` to focus the commits panel, and select a commit. Press `v` and move to select several.
@@ -38,8 +40,9 @@ If git signs your commits, poorgit refuses those that stop the rebase to commit,
 
 ## Use fixup commits
 
-1. Stage the fix, select the commit it belongs to, and press `F`.
-2. When you are ready, press `S`. Press `b` to squash every fixup in the branch into its commit, or `a` for only those above the selected commit.
+1. Stage the fix, and press `<ctrl+f>` in the files panel or the diff to select the commit it belongs to. poorgit finds the commit that last changed the same lines. If you staged nothing, it goes by all your changes, and stages them.
+2. Press `F` to make a fixup commit for it.
+3. When you are ready, press `S`. Press `b` to squash every fixup in the branch into its commit, or `a` for only those above the selected commit.
 
 ## Rebase step by step
 
@@ -52,6 +55,12 @@ To rebase onto another branch, see [Branches](branches.md#rebase-onto-a-branch).
 ## Copy a commit's details
 
 Press `<ctrl+o>` to copy the hash of the selected commit to the clipboard, cut to 12 characters. To copy more or fewer, set [`git.truncateCopiedCommitHashesTo`](../configuration.md). Press `y` to copy the whole hash, or its message, web page, diff, author or tags.
+
+Press `o` to open the commit's page on GitHub, or wherever `origin` is hosted.
+
+## Change which commits are listed
+
+Press `<ctrl+l>` in the commits panel to list the commits of every branch, change their order, or hide the graph. This lasts until you quit. To keep it, set [`git.log`](../configuration.md#commits-and-branches).
 
 ## Check out a commit
 

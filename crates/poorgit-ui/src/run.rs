@@ -517,6 +517,14 @@ impl Runner {
             }
             Effect::OpenLink(link) => run_in_background(&self.sender, self.os.open_link(&link)),
             Effect::Copy { text, what } => self.copy(text, what),
+            Effect::ReadClipboard => {
+                let os = self.os.clone();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = os.read_clipboard().map_err(error_text);
+                    send(&sender, Message::ClipboardRead(result));
+                });
+            }
             Effect::CopyFullPath { path, worktree } => {
                 let workdir = self.commands.workdir();
                 let path = full_path(workdir, worktree.as_deref().unwrap_or(workdir), &path);

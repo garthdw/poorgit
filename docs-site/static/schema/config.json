@@ -164,6 +164,17 @@
       },
       "type": "object"
     },
+    "CommitMessageKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.commitMessage`, of the commit message popup.",
+      "properties": {
+        "commitMenu": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of what to do with the message typed."
+        }
+      },
+      "type": "object"
+    },
     "CommitsKeys": {
       "additionalProperties": false,
       "description": "lazygit's `keybinding.commits`.",
@@ -200,14 +211,12 @@
           "$ref": "#/$defs/Keybinding"
         },
         "openInBrowser": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the selected commit's page on the hosting service."
         },
         "openLogMenu": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu of how the commits are listed."
         },
         "openPullRequestInBrowser": {
           "$ref": "#/$defs/Keybinding",
@@ -426,9 +435,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "findBaseCommitForFixup": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Selects the commit that the uncommitted changes belong to."
         },
         "ignoreFile": {
           "$ref": "#/$defs/Keybinding",
@@ -1005,9 +1013,7 @@
           "$ref": "#/$defs/CommitFilesKeys"
         },
         "commitMessage": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/CommitMessageKeys"
         },
         "commits": {
           "$ref": "#/$defs/CommitsKeys"
@@ -1045,9 +1051,7 @@
           "$ref": "#/$defs/LogOrder"
         },
         "showGraph": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/ShowGraph"
         },
         "showWholeGraph": {
           "default": false,
@@ -1293,6 +1297,23 @@
       "maximum": 100,
       "minimum": 0,
       "type": "integer"
+    },
+    "ShowGraph": {
+      "description": "lazygit's `git.log.showGraph`: when the lists of commits draw how they follow one another.",
+      "oneOf": [
+        {
+          "enum": [
+            "always",
+            "never"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "when-maximised",
+          "description": "In the half and full screen modes.",
+          "type": "string"
+        }
+      ]
     },
     "SplitDiff": {
       "oneOf": [

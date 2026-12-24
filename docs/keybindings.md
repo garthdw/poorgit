@@ -69,6 +69,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `w` | Commit changes without pre-commit hook |
 | `A` | Amend last commit |
 | `C` | Commit changes using git editor |
+| `<ctrl+f>` | Find base commit for fixup |
 | `e` | Edit |
 | `s` | Stash |
 | `S` | View stash options |
@@ -248,6 +249,8 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<ctrl+r>` | Reset copied (cherry-picked) commits selection |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
 | `y` | Copy commit attribute to clipboard |
+| `o` | Open commit in browser |
+| `<ctrl+l>` | View log options |
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
 | `<shift+down>` | Range select down |
@@ -266,6 +269,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<ctrl+r>` | Reset copied (cherry-picked) commits selection |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
 | `y` | Copy commit attribute to clipboard |
+| `o` | Open commit in browser |
 | `<esc>` | Cancel |
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
@@ -306,6 +310,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<ctrl+r>` | Reset copied (cherry-picked) commits selection |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
 | `y` | Copy commit attribute to clipboard |
+| `o` | Open commit in browser |
 | `]` | Next tab |
 | `[` | Previous tab |
 
@@ -344,6 +349,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `w` | Commit changes without pre-commit hook |
 | `A` | Amend last commit |
 | `C` | Commit changes using git editor |
+| `<ctrl+f>` | Find base commit for fixup |
 | `G` | Open pull request at selected line |
 | `<enter>` | Read comments |
 | `d` | Delete pending comment |

@@ -178,6 +178,7 @@ pub enum Action {
     CommitWithoutHooks,
     AmendLastCommit,
     CommitInEditor,
+    FindFixupBase,
     OpenCommitFiles,
     /// Goes back from the files of a commit or a pull request.
     CloseFiles,
@@ -222,6 +223,9 @@ pub enum Action {
     CopyDiffLines,
     OpenPullRequest,
     OpenPullRequestAtLine,
+    OpenCommitInBrowser,
+    /// How the commits are listed.
+    LogOptions,
     Fetch,
     Pull,
     Push,
@@ -311,6 +315,8 @@ impl Action {
                 | Action::CommitWithoutHooks
                 | Action::AmendLastCommit
                 | Action::CommitInEditor
+                | Action::FindFixupBase
+                | Action::LogOptions
                 | Action::Stash(_)
                 | Action::StashOptions
                 | Action::StatusFilterOptions
@@ -372,6 +378,7 @@ impl Action {
             Action::CommitWithoutHooks => "Commit changes without pre-commit hook",
             Action::AmendLastCommit => "Amend last commit",
             Action::CommitInEditor => "Commit changes using git editor",
+            Action::FindFixupBase => FIND_FIXUP_BASE,
             Action::Quit => "Quit",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
@@ -461,6 +468,8 @@ impl Action {
             Action::CopyDiffLines => "Copy selected diff lines to clipboard",
             Action::OpenPullRequest => "Open pull request in browser",
             Action::OpenPullRequestAtLine => "Open pull request at selected line",
+            Action::OpenCommitInBrowser => "Open commit in browser",
+            Action::LogOptions => "View log options",
             Action::Fetch | Action::FetchRemote => "Fetch",
             Action::Pull => "Pull",
             Action::Push => "Push",
@@ -599,6 +608,7 @@ pub enum Message {
         what: Cow<'static, str>,
         result: Result<(), String>,
     },
+    ClipboardRead(Result<String, String>),
     /// A toast has been shown long enough.
     StatusExpired(u64),
     /// Time for an autoscroll's tick of `generation`, if it is still the current one.
@@ -673,6 +683,8 @@ const COMMIT_CHANGED: &str = "The commit has changed since";
 const RESETS_PATCH: &str = "\n\nNote: This will reset the active custom patch!";
 
 const CONFLICTS: &str = "Conflicts!";
+
+const FIND_FIXUP_BASE: &str = "Find base commit for fixup";
 
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
 
@@ -815,6 +827,8 @@ pub enum Effect {
         text: String,
         what: Cow<'static, str>,
     },
+    /// Reads the text on the clipboard, answered by `Message::ClipboardRead`.
+    ReadClipboard,
     /// Copies where `path` of the repository is in `worktree`, or in the one open.
     CopyFullPath {
         path: String,
@@ -1343,6 +1357,7 @@ impl App {
                 }
                 Err(error) => self.notice = Some(error),
             },
+            Message::ClipboardRead(result) => self.clipboard_read(result),
             Message::StatusExpired(id) => self.statuses.expire(id),
             Message::Autoscroll(generation) => {
                 return if self.commit_drag.is_some() {
@@ -1458,9 +1473,9 @@ impl App {
             Message::Core(
                 Event::CommitLineCountsLoaded { .. }
                 | Event::BranchCompared { .. }
-                | Event::FixupBaseFound(_)
                 | Event::UncommittedFilesOrdered(_),
             ) => {}
+            Message::Core(Event::FixupBaseFound(found)) => return self.fixup_base_found(found),
             Message::Core(Event::Committed { op, result }) => self.committed(&op, result),
         }
         vec![]
@@ -1731,6 +1746,7 @@ impl App {
             Action::CommitChanges => return self.commit(Commit::Message { skip_hooks: false }),
             Action::CommitWithoutHooks => return self.commit(Commit::Message { skip_hooks: true }),
             Action::CommitInEditor => return self.commit(Commit::InEditor),
+            Action::FindFixupBase => return vec![Effect::Core(Command::FindFixupBase)],
             Action::AmendLastCommit => return self.amend_last_commit(),
             Action::OpenCommitFiles => return self.open_commit_files(),
             Action::CloseFiles => return self.close_files(),
@@ -1841,6 +1857,8 @@ impl App {
             Action::CopyPullRequestUrl => return self.copy_pull_request_url(),
             Action::CopySelected => return self.copy_selected(),
             Action::CopyCommitMenu => self.open_copy_commit_menu(),
+            Action::OpenCommitInBrowser => return self.open_commit_in_browser(),
+            Action::LogOptions => self.open_log_menu(),
             Action::CopyFileMenu => self.open_copy_file_menu(),
             Action::CopyDiffLines => return self.copy_diff_lines(),
             Action::SetAsUpstream => self.confirm_setting_upstream(),
