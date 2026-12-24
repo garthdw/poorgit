@@ -125,7 +125,8 @@ impl App {
     /// Acts on the text typed into a prompt.
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
         match then {
-            Prompted::FilterByPath
+            Prompted::CompareWith
+            | Prompted::FilterByPath
             | Prompted::FilterByAuthor
             | Prompted::OldBisectTerm
             | Prompted::NewBisectTerm { .. }

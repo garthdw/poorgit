@@ -302,6 +302,8 @@ mod tests {
         );
         key(&mut app, "<esc>");
         pick(&mut app, "Enter ref to diff");
+        assert_eq!(key(&mut app, "<enter>"), []);
+        pick(&mut app, "Enter ref to diff");
         app.update(Message::Paste("nope".into()));
         assert_eq!(key(&mut app, "<enter>"), find("nope"));
         named(&mut app, "nope", Err("There is no commit called 'nope'"));
