@@ -51,6 +51,7 @@ impl App {
                 | Change::Undo { .. }
                 | Change::AddWorktree { .. }
                 | Change::WriteFile { .. }
+                | Change::Ignore { .. }
                 | Change::Remote(_)
                 | Change::SetGithubBaseRemote(_) => {}
             }
@@ -254,6 +255,7 @@ fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
         | Change::StageEntities { .. }
         | Change::ToggleStaged(_)
         | Change::StageAll
+        | Change::Ignore { .. }
         | Change::AddWorktree { .. }
         | Change::WriteFile { .. }
         | Change::MergeFile { .. }

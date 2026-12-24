@@ -28,6 +28,7 @@ impl Change {
             }
             Self::ToggleStaged(files) => some_of(files.iter().map(|file| file.path.to_string())),
             Self::StageAll => None,
+            Self::Ignore { path, .. } => Some(path.to_string()),
             Self::Discard { op, .. } => match op {
                 DiscardOp::Files { files, .. } => {
                     some_of(files.iter().map(|file| file.path.to_string()))

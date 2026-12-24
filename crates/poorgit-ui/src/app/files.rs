@@ -1272,7 +1272,7 @@ mod tests {
         let (mut app, _) = app_with(files());
         // The conflict shows alone until it's resolved.
         assert_eq!(key(&mut app, "a"), toggle(&files()[2..3]));
-        app.files.show_only(None);
+        app.files.set_status_filter(None);
         key(&mut app, "<");
         assert_eq!(key(&mut app, "a"), toggle(&files()));
         assert_eq!(key(&mut app, "<space>"), toggle(&files()));
@@ -1378,7 +1378,7 @@ mod tests {
         for status in [b"AA", b"AU", b"DD", b"DU"] {
             let (mut app, _) = app_with(vec![file(b"MM", "a"), file(status, "conflict")]);
             // All of them, rather than the conflict alone.
-            app.files.show_only(None);
+            app.files.set_status_filter(None);
             app.files_list.selected = 0;
             key(&mut app, "d");
             assert_eq!(key(&mut app, "u"), []);
@@ -1601,7 +1601,7 @@ mod tests {
         };
         let (mut app, _) = app_with(files());
         // The conflict shows alone until it's resolved.
-        app.files.show_only(None);
+        app.files.set_status_filter(None);
         key(&mut app, "j");
         key(&mut app, "v");
         for _ in 0..5 {

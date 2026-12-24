@@ -329,10 +329,15 @@ impl<'snapshot> Nested<'snapshot> {
     /// Whether stashing what `kind` takes of the changes to `files` would stash anything, as
     /// lazygit's `IsWorkingTreeDirtyExceptSubmodules`.
     pub fn has_changes_to_stash(&self, kind: StashKind, files: &[File]) -> bool {
-        let takes_untracked = matches!(kind, StashKind::IncludeUntracked | StashKind::Snapshot);
         files
             .iter()
-            .any(|file| (takes_untracked || !file.is_untracked()) && !self.is_submodule(file))
+            .filter(|file| !self.is_submodule(file))
+            .any(|file| match kind {
+                StashKind::Tracked | StashKind::KeepIndex => !file.is_untracked(),
+                StashKind::IncludeUntracked | StashKind::Snapshot => true,
+                StashKind::Staged => file.has_staged_changes(),
+                StashKind::Unstaged => !file.is_untracked() && file.has_unstaged_changes(),
+            })
     }
 }
 
@@ -901,6 +906,17 @@ mod tests {
         assert!(!stashes(StashKind::Tracked, &[file(b" M", "sub")]));
         assert!(!stashes(StashKind::Tracked, &[file(b"??", "a")]));
         assert!(stashes(StashKind::IncludeUntracked, &[file(b"??", "a")]));
+        for (kind, taken, others) in [
+            (StashKind::Staged, b"M ", [b" M", b"??"]),
+            (StashKind::Unstaged, b" M", [b"M ", b"??"]),
+        ] {
+            assert!(stashes(kind, &[file(taken, "a")]), "{kind:?}");
+            assert!(!stashes(kind, &[file(taken, "sub")]), "{kind:?}");
+            assert!(
+                !stashes(kind, &others.map(|status| file(status, "a"))),
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]

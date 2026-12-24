@@ -41,6 +41,7 @@ impl Lane {
             | Change::StageEntities { .. }
             | Change::ToggleStaged(_)
             | Change::StageAll
+            | Change::Ignore { .. }
             | Change::Checkout(_)
             | Change::WriteFile { .. }
             | Change::MergeFile { .. }
@@ -173,6 +174,7 @@ impl Touched {
             | Change::StageEntities { .. }
             | Change::ToggleStaged(_)
             | Change::StageAll
+            | Change::Ignore { .. }
             | Change::WriteFile { .. }
             | Change::MergeFile { .. }
             | Change::ResolveConflict { .. }

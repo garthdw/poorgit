@@ -55,6 +55,7 @@ poorgit often asks before it loses something that git has no copy of. lazygit, o
 - An ignored file, such as `.env`, in the way of a file that a checkout, merge, rebase, cherry-pick, revert, reset or stash entry writes. Continuing, skipping or aborting one of these asks too. poorgit doesn't ask when you pull.
 - An edit to a file marked `assume-unchanged`, when you stash changes, or skip a step of a rebase or abort it.
 - A staged change that is no longer in the file on disk, when a rebase stashes your changes.
+- A merge, cherry-pick or revert under way, which stashing your changes ends.
 - Commits on no branch, or ignored files, in a worktree or nested repository that you remove.
 
 It also asks before the items of the reset menu that discard unstaged, staged or untracked changes.

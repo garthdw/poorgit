@@ -40,6 +40,8 @@ pub fn stash_label(kind: StashKind) -> &'static str {
         StashKind::KeepIndex => "Stash all changes and keep index",
         StashKind::IncludeUntracked => "Stash all changes including untracked files",
         StashKind::Snapshot => "Stash a snapshot of all changes, leaving them in place",
+        StashKind::Staged => "Stash staged changes",
+        StashKind::Unstaged => "Stash unstaged changes",
     }
 }
 

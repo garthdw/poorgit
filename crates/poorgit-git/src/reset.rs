@@ -131,7 +131,7 @@ impl Repo {
                 let mut staged = tracked;
                 staged.retain(File::has_staged_changes);
                 if staged.is_empty() {
-                    bail!("There are no staged changes to discard");
+                    bail!("There are no staged changes");
                 }
                 losses.extend(self.operation_ended_by(ResetMode::Mixed));
                 losses.extend(loss(DiscardLoss::Uncommitted, paths(&staged)));
@@ -166,7 +166,7 @@ impl Repo {
 
     /// What is under way that a reset ends, as git has it do for all but a rebase, which goes on
     /// from where it is reset to. git refuses a soft reset in a merge.
-    fn operation_ended_by(&self, mode: ResetMode) -> Option<DiscardLoss> {
+    pub(crate) fn operation_ended_by(&self, mode: ResetMode) -> Option<DiscardLoss> {
         let operation = self.operation()?;
         let goes_on = matches!(operation, Operation::Rebase | Operation::ApplyPatches)
             || (operation, mode) == (Operation::Merge, ResetMode::Soft);

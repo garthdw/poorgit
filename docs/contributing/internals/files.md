@@ -28,6 +28,17 @@ Unlike lazygit:
 
 The panel's list may be out of date, so the status of the files shown is read again first (`Repo::changes_to`), and decides which it is (`Repo::stageable`). Each file is given to git by its own path, as a directory's would take in files made since. Git takes many paths slowly: adding 1,000 files takes 0.3 seconds, and 20,000 take 7. `git update-index` is faster, but on a file system that ignores case it would add a directory renamed in case alone as another.
 
+## Filtering by status
+
+`FileTree::set_status_filter` shows only the staged, unstaged, tracked, untracked or conflicted files, as lazygit's display filters. [Conflicts](conflicts.md#only-the-conflicted-files) set the last themselves, unless another is set. A file that is staged but not committed yet counts as tracked, as in lazygit. Where `status.showUntrackedFiles` is `no`, the untracked filter shows nothing, while lazygit's lists them for it.
+
+## Ignoring files
+
+`Repo::ignore` adds a file or directory to the root `.gitignore`, or to `info/exclude`, as lazygit's `i`. Unlike lazygit:
+
+- The pattern is anchored to the root, and what git takes for a wildcard in it is escaped, so that it ignores nothing else.
+- A tracked file is taken out of the index first, with `git rm --cached`. That is refused where the staged version is neither what is on disk nor in `HEAD`, as it would be lost.
+
 ## Editing and opening
 
 `e` opens the selected files in the editor (`os.edit`, [Configuration](../../configuration.md)), leaving out directories. As in lazygit, a deleted file opens too, for the editor to make anew; a commit's files ([commit-files.md](commit-files.md)) open only if they exist.
@@ -44,12 +55,13 @@ In a focused diff, the working tree's or a commit's, `e` opens the selected row'
 - Stash all changes and keep index (`i`): the staged changes are stashed, but stay in place too. Unstaged ones are only in the stash, and untracked files aren't stashed.
 - Stash all changes including untracked files (`U`). Ignored files and repositories inside this one stay.
 - Stash a snapshot of all changes, leaving them in place (`p`), which lazygit doesn't have: the same entry as `U` makes, but the index and working tree aren't touched. Git has no command for it, so `Repo::stash_push` adds the untracked files to what `git stash create` makes. As the changes are still there, popping it is for once they are discarded.
+- Stash staged changes (`s`) and stash unstaged changes (`u`). Untracked files stay. The staged ones are refused, leaving nothing in the stash, where they can't be told from the unstaged ones in a file. lazygit commits the staged changes while it stashes the unstaged ones, which moves the branch and runs hooks. `Repo::stash_unstaged` makes that commit with `git commit-tree` instead, as the entry's base, so nothing else sees it.
 
 Applying or popping an entry first asks about the ignored files that it would overwrite, as [merges](merges.md) do (`Repo::stash_losses`): the files the entry changed. git itself refuses to put its untracked files over others.
 
-Stashing ends in a hard reset, so it first asks about what that overwrites and the entry doesn't keep (`Repo::stash_push_losses`): edits to `assume-unchanged` files, and what has taken the place of a tracked file, such as an ignored directory. A snapshot resets nothing.
+Stashing ends in a hard reset, so it first asks about what that loses and the entry doesn't keep (`Repo::stash_push_losses`): a merge, cherry-pick or revert under way, which git ends without a word, edits to `assume-unchanged` files, and what has taken the place of a tracked file, such as an ignored directory. A snapshot resets nothing, nor does stashing the unstaged changes, and stashing the staged ones only resets the index.
 
-Its staged-only and unstaged-only stashes aren't ported. Unlike lazygit's, `s` is refused where only untracked files have changed, which git would stash nothing of.
+Unlike lazygit's, `s` is refused where only untracked files have changed, which git would stash nothing of.
 
 ## Discarding changes
 
