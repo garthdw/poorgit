@@ -5,6 +5,8 @@ use std::io::{Read, Write};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+#[cfg(windows)]
+use portable_pty::ChildKiller;
 #[cfg(target_os = "macos")]
 use portable_pty::SlavePty;
 use portable_pty::{Child, ExitStatus, MasterPty, PtySize, native_pty_system};
@@ -64,6 +66,7 @@ impl Pty {
 
     /// Waits up to `timeout` for a read not to block, there being output or an end to it. False if
     /// it can't tell.
+    #[cfg(unix)]
     pub fn is_ready_within(&self, timeout: Duration) -> bool {
         let Some(descriptor) = self.master.as_raw_fd() else {
             return false;
@@ -78,10 +81,19 @@ impl Pty {
         unsafe { libc::poll(&raw mut polled, 1, timeout) > 0 }
     }
 
+    /// Never, as Windows can't tell.
+    #[cfg(windows)]
+    pub fn is_ready_within(&self, _timeout: Duration) -> bool {
+        false
+    }
+
     /// The program and what it has started, to stop them while another thread reads.
     pub fn process_group(&self) -> ProcessGroup {
         // The program leads a session of its own, whose process group holds what it starts too.
-        ProcessGroup(self.child.process_id())
+        #[cfg(unix)]
+        return ProcessGroup(self.child.process_id());
+        #[cfg(windows)]
+        return ProcessGroup(self.child.clone_killer());
     }
 
     /// Stops the program.
@@ -117,6 +129,7 @@ impl Pty {
 impl Read for Pty {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         match self.reader.read(buffer) {
+            #[cfg(unix)]
             // The pty reports an error rather than the end once its other side has closed.
             Err(error) if error.raw_os_error() == Some(libc::EIO) => Ok(0),
             read => read,
@@ -125,9 +138,16 @@ impl Read for Pty {
 }
 
 /// A program running in a pty and what it has started.
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct ProcessGroup(Option<u32>);
 
+/// A program running in a pty, without what it has started.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct ProcessGroup(Box<dyn ChildKiller + Send + Sync>);
+
+#[cfg(unix)]
 impl ProcessGroup {
     /// Tells the processes that their terminal has gone, which stops those that don't ignore it.
     pub fn hang_up(&self) {
@@ -136,6 +156,16 @@ impl ProcessGroup {
             // there is nothing to do about.
             unsafe { libc::killpg(group, libc::SIGHUP) };
         }
+    }
+}
+
+#[cfg(windows)]
+impl ProcessGroup {
+    /// Kills the program.
+    pub fn hang_up(&self) {
+        // The error is ignored because portable-pty gives one where it killed the program, and
+        // none where it couldn't. One that has exited already needs nothing done.
+        drop(self.0.clone_killer().kill());
     }
 }
 

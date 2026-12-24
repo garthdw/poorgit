@@ -26,7 +26,8 @@ A dependency is added with `cargo add` at its latest version with the first code
 | --- | --- | --- | --- |
 | [Virtual terminal](architecture.md#diffs-in-a-virtual-terminal) | `libghostty-vt` | `poorgit-term`; its style types in `poorgit-ui` and `poorgit-ffi` | Runs a renderer's output as a terminal would, and gives back its rows. More [below](#the-virtual-terminal). |
 | Renderer records | `osc1717e` (git dependency on [garthdw/osc1717e](https://github.com/garthdw/osc1717e), by tag) | `poorgit-term`, `poorgit-diff`, `poorgit-renderer`, `poorgit-ui` | Reads the records of [OSC 1717](https://github.com/stefanhaller/diff-line-metadata-spec) and defines the [osc1717e extensions](https://github.com/garthdw/osc1717e/blob/main/docs/extensions.md) to it. Its own repository so that semdiff, which writes them, shares the definition. A change to an extension is made and tagged there, then taken up here. |
-| PTY | `portable-pty`, `libc` | `poorgit-platform` | Renderers check for a terminal before colouring. A stopped render hangs up git's whole process group with `libc::killpg`, since portable-pty signals git alone and a pager git started would keep the pty open. |
+| PTY | `portable-pty`, `libc` | `poorgit-platform` | Renderers check for a terminal before colouring. A stopped render hangs up git's whole process group with `libc::killpg`, since portable-pty signals git alone and a pager git started would keep the pty open. On Windows it kills git alone. |
+| File identity | `same-file` | `poorgit-platform`, on Windows | Compares file IDs, to find how a name is spelled on disk. The standard library has them only on Unix. |
 | Templates | `minijinja` | `poorgit-renderer` | Renderer and patch commands. `poorgit_platform::shell` quotes the values. |
 
 ## Frontends

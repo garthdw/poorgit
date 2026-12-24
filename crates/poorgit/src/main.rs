@@ -1,5 +1,4 @@
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
@@ -23,13 +22,16 @@ fn option_value(
     names: &[&str],
     args: &mut impl Iterator<Item = OsString>,
 ) -> Option<OsString> {
-    names
-        .iter()
-        .find_map(|name| match arg.as_bytes().strip_prefix(name.as_bytes())? {
+    names.iter().find_map(
+        |name| match arg.as_encoded_bytes().strip_prefix(name.as_bytes())? {
             [] => Some(args.next().unwrap_or_default()),
-            [b'=', value @ ..] => Some(OsStr::from_bytes(value).to_owned()),
+            // SAFETY: `value` is the rest of an `OsStr` split right after an `=`.
+            [b'=', value @ ..] => {
+                Some(unsafe { OsStr::from_encoded_bytes_unchecked(value) }.to_owned())
+            }
             _ => None,
-        })
+        },
+    )
 }
 
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Args> {

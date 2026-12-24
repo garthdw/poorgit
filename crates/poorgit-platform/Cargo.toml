@@ -12,8 +12,13 @@ path = "src/poorgit_platform.rs"
 [dependencies]
 anyhow.workspace = true
 dirs.workspace = true
-libc.workspace = true
 portable-pty.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+same-file.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true

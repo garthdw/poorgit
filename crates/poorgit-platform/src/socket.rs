@@ -1,16 +1,20 @@
 //! Sending to a socket that another program on this machine listens on.
 
-use std::io::Write as _;
-use std::os::unix::{fs::FileTypeExt as _, net::UnixStream};
 use std::path::Path;
-use std::time::Duration;
 
-use anyhow::{Context as _, Result, ensure};
-
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+use anyhow::Result;
 
 /// Writes `message` to the socket at `path`, and closes it.
+#[cfg(unix)]
 pub fn send(path: &Path, message: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::{fs::FileTypeExt as _, net::UnixStream};
+    use std::time::Duration;
+
+    use anyhow::{Context as _, ensure};
+
+    const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
     ensure!(
         path.symlink_metadata()
             .with_context(|| format!("finding the socket {}", path.display()))?
@@ -25,6 +29,14 @@ pub fn send(path: &Path, message: &[u8]) -> Result<()> {
     stream
         .write_all(message)
         .with_context(|| format!("writing to {}", path.display()))
+}
+
+#[cfg(windows)]
+pub fn send(path: &Path, _message: &[u8]) -> Result<()> {
+    anyhow::bail!(
+        "sending to {} isn't supported on Windows yet",
+        path.display()
+    )
 }
 
 #[cfg(all(test, unix))]
