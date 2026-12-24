@@ -18,8 +18,6 @@ use poorgit_git::{
 };
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
 use poorgit_hosting::forge::Forges;
-#[cfg(feature = "reviews")]
-use poorgit_hosting::forge::HostedRemote;
 #[cfg(feature = "pull-requests")]
 use poorgit_hosting::pull_request::Cache;
 use poorgit_renderer::speaks_osc1717;
@@ -40,7 +38,7 @@ use crate::rebase::{self, RebaseOp, Runner};
 use crate::render;
 use crate::render::{DiffLook, Diffs};
 #[cfg(feature = "reviews")]
-use crate::reviews;
+use crate::reviews::{self, Reviews};
 use crate::settings::{Capabilities, Settings};
 use crate::staging;
 use crate::stash;
@@ -112,10 +110,9 @@ struct Shared {
     /// end, since `repo` is held across them.
     head_repo: Arc<Mutex<Repo>>,
     diffs: Arc<Diffs>,
-    /// Held while a comment or review is sent: GitHub allows one pending review, which two
-    /// comments sent at once would both try to start.
+    /// `None` with them off.
     #[cfg(feature = "reviews")]
-    reviewing: Mutex<()>,
+    reviews: Option<Reviews>,
     on_event: Arc<OnEvent>,
     runtime: Handle,
     /// Whether a refresh reads only the first commits.
@@ -180,6 +177,9 @@ impl Session {
             },
             on_event.clone(),
         ));
+        #[cfg(feature = "reviews")]
+        let reviews =
+            (capabilities.reviews).then(|| Reviews::new(forges.clone(), services.clone()));
         let shared = Arc::new(Shared {
             head_repo,
             repo: Mutex::new(repo),
@@ -204,7 +204,7 @@ impl Session {
             fetch_ended: Condvar::new(),
             diffs,
             #[cfg(feature = "reviews")]
-            reviewing: Mutex::new(()),
+            reviews,
             on_event,
             runtime: Handle::current(),
             limit_commits: AtomicBool::new(true),
@@ -320,46 +320,47 @@ impl Session {
             Command::AnswerCredential(credential) => answer(&self.credential_answer, credential),
             #[cfg(feature = "reviews")]
             Command::LoadReviews => self.shared.spawn_detached(|shared| {
-                let loaded = shared
-                    .hosted_remotes()
-                    .and_then(|remotes| reviews::load(&shared.repo, &shared.forges, remotes));
+                let loaded = (shared.reviews())
+                    .and_then(|reviews| reviews.load(&shared.repo, &shared.head_repo));
                 Event::ReviewsLoaded(loaded.map_err(error_text))
             }),
             #[cfg(feature = "reviews")]
             Command::FetchReviewCommits(commits) => {
                 self.shared.spawn_detached(move |shared| {
                     let reviews::Commits { remote, base, head } = &commits;
-                    let merge_base = shared
-                        .commands
-                        .fetch_merge_base(remote, base, head, |credential| {
+                    let merge_base = shared.reviews().and_then(|_| {
+                        (shared.commands).fetch_merge_base(remote, base, head, |credential| {
                             shared.ask_for_credential(credential)
                         })
-                        .map_err(error_text);
+                    });
                     Event::ReviewCommitsFetched {
                         commits,
-                        merge_base,
+                        merge_base: merge_base.map_err(error_text),
                     }
                 });
             }
             #[cfg(feature = "reviews")]
             Command::LoadReviewThreads(pull_request) => {
                 self.shared.spawn_detached(move |shared| {
-                    let threads =
-                        reviews::threads(&shared.forges, &pull_request).map_err(error_text);
+                    let threads = (shared.reviews())
+                        .and_then(|reviews| reviews.threads(&pull_request))
+                        .map_err(error_text);
                     let id = pull_request.id;
                     Event::ReviewThreadsLoaded { id, threads }
                 });
             }
             #[cfg(feature = "reviews")]
             Command::DeleteComment { pull_request, id } => self.shared.spawn(move |shared| {
-                let result =
-                    reviews::delete_comment(&shared.reviewing, &shared.forges, &pull_request, &id)
-                        .map_err(error_text);
+                let result = (shared.reviews())
+                    .and_then(|reviews| reviews.delete_comment(&pull_request, &id))
+                    .map_err(error_text);
                 Event::CommentDeleted(result)
             }),
             #[cfg(feature = "reviews")]
             Command::LoadMerges(pull_request) => self.shared.spawn_detached(move |shared| {
-                let merges = reviews::merges(&shared.forges, &pull_request).map_err(error_text);
+                let merges = (shared.reviews())
+                    .and_then(|reviews| reviews.merges(&pull_request))
+                    .map_err(error_text);
                 Event::MergesLoaded {
                     pull_request,
                     merges,
@@ -367,7 +368,8 @@ impl Session {
             }),
             #[cfg(feature = "reviews")]
             Command::Review(request) => self.shared.spawn(move |shared| {
-                let result = reviews::review(&shared.reviewing, &shared.forges, &request)
+                let result = (shared.reviews())
+                    .and_then(|reviews| reviews.review(&request))
                     .map_err(error_text);
                 Event::Reviewed { request, result }
             }),
@@ -377,8 +379,8 @@ impl Session {
                 merge_base,
             } => self.shared.run(move |shared, repo| {
                 let threshold = shared.git().rename_similarity_threshold;
-                let files = repo
-                    .changes_between(Some(&merge_base), &commits.head, threshold)
+                let files = (shared.reviews())
+                    .and_then(|_| repo.changes_between(Some(&merge_base), &commits.head, threshold))
                     .and_then(|mut changes| {
                         repo.mark_generated(&commits.head, &mut changes.files)?;
                         Ok(changes.files)
@@ -389,8 +391,9 @@ impl Session {
             #[cfg(feature = "reviews")]
             Command::LoadViewedFiles(pull_request) => {
                 self.shared.spawn_detached(move |shared| {
-                    let viewed =
-                        reviews::viewed_files(&shared.forges, &pull_request).map_err(error_text);
+                    let viewed = (shared.reviews())
+                        .and_then(|reviews| reviews.viewed_files(&pull_request))
+                        .map_err(error_text);
                     let id = pull_request.id;
                     Event::ViewedFilesLoaded { id, viewed }
                 });
@@ -398,7 +401,9 @@ impl Session {
             #[cfg(feature = "reviews")]
             Command::LoadImage { repo, url } => {
                 self.shared.spawn_detached(move |shared| {
-                    let image = reviews::image(&shared.forges, &repo, &url).map_err(error_text);
+                    let image = (shared.reviews())
+                        .and_then(|reviews| reviews.image(&repo, &url))
+                        .map_err(error_text);
                     Event::ImageLoaded { url, image }
                 });
             }
@@ -408,8 +413,8 @@ impl Session {
                 paths,
                 viewed,
             } => self.shared.spawn(move |shared| {
-                let (reviewing, forges) = (&shared.reviewing, &shared.forges);
-                let result = reviews::mark_viewed(reviewing, forges, &pull_request, &paths, viewed)
+                let result = (shared.reviews())
+                    .and_then(|reviews| reviews.mark_viewed(&pull_request, &paths, viewed))
                     .map_err(error_text);
                 let id = pull_request.id;
                 Event::MarkedViewed { id, result }
@@ -530,6 +535,7 @@ impl Session {
     }
 
     /// `command`, unless it needs a subsystem that is off: then the frontend is told so instead.
+    /// `Shared::reviews` says so for reviews.
     fn unless_disabled(&self, command: Command) -> Option<Command> {
         let checked: Result<Command, Event> = match command {
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
@@ -540,68 +546,6 @@ impl Session {
                 Err(Event::GithubBaseRemoteSet(Err(
                     "Pull requests are disabled".into(),
                 )))
-            }
-            #[cfg(feature = "reviews")]
-            Command::LoadReviews if !self.shared.capabilities.reviews => {
-                Err(Event::ReviewsLoaded(Err("Reviews are disabled".into())))
-            }
-            #[cfg(feature = "reviews")]
-            Command::FetchReviewCommits(commits) if !self.shared.capabilities.reviews => {
-                Err(Event::ReviewCommitsFetched {
-                    commits,
-                    merge_base: Err("Reviews are disabled".into()),
-                })
-            }
-            #[cfg(feature = "reviews")]
-            Command::LoadReviewThreads(pull_request) if !self.shared.capabilities.reviews => {
-                Err(Event::ReviewThreadsLoaded {
-                    id: pull_request.id,
-                    threads: Err("Reviews are disabled".into()),
-                })
-            }
-            #[cfg(feature = "reviews")]
-            Command::DeleteComment { .. } if !self.shared.capabilities.reviews => {
-                Err(Event::CommentDeleted(Err("Reviews are disabled".into())))
-            }
-            #[cfg(feature = "reviews")]
-            Command::LoadMerges(pull_request) if !self.shared.capabilities.reviews => {
-                Err(Event::MergesLoaded {
-                    pull_request,
-                    merges: Err("Reviews are disabled".into()),
-                })
-            }
-            #[cfg(feature = "reviews")]
-            Command::Review(request) if !self.shared.capabilities.reviews => Err(Event::Reviewed {
-                request,
-                result: Err("Reviews are disabled".into()),
-            }),
-            #[cfg(feature = "reviews")]
-            Command::LoadReviewFiles { commits, .. } if !self.shared.capabilities.reviews => {
-                Err(Event::ReviewFilesLoaded {
-                    commits,
-                    files: Err("Reviews are disabled".into()),
-                })
-            }
-            #[cfg(feature = "reviews")]
-            Command::LoadViewedFiles(pull_request) if !self.shared.capabilities.reviews => {
-                Err(Event::ViewedFilesLoaded {
-                    id: pull_request.id,
-                    viewed: Err("Reviews are disabled".into()),
-                })
-            }
-            #[cfg(feature = "reviews")]
-            Command::LoadImage { url, .. } if !self.shared.capabilities.reviews => {
-                Err(Event::ImageLoaded {
-                    url,
-                    image: Err("Reviews are disabled".into()),
-                })
-            }
-            #[cfg(feature = "reviews")]
-            Command::MarkViewed { pull_request, .. } if !self.shared.capabilities.reviews => {
-                Err(Event::MarkedViewed {
-                    id: pull_request.id,
-                    result: Err("Reviews are disabled".into()),
-                })
             }
             #[cfg(feature = "consumers")]
             Command::FindConsumers(request) if !self.shared.capabilities.consumers => {
@@ -795,14 +739,9 @@ impl Shared {
         std::thread::spawn(move || shared.tell(job(&shared)));
     }
 
-    /// The remotes on an enabled forge.
     #[cfg(feature = "reviews")]
-    fn hosted_remotes(&self) -> anyhow::Result<Vec<HostedRemote>> {
-        let mut repo = lock(&self.head_repo);
-        repo.reopen()?;
-        let remotes = repo.remote_urls();
-        let remotes = (remotes.iter()).map(|(name, url)| (name.as_str(), url.as_str()));
-        Ok(self.forges.remotes(remotes, &self.services))
+    fn reviews(&self) -> anyhow::Result<&Reviews> {
+        (self.reviews.as_ref()).ok_or_else(|| anyhow::anyhow!("Reviews are disabled"))
     }
 
     /// Asks the frontend for a credential through `Event::CredentialRequested`, and waits for
@@ -3392,13 +3331,9 @@ mod tests {
     }
 
     #[cfg(feature = "reviews")]
-    #[tokio::test]
-    async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
-        let dir = repo_with_commits(1)?;
-        let url = "git@github.com:me/repo.git";
-        let origin = hosted_remote("origin", url)?;
-        let pr = Reviewable {
-            repo: origin.repo.clone(),
+    fn reviewable(repo: poorgit_hosting::HostedRepo) -> Reviewable {
+        Reviewable {
+            repo,
             id: "PR_1".into(),
             summary: PullRequest {
                 head_ref_name: "topic".into(),
@@ -3420,7 +3355,16 @@ mod tests {
             conflicts: Some(false),
             auto_merge: false,
             pending: 1,
-        };
+        }
+    }
+
+    #[cfg(feature = "reviews")]
+    #[tokio::test]
+    async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let url = "git@github.com:me/repo.git";
+        let origin = hosted_remote("origin", url)?;
+        let pr = reviewable(origin.repo.clone());
         let threads = Threads {
             head: "head".into(),
             threads: Vec::new(),
@@ -4357,6 +4301,92 @@ mod tests {
             ));
         }
         let _ = &mut events;
+        Ok(())
+    }
+
+    #[cfg(feature = "reviews")]
+    #[tokio::test]
+    async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let settings = Settings {
+            features: config::Features {
+                reviews: false,
+                ..config::Features::default()
+            },
+            forges: Forges::new(vec![Arc::new(FakeForge::default())]),
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        let repo = hosted_remote("origin", "git@github.com:me/repo.git")?.repo;
+        let pull_request = Box::new(reviewable(repo.clone()));
+        let commits = crate::reviews::Commits {
+            remote: "origin".into(),
+            base: "main".into(),
+            head: head(&dir)?,
+        };
+        let commands = [
+            Command::LoadReviews,
+            Command::FetchReviewCommits(commits.clone()),
+            Command::LoadReviewThreads(pull_request.clone()),
+            Command::DeleteComment {
+                pull_request: pull_request.clone(),
+                id: "C_1".into(),
+            },
+            Command::LoadMerges(pull_request.clone()),
+            Command::Review(Box::new(ReviewRequest {
+                pull_request: (*pull_request).clone(),
+                change: poorgit_hosting::pull_request::ReviewChange::ChangeBase("main".into()),
+            })),
+            Command::LoadReviewFiles {
+                merge_base: commits.head.clone(),
+                commits,
+            },
+            Command::LoadViewedFiles(pull_request.clone()),
+            Command::LoadImage {
+                repo,
+                url: "https://a.dev/cat".into(),
+            },
+            Command::MarkViewed {
+                pull_request,
+                paths: vec!["file1".into()],
+                viewed: true,
+            },
+        ];
+        for command in commands {
+            session.send(command.clone());
+            let refusal = match next(&mut events).await? {
+                Event::ReviewsLoaded(Err(error))
+                | Event::CommentDeleted(Err(error))
+                | Event::ReviewCommitsFetched {
+                    merge_base: Err(error),
+                    ..
+                }
+                | Event::ReviewThreadsLoaded {
+                    threads: Err(error),
+                    ..
+                }
+                | Event::MergesLoaded {
+                    merges: Err(error), ..
+                }
+                | Event::Reviewed {
+                    result: Err(error), ..
+                }
+                | Event::ReviewFilesLoaded {
+                    files: Err(error), ..
+                }
+                | Event::ViewedFilesLoaded {
+                    viewed: Err(error), ..
+                }
+                | Event::ImageLoaded {
+                    image: Err(error), ..
+                }
+                | Event::MarkedViewed {
+                    result: Err(error), ..
+                } => error,
+                event => anyhow::bail!("{event:?} answers {command:?}"),
+            };
+            assert_eq!(refusal, "Reviews are disabled", "{command:?}");
+        }
         Ok(())
     }
 

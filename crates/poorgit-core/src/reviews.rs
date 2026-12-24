@@ -144,81 +144,99 @@ pub struct Commits {
     pub head: String,
 }
 
-/// Lists the open pull requests into the base remote's repository.
-pub fn load(
-    repo: &Mutex<Repo>,
-    forges: &Forges,
-    remotes: Vec<HostedRemote>,
-) -> Result<Fetched<Loaded>> {
-    forges.fetch_from_base(
-        remotes,
-        || lock(repo).github_base_remote(),
-        |forge, base| {
-            Ok(Loaded {
-                remote: base.name.clone(),
-                pull_requests: in_stacks(forge.reviewable(&base.repo)?),
-            })
-        },
-    )
+/// Reads and writes the reviews of the pull requests on the forges enabled.
+pub(crate) struct Reviews {
+    forges: Forges,
+    /// The hosting service of each domain that its name doesn't tell.
+    services: BTreeMap<String, String>,
+    /// Held while a comment, review or mark is sent: GitHub allows one pending review, which two
+    /// comments sent at once would both try to start.
+    sending: Mutex<()>,
 }
 
-/// Reads the threads and remarks on `pull_request`.
-pub fn threads(forges: &Forges, pull_request: &Reviewable) -> Result<Threads> {
-    forges.for_repo(&pull_request.repo)?.threads(pull_request)
-}
+impl Reviews {
+    pub(crate) fn new(forges: Forges, services: BTreeMap<String, String>) -> Self {
+        Self {
+            forges,
+            services,
+            sending: Mutex::new(()),
+        }
+    }
 
-/// Deletes comment `id` of the pending review of `pull_request`, serialized by `reviewing`.
-pub fn delete_comment(
-    reviewing: &Mutex<()>,
-    forges: &Forges,
-    pull_request: &Reviewable,
-    id: &str,
-) -> Result<()> {
-    let _one_at_a_time = lock(reviewing);
-    forges
-        .for_repo(&pull_request.repo)?
-        .delete_pending_comment(pull_request, id)
-}
+    /// Lists the open pull requests into the base remote's repository. The remotes are read from
+    /// `head_repo`, which isn't held across commands.
+    pub(crate) fn load(
+        &self,
+        repo: &Mutex<Repo>,
+        head_repo: &Mutex<Repo>,
+    ) -> Result<Fetched<Loaded>> {
+        let remotes = self.remotes(&mut lock(head_repo))?;
+        self.forges.fetch_from_base(
+            remotes,
+            || lock(repo).github_base_remote(),
+            |forge, base| {
+                Ok(Loaded {
+                    remote: base.name.clone(),
+                    pull_requests: in_stacks(forge.reviewable(&base.repo)?),
+                })
+            },
+        )
+    }
 
-/// Sends `request` to its forge, serialized by `reviewing`.
-pub fn review(reviewing: &Mutex<()>, forges: &Forges, request: &ReviewRequest) -> Result<()> {
-    let _one_at_a_time = lock(reviewing);
-    forges.for_repo(&request.pull_request.repo)?.review(request)
-}
+    /// The remotes on an enabled forge.
+    fn remotes(&self, repo: &mut Repo) -> Result<Vec<HostedRemote>> {
+        repo.reopen()?;
+        let remotes = repo.remote_urls();
+        let remotes = (remotes.iter()).map(|(name, url)| (name.as_str(), url.as_str()));
+        Ok(self.forges.remotes(remotes, &self.services))
+    }
 
-/// What can be done about merging `pull_request`, or why it can't be merged as it is.
-pub fn merges(forges: &Forges, pull_request: &Reviewable) -> Result<MergeOffer> {
-    forges.for_repo(&pull_request.repo)?.merges(pull_request)
-}
+    /// Reads the threads and remarks on `pull_request`.
+    pub(crate) fn threads(&self, pull_request: &Reviewable) -> Result<Threads> {
+        (self.forges.for_repo(&pull_request.repo)?).threads(pull_request)
+    }
 
-/// Which files of `pull_request` the user has viewed, by path.
-pub fn viewed_files(
-    forges: &Forges,
-    pull_request: &Reviewable,
-) -> Result<BTreeMap<String, ViewedState>> {
-    forges
-        .for_repo(&pull_request.repo)?
-        .viewed_files(pull_request)
-}
+    /// Deletes comment `id` of the pending review of `pull_request`.
+    pub(crate) fn delete_comment(&self, pull_request: &Reviewable, id: &str) -> Result<()> {
+        let _one_at_a_time = lock(&self.sending);
+        (self.forges.for_repo(&pull_request.repo)?).delete_pending_comment(pull_request, id)
+    }
 
-/// Marks the files of `pull_request` at `paths` as viewed, or as not `viewed`, serialized by
-/// `reviewing`, so that the last mark asked for is the one that stays.
-pub fn mark_viewed(
-    reviewing: &Mutex<()>,
-    forges: &Forges,
-    pull_request: &Reviewable,
-    paths: &[String],
-    viewed: bool,
-) -> Result<()> {
-    let _one_at_a_time = lock(reviewing);
-    forges
-        .for_repo(&pull_request.repo)?
-        .mark_viewed(pull_request, paths, viewed)
-}
+    /// Sends `request` to its forge.
+    pub(crate) fn review(&self, request: &ReviewRequest) -> Result<()> {
+        let _one_at_a_time = lock(&self.sending);
+        (self.forges.for_repo(&request.pull_request.repo)?).review(request)
+    }
 
-/// The file of the image at `url` in the text of a pull request into `repo`.
-pub fn image(forges: &Forges, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
-    forges.for_repo(repo)?.image(repo, url)
+    /// What can be done about merging `pull_request`, or why it can't be merged as it is.
+    pub(crate) fn merges(&self, pull_request: &Reviewable) -> Result<MergeOffer> {
+        (self.forges.for_repo(&pull_request.repo)?).merges(pull_request)
+    }
+
+    /// Which files of `pull_request` the user has viewed, by path.
+    pub(crate) fn viewed_files(
+        &self,
+        pull_request: &Reviewable,
+    ) -> Result<BTreeMap<String, ViewedState>> {
+        (self.forges.for_repo(&pull_request.repo)?).viewed_files(pull_request)
+    }
+
+    /// Marks the files of `pull_request` at `paths` as viewed, or as not `viewed`, one mark at a
+    /// time, so that the last one asked for is the one that stays.
+    pub(crate) fn mark_viewed(
+        &self,
+        pull_request: &Reviewable,
+        paths: &[String],
+        viewed: bool,
+    ) -> Result<()> {
+        let _one_at_a_time = lock(&self.sending);
+        (self.forges.for_repo(&pull_request.repo)?).mark_viewed(pull_request, paths, viewed)
+    }
+
+    /// The file of the image at `url` in the text of a pull request into `repo`.
+    pub(crate) fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
+        self.forges.for_repo(repo)?.image(repo, url)
+    }
 }
 
 /// What a pull request's comments list holds.
