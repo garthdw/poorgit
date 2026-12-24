@@ -775,6 +775,27 @@ impl BridgeState {
         }
     }
 
+    /// The diff from `parent` to `hash` of the commit, branch or pull request whose files are
+    /// shown.
+    fn source(&self, hash: String, parent: Option<String>) -> Source {
+        let first = match &self.files_wanted {
+            Some(FilesWanted::Branch(_)) => parent.clone(),
+            Some(FilesWanted::PullRequest(_)) => self
+                .review
+                .as_ref()
+                .map(|review| review.commits.base.clone()),
+            Some(FilesWanted::Commit(_)) | None => None,
+        };
+        match first {
+            Some(first) => Source::CommitRange {
+                first,
+                parent,
+                last: hash,
+            },
+            None => Source::CommitFile { hash, parent },
+        }
+    }
+
     /// What to call the diff between the commits whose files are shown, unless it is one commit's.
     fn range_name(&self) -> Option<String> {
         match self.files_wanted.as_ref()? {
@@ -1133,9 +1154,14 @@ impl CoreSession {
                 self.render(root, paths, Source::Side(side), in_order, view)
             }
             FfiCommand::DiffCommit { hash, parent, view } => {
-                let in_order = lock(&self.state).commit_tree_options().layout == Layout::Ordered;
-                let source = Source::CommitFile { hash, parent };
-                self.render(BString::default(), Arc::from([]), source, in_order, view)
+                let (in_order, source) = {
+                    let guard = lock(&self.state);
+                    let in_order = guard.commit_tree_options().layout == Layout::Ordered;
+                    (in_order, guard.source(hash, parent))
+                };
+                // With no paths, that of a range opens with a stat, which the app shows itself.
+                let paths = Arc::from([BString::from(".")]);
+                self.render(BString::default(), paths, source, in_order, view)
             }
             FfiCommand::DiffCommitFile { hash, path, view } => {
                 self.diff_commit_file(hash, path, view)?
@@ -1346,7 +1372,7 @@ impl CoreSession {
         target: BString,
         view: FfiDiffView,
     ) -> Result<(), String> {
-        let (parent, paths) = {
+        let (source, paths) = {
             let guard = lock(&self.state);
             let commit_files = guard
                 .commit_files
@@ -1356,9 +1382,8 @@ impl CoreSession {
             let node = commit_files.tree.node_at(target.as_bstr());
             let node = node.ok_or("file not found in commit")?;
             let paths: Arc<[BString]> = commit_files.tree.diff_paths(node).into();
-            (commit_files.parent.clone(), paths)
+            (guard.source(hash, commit_files.parent.clone()), paths)
         };
-        let source = Source::CommitFile { hash, parent };
         self.render(target, paths, source, false, view);
         Ok(())
     }

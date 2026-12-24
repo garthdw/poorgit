@@ -416,9 +416,10 @@ mod tests {
     }
 
     fn review_rendering() -> Rendering {
-        let source = Source::CommitFile {
-            hash: "head".into(),
+        let source = Source::CommitRange {
+            first: "base".into(),
             parent: Some("start".into()),
+            last: "head".into(),
         };
         rendering(source, Some("pull request #7 (topic)"))
     }
@@ -634,6 +635,28 @@ mod tests {
 
     fn select(state: &Mutex<BridgeState>, wanted: FilesWanted) {
         lock(state).want_files(wanted);
+    }
+
+    #[test]
+    fn diffs_a_branch_or_pull_request_as_a_range() {
+        let state = state_reviewing();
+        let source = || lock(&state).source("head".into(), Some("start".into()));
+        let range = |first: &str| Source::CommitRange {
+            first: first.into(),
+            parent: Some("start".into()),
+            last: "head".into(),
+        };
+        assert_eq!(source(), range("base"));
+        select(&state, FilesWanted::Branch("topic".into()));
+        assert_eq!(source(), range("start"));
+        select(&state, FilesWanted::Commit("head".into()));
+        assert_eq!(
+            source(),
+            Source::CommitFile {
+                hash: "head".into(),
+                parent: Some("start".into()),
+            }
+        );
     }
 
     fn compared(files: Vec<File>) -> Event {

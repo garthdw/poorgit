@@ -88,15 +88,6 @@ impl ShownDiff {
             .collect()
     }
 
-    /// The commit it leads to, and the one it starts from, if it is between commits.
-    pub fn commits(&self) -> Option<(&str, Option<&str>)> {
-        match &self.request.source {
-            Source::CommitFile { hash, parent } => Some((hash, parent.as_deref())),
-            Source::CommitRange { last, parent, .. } => Some((last, parent.as_deref())),
-            _ => None,
-        }
-    }
-
     /// What a comment for an agent on `lines` of it is on, `files` being the working tree's.
     #[cfg(feature = "agents")]
     pub fn comment_on(&self, lines: Vec<FileLines>, files: &[File]) -> Result<CommentOn, String> {
@@ -110,24 +101,29 @@ impl ShownDiff {
             });
             return Ok(CommentOn::Changes(changes.collect::<Result<_, String>>()?));
         }
-        let (hash, parent) = self
-            .commits()
-            .ok_or("There is nothing to comment on in this diff")?;
-        if self.name.is_none() && matches!(self.request.source, Source::CommitRange { .. }) {
-            return Err("Can't comment on the diff of several commits".into());
-        }
-        Ok(match (&self.name, parent) {
-            (Some(name), Some(base)) => CommentOn::Range {
+        match (&self.request.source, &self.name) {
+            (Source::CommitFile { hash, .. }, _) => Ok(CommentOn::Commit {
+                hash: hash.clone(),
+                files: lines,
+            }),
+            (
+                Source::CommitRange {
+                    parent: Some(base),
+                    last,
+                    ..
+                },
+                Some(name),
+            ) => Ok(CommentOn::Range {
                 name: name.clone(),
-                base: base.to_owned(),
-                last: hash.to_owned(),
+                base: base.clone(),
+                last: last.clone(),
                 files: lines,
-            },
-            _ => CommentOn::Commit {
-                hash: hash.to_owned(),
-                files: lines,
-            },
-        })
+            }),
+            (Source::CommitRange { .. }, _) => {
+                Err("Can't comment on the diff of several commits".into())
+            }
+            _ => Err("There is nothing to comment on in this diff".into()),
+        }
     }
 }
 

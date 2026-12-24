@@ -262,7 +262,7 @@ impl Review {
     /// The rows of `shown` that each thread is on, by its ID, if it is the diff of this pull
     /// request and the threads are of the same commit.
     pub fn thread_rows(&self, shown: &ShownDiff) -> Vec<(&str, Range<usize>)> {
-        if !self.is_shown(shown) {
+        if !self.is_diff(&shown.request.source) {
             return Vec::new();
         }
         let threads = self.threads_at_head().iter();
@@ -287,16 +287,6 @@ impl Review {
         matches!(source, Source::CommitRange { last, .. } if *last == self.pull_request.head)
     }
 
-    /// Whether `shown` is the diff of this pull request, or of some of its files, rather than of
-    /// its last commit.
-    fn is_shown(&self, shown: &ShownDiff) -> bool {
-        let is_named = || {
-            let commits = shown.commits().filter(|_| shown.name.is_some());
-            commits.is_some_and(|(hash, _)| hash == self.pull_request.head)
-        };
-        self.is_diff(&shown.request.source) || is_named()
-    }
-
     /// The lines of `shown` that thread `id` is on, and its comments for an agent to address, after
     /// the user's own `text`. One whose lines have changed, or aren't read yet, stands for its file.
     #[cfg(feature = "agents")]
@@ -306,7 +296,7 @@ impl Review {
         shown: &ShownDiff,
         text: &str,
     ) -> Result<(Vec<FileLines>, String), String> {
-        if !self.is_shown(shown) {
+        if !self.is_diff(&shown.request.source) {
             return Err("The diff shown isn't the pull request's".into());
         }
         let thread = self.thread(id)?;
@@ -335,7 +325,7 @@ impl Review {
         rows: RangeInclusive<usize>,
         body: String,
     ) -> Result<Command, String> {
-        if !self.is_shown(shown) {
+        if !self.is_diff(&shown.request.source) {
             return Err("The diff shown isn't the pull request's".into());
         }
         let place = place_of(&shown.lines_of(rows), false)?;
@@ -440,9 +430,10 @@ mod tests {
     }
 
     fn review_rendering() -> ShownDiff {
-        let source = Source::CommitFile {
-            hash: "head".into(),
+        let source = Source::CommitRange {
+            first: "base".into(),
             parent: Some("start".into()),
+            last: "head".into(),
         };
         rendering(source, Some("pull request #7 (topic)"))
     }
