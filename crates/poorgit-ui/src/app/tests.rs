@@ -2066,7 +2066,7 @@ pub(super) fn discard(op: DiscardOp) -> Effect {
 }
 
 /// The rows of the screen.
-pub(super) fn screen(app: &App) -> Vec<String> {
+pub fn screen(app: &App) -> Vec<String> {
     let backend = ratatui::backend::TestBackend::new(app.width, app.height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap_or_else(|error| panic!("{error}"));
     terminal

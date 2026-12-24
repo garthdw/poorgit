@@ -1778,7 +1778,7 @@ fn cell_color(color: StyleColor) -> Color {
 mod tests {
     use super::panels::{branch_lines, commit_lines, file_lines, stash_lines, worktree_lines};
     use super::*;
-    use crate::app::tests::{empty_app, empty_snapshot, file};
+    use crate::app::tests::{empty_app, empty_snapshot, file, screen};
     use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
     use crate::keybindings::Key;
     use crate::list::{RangeStart, StashEntry};
@@ -1815,7 +1815,7 @@ mod tests {
         // Wide enough for the title to end before it, as gocui draws it over a longer one.
         let app = app_with_file(*b"UU", 160, 40);
         let area = app.areas().panel(Panel::Files);
-        let rows = screen(&app, 160, 40)?;
+        let rows = screen(&app);
         let top: String = rows[usize::from(area.y)]
             .chars()
             .skip(usize::from(area.x))
@@ -1999,7 +1999,7 @@ mod tests {
         let files = inner(app.areas().panel(Panel::Files));
         let mut press = |key: &str| -> Result<String, Box<dyn std::error::Error>> {
             app.update(Message::Key(Key::parse(key).ok_or("a key")?));
-            let row: String = screen(&app, 120, 40)?[usize::from(files.y)]
+            let row: String = screen(&app)[usize::from(files.y)]
                 .chars()
                 .skip(files.x.into())
                 .take(files.width.into())
@@ -2027,19 +2027,6 @@ mod tests {
         let footer = app.areas().footer;
         let buffer = terminal.backend().buffer();
         Ok((0..width).map(|x| buffer[(x, footer.y)].symbol()).collect())
-    }
-
-    fn screen(
-        app: &App,
-        width: u16,
-        height: u16,
-    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
-        terminal.draw(|frame| draw(frame, app))?;
-        let buffer = terminal.backend().buffer();
-        Ok((0..height)
-            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
-            .collect())
     }
 
     fn reviewable() -> Result<Reviewable, Box<dyn std::error::Error>> {
@@ -2092,7 +2079,7 @@ mod tests {
         app.reviews.start_loading();
         let panel = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
             let area = inner(app.areas().panel(Panel::Branches));
-            let row = screen(app, 120, 40)?.swap_remove(area.y.into());
+            let row = screen(app).swap_remove(area.y.into());
             let text: String = row
                 .chars()
                 .skip(area.x.into())
@@ -2142,7 +2129,7 @@ mod tests {
                 .into()),
         }));
         assert_eq!(app.review_page(), Some(Tab::Description));
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         assert!(!rows[0].contains("+11 -22"), "{}", rows[0]);
         assert!(
             rows[2].contains("contributor · +11 -22 · topic → main"),
@@ -2165,7 +2152,7 @@ mod tests {
         app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
         let panel = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
             let area = app.areas().panel(Panel::Branches);
-            let rows = screen(app, 120, 40)?;
+            let rows = screen(app);
             Ok(rows[area.y.into()..]
                 .iter()
                 .take(7)
@@ -2225,7 +2212,7 @@ mod tests {
         let full = "#8 Name a build that isn't a release by its commit contributor 2 pending ";
         let panel = inner(app.areas().panel(Panel::Branches));
         let shows_it = |app: &App| -> Result<bool, Box<dyn std::error::Error>> {
-            Ok(screen(app, 120, 40)?[usize::from(panel.y)].contains(full))
+            Ok(screen(app)[usize::from(panel.y)].contains(full))
         };
         assert!(!shows_it(&app)?);
         assert!(app.hover(Position::new(panel.x + 3, panel.y)));
@@ -2234,9 +2221,9 @@ mod tests {
         app.update(Message::Key(Key::parse("j").ok_or("a key")?));
         assert!(!shows_it(&app)?);
 
-        let before = screen(&app, 120, 40)?;
+        let before = screen(&app);
         assert!(app.hover(Position::new(panel.x, panel.y + 1)));
-        assert_eq!(screen(&app, 120, 40)?, before, "it fits its panel");
+        assert_eq!(screen(&app), before, "it fits its panel");
         assert!(app.hover(Position::new(panel.right() + 5, panel.y)));
         assert_eq!(app.hovered, None);
         Ok(())
@@ -2265,7 +2252,7 @@ mod tests {
         );
         let panel = inner(app.areas().panel(Panel::Branches));
         let starts = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-            Ok(screen(app, 120, 40)?[usize::from(panel.y)..][..4]
+            Ok(screen(app)[usize::from(panel.y)..][..4]
                 .iter()
                 .map(|row| row.chars().skip(panel.x.into()).take(12).collect())
                 .collect())
@@ -2374,7 +2361,7 @@ mod tests {
                     pull_request: Box::new(reviewable()?),
                     merges: Ok(MergeOffer::Ways(merges)),
                 }));
-                let rows = screen(&app, 120, height)?.join("\n");
+                let rows = screen(&app).join("\n");
                 let last = match ways {
                     1 => "Each merges by a commit of its own.",
                     _ => "1 of 3",
@@ -2449,7 +2436,7 @@ mod tests {
         let mut app = app_reviewing()?;
         app.reviews.list.items[0].conflicts = Some(true);
         app.reviews.list.items[0].auto_merge = true;
-        let shown = screen(&app, 120, 40)?;
+        let shown = screen(&app);
         assert!(
             shown
                 .iter()
@@ -2462,7 +2449,7 @@ mod tests {
     #[test]
     fn describes_the_pull_request_selected() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_reviewing()?;
-        let shown = screen(&app, 120, 40)?;
+        let shown = screen(&app);
         let main = app.areas().main;
         let rows: Vec<_> = shown
             .iter()
@@ -2521,7 +2508,7 @@ mod tests {
             })]
         );
         assert_eq!(pictures(app.update(nothing())), []);
-        assert!(screen(&app, 120, 40)?[7].contains("[image: A cat]"));
+        assert!(screen(&app)[7].contains("[image: A cat]"));
 
         let effects = app.update(Message::Core(Event::ImageLoaded {
             url: url.into(),
@@ -2572,7 +2559,7 @@ mod tests {
         };
         let click =
             |app: &mut App, text: &str| -> Result<Vec<Effect>, Box<dyn std::error::Error>> {
-                let rows = screen(app, 120, 40)?;
+                let rows = screen(app);
                 let found = rows.iter().enumerate().find_map(|(row, shown)| {
                     let before = shown.split_once(text)?.0;
                     Some((before.chars().count(), row))
@@ -2674,7 +2661,7 @@ mod tests {
             (review_item_rows(&app, 0), review_item_rows(&app, 1)),
             (0..1, 2..7)
         );
-        assert!(screen(&app, 120, 40)?[0].contains("Diff - Comments (2) · #7"));
+        assert!(screen(&app)[0].contains("Diff - Comments (2) · #7"));
         Ok(())
     }
 
@@ -2709,7 +2696,7 @@ mod tests {
             offset: 0,
             before: app.main.place(),
         }));
-        let shown: Vec<_> = screen(&app, 120, 40)?
+        let shown: Vec<_> = screen(&app)
             .iter()
             .skip_while(|row| !row.contains("a.rs · resolved"))
             .take(9)
@@ -2743,7 +2730,7 @@ mod tests {
         }));
         for (height, above) in [(40, 9), (18, 5), (14, 0)] {
             app.update(Message::Resize { width: 120, height });
-            let shown = screen(&app, 120, height)?;
+            let shown = screen(&app);
             let row = |text| shown.iter().position(|row| row.contains(text));
             let reply = row("╭─Reply─").ok_or("no box")?;
             let thread = row("╭─a.rs · resolved─");
@@ -2855,10 +2842,7 @@ mod tests {
     fn says_how_to_go_back_from_what_was_opened_in_a_panel()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_reviewing()?;
-        let border = |app: &App, width| -> Result<String, Box<dyn std::error::Error>> {
-            let rows = screen(app, width, 40)?;
-            Ok(bottom_border(&rows, app.areas().panel(Panel::Branches)))
-        };
+        let border = |app: &App| bottom_border(&screen(app), app.areas().panel(Panel::Branches));
         let press = |app: &mut App, keys: &[&str]| -> Result<(), &'static str> {
             for key in keys {
                 app.update(Message::Key(Key::parse(key).ok_or("a key")?));
@@ -2866,34 +2850,31 @@ mod tests {
             Ok(())
         };
         const HINT: &str = "Go back: <esc>";
-        assert!(!border(&app, 120)?.contains(HINT), "a list of its own");
+        assert!(!border(&app).contains(HINT), "a list of its own");
         press(&mut app, &["<enter>"])?;
-        let shown = border(&app, 120)?;
+        let shown = border(&app);
         assert!(shown.starts_with("╰─Go back: <esc>──"), "{shown}");
         assert!(shown.ends_with("─0 of 0─╯"), "{shown}");
 
         press(&mut app, &["2"])?;
-        assert!(!border(&app, 120)?.contains(HINT), "without focus");
+        assert!(!border(&app).contains(HINT), "without focus");
         press(&mut app, &["3", "/", "a", "<enter>"])?;
-        assert!(!border(&app, 120)?.contains(HINT), "it ends the filter");
+        assert!(!border(&app).contains(HINT), "it ends the filter");
         press(&mut app, &["<esc>"])?;
-        assert!(border(&app, 120)?.contains(HINT));
+        assert!(border(&app).contains(HINT));
 
         app.update(Message::Resize {
             width: 60,
             height: 40,
         });
-        assert!(
-            !border(&app, 60)?.contains(HINT),
-            "no room beside the count"
-        );
+        assert!(!border(&app).contains(HINT), "no room beside the count");
         Ok(())
     }
 
     #[test]
     fn counts_a_lists_rows_on_its_bottom_border() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_with_file(*b" M", 120, 40);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let files = bottom_border(&rows, app.areas().panel(Panel::Files));
         assert!(files.ends_with("─1 of 1─╯"), "{files}");
         let stash = bottom_border(&rows, app.areas().panel(Panel::Stash));
@@ -2909,7 +2890,7 @@ mod tests {
         let mut app = app_with_file(*b"MM", 120, 40);
         for mode in [ScreenMode::Half, ScreenMode::Full] {
             app.screen_mode = mode;
-            let rows = screen(&app, 120, 40)?;
+            let rows = screen(&app);
             let files = app.areas().panel(Panel::Files);
             let border = bottom_border(&rows, files);
             assert!(border.ends_with("─1 of 1─╯"), "{mode:?}: {border}");
@@ -2974,7 +2955,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 100, 60);
         app.update(Message::Key(Key::parse("?").ok_or("a key")?));
-        let rows = screen(&app, 100, 60)?;
+        let rows = screen(&app);
         let column = |text: &str| -> Result<usize, String> {
             rows.iter()
                 .find_map(|row| Some(row[..row.find(text)?].chars().count()))
@@ -2995,7 +2976,7 @@ mod tests {
         for label in ["?", "q", "u", "i"] {
             app.update(Message::Key(Key::parse(label).ok_or("a key")?));
         }
-        let rows = screen(&app, 100, 60)?;
+        let rows = screen(&app);
         let menu_bottom = rows
             .iter()
             .position(|row| row.contains("─1 of 1─┤"))
@@ -3034,7 +3015,7 @@ mod tests {
             left: 0,
             filters_as_typed: false,
         }));
-        let rows = screen(&app, 80, 20)?;
+        let rows = screen(&app);
         let top = rows
             .iter()
             .position(|row| row.contains("Pick one"))
@@ -3072,7 +3053,7 @@ mod tests {
     #[test]
     fn draws_a_scrollbar_on_a_list_that_overflows() -> Result<(), Box<dyn std::error::Error>> {
         let (app, _) = app_with_files(40, *b" M", 120, 40);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let files = app.areas().panel(Panel::Files);
         let border = right_border(&rows, files);
         assert!(border.starts_with('▐'), "{border}");
@@ -3402,7 +3383,7 @@ mod tests {
                 });
             }
         }
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let main = app.pane_area(PaneId::Main).ok_or("the main pane")?;
         let border = right_border(&rows, main);
         assert!(border.starts_with('▐'), "{border}");
@@ -3410,11 +3391,11 @@ mod tests {
 
         let page = usize::from(inner(main).height);
         app.main.offset = 100 - page - 1;
-        let border = right_border(&screen(&app, 120, 40)?, main);
+        let border = right_border(&screen(&app), main);
         assert!(border.ends_with('│'), "a row is left: {border}");
         for offset in [100 - page, 99] {
             app.main.offset = offset;
-            let border = right_border(&screen(&app, 120, 40)?, main);
+            let border = right_border(&screen(&app), main);
             assert!(border.ends_with('▐'), "the last row is in view: {border}");
         }
         Ok(())
@@ -3423,7 +3404,7 @@ mod tests {
     #[test]
     fn titles_panels_after_a_line_with_their_jump_key() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_with_file(*b" M", 120, 40);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         assert!(rows[0].starts_with("╭─[1]─Status──"), "{}", rows[0]);
         let files = app.areas().panel(Panel::Files);
         assert!(
@@ -3458,7 +3439,7 @@ mod tests {
             if let Some(merge) = &mut app.merge {
                 merge.left = left;
             }
-            let rows = screen(&app, 120, 40)?;
+            let rows = screen(&app);
             let content = |row: u16| -> String {
                 rows[usize::from(main.y + row)]
                     .chars()
@@ -3639,7 +3620,7 @@ mod tests {
         let (mut app, _) = app_with_files(0, *b" M", 120, 40);
         let rows = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
             let area = inner(app.areas().panel(Panel::Branches));
-            Ok(screen(app, 120, 40)?[usize::from(area.y)..][..4]
+            Ok(screen(app)[usize::from(area.y)..][..4]
                 .iter()
                 .map(|row| {
                     row.chars()
@@ -3684,7 +3665,7 @@ mod tests {
                     )),
                 }));
                 let area = app.areas().panel(Panel::Branches);
-                Ok(screen(app, 120, 40)?[usize::from(area.y)..][..6]
+                Ok(screen(app)[usize::from(area.y)..][..6]
                     .iter()
                     .map(|row| {
                         let row: String = row.chars().take(usize::from(area.width)).collect();
@@ -3731,7 +3712,7 @@ mod tests {
             result: Ok(history(&[("c", &["b"]), ("b", &["a"]), ("a", &[])])),
         }));
         let area = inner(app.areas().panel(Panel::Branches));
-        let rows: Vec<String> = screen(&app, 120, 40)?[usize::from(area.y)..][..3]
+        let rows: Vec<String> = screen(&app)[usize::from(area.y)..][..3]
             .iter()
             .map(|row| row.chars().skip(usize::from(area.x)).take(5).collect())
             .collect();
@@ -3799,7 +3780,7 @@ mod tests {
         let mut app = app_with_file(*b" M", 120, 40);
         let main = app.pane_area(PaneId::Main).ok_or("the main pane")?;
         let title_row = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
-            Ok(screen(app, 120, 40)?[usize::from(main.y)]
+            Ok(screen(app)[usize::from(main.y)]
                 .chars()
                 .skip(usize::from(main.x))
                 .collect())
@@ -3815,7 +3796,7 @@ mod tests {
     fn titles_popups_after_a_line_as_gocui_does() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 120, 40);
         let top_row = |app: &App, title: &str| -> Result<String, Box<dyn std::error::Error>> {
-            let rows = screen(app, 120, 40)?;
+            let rows = screen(app);
             let row = rows
                 .into_iter()
                 .find(|row| row.contains(title))
@@ -3864,7 +3845,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 120, 40);
         let bottom_row = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
-            let rows = screen(app, 120, 40)?;
+            let rows = screen(app);
             let text = rows.iter().position(|row| row.contains("Are you sure?"));
             Ok(rows[text.ok_or("no question")? + 1].clone())
         };
@@ -3898,7 +3879,7 @@ mod tests {
         assert_eq!(extras.height, 10, "gui.commandLogSize and its border");
         assert_eq!(extras.bottom(), app.areas().footer.y, "at the bottom");
         assert_eq!(app.areas().main.bottom(), extras.y, "under the diff panes");
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let row = |y: u16| -> String {
             rows[usize::from(y)]
                 .chars()
@@ -3949,7 +3930,7 @@ mod tests {
             versions: Default::default(),
             list: ListState::default(),
         });
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let commits = usize::from(app.areas().panel(Panel::Commits).y);
         assert!(
             rows[commits].starts_with("╭─[4]─Commit files──"),
@@ -3959,7 +3940,7 @@ mod tests {
         let files = &mut app.commit_files.as_mut().ok_or("no files")?.files;
         files.set_layout(poorgit_filetree::Layout::Ordered);
         files.set_order(vec!["a".into()]);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         assert!(
             rows[commits].starts_with("╭─[4]─Commit files by dependency──"),
             "{}",
@@ -3973,7 +3954,7 @@ mod tests {
     {
         let mut app = app_with_file(*b" M", 120, 40);
         app.config.gui.show_panel_jumps = false;
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         assert!(rows[0].starts_with("╭─Status──"), "{}", rows[0]);
         assert!(rows[0].contains("╭─Unstaged changes──"), "{}", rows[0]);
         Ok(())
@@ -3982,7 +3963,7 @@ mod tests {
     #[test]
     fn numbers_the_staged_pane_when_it_is_the_only_one() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_with_file(*b"M ", 120, 40);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let pane = app
             .pane_area(PaneId::Secondary)
             .filter(|_| !app.shows(PaneId::Main))
@@ -3998,7 +3979,7 @@ mod tests {
     #[test]
     fn cuts_a_long_title_short_of_the_corner() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_with_file(*b" M", 60, 20);
-        let rows = screen(&app, 60, 20)?;
+        let rows = screen(&app);
         let files = app.areas().panel(Panel::Files);
         let title: String = rows[usize::from(files.y)]
             .chars()
@@ -4025,7 +4006,7 @@ mod tests {
             let mut app = app_with_file(*b" M", 120, height);
             app.branches_tab = tab;
             let area = app.areas().panel(Panel::Branches);
-            let row = &screen(&app, 120, height)?[usize::from(area.y)];
+            let row = &screen(&app)[usize::from(area.y)];
             let title: String = row.chars().take(area.width.into()).collect();
             assert_eq!(title, expected);
         }
@@ -4062,7 +4043,7 @@ mod tests {
         let mut app = app_with_file(*b" M", 60, 40);
         app.statuses.start("Pulling");
         app.update(Message::Key(Key::parse("/").ok_or("a key")?));
-        let text = screen(&app, 60, 40)?.join("\n");
+        let text = screen(&app).join("\n");
         let footer = text.lines().last().unwrap_or_default();
         assert!(
             footer.starts_with("Pulling ") && footer.contains(" Filter: "),
@@ -4076,7 +4057,7 @@ mod tests {
         let mut app = app_with_file(*b" M", 200, 40);
         app.update(Message::Key(Key::parse("5").ok_or("a key")?));
         let footer = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
-            Ok(screen(app, 200, 40)?.pop().ok_or("a footer")?)
+            Ok(screen(app).pop().ok_or("a footer")?)
         };
         let text = footer(&app)?;
         assert!(text.starts_with("Keybindings: ? "), "{text}");
@@ -4166,7 +4147,7 @@ mod tests {
             },
             report: Ok(report),
         }));
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let row = |text: &str| -> Result<&String, String> {
             rows.iter()
                 .find(|row| row.contains(text))
