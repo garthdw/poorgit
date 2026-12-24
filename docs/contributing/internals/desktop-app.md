@@ -33,7 +33,7 @@ The bridge owns the tokio runtime that the session runs on. `BridgeState` keeps 
 
 - **Ask about the queue.** It declines every [question that holds the queue](core.md#changes), and doesn't show what waits.
 - **Use a terminal.** A command that needs one fails, and a request for credentials gets an empty answer. Git signs commits only if gpg doesn't have to ask for a passphrase.
-- **Rebase.** Git needs the `poorgit` binary as its [sequence editor](rebase.md#poorgit-as-the-sequence-editor) ([#142](https://github.com/garthdw/poorgit/issues/142)).
+- **Rebase.** The core can, with the app's [sequence editor](rebase.md#poorgit-as-the-sequence-editor), but the bridge has no commands for it.
 - **Stage lines, discard, resolve conflicts, push or pull.** The core does all of these, but the bridge has no commands for them.
 
 The bridge also turns off two of the core's [optional features](core.md#capabilities-and-optional-features): pull requests on branches, and consumers. Reviews and agents follow `config.yml`.

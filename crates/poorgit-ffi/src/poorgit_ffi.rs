@@ -946,10 +946,12 @@ impl Drop for CoreSession {
 #[uniffi::export]
 impl CoreSession {
     /// Opens the repository at `repo_path` with the user's `config.yml`, drawing diffs for a dark
-    /// or light background.
+    /// or light background. Git runs `sequence_editor`, the path of this crate's
+    /// `poorgit-sequence-editor`, for a rebase; without it, a rebase fails.
     #[uniffi::constructor]
     pub fn open(
         repo_path: String,
+        sequence_editor: Option<String>,
         is_dark: bool,
         listener: Box<dyn SessionListener>,
     ) -> Result<Arc<Self>, FfiError> {
@@ -957,7 +959,7 @@ impl CoreSession {
             Some(path) => config::load(&path).map_err(ffi_error)?.config,
             None => config::Config::default(),
         };
-        Self::open_with(config, repo_path, is_dark, listener)
+        Self::open_with(config, repo_path, sequence_editor, is_dark, listener)
     }
 
     /// The names of the diff renderers in the user's config, which `FfiDiffView` picks from.
@@ -994,6 +996,7 @@ impl CoreSession {
     fn open_with(
         config: config::Config,
         repo_path: String,
+        sequence_editor: Option<String>,
         is_dark: bool,
         listener: Box<dyn SessionListener>,
     ) -> Result<Arc<Self>, FfiError> {
@@ -1029,6 +1032,7 @@ impl CoreSession {
             tab_width: config.gui.tab_width,
             wrap_diffs: false,
             services: config.services,
+            sequence_editor: sequence_editor.map(PathBuf::from),
             ..Settings::default()
         };
 
@@ -2130,18 +2134,19 @@ mod tests {
     }
 
     fn open(dir: &Path) -> anyhow::Result<(Arc<CoreSession>, Receiver<FfiEvent>)> {
-        open_with(config::Config::default(), dir)
+        open_with(config::Config::default(), dir, None)
     }
 
     fn open_with(
         config: config::Config,
         dir: &Path,
+        sequence_editor: Option<String>,
     ) -> anyhow::Result<(Arc<CoreSession>, Receiver<FfiEvent>)> {
         isolate();
         let (sender, events) = channel();
         let listener = Box::new(Recorder(Mutex::new(sender)));
         let path = dir.to_string_lossy().into_owned();
-        let session = CoreSession::open_with(config, path, true, listener)
+        let session = CoreSession::open_with(config, path, sequence_editor, true, listener)
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok((session, events))
     }
@@ -2178,6 +2183,41 @@ mod tests {
     }
 
     #[test]
+    fn rebases_with_the_sequence_editor_it_is_given() -> anyhow::Result<()> {
+        let dir = repository()?;
+        for subject in ["one", "two"] {
+            git(
+                dir.path(),
+                &["commit", "-q", "--allow-empty", "-m", subject],
+            )?;
+        }
+        let hash = git(dir.path(), &["rev-parse", "HEAD~1"])?.trim().to_owned();
+        let editor = dir.path().join("editor");
+        let ran = dir.path().join("ran");
+        write_script(&editor, &format!("echo \"$1\" >'{}'", ran.display()))?;
+        let editor = editor.to_string_lossy().into_owned();
+        let (session, _events) = open_with(config::Config::default(), dir.path(), Some(editor))?;
+
+        session.session.send(Command::Change(Change::Rebase {
+            op: poorgit_core::RebaseOp::Reword {
+                hash,
+                summary: "reworded".into(),
+                description: String::new(),
+            },
+            accepted: Vec::new(),
+            head: None,
+        }));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&ran).unwrap_or_default().trim() != poorgit_git::EDIT_TODO_ARG
+        {
+            anyhow::ensure!(Instant::now() < deadline, "git never ran the editor");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn diffs_every_file_in_the_order_they_are_listed() -> anyhow::Result<()> {
         let dir = repository()?;
         let write = |text: &str| {
@@ -2196,7 +2236,7 @@ mod tests {
             file_order_command: r#"echo '{"files": [{"path": "b"}, {"path": "a"}]}'"#.into(),
             ..config::DiffRenderer::default()
         }];
-        let (session, events) = open_with(config, dir.path())?;
+        let (session, events) = open_with(config, dir.path(), None)?;
         let diffed = |id, command: fn(FfiDiffView, String) -> FfiCommand| {
             let view = FfiDiffView {
                 id,

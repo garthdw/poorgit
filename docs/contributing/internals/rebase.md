@@ -11,9 +11,14 @@ poorgit rebases as lazygit does: it runs `git rebase --interactive` with itself 
 
 ## poorgit as the sequence editor
 
-`Repo::rebase_command` sets:
+Each frontend says in `Settings::sequence_editor` which program git runs:
 
-- `GIT_SEQUENCE_EDITOR` to `'<poorgit executable>' --edit-rebase-todo`. git appends the todo file's path. `main.rs` hands that to `poorgit_git::edit_todo_file`; the binary does nothing else in this mode.
+- The TUI gives its own executable, whose `main.rs` checks for `--edit-rebase-todo` before anything else.
+- The desktop app gives `poorgit-sequence-editor`, a small binary built with `poorgit-ffi`, as its own executable would open another window. `swift/build.sh` links it beside the app's.
+
+Either hands the todo file to `poorgit_git::edit_todo_file` and does nothing else in this mode. `Repo::rebase_command` sets:
+
+- `GIT_SEQUENCE_EDITOR` to `'<sequence editor>' --edit-rebase-todo`. git appends the todo file's path.
 - `POORGIT_TODO_EDIT` to the change to make, a `TodoEdit` as JSON (lazygit's `LAZYGIT_DAEMON_INSTRUCTION`): such as commands to give commits, a `break` before the first todo, or a merge to drop.
 - `GIT_EDITOR=true`, so that a squash or fixup keeps the message git suggests rather than opening an editor; lazygit runs itself as an editor that exits at once for the same reason.
 - `LANG=C` and friends, so that conflicts are recognised in what git prints (`stopped_for_conflicts`).

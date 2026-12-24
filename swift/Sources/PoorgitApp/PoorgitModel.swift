@@ -147,6 +147,7 @@ final class PoorgitModel {
         let isDark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let session = try CoreSession.open(
             repoPath: repoPath,
+            sequenceEditor: Bundle.main.path(forAuxiliaryExecutable: "poorgit-sequence-editor"),
             isDark: isDark,
             listener: ListenerBridge(model: self)
         )

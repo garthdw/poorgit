@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice as _};
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use crate::{
     CommitChanges, DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, StashKind, TodoEdit,
@@ -335,15 +335,14 @@ impl Repo {
         })
     }
 
-    /// Runs `steps`, with what `editor` finds, poorgit's executable, as the sequence editor of a
-    /// rebase they start, leaving in it
-    /// those still to run: none once all have, or if one stops for conflicts, the steps for once
+    /// Runs `steps`, with what `editor` finds as the sequence editor of a rebase they start,
+    /// leaving in it those still to run: none once all have, or if one stops for conflicts, the steps for once
     /// they are resolved, which begin by continuing the rebase where git stopped it. A step that
     /// fails is left to run again, unless the steps start the rebase themselves: that is aborted,
     /// as lazygit does, leaving the commits as they were, and no steps are left.
-    pub fn run_patch_steps(
+    pub fn run_patch_steps<'editor>(
         &self,
-        editor: impl Fn() -> Result<PathBuf>,
+        editor: impl Fn() -> Result<&'editor Path>,
         steps: &mut Vec<PatchStep>,
     ) -> Result<Ran> {
         let starts = steps
@@ -393,9 +392,9 @@ impl Repo {
     }
 
     /// Runs `step`, filling in what it takes for the steps `later`.
-    fn run_patch_step(
+    fn run_patch_step<'editor>(
         &self,
-        editor: impl Fn() -> Result<PathBuf>,
+        editor: impl Fn() -> Result<&'editor Path>,
         step: &PatchStep,
         later: &mut [PatchStep],
     ) -> Result<Ran> {
@@ -420,9 +419,9 @@ impl Repo {
             } => {
                 let editor = editor()?;
                 let command = if *keep_emptied {
-                    self.rebase_keeping_emptied_command(&editor, base.as_deref(), edit)?
+                    self.rebase_keeping_emptied_command(editor, base.as_deref(), edit)?
                 } else {
-                    self.rebase_command(&editor, base.as_deref(), edit)?
+                    self.rebase_command(editor, base.as_deref(), edit)?
                 };
                 return self.run_to_conflicts(command);
             }

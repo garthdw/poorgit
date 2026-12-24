@@ -31,3 +31,6 @@ fi
 
 echo "==> Building Swift package"
 swift "${1:-build}" --package-path "$SWIFT_DIR"
+
+# Beside the app's executable, where it looks for it, as it will be in the bundle.
+ln -sf "$TARGET_DIR/poorgit-sequence-editor" "$SWIFT_DIR/.build/debug/"
