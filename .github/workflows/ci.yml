@@ -83,4 +83,4 @@ jobs:
           version: 0.17.1
 
       - if: steps.changes.outputs.code
-        run: swift/build.sh test
+        run: apps/mac/build.sh test

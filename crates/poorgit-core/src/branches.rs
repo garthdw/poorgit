@@ -18,6 +18,8 @@ use crate::{GraphedCommits, error_text, wording};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BranchOp {
     Checkout(String),
+    /// Checks out a local branch, discarding every change to tracked files.
+    ForceCheckout(String),
     /// Checks out what was checked out before.
     CheckoutPrevious,
     /// Checks out a remote-tracking branch, such as `origin/main`, as a new local branch
@@ -138,6 +140,7 @@ pub fn check_out(
 ) -> Result<(), BranchFailure> {
     let target = match op {
         BranchOp::Checkout(name)
+        | BranchOp::ForceCheckout(name)
         | BranchOp::CheckoutRemote(name)
         | BranchOp::Create { name, .. } => name,
         _ => "the previous branch",
@@ -157,6 +160,7 @@ pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> 
     match op {
         BranchOp::Checkout(name) if !repo.resolves(name) => Err(BranchFailure::NotFound),
         BranchOp::Checkout(_)
+        | BranchOp::ForceCheckout(_)
         | BranchOp::CheckoutPrevious
         | BranchOp::CheckoutRemote(_)
         | BranchOp::Create { .. } => {
@@ -175,6 +179,7 @@ pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> 
 fn checkout(repo: &Repo, op: &BranchOp, accepted: &[DiscardLoss]) -> anyhow::Result<()> {
     match op {
         BranchOp::Checkout(name) => repo.checkout(name, accepted),
+        BranchOp::ForceCheckout(name) => repo.force_checkout(name, accepted),
         BranchOp::CheckoutPrevious => repo.checkout_previous(accepted),
         BranchOp::CheckoutRemote(name) => repo.checkout_remote_branch(name, accepted),
         BranchOp::Create { name, base } => repo.create_branch(name, base.as_deref(), accepted),

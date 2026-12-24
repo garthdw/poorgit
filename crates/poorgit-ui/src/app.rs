@@ -624,6 +624,8 @@ const MERGING: &str = "Merging";
 
 const CHERRY_PICKING: &str = "Cherry-picking";
 
+const MOVING_COMMITS: &str = "Moving commits to new branch";
+
 /// What resets the mode under way, at the end of the footer.
 pub const RESET: &str = "(Reset)";
 

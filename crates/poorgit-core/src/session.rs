@@ -897,6 +897,10 @@ impl Shared {
                     true => SyncFailure::Stopped,
                     false => failure,
                 });
+                let result = result.and_then(|()| match op {
+                    sync::SyncOp::Fetch | sync::SyncOp::FetchRemote(_) => Ok(self.auto_forward()?),
+                    _ => Ok(()),
+                });
                 // As lazygit's `PostFetchRefresh`, whatever the sync did.
                 #[cfg(feature = "pull-requests")]
                 self.wants_pull_requests();
@@ -1078,6 +1082,19 @@ impl Shared {
     }
 
     /// Fetches in the background, then refreshes. Does nothing if the last is still under way.
+    /// Brings the branches that `git.autoForwardBranches` says to their upstreams, just fetched.
+    fn auto_forward(&self) -> anyhow::Result<()> {
+        let git = self.git();
+        let names = match git.auto_forward_branches {
+            config::AutoForwardBranches::None => return Ok(()),
+            config::AutoForwardBranches::OnlyMainBranches => Some(&git.main_branches[..]),
+            config::AutoForwardBranches::AllBranches => None,
+        };
+        lock(&self.repo).forward_behind(names, || {
+            (self.on_event)(Event::Started("Auto-forward branches"));
+        })
+    }
+
     fn fetch_in_background(self: &Arc<Self>) {
         let Some(stopper) = self.background_fetch.start() else {
             return;
@@ -1089,6 +1106,9 @@ impl Shared {
             shared.background_fetch.run(command, &stopper);
             // The sync that stopped it says how it went, and refreshes.
             if !stopper.is_stopped() {
+                if let Err(error) = shared.auto_forward() {
+                    poorgit_git::command_log::log(Logged::Command(format!("{error:#}")));
+                }
                 #[cfg(feature = "pull-requests")]
                 shared.wants_pull_requests();
                 shared.refresh_now();
@@ -1309,6 +1329,47 @@ mod tests {
         let main = origin.and_then(|origin| origin.branches.iter().find(|b| b.name == "main"));
         let new = git(remote.path(), &["rev-parse", "main"])?;
         assert_eq!(main.map(|main| main.hash.as_str()), Some(new.trim()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forwards_main_branches_after_a_fetch() -> Result<()> {
+        use config::AutoForwardBranches::{AllBranches, None, OnlyMainBranches};
+        for (forwarding, forwarded) in [
+            (None, &[][..]),
+            (OnlyMainBranches, &["main"]),
+            (AllBranches, &["main", "topic"]),
+        ] {
+            for in_background in [true, false] {
+                let (_remote, dir) = behind_its_remote()?;
+                git(
+                    dir.path(),
+                    &["branch", "-q", "--track", "topic", "origin/main"],
+                )?;
+                git(dir.path(), &["switch", "-q", "other"])?;
+                let mut settings = auto_fetching();
+                settings.git.auto_fetch = in_background;
+                settings.git.auto_forward_branches = forwarding;
+                let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+                if !in_background {
+                    session.send(Command::Change(Change::Sync(SyncOp::Fetch)));
+                }
+
+                let snapshot = loop {
+                    if let Event::Refreshed(snapshot) = next(&mut events).await? {
+                        break snapshot.map_err(anyhow::Error::msg)?;
+                    }
+                };
+
+                let new = git(dir.path(), &["rev-parse", "origin/main"])?;
+                for name in ["main", "topic", "other"] {
+                    let branch = snapshot.branches.iter().find(|branch| branch.name == name);
+                    let is_new = branch.map(|branch| branch.hash.as_str()) == Some(new.trim());
+                    let context = format!("{forwarding:?} {in_background} {name}");
+                    assert_eq!(is_new, forwarded.contains(&name), "{context}");
+                }
+            }
+        }
         Ok(())
     }
 

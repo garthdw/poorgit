@@ -42,6 +42,7 @@
 poorgit is a git client built as a shared Rust core (`poorgit-core`) with UI layers on top: a ratatui TUI, a native macOS app and, as a goal, a native Windows app (`docs/contributing/goals.md`). See `docs/contributing/architecture.md` for the crates. It began as a partial port of a [lazygit fork](https://github.com/garthdw/lazygit), which `$LAZYGIT` names a checkout of; `docs/contributing/porting.md` says when to follow it and how to find its behaviour.
 
 - What another UI would need too goes in the core or a crate below it, not in a UI.
+- What a user runs lives in `apps/`, the libraries it is built from in `crates/`, and what plugs into another program, such as VS Code, in `extensions/`.
 - Work goes in the library crate that owns the area (`docs/contributing/architecture.md#crates`), never in the `poorgit` binary crate, which only wires them together. Create a new crate for an area that has none, rather than growing an unrelated one.
 - Add dependencies with `cargo add` at their latest version, to `[workspace.dependencies]`, used from crates with `.workspace = true`.
 
@@ -53,9 +54,9 @@ just check mac                                      # build the SwiftUI app and 
 scripts/capture-renderer-fixtures.sh                # recapture renderer output after upgrading one, then `cargo insta review`
 scripts/lazygit-settings.sh                         # relist lazygit's settings after updating the fork
 scripts/lazygit-icons.sh                            # regenerate lazygit's file icons after updating the fork
-swift/build.sh                                      # build the desktop app
-swift test --package-path swift                     # the desktop app's unit tests, after building it
-swift/test-in-background.swift <repository> <command>  # the only way to start it for a test: never take the user's focus
+apps/mac/build.sh                                   # build the desktop app
+swift test --package-path apps/mac                  # the desktop app's unit tests, after building it
+apps/mac/test-in-background.swift <repository> <command>  # the only way to start it for a test: never take the user's focus
 scripts/docs                                        # lint the docs, check their links and build the site
 scripts/bench.sh                                    # benchmarks on a large repository, against their budgets
 cargo build --profile profiling                     # release with symbols

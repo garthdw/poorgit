@@ -29,10 +29,12 @@ The first build of each checkout or worktree also builds the terminal with Zig, 
 
 | Path | Holds |
 | --- | --- |
-| `crates/` | The Rust crates, with one for each area |
+| `apps/` | What a user runs |
+| `crates/` | The Rust library crates, with one for each area |
+| `extensions/` | What plugs into another program |
 | `crates/poorgit-core` | The core that every UI is built on |
-| `crates/poorgit-ui`, `crates/poorgit` | The terminal app, and its command line |
-| `swift/`, `crates/poorgit-ffi` | The macOS app, and its bridge to the core |
+| `crates/poorgit-ui`, `apps/poorgit` | The terminal app, and its command line |
+| `apps/mac`, `crates/poorgit-ffi` | The macOS app, and its bridge to the core |
 | `docs/` | The docs, which `docs-site/` builds into a site |
 | `scripts/` | Tools for benchmarks, screenshots, recorded output and the docs |
 

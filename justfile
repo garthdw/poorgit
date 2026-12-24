@@ -21,7 +21,7 @@ build *args:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "${1:-}" = mac ]; then
-        swift/build.sh
+        apps/mac/build.sh
     else
         cargo build "$@"
     fi
@@ -32,8 +32,8 @@ run *args:
     set -euo pipefail
     if [ "${1:-}" = mac ]; then
         shift
-        swift/build.sh
-        swift run --package-path swift PoorgitApp "$@"
+        apps/mac/build.sh
+        swift run --package-path apps/mac PoorgitApp "$@"
     else
         cargo run -- "$@"
     fi
@@ -79,4 +79,4 @@ profile *args:
 
 # Install poorgit from this checkout
 install:
-    cargo install --path crates/poorgit --locked
+    cargo install --path apps/poorgit --locked

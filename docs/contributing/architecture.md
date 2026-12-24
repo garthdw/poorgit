@@ -20,7 +20,7 @@ So before you add something to a UI, ask whether another UI would need it too. I
 ```mermaid
 flowchart TD
   cli[poorgit] --> ui["poorgit-ui (ratatui)"]
-  app["swift/ (SwiftUI)"] --> ffi["poorgit-ffi (UniFFI)"]
+  app["apps/mac (SwiftUI)"] --> ffi["poorgit-ffi (UniFFI)"]
   ui --> core[poorgit-core]
   ffi --> core
   core --> git[poorgit-git]
@@ -41,6 +41,8 @@ The diagram leaves out the smaller crates. Each layer uses the tool that fits it
 | Desktop app | SwiftUI, over UniFFI bindings | Native controls, on the same core |
 
 ## Crates
+
+What a user runs is in `apps/`: the terminal app's binary, `apps/poorgit`, and the macOS app, `apps/mac`. What plugs into another program goes in `extensions/`.
 
 Everything poorgit does lives in library crates under `crates/`, each owning one area, so that an area can be tested without a terminal and without the layers above it. Add a crate with the first code that needs it, not ahead of it.
 
@@ -69,7 +71,7 @@ Library crates name their root after the crate (`[lib] path = "src/poorgit_term.
 ### Dependencies between crates
 
 - The frontends are at the top: only `poorgit` depends on `poorgit-ui`, and only the Swift package uses `poorgit-ffi`.
-- `poorgit-core` never depends on ratatui or crossterm. `crates/poorgit/tests/dependencies.rs` fails if any crate but `poorgit` and `poorgit-ui` is built from either.
+- `poorgit-core` never depends on ratatui or crossterm. `apps/poorgit/tests/dependencies.rs` fails if any crate but `poorgit` and `poorgit-ui` is built from either.
 - `poorgit-core` depends on `poorgit-hosting` and `poorgit-agents` only with the [features](internals/core.md#capabilities-and-optional-features) that need them.
 - `poorgit-platform` depends on no other poorgit crate, so that any of them can use it.
 - Start other programs with `poorgit_platform::command`, or `pty::command` for a pty, never `Command::new`. They leave out `GIT_DIR` and the other variables of a repository that git started poorgit for, such as from an alias or a hook.
@@ -98,7 +100,7 @@ Quitting waits for work on tokio's blocking threads, so that a commit or push is
 
 ## The desktop app
 
-`swift/` is a SwiftUI app for macOS. It draws rows that `poorgit-ffi` has made ready, and keeps no git rules of its own. [The desktop app](internals/desktop-app.md) says what crosses the bridge and what the app can't do yet.
+`apps/mac` is a SwiftUI app for macOS. It draws rows that `poorgit-ffi` has made ready, and keeps no git rules of its own. [The desktop app](internals/desktop-app.md) says what crosses the bridge and what the app can't do yet.
 
 ## Diffs in a virtual terminal
 

@@ -10,8 +10,8 @@ use super::popups::leaving_prompt;
 use super::{
     AMENDING, APPLYING_STASH, App, BRANCH_GONE, CHECKING_OUT, CHERRY_PICKING, COMMIT_CHANGED,
     COMMITTING, CREATING_FIXUP_COMMIT, DELETING, DROPPING, Effect, FAST_FORWARDING, FETCHING,
-    FIXING_UP, MERGING, MOVING, POPPING_STASH, PULLING, PUSHING, REBASING, REDOING, RESETTING,
-    REVERTING, REWORDING, SQUASHING, STASHING, UNDOING, View,
+    FIXING_UP, MERGING, MOVING, MOVING_COMMITS, POPPING_STASH, PULLING, PUSHING, REBASING, REDOING,
+    RESETTING, REVERTING, REWORDING, SQUASHING, STASHING, UNDOING, View,
 };
 use crate::layout::{self, Panel};
 use crate::popup::{Chosen, CommitMessage, Confirmed, MenuItem, Popup, Purpose};
@@ -272,7 +272,9 @@ pub(super) fn in_footer(status: &'static str) -> (&'static str, Vec<Item>) {
 
 pub(super) fn branch_status(op: &BranchOp) -> Option<(&'static str, Vec<Item>)> {
     match op {
-        BranchOp::Checkout(name) => Some((CHECKING_OUT, vec![Item::Branch(name.clone())])),
+        BranchOp::Checkout(name) | BranchOp::ForceCheckout(name) => {
+            Some((CHECKING_OUT, vec![Item::Branch(name.clone())]))
+        }
         BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) | BranchOp::Create { .. } => {
             Some(in_footer(CHECKING_OUT))
         }
@@ -368,6 +370,7 @@ pub(super) fn rebase_status(op: &RebaseOp) -> Option<&'static str> {
         RebaseOp::Reword { .. } => REWORDING,
         RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. } => MERGING,
         RebaseOp::CherryPick(_) => CHERRY_PICKING,
+        RebaseOp::MoveCommits { .. } => MOVING_COMMITS,
         RebaseOp::Revert(_) => REVERTING,
         RebaseOp::AmendTo(_) | RebaseOp::AmendAttribute { .. } => AMENDING,
         RebaseOp::DiscardFromCommit { .. } => REBASING,

@@ -62,6 +62,10 @@ pub enum RebaseOp {
     /// Cherry-picks these commits, oldest first, onto the checked-out branch, stashing any changes
     /// to tracked files first, and popping them after.
     CherryPick(Vec<String>),
+    /// Moves the commits of the checked-out branch that its upstream doesn't have to a new branch
+    /// `name`, and checks it out: where they are, or cherry-picked onto `base`, stashing as
+    /// `CherryPick` does.
+    MoveCommits { name: String, base: Option<String> },
     /// Reverts these commits, newest first, stashing as `CherryPick` does.
     Revert(Vec<String>),
     /// Squash merges `branch` into the checked-out branch with `message`, and if `commit`,
@@ -183,6 +187,7 @@ impl RebaseOp {
             Self::Merge { .. } => "Merge",
             Self::SquashMerge { .. } => "Squash merge",
             Self::CherryPick(_) => "(Cherry-pick) paste commits",
+            Self::MoveCommits { .. } => "Move commits to new branch",
             Self::Revert(_) => "Revert commit",
             Self::AmendAttribute { attribute, .. } => match attribute {
                 AuthorChange::Reset => "Reset commit author",
@@ -471,6 +476,24 @@ impl<'run> Runner<'run> {
                     })
                 })
             }
+            RebaseOp::MoveCommits { name, base: None } => {
+                let unpushed = repo.unpushed(None)?;
+                Plan::losing_nothing(move || Ok(repo.leave_unpushed(&unpushed, name, None, &[])?))
+            }
+            RebaseOp::MoveCommits {
+                name,
+                base: Some(base),
+            } => {
+                let unpushed = repo.unpushed(Some(base))?;
+                let losses = repo.losses_checking_out(base)?;
+                Plan::new(losses.clone(), move || {
+                    let message = format!("Auto-stashing changes for creating new branch {name}");
+                    stashed_around(repo, &message, || {
+                        repo.leave_unpushed(&unpushed, name, Some(base), &losses)?;
+                        run_through(repo, repo.cherry_pick_command(&unpushed.hashes)?)
+                    })
+                })
+            }
             RebaseOp::Revert(hashes) => Plan::new(repo.revert_losses(hashes)?, move || {
                 stashed_around(repo, "Auto-stashing changes for reverting commits", || {
                     run_through(repo, repo.revert_command(hashes)?)
@@ -651,6 +674,7 @@ impl RebaseOp {
             | Self::DiscardFromCommit { .. }
             | Self::Merge { .. }
             | Self::CherryPick(_)
+            | Self::MoveCommits { .. }
             | Self::Revert(_)
             | Self::SquashMerge { .. }
             | Self::AmendAttribute { .. }
@@ -705,8 +729,8 @@ fn continue_operation(repo: &Repo, operation: Operation) -> Result<(), RebaseFai
 }
 
 /// Runs `run` with the changes to tracked files stashed as `message`, if there are any, popping
-/// them once it is done, as lazygit's paste and revert do, and leaving them for the user where it
-/// stopped for conflicts.
+/// them once it is done, as lazygit's paste and revert do, or failed to start, and leaving them for
+/// the user where it stopped partway.
 fn stashed_around(
     repo: &Repo,
     message: &str,
@@ -716,9 +740,18 @@ fn stashed_around(
         return run();
     }
     repo.stash_tracked(message)?;
-    run()?;
-    repo.unstash(message)
-        .map_err(|error| RebaseFailure::NotPutBack(error_text(error)))
+    let ran = run();
+    if ran.is_err() && repo.operation().is_some() {
+        return ran;
+    }
+    match (ran, repo.unstash(message).map_err(error_text)) {
+        (ran, Ok(())) => ran,
+        (Ok(()), Err(kept)) => Err(RebaseFailure::NotPutBack(kept)),
+        (Err(RebaseFailure::Failed(error)), Err(kept)) => {
+            Err(RebaseFailure::Failed(format!("{error}\n\n{kept}")))
+        }
+        (failed, Err(_)) => failed,
+    }
 }
 
 /// The diff in its commit of each of the custom patch's files.
@@ -1345,6 +1378,157 @@ mod tests {
             assert_eq!(path.join("file2").exists(), !reverts);
             assert_eq!(git(path, &["status", "--porcelain"])?, "");
             assert_eq!(git(path, &["stash", "list"])?.lines().count(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn puts_changes_back_where_a_paste_cannot_start() -> Result<()> {
+        let (dir, repo) = repo_with("one\n", "one\n")?;
+        let path = dir.path();
+        git(path, &["config", "user.name", "poorgit"])?;
+        git(path, &["config", "user.email", "poorgit@example.com"])?;
+        std::fs::write(path.join("file2"), "two\n")?;
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "two"])?;
+        let hashes = vec![repo.head_hash()?];
+        git(path, &["reset", "-q", "--hard", "HEAD~1"])?;
+        std::fs::write(path.join("file2"), "mine, untracked\n")?;
+        std::fs::write(path.join("file1"), "changed\n")?;
+        let result = run(&repo, &RebaseOp::CherryPick(hashes));
+        assert!(
+            matches!(result, Err(RebaseFailure::Failed(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            git(path, &["status", "--porcelain"])?,
+            " M file1\n?? file2\n"
+        );
+        assert_eq!(git(path, &["stash", "list"])?, "");
+        Ok(())
+    }
+
+    /// A repository on `topic`, two commits ahead of its upstream, which has one of its own over
+    /// `main`, with `file1` changed and staged.
+    fn repo_with_unpushed() -> Result<(tempfile::TempDir, Repo)> {
+        let (dir, _) = repo_with("one\n", "one\n")?;
+        let path = dir.path();
+        git(path, &["config", "user.name", "poorgit"])?;
+        git(path, &["config", "user.email", "poorgit@example.com"])?;
+        git(path, &["switch", "-q", "-c", "topic"])?;
+        for name in ["pushed", "two", "three"] {
+            std::fs::write(path.join(name), name)?;
+            git(path, &["add", name])?;
+            git(path, &["commit", "-q", "-m", name])?;
+            if name == "pushed" {
+                git(path, &["update-ref", "refs/remotes/origin/topic", "HEAD"])?;
+            }
+        }
+        git(path, &["config", "remote.origin.url", "."])?;
+        git(
+            path,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        )?;
+        git(path, &["branch", "-q", "-u", "origin/topic"])?;
+        std::fs::write(path.join("file1"), "changed\n")?;
+        git(path, &["add", "file1"])?;
+        let repo = Repo::open(path)?;
+        Ok((dir, repo))
+    }
+
+    fn move_commits(base: Option<&str>) -> RebaseOp {
+        RebaseOp::MoveCommits {
+            name: "new".into(),
+            base: base.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn moves_unpushed_commits_to_a_new_branch() -> Result<()> {
+        for (base, on_new) in [
+            (None, "three\ntwo\npushed\none\n"),
+            (Some("refs/heads/main"), "three\ntwo\none\n"),
+        ] {
+            let (dir, repo) = repo_with_unpushed()?;
+            let path = dir.path();
+            assert_eq!(run(&repo, &move_commits(base)), Ok(()));
+            let subjects = |branch| git(path, &["log", "--format=%s", branch]);
+            assert_eq!(git(path, &["branch", "--show-current"])?, "new\n");
+            assert_eq!(subjects("new")?, on_new);
+            assert_eq!(subjects("topic")?, "pushed\none\n");
+            assert_eq!(
+                git(path, &["status", "--porcelain"])?,
+                "M  file1\n",
+                "{base:?}"
+            );
+            assert_eq!(git(path, &["stash", "list"])?, "");
+            let upstream = ["for-each-ref", "--format=%(upstream)", "refs/heads/new"];
+            assert_eq!(git(path, &upstream)?, "\n", "it tracks nothing");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stops_moving_commits_for_conflicts_with_the_branch_already_moved() -> Result<()> {
+        let (dir, repo) = repo_with_unpushed()?;
+        let path = dir.path();
+        git(path, &["stash", "-q"])?;
+        std::fs::write(path.join("pushed"), "changed since")?;
+        git(path, &["commit", "-q", "-am", "conflicts"])?;
+        let result = run(&repo, &move_commits(Some("refs/heads/main")));
+        assert!(
+            matches!(
+                result,
+                Err(RebaseFailure::Conflicts {
+                    operation: Some(Operation::CherryPick),
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(git(path, &["branch", "--show-current"])?, "new\n");
+        assert_eq!(
+            git(path, &["log", "-1", "--format=%s", "topic"])?,
+            "pushed\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn moves_no_commits_where_it_cannot() -> Result<()> {
+        for (setup, reason) in [
+            (&["switch", "-q", "--detach"][..], "detached head"),
+            (&["branch", "-q", "--unset-upstream"], "no upstream branch"),
+            (
+                &["update-ref", "refs/remotes/origin/topic", "topic"],
+                "no unpushed commits",
+            ),
+            (&["reset", "-q", "--soft", "HEAD~3"], "behind its upstream"),
+            (&["branch", "-q", "new"], "already exists"),
+        ] {
+            for base in [None, Some("refs/heads/main")] {
+                let (dir, _) = repo_with_unpushed()?;
+                let path = dir.path();
+                git(path, setup)?;
+                let state = || -> Result<[String; 3]> {
+                    Ok([
+                        git(path, &["status", "--porcelain", "--branch"])?,
+                        git(path, &["for-each-ref"])?,
+                        git(path, &["stash", "list"])?,
+                    ])
+                };
+                let before = state()?;
+                let result = run(&Repo::open(path)?, &move_commits(base));
+                assert!(
+                    matches!(&result, Err(RebaseFailure::Failed(error)) if error.contains(reason)),
+                    "{setup:?} {base:?}: {result:?}"
+                );
+                assert_eq!(state()?, before, "{setup:?} {base:?}");
+            }
         }
         Ok(())
     }

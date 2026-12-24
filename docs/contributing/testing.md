@@ -15,7 +15,7 @@ CI runs only on Linux, because GitHub rarely has a Mac free. A pre-push hook run
 
 | Check | Runs | When a push changes |
 |-------|------|---------------------|
-| `just check` | Formatting, Clippy, also for Windows, and the Rust tests | Anything but the docs and `swift/` |
+| `just check` | Formatting, Clippy, also for Windows, and the Rust tests | Anything but the docs and `apps/mac` |
 | `just check mac`, on a Mac | The desktop app's build and the tests of its bindings | Anything but the docs and the TUI's crates |
 
 The first `cargo build`, `cargo test` or `cargo clippy` in a clone turns the hook on, by setting `core.hooksPath`. It leaves a `core.hooksPath` of your own alone. To turn the hook off, set `core.hooksPath` to another folder. To skip it once, run `git push --no-verify`.
@@ -40,9 +40,9 @@ cargo zigbuild --bin poorgit --target x86_64-pc-windows-gnu
 | What a panel draws | A unit test in `poorgit-ui`'s `view.rs`, which draws into a buffer. |
 | What a git command does | A test in `poorgit-git`, on a scratch repository. |
 | What a command or change does in any UI | A test in `poorgit-core`, which sends it to a session and reads the events. Prefer this to a test of the same rule in a UI. |
-| The command line's flags | A test in `crates/poorgit/tests/cli.rs`. |
-| A rebase | A test in `crates/poorgit/tests/rebase.rs`, as git runs the built binary as its editor. |
-| A call from Swift into the core | A test in `swift/Tests/PoorgitBindingsTests`, for what crosses the bridge. Test the bridge's logic in `poorgit-ffi`. |
+| The command line's flags | A test in `apps/poorgit/tests/cli.rs`. |
+| A rebase | A test in `apps/poorgit/tests/rebase.rs`, as git runs the built binary as its editor. |
+| A call from Swift into the core | A test in `apps/mac/Tests/PoorgitBindingsTests`, for what crosses the bridge. Test the bridge's logic in `poorgit-ffi`. |
 | A renderer's real output | A recorded fixture in `crates/poorgit-term/tests/fixtures`, with a snapshot. |
 
 For a bug, write the failing test first. For a lazygit feature, port the scenario of its [integration test](porting.md#where-to-look).
@@ -75,13 +75,13 @@ Tests don't show how a screen looks, so also run a change to what poorgit draws:
 
 ## Try the desktop app
 
-`swift test --package-path swift` runs the desktop app's unit tests, once `swift/build.sh` has built the bridge. They need no window.
+`swift test --package-path apps/mac` runs the desktop app's unit tests, once `apps/mac/build.sh` has built the bridge. They need no window.
 
-A test of the desktop app must never take the focus from whoever is using the computer. Start the app only with `swift/test-in-background.swift`, which gives the command that drives it the app's process ID in `POORGIT_PID`:
+A test of the desktop app must never take the focus from whoever is using the computer. Start the app only with `apps/mac/test-in-background.swift`, which gives the command that drives it the app's process ID in `POORGIT_PID`:
 
 ```sh
-swift/build.sh
-swift/test-in-background.swift <repository> <command>
+apps/mac/build.sh
+apps/mac/test-in-background.swift <repository> <command>
 ```
 
 The app opens behind the other windows. If it comes to the front, takes the keyboard or opens a menu, it quits at once and the script exits with 3. So press its controls through the Accessibility API, not with the mouse, and don't open its menus: give it a `config.yml` whose first renderer is the one to test, through `XDG_CONFIG_HOME`.
