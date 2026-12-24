@@ -140,6 +140,17 @@ impl Provider {
             (Self::Gitea | Self::Codeberg, Some(to)) => format!("/compare/{to}...{from}"),
         }
     }
+
+    /// The path, under a repository's URL, of the page of the commit whose whole hash is `hash`.
+    fn commit_path(self, hash: &str) -> String {
+        match self {
+            Self::Bitbucket | Self::BitbucketServer => format!("/commits/{hash}"),
+            Self::GitLab => format!("/-/commit/{hash}"),
+            Self::GitHub | Self::AzureDevOps | Self::Gitea | Self::Codeberg => {
+                format!("/commit/{hash}")
+            }
+        }
+    }
 }
 
 /// A repository on a hosting service.
@@ -208,6 +219,11 @@ impl HostedRepo {
             .provider
             .pull_request_path(&query_escape(from), to.as_deref());
         format!("{}{path}", self.url)
+    }
+
+    /// The page of the commit whose whole hash is `hash`.
+    pub fn commit_url(&self, hash: &str) -> String {
+        format!("{}{}", self.url, self.provider.commit_path(hash))
     }
 }
 
@@ -617,6 +633,45 @@ mod tests {
                 expected,
                 "{remote_url} {services:?}"
             );
+        }
+        Ok(())
+    }
+
+    /// The path that lazygit's `commitURL` of each service has.
+    #[test]
+    fn builds_the_urls_of_commits() -> Result<()> {
+        let services = BTreeMap::from([(
+            "stash.test".to_owned(),
+            "bitbucketServer:stash.test".to_owned(),
+        )]);
+        for (remote_url, expected) in [
+            (
+                "git@github.com:peter/calculator.git",
+                "https://github.com/peter/calculator/commit/abc",
+            ),
+            (
+                "git@bitbucket.org:johndoe/social_network.git",
+                "https://bitbucket.org/johndoe/social_network/commits/abc",
+            ),
+            (
+                "git@gitlab.com:me/public/repo-with-issues.git",
+                "https://gitlab.com/me/public/repo-with-issues/-/commit/abc",
+            ),
+            (
+                "git@ssh.dev.azure.com:v3/myorg/myproject/myrepo",
+                "https://dev.azure.com/myorg/myproject/_git/myrepo/commit/abc",
+            ),
+            (
+                "ssh://git@stash.test/myproject/myrepo.git",
+                "https://stash.test/projects/myproject/repos/myrepo/commits/abc",
+            ),
+            (
+                "git@codeberg.org:johndoe/myrepo.git",
+                "https://codeberg.org/johndoe/myrepo/commit/abc",
+            ),
+        ] {
+            let repo = HostedRepo::of_remote(remote_url, &services)?;
+            assert_eq!(repo.commit_url("abc"), expected);
         }
         Ok(())
     }

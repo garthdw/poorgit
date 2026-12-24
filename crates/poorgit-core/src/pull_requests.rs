@@ -92,12 +92,27 @@ pub fn page_to_create(
         PullRequestInto::UpstreamOf(branch) => Some(upstream_of(branches, branch)?),
         PullRequestInto::Branch(branch) => Some(branch.as_str()),
     };
+    Ok(hosted_origin(remotes, services)?.pull_request_url(from, to))
+}
+
+/// The page of the commit whose whole hash is `hash` on `origin`'s hosting service. `services` is
+/// as `HostedRepo::of_remote` has it.
+pub fn commit_page(
+    hash: &str,
+    remotes: &[Remote],
+    services: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    Ok(hosted_origin(remotes, services)?.commit_url(hash))
+}
+
+fn hosted_origin(
+    remotes: &[Remote],
+    services: &BTreeMap<String, String>,
+) -> Result<HostedRepo, String> {
     let origin = (remotes.iter())
         .find(|remote| remote.name == "origin")
         .ok_or("A remote named 'origin' does not exist")?;
-    let repo =
-        HostedRepo::of_remote(&origin.url, services).map_err(|error| format!("{error:#}"))?;
-    Ok(repo.pull_request_url(from, to))
+    HostedRepo::of_remote(&origin.url, services).map_err(|error| format!("{error:#}"))
 }
 
 /// What the branches' pull requests follow from: each local branch's upstream, as its name,
