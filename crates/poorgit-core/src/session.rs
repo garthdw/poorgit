@@ -46,7 +46,7 @@ use crate::queue::{Branches, Queue, Running, Unfinished};
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
-use crate::render::{self, Changed, DiffRequest, Hidden, Renders, Wanted};
+use crate::render::{self, Changed, CountedDiff, DiffRequest, Hidden, Renders, Wanted};
 #[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
@@ -184,6 +184,9 @@ pub enum Command {
     /// Counts the lines commit `hash` changes in each of its files, answered by
     /// `Event::CommitLineCountsLoaded`.
     LoadCommitLineCounts(String),
+    /// Counts the lines that a diff between commits changes in each of its files, answered by
+    /// `Event::LinesCounted`.
+    CountLines(CountedDiff),
     /// Compares local branch `name` with the main branch it came from, answered by
     /// `Event::BranchCompared`.
     CompareBranch(String),
@@ -650,6 +653,12 @@ pub enum Event {
     /// one, or why they couldn't be counted.
     CommitLineCountsLoaded {
         hash: String,
+        result: Result<BTreeMap<BString, Option<LineCounts>>, String>,
+    },
+    /// How many lines `diff` changes in each of its files, by path, `None` for a binary one, or
+    /// why they couldn't be counted.
+    LinesCounted {
+        diff: CountedDiff,
         result: Result<BTreeMap<BString, Option<LineCounts>>, String>,
     },
     /// How local branch `branch` compares with the main branch it came from, `None` without
@@ -1397,6 +1406,10 @@ impl Session {
                     .map_err(error_text);
                 Event::CommitLineCountsLoaded { hash, result }
             }),
+            Command::CountLines(diff) => self.shared.run(move |shared, repo| {
+                let result = shared.count_lines(repo, &diff).map_err(error_text);
+                Event::LinesCounted { diff, result }
+            }),
             Command::CompareBranch(branch) => self.shared.run(move |shared, repo| {
                 let result = branches::compare(repo, &shared.git(), &branch).map_err(error_text);
                 Event::BranchCompared { branch, result }
@@ -2047,16 +2060,40 @@ impl Shared {
         else {
             return Ok(None);
         };
+        Ok(Hidden::of(request, hint, &*self.changed_in(range)?))
+    }
+
+    /// The files of `range`, read again only where the last ones were of another.
+    fn changed_in(&self, range: DiffRange) -> anyhow::Result<Arc<Changed>> {
         let known = lock(&self.changed).clone();
-        let changed = match known.filter(|(of, _)| *of == range) {
+        Ok(match known.filter(|(of, _)| *of == range) {
             Some((_, changed)) => changed,
             None => {
                 let changed = Arc::new(self.changed_between(&range)?);
                 *lock(&self.changed) = Some((range, changed.clone()));
                 changed
             }
-        };
-        Ok(Hidden::of(request, hint, &changed))
+        })
+    }
+
+    /// How many lines `diff` changes in each file that it doesn't leave out.
+    fn count_lines(
+        &self,
+        repo: &Repo,
+        diff: &CountedDiff,
+    ) -> anyhow::Result<BTreeMap<BString, Option<LineCounts>>> {
+        let (from, to) = &diff.range;
+        let from = from.clone().unwrap_or_else(|| repo.empty_tree());
+        let threshold = self.git().rename_similarity_threshold;
+        let mut counts =
+            repo.line_counts_between(&from, to, &[], threshold, diff.ignore_whitespace)?;
+        if diff.hides_generated {
+            let changed = self.changed_in(diff.range.clone())?;
+            for file in changed.files.iter().filter(|file| file.is_generated) {
+                counts.remove(&file.path);
+            }
+        }
+        Ok(counts)
     }
 
     fn changed_between(&self, (from, to): &DiffRange) -> anyhow::Result<Changed> {
@@ -2072,7 +2109,7 @@ impl Shared {
             BTreeMap::new()
         } else {
             let from = from.clone().unwrap_or_else(|| repo.empty_tree());
-            repo.line_counts_between(&from, to, &generated, threshold)?
+            repo.line_counts_between(&from, to, &generated, threshold, false)?
         };
         Ok(Changed { files, generated })
     }
@@ -5002,6 +5039,20 @@ mod tests {
                 if hash == head && changes.files.iter().any(|file| file.path == "file1")
         ));
 
+        for from in [Some(parent.clone()), None] {
+            let diff = CountedDiff {
+                range: (from, head.clone()),
+                ignore_whitespace: false,
+                hides_generated: false,
+            };
+            session.send(Command::CountLines(diff.clone()));
+            assert!(matches!(
+                next(&mut events).await?,
+                Event::LinesCounted { diff: counted, result: Ok(counts) }
+                    if counted == diff && counts.contains_key(b"file1".as_bstr())
+            ));
+        }
+
         let mut patch = CustomPatch::new(head.clone(), true);
         patch.set_file("file1", true);
         session.send(Command::BuildPatch(patch));
@@ -5363,6 +5414,22 @@ mod tests {
             hash: last.clone(),
             parent: Some(parent.clone()),
         };
+        for hides_generated in [false, true] {
+            session.send(Command::CountLines(CountedDiff {
+                range: (Some(parent.clone()), last.clone()),
+                ignore_whitespace: false,
+                hides_generated,
+            }));
+            let Event::LinesCounted { result, .. } = next(&mut events).await? else {
+                anyhow::bail!("the lines weren't counted");
+            };
+            let counts = result.map_err(anyhow::Error::msg)?;
+            assert!(counts.contains_key(b"a.rs".as_bstr()));
+            assert_eq!(
+                counts.contains_key(b"Cargo.lock".as_bstr()),
+                !hides_generated
+            );
+        }
         let mut diff = async |source, paths: &[&str], hides: bool| -> Result<String> {
             session.send(Command::Render {
                 slot: 0,

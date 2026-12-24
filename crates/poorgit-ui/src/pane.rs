@@ -13,11 +13,15 @@ use poorgit_renderer::Update;
 use poorgit_term::{Image, Row};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{DiffRequest, Effect, Move, Source};
+use crate::app::{DiffRequest, Effect, Move};
 use crate::diffstat;
 use crate::restore::Restore;
 use crate::scrolling;
 use crate::search::{Match, Search};
+
+/// How many rows of the screen are read of a diff before the view nears them, so that one of
+/// generated files doesn't take hundreds of megabytes.
+const READ_AHEAD: usize = 100_000;
 
 /// A diff as its renderer has printed it so far.
 #[derive(Debug)]
@@ -201,16 +205,11 @@ impl DiffPane {
         if self.pending_request() == Some(&request) {
             return vec![];
         }
-        let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
-        if !(self.pending_request().or(shown)).is_some_and(|it| it.same_content(&request)) {
+        if !(self.latest_request()).is_some_and(|it| it.same_content(&request)) {
             self.once_read = None;
         }
         // A commit's patch is fixed by its hash, so one shown already is shown as it is.
-        let fixed = matches!(
-            request.source,
-            Source::Commit(_) | Source::CommitFile { .. } | Source::CommitRange { .. }
-        );
-        if fixed
+        if request.source.is_of_commits()
             && self
                 .shown
                 .as_ref()
@@ -241,9 +240,10 @@ impl DiffPane {
             && self.search.is_none()
             && self.once_read.is_none()
             && self.jump_to.is_none();
-        let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
-        let request = self.pending_request().or(shown);
-        match request.filter(|request| is_untouched && request.in_order) {
+        match self
+            .latest_request()
+            .filter(|request| is_untouched && request.in_order)
+        {
             Some(request) => {
                 let effects = self.start(request.clone(), None, 2 * page);
                 if let Some(pending) = &mut self.pending {
@@ -297,6 +297,12 @@ impl DiffPane {
         self.pending
             .as_ref()
             .map(|pending| &pending.rendering.diff.request)
+    }
+
+    /// What the pane shows, or is about to.
+    pub fn latest_request(&self) -> Option<&DiffRequest> {
+        let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
+        self.pending_request().or(shown)
     }
 
     /// Whether the whole of the diff to show is read, with no other about to replace it.
@@ -525,15 +531,19 @@ impl DiffPane {
     }
 
     /// Reads further into the rendering as the view, `page` rows tall, nears the end of what is
-    /// read, or for the rest of the selected block.
+    /// read, for the rest of the selected block, or so that the scrollbar shows how long the diff
+    /// of commits is. The rest is read in batches, for `take_in_rest` to look at each.
     pub fn read_more(&mut self, page: usize) -> Vec<Effect> {
         let Some(shown) = (self.shown.as_ref()).filter(|shown| !shown.done) else {
             return vec![];
         };
         let height = shown.height();
+        // The diff of the working tree is rendered again on each refresh, which would have the
+        // scrollbar start over.
+        let reads_ahead = shown.diff.request.source.is_of_commits() && height < READ_AHEAD;
         if self.pending.is_some() {
             vec![]
-        } else if self.selects_unread() && height >= shown.rows_wanted {
+        } else if (reads_ahead || self.selects_unread()) && height >= shown.rows_wanted {
             vec![self.read_until((2 * height).max(self.offset + 3 * page))]
         } else if self.offset + 2 * page > height {
             vec![self.read_until(self.offset + 3 * page)]

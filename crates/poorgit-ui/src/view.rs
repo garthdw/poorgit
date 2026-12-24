@@ -256,12 +256,13 @@ pub fn draw(frame: &mut Frame, app: &App) {
         if let Some(area) = app.pane_area(pane) {
             draw_pane(frame, app, pane, area);
             draw_title(frame, area, pane_title(app, pane), pane_border(app, pane));
-            // As the fork's `IgnoringWhitespaceSubTitle`, on whatever diff the pane shows.
-            if app.config.git.ignore_whitespace_in_diff_view
-                && app.shown_merge().is_none()
-                && app.review_page().is_none()
-            {
-                draw_subtitle(frame, area, "(ignoring whitespace)", pane_border(app, pane));
+            if app.shown_merge().is_none() && app.review_page().is_none() {
+                draw_subtitle(
+                    frame,
+                    area,
+                    diff_subtitle(app, pane),
+                    pane_border(app, pane),
+                );
             }
             draw_pane_scrollbar(frame, app, pane, area);
         }
@@ -983,8 +984,9 @@ fn select_text_cells(cells: &mut [Cell], style: Style, selection: Color, blend: 
 
 /// Draws `subtitle` on `area`'s top border as gocui's `drawSubtitle` does: five columns short of
 /// the corner, over the end of a title too long for both.
-fn draw_subtitle(frame: &mut Frame, area: Rect, subtitle: &str, border: Style) {
-    let width = u16::try_from(Span::raw(subtitle).width()).unwrap_or(u16::MAX);
+fn draw_subtitle<'a>(frame: &mut Frame, area: Rect, subtitle: impl Into<Line<'a>>, border: Style) {
+    let subtitle = subtitle.into();
+    let width = u16::try_from(subtitle.width()).unwrap_or(u16::MAX);
     // gocui's `x1 - 5 - width`, `x1` being the corner's column.
     let Some(start) = area.right().checked_sub(6 + width).filter(|&x| x >= area.x) else {
         return;
@@ -1134,6 +1136,31 @@ fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
             .chain(tabs.into_iter().flatten())
             .chain(title),
     )
+}
+
+/// How many lines the diff in `pane` adds and deletes, once they are counted.
+fn line_count_spans(app: &App, pane: PaneId) -> Vec<Span<'static>> {
+    let palette = app.theme.palette;
+    app.shown_line_counts(pane).map_or_else(Vec::new, |counts| {
+        vec![
+            Span::styled(format!("+{}", counts.added), palette.green),
+            Span::raw(" "),
+            Span::styled(format!("-{}", counts.deleted), palette.red),
+        ]
+    })
+}
+
+/// How many lines the diff in `pane` adds and deletes, and, as the fork's
+/// `IgnoringWhitespaceSubTitle`, whether it ignores whitespace.
+fn diff_subtitle(app: &App, pane: PaneId) -> Line<'static> {
+    let mut spans = line_count_spans(app, pane);
+    if app.config.git.ignore_whitespace_in_diff_view {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::raw("(ignoring whitespace)"));
+    }
+    spans.into()
 }
 
 /// The titles of `tabs`, the shown one highlighted as lazygit's window title has it.
@@ -2617,7 +2644,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
             app.theme.inactive_border
         };
         draw_popup_frame(frame, area, title, border);
-        draw_subtitle(frame, area, &subtitle, border);
+        draw_subtitle(frame, area, subtitle, border);
         draw_text_input(frame, app, input, Block::bordered().inner(area), focused);
     }
 }
@@ -2825,49 +2852,57 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
     let title = markdown::title_rows(&pull_request.title, width, &app.theme);
     let based_on = selected.based_on.map(|number| format!(" (#{number})"));
     let stack = selected.stack.as_ref().map(|stack| {
-        format!(
-            " · {} of {} in a stack into {}",
-            stack.position, stack.size, stack.base
-        )
+        let text = app.theme.default_text;
+        [
+            Span::styled(format!("{} of {}", stack.position, stack.size), text.bold()),
+            Span::styled(" in a stack into ", text),
+            Span::styled(stack.base.as_str(), text.bold()),
+        ]
     });
-    let mut by = vec![
-        author_span(&selected.author, &app.theme),
-        Span::styled(
-            format!(
-                " · {} → {}{}{}",
-                pull_request.head_ref_name,
-                selected.base_ref_name,
-                based_on.unwrap_or_default(),
-                stack.unwrap_or_default()
-            ),
-            app.theme.inactive_border,
-        ),
-    ];
-    if let Some(checks) = pull_request.checks {
-        let (icon, words, color) = branches::checks_presentation(checks, &app.theme.palette);
+    let mut by = vec![author_span(&selected.author, &app.theme)];
+    let counts = line_count_spans(app, PaneId::Main);
+    if !counts.is_empty() {
         by.push(Span::styled(" · ", app.theme.inactive_border));
-        by.push(Span::styled(
-            format!("{icon} {words}"),
-            Style::new().fg(color),
-        ));
+        by.extend(counts);
     }
+    by.push(Span::styled(
+        format!(
+            " · {} → {}{}",
+            pull_request.head_ref_name,
+            selected.base_ref_name,
+            based_on.unwrap_or_default(),
+        ),
+        app.theme.inactive_border,
+    ));
     let palette = &app.theme.palette;
-    for (holds, label, color) in [
-        (selected.conflicts == Some(true), "Conflicts", palette.red),
-        (selected.auto_merge, "Auto-merge", palette.magenta),
-    ] {
-        if holds {
-            by.push(Span::styled(" · ", app.theme.inactive_border));
-            by.push(Span::styled(label, Style::new().fg(color)));
+    let checks = pull_request.checks.map(|checks| {
+        let (icon, words, color) = branches::checks_presentation(checks, palette);
+        (format!("{icon} {words}"), color)
+    });
+    let conflicts = (selected.conflicts == Some(true)).then(|| ("Conflicts".into(), palette.red));
+    let auto_merge = (selected.auto_merge).then(|| ("Auto-merge".into(), palette.magenta));
+    let mut status = Vec::new();
+    for (label, color) in [checks, conflicts, auto_merge].into_iter().flatten() {
+        if !status.is_empty() {
+            status.push(Span::styled(" · ", app.theme.inactive_border));
         }
+        status.push(Span::styled(label, Style::new().fg(color)));
     }
+    let status = (!status.is_empty()).then(|| markdown::span_rows(&status, width));
     let mut body = markdown::rows(&selected.body, width, app.look());
     if body.is_empty() {
         body.push(Line::styled("No description", app.theme.inactive_border).into());
     }
     title
         .into_iter()
-        .chain([Line::from(by).into(), TextRow::default()])
+        .chain(markdown::span_rows(&by, width))
+        .chain(
+            stack
+                .into_iter()
+                .flat_map(|stack| markdown::span_rows(&stack, width)),
+        )
+        .chain(status.into_iter().flatten())
+        .chain([TextRow::default()])
         .chain(body)
         .collect()
 }
@@ -3067,7 +3102,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     if let Some(hint) = press_to(&app.config.keybinding.universal.confirm_in_editor, "send") {
         // The title may take up the top.
         let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
-        draw_subtitle(frame, bottom, &hint, border);
+        draw_subtitle(frame, bottom, hint, border);
     }
     let inside = Block::bordered().inner(popup);
     let failed = text_box.failed.as_deref().unwrap_or_default();
@@ -3221,7 +3256,8 @@ mod tests {
     use crate::list::RangeStart;
     use crate::reviews::Loaded;
     use poorgit_core::CommitsOf;
-    use poorgit_core::{Command, Event, GraphedCommits, Snapshot};
+    use poorgit_core::{Command, CountedDiff, Event, GraphedCommits, Snapshot};
+    use poorgit_git::LineCounts;
     use poorgit_git::command_log::Logged;
     use poorgit_hosting::pull_request::{
         Checks, Comment, MergeMethod, MergeOffer, Place, PullRequest, Remark, StackEntry,
@@ -3553,6 +3589,40 @@ mod tests {
     }
 
     #[test]
+    fn counts_the_lines_of_a_pull_request_in_its_description()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        let commits = reviews::Commits {
+            remote: "origin".into(),
+            base: "base".into(),
+            head: "head".into(),
+        };
+        app.update(Message::Core(Event::ReviewCommitsFetched {
+            commits,
+            merge_base: Ok("start".into()),
+        }));
+        app.update(Message::Core(Event::LinesCounted {
+            diff: CountedDiff {
+                range: (Some("start".into()), "head".into()),
+                ignore_whitespace: false,
+                hides_generated: true,
+            },
+            result: Ok([("a", 1, 2), ("b", 10, 20)]
+                .map(|(path, added, deleted)| (path.into(), Some(LineCounts { added, deleted })))
+                .into()),
+        }));
+        assert_eq!(app.review_page(), Some(Tab::Description));
+        let rows = screen(&app, 120, 40)?;
+        assert!(!rows[0].contains("+11 -22"), "{}", rows[0]);
+        assert!(
+            rows[2].contains("contributor · +11 -22 · topic → main"),
+            "{}",
+            rows[2]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn marks_the_files_of_a_pull_request_that_are_viewed() -> Result<(), Box<dyn std::error::Error>>
     {
         let mut app = app_reviewing()?;
@@ -3801,19 +3871,19 @@ mod tests {
             size: 3,
         };
         for (base, based_on, stack, expected) in [
-            ("main", None, None, "topic → main"),
-            ("fix", Some(5), None, "topic → fix (#5)"),
+            ("main", None, None, ["topic → main", "✓ Passing"]),
+            ("fix", Some(5), None, ["topic → fix (#5)", "✓ Passing"]),
             (
                 "parser",
                 None,
                 Some(entry("main", 2)),
-                "topic → parser · 2 of 3 in a stack into main",
+                ["topic → parser", "2 of 3 in a stack into main"],
             ),
             (
                 "fix",
                 Some(5),
                 Some(entry("fix", 1)),
-                "topic → fix (#5) · 1 of 3 in a stack into fix",
+                ["topic → fix (#5)", "1 of 3 in a stack into fix"],
             ),
         ] {
             let app = app_reviewing()?;
@@ -3823,13 +3893,22 @@ mod tests {
                 stack,
                 ..reviewable()?
             };
-            let rows = description_rows(&app, &selected, 100);
-            let expected = format!("{expected} · ✓");
+            let shown = |width| -> Vec<String> {
+                let rows = description_rows(&app, &selected, width);
+                rows.iter().map(|row| row.line.to_string()).collect()
+            };
+            let rows = shown(100);
             assert!(
-                rows.iter()
-                    .any(|row| row.line.to_string().contains(&expected)),
-                "{expected}"
+                rows.windows(2)
+                    .any(|rows| rows[0].ends_with(expected[0]) && rows[1] == expected[1]),
+                "no {expected:?} in {rows:?}"
             );
+            let narrow = shown(16);
+            assert!(
+                narrow.iter().all(|row| row.width() <= 16),
+                "too wide: {narrow:?}"
+            );
+            assert!(narrow.join(" ").contains(expected[1]), "{narrow:?}");
         }
         Ok(())
     }
@@ -3844,7 +3923,7 @@ mod tests {
         assert!(
             shown
                 .iter()
-                .any(|row| row.contains("topic → main · ✓ Passing · Conflicts · Auto-merge")),
+                .any(|row| row.contains(" ✓ Passing · Conflicts · Auto-merge")),
             "{shown:#?}"
         );
         Ok(())
@@ -3866,10 +3945,11 @@ mod tests {
             "{rows:?}"
         );
         assert_eq!(
-            rows[1..5],
+            rows[1..6],
             [
                 "Add feature",
-                "contributor · topic → main · ✓ Passing",
+                "contributor · topic → main",
+                "✓ Passing",
                 "",
                 "Adds it."
             ]
@@ -3911,7 +3991,7 @@ mod tests {
             })]
         );
         assert_eq!(pictures(app.update(nothing())), []);
-        assert!(screen(&app, 120, 40)?[6].contains("[image: A cat]"));
+        assert!(screen(&app, 120, 40)?[7].contains("[image: A cat]"));
 
         let effects = app.update(Message::Core(Event::ImageLoaded {
             url: url.into(),

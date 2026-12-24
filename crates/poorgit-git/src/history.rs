@@ -687,15 +687,20 @@ impl Repo {
         hash: &str,
         paths: &[&BStr],
         rename_threshold: u32,
+        ignore_whitespace: bool,
     ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
-        self.line_counts(&[base, hash], paths, rename_threshold)
+        let mut args = vec![base, hash];
+        if ignore_whitespace {
+            args.insert(0, "--ignore-all-space");
+        }
+        self.line_counts(&args, paths, rename_threshold)
     }
 
-    /// How many lines `git diff-tree` with `revisions` changes in each file, by path, or `None`
-    /// for a binary file.
+    /// How many lines `git diff-tree` with `options` and revisions changes in each file, by path,
+    /// or `None` for a binary file.
     fn line_counts(
         &self,
-        revisions: &[&str],
+        options: &[&str],
         paths: &[&BStr],
         rename_threshold: u32,
     ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
@@ -708,7 +713,7 @@ impl Repo {
             "-z",
             &renames,
         ];
-        args.extend_from_slice(revisions);
+        args.extend_from_slice(options);
         args.push("--");
         let diff = if paths.is_empty() {
             self.git_stdout(&args)?
