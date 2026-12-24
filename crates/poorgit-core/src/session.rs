@@ -2,12 +2,11 @@
 
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use poorgit_config as config;
@@ -27,6 +26,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 #[cfg(feature = "agents")]
 use crate::agents::{self, Agents};
+use crate::background_fetch::{BackgroundFetch, FetchTimes};
 use crate::branches::{self, Checkout};
 use crate::commits::{self, CommitOp};
 use crate::protocol::{Change, Command, Event, OnEvent};
@@ -45,26 +45,6 @@ use crate::stash;
 use crate::sync::{self, SyncFailure, TagOp};
 use crate::workflow::Workflow;
 use crate::{COMMIT_LIMIT, error_text, lock, read_snapshot};
-
-/// When each working tree was last fetched in the background, shared by the sessions of one
-/// process so that a repository opened again isn't fetched again within the interval.
-#[derive(Debug, Clone, Default)]
-pub struct FetchTimes(Arc<Mutex<HashMap<PathBuf, Instant>>>);
-
-impl FetchTimes {
-    /// When the working tree at `workdir` is next fetched: at once, unless it was within
-    /// `period`, as lazygit's `onSwitchToNewRepo` has it.
-    fn next(&self, workdir: &Path, period: Duration) -> Instant {
-        let now = Instant::now();
-        lock(&self.0)
-            .get(workdir)
-            .map_or(now, |fetched| (*fetched + period).max(now))
-    }
-
-    fn fetching(&self, workdir: &Path) {
-        lock(&self.0).insert(workdir.to_owned(), Instant::now());
-    }
-}
 
 type Answer<T> = Mutex<Option<Sender<T>>>;
 
@@ -102,10 +82,7 @@ struct Shared {
     agents: Vec<config::AgentCommand>,
     sequence_editor: Option<PathBuf>,
     changes: Mutex<Queue>,
-    /// What stops the background fetch under way, if any.
-    fetching: Mutex<Option<Arc<Stopper>>>,
-    /// Told once `fetching` is none.
-    fetch_ended: Condvar,
+    background_fetch: BackgroundFetch,
     /// To read what is checked out as a change starts, and what else can't wait for a command to
     /// end, since `repo` is held across them.
     head_repo: Arc<Mutex<Repo>>,
@@ -200,8 +177,7 @@ impl Session {
             agents,
             sequence_editor,
             changes: Mutex::default(),
-            fetching: Mutex::default(),
-            fetch_ended: Condvar::new(),
+            background_fetch: BackgroundFetch::default(),
             diffs,
             #[cfg(feature = "reviews")]
             reviews,
@@ -886,7 +862,7 @@ impl Shared {
                 Event::ConflictResolved(result)
             }
             Change::Sync(op) => {
-                self.stop_background_fetch();
+                self.background_fetch.stop();
                 let hooked = op.runs_pre_push_hook() && has_hook(&lock(&self.repo), "pre-push");
                 let fetch_all = lock(&self.git).fetch_all;
                 let result = self.with_hook(hooked, || {
@@ -1085,28 +1061,16 @@ impl Shared {
         }
     }
 
-    /// Fetches without asking for credentials, then refreshes, as lazygit's background fetch
-    /// does: a fetch that would need them is stopped. Does nothing if the last is still under way.
+    /// Fetches in the background, then refreshes. Does nothing if the last is still under way.
     fn fetch_in_background(self: &Arc<Self>) {
-        let stopper = Arc::new(Stopper::default());
-        match &mut *lock(&self.fetching) {
-            Some(_) => return,
-            fetching => *fetching = Some(stopper.clone()),
-        }
+        let Some(stopper) = self.background_fetch.start() else {
+            return;
+        };
         let shared = self.clone();
         // A thread of its own, unlike tokio's blocking pool, which quitting would wait for.
         std::thread::spawn(move || {
-            // As lazygit's `FetchBackgroundCmdObj`, which isn't logged.
-            let command = GitCommand {
-                logged: false,
-                ..lock(&shared.repo).fetch_command(lock(&shared.git).fetch_all)
-            };
-            if command.run_stoppable(&stopper, |_| None).is_err() {
-                // As lazygit, a background fetch that fails, offline say, says nothing: the
-                // next one may succeed, and the user can fetch to see why.
-            }
-            *lock(&shared.fetching) = None;
-            shared.fetch_ended.notify_all();
+            let command = lock(&shared.repo).fetch_command(lock(&shared.git).fetch_all);
+            shared.background_fetch.run(command, &stopper);
             // The sync that stopped it says how it went, and refreshes.
             if !stopper.is_stopped() {
                 #[cfg(feature = "pull-requests")]
@@ -1114,24 +1078,6 @@ impl Shared {
                 shared.refresh_now();
             }
         });
-    }
-
-    /// Stops the background fetch, if one is under way, so that what the user asked for has the
-    /// remote and the refs to itself.
-    fn stop_background_fetch(&self) {
-        let fetching = lock(&self.fetching);
-        let Some(stopper) = &*fetching else {
-            return;
-        };
-        stopper.stop();
-        // git lets go of its locks as it ends. Something that it left behind, such as ssh sharing
-        // its connection, may keep the terminal open for longer, and isn't worth waiting for.
-        let ended =
-            self.fetch_ended
-                .wait_timeout_while(fetching, Duration::from_secs(1), |fetching| {
-                    fetching.is_some()
-                });
-        drop(ended.unwrap_or_else(PoisonError::into_inner));
     }
 }
 
@@ -1359,7 +1305,7 @@ mod tests {
         let last = Instant::now();
         tokio::time::advance(Duration::from_secs(1)).await;
         let (_session, _events) = open(dir.path(), auto_fetching(), fetched.clone())?;
-        let last_fetched = || lock(&fetched.0).get(&workdir).copied();
+        let last_fetched = || fetched.last(&workdir);
 
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert_eq!(last_fetched(), Some(last));
@@ -1400,7 +1346,7 @@ mod tests {
         let (_remote, dir) = behind_its_remote()?;
         hold_fetches(dir.path())?;
         let (session, mut events) = open(dir.path(), auto_fetching(), FetchTimes::default())?;
-        let is_fetching = || lock(&session.shared.fetching).is_some();
+        let is_fetching = || session.shared.background_fetch.is_under_way();
         until_exists(&dir.path().join("fetching")).await?;
 
         session.send(create_tag("v1"));
