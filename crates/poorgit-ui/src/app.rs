@@ -5583,12 +5583,8 @@ impl App {
     fn shows_commit_diff(&self) -> bool {
         self.focused_pane == PaneId::Main
             && !self.is_reviewing()
-            && self.main.shown.as_ref().is_some_and(|shown| {
-                matches!(
-                    shown.diff.request.source,
-                    Source::Commit(_) | Source::CommitRange { .. } | Source::CommitFile { .. }
-                )
-            })
+            && (self.main.shown.as_ref())
+                .is_some_and(|shown| shown.diff.request.source.is_of_commits())
     }
 
     /// The diff of commits of a local branch the main pane shows, as its pull request would show
@@ -11001,8 +10997,7 @@ impl App {
     /// its pull request's now.
     fn show_pull_request_header(&mut self) -> Vec<Effect> {
         let log = self.selected_branch_log();
-        let shown = self.main.shown.as_ref().map(|shown| &shown.diff.request);
-        let rendered = self.main.pending_request().or(shown);
+        let rendered = self.main.latest_request();
         if self.view(self.focused) == View::LocalBranches
             && rendered.map(|request| &request.source) != log.as_ref()
         {

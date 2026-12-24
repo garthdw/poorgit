@@ -58,6 +58,14 @@ impl Source {
             Self::Side(_) | Self::Commit(_) | Self::Log { .. } | Self::Stash(_) => None,
         }
     }
+
+    /// Whether it is the changes of commits, which their hashes fix.
+    pub fn is_of_commits(&self) -> bool {
+        matches!(
+            self,
+            Self::Commit(_) | Self::CommitFile { .. } | Self::CommitRange { .. }
+        )
+    }
 }
 
 /// What a render is asked to show and at what size.

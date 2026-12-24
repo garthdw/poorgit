@@ -13,7 +13,7 @@ use poorgit_renderer::Update;
 use poorgit_term::{Image, Row};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{DiffRequest, Effect, Move, Source};
+use crate::app::{DiffRequest, Effect, Move};
 use crate::diffstat;
 use crate::restore::Restore;
 use crate::scrolling;
@@ -201,16 +201,11 @@ impl DiffPane {
         if self.pending_request() == Some(&request) {
             return vec![];
         }
-        let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
-        if !(self.pending_request().or(shown)).is_some_and(|it| it.same_content(&request)) {
+        if !(self.latest_request()).is_some_and(|it| it.same_content(&request)) {
             self.once_read = None;
         }
         // A commit's patch is fixed by its hash, so one shown already is shown as it is.
-        let fixed = matches!(
-            request.source,
-            Source::Commit(_) | Source::CommitFile { .. } | Source::CommitRange { .. }
-        );
-        if fixed
+        if request.source.is_of_commits()
             && self
                 .shown
                 .as_ref()
@@ -241,9 +236,10 @@ impl DiffPane {
             && self.search.is_none()
             && self.once_read.is_none()
             && self.jump_to.is_none();
-        let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
-        let request = self.pending_request().or(shown);
-        match request.filter(|request| is_untouched && request.in_order) {
+        match self
+            .latest_request()
+            .filter(|request| is_untouched && request.in_order)
+        {
             Some(request) => {
                 let effects = self.start(request.clone(), None, 2 * page);
                 if let Some(pending) = &mut self.pending {
@@ -297,6 +293,12 @@ impl DiffPane {
         self.pending
             .as_ref()
             .map(|pending| &pending.rendering.diff.request)
+    }
+
+    /// What the pane shows, or is about to.
+    pub fn latest_request(&self) -> Option<&DiffRequest> {
+        let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
+        self.pending_request().or(shown)
     }
 
     /// Whether the whole of the diff to show is read, with no other about to replace it.
