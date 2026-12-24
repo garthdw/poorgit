@@ -4,7 +4,12 @@
 
 use std::ops::RangeInclusive;
 
-use poorgit_git::{Branch, Commit, CommitStatus, Operation, TodoCommand, UpstreamStatus};
+use poorgit_git::{
+    Branch, Commit, CommitStatus, Operation, TodoChange, TodoCommand, TodoTarget, UpstreamStatus,
+};
+
+use crate::commit_moves::Destination;
+use crate::rebase::RebaseOp;
 
 const ALREADY_REBASING: &str = "Can't perform this action during a rebase";
 const CANNOT_REBASE_NOW: &str = "Cannot rebase while rebasing or merging";
@@ -79,6 +84,51 @@ impl<'snapshot> CommitRules<'snapshot> {
         }
     }
 
+    /// What gives the commits at `range` their `command` and `flag`, or why nothing can: a rebase,
+    /// or while one is under way, a change to their todos.
+    pub fn edit_op(
+        &self,
+        range: &RangeInclusive<usize>,
+        command: TodoCommand,
+        flag: &str,
+    ) -> Result<RebaseOp, &'static str> {
+        if let Some(refused) = self.edit(range, command) {
+            return Err(refused);
+        }
+        let commits = self.selected(range);
+        if self.operation.is_none() {
+            return Ok(RebaseOp::Edit {
+                hashes: hashes(commits),
+                command,
+                flag: flag.to_owned(),
+            });
+        }
+        // As lazygit, update-refs are dropped through git, which then forgets the branches.
+        let (update_refs, todos): (Vec<&Commit>, Vec<&Commit>) = commits
+            .iter()
+            .partition(|commit| command == TodoCommand::Drop && commit.is_update_ref());
+        let changes = todos
+            .iter()
+            .filter(|commit| !commit.is_merge())
+            .map(|commit| TodoChange {
+                hash: commit.hash.clone(),
+                command,
+                flag: flag.to_owned(),
+            })
+            .collect();
+        Ok(if update_refs.is_empty() {
+            RebaseOp::ChangeTodos(changes)
+        } else {
+            RebaseOp::DeleteUpdateRefs {
+                references: update_refs
+                    .iter()
+                    .map(|commit| commit.subject.clone())
+                    .collect(),
+                changes,
+            }
+        })
+    }
+
     /// Why the todos can't be changed at all, as lazygit's `todosNotEditableReason`: git can't
     /// change a cherry-pick's, revert's or `git am`'s.
     fn todos(&self) -> Option<&'static str> {
@@ -132,6 +182,41 @@ impl<'snapshot> CommitRules<'snapshot> {
         })
     }
 
+    /// What moves the commits at `range` to `destination`, among the branches of the `stack`, as
+    /// lazygit's `MoveCommitsTo`, or why nothing can: a rebase, or while one is under way, a move
+    /// of their todos.
+    pub fn move_op(
+        &self,
+        range: &RangeInclusive<usize>,
+        destination: Destination,
+        stack: &[Vec<String>],
+    ) -> Result<RebaseOp, &'static str> {
+        if let Some(refused) = self.move_commits(range) {
+            return Err(refused);
+        }
+        let commits = self.selected(range);
+        let by = destination.offset(*range.start(), *range.end());
+        if self.operation.is_some() {
+            let targets = commits.iter().map(|commit| {
+                if commit.is_update_ref() {
+                    TodoTarget::UpdateRef(commit.subject.clone())
+                } else {
+                    TodoTarget::Commit(commit.hash.clone())
+                }
+            });
+            return Ok(RebaseOp::MoveTodos {
+                targets: targets.collect(),
+                by,
+            });
+        }
+        Ok(RebaseOp::Move {
+            hashes: hashes(commits),
+            to: (destination.named(self.commits, stack)).ok_or(CANNOT_MOVE_FURTHER)?,
+            down: destination.index > *range.end(),
+            by,
+        })
+    }
+
     /// Why the commit at `index` can't be reworded.
     pub fn reword(&self, index: usize) -> Option<&'static str> {
         if self.commits.get(index)?.is_todo() {
@@ -171,6 +256,10 @@ impl<'snapshot> CommitRules<'snapshot> {
             "You cannot build a patch or run patch commands while in a merging or rebasing state"
         })
     }
+}
+
+fn hashes(commits: &[Commit]) -> Vec<String> {
+    commits.iter().map(|commit| commit.hash.clone()).collect()
 }
 
 /// Whether other todos can be moved past this one.
@@ -239,6 +328,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::commit_moves::MoveTo;
 
     fn todo(hash: &str, command: TodoCommand) -> Commit {
         Commit {
@@ -324,6 +414,74 @@ mod tests {
         assert_eq!(rules.amend_attribute(&(3..=3)), None);
         assert_eq!(rules.amend_attribute(&(3..=4)), Some(ALREADY_REBASING));
         assert!(rules.discard_from("head").is_some());
+    }
+
+    #[test]
+    fn gives_the_op_for_whether_a_rebase_is_under_way() {
+        let place = |index| Destination {
+            index,
+            refs_above: 0,
+        };
+        let commits = [commit("top", &["below"]), commit("below", &[])];
+        let rules = CommitRules {
+            commits: &commits,
+            operation: None,
+        };
+        assert_eq!(
+            rules.edit_op(&(0..=0), TodoCommand::Fixup, "-C"),
+            Ok(RebaseOp::Edit {
+                hashes: vec!["top".into()],
+                command: TodoCommand::Fixup,
+                flag: "-C".into(),
+            })
+        );
+        assert!(rules.edit_op(&(1..=1), TodoCommand::Fixup, "").is_err());
+        assert_eq!(
+            rules.move_op(&(0..=0), place(2), &[]),
+            Ok(RebaseOp::Move {
+                hashes: vec!["top".into()],
+                to: MoveTo::Below("below".into()),
+                down: true,
+                by: 1,
+            })
+        );
+
+        let todos = [
+            Commit {
+                subject: "refs/heads/lower".into(),
+                ..todo("", TodoCommand::UpdateRef)
+            },
+            todo("pick", TodoCommand::Pick),
+            todo("other", TodoCommand::Pick),
+            commit("made", &[]),
+        ];
+        let rules = CommitRules {
+            commits: &todos,
+            operation: Some(Operation::Rebase),
+        };
+        let dropped = vec![TodoChange::new("pick", TodoCommand::Drop)];
+        assert_eq!(
+            rules.edit_op(&(1..=1), TodoCommand::Drop, ""),
+            Ok(RebaseOp::ChangeTodos(dropped.clone()))
+        );
+        assert_eq!(
+            rules.edit_op(&(0..=1), TodoCommand::Drop, ""),
+            Ok(RebaseOp::DeleteUpdateRefs {
+                references: vec!["refs/heads/lower".into()],
+                changes: dropped,
+            })
+        );
+        assert_eq!(
+            rules.move_op(&(0..=1), place(3), &[]),
+            Ok(RebaseOp::MoveTodos {
+                targets: vec![
+                    TodoTarget::UpdateRef("refs/heads/lower".into()),
+                    TodoTarget::Commit("pick".into()),
+                ],
+                by: 1,
+            })
+        );
+        assert!(rules.move_op(&(3..=3), place(0), &[]).is_err());
     }
 
     #[test]

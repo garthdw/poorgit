@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -35,8 +35,8 @@ use poorgit_git::{
     AuthorChange, Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, DiscardLoss,
     File, Head, LineCounts, MergeStrategy, NewUpstream, Operation, OperationStep, PushTarget,
     RebaseOnto, Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode,
-    Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand, TodoTarget, Worktree,
-    short_hash, short_ref_name,
+    Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand, Worktree, short_hash,
+    short_ref_name,
 };
 use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -5945,73 +5945,55 @@ impl App {
     /// does.
     fn rebase_commit(&mut self, action: Action) -> Vec<Effect> {
         let range = self.commits.list.selected_range();
-        let Some(commits) = self.commits.items.get(range).map(<[GitCommit]>::to_vec) else {
-            return vec![];
-        };
         let command = rebase_command(action);
-        if self.operation.is_some() {
-            // As lazygit, update-refs are dropped through git, which then forgets the branches.
-            let (update_refs, todos): (Vec<&GitCommit>, Vec<&GitCommit>) = commits
-                .iter()
-                .partition(|commit| command == TodoCommand::Drop && commit.is_update_ref());
-            let changes = todos
-                .iter()
-                .filter(|commit| !commit.is_merge())
-                .map(|commit| TodoChange::new(commit.hash.clone(), command))
-                .collect();
-            if update_refs.is_empty() {
-                return self.start_rebase(RebaseOp::ChangeTodos(changes));
-            }
-            self.confirm(
+        let edit = |flag: &str| self.commit_rules().edit_op(&range, command, flag);
+        let op = match edit("") {
+            Ok(op) => op,
+            Err(refused) => return self.refuse(refused),
+        };
+        let commits = self.commits.items.get(range.clone()).unwrap_or_default();
+        let (title, prompt) = match (&op, command, commits) {
+            (_, _, []) => return vec![],
+            (RebaseOp::DeleteUpdateRefs { .. }, ..) => (
                 "Drop commit",
                 "Are you sure you want to delete the selected update-ref todo(s)? This \
                  is irreversible except by aborting the rebase.",
-                Confirmed::Rebase(RebaseOp::DeleteUpdateRefs {
-                    references: update_refs
-                        .iter()
-                        .map(|commit| commit.subject.clone())
-                        .collect(),
-                    changes,
-                }),
-            );
-            return vec![];
-        }
-        let edit = |flag: &str| RebaseOp::Edit {
-            hashes: commits.iter().map(|commit| commit.hash.clone()).collect(),
-            command,
-            flag: flag.to_owned(),
-        };
-        let (title, prompt) = match (command, &commits[..]) {
-            (TodoCommand::Squash, _) => (
+            ),
+            (RebaseOp::ChangeTodos(_), ..) => return self.start_rebase(op),
+            (_, TodoCommand::Squash, _) => (
                 "Squash",
                 "Are you sure you want to squash the selected commit(s) into the commit below?",
             ),
-            (TodoCommand::Fixup, _) => {
+            (_, TodoCommand::Fixup, _) => {
+                let with_message = match edit("-C") {
+                    Ok(op) => Chosen::Rebase(op),
+                    Err(refused) => Chosen::Refused(refused.into()),
+                };
                 self.open_menu(
                     "Fixup",
                     vec![
-                        ("Fixup", Some('f'), Chosen::Rebase(edit(""))),
+                        ("Fixup", Some('f'), Chosen::Rebase(op)),
                         (
                             "Fixup and use this commit's message",
                             Some('c'),
-                            Chosen::Rebase(edit("-C")),
+                            with_message,
                         ),
                     ],
                 );
                 return vec![];
             }
-            (TodoCommand::Drop, [merge]) if merge.is_merge() => (
+            (_, TodoCommand::Drop, [merge]) if merge.is_merge() => (
                 "Drop commit",
                 "Are you sure you want to drop the selected merge commit? Note that it will also \
                  drop all the commits that were merged in by it.",
             ),
-            (TodoCommand::Drop, _) => (
+            (_, TodoCommand::Drop, _) => (
                 "Drop commit",
                 "Are you sure you want to drop the selected commit(s)?",
             ),
-            _ => return self.start_rebase(edit("")),
+            _ => return self.start_rebase(op),
         };
-        self.confirm(title, prompt, Confirmed::Rebase(edit("")));
+        self.confirm(title, prompt, Confirmed::Rebase(op));
         vec![]
     }
 
@@ -7051,54 +7033,25 @@ impl App {
         if let Some(refused) = self.commit_rules().move_past(&range, down) {
             return self.refuse(refused);
         }
-        let (start, end) = (*range.start(), *range.end());
-        if self.operation.is_some() {
-            return self.move_todos(start, end, if down { 1 } else { -1 });
-        }
         let stack = self.update_ref_branches();
-        let Some(destination) = Destination::next(&stack, start, end, down) else {
+        let Some(destination) = Destination::next(&stack, *range.start(), *range.end(), down)
+        else {
             return vec![];
         };
-        self.move_commits_to(start, end, destination, &stack)
+        self.move_commits_to(&range, destination, &stack)
     }
 
-    /// Moves the todos of the rebase under way from `start` to `end` `by` places, down the panel
-    /// if positive.
-    fn move_todos(&mut self, start: usize, end: usize, by: isize) -> Vec<Effect> {
-        let targets = self.commits.items[start..=end]
-            .iter()
-            .map(|commit| {
-                if commit.is_update_ref() {
-                    TodoTarget::UpdateRef(commit.subject.clone())
-                } else {
-                    TodoTarget::Commit(commit.hash.clone())
-                }
-            })
-            .collect();
-        self.start_rebase(RebaseOp::MoveTodos { targets, by })
-    }
-
-    /// Moves the commits from `start` to `end` to `destination`, among the branches of the
-    /// `stack`, as lazygit's `MoveCommitsTo`.
+    /// Moves the commits at `range` to `destination`, among the branches of the `stack`.
     fn move_commits_to(
         &mut self,
-        start: usize,
-        end: usize,
+        range: &RangeInclusive<usize>,
         destination: Destination,
         stack: &[Vec<String>],
     ) -> Vec<Effect> {
-        let Some(to) = destination.named(&self.commits.items, stack) else {
-            return vec![];
-        };
-        self.start_rebase(RebaseOp::Move {
-            hashes: self.commits.items[start..=end]
-                .iter()
-                .map(|commit| commit.hash.clone())
-                .collect(),
-            to,
-            down: destination.index > end,
-            by: destination.offset(start, end),
-        })
+        match self.commit_rules().move_op(range, destination, stack) {
+            Ok(op) => self.start_rebase(op),
+            Err(refused) => self.refuse(refused),
+        }
     }
 
     /// The branch that is checked out, or being rebased.
@@ -10326,14 +10279,8 @@ impl App {
             index: destination.index.saturating_add_signed(moved),
             ..destination
         };
-        if self.operation.is_some() {
-            return self.move_todos(start, end, destination.offset(start, end));
-        }
-        if let Some(refused) = self.commit_rules().move_commits(&(start..=end)) {
-            return self.refuse(refused);
-        }
         let stack = self.update_ref_branches();
-        self.move_commits_to(start, end, destination, &stack)
+        self.move_commits_to(&(start..=end), destination, &stack)
     }
 
     /// Focuses `pane` with the row clicked selected, or the hunk it is in.
@@ -11855,7 +11802,9 @@ fn agent_item(agent: Agent, section: &'static str, comment: AgentComment) -> Men
 pub mod tests {
     use poorgit_agents::Place;
     use poorgit_core::{CountedDiff, MoveTo, PaneFile};
-    use poorgit_git::{Credential, Discards, FastForwardPreference, MergeVariant, UpstreamStatus};
+    use poorgit_git::{
+        Credential, Discards, FastForwardPreference, MergeVariant, TodoTarget, UpstreamStatus,
+    };
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
 
