@@ -118,9 +118,9 @@ final class PoorgitModel {
     /// The rows of a diff shown at once, which the core reads four times over before waiting.
     private static let diffPageRows: UInt16 = 40
 
-    /// How many rows are read of a diff before the view nears them. Each update goes through all of
-    /// those read, so that many more would keep the app busy.
-    private static let readAheadRows = 20_000
+    /// How many rows are read of a diff before the view nears them, so that one of generated files
+    /// doesn't fill the memory or keep the app busy: each update goes through all the rows read.
+    private static let readAheadRows = 100_000
 
     private var diffRowsWanted = 0
     /// The commit to select once every commit is loaded, as it wasn't among those loaded.

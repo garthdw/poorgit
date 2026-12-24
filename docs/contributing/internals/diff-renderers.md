@@ -27,7 +27,9 @@ A render stops once it has the rows asked for, and `DiffPane::read_more` asks fo
 
 The working tree's diff isn't read ahead. Each refresh renders it again, so the thumb would start over every few seconds.
 
-The desktop app does the same up to 20,000 rows (`PoorgitModel.readAheadRows`), as it goes through every row read with each update.
+The desktop app does the same up to as many rows (`PoorgitModel.readAheadRows`).
+
+A renderer's output comes a line or so at a time, and both apps go through every row read so far with each update. The render therefore gathers what it reads into an update every `UPDATE_INTERVAL`. It doesn't wait that long once it has the rows asked for or the renderer has finished, so that the first screen shows at once.
 
 ## Line counts
 

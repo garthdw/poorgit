@@ -4,6 +4,7 @@ mod file_order;
 use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
 use minijinja::{Environment, UndefinedBehavior};
@@ -342,6 +343,21 @@ pub struct Update {
     pub done: bool,
 }
 
+impl Update {
+    /// Takes in the update after it, which may go back over rows of this one or before it.
+    fn extend(&mut self, next: Self) {
+        self.rows.truncate(next.from.saturating_sub(self.from));
+        self.from = self.from.min(next.from);
+        self.rows.extend(next.rows);
+        self.images.extend(next.images);
+        self.done = next.done;
+    }
+}
+
+/// How long what is read is gathered into one update. A renderer's output comes a line or so at a
+/// time, and a frontend goes through all the rows read so far with each update.
+const UPDATE_INTERVAL: Duration = Duration::from_millis(50);
+
 /// A renderer running on a diff. It reads only as far as it is asked to, and stops when it is
 /// dropped.
 pub struct Render {
@@ -363,8 +379,9 @@ struct State {
 
 impl Render {
     /// Runs `diff` in a pty as `renderer` has it, or plainly for git's own diff, reading until
-    /// it has `rows_wanted` rows, after `prefix`, terminal output drawn above it. Each read is
-    /// handed to `on_update` from another thread.
+    /// it has `rows_wanted` rows, after `prefix`, terminal output drawn above it. What is read is
+    /// handed to `on_update` from another thread, every `UPDATE_INTERVAL` at most while there is
+    /// more to read.
     pub fn start(
         diff: GitCommand,
         prefix: Vec<u8>,
@@ -514,7 +531,17 @@ fn read(
     let mut buffer = vec![0; 64 * 1024];
     let mut heights: Vec<usize> = Vec::new();
     let mut height = 0;
+    let mut pending: Option<Update> = None;
+    let mut next_update = Instant::now();
     loop {
+        let has_rows_wanted = height >= shared.lock().rows_wanted;
+        let wait = next_update.saturating_duration_since(Instant::now());
+        if let Some(update) =
+            pending.take_if(|_| has_rows_wanted || wait.is_zero() || !pty.is_ready_within(wait))
+        {
+            on_update(Ok(update));
+            next_update = Instant::now() + UPDATE_INTERVAL;
+        }
         {
             let mut state = shared.lock();
             while !state.cancelled && height >= state.rows_wanted {
@@ -539,6 +566,9 @@ fn read(
         {
             Ok(read) => read,
             Err(error) => {
+                if let Some(update) = pending {
+                    on_update(Ok(update));
+                }
                 on_update(Err(error));
                 return;
             }
@@ -546,15 +576,21 @@ fn read(
         height -= heights.drain(from..).sum::<usize>();
         height += rows.iter().map(Row::height).sum::<usize>();
         heights.extend(rows.iter().map(Row::height));
-        on_update(Ok(Update {
+        let mut update = Update {
             from,
             rows,
             images: terminal.take_images(),
             done,
-        }));
+        };
+        if let Some(mut earlier) = pending.take() {
+            earlier.extend(update);
+            update = earlier;
+        }
         if done {
+            on_update(Ok(update));
             return;
         }
+        pending = Some(update);
     }
 }
 
@@ -566,7 +602,6 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::path::Path;
     use std::sync::mpsc::{Receiver, channel};
-    use std::time::Duration;
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -853,6 +888,71 @@ mod tests {
         let update = receiver.recv_timeout(WAIT)??;
         assert!(update.from + update.rows.len() > rows);
         Ok(())
+    }
+
+    #[test]
+    fn gathers_what_is_printed_together_into_few_updates() -> Result<()> {
+        let (_dir, repo) = scratch()?;
+        let filter = renderer(DiffRendererKind::StdinFilter, "cat >/dev/null; seq 20000");
+        let started = Instant::now();
+        let (_render, receiver) = start(&repo, "", Some(&filter), usize::MAX)?;
+        let mut rows = Vec::new();
+        let mut updates = 0;
+        loop {
+            let update = receiver.recv_timeout(WAIT)??;
+            updates += 1;
+            rows.truncate(update.from);
+            rows.extend(
+                update
+                    .rows
+                    .into_iter()
+                    .map(|row| row.text.trim_end().to_owned()),
+            );
+            if update.done {
+                break;
+            }
+        }
+        let expected: Vec<String> = (1..=20_000).map(|line| line.to_string()).collect();
+        assert!(rows == expected, "{} rows", rows.len());
+        // The first and last don't wait.
+        let most = started.elapsed().as_millis() / UPDATE_INTERVAL.as_millis() + 2;
+        assert!(updates <= most, "{updates} updates, at most {most}");
+        Ok(())
+    }
+
+    #[test]
+    fn hands_over_what_was_read_before_a_renderer_stalls() -> Result<()> {
+        let (_dir, repo) = scratch()?;
+        let filter = renderer(
+            DiffRendererKind::StdinFilter,
+            "cat >/dev/null; echo one; sleep 0.01; echo two; sleep 30",
+        );
+        let (_render, receiver) = start(&repo, "", Some(&filter), 100)?;
+        let mut rows = 0;
+        while rows < 2 {
+            let update = receiver.recv_timeout(WAIT)??;
+            rows = update.from + update.rows.len();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_update_takes_in_the_one_after_it() {
+        let update = |from, texts: &[&str]| Update {
+            from,
+            rows: texts.iter().map(|&text| Row::from(text)).collect(),
+            images: Vec::new(),
+            done: false,
+        };
+        let extended = |next: Update| {
+            let mut first = update(5, &["a", "b"]);
+            first.extend(next);
+            let texts: Vec<String> = first.rows.into_iter().map(|row| row.text).collect();
+            (first.from, texts.join(" "))
+        };
+        assert_eq!(extended(update(7, &["c"])), (5, "a b c".into()));
+        assert_eq!(extended(update(6, &["c"])), (5, "a c".into()));
+        assert_eq!(extended(update(3, &["c"])), (3, "c".into()));
     }
 
     #[test]
