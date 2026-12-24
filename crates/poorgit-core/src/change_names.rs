@@ -5,8 +5,8 @@ use poorgit_git::{Reset, TodoTarget, short_hash, short_ref_name, undo};
 
 use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
+use crate::protocol::Change;
 use crate::rebase::RebaseOp;
-use crate::session::Change;
 use crate::staging::DiscardOp;
 use crate::stash::StashOp;
 use crate::sync::{RemoteOp, SyncOp, TagOp};
