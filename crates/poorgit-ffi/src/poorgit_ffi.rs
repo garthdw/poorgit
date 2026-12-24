@@ -443,8 +443,8 @@ uniffi::custom_type!(PathBuf, String, {
     try_lift: |path| Ok(PathBuf::from(path)),
 });
 
-/// What the frontend asks: the core's commands, and the bridge's own for the file trees it keeps
-/// until the core does (#93).
+/// What the frontend asks: the core's commands, and the bridge's own for the file trees, which each
+/// frontend keeps for itself.
 #[derive(Debug, uniffi::Enum)]
 pub enum FfiCommand {
     Refresh,
