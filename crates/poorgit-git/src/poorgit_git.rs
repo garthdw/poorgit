@@ -3826,6 +3826,34 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn follows_a_file_to_an_old_name_that_starts_with_its_new_one() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        std::fs::write(scratch.path().join("README.md"), "a\nb\nc\n")?;
+        scratch.git(&["add", "."])?;
+        scratch.git(&["commit", "-q", "-m", "add"])?;
+        scratch.git(&["mv", "README.md", "README"])?;
+        scratch.git(&["commit", "-q", "-m", "rename"])?;
+        let repo = Repo::open(scratch.path())?;
+        let filter = LogFilter::Path("README".into());
+        let options = LogOptions {
+            filter: Some(&filter),
+            ..LogOptions::default()
+        };
+        let commits = repo.log(&repo.refs()?, options, 300, &main_branches())?;
+        let paths: Vec<_> = (commits.into_iter())
+            .map(|commit| commit.renamed_paths)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                vec![BString::from("README.md"), "README".into()],
+                vec!["README.md".into()]
+            ]
+        );
+        Ok(())
+    }
+
     /// The history of lazygit's `show_diffs_for_renamed_file`, by two authors.
     #[test]
     fn filters_the_log_by_path_or_author() -> Result<()> {
