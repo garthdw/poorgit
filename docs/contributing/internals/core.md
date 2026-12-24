@@ -204,7 +204,7 @@ git detaches `HEAD` at the commit to test, so its log would lack the newer half 
 
 ## Filtering the log
 
-`Command::LoadFilteredCommits` reads what a `LogFilter` leaves of the log, on a repository of its own, as following a file through a long history can take seconds. A `Snapshot` always has all the commits, because `HEAD`, undo and the rules of what can be rebased depend on them. The TUI keeps those aside while it lists the filtered ones, and reads the filtered ones again after each refresh, one read at a time (`app/filtering.rs`). `CommitRules::filtered_from` tells the rules about both lists.
+`Command::LoadFilteredCommits` reads what a `LogFilter` leaves of the log, on a repository of its own, as following a file through a long history can take seconds. A `Snapshot` always has all the commits, because `HEAD`, undo and the rules of what can be rebased depend on them. The TUI keeps those aside while it lists the filtered ones, and reads the filtered ones again after a refresh that found other commits, refs or bisect, one read at a time (`app/filtering.rs`). `CommitRules::filtered_from` tells the rules about both lists.
 
 By path, `git log --follow` lists the commits. A commit that changed the file under another name has it in `renamed_paths`, for its diff to show.
 

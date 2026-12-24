@@ -283,8 +283,15 @@ fn bisect_width(bisect: Option<&Bisect>) -> usize {
     let Some(bisect) = bisect else {
         return 0;
     };
-    (bisect.marks.values())
-        .map(|mark| Span::raw(bisect_text(*mark, bisect)).width())
+    // There can be one for each of many thousands of commits, but only a few kinds.
+    let mut kinds = Vec::new();
+    for mark in bisect.marks.values() {
+        if !kinds.contains(mark) {
+            kinds.push(*mark);
+        }
+    }
+    (kinds.into_iter())
+        .map(|mark| Span::raw(bisect_text(mark, bisect)).width())
         .max()
         .unwrap_or(0)
 }

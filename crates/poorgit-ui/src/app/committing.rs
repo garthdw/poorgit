@@ -1504,6 +1504,7 @@ impl App {
         if is_read_the_same {
             return vec![];
         }
+        self.filter_again_after_refresh();
         let mut effects = vec![Effect::Core(Command::SetLog(log))];
         // As lazygit, or the newest commits of other branches could leave out the branch's own.
         let commits = self.all_commits_mut();

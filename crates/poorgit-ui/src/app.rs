@@ -1656,6 +1656,12 @@ impl App {
         let [files_height, branches_height, commits_height, stash_height] =
             [Panel::Files, Panel::Branches, Panel::Commits, Panel::Stash]
                 .map(|panel| self.panel_height(panel));
+        let log_may_have_changed = !(self.all_commits().listed.items)
+            .starts_with(&snapshot.commits.commits)
+            || self.branches.items != snapshot.branches
+            || self.remotes.items != snapshot.remotes
+            || self.tags.items != snapshot.tags
+            || self.bisect != snapshot.bisect;
         let commits = self.all_commits_mut();
         if !commits.has_more_than(snapshot.commit_limit) {
             commits.set(snapshot.commits, snapshot.commit_limit, commits_height);
@@ -1693,15 +1699,18 @@ impl App {
         let mut effects = self.show_selected_diff();
         let height = self.panel_height(Panel::Files);
         self.files_list.clamp(self.files.rows().len(), height);
-        effects.extend(self.comparison.as_ref().map(Comparison::find_commit));
+        let compared = self.comparison.as_ref().filter(|it| it.can_move());
+        effects.extend(compared.map(Comparison::find_commit));
         effects.extend(self.follow_amended_commit());
         effects.extend(self.follow_marked_base());
-        match self.filtering {
-            Some(_) => effects.extend(self.refresh_filtered()),
-            None => effects.extend(self.go_to_awaited_match(View::Commits)),
+        if self.filtering.is_none() {
+            effects.extend(self.go_to_awaited_match(View::Commits));
         }
-        // As lazygit refreshes its sub-commits.
-        effects.extend(self.branch_commits.as_ref().map(BranchCommits::reload));
+        if self.must_read_commits_again(log_may_have_changed) {
+            effects.extend(self.refresh_filtered());
+            // As lazygit refreshes its sub-commits.
+            effects.extend(self.branch_commits.as_ref().map(BranchCommits::reload));
+        }
         effects
     }
 
@@ -2090,6 +2099,7 @@ impl App {
 
     /// Reads everything again, what is on GitHub included.
     fn refresh_asked_for(&mut self) -> Vec<Effect> {
+        self.filter_again_after_refresh();
         let mut effects = vec![Effect::Core(Command::RefreshAll)];
         effects.extend(self.reload_reviews_shown());
         effects

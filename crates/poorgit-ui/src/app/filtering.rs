@@ -20,7 +20,7 @@ pub struct Filtering {
     applied: bool,
     /// Whether it is being read.
     reading: bool,
-    /// Whether the repository was read again meanwhile, so that it has to be too.
+    /// Whether it has to be read again, once what is being read is there or at the next refresh.
     stale: bool,
 }
 
@@ -189,8 +189,21 @@ impl App {
         all.any(|commit| commit.hash == hash) || self.position_of(hash).is_some()
     }
 
-    /// Reads what the filter leaves again, now that a refresh has read the repository. Only once
-    /// at a time, as it can take longer than it does for the next refresh to come.
+    /// Whether to read the commits that a refresh doesn't give again. Filtering them can be a walk
+    /// through the whole history, so that is only for a log that may have changed.
+    pub(super) fn must_read_commits_again(&self, log_may_have_changed: bool) -> bool {
+        (self.filtering.as_ref()).is_none_or(|filtering| log_may_have_changed || filtering.stale)
+    }
+
+    /// Has the next refresh read what the filter leaves again, whether or not the log changed.
+    pub(super) fn filter_again_after_refresh(&mut self) {
+        if let Some(filtering) = &mut self.filtering {
+            filtering.stale = true;
+        }
+    }
+
+    /// Reads what the filter leaves again. Only once at a time, as it can take longer than it does
+    /// for the next refresh to come.
     pub(super) fn refresh_filtered(&mut self) -> Option<Effect> {
         let limit = self.commits.limit;
         let filtering = self.filtering.as_mut()?;
@@ -198,6 +211,7 @@ impl App {
             filtering.stale = true;
             return None;
         }
+        filtering.stale = false;
         Some(load(&filtering.filter, limit))
     }
 
@@ -230,7 +244,10 @@ impl App {
                 self.commits.set(read, limit, height);
                 self.commits.stack_branch_heads = branch_heads;
             }
-            Err(error) => self.notice = Some(error),
+            Err(error) => {
+                self.notice = Some(error);
+                self.filter_again_after_refresh();
+            }
         }
         let mut effects = self.show_selected_diff();
         effects.extend(self.go_to_awaited_match(View::Commits));
@@ -438,6 +455,36 @@ mod tests {
         assert!(filtered(&mut app, &filter, &["new"]).contains(&again));
         assert!(!filtered(&mut app, &filter, &["newer"]).contains(&again));
         assert_eq!(listed(&app), ["newer"]);
+    }
+
+    #[test]
+    fn reads_them_again_only_if_the_log_may_have_changed() {
+        let filter = by_path("file");
+        let again = load(&filter, Some(COMMIT_LIMIT));
+        let mut app = filtered_app(3, "file", &["c0", "c2"]);
+        refreshed(&mut app, &["c0", "c1"]);
+        filtered(&mut app, &filter, &["c0"]);
+        assert!(!refreshed(&mut app, &["c0", "c1"]).contains(&again));
+
+        app.update(Message::Core(Event::FilteredCommitsLoaded {
+            filter: filter.clone(),
+            limit: Some(COMMIT_LIMIT),
+            result: Err("no".into()),
+        }));
+        assert!(refreshed(&mut app, &["c0", "c1"]).contains(&again));
+        filtered(&mut app, &filter, &["c0"]);
+
+        app.set_log(poorgit_config::Log {
+            order: poorgit_config::LogOrder::DateOrder,
+            ..app.config.git.log
+        });
+        assert!(refreshed(&mut app, &["c0", "c1"]).contains(&again));
+        filtered(&mut app, &filter, &["c0"]);
+
+        app.refresh_asked_for();
+        assert!(refreshed(&mut app, &["c0", "c1"]).contains(&again));
+        filtered(&mut app, &filter, &["c0"]);
+        assert!(!refreshed(&mut app, &["c0", "c1"]).contains(&again));
     }
 
     #[test]

@@ -38,6 +38,11 @@ impl Comparison {
         Effect::Core(Command::FindCommit(self.revision.clone()))
     }
 
+    /// Whether another commit may come to be called what it is called.
+    pub(super) fn can_move(&self) -> bool {
+        self.commit.as_ref() != Some(&self.revision)
+    }
+
     /// What the footer says.
     pub fn status(&self) -> String {
         if self.reversed {

@@ -249,7 +249,7 @@ impl Session {
             Command::Cancel(id) => self.shared.cancel(id),
             Command::DropWaiting => self.shared.update_queue(Queue::drop_waiting),
             Command::LoadBranchCommits { of, limit, reload } => {
-                self.shared.spawn(move |shared| {
+                self.shared.spawn_detached(move |shared| {
                     let result = shared
                         .read_apart(|repo| branches::read_commits(repo, &shared.git(), &of, limit));
                     Event::BranchCommitsLoaded {
@@ -260,16 +260,18 @@ impl Session {
                     }
                 });
             }
-            Command::LoadFilteredCommits { filter, limit } => self.shared.spawn(move |shared| {
-                let result = shared.read_apart(|repo| {
-                    crate::read_filtered_commits(repo, &shared.git(), &filter, limit)
-                });
-                Event::FilteredCommitsLoaded {
-                    result: result.map_err(error_text),
-                    filter,
-                    limit,
-                }
-            }),
+            Command::LoadFilteredCommits { filter, limit } => {
+                self.shared.spawn_detached(move |shared| {
+                    let result = shared.read_apart(|repo| {
+                        crate::read_filtered_commits(repo, &shared.git(), &filter, limit)
+                    });
+                    Event::FilteredCommitsLoaded {
+                        result: result.map_err(error_text),
+                        filter,
+                        limit,
+                    }
+                })
+            }
             Command::FindBaseBranch(branch) => self.shared.run(move |shared, repo| {
                 let reference = format!("refs/heads/{branch}");
                 let result = repo.base_branch(&reference, &shared.git().main_branches);
@@ -775,7 +777,7 @@ impl Shared {
     }
 
     /// As `spawn`, on a thread of its own, unlike tokio's blocking pool, which quitting would
-    /// wait for: for what can take as long as the network.
+    /// wait for: for what can take as long as the network, or as a walk through the whole history.
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
         std::thread::spawn(move || shared.tell(job(&shared)));
