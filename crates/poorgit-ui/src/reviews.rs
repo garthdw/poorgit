@@ -256,10 +256,6 @@ impl Reviews {
         self.known.get(&self.list.selected()?.id)
     }
 
-    fn known_mut(&mut self, id: &str) -> Option<&mut Known> {
-        self.known.get_mut(id)
-    }
-
     /// The review of the selected pull request.
     pub fn review(&self) -> Option<&Review> {
         Some(&self.selected_known()?.review)
@@ -267,7 +263,7 @@ impl Reviews {
 
     /// The review of pull request `id`, if it is still in the list.
     pub fn review_mut(&mut self, id: &str) -> Option<&mut Review> {
-        Some(&mut self.known_mut(id)?.review)
+        Some(&mut self.known.get_mut(id)?.review)
     }
 
     /// Where the selected pull request's diff starts, or why that can't be found: none until it
@@ -306,7 +302,7 @@ impl Reviews {
     /// Takes the threads of pull request `id`. The last ones stay if they couldn't be loaded.
     pub fn threads_loaded(&mut self, id: &str, threads: Result<Threads, String>) {
         let asked = self.loading_threads.take().unwrap_or_default();
-        let Some(known) = self.known_mut(id) else {
+        let Some(known) = self.known.get_mut(id) else {
             return;
         };
         known.threads_asked = Some(asked);

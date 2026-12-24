@@ -258,7 +258,7 @@ fn squashes_fixup_and_amend_commits_into_theirs() -> Result<()> {
     std::fs::write(dir.path().join("c"), "c fixed\n")?;
     git(dir.path(), &["add", "c"])?;
     run(repo.fixup_commit_command(&hashes[1]))?;
-    run(repo.amend_commit_command("b", "b reworded", "why", false))?;
+    run(repo.amend_commit_command(&hashes[2], "b reworded", "why", false)?)?;
     assert_eq!(subjects(dir.path())?, "amend! b\nfixup! c\nd\nc\nb\na\n");
     run(repo.autosquash_command(Some(&hashes[3])))?;
     assert_eq!(subjects(dir.path())?, "d\nc\nb reworded\na\n");

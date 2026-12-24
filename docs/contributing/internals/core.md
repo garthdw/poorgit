@@ -135,7 +135,7 @@ Each frontend keeps the trees of files that it shows and gives them what the eve
 
 ## Refreshing
 
-After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend doesn't have to ask. The exception is `SetGithubBaseRemote`, after which each frontend asks for what it needs. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place.
+After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend doesn't have to ask. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place.
 
 ## Workflows
 
@@ -166,7 +166,7 @@ Dropping a session stops its timers and renders, even one waiting to read more r
 
 ## Pull requests of the branches
 
-After a refresh, the session finds the branches' pull requests and tells the frontend of them with `PullRequestsFound` whenever they have changed: first those an earlier run cached, then those it fetches. `pull_requests::Tracker` says [when it fetches](pull-requests.md#githubs-pull-requests). `BaseRemoteNeeded` asks, once a session, which remote they go into. A frontend that doesn't show them turns the `pull_requests` feature off, for nothing to be fetched.
+After a refresh, the session finds the branches' pull requests and tells the frontend of them with `PullRequestsFound` whenever they have changed: first those an earlier run cached, then those it fetches. `pull_requests::Tracker` says [when it fetches](pull-requests.md#githubs-pull-requests). `BaseRemoteNeeded` asks, once a session, which remote they go into, and `SetGithubBaseRemote`, the answer, has them fetched again. A frontend that doesn't show them turns the `pull_requests` feature off, for nothing to be fetched.
 
 ## Choices
 

@@ -428,17 +428,17 @@ impl Repo {
         GitCommand::new(&self.workdir, ["commit", &format!("--fixup={hash}")])
     }
 
-    /// Commits an `amend!` of the commit whose subject is `original_subject`, giving it the
-    /// message `summary` and `description`, with the index's changes if `with_changes`, as
-    /// lazygit's `CreateAmendCommit`.
+    /// Commits an `amend!` of commit `hash`, giving it the message `summary` and `description`,
+    /// with the index's changes if `with_changes`, as lazygit's `CreateAmendCommit`.
     pub fn amend_commit_command(
         &self,
-        original_subject: &str,
+        hash: &str,
         summary: &str,
         description: &str,
         with_changes: bool,
-    ) -> GitCommand {
-        let amend = format!("amend! {original_subject}");
+    ) -> Result<GitCommand> {
+        let original = self.commit_message(hash)?;
+        let amend = format!("amend! {}", original.lines().next().unwrap_or_default());
         let message = if description.is_empty() {
             summary.to_owned()
         } else {
@@ -448,7 +448,7 @@ impl Repo {
         if !with_changes {
             args.extend(["--only", "--allow-empty"]);
         }
-        GitCommand::new(&self.workdir, &args)
+        Ok(GitCommand::new(&self.workdir, &args))
     }
 
     /// Whether a rebase moves the branches pointing at the commits it rebases, as

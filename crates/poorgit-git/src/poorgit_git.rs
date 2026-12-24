@@ -34,14 +34,15 @@ mod worktrees;
 pub mod test_support {
     //! git for tests, with none of the user's config and a fixed author.
 
+    use std::io::Write as _;
     use std::path::Path;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::sync::Once;
 
-    use anyhow::{Result, ensure};
+    use anyhow::{Context as _, Result, ensure};
     use poorgit_platform::command;
 
-    use crate::git_program;
+    use crate::{Branch, Commit, CommitStatus, git_program};
 
     pub const ISOLATED: [(&str, &str); 6] = [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -75,6 +76,33 @@ pub mod test_support {
         command
     }
 
+    /// A commit with nothing said of it but its parents.
+    pub fn blank_commit(hash: &str, parents: &[&str]) -> Commit {
+        Commit {
+            hash: hash.into(),
+            subject: String::new(),
+            author_name: String::new(),
+            author_email: String::new(),
+            timestamp: 0,
+            parents: parents.iter().map(|&parent| parent.into()).collect(),
+            tags: Vec::new(),
+            status: CommitStatus::Unpushed,
+            action: None,
+        }
+    }
+
+    /// A branch at commit `hash`, neither checked out nor tracking another.
+    pub fn blank_branch(name: &str, hash: &str) -> Branch {
+        Branch {
+            name: name.into(),
+            hash: hash.into(),
+            head: false,
+            detached: false,
+            timestamp: 0,
+            upstream: None,
+        }
+    }
+
     /// Runs git in `dir`, failing unless it succeeds, and gives its stdout.
     pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
         let output = git_command(dir).args(args).output()?;
@@ -96,6 +124,31 @@ pub mod test_support {
         std::fs::write(dir.path().join("file1"), after)?;
         let repo = crate::Repo::open(dir.path())?;
         Ok((dir, repo))
+    }
+
+    /// A repository on `main` with `commits` commits.
+    pub fn repo_with_commits(commits: usize) -> Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir()?;
+        git(dir.path(), &["init", "-q", "-b", "main"])?;
+        let mut import = git_command(dir.path())
+            .args(["fast-import", "--quiet"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut stream = String::new();
+        for commit in 1..=commits {
+            stream.push_str(&format!(
+                "commit refs/heads/main\ncommitter poorgit <poorgit@example.com> {commit} +0000\n\
+                 data <<END\n{commit}\nEND\n\n"
+            ));
+        }
+        import
+            .stdin
+            .take()
+            .context("no stdin for fast-import")?
+            .write_all(stream.as_bytes())?;
+        ensure!(import.wait()?.success(), "fast-import failed");
+        git(dir.path(), &["reset", "-q", "--hard"])?;
+        Ok(dir)
     }
 
     /// Writes `contents` to `path` as an executable, from a child process: a test thread that

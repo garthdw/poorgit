@@ -712,6 +712,8 @@ impl Event {
             | Self::RemoteDone { .. }
             | Self::Committed { .. }
             | Self::Undone { .. } => true,
+            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
+            Self::GithubBaseRemoteSet(_) => true,
             Self::Discarded { .. } | Self::StashDone { .. } | Self::Rebased { .. } => {
                 !self.is_question()
             }
@@ -1748,10 +1750,8 @@ impl Shared {
     fn hosted_remotes(&self) -> anyhow::Result<Vec<HostedRemote>> {
         let mut repo = lock(&self.head_repo);
         repo.reopen()?;
-        let remotes = repo.remotes(&repo.refs()?)?;
-        let remotes = remotes
-            .iter()
-            .map(|remote| (remote.name.as_str(), remote.url.as_str()));
+        let remotes = repo.remote_urls();
+        let remotes = (remotes.iter()).map(|(name, url)| (name.as_str(), url.as_str()));
         Ok(self.forges.remotes(remotes, &self.services))
     }
 
@@ -1939,6 +1939,7 @@ impl Shared {
             Change::SetGithubBaseRemote(remote) => {
                 let repo = &lock(&self.repo);
                 let result = repo.set_github_base_remote(&remote).map_err(error_text);
+                self.wants_pull_requests();
                 Event::GithubBaseRemoteSet(result)
             }
             Change::Commit(op) => {
@@ -2270,15 +2271,13 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
     use std::path::Path;
-    use std::process::Stdio;
     use std::time::Duration;
 
     use crate::{PaneFile, SentChange};
     use anyhow::{Context as _, Result};
     use poorgit_diff::ChangeLine;
-    use poorgit_git::test_support::{git, git_command, isolate};
+    use poorgit_git::test_support::{git, isolate, repo_with_commits};
     use poorgit_git::{DiffSide, Head, Reset, ResetMode};
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     use poorgit_hosting::pull_request::PullRequest;
@@ -2286,31 +2285,6 @@ mod tests {
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
     use super::*;
-
-    /// A repository on `main` with `commits` commits.
-    fn repo_with_commits(commits: usize) -> Result<tempfile::TempDir> {
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
-        let mut import = git_command(dir.path())
-            .args(["fast-import", "--quiet"])
-            .stdin(Stdio::piped())
-            .spawn()?;
-        let mut stream = String::new();
-        for commit in 1..=commits {
-            stream.push_str(&format!(
-                "commit refs/heads/main\ncommitter poorgit <poorgit@example.com> {commit} +0000\n\
-                 data <<END\n{commit}\nEND\n\n"
-            ));
-        }
-        import
-            .stdin
-            .take()
-            .context("no stdin for fast-import")?
-            .write_all(stream.as_bytes())?;
-        anyhow::ensure!(import.wait()?.success(), "fast-import failed");
-        git(dir.path(), &["reset", "-q", "--hard"])?;
-        Ok(dir)
-    }
 
     /// Settings that neither refresh nor fetch on their own.
     fn quiet() -> Settings {
@@ -4496,11 +4470,7 @@ mod tests {
         };
         let forge = Arc::new(FakeForge {
             pull_requests: Some(vec![pr.clone()]),
-            reviewable: Vec::new(),
-            threads: poorgit_hosting::pull_request::Threads::default(),
-            reviewed: Mutex::default(),
-            viewed: Mutex::default(),
-            deleted: Mutex::default(),
+            ..FakeForge::default()
         });
         let cache = tempfile::tempdir()?;
         let settings = Settings {
@@ -4531,9 +4501,6 @@ mod tests {
         ));
 
         let found: PullRequests = [("main".into(), pr)].into_iter().collect();
-        session.send(Command::Refresh);
-        refreshed(&mut events).await?;
-        session.send(Command::RefreshAll);
         refreshed(&mut events).await?;
         assert!(matches!(
             next(&mut events).await?,
@@ -4600,9 +4567,7 @@ mod tests {
             pull_requests: Some(Vec::new()),
             reviewable: vec![pr.clone()],
             threads: threads.clone(),
-            reviewed: Mutex::default(),
-            viewed: Mutex::default(),
-            deleted: Mutex::default(),
+            ..FakeForge::default()
         });
         let settings = Settings {
             forges: Forges::new(vec![forge.clone()]),
@@ -4781,15 +4746,7 @@ mod tests {
 
         let forge = Arc::new(FakeForge {
             pull_requests: Some(Vec::new()),
-            reviewable: Vec::new(),
-            threads: Threads {
-                head: String::new(),
-                threads: Vec::new(),
-                remarks: Vec::new(),
-            },
-            reviewed: Mutex::default(),
-            viewed: Mutex::default(),
-            deleted: Mutex::default(),
+            ..FakeForge::default()
         });
         let settings = Settings {
             forges: Forges::new(vec![forge]),

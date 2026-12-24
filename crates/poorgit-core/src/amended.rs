@@ -59,24 +59,13 @@ pub fn patch_holds(
 
 #[cfg(test)]
 mod tests {
-    use poorgit_git::CommitStatus;
+    use poorgit_git::test_support::blank_commit;
     use pretty_assertions::assert_eq;
 
     use super::*;
 
     fn commits(hashes: &[&str]) -> Vec<Commit> {
-        let commits = hashes.iter().map(|&hash| Commit {
-            hash: hash.into(),
-            subject: String::new(),
-            author_name: String::new(),
-            author_email: String::new(),
-            timestamp: 0,
-            parents: Vec::new(),
-            tags: Vec::new(),
-            status: CommitStatus::Unpushed,
-            action: None,
-        });
-        commits.collect()
+        hashes.iter().map(|hash| blank_commit(hash, &[])).collect()
     }
 
     fn amended(from: &str, to: &str) -> ReflogEntry {

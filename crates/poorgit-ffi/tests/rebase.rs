@@ -1,7 +1,7 @@
 //! A rebase with the built `poorgit-sequence-editor`, as a native frontend's session runs it.
 
 use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use poorgit_core::{Change, Command, Event, FetchTimes, RebaseOp, Session, Settings};
@@ -44,8 +44,9 @@ fn rewords_an_older_commit() -> Result<()> {
         head: None,
     }));
 
+    let deadline = Instant::now() + Duration::from_secs(10);
     let result = loop {
-        match events.recv_timeout(Duration::from_secs(10)) {
+        match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Event::Rebased { result, .. }) => break result,
             Ok(_) => {}
             Err(error) => bail!("the rebase never ended: {error}"),

@@ -1,9 +1,10 @@
 //! Reviewing over the bridge: the diff shown and what its rows stand for, the pull request it is
 //! of, and the coding agents to give comments to.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
-use poorgit_agents::{Agent, Place, Via};
+use poorgit_agents::{Agent, Via};
 use poorgit_core::Agents;
 use poorgit_core::reviews::{Item, Loaded, code_of, items, place_name};
 use poorgit_core::{Command, Review, ShownDiff};
@@ -338,11 +339,10 @@ pub(crate) fn project_agents(found: &Agents) -> FfiAgents {
 }
 
 fn project_agent(agent: &Agent) -> FfiAgent {
-    let folder = agent.cwd.file_name().unwrap_or(agent.cwd.as_os_str());
     FfiAgent {
         id: agent_id(agent),
         name: agent.name.clone(),
-        folder: (agent.place != Place::Worktree).then(|| folder.to_string_lossy().into_owned()),
+        folder: agent.folder().map(Cow::into_owned),
         status: agent.status.clone(),
         is_pasted_to: matches!(agent.via, Via::Tmux { .. }),
     }

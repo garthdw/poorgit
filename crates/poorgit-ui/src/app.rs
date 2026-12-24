@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Place, Via};
+use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, FilterMode, MainPanelSplitMode,
     ScreenMode, SplitDiff,
@@ -20,9 +20,9 @@ use poorgit_core::{
     Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
     Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, Destination, DiffRange,
     DiscardOp, EntityStaging, Event, FileVersion, FixupsOf, GraphedCommits, LeftWorktrees,
-    MergePlan, OfDiff, PaneFile, PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review,
-    SelectedLines, SentChange, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, Unfinished,
-    WantedOrder, refs_at, stash_label,
+    MergePlan, OfDiff, PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review, SelectedLines,
+    SentChange, Snapshot, StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, refs_at,
+    stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_core::{CommitRules, rules, wording};
@@ -1403,7 +1403,6 @@ impl App {
                 return self.relaid_out();
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
-            // As lazygit's `PostFetchRefresh`.
             Message::Core(Event::ConflictsResolved(operation)) => {
                 self.offer_to_continue(operation);
             }
@@ -1604,7 +1603,7 @@ impl App {
                 if let Err(error) = result {
                     self.alert(error);
                 }
-                return self.refresh_asked_for();
+                return self.reload_reviews_shown();
             }
             Message::Copied { what, result } => match result {
                 Ok(()) => {
@@ -2280,11 +2279,9 @@ impl App {
                     });
                 let purpose = match then {
                     MessageFor::Reword => Purpose::Reword { hash },
-                    MessageFor::Amend { with_changes } => Purpose::AmendCommit {
-                        hash,
-                        original_subject: summary.to_owned(),
-                        with_changes,
-                    },
+                    MessageFor::Amend { with_changes } => {
+                        Purpose::AmendCommit { hash, with_changes }
+                    }
                 };
                 self.open(Popup::CommitMessage(CommitMessage::new(
                     summary,
@@ -4481,11 +4478,16 @@ impl App {
     /// Reads everything again, what is on GitHub included.
     fn refresh_asked_for(&mut self) -> Vec<Effect> {
         let mut effects = vec![Effect::Core(Command::RefreshAll)];
-        if self.view(Panel::Branches).is_of_reviews() {
-            self.reviews.want_viewed();
-            effects.extend(self.load_reviews());
-        }
+        effects.extend(self.reload_reviews_shown());
         effects
+    }
+
+    fn reload_reviews_shown(&mut self) -> Vec<Effect> {
+        if !self.view(Panel::Branches).is_of_reviews() {
+            return vec![];
+        }
+        self.reviews.want_viewed();
+        self.load_reviews()
     }
 
     /// Loads the open pull requests again, and the comments on the selected one, and what its files
@@ -5541,8 +5543,6 @@ impl App {
             .ok_or_else(|| "Cannot open a pull request for a branch with no upstream".into())
     }
 
-    /// A failure to fetch, cache or match the pull requests, which goes to the command log as
-    /// lazygit logs it, so that one in the background doesn't interrupt.
     /// lazygit's `promptForBaseGithubRepo`: asks which of `remotes` pull requests go into.
     fn ask_for_github_base_remote(&mut self, remotes: Vec<HostedRemote>) {
         let items = remotes.into_iter().map(|remote| {
@@ -6146,17 +6146,11 @@ impl App {
             } => (Purpose::Reword { hash }, summary, description),
             RebaseOp::CreateAmend {
                 hash,
-                original_subject,
                 summary,
                 description,
                 with_changes,
-                ..
             } => {
-                let purpose = Purpose::AmendCommit {
-                    hash,
-                    original_subject,
-                    with_changes,
-                };
+                let purpose = Purpose::AmendCommit { hash, with_changes };
                 (purpose, summary, description)
             }
             RebaseOp::Patch {
@@ -8261,31 +8255,18 @@ impl App {
     }
 
     fn comment_on(&self) -> Result<CommentOn, String> {
-        const NOTHING: &str = "There are no lines of a file to comment on";
-        let id = self.focused_pane;
-        let pane = self.pane(id);
+        let pane = self.pane(self.focused_pane);
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
-            return Err(NOTHING.into());
+            return Err("There are no lines of a file to comment on".into());
         };
         let files = FileLines::of(shown.selected_lines(selection));
-        if files.is_empty() {
-            return Err(NOTHING.into());
-        }
-        let source = &shown.diff.request.source;
-        if let Some(hash) = self.patch_commit(source) {
-            return Ok(CommentOn::Commit {
+        match self.patch_commit(&shown.diff.request.source) {
+            Some(hash) if !files.is_empty() => Ok(CommentOn::Commit {
                 hash: hash.to_owned(),
                 files,
-            });
+            }),
+            _ => shown.diff.comment_on(files, self.files.files()),
         }
-        let (Source::Side(_), Some(node)) = (source, self.selected_node()) else {
-            return Err("Can't comment on the diff of several commits".into());
-        };
-        let files = files
-            .into_iter()
-            .map(|lines| Ok((PaneFile::find(node.files(), id.side(), &lines.path)?, lines)))
-            .collect::<Result<_, String>>()?;
-        Ok(CommentOn::Changes(files))
     }
 
     /// Forgets the draft if it is `comment`, and not one typed since.
@@ -8304,19 +8285,17 @@ impl App {
     /// Offers the `agents`, with none selected that may have nothing to do with the repository:
     /// those come after copying the comment.
     fn open_agents_menu(&mut self, comment: AgentComment, found: Agents) {
-        let item = |section| {
-            let comment = comment.clone();
-            move |agent| agent_item(agent, section, comment.clone())
-        };
-        let in_repository = found.in_repository.into_iter();
-        let mut items: Vec<MenuItem> = in_repository.map(item("In this repository")).collect();
+        let item = |agent, section| agent_item(agent, section, comment.clone());
+        let mut items: Vec<MenuItem> = (found.in_repository.into_iter())
+            .map(|agent| item(agent, "In this repository"))
+            .collect();
         items.push(MenuItem {
             label: "Copy to clipboard".into(),
             keys: vec![Key::new(KeyCode::Char('y'))],
             section: Some("No agent"),
             then: Chosen::CopyComment(comment.clone()),
         });
-        items.extend(found.nearby.into_iter().map(item("Nearby")));
+        items.extend((found.nearby.into_iter()).map(|agent| item(agent, "Nearby")));
         if !found.elsewhere.is_empty() {
             items.push(MenuItem {
                 label: format!("Agents in other folders ({})…", found.elsewhere.len()),
@@ -8956,13 +8935,8 @@ impl App {
                     summary,
                     description,
                 },
-                Purpose::AmendCommit {
+                Purpose::AmendCommit { hash, with_changes } => RebaseOp::CreateAmend {
                     hash,
-                    original_subject,
-                    with_changes,
-                } => RebaseOp::CreateAmend {
-                    hash,
-                    original_subject,
                     summary,
                     description,
                     with_changes,
@@ -11818,16 +11792,15 @@ fn universal_jumps(keys: &[Keybinding]) -> impl Iterator<Item = (&Keybinding, Ac
         .map(|(binding, panel)| (binding, Action::JumpToBlock(panel)))
 }
 
-/// Offers to give `agent` the comment.
 /// The menu section of agents that may have nothing to do with the repository.
 const ELSEWHERE: &str = "Elsewhere";
 
+/// Offers to give `agent` the comment.
 fn agent_item(agent: Agent, section: &'static str, comment: AgentComment) -> MenuItem {
     const NAME_WIDTH: usize = 40;
     let mut label = branches::shorten(&agent.name, NAME_WIDTH);
-    if agent.place != Place::Worktree {
-        let folder = agent.cwd.file_name().unwrap_or(agent.cwd.as_os_str());
-        label.push_str(&format!(" in {}", folder.to_string_lossy()));
+    if let Some(folder) = agent.folder() {
+        label.push_str(&format!(" in {folder}"));
     }
     let pasted = matches!(agent.via, Via::Tmux { .. }).then_some("pasted, you press enter");
     let notes: Vec<&str> = agent.status.as_deref().into_iter().chain(pasted).collect();
@@ -11844,7 +11817,8 @@ fn agent_item(agent: Agent, section: &'static str, comment: AgentComment) -> Men
 
 #[cfg(test)]
 pub mod tests {
-    use poorgit_core::MoveTo;
+    use poorgit_agents::Place;
+    use poorgit_core::{MoveTo, PaneFile};
     use poorgit_git::{Credential, Discards, FastForwardPreference, MergeVariant, UpstreamStatus};
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
     use poorgit_renderer::Consumers;
@@ -18008,7 +17982,8 @@ diff --git a/file1 b/file1
         );
         assert_eq!(
             app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(())))),
-            [Effect::Core(Command::RefreshAll)]
+            [],
+            "the session refreshes by itself"
         );
     }
 
@@ -18248,10 +18223,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert!(matches!(
             &app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(()))))[..],
-            [
-                Effect::Core(Command::RefreshAll),
-                Effect::Core(Command::LoadReviews)
-            ]
+            [Effect::Core(Command::LoadReviews)]
         ));
     }
 
@@ -23668,7 +23640,6 @@ diff --git a/file1 b/file1
             Purpose::Reword { hash: "c1".into() },
             Purpose::AmendCommit {
                 hash: "c1".into(),
-                original_subject: "subject".into(),
                 with_changes: true,
             },
             Purpose::PatchCommit { before: false },
@@ -24356,7 +24327,6 @@ diff --git a/file1 b/file1
             key(&mut app, "<enter>"),
             rebase_effect(RebaseOp::CreateAmend {
                 hash: "c1".into(),
-                original_subject: "old subject".into(),
                 summary: "old subject!".into(),
                 description: String::new(),
                 with_changes: false,
