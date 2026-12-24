@@ -46,7 +46,7 @@ use crate::popup::{
 use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
-use crate::text::{expand_tabs, scrolled, wrap};
+use crate::text::{expand_tabs, scrolled, shorten, time_ago, wrap};
 use crate::text_input::TextInput;
 use crate::widgets::frame::{
     draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title,
@@ -1868,11 +1868,11 @@ fn merge_order(pull_request: &Reviewable, merge: &Merge, width: usize, room: usi
     if !below.is_empty() {
         merging.extend((1..).zip(below).map(|(place, it)| {
             let row = format!("{place:>number_width$}. #{} {}", it.number, it.title);
-            branches::shorten(&row, width)
+            shorten(&row, width)
         }));
         let own = &pull_request.summary;
         let row = format!("{last}. #{} {}", own.number, own.title);
-        let row = branches::shorten(&row, width.saturating_sub(SELECTED.width()));
+        let row = shorten(&row, width.saturating_sub(SELECTED.width()));
         merging.push(row + SELECTED);
     }
     let mut staying: Vec<String> = above
@@ -1881,7 +1881,7 @@ fn merge_order(pull_request: &Reviewable, merge: &Merge, width: usize, room: usi
         .map(|(index, it)| {
             let label = if index == 0 { "Stays open: " } else { "" };
             let row = format!("{label:12}#{} {}", it.number, it.title);
-            branches::shorten(&row, width)
+            shorten(&row, width)
         })
         .collect();
     // An empty row follows each of the two.
@@ -2150,7 +2150,7 @@ fn item_rows(app: &App, item: reviews::Item, width: usize) -> Vec<TextRow> {
                 author_span(&remark.author, theme),
                 Span::raw(" "),
                 Span::styled(did, color.map_or(grey, |color| Style::new().fg(color))),
-                Span::styled(format!(" {} ago", branches::time_ago(remark.created)), grey),
+                Span::styled(format!(" {} ago", time_ago(remark.created)), grey),
             ]);
             let body = markdown::rows(&remark.body, width, look);
             return std::iter::once(heading.into()).chain(body).collect();
@@ -2259,7 +2259,7 @@ fn thread_rows(thread: &Thread, width: usize, look: Look) -> Vec<TextRow> {
         let mut heading = vec![
             author_span(&comment.author, theme),
             Span::styled(
-                format!(" {} ago", branches::time_ago(comment.created)),
+                format!(" {} ago", time_ago(comment.created)),
                 theme.inactive_border,
             ),
         ];
@@ -3374,7 +3374,7 @@ mod tests {
             remarks: vec![remark],
         };
         app.reviews.threads_loaded("PR_7", Ok(threads));
-        let age = branches::time_ago(0);
+        let age = time_ago(0);
         let shown = rows(&app);
         assert!(shown[1].starts_with("───"), "{shown:?}");
         assert_eq!(shown[0], format!("reviewer approved {age} ago"));
@@ -3434,7 +3434,7 @@ mod tests {
             .map(|row| row.chars().skip(20).take(80).collect::<String>())
             .map(|row| row.trim_matches(['│', ' ']).to_owned())
             .collect();
-        let age = branches::time_ago(0);
+        let age = time_ago(0);
         assert!(shown[0].starts_with("╭─a.rs · resolved─"), "{shown:?}");
         assert_eq!(
             shown[1..8],

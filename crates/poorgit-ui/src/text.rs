@@ -1,6 +1,7 @@
 //! Lines of text fitted to the columns they are drawn in.
 
 use std::ops::Range;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -104,6 +105,47 @@ pub fn scrolled(line: &Line, left: usize, width: usize) -> Line<'static> {
     }
 }
 
+/// `name` cut to `width` columns with an ellipsis, though never to fewer than four, as lazygit
+/// cuts a branch's.
+pub fn shorten(name: &str, width: usize) -> String {
+    let width = width.max(4);
+    if Span::raw(name).width() <= width {
+        return name.to_owned();
+    }
+    let mut kept = name.to_owned();
+    while Span::raw(&kept).width() >= width {
+        kept.pop();
+    }
+    kept + "…"
+}
+
+/// lazygit's `UnixToTimeAgo`: the time since `timestamp` in its largest whole unit.
+pub fn time_ago(timestamp: i64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+        .try_into()
+        .unwrap_or(i64::MAX);
+    seconds_ago(now.saturating_sub(timestamp))
+}
+
+fn seconds_ago(seconds: i64) -> String {
+    const PERIODS: [(&str, i64); 7] = [
+        ("s", 1),
+        ("m", 60),
+        ("h", 3600),
+        ("d", 86400),
+        ("w", 604_800),
+        ("M", 31_536_000 / 12),
+        ("y", 31_536_000),
+    ];
+    let (label, length) = PERIODS
+        .windows(2)
+        .find(|pair| seconds < pair[1].1)
+        .map_or(PERIODS[6], |pair| pair[0]);
+    format!("{}{label}", seconds / length)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +157,21 @@ mod tests {
         assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
         assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
         assert_eq!(wrap("one\n\ntwo", 10), ["one", "", "two"]);
+    }
+
+    #[test]
+    fn says_how_long_ago_in_the_largest_whole_unit() {
+        for (seconds, ago) in [
+            (5, "5s"),
+            (59, "59s"),
+            (60, "1m"),
+            (7200, "2h"),
+            (86400 * 3, "3d"),
+            (604_800 * 2, "2w"),
+            (31_536_000 / 12 * 5, "5M"),
+            (31_536_000 * 3, "3y"),
+        ] {
+            assert_eq!(seconds_ago(seconds), ago, "{seconds}");
+        }
     }
 }

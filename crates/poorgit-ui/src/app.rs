@@ -75,6 +75,7 @@ use crate::reviews::{self, Reviews};
 use crate::scrolling::{self, Scroll};
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
 use crate::status::{self, Item, Statuses};
+use crate::text::shorten;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::view;
@@ -11580,7 +11581,7 @@ const ELSEWHERE: &str = "Elsewhere";
 /// Offers to give `agent` the comment.
 fn agent_item(agent: Agent, section: &'static str, comment: AgentComment) -> MenuItem {
     const NAME_WIDTH: usize = 40;
-    let mut label = branches::shorten(&agent.name, NAME_WIDTH);
+    let mut label = shorten(&agent.name, NAME_WIDTH);
     if let Some(folder) = agent.folder() {
         label.push_str(&format!(" in {folder}"));
     }
