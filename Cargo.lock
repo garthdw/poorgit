@@ -3035,6 +3035,7 @@ dependencies = [
  "poorgit-git",
  "poorgit-graph",
  "poorgit-hosting",
+ "poorgit-platform",
  "poorgit-renderer",
  "poorgit-term",
  "pretty_assertions",

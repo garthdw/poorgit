@@ -10,6 +10,7 @@ mod commit_moves;
 mod commits;
 mod conflict_picker;
 mod files;
+mod files_to_open;
 #[cfg(feature = "pull-requests")]
 pub mod pull_requests;
 mod queue;
@@ -37,6 +38,7 @@ pub use commit_moves::{Destination, MoveTo, refs_at};
 pub use commits::CommitOp;
 pub use conflict_picker::{ConflictPicker, Pick};
 pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
+pub use files_to_open::{FileVersion, OfDiff, edit_command, paths_to_open};
 pub use poorgit_filetree::{FileTree, Layout, Node, Options as TreeOptions};
 pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
 #[cfg(feature = "pull-requests")]

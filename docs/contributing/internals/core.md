@@ -121,6 +121,10 @@ Two types hold what a frontend needs to comment on a diff, so that it only draws
 
 Each frontend scrolls to the selection itself. [Resolving conflicts](conflicts.md#the-merge-conflicts-view) has a shared `ConflictPicker` in the same way.
 
+## Opening a file of a diff
+
+A diff can be of a commit, or of a branch that another worktree has checked out, so its files and lines may not be where it says. `OfDiff` says which `FileVersion` the diff leads to and in which worktree. `paths_to_open` gives the files that are there, in full, and `edit_command` the command that opens them in the user's editor, at the line that a line of the diff has moved to since. The frontend runs it, giving the editor the terminal first if `suspend` says that it needs one.
+
 ## Trees of files
 
 Each frontend keeps the trees of files that it shows and gives them what the events bring, rather than have the session send rows. The TUI changes a tree on a key press, such as when it filters as the user types, and the next key acts on the rows that leaves. What a tree does is written once:
