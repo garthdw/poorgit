@@ -705,8 +705,8 @@ fn continue_operation(repo: &Repo, operation: Operation) -> Result<(), RebaseFai
 }
 
 /// Runs `run` with the changes to tracked files stashed as `message`, if there are any, popping
-/// them once it is done, as lazygit's paste and revert do, and leaving them for the user where it
-/// stopped for conflicts.
+/// them once it is done, as lazygit's paste and revert do, or failed to start, and leaving them for
+/// the user where it stopped partway.
 fn stashed_around(
     repo: &Repo,
     message: &str,
@@ -716,9 +716,18 @@ fn stashed_around(
         return run();
     }
     repo.stash_tracked(message)?;
-    run()?;
-    repo.unstash(message)
-        .map_err(|error| RebaseFailure::NotPutBack(error_text(error)))
+    let ran = run();
+    if ran.is_err() && repo.operation().is_some() {
+        return ran;
+    }
+    match (ran, repo.unstash(message).map_err(error_text)) {
+        (ran, Ok(())) => ran,
+        (Ok(()), Err(kept)) => Err(RebaseFailure::NotPutBack(kept)),
+        (Err(RebaseFailure::Failed(error)), Err(kept)) => {
+            Err(RebaseFailure::Failed(format!("{error}\n\n{kept}")))
+        }
+        (failed, Err(_)) => failed,
+    }
 }
 
 /// The diff in its commit of each of the custom patch's files.
@@ -1346,6 +1355,32 @@ mod tests {
             assert_eq!(git(path, &["status", "--porcelain"])?, "");
             assert_eq!(git(path, &["stash", "list"])?.lines().count(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn puts_changes_back_where_a_paste_cannot_start() -> Result<()> {
+        let (dir, repo) = repo_with("one\n", "one\n")?;
+        let path = dir.path();
+        git(path, &["config", "user.name", "poorgit"])?;
+        git(path, &["config", "user.email", "poorgit@example.com"])?;
+        std::fs::write(path.join("file2"), "two\n")?;
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "two"])?;
+        let hashes = vec![repo.head_hash()?];
+        git(path, &["reset", "-q", "--hard", "HEAD~1"])?;
+        std::fs::write(path.join("file2"), "mine, untracked\n")?;
+        std::fs::write(path.join("file1"), "changed\n")?;
+        let result = run(&repo, &RebaseOp::CherryPick(hashes));
+        assert!(
+            matches!(result, Err(RebaseFailure::Failed(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            git(path, &["status", "--porcelain"])?,
+            " M file1\n?? file2\n"
+        );
+        assert_eq!(git(path, &["stash", "list"])?, "");
         Ok(())
     }
 
