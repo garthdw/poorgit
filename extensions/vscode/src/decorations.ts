@@ -13,7 +13,12 @@ export class Decorations implements vscode.Disposable {
     const ranges = new Map<vscode.TextEditorDecorationType, vscode.Range[]>();
     const add = (options: vscode.DecorationRenderOptions, range: vscode.Range) => {
       const type = this.type(options);
-      ranges.set(type, [...(ranges.get(type) ?? []), range]);
+      const same = ranges.get(type);
+      if (same) {
+        same.push(range);
+      } else {
+        ranges.set(type, [range]);
+      }
     };
     for (const [line, row] of rows.entries()) {
       let start = 0;

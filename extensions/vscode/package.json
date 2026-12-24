@@ -53,6 +53,20 @@
         "title": "Refresh Pull Requests",
         "category": "poorgit",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "poorgit.orderByDependency",
+        "title": "Order Files by Dependency",
+        "category": "poorgit",
+        "icon": "$(type-hierarchy-sub)",
+        "enablement": "poorgit.fileOrder == path"
+      },
+      {
+        "command": "poorgit.orderByPath",
+        "title": "Order Files by Path",
+        "category": "poorgit",
+        "icon": "$(list-flat)",
+        "enablement": "poorgit.fileOrder == dependency"
       }
     ],
     "menus": {
@@ -60,7 +74,17 @@
         {
           "command": "poorgit.refresh",
           "when": "view == poorgit.pullRequests",
-          "group": "navigation"
+          "group": "navigation@2"
+        },
+        {
+          "command": "poorgit.orderByDependency",
+          "when": "view == poorgit.pullRequests && poorgit.fileOrder == path",
+          "group": "navigation@1"
+        },
+        {
+          "command": "poorgit.orderByPath",
+          "when": "view == poorgit.pullRequests && poorgit.fileOrder == dependency",
+          "group": "navigation@1"
         }
       ]
     },

@@ -9,17 +9,18 @@ use anyhow::{Result, ensure};
 use poorgit_config::{Background, Config};
 use poorgit_core::reviews::Loaded;
 use poorgit_core::{
-    Command, CountedDiff, DiffRange, DiffRequest, Event, FetchTimes, FileLineCounts, Review,
-    Session, Settings, ShownDiff,
+    Command, CountedDiff, DiffRange, DiffRequest, Event, FetchTimes, FileLineCounts, FileTree,
+    Layout, Review, Session, Settings, ShownDiff, TreeOptions,
 };
-use poorgit_git::bstr::ByteSlice as _;
+use poorgit_git::bstr::{BString, ByteSlice as _};
 use poorgit_git::{File, Repo};
 use poorgit_hosting::forge::{Fetched, Forges};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::protocol::{
-    Diff, Initialize, Method, OpenedPullRequest, PullRequest, ThreadRows, VERSION,
+    ChangedFile, Diff, Initialize, Initialized, Method, OpenedPullRequest, PullRequest, ThreadRows,
+    VERSION,
 };
 
 /// What a call is answered with: a result, or why there is none.
@@ -41,6 +42,7 @@ pub struct Server {
     forges: Forges,
     /// The index of the diff renderer to use, or none for git's own diff.
     renderer: Option<usize>,
+    can_order_files: bool,
     context: u32,
     ignore_whitespace: bool,
     /// The calls waiting for the pull requests to be listed.
@@ -48,6 +50,8 @@ pub struct Server {
     pull_requests: Option<Loaded>,
     /// By number.
     reviews: HashMap<u64, OpenReview>,
+    /// The calls waiting for the order of a pull request's files, with its number and commits.
+    ordering: Vec<(Value, u64, DiffRange)>,
     /// The diffs asked for. Only the first is being rendered: macOS can fail to open many ptys at
     /// once, and a renderer may use every core.
     renders: VecDeque<Rendering>,
@@ -95,14 +99,23 @@ impl Server {
         Ok(Self {
             forges: settings.forges.clone(),
             renderer: (!settings.git.diff_renderers.is_empty()).then_some(0),
+            can_order_files: settings.git.file_orderer().is_some(),
             context: settings.git.diff_context_size,
             ignore_whitespace: settings.git.ignore_whitespace_in_diff_view,
             session: Session::open(repo, settings, FetchTimes::default(), on_event),
             listing: Vec::new(),
             pull_requests: None,
             reviews: HashMap::new(),
+            ordering: Vec::new(),
             renders: VecDeque::new(),
         })
+    }
+
+    pub fn initialized(&self) -> Initialized {
+        Initialized {
+            protocol_version: VERSION,
+            can_order_files: self.can_order_files,
+        }
     }
 
     /// Starts what is asked for, whose answer `event` gives, or says why it can't.
@@ -115,11 +128,13 @@ impl Server {
                 Ok(())
             }
             Method::OpenPullRequest { number } => self.open_pull_request(id.clone(), number),
+            Method::OrderFiles { pull_request } => self.order_files(id.clone(), pull_request),
             Method::Diff {
                 pull_request,
                 path,
+                in_order,
                 columns,
-            } => self.render(id.clone(), pull_request, &path, columns),
+            } => self.render(id.clone(), pull_request, path.as_deref(), in_order, columns),
         };
         let error = started.err()?;
         Some(Reply::new(id, Err::<(), _>(error)))
@@ -155,25 +170,50 @@ impl Server {
         Ok(())
     }
 
-    fn render(&mut self, call: Value, number: u64, path: &str, columns: u16) -> Result<(), String> {
+    fn order_files(&mut self, call: Value, number: u64) -> Result<(), String> {
+        let open = self.reviews.get(&number);
+        let range = open
+            .and_then(OpenReview::range)
+            .ok_or_else(|| format!("Pull request #{number} hasn't been opened"))?;
+        let (from, to) = range.clone();
+        self.ordering.push((call, number, range));
+        self.session.send(Command::OrderFiles { from, to });
+        Ok(())
+    }
+
+    fn render(
+        &mut self,
+        call: Value,
+        number: u64,
+        path: Option<&str>,
+        in_order: bool,
+        columns: u16,
+    ) -> Result<(), String> {
         let open = self.reviews.get(&number);
         let (review, files) = open
             .and_then(|open| Some((&open.review, open.files.as_ref()?)))
             .ok_or_else(|| format!("Pull request #{number} hasn't been opened"))?;
-        let file = files
-            .iter()
-            .find(|file| file.path.to_str_lossy() == path)
-            .ok_or_else(|| format!("Pull request #{number} doesn't change {path}"))?;
+        let (path, paths): (_, Arc<[BString]>) = match path {
+            Some(path) => {
+                let file = files
+                    .iter()
+                    .find(|file| file.path.to_str_lossy() == path)
+                    .ok_or_else(|| format!("Pull request #{number} doesn't change {path}"))?;
+                let paths = [&file.path].into_iter().chain(&file.previous_path);
+                (file.path.clone(), paths.cloned().collect())
+            }
+            None => (BString::default(), [].into()),
+        };
         let request = DiffRequest {
-            path: file.path.clone(),
-            paths: Arc::from_iter([&file.path].into_iter().chain(&file.previous_path).cloned()),
+            path,
+            paths,
             source: review.source().ok_or("Its commits aren't fetched yet")?,
             renderer: self.renderer,
             columns: columns.max(20),
             rows: 40,
             context: self.context,
             ignore_whitespace: self.ignore_whitespace,
-            in_order: false,
+            in_order,
             hides_generated: None,
         };
         self.renders.push_back(Rendering {
@@ -242,6 +282,21 @@ impl Server {
                             open.opened()
                         }
                         Err(error) => open.fail(error),
+                    })
+                    .collect()
+            }
+            Event::FilesOrdered { from, to, paths } => {
+                let range = (from, to);
+                let (ordered, waiting) = std::mem::take(&mut self.ordering)
+                    .into_iter()
+                    .partition(|(_, _, of)| *of == range);
+                self.ordering = waiting;
+                let ordered: Vec<_> = ordered;
+                ordered
+                    .into_iter()
+                    .map(|(call, number, _)| {
+                        let files = paths.clone().map(|paths| self.in_order(number, paths));
+                        Reply::new(call, files)
                     })
                     .collect()
             }
@@ -324,6 +379,18 @@ impl Server {
             .into_iter()
             .map(|id| Reply::new(id, result.clone()))
             .collect()
+    }
+
+    /// The files of pull request `number` in the order of `paths`, and any others after them.
+    fn in_order(&self, number: u64, paths: Vec<String>) -> Vec<ChangedFile> {
+        let mut tree = FileTree::new(TreeOptions {
+            layout: Layout::Ordered,
+            ..TreeOptions::default()
+        });
+        let open = self.reviews.get(&number);
+        tree.set_files(open.and_then(|open| open.files.clone()).unwrap_or_default());
+        tree.set_order(paths.into_iter().map(Into::into).collect());
+        tree.root().files().map(Into::into).collect()
     }
 
     fn diff(&self, rendering: &Rendering) -> Diff {

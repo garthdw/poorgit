@@ -107,7 +107,7 @@ export class Client {
     });
   }
 
-  initialize(repository: string, isDark: boolean): Promise<unknown> {
+  initialize(repository: string, isDark: boolean): Promise<{ canOrderFiles: boolean }> {
     return this.call("initialize", { protocolVersion: PROTOCOL_VERSION, repository, isDark });
   }
 
@@ -119,8 +119,14 @@ export class Client {
     return this.call("openPullRequest", { number });
   }
 
-  diff(pullRequest: number, path: string, columns: number): Promise<Diff> {
-    return this.call("diff", { pullRequest, path, columns });
+  /** The files of a pull request that is open, in the order to read them in. */
+  orderFiles(pullRequest: number): Promise<ChangedFile[]> {
+    return this.call("orderFiles", { pullRequest });
+  }
+
+  /** The diff of a file, or all of a pull request's, `inOrder` if `orderFiles` has answered. */
+  diff(pullRequest: number, path: string | undefined, inOrder: boolean, columns: number): Promise<Diff> {
+    return this.call("diff", { pullRequest, path, inOrder, columns });
   }
 
   dispose(): void {

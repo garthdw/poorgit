@@ -8,6 +8,7 @@ import {
   type Diff,
   type OpenedPullRequest,
   type PullRequest,
+  type Thread,
 } from "./client";
 import { Decorations } from "./decorations";
 
@@ -15,11 +16,19 @@ const DIFF = "poorgit-diff";
 const DESCRIPTION = "poorgit-description";
 const COMMENTS = "poorgit-comments";
 
+/** Whether files are in dependency order: `dependency` or `path`, or unset where only by path. */
+const FILE_ORDER = "poorgit.fileOrder";
+/** How long the files wait for their order before they are listed by path. */
+const ORDER_WAIT_MS = 400;
+
 type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
+
+type FilesNode = { kind: "files"; number: number; count: number };
 
 type Node =
   | PullRequestNode
   | { kind: "comments"; number: number }
+  | FilesNode
   | { kind: "file"; number: number; file: ChangedFile; threads: number };
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -30,7 +39,22 @@ export function activate(context: vscode.ExtensionContext): void {
   tree.onProblem = (problem) => {
     view.message = problem;
   };
+  let canOrder = false;
+  const showOrder = () => {
+    const order = canOrder ? (reviews.byDependency ? "dependency" : "path") : undefined;
+    vscode.commands.executeCommand("setContext", FILE_ORDER, order);
+  };
+  reviews.onCanOrder = (can) => {
+    canOrder = can;
+    showOrder();
+  };
   const diffs = new DiffDocuments(reviews);
+  const orderFiles = (byDependency: boolean) => {
+    reviews.byDependency = byDependency;
+    showOrder();
+    tree.changed.fire();
+    diffs.reorder();
+  };
   const providers = {
     [DIFF]: diffs,
     [DESCRIPTION]: new PageDocuments((number, changed) => description(reviews, number, changed)),
@@ -53,6 +77,8 @@ export function activate(context: vscode.ExtensionContext): void {
         view.reveal(node, { expand: true, select: false }),
       ]);
     }),
+    vscode.commands.registerCommand("poorgit.orderByDependency", () => orderFiles(true)),
+    vscode.commands.registerCommand("poorgit.orderByPath", () => orderFiles(false)),
     vscode.commands.registerCommand("poorgit.refresh", () => {
       reviews.reset();
       tree.changed.fire();
@@ -69,6 +95,11 @@ class Reviews implements vscode.Disposable {
   private listed: Promise<PullRequest[]> | undefined;
   private readonly opened = new Map<number, Promise<OpenedPullRequest>>();
   private readonly loadedReviews = new Map<number, OpenedPullRequest>();
+  private readonly ordered = new Map<number, Promise<ChangedFile[]>>();
+  private canOrder = false;
+  /** Whether files are to be in dependency order, where a diff renderer gives it. */
+  byDependency = true;
+  onCanOrder: (canOrder: boolean) => void = () => {};
 
   constructor(
     private readonly extensionPath: string,
@@ -103,10 +134,29 @@ class Reviews implements vscode.Disposable {
     return this.loadedReviews.get(number);
   }
 
-  async diff(number: number, file: string): Promise<Diff> {
+  /** The files in dependency order, or nothing where no diff renderer gives it. */
+  async inOrder(number: number): Promise<ChangedFile[] | undefined> {
     await this.open(number);
+    if (!this.canOrder) {
+      return undefined;
+    }
+    let ordered = this.ordered.get(number);
+    if (!ordered) {
+      ordered = (await this.start()).orderFiles(number);
+      this.ordered.set(number, ordered);
+    }
+    return ordered.catch((error) => {
+      this.log.error(`ordering the files of #${number}: ${error}`);
+      return undefined;
+    });
+  }
+
+  /** The diff of `file`, or of all the files in the order they are listed in. */
+  async diff(number: number, file: string | undefined): Promise<Diff> {
+    await this.open(number);
+    const inOrder = !file && this.byDependency && (await this.inOrder(number)) !== undefined;
     const columns = vscode.workspace.getConfiguration("poorgit").get("diffColumns", 120);
-    return (await this.start()).diff(number, file, columns);
+    return (await this.start()).diff(number, file, inOrder, columns);
   }
 
   /** Forgets everything, and has the next request start `poorgit-json` again. */
@@ -119,6 +169,7 @@ class Reviews implements vscode.Disposable {
     this.listed = undefined;
     this.opened.clear();
     this.loadedReviews.clear();
+    this.ordered.clear();
   }
 
   dispose(): void {
@@ -142,7 +193,9 @@ class Reviews implements vscode.Disposable {
     const theme = vscode.window.activeColorTheme.kind;
     const isDark = theme === vscode.ColorThemeKind.Dark || theme === vscode.ColorThemeKind.HighContrast;
     try {
-      await client.initialize(folder.uri.fsPath, isDark);
+      const { canOrderFiles } = await client.initialize(folder.uri.fsPath, isDark);
+      this.canOrder = canOrderFiles;
+      this.onCanOrder(canOrderFiles);
     } catch (error) {
       client.dispose();
       throw error;
@@ -152,7 +205,7 @@ class Reviews implements vscode.Disposable {
 }
 
 class PullRequestTree implements vscode.TreeDataProvider<Node> {
-  readonly changed = new vscode.EventEmitter<void>();
+  readonly changed = new vscode.EventEmitter<Node | void>();
   readonly onDidChangeTreeData = this.changed.event;
   onProblem: (problem: string | undefined) => void = () => {};
 
@@ -179,22 +232,41 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       const listed = await this.reviews.list();
       return listed.map((pullRequest) => ({ kind: "pullRequest", pullRequest }));
     }
-    if (parent.kind !== "pullRequest") {
+    if (parent.kind === "pullRequest") {
+      const { number } = parent.pullRequest;
+      const { files } = await this.reviews.open(number);
+      return [
+        { kind: "comments", number },
+        { kind: "files", number, count: files.length },
+      ];
+    }
+    if (parent.kind !== "files") {
       return [];
     }
-    const { pullRequest } = parent;
-    const { files, threads } = await this.reviews.open(pullRequest.number);
-    return [
-      { kind: "comments", number: pullRequest.number },
-      ...files.map(
-        (file): Node => ({
-          kind: "file",
-          number: pullRequest.number,
-          file,
-          threads: threads.filter((thread) => thread.path === file.path).length,
-        }),
-      ),
-    ];
+    const { number } = parent;
+    const { files: byPath, threads } = await this.reviews.open(number);
+    const files = (this.reviews.byDependency && (await this.ordered(parent))) || byPath;
+    return files.map((file) => ({
+      kind: "file",
+      number,
+      file,
+      threads: threads.filter((thread) => thread.path === file.path).length,
+    }));
+  }
+
+  /** The files in order, or nothing if that takes long, which lists them again once it is known. */
+  private async ordered(node: FilesNode): Promise<ChangedFile[] | undefined> {
+    const ordered = this.reviews.inOrder(node.number);
+    const late = Symbol();
+    const first = await Promise.race([
+      ordered,
+      new Promise<typeof late>((resolve) => setTimeout(() => resolve(late), ORDER_WAIT_MS)),
+    ]);
+    if (first !== late) {
+      return first;
+    }
+    ordered.then((files) => files && this.changed.fire(node));
+    return undefined;
   }
 
   getTreeItem(node: Node): vscode.TreeItem {
@@ -217,6 +289,15 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         item.command = showPage(COMMENTS, `Comments on #${node.number}`, node.number);
         return item;
       }
+      case "files": {
+        const item = new vscode.TreeItem("Files", vscode.TreeItemCollapsibleState.Expanded);
+        // Keeps it as it was left when the list is drawn again.
+        item.id = `${node.number}/files`;
+        item.iconPath = new vscode.ThemeIcon("files");
+        item.description = String(node.count);
+        item.command = showDiff(node.number);
+        return item;
+      }
       case "file": {
         const { file, number, threads } = node;
         const item = new vscode.TreeItem(path.posix.basename(file.path));
@@ -232,7 +313,7 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
           .filter(Boolean)
           .join(" · ");
         item.tooltip = file.previousPath ? `${file.previousPath} → ${file.path}` : file.path;
-        item.command = { command: "vscode.open", title: "Show Diff", arguments: [diffUri(number, file.path)] };
+        item.command = showDiff(number, file.path);
         return item;
       }
     }
@@ -245,26 +326,44 @@ function showPage(scheme: string, name: string, number: number): vscode.Command 
   return { command: "markdown.showPreview", title: "Show", arguments: [uri] };
 }
 
-/** The suffix names it in its tab, and keeps VS Code from colouring it as the file's language. */
-function diffUri(number: number, file: string): vscode.Uri {
-  return vscode.Uri.from({ scheme: DIFF, path: `/${file} (#${number})`, query: String(number) });
+/** Shows the diff of `file`, or of the whole pull request. */
+function showDiff(number: number, file?: string): vscode.Command {
+  const uri = vscode.Uri.from({
+    scheme: DIFF,
+    // It names the tab. The number after a file keeps VS Code from colouring it as its language.
+    path: file ? `/${file} (#${number})` : `/Files of #${number}`,
+    query: file ? `${number}/${file}` : String(number),
+  });
+  return { command: "vscode.open", title: "Show Diff", arguments: [uri] };
 }
 
-function fileOf(uri: vscode.Uri): string {
-  return uri.path.slice(1, -` (#${uri.query})`.length);
+/** The pull request, and the file unless it is the whole diff, that `showDiff` gives a URI for. */
+function shownBy({ query }: vscode.Uri): { number: number; file: string | undefined } {
+  const [number, ...file] = query.split("/");
+  return { number: Number(number), file: file.join("/") || undefined };
 }
 
-/** The diff of each file as a document, with its colours, and its threads on their lines. */
+interface ShownDiff {
+  diff: Diff;
+  text: string;
+  threads: Thread[];
+  /** `threads` as VS Code shows them, once the document has `text`. */
+  placed: vscode.CommentThread[] | undefined;
+}
+
+/** Diffs as documents, with their colours, and the threads on their lines. */
 class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Disposable {
   readonly changed = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this.changed.event;
   private readonly decorations = new Decorations();
   private readonly controller = vscode.comments.createCommentController("poorgit", "Pull request review");
   /** By URI, for the documents open. */
-  private readonly shown = new Map<string, { diff: Diff; threads: vscode.CommentThread[] }>();
+  private readonly shown = new Map<string, ShownDiff>();
   private readonly subscriptions = [
     vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach((editor) => this.decorate(editor))),
+    vscode.workspace.onDidOpenTextDocument((document) => this.placeThreads(document)),
     vscode.workspace.onDidChangeTextDocument(({ document }) => {
+      this.placeThreads(document);
       for (const editor of vscode.window.visibleTextEditors) {
         if (editor.document === document) {
           this.decorate(editor);
@@ -276,19 +375,45 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
 
   constructor(private readonly reviews: Reviews) {}
 
+  /** Has the whole diffs open read again, in the order that files are now in. */
+  reorder(): void {
+    for (const { uri } of vscode.workspace.textDocuments) {
+      if (uri.scheme === DIFF && !shownBy(uri).file) {
+        this.changed.fire(uri);
+      }
+    }
+  }
+
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-    const number = Number(uri.query);
+    const { number, file } = shownBy(uri);
     const [diff, { threads }] = await Promise.all([
-      this.reviews.diff(number, fileOf(uri)),
+      this.reviews.diff(number, file),
       this.reviews.open(number),
     ]);
     this.forget(uri);
-    const placed = diff.threads.flatMap(({ thread: id, lastRow }) => {
-      const thread = threads.find((thread) => thread.id === id);
+    const text = diff.rows.map((row) => row.spans.map((span) => span.text).join("")).join("\n");
+    this.shown.set(uri.toString(), { diff, text, threads, placed: undefined });
+    // No event tells of a document read again that is the same.
+    const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
+    if (open) {
+      this.placeThreads(open);
+    }
+    return text;
+  }
+
+  /** Puts the threads on their rows once the document has them: an edit moves those there before. */
+  private placeThreads(document: vscode.TextDocument): void {
+    const { uri } = document;
+    const shown = this.shown.get(uri.toString());
+    if (!shown || shown.placed || document.getText() !== shown.text) {
+      return;
+    }
+    shown.placed = shown.diff.threads.flatMap(({ thread: id, lastRow }) => {
+      const thread = shown.threads.find((thread) => thread.id === id);
       if (!thread) {
         return [];
       }
-      const shown = this.controller.createCommentThread(
+      const placed = this.controller.createCommentThread(
         uri,
         new vscode.Range(lastRow, 0, lastRow, 0),
         thread.comments.map((comment) => ({
@@ -298,16 +423,14 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
           timestamp: new Date(comment.created * 1000),
         })),
       );
-      shown.canReply = false;
-      shown.label = `${thread.place} · ${thread.state}`;
-      shown.collapsibleState =
+      placed.canReply = false;
+      placed.label = `${thread.place} · ${thread.state}`;
+      placed.collapsibleState =
         thread.state === "resolved"
           ? vscode.CommentThreadCollapsibleState.Collapsed
           : vscode.CommentThreadCollapsibleState.Expanded;
-      return [shown];
+      return [placed];
     });
-    this.shown.set(uri.toString(), { diff, threads: placed });
-    return diff.rows.map((row) => row.spans.map((span) => span.text).join("")).join("\n");
   }
 
   dispose(): void {
@@ -325,7 +448,7 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
 
   private forget(uri: vscode.Uri): void {
     const shown = this.shown.get(uri.toString());
-    shown?.threads.forEach((thread) => thread.dispose());
+    shown?.placed?.forEach((thread) => thread.dispose());
     this.shown.delete(uri.toString());
   }
 }

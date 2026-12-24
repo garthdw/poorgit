@@ -67,6 +67,9 @@ fn reviewed() -> Result<TempDir> {
         git(&repository, &["add", "file"])?;
         git(&repository, &["commit", "-q", "-m", "change"])?;
     }
+    std::fs::write(repository.join("a"), "new\n")?;
+    git(&repository, &["add", "a"])?;
+    git(&repository, &["commit", "-q", "--amend", "--no-edit"])?;
     let base = git(&repository, &["rev-parse", "HEAD~1"])?;
     let head = git(&repository, &["rev-parse", "HEAD"])?;
     let (base, head) = (base.trim(), head.trim());
@@ -108,6 +111,17 @@ esac"
     Ok(dir)
 }
 
+fn text(row: &Value) -> String {
+    let spans = row["spans"].as_array().into_iter().flatten();
+    spans.filter_map(|span| span["text"].as_str()).collect()
+}
+
+/// The rows of git's own diff that start a file.
+fn headings(diff: &Value) -> Vec<String> {
+    let rows = diff["rows"].as_array().into_iter().flatten().map(text);
+    rows.filter(|row| row.starts_with("diff --git")).collect()
+}
+
 #[test]
 fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()> {
     let dir = reviewed()?;
@@ -115,7 +129,7 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
     let repository = dir.path().join("repository");
     assert_eq!(
         server.initialize(&repository)?,
-        json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1 } })
+        json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1, "canOrderFiles": false } })
     );
     assert_eq!(
         server.call("pullRequests", Value::Null)?["result"],
@@ -132,7 +146,10 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
     assert_eq!(
         opened["result"],
         json!({
-            "files": [{ "path": "file", "previousPath": null, "status": "M" }],
+            "files": [
+                { "path": "a", "previousPath": null, "status": "A" },
+                { "path": "file", "previousPath": null, "status": "M" }
+            ],
             "threads": [
                 {
                     "id": "on", "path": "file", "place": "file R2", "state": "open",
@@ -144,17 +161,13 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
                 }
             ],
             "remarks": [{ "author": "", "created": 120, "body": "Good", "kind": "approved" }],
-            "added": 1, "deleted": 1
+            "added": 2, "deleted": 1
         })
     );
 
-    let params = json!({ "pullRequest": 7, "path": "file", "columns": 80 });
+    let params = json!({ "pullRequest": 7, "path": "file", "inOrder": false, "columns": 80 });
     let diff = server.call("diff", params)?;
     let rows = diff["result"]["rows"].as_array().context("no rows")?;
-    let text = |row: &Value| -> String {
-        let spans = row["spans"].as_array().into_iter().flatten();
-        spans.filter_map(|span| span["text"].as_str()).collect()
-    };
     let added = rows.iter().position(|row| text(row) == "+2");
     let added = added.context("the added line isn't shown")?;
     assert_eq!(rows[added]["spans"][0]["foreground"], json!(2), "green");
@@ -162,6 +175,17 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
         diff["result"]["threads"],
         json!([{ "thread": "on", "firstRow": added, "lastRow": added }])
     );
+    assert_eq!(headings(&diff["result"]), ["diff --git a/file b/file"]);
+
+    let params = json!({ "pullRequest": 7, "inOrder": false, "columns": 80 });
+    let diff = server.call("diff", params)?;
+    assert_eq!(
+        headings(&diff["result"]),
+        ["diff --git a/a b/a", "diff --git a/file b/file"]
+    );
+    let row = diff["result"]["threads"][0]["firstRow"].as_u64();
+    let row = usize::try_from(row.context("the thread isn't shown")?)?;
+    assert_eq!(text(&diff["result"]["rows"][row]), "+2");
     Ok(())
 }
 
@@ -193,11 +217,49 @@ fn answers_what_it_cant_do_with_an_error() -> Result<()> {
     server.call("pullRequests", Value::Null)?;
     let reply = server.call("openPullRequest", json!({ "number": 8 }))?;
     assert_eq!(error(reply).as_deref(), Some("Pull request #8 isn't open"));
-    let params = json!({ "pullRequest": 7, "path": "file", "columns": 80 });
+    let params = json!({ "pullRequest": 7, "inOrder": false, "columns": 80 });
     let reply = server.call("diff", params)?;
     assert_eq!(
         error(reply).as_deref(),
         Some("Pull request #7 hasn't been opened")
+    );
+    Ok(())
+}
+
+#[test]
+fn orders_the_files_as_a_renderer_says() -> Result<()> {
+    let dir = reviewed()?;
+    std::fs::create_dir(dir.path().join("poorgit"))?;
+    std::fs::write(
+        dir.path().join("poorgit/config.yml"),
+        r#"git:
+  diffRenderers:
+    - fileOrderCommand: |-
+        echo '{"files": [{"path": "file"}]}'
+"#,
+    )?;
+    let mut server = Server::start(dir.path())?;
+    let initialized = server.initialize(&dir.path().join("repository"))?;
+    assert_eq!(initialized["result"]["canOrderFiles"], true);
+    server.call("pullRequests", Value::Null)?;
+    let paths = |files: &Value| -> Vec<String> {
+        let files = files.as_array().into_iter().flatten();
+        let paths = files.filter_map(|file| file["path"].as_str());
+        paths.map(str::to_owned).collect()
+    };
+    let opened = server.call("openPullRequest", json!({ "number": 7 }))?;
+    assert_eq!(paths(&opened["result"]["files"]), ["a", "file"]);
+    let ordered = server.call("orderFiles", json!({ "pullRequest": 7 }))?;
+    assert_eq!(
+        paths(&ordered["result"]),
+        ["file", "a"],
+        "those it leaves out last"
+    );
+    let params = json!({ "pullRequest": 7, "inOrder": true, "columns": 80 });
+    let diff = server.call("diff", params)?;
+    assert_eq!(
+        headings(&diff["result"]),
+        ["diff --git a/file b/file", "diff --git a/a b/a"]
     );
     Ok(())
 }

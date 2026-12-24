@@ -11,7 +11,7 @@ use anyhow::Result;
 use poorgit_core::Event;
 use serde_json::{Value, json};
 
-use protocol::{Call, Method, VERSION};
+use protocol::{Call, Method};
 use server::{Reply, Server};
 
 enum Message {
@@ -90,8 +90,9 @@ fn answer(line: &str, server: &mut Option<Server>, sender: &Sender<Message>) -> 
                 }
             });
             let result = opened.map(|opened| {
+                let initialized = opened.initialized();
                 *server = Some(opened);
-                json!({ "protocolVersion": VERSION })
+                initialized
             });
             Some(Reply::new(id, result.map_err(|error| format!("{error:#}"))))
         }

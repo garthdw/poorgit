@@ -32,9 +32,17 @@ pub enum Method {
         number: u64,
     },
     #[serde(rename_all = "camelCase")]
+    OrderFiles {
+        pull_request: u64,
+    },
+    #[serde(rename_all = "camelCase")]
     Diff {
         pull_request: u64,
-        path: String,
+        /// The file to give the diff of, or none for the whole diff.
+        path: Option<String>,
+        /// Whether the files of the whole diff are in the order of `Method::OrderFiles`, which has to have been
+        /// answered: without it, a diff doesn't wait long for the order before it goes by path.
+        in_order: bool,
         /// How wide the diff is laid out.
         columns: u16,
     },
@@ -47,6 +55,14 @@ pub struct Initialize {
     /// The path of the repository, or of a folder in it.
     pub repository: String,
     pub is_dark: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Initialized {
+    pub protocol_version: u32,
+    /// Whether a diff renderer gives an order for `Method::OrderFiles`.
+    pub can_order_files: bool,
 }
 
 #[derive(Debug, Serialize)]
