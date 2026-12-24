@@ -1,4 +1,5 @@
 mod changes;
+mod committing;
 mod keys;
 mod mouse;
 mod popups;
@@ -6,7 +7,7 @@ mod searching;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, ScreenMode, SplitDiff,
 };
-use poorgit_core::amended::{self, MarkedBase};
+use poorgit_core::amended;
 use poorgit_core::choices::{
     self, DeletionChoices, DiscardChoices, LocalDeletion, MergeKind, Nested, PushChoice,
     UnmarkedConflict,
@@ -23,11 +24,10 @@ use poorgit_core::choices::{
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequestInto, PullRequests};
 use poorgit_core::{
     Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Capabilities, Change, Checkout,
-    Command, CommitLayout, CommitOp, CommitRules, CommitsOf, ConflictPicker, CountedLines,
-    Destination, DiffRange, DiscardOp, EntityStaging, Event, FileVersion, FixupsOf, GraphedCommits,
-    LeftWorktrees, MergePlan, OfDiff, PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review,
-    SelectedLines, Snapshot, Source, StashOp, SyncFailure, SyncOp, Unfinished, WantedOrder,
-    refs_at, rules, stash_label, wording,
+    Command, CommitLayout, CommitsOf, ConflictPicker, CountedLines, DiffRange, DiscardOp,
+    EntityStaging, Event, FileVersion, GraphedCommits, LeftWorktrees, MergePlan, OfDiff, PatchOp,
+    Pick, RebaseOp, RemoteOp, Review, SelectedLines, Snapshot, Source, StashOp, SyncFailure,
+    SyncOp, Unfinished, WantedOrder, rules, stash_label, wording,
 };
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{CustomPatch, FileLines, ToggledFile};
@@ -35,10 +35,10 @@ use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    AuthorChange, Branch, Commit as GitCommit, CommitChanges, DiffSide, DiscardLoss, File, Head,
-    LineCounts, MergeStrategy, NewUpstream, Operation, OperationStep, PushTarget, RebaseOnto,
-    Reconcile, ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution,
-    StashKind, Submodule, Tag, TodoChange, TodoCommand, Worktree, short_hash, short_ref_name, undo,
+    Branch, Commit as GitCommit, CommitChanges, DiffSide, DiscardLoss, File, Head, LineCounts,
+    MergeStrategy, NewUpstream, Operation, OperationStep, PushTarget, RebaseOnto, Reconcile,
+    ReflogEntry, Remote, RemoteBranch, RemoteTip, Reset, ResetMode, Resolution, StashKind,
+    Submodule, Tag, Worktree, short_hash, short_ref_name,
 };
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
@@ -49,10 +49,10 @@ use poorgit_renderer::Update;
 use poorgit_term::Image;
 use ratatui::layout::{Direction, Position, Rect};
 
-use crate::autoscroll::{Autoscroll, Tick};
+use crate::autoscroll::Tick;
 use crate::branches::{self, BranchColors, BranchLook};
 use crate::command_log::CommandLog;
-use crate::commits::{self, CommitList};
+use crate::commits::CommitList;
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::icons::Icons;
 use crate::keybindings::{Key, KeyCode, Keybinding};
@@ -77,9 +77,10 @@ use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::{Config, diffstat, view};
 use changes::{
-    Syncing, branch_status, commit_status, discard_status, in_footer, rebase_status, stash_status,
-    sync_status, tag_status, undo_status,
+    Syncing, branch_status, commit_status, discard_status, in_footer, stash_status, sync_status,
+    tag_status, undo_status,
 };
+use committing::{CommitDrag, commit_range, is_conflicts_menu, menu_key};
 use mouse::PaneDrag;
 
 pub use poorgit_core::{CommentOn, DiffRequest};
@@ -779,14 +780,6 @@ pub fn options_titles(operation: Operation) -> (&'static str, &'static str) {
 const NO_COMMENTS: &str = "There are no comments to read";
 
 const NO_PULL_REQUEST: &str = "No pull request found for this branch";
-
-/// Asks whether to continue a rebase that goes on without `merge`, aborted in it.
-fn without_merge_prompt(merge: &str) -> String {
-    format!(
-        "The merge \"{merge}\" was aborted. Continuing the rebase leaves it out, along with the \
-         commits it merged. Continue anyway?"
-    )
-}
 
 /// The files a commit changes, shown in place of the commits.
 #[derive(Debug)]
@@ -2000,39 +1993,6 @@ impl App {
         vec![]
     }
 
-    fn load_message(&mut self, hash: String, then: MessageFor) -> Effect {
-        let id = self.asked_messages.ask(then);
-        Effect::Core(Command::LoadCommitMessage { id, hash })
-    }
-
-    /// Opens the popup that message `id`, commit `hash`'s, was asked for.
-    fn commit_message_loaded(&mut self, id: u32, hash: String, result: Result<String, String>) {
-        let Some(then) = self.asked_messages.answered(id) else {
-            return;
-        };
-        match result {
-            Ok(message) => {
-                let (summary, description) = message
-                    .split_once('\n')
-                    .map_or((message.as_str(), ""), |(summary, rest)| {
-                        (summary, rest.trim_start_matches('\n'))
-                    });
-                let purpose = match then {
-                    MessageFor::Reword => Purpose::Reword { hash },
-                    MessageFor::Amend { with_changes } => {
-                        Purpose::AmendCommit { hash, with_changes }
-                    }
-                };
-                self.open(Popup::CommitMessage(CommitMessage::new(
-                    summary,
-                    description,
-                    purpose,
-                )));
-            }
-            Err(error) => self.notice = Some(error),
-        }
-    }
-
     fn load_files(&mut self, hash: String, then: FilesFor) -> Effect {
         let id = self.asked_files.ask(then);
         Effect::Core(Command::LoadCommitFiles { id, hash })
@@ -2075,118 +2035,6 @@ impl App {
                 return self.show_in_order(View::CommitFiles);
             }
             Err(error) => self.notice = Some(error),
-        }
-        vec![]
-    }
-
-    fn rebased(&mut self, op: RebaseOp, result: Result<(), RebaseFailure>) -> Vec<Effect> {
-        self.stop_status(rebase_status(&op).map(in_footer));
-        if let Err(RebaseFailure::WouldLose(accepted)) = result {
-            self.confirm_losing(Confirmed::LosingRebase {
-                op,
-                accepted,
-                head: self.head_commit(),
-            });
-            return vec![];
-        }
-        let result = match result {
-            Err(RebaseFailure::NotPutBack(said)) => {
-                self.alert(said);
-                Ok(())
-            }
-            result => result,
-        };
-        // As lazygit, a patch moved is done with, though its move stopped for conflicts.
-        let resets_patch = match &op {
-            RebaseOp::Patch { op, .. } => !matches!(op, PatchOp::Apply { .. }),
-            RebaseOp::DiscardFromCommit { .. } => true,
-            _ => false,
-        };
-        if resets_patch && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. })) {
-            self.patch = None;
-        }
-        // As lazygit's `selectRebaseResultCommit`: the first selected commit is gone,
-        // and the one left in its place is selected.
-        if let RebaseOp::Edit {
-            command: TodoCommand::Drop | TodoCommand::Squash | TodoCommand::Fixup,
-            ..
-        } = &op
-        {
-            self.commits.listed.list.collapse_to_top();
-        }
-        if let RebaseOp::Onto(_) = &op
-            && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. }))
-        {
-            self.marked_base = None;
-        }
-        let (len, height) = (
-            self.commits.listed.items.len(),
-            self.panel_height(Panel::Commits),
-        );
-        match result {
-            Ok(()) => {
-                // Its todos are there to be changed.
-                if let RebaseOp::Onto(rebase) = &op
-                    && rebase.interactive
-                {
-                    self.commits_tab = CommitsTab::Commits;
-                    if self.commit_files_in(Panel::Commits) {
-                        self.commit_files = None;
-                    }
-                    return self.focus_side_panel(Panel::Commits);
-                }
-                if let RebaseOp::Move { by, .. } | RebaseOp::MoveTodos { by, .. } = op {
-                    self.commits.listed.list.shift(by, len, height);
-                }
-                if let RebaseOp::DeleteUpdateRefs { references, .. } = &op {
-                    self.commits.listed.list.shrink_range(references.len());
-                }
-                // The lines taken out of the commit are gone from its diff.
-                if self.main_focused
-                    && matches!(
-                        &op,
-                        RebaseOp::Patch {
-                            op: PatchOp::Remove,
-                            ..
-                        }
-                    )
-                {
-                    self.carry_on_from(None);
-                }
-                // As lazygit, pasted commits are no longer marked once the paste lands;
-                // one that stopped for conflicts leaves them, to paste again if aborted.
-                if matches!(op, RebaseOp::CherryPick(_)) {
-                    self.copied.pasted = true;
-                }
-                // As lazygit's `CheckMergeOrRebaseAndSelectHeadCommit`.
-                if matches!(op, RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. }) {
-                    self.commits.listed.list.range = None;
-                    self.commits.listed.list.select(0, len, height);
-                }
-            }
-            Err(RebaseFailure::Conflicts { operation, .. }) => {
-                let abort = operation.map(|operation| {
-                    (
-                        format!("Abort {}", wording::operation_name(operation)),
-                        Some('a'),
-                        Chosen::Step(operation, OperationStep::Abort),
-                    )
-                });
-                let view = ("View conflicts".to_owned(), None, Chosen::ViewConflicts);
-                // The one for an earlier stop is out of date.
-                self.popups.close_if(is_conflicts_menu);
-                self.open_menu(CONFLICTS, std::iter::once(view).chain(abort));
-            }
-            Err(RebaseFailure::StepFailed { error, .. }) => {
-                self.alert(error);
-                self.reopen_message(op);
-            }
-            // Seen to above.
-            Err(RebaseFailure::WouldLose(_) | RebaseFailure::NotPutBack(_)) => {}
-            Err(RebaseFailure::Failed(error)) => {
-                self.alert(error);
-                self.reopen_message(op);
-            }
         }
         vec![]
     }
@@ -3945,96 +3793,6 @@ impl App {
         effects
     }
 
-    fn open_fixup_menu(&mut self) {
-        if let Some(commit) = self.selected_commit() {
-            let hash = commit.hash.clone();
-            self.open_menu(
-                "Create fixup commit",
-                vec![
-                    (
-                        "fixup! commit",
-                        Some('f'),
-                        Chosen::Do(Task::Commit(Commit::Fixup(hash.clone()))),
-                    ),
-                    (
-                        "amend! commit with changes",
-                        Some('a'),
-                        Chosen::Do(Task::Commit(Commit::AmendOf(hash.clone()))),
-                    ),
-                    (
-                        "amend! commit without changes (pure reword)",
-                        Some('r'),
-                        Chosen::EditMessage {
-                            hash,
-                            then: MessageFor::Amend {
-                                with_changes: false,
-                            },
-                        },
-                    ),
-                ],
-            );
-        }
-    }
-
-    fn quick_start_rebase(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.commit_rules().rebase() {
-            return self.refuse(refused);
-        }
-        let Some(refused) = self.commit_rules().rebase_branch() else {
-            return self.start_rebase(RebaseOp::EditBranch);
-        };
-        let edit = &self.config.keybinding.universal.edit;
-        let edit_key = edit.first().map(ToString::to_string).unwrap_or_default();
-        self.refuse(format!(
-            "{refused} You can start an interactive rebase from a specific commit by selecting \
-             the commit and pressing `{edit_key}`."
-        ))
-    }
-
-    fn confirm_undo(&mut self, redo: bool) -> Vec<Effect> {
-        if let Some(refused) = self.commit_rules().undo(redo) {
-            return self.refuse(refused);
-        }
-        let planned = if redo {
-            undo::redo(&self.reflog.items)
-        } else {
-            undo::undo(&self.reflog.items)
-        };
-        if let Some(step) = planned {
-            let prompt = match &step {
-                undo::Step::SoftReset(to) => {
-                    format!(
-                        "Are you sure you want to soft reset to '{}'?",
-                        short_hash(to)
-                    )
-                }
-                undo::Step::HardReset(to) => format!(
-                    "Are you sure you want to hard reset to '{}'? An auto-stash will be \
-                     performed if necessary.",
-                    short_hash(to)
-                ),
-                undo::Step::ResetBack(to) => format!(
-                    "Are you sure you want to reset to '{}'? Uncommitted changes are kept.",
-                    short_hash(to)
-                ),
-                undo::Step::Checkout(to) => format!(
-                    "Are you sure you want to checkout '{to}'? An auto-stash will be \
-                     performed if necessary."
-                ),
-            };
-            self.confirm(
-                if redo { "Redo" } else { "Undo" },
-                prompt,
-                Confirmed::Undo {
-                    step,
-                    redo,
-                    head: self.head_commit(),
-                },
-            );
-        }
-        vec![]
-    }
-
     fn act_on_stash(&mut self, action: Action) -> Vec<Effect> {
         let (Some(index), Some(StashEntry(entry))) =
             (self.stash.selected_index(), self.stash.selected())
@@ -4502,68 +4260,6 @@ impl App {
         }
     }
 
-    /// Acts on the selected commits as lazygit's commits panel does: while rebasing, by giving
-    /// their todos the action's command, and otherwise by starting an interactive rebase that
-    /// does.
-    fn rebase_commit(&mut self, action: Action) -> Vec<Effect> {
-        let range = self.commits.listed.list.selected_range();
-        let command = rebase_command(action);
-        let edit = |flag: &str| self.commit_rules().edit_op(&range, command, flag);
-        let op = match edit("") {
-            Ok(op) => op,
-            Err(refused) => return self.refuse(refused),
-        };
-        let commits = self
-            .commits
-            .listed
-            .items
-            .get(range.clone())
-            .unwrap_or_default();
-        let (title, prompt) = match (&op, command, commits) {
-            (_, _, []) => return vec![],
-            (RebaseOp::DeleteUpdateRefs { .. }, ..) => (
-                "Drop commit",
-                "Are you sure you want to delete the selected update-ref todo(s)? This \
-                 is irreversible except by aborting the rebase.",
-            ),
-            (RebaseOp::ChangeTodos(_), ..) => return self.start_rebase(op),
-            (_, TodoCommand::Squash, _) => (
-                "Squash",
-                "Are you sure you want to squash the selected commit(s) into the commit below?",
-            ),
-            (_, TodoCommand::Fixup, _) => {
-                let with_message = match edit("-C") {
-                    Ok(op) => Chosen::Do(Task::Rebase(op)),
-                    Err(refused) => Chosen::Refused(refused.into()),
-                };
-                self.open_menu(
-                    "Fixup",
-                    vec![
-                        ("Fixup", Some('f'), Chosen::Do(Task::Rebase(op))),
-                        (
-                            "Fixup and use this commit's message",
-                            Some('c'),
-                            with_message,
-                        ),
-                    ],
-                );
-                return vec![];
-            }
-            (_, TodoCommand::Drop, [merge]) if merge.is_merge() => (
-                "Drop commit",
-                "Are you sure you want to drop the selected merge commit? Note that it will also \
-                 drop all the commits that were merged in by it.",
-            ),
-            (_, TodoCommand::Drop, _) => (
-                "Drop commit",
-                "Are you sure you want to drop the selected commit(s)?",
-            ),
-            _ => return self.start_rebase(op),
-        };
-        self.confirm(title, prompt, Confirmed::Do(Task::Rebase(op)));
-        vec![]
-    }
-
     /// Says why the action can't be done.
     fn refuse(&mut self, why: impl Into<String>) -> Vec<Effect> {
         self.notice = Some(why.into());
@@ -4772,58 +4468,6 @@ impl App {
     /// Whether the last refresh found conflicted files.
     fn has_conflicts(&self) -> bool {
         self.files.files().iter().any(File::has_merge_conflicts)
-    }
-
-    /// Offers to continue `operation`, whose conflicts are all resolved.
-    fn offer_to_continue(&mut self, operation: Operation) {
-        self.open(Popup::Confirm {
-            title: "Continue".into(),
-            prompt: self.aborted_merge.as_deref().map_or_else(
-                || {
-                    format!(
-                        "All merge conflicts resolved. Continue {}?",
-                        wording::operation_name(operation)
-                    )
-                },
-                without_merge_prompt,
-            ),
-            offset: 0,
-            then: Confirmed::ContinueAfterConflicts(operation),
-        });
-    }
-
-    /// Marks what the marked base was amended to, or finds whether it is still in the branch where
-    /// it isn't among the commits, which may not all be loaded.
-    fn follow_marked_base(&mut self) -> Option<Effect> {
-        let marked = self.marked_base.as_ref()?;
-        match amended::marked_base(
-            &self.commits.listed.items,
-            &self.reflog.items,
-            self.operation,
-            marked,
-        ) {
-            MarkedBase::Stays => None,
-            MarkedBase::Became(hash) => {
-                self.marked_base = Some(hash);
-                None
-            }
-            MarkedBase::NotListed => Some(Effect::Core(Command::CheckMarkedBase(marked.clone()))),
-        }
-    }
-
-    /// Reads the files of what the commit whose files are shown was amended to, if it is no longer
-    /// among the commits, or of what it was before, if that was undone. It is followed only on the
-    /// same branch, as discarding changes the one shown.
-    fn follow_amended_commit(&mut self) -> Option<Effect> {
-        let shown = self.commit_files.as_ref()?;
-        let branch = self.branch_worked_on();
-        let is_followed = shown.can_rebase && branch.is_some() && branch == shown.branch.as_deref();
-        let becomes =
-            amended::version_among(&self.commits.listed.items, &self.reflog.items, &shown.hash)
-                .filter(|hash| is_followed && *hash != shown.hash);
-        let shown = self.commit_files.as_mut()?;
-        shown.becomes.clone_from(&becomes);
-        Some(self.load_files(becomes?, FilesFor::Reload))
     }
 
     /// Shows the files of commit `hash`, which the one whose files are shown has become, unless
@@ -5304,178 +4948,11 @@ impl App {
         })
     }
 
-    /// Continues `operation`, staging `stage` first.
-    fn continue_operation(&mut self, operation: Operation, stage: Vec<BString>) -> Vec<Effect> {
-        if stage.is_empty() {
-            self.start_rebase(RebaseOp::Step(operation, OperationStep::Continue))
-        } else {
-            self.start_rebase(RebaseOp::StageAndContinue { operation, stage })
-        }
-    }
-
-    /// lazygit's reword: the selected commit's message to edit in the commit message popup, or
-    /// in git's editor.
-    fn reword(&mut self, in_editor: bool) -> Vec<Effect> {
-        let Some(commit) = self
-            .commits
-            .listed
-            .items
-            .get(self.commits.listed.list.selected)
-        else {
-            return vec![];
-        };
-        let hash = commit.hash.clone();
-        if !in_editor {
-            return vec![self.load_message(hash, MessageFor::Reword)];
-        }
-        if self.config.gui.skip_reword_in_editor_warning {
-            return self.start_rebase(RebaseOp::RewordInEditor(hash));
-        }
-        self.confirm(
-            "Reword in editor",
-            "Are you sure you want to reword this commit in your editor?",
-            Confirmed::Do(Task::Rebase(RebaseOp::RewordInEditor(hash))),
-        );
-        vec![]
-    }
-
-    /// Moves the selected commits past the one below or above them, as lazygit's `moveDown` and
-    /// `moveUp` do: mid-rebase by moving their todos, otherwise by rebasing.
-    fn move_commit(&mut self, down: bool) -> Vec<Effect> {
-        let range = self.commits.listed.list.selected_range();
-        if let Some(refused) = self.commit_rules().move_past(&range, down) {
-            return self.refuse(refused);
-        }
-        let stack = self.update_ref_branches();
-        let Some(destination) = Destination::next(&stack, *range.start(), *range.end(), down)
-        else {
-            return vec![];
-        };
-        self.move_commits_to(&range, destination, &stack)
-    }
-
-    /// Moves the commits at `range` to `destination`, among the branches of the `stack`.
-    fn move_commits_to(
-        &mut self,
-        range: &RangeInclusive<usize>,
-        destination: Destination,
-        stack: &[Vec<String>],
-    ) -> Vec<Effect> {
-        match self.commit_rules().move_op(range, destination, stack) {
-            Ok(op) => self.start_rebase(op),
-            Err(refused) => self.refuse(refused),
-        }
-    }
-
-    /// The branch that is checked out, or being rebased.
-    fn branch_worked_on(&self) -> Option<&str> {
-        self.current_branch().or(self.rebased_branch.as_deref())
-    }
-
     fn current_branch(&self) -> Option<&str> {
         match &self.head {
             Some(Head::Branch(name)) => Some(name),
             _ => None,
         }
-    }
-
-    /// The branches of the stack below the checked-out one at each commit, which a rebase moves:
-    /// none unless `rebase.updateRefs` is set, nor while something is under way.
-    pub fn update_ref_branches(&self) -> Vec<Vec<String>> {
-        if !self.updates_refs || self.operation.is_some() {
-            return Vec::new();
-        }
-        poorgit_git::update_ref_branches(
-            &self.commits.listed.items,
-            &self.branches.items,
-            self.current_branch(),
-            &self.config.git.main_branches,
-            &self.worktrees.items,
-        )
-    }
-
-    /// lazygit's set-fixup-message menu, for a fixup todo of the rebase under way.
-    fn set_fixup_message(&mut self) -> Vec<Effect> {
-        let selected = self.commits.listed.list.selected;
-        if let Some(refused) = self.commit_rules().set_fixup_message(selected) {
-            return self.refuse(refused);
-        }
-        let Some(commit) = self.commits.listed.selected() else {
-            return vec![];
-        };
-        let fixup = |flag: &str| {
-            Chosen::Do(Task::Rebase(RebaseOp::ChangeTodos(vec![TodoChange {
-                hash: commit.hash.clone(),
-                command: TodoCommand::Fixup,
-                flag: flag.to_owned(),
-            }])))
-        };
-        let items = vec![
-            (
-                "Fixup and discard this commit's message",
-                Some('f'),
-                fixup(""),
-            ),
-            (
-                "Fixup and use this commit's message",
-                Some('c'),
-                fixup("-C"),
-            ),
-        ];
-        self.open_menu("Set fixup message", items);
-        vec![]
-    }
-
-    /// lazygit's apply-fixup-commits menu: melding the `fixup!` commits of the current branch,
-    /// or above the selected commit, into theirs.
-    fn squash_above(&mut self) -> Vec<Effect> {
-        if let Some(refused) = self.commit_rules().rebase() {
-            return self.refuse(refused);
-        }
-        let Some(selected) = self.selected_commit() else {
-            return vec![];
-        };
-        let above_selected = Chosen::Do(Task::Rebase(RebaseOp::Autosquash(FixupsOf::Above(
-            selected.hash.clone(),
-        ))));
-        let in_branch = match self.commit_rules().squash_branch() {
-            Some(refused) => Chosen::Refused(refused.into()),
-            None => Chosen::Do(Task::Rebase(RebaseOp::Autosquash(FixupsOf::Branch))),
-        };
-        self.open_menu(
-            "Apply fixup commits",
-            vec![
-                ("In current branch", Some('b'), in_branch),
-                ("Above the selected commit", Some('a'), above_selected),
-            ],
-        );
-        vec![]
-    }
-
-    fn commit_rules(&self) -> CommitRules<'_> {
-        CommitRules {
-            commits: &self.commits.listed.items,
-            operation: self.operation,
-        }
-    }
-
-    fn head_commit(&self) -> Option<String> {
-        self.commit_rules().head().map(|commit| commit.hash.clone())
-    }
-
-    fn start_rebase(&mut self, op: RebaseOp) -> Vec<Effect> {
-        self.start_losing_rebase(op, Vec::new(), self.head_commit())
-    }
-
-    /// Starts `op`, planned on the commit `head`, which asks first if it would lose more than is
-    /// `accepted`.
-    fn start_losing_rebase(
-        &mut self,
-        op: RebaseOp,
-        accepted: Vec<DiscardLoss>,
-        head: Option<String>,
-    ) -> Vec<Effect> {
-        self.send_change(Change::Rebase { op, accepted, head })
     }
 
     /// lazygit's tag prompt: the commit message panel naming a tag of `at`, or of `HEAD`.
@@ -5494,113 +4971,6 @@ impl App {
     /// Does `op`, which asks first if it would lose more than is `accepted`.
     fn change_stash_losing(&mut self, op: StashOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
         self.send_change(Change::Stash { op, accepted })
-    }
-
-    /// The mode under way, or the one to reset first, as lazygit's `GetActiveMode`.
-    pub fn mode(&self) -> Option<Mode> {
-        if self.marked_base.is_some() {
-            Some(Mode::MarkedBase)
-        } else {
-            (!self.copied.shown().is_empty()).then_some(Mode::Copied)
-        }
-    }
-
-    fn reset_mode(&mut self) {
-        match self.mode() {
-            Some(Mode::MarkedBase) => self.marked_base = None,
-            Some(Mode::Copied) => self.copied = Copied::default(),
-            None => {}
-        }
-    }
-
-    /// lazygit's `CopyRange`: copies the selected commits, or uncopies them if all are copied,
-    /// starting afresh when copying from another list, or once the last copied were pasted.
-    fn copy_commits(&mut self) {
-        let from = self.view(self.focused);
-        fn commits(listed: &Listed<GitCommit>) -> (Vec<&String>, Vec<&String>) {
-            let hashes: Vec<&String> = listed.items.iter().map(|commit| &commit.hash).collect();
-            let selected = hashes.get(listed.list.selected_range());
-            (hashes.clone(), selected.unwrap_or_default().to_vec())
-        }
-        let (hashes, selected) = match (from, &self.branch_commits) {
-            (View::Reflog, _) => (
-                self.reflog.items.iter().map(|entry| &entry.hash).collect(),
-                self.reflog
-                    .selected()
-                    .map(|entry| &entry.hash)
-                    .into_iter()
-                    .collect(),
-            ),
-            (View::BranchCommits, Some(branch_commits)) => commits(&branch_commits.commits.listed),
-            _ => commits(&self.commits.listed),
-        };
-        if self.copied.from != Some(from) || self.copied.pasted {
-            self.copied = Copied {
-                from: Some(from),
-                ..Copied::default()
-            };
-        }
-        let mut copied: HashSet<&String> = self.copied.hashes.iter().collect();
-        if selected.iter().all(|hash| copied.contains(hash)) {
-            for hash in &selected {
-                copied.remove(hash);
-            }
-        } else {
-            copied.extend(selected);
-        }
-        // In the list's order, newest first, as they are picked in reverse.
-        let mut in_order = Vec::new();
-        for hash in hashes {
-            if copied.remove(hash) {
-                in_order.push(hash.clone());
-            }
-        }
-        self.copied.hashes = in_order;
-    }
-
-    /// lazygit's paste: cherry-picks the copied commits onto the checked-out branch, once
-    /// confirmed, stashing the changes in the working tree around it.
-    fn paste_commits(&mut self) {
-        if self.copied.hashes.is_empty() {
-            self.notice = Some("No copied commits".into());
-            return;
-        }
-        self.confirm(
-            "Cherry-pick",
-            format!(
-                "Are you sure you want to cherry-pick the {} copied commit(s) onto this branch?",
-                self.copied.hashes.len()
-            ),
-            Confirmed::Do(Task::Rebase(RebaseOp::CherryPick(
-                self.copied.hashes.iter().rev().cloned().collect(),
-            ))),
-        );
-    }
-
-    /// lazygit's revert of the selected commits, once confirmed, stashing the changes in the
-    /// working tree around it.
-    fn revert_commits(&mut self) {
-        let range = self.commits.listed.list.selected_range();
-        if let Some(refused) = self.commit_rules().revert(&range) {
-            self.notice = Some(refused.into());
-            return;
-        }
-        let Some(commits) = self.commits.listed.items.get(range) else {
-            return;
-        };
-        let prompt = match commits {
-            [commit] => format!(
-                "Are you sure you want to revert {}?",
-                short_hash(&commit.hash)
-            ),
-            _ => "Are you sure you want to revert the selected commits?".to_owned(),
-        };
-        let hashes = commits.iter().map(|commit| commit.hash.clone()).collect();
-        self.confirm(
-            "Revert commit",
-            prompt,
-            Confirmed::Do(Task::Rebase(RebaseOp::Revert(hashes))),
-        );
     }
 
     /// lazygit's `viewCommits`: loads the selected branch's or tag's commits, to show in place of
@@ -5728,48 +5098,6 @@ impl App {
             submodules: &self.submodules.items,
             worktrees: &self.worktrees.items,
         }
-    }
-
-    /// lazygit's amend attribute menu for the selected commits: resetting or setting their
-    /// author, or adding a co-author, `HEAD` alone by amending it, the rest by a rebase that stops
-    /// at each in turn, as its `GenericAmend`.
-    fn amend_attribute(&mut self) -> Vec<Effect> {
-        let range = self.commits.listed.list.selected_range();
-        if let Some(refused) = self.commit_rules().amend_attribute(&range) {
-            return self.refuse(refused);
-        }
-        let Some(commits) = self.commits.listed.items.get(range) else {
-            return vec![];
-        };
-        let oldest_first = commits.iter().rev();
-        let hashes: Vec<String> = oldest_first.map(|commit| commit.hash.clone()).collect();
-        let keys = &self.config.keybinding.amend_attribute;
-        let prompt = |co_author: bool| Chosen::Prompt {
-            title: if co_author {
-                "Add co-author (must look like 'Name <Email>')"
-            } else {
-                "Set author (must look like 'Name <Email>')"
-            }
-            .into(),
-            then: Prompted::Author {
-                co_author,
-                hashes: hashes.clone(),
-            },
-        };
-        let items = [
-            (
-                "Reset author",
-                menu_key(&keys.reset_author),
-                Chosen::Do(Task::Rebase(RebaseOp::AmendAttribute {
-                    hashes: hashes.clone(),
-                    attribute: AuthorChange::Reset,
-                })),
-            ),
-            ("Set author", menu_key(&keys.set_author), prompt(false)),
-            ("Add co-author", menu_key(&keys.add_co_author), prompt(true)),
-        ];
-        self.open_menu("Amend commit attribute", items);
-        vec![]
     }
 
     /// The selected file, if it has merge conflicts.
@@ -6136,64 +5464,6 @@ impl App {
         }
         let names = branches.iter().map(|branch| branch.name.clone()).collect();
         Some(self.sync(SyncOp::FastForward(names)))
-    }
-
-    fn stage_all_then(&mut self, commit: Commit) -> Vec<Effect> {
-        self.commit_once_staged = Some(commit);
-        self.send_change(Change::StageAll)
-    }
-
-    /// Commits as `commit` says, as lazygit's `WithEnsureCommittableFiles` does: with nothing
-    /// staged, it stages everything first, asking unless `gui.skipNoStagedFilesWarning`.
-    fn commit(&mut self, commit: Commit) -> Vec<Effect> {
-        let files = self.files.files();
-        if files.is_empty() {
-            return self.refuse("No files staged");
-        }
-        if files.iter().any(File::has_staged_changes) {
-            return self.start_commit(commit);
-        }
-        if self.config.gui.skip_no_staged_files_warning {
-            return self.stage_all_then(commit);
-        }
-        self.confirm(
-            "No files staged",
-            "You have not staged any files. Commit all files?",
-            Confirmed::StageAllThen(commit),
-        );
-        vec![]
-    }
-
-    /// Commits the staged changes as `commit` says.
-    fn start_commit(&mut self, commit: Commit) -> Vec<Effect> {
-        match commit {
-            Commit::Message { skip_hooks } => {
-                let (summary, description) = match &self.preserved_message {
-                    (summary, description) if !summary.is_empty() || !description.is_empty() => {
-                        (summary.clone(), description.clone())
-                    }
-                    _ if skip_hooks => (self.config.git.skip_hook_prefix.clone(), String::new()),
-                    _ => (String::new(), String::new()),
-                };
-                self.open(Popup::CommitMessage(CommitMessage::new(
-                    &summary,
-                    &description,
-                    Purpose::Commit { skip_hooks },
-                )));
-                vec![]
-            }
-            Commit::Amend => self.send_change(Change::Commit(CommitOp::Amend)),
-            Commit::InEditor => {
-                // What is written in the editor can't be told apart from what was preserved.
-                self.preserved_message = (String::new(), String::new());
-                self.send_change(Change::Commit(CommitOp::InEditor))
-            }
-            Commit::AmendTo(hash) => self.start_rebase(RebaseOp::AmendTo(hash)),
-            Commit::Fixup(hash) => self.start_rebase(RebaseOp::CreateFixup(hash)),
-            Commit::AmendOf(hash) => {
-                vec![self.load_message(hash, MessageFor::Amend { with_changes: true })]
-            }
-        }
     }
 
     /// Focuses `pane` and starts its selection, switching the renderer to
@@ -6953,24 +6223,6 @@ impl App {
         effects
     }
 
-    /// Reads the rest of the commits that `view` lists, if there may be more, once `row` is near
-    /// the last one read, as lazygit does.
-    fn load_all_commits(&mut self, view: View, row: usize) -> Option<Effect> {
-        let commits = match view {
-            View::Commits => &mut self.commits,
-            View::BranchCommits => &mut self.branch_commits.as_mut()?.commits,
-            _ => return None,
-        };
-        let len = commits.listed.len();
-        let near_end = |limit: &mut usize| len >= *limit && row + LOAD_ALL_COMMITS_MARGIN > *limit;
-        commits.limit.take_if(near_end)?;
-        commits.listed.start_reading();
-        match view {
-            View::Commits => Some(Effect::Core(Command::LoadAllCommits)),
-            _ => self.branch_commits.as_ref().map(BranchCommits::reload),
-        }
-    }
-
     /// Gives the focus back to the side panel, and the renderer back to the one being browsed
     /// with if focusing the main pane switched it.
     fn leave_main(&mut self) -> Vec<Effect> {
@@ -7149,21 +6401,6 @@ impl App {
         }
     }
 
-    /// Those of `commits` that are the head of a branch of the stack below `branch`.
-    fn stack_branch_heads_in(
-        &self,
-        commits: &[GitCommit],
-        branch: Option<&str>,
-    ) -> HashSet<String> {
-        poorgit_git::stack_branch_heads(
-            commits,
-            &self.branches.items,
-            branch,
-            &self.config.git.main_branches,
-            self.updates_refs,
-        )
-    }
-
     /// Keeps `panel`'s selection and view within its list.
     fn clamp_list(&mut self, panel: Panel) {
         let (len, height) = (self.list_len(panel), self.panel_height(panel));
@@ -7251,280 +6488,6 @@ impl App {
         } else {
             Some(self.renderer)
         }
-    }
-
-    /// Starts dragging the selected commits from the pressed `row`, as the fork's
-    /// `handleCommitDragPress`: only on the selection of the focused commits, and only of commits
-    /// that can move, so that any other press is a click.
-    fn start_commit_drag(&mut self, row: usize) -> bool {
-        let range = self.commits.listed.list.selected_range();
-        let (start, end) = (*range.start(), *range.end());
-        let Some(commits) = self.commits.listed.items.get(range.clone()) else {
-            return false;
-        };
-        let movable = if self.operation.is_some() {
-            self.commit_rules().move_commits(&range).is_none()
-        } else {
-            commits.iter().all(|commit| !commit.hash.is_empty())
-        };
-        if self.focused != Panel::Commits
-            || self.main_focused
-            || self.view(Panel::Commits) != View::Commits
-            || !range.contains(&row)
-            || !movable
-        {
-            return false;
-        }
-        let (min, max) = self.drag_bounds(start, end);
-        self.commit_drag = Some(CommitDrag {
-            pressed: row,
-            start,
-            end,
-            dragged: commits.iter().map(DraggedCommit::of).collect(),
-            min,
-            max,
-            destination: None,
-            moved: false,
-            left_pressed_row: false,
-            autoscroll: Autoscroll::default(),
-        });
-        true
-    }
-
-    /// The highest and lowest places the commits from `start` to `end` can be dropped: anywhere,
-    /// or mid-rebase among the todos around them, as the fork's `commitDragInsertionBounds`.
-    fn drag_bounds(&self, start: usize, end: usize) -> (Destination, Destination) {
-        let items = &self.commits.listed.items;
-        let at = |index| Destination {
-            index,
-            refs_above: 0,
-        };
-        if self.operation.is_none() {
-            return (at(0), at(items.len()));
-        }
-        let movable = |index: &usize| rules::is_movable_todo(&items[*index]);
-        let min = (0..start).rev().take_while(movable).last().unwrap_or(start);
-        let max = (end + 1..items.len())
-            .take_while(movable)
-            .last()
-            .map_or(end + 1, |last| last + 1);
-        (at(min), at(max))
-    }
-
-    /// The rows of the commits `panel` lists while there are others among them, which there are
-    /// while commits are dragged, and in a divergence.
-    pub fn commit_rows(&self, panel: Panel) -> Option<Vec<CommitRow>> {
-        match self.view(panel) {
-            View::Commits => self
-                .commit_drag
-                .as_ref()
-                .map(|drag| self.rows_while_dragging(drag)),
-            View::BranchCommits => {
-                let branch_commits = self.branch_commits.as_ref()?;
-                let local_from = branch_commits.local_from?;
-                let mut rows: Vec<CommitRow> = (0..branch_commits.commits.listed.items.len())
-                    .map(CommitRow::Commit)
-                    .collect();
-                let headings = [(local_from, "Local"), (0, "Remote")];
-                for (index, name) in headings {
-                    rows.insert(index, CommitRow::Heading { index, name });
-                }
-                Some(rows)
-            }
-            _ => None,
-        }
-    }
-
-    /// The commits, and once the pointer has left the row pressed, a row above each commit for
-    /// each of the stack's branches at it, to drop between, with the row the commits would be
-    /// dropped at, as the fork's `updateRefRows` and `addCommitDropIndicator`.
-    fn rows_while_dragging(&self, drag: &CommitDrag) -> Vec<CommitRow> {
-        let stack = if drag.left_pressed_row {
-            self.update_ref_branches()
-        } else {
-            Vec::new()
-        };
-        let len = self.commits.listed.items.len();
-        let mut rows = Vec::new();
-        for index in 0..=len {
-            let branches = refs_at(&stack, index).len();
-            for row in 0..=branches {
-                if drag.destination
-                    == Some(Destination {
-                        index,
-                        refs_above: row,
-                    })
-                {
-                    rows.push(CommitRow::Drop(index));
-                }
-                if row < branches {
-                    rows.push(CommitRow::Branch { index, row });
-                }
-            }
-            if index < len {
-                rows.push(CommitRow::Commit(index));
-            }
-        }
-        rows
-    }
-
-    /// Where the commits of `drag` go if dropped with the pointer `pointer` rows below the
-    /// commits panel's top, as the fork's `commitDragDestination`: above the row pointed at if
-    /// it is above them, below it if below, `None` where they would stay where they are.
-    fn drag_destination(&self, drag: &CommitDrag, pointer: isize) -> Option<Destination> {
-        let stack = self.update_ref_branches();
-        let rows = self.rows_while_dragging(drag);
-        let first = first_row_shown(&rows, self.commits.listed.list.offset);
-        let row = usize::try_from(isize::try_from(first).unwrap_or(isize::MAX) + pointer).ok();
-        // A drop row counts as the row below it.
-        let pointed = row.map(|row| {
-            rows.get(row..)
-                .unwrap_or_default()
-                .iter()
-                .find_map(|row| match *row {
-                    CommitRow::Commit(index) => Some((index, None)),
-                    CommitRow::Branch { index, row } => Some((index, Some(row))),
-                    CommitRow::Drop(_) | CommitRow::Heading { .. } => None,
-                })
-        });
-        let destination = match pointed {
-            None => drag.min,
-            Some(None) => drag.max,
-            Some(Some((index, branch)))
-                if index < drag.start || (index == drag.start && branch.is_some()) =>
-            {
-                match branch {
-                    Some(row) => Destination {
-                        index,
-                        refs_above: row,
-                    },
-                    None => Destination::below_refs(&stack, index),
-                }
-            }
-            Some(Some((index, branch))) if index > drag.end => match branch {
-                Some(row) => Destination {
-                    index,
-                    refs_above: row + 1,
-                },
-                None => Destination {
-                    index: index + 1,
-                    refs_above: 0,
-                },
-            },
-            Some(Some(_)) => return None,
-        };
-        let destination = if destination.is_above(drag.min) {
-            drag.min
-        } else if drag.max.is_above(destination) {
-            drag.max
-        } else {
-            destination
-        };
-        (!destination.leaves_in_place(&stack, drag.start, drag.end)).then_some(destination)
-    }
-
-    /// Follows the pointer with the dragged commits, as the fork's `handleCommitDrag`, scrolling
-    /// once it is held at the panel's edge.
-    fn drag_commits(&mut self, position: Position) -> Vec<Effect> {
-        let Some(mut drag) = self.commit_drag.take() else {
-            return vec![];
-        };
-        let inner = layout::inner(self.areas().panel(Panel::Commits));
-        let pointer = isize::from(i16::try_from(position.y).unwrap_or(i16::MAX))
-            - isize::from(i16::try_from(inner.y).unwrap_or(i16::MAX));
-        let pressed = isize::try_from(drag.pressed).unwrap_or(isize::MAX)
-            - isize::try_from(self.commits.listed.list.offset).unwrap_or(0);
-        drag.moved = true;
-        drag.left_pressed_row |= pointer != pressed;
-        drag.destination = self.drag_destination(&drag, pointer);
-        let edges = (drag.min, drag.max, drag.destination);
-        let tick = drag
-            .autoscroll
-            .update(pointer, usize::from(inner.height), |direction| {
-                can_scroll_drag(edges, direction)
-            });
-        self.commit_drag = Some(drag);
-        tick.map(Effect::Autoscroll).into_iter().collect()
-    }
-
-    /// Scrolls the commits panel a row for the drag's autoscroll tick `generation`, as the fork's
-    /// `handleCommitDragAutoscroll`, until there is nowhere further to drop them that way.
-    fn autoscroll_drag(&mut self, generation: u64) -> Vec<Effect> {
-        let Some(mut drag) = self.commit_drag.take() else {
-            return vec![];
-        };
-        let mut effects = Vec::new();
-        if let Some(direction) = drag.autoscroll.direction(generation) {
-            let (len, height) = (
-                self.commits.listed.items.len(),
-                self.panel_height(Panel::Commits),
-            );
-            let before = self.commits.listed.list.offset;
-            if drag.can_scroll(direction) {
-                self.commits.listed.list.scroll(direction, len, height);
-            }
-            if self.commits.listed.list.offset == before {
-                drag.autoscroll.cancel();
-            } else {
-                drag.destination = self.drag_destination(&drag, drag.autoscroll.pointer());
-                if drag.can_scroll(direction) {
-                    effects.push(Effect::Autoscroll(drag.autoscroll.next()));
-                } else {
-                    drag.autoscroll.cancel();
-                }
-            }
-        }
-        self.commit_drag = Some(drag);
-        effects
-    }
-
-    /// Moves the dragged commits where they are dropped, as the fork's
-    /// `handleCommitDragRelease`, finding them again in case a refresh moved them; released
-    /// without moving, the commit pressed is selected, as a click would.
-    fn drop_commits(&mut self) -> Vec<Effect> {
-        let Some(drag) = self.commit_drag.take() else {
-            return vec![];
-        };
-        let (len, height) = (
-            self.commits.listed.items.len(),
-            self.panel_height(Panel::Commits),
-        );
-        if !drag.moved {
-            self.commits.listed.list.range = None;
-            self.commits.listed.list.select(drag.pressed, len, height);
-            return self.show_selected_diff();
-        }
-        let Some(destination) = drag.destination else {
-            return vec![];
-        };
-        // Where they are found only once, together, as they were dragged; else nothing is guessed.
-        let mut found = (0..len).filter(|&start| {
-            self.commits
-                .listed
-                .items
-                .get(start..start + drag.dragged.len())
-                .is_some_and(|commits| {
-                    commits
-                        .iter()
-                        .zip(&drag.dragged)
-                        .all(|(commit, dragged)| DraggedCommit::of(commit) == *dragged)
-                })
-        });
-        let (Some(start), None) = (found.next(), found.next()) else {
-            return vec![];
-        };
-        let end = start + drag.dragged.len() - 1;
-        let moved = isize::try_from(start).unwrap_or(isize::MAX)
-            - isize::try_from(drag.start).unwrap_or(isize::MAX);
-        if moved != 0 {
-            self.commits.listed.list.shift(moved, len, height);
-        }
-        let destination = Destination {
-            index: destination.index.saturating_add_signed(moved),
-            ..destination
-        };
-        let stack = self.update_ref_branches();
-        self.move_commits_to(&(start..=end), destination, &stack)
     }
 
     /// Scrolls `pane` to the diff of the file a diffstat entry names, once the rendering is
@@ -7887,49 +6850,6 @@ impl App {
         effects
     }
 
-    /// Renders the selected commit's stat and patch in the main pane, or the diff of the
-    /// selected one of its files.
-    fn show_selected_commit(&mut self) -> Vec<Effect> {
-        let renderer = self.rendering_renderer();
-        let shown = match (self.view(self.focused), &self.commit_files) {
-            (View::Reflog, _) => self.reflog.selected().map(|entry| {
-                let source = Source::Commit(entry.hash.clone());
-                (BString::default(), Vec::new(), source)
-            }),
-            (View::CommitFiles, Some(commit_files)) => commit_files
-                .files
-                .rows()
-                .get(commit_files.list.selected)
-                .map(|row| {
-                    (
-                        row.node.path().to_owned(),
-                        commit_files.files.diff_paths(row.node),
-                        Source::CommitFile {
-                            hash: commit_files.hash.clone(),
-                            parent: commit_files.parent.clone(),
-                        },
-                    )
-                }),
-            (View::BranchCommits, _) => self.branch_commits.as_ref().and_then(|branch_commits| {
-                commit_range(&branch_commits.commits.listed)
-                    .filter(|_| !branch_commits.selects_both_sides())
-                    .or_else(|| {
-                        let commit = branch_commits.commits.listed.selected()?;
-                        Some(Source::Commit(commit.hash.clone()))
-                    })
-                    .map(|source| (BString::default(), Vec::new(), source))
-            }),
-            _ => self
-                .selected_commit_range()
-                .or_else(|| {
-                    self.selected_commit()
-                        .map(|commit| Source::Commit(commit.hash.clone()))
-                })
-                .map(|source| (BString::default(), Vec::new(), source)),
-        };
-        self.show_in_main(shown, renderer)
-    }
-
     /// Shows the changes to generated files in the diff between commits that the main pane has, or
     /// leaves them out again.
     fn toggle_generated(&mut self) -> Vec<Effect> {
@@ -7943,10 +6863,6 @@ impl App {
         self.generated_shown =
             Some(range).filter(|range| self.generated_shown.as_ref() != Some(range));
         self.show_selected_diff()
-    }
-
-    fn selected_commit_range(&self) -> Option<Source> {
-        commit_range(&self.commits.listed)
     }
 
     /// The Nerd Font icons to show, as `gui.nerdFontsVersion` has it.
@@ -7965,23 +6881,6 @@ impl App {
     /// The icons for files, unless `gui.showFileIcons` turns them off.
     pub fn file_icons(&self) -> Option<Icons> {
         self.icons().filter(|_| self.config.gui.show_file_icons)
-    }
-
-    /// How the commits panel draws its lines.
-    pub fn commit_line_options(&self) -> commits::LineOptions<'_> {
-        commits::LineOptions {
-            copied: self.copied.shown(),
-            marked_base: self
-                .marked_base
-                .as_ref()
-                .and_then(|hash| self.position_of(hash)),
-            local_from: None,
-            theme: &self.theme,
-            background: self.background,
-            parse_emoji: self.config.git.parse_emoji,
-            hash_length: self.config.gui.commit_hash_length,
-            icons: self.icons(),
-        }
     }
 
     /// The command that gives the session the diff's context and whitespace settings, for the
@@ -8006,35 +6905,6 @@ impl App {
             "{what} is not possible with a diff context size of 0. Increase the context using \
              '{increase}'."
         ))
-    }
-
-    /// The selected commit, unless it is an update-ref or exec todo, which has none.
-    fn selected_commit(&self) -> Option<&GitCommit> {
-        self.commits
-            .listed
-            .selected()
-            .filter(|commit| !commit.hash.is_empty())
-    }
-
-    /// The hash of the commit, reflog entry or stash entry `view` has selected, whose files it
-    /// can open.
-    fn selected_hash(&self, view: View) -> Option<&str> {
-        let hash = match view {
-            View::Commits => &self.selected_commit()?.hash,
-            View::BranchCommits => {
-                &self
-                    .branch_commits
-                    .as_ref()?
-                    .commits
-                    .listed
-                    .selected()?
-                    .hash
-            }
-            View::Reflog => &self.reflog.selected()?.hash,
-            View::Stash => &self.stash.selected()?.0.hash,
-            _ => return None,
-        };
-        Some(hash)
     }
 
     /// Renders the selected local branch's log again if it is shown under another header than
@@ -8276,25 +7146,6 @@ impl Copied {
     }
 }
 
-/// The range of `commits` selected, as lazygit's `GetSelectedRefRangeForDiffFiles`: none for
-/// one commit, nor where either end is a todo.
-fn commit_range(commits: &Listed<GitCommit>) -> Option<Source> {
-    if !commits.list.selects_several() {
-        return None;
-    }
-    let range = commits.list.selected_range();
-    let last = commits.items.get(*range.start())?;
-    let first = commits.items.get(*range.end())?;
-    if first.is_todo() || last.is_todo() {
-        return None;
-    }
-    Some(Source::CommitRange {
-        first: first.hash.clone(),
-        parent: first.parents.first().cloned(),
-        last: last.hash.clone(),
-    })
-}
-
 /// A remote's branches, as lazygit's remote branches view has them.
 #[derive(Debug)]
 pub struct RemoteBranches {
@@ -8417,87 +7268,8 @@ fn merge_prompt(pull_request: &Reviewable, merge: &Merge) -> String {
     prompt
 }
 
-/// The command `action` gives a commit's todo.
-fn rebase_command(action: Action) -> TodoCommand {
-    match action {
-        Action::SquashDown => TodoCommand::Squash,
-        Action::Fixup => TodoCommand::Fixup,
-        Action::EditCommit => TodoCommand::Edit,
-        Action::DropCommit => TodoCommand::Drop,
-        _ => TodoCommand::Pick,
-    }
-}
-
 fn reset_item((label, key, reset): (&str, char, Reset)) -> (&str, Option<char>, Chosen) {
     (label, Some(key), Chosen::Discard(DiscardOp::Reset(reset)))
-}
-
-/// The menu key `binding` gives, the first of its keys if that is a character.
-fn menu_key(binding: &Keybinding) -> Option<char> {
-    binding.first().and_then(|key| match key.code {
-        KeyCode::Char(char) if !key.ctrl && !key.alt && !key.meta => Some(char),
-        _ => None,
-    })
-}
-
-fn is_conflicts_menu(popup: &Popup) -> bool {
-    matches!(popup, Popup::Menu(menu) if menu.title == CONFLICTS)
-}
-
-/// A drag of the selected commits, as the lazygit fork's `commitDragState`.
-#[derive(Debug)]
-struct CommitDrag {
-    /// The commit pressed, which a release without moving selects, as a click would.
-    pressed: usize,
-    /// The selection's first and last commit at the press.
-    start: usize,
-    end: usize,
-    dragged: Vec<DraggedCommit>,
-    /// The highest and lowest places they can go.
-    min: Destination,
-    max: Destination,
-    /// Where they go if dropped now, or `None` where they would stay put.
-    destination: Option<Destination>,
-    /// Whether the pointer moved since the press, which tells a drag from a click.
-    moved: bool,
-    /// Whether the pointer left the row pressed: only then do the stack's branches show, or a
-    /// click that moved a little could make rows appear and offer somewhere to drop.
-    left_pressed_row: bool,
-    autoscroll: Autoscroll,
-}
-
-impl CommitDrag {
-    fn can_scroll(&self, direction: isize) -> bool {
-        can_scroll_drag((self.min, self.max, self.destination), direction)
-    }
-}
-
-/// Whether scrolling `direction`, up if negative, could find somewhere further to drop dragged
-/// commits, as far as `min` and `max` and they are at `destination`.
-fn can_scroll_drag(
-    (min, max, destination): (Destination, Destination, Option<Destination>),
-    direction: isize,
-) -> bool {
-    let edge = if direction < 0 { min } else { max };
-    destination != Some(edge)
-}
-
-/// What tells a dragged commit apart, to find it again once a refresh has moved it.
-#[derive(Debug, PartialEq, Eq)]
-struct DraggedCommit {
-    hash: String,
-    subject: String,
-    action: Option<poorgit_git::TodoAction>,
-}
-
-impl DraggedCommit {
-    fn of(commit: &GitCommit) -> Self {
-        Self {
-            hash: commit.hash.clone(),
-            subject: commit.subject.clone(),
-            action: commit.action.clone(),
-        }
-    }
 }
 
 /// A row of a list of commits that has others among them.

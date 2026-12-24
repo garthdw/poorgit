@@ -8,9 +8,10 @@ use poorgit_core::{
 use poorgit_git::{AuthorChange, NewUpstream, OperationStep, PushTarget, short_ref_name};
 use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
 
+use super::committing::without_merge_prompt;
 use super::{
     App, DELETING, ELSEWHERE, Effect, FilesTab, Going, OpenOn, Opening, SENDING_COMMENT,
-    agent_item, open_commits, without_merge_prompt,
+    agent_item, open_commits,
 };
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};

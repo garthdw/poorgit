@@ -7,9 +7,10 @@ use poorgit_diff::selection;
 use poorgit_filetree::Layout;
 use poorgit_git::{CommitStatus, File, StashKind};
 
+use super::committing::rebase_command;
 use super::{
     Action, App, LogMove, MergeKey, Mode, Move, NO_BRANCH_CHECKED_OUT, NO_COMMENTS,
-    NO_PULL_REQUEST, View, rebase_command,
+    NO_PULL_REQUEST, View,
 };
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
