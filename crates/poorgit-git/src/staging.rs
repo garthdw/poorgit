@@ -33,7 +33,9 @@ impl Repo {
         let list = match ignore_in {
             IgnoreIn::Gitignore => self.workdir.join(".gitignore"),
             IgnoreIn::Exclude => {
-                let list = self.git_line(&["rev-parse", "--git-path", "info/exclude"])?;
+                let list = self
+                    .reading(&["rev-parse", "--git-path", "info/exclude"])
+                    .line()?;
                 self.workdir.join(list)
             }
         };
@@ -41,7 +43,7 @@ impl Repo {
         if untrack {
             // Refused where the index has a version of a file that is nowhere else.
             let rm = ["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--"];
-            self.git_on_paths(&rm, &[path])?;
+            self.git_on_paths(self.writing(&rm), &[path])?;
         }
         append_line(&list, &pattern).with_context(|| format!("couldn't write {}", list.display()))
     }
@@ -121,7 +123,7 @@ impl Repo {
             "--ignore-submodules=dirty",
             "--",
         ];
-        let new_commits = self.git_on_paths(&args, &submodules)?;
+        let new_commits = self.git_on_paths(self.reading(&args), &submodules)?;
         let new_commits: Vec<&BStr> = nul_separated(&new_commits).map(BStr::new).collect();
         stageable.extend(
             files
@@ -157,7 +159,7 @@ impl Repo {
                 new.push(path);
             }
         }
-        self.git_on_paths(&["add", "--"], &new)?;
+        self.git_on_paths(self.writing(&["add", "--"]), &new)?;
         Ok(())
     }
 

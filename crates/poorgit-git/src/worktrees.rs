@@ -135,13 +135,14 @@ impl Repo {
         self.check_losses(path, accepted)?;
         let remove = ["worktree", "remove"].map(OsStr::new);
         if self
-            .git_stdout(&[&remove[..], &[path.as_os_str()]].concat())
+            .writing(&[&remove[..], &[path.as_os_str()]].concat())
+            .stdout()
             .is_err()
         {
             // It does over changes, accepted or not, and over a submodule however clean it is.
             self.check_losses(path, accepted)?;
             let force = ["--force".as_ref(), path.as_os_str()];
-            self.git_stdout(&[&remove[..], &force].concat())?;
+            self.writing(&[&remove[..], &force].concat()).stdout()?;
         }
         Ok(())
     }

@@ -82,7 +82,9 @@ impl Repo {
     /// without risking changes made to them since.
     fn keeps_files_resetting_back(&self, to: &str) -> Result<bool> {
         let between = ["diff-tree", "-r", "-z", "--no-renames", "--name-only"];
-        let between = self.git_stdout(&[&between[..], &["HEAD", to, "--"]].concat())?;
+        let between = self
+            .reading(&[&between[..], &["HEAD", to, "--"]].concat())
+            .stdout()?;
         let paths: Vec<BString> = nul_separated(&between).map(BString::from).collect();
         let on_disk = [
             self.changed_from("HEAD", &paths)?,
@@ -110,7 +112,7 @@ impl Repo {
                 .iter()
                 .filter(|path| !in_index[0].contains(*path))
                 .collect();
-            self.git_on_paths(&["reset", "--quiet", to, "--"], &unstaged)?;
+            self.git_on_paths(self.writing(&["reset", "--quiet", to, "--"]), &unstaged)?;
         } else if let Some(path) = changed {
             bail!(
                 "{path} has changed since, and resetting back could conflict with that. Stash it \
@@ -123,17 +125,19 @@ impl Repo {
 
     /// The files that the index has otherwise than `commit`.
     fn staged_against(&self, commit: &str) -> Result<BTreeSet<BString>> {
-        let staged = self.git_stdout(&[
-            "diff-index",
-            "--cached",
-            "-z",
-            "--no-renames",
-            "--name-only",
-            "--ignore-submodules=none",
-            "--ita-invisible-in-index",
-            commit,
-            "--",
-        ])?;
+        let staged = self
+            .reading(&[
+                "diff-index",
+                "--cached",
+                "-z",
+                "--no-renames",
+                "--name-only",
+                "--ignore-submodules=none",
+                "--ita-invisible-in-index",
+                commit,
+                "--",
+            ])
+            .stdout()?;
         Ok(nul_separated(&staged).map(BString::from).collect())
     }
 }

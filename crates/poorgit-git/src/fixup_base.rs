@@ -44,7 +44,8 @@ impl Repo {
                 "--no-renames",
                 "--ignore-submodules=all",
             ];
-            self.git_stdout(&[&args, staged, &["HEAD", "--"]].concat())
+            self.reading(&[&args, staged, &["HEAD", "--"]].concat())
+                .stdout()
         };
         let mut hunks = parse_hunks(&diff(&["--cached"])?)?;
         let is_staged = !hunks.is_empty();
@@ -157,7 +158,7 @@ impl Repo {
         args.extend(ranges.map(Into::into));
         args.extend(["HEAD".into(), "--".into()]);
         args.push(gix::path::from_bstr(path)?.into_owned().into());
-        Ok(parse_blame(&self.git_stdout(&args)?))
+        Ok(parse_blame(&self.reading(&args).stdout()?))
     }
 }
 

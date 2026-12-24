@@ -143,7 +143,9 @@ impl Repo {
     pub(crate) fn was_merged_with_markers(&self, path: &BStr, size: usize) -> Result<bool> {
         let mut merged = OsString::from("AUTO_MERGE:");
         merged.push(gix::path::from_bstr(path)?.as_os_str());
-        let output = self.git(&["cat-file".as_ref(), "blob".as_ref(), merged.as_os_str()])?;
+        let output = self
+            .reading(&["cat-file".as_ref(), "blob".as_ref(), merged.as_os_str()])
+            .output()?;
         Ok(output.status.success() && has_conflict_markers(&output.stdout.to_str_lossy(), size))
     }
 
@@ -183,16 +185,21 @@ impl Repo {
             base.path().as_os_str(),
             theirs.path().as_os_str(),
         ];
-        let merged = self.repo.write_blob(self.git_stdout(&args)?)?.to_string();
+        let merged = self
+            .repo
+            .write_blob(self.reading(&args).stdout()?)?
+            .to_string();
         let mut filter_path = OsString::from("--path=");
         filter_path.push(os_path.as_os_str());
         // Encoded as the working tree has it, for staging to decode again.
-        let merged = self.git_stdout(&[
-            "cat-file".as_ref(),
-            "--filters".as_ref(),
-            filter_path.as_os_str(),
-            merged.as_ref(),
-        ])?;
+        let merged = self
+            .reading(&[
+                "cat-file".as_ref(),
+                "--filters".as_ref(),
+                filter_path.as_os_str(),
+                merged.as_ref(),
+            ])
+            .stdout()?;
         std::fs::write(&full, merged)
             .with_context(|| format!("couldn't write {}", os_path.display()))?;
         self.stage_file(path)
@@ -202,7 +209,7 @@ impl Repo {
     pub fn resolve_whole(&self, path: &BStr, resolution: Resolution) -> Result<()> {
         if resolution == Resolution::Delete {
             if self.file_at(path)?.is_some() {
-                self.git_on_paths(&["rm", "--"], &[path])?;
+                self.git_on_paths(self.writing(&["rm", "--"]), &[path])?;
             } else {
                 // `git rm` would delete what a link in the path leads to.
                 self.remove_from_index(&[path])?;
@@ -232,11 +239,14 @@ impl Repo {
             _ => bail!("Can't keep '{path}', as it isn't there"),
         };
         if let Some(side) = side {
-            self.git_on_paths(&["checkout", side, "--"], &[path])?;
+            self.git_on_paths(self.writing(&["checkout", side, "--"]), &[path])?;
         }
         // Without `--ignore-removal` it would stage the deletion of a file that has gone since, and
         // without `--force` it fails in an ignored directory, though it stages the file.
-        self.git_on_paths(&["add", "--force", "--ignore-removal", "--"], &[path])?;
+        self.git_on_paths(
+            self.writing(&["add", "--force", "--ignore-removal", "--"]),
+            &[path],
+        )?;
         Ok(())
     }
 
@@ -317,7 +327,7 @@ impl Repo {
 
     /// `git mergetool`, for the terminal.
     pub fn mergetool_command(&self) -> GitCommand {
-        GitCommand::new(&self.workdir, ["mergetool"])
+        GitCommand::writing(&self.workdir, ["mergetool"])
     }
 }
 

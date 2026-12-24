@@ -2,7 +2,6 @@
 //! `gitCmdObjRunner.retryOnLockError` and `lock_error_recovery.go` do.
 
 use std::path::PathBuf;
-use std::process::Output;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -47,21 +46,20 @@ pub(crate) fn is_lock_error(output: &str) -> bool {
 }
 
 /// Runs `attempt` with `first`, and with the command its recovery gives each time it fails for
-/// a lock, waiting longer each time, giving its last result.
-pub(crate) fn retrying(
+/// a lock, as what `failure` finds git said in the result tells, waiting longer each time, giving
+/// its last result.
+pub(crate) fn retrying<T>(
     first: &GitCommand,
-    mut attempt: impl FnMut(&GitCommand) -> Result<()>,
-) -> Result<()> {
+    mut attempt: impl FnMut(&GitCommand) -> Result<T>,
+    failure: impl Fn(&Result<T>) -> Option<String>,
+) -> Result<T> {
     let mut command = first.clone();
     let mut before = progress(&command.on_lock_error);
     let mut wait = FIRST_WAIT;
     let mut result = attempt(&command);
     let mut attempts = 1;
     loop {
-        let Err(error) = &result else {
-            return result;
-        };
-        if !is_lock_error(&format!("{error:#}")) {
+        if !failure(&result).is_some_and(|said| is_lock_error(&said)) {
             return result;
         }
         // Even after the last attempt, for a recovery that cleans up after it.
@@ -77,22 +75,6 @@ pub(crate) fn retrying(
         result = attempt(&command);
         attempts += 1;
     }
-}
-
-/// Runs `run` again while git fails for a lock, as `retrying` does a command that simply runs
-/// again, giving its last output.
-pub(crate) fn retrying_output(mut run: impl FnMut() -> Result<Output>) -> Result<Output> {
-    let mut wait = FIRST_WAIT;
-    let mut output = run()?;
-    for _ in 1..ATTEMPTS {
-        if output.status.success() || !is_lock_error(&String::from_utf8_lossy(&output.stderr)) {
-            break;
-        }
-        std::thread::sleep(wait);
-        wait *= 2;
-        output = run()?;
-    }
-    Ok(output)
 }
 
 /// What `recovery` compares to tell whether a command got anywhere before a lock stopped it.
@@ -232,18 +214,27 @@ mod tests {
     fn gives_up_on_other_errors_and_after_its_attempts() -> Result<()> {
         let (_dir, repo) = repo()?;
         let command = repo.commit_command("x", "", false);
+        let said = |result: &Result<()>| result.as_ref().err().map(ToString::to_string);
         let mut attempts = 0;
-        let result = retrying(&command, |_| {
-            attempts += 1;
-            bail!("fatal: something else")
-        });
+        let result: Result<()> = retrying(
+            &command,
+            |_| {
+                attempts += 1;
+                bail!("fatal: something else")
+            },
+            said,
+        );
         assert!(result.is_err());
         assert_eq!(attempts, 1);
         let mut attempts = 0;
-        let result = retrying(&command, |_| {
-            attempts += 1;
-            bail!("fatal: Unable to create '.git/index.lock': File exists.")
-        });
+        let result: Result<()> = retrying(
+            &command,
+            |_| {
+                attempts += 1;
+                bail!("fatal: Unable to create '.git/index.lock': File exists.")
+            },
+            said,
+        );
         assert!(result.is_err());
         assert_eq!(attempts, ATTEMPTS);
         Ok(())
@@ -262,7 +253,7 @@ mod tests {
                 git_dir: git_dir.clone(),
                 comment_char: '#',
             },
-            ..GitCommand::new(dir.path(), ["rebase", "--interactive", "main"])
+            ..GitCommand::writing(dir.path(), ["rebase", "--interactive", "main"])
         };
         let before = progress(&command.on_lock_error);
         assert_eq!(
@@ -327,7 +318,7 @@ mod tests {
             on_lock_error: LockRecovery::RetryUntilProgress {
                 progress: progress_file.clone(),
             },
-            ..GitCommand::new(dir.path(), ["am", "--continue"])
+            ..GitCommand::writing(dir.path(), ["am", "--continue"])
         };
         let before = progress(&command.on_lock_error);
         assert_eq!(recover(&command, &before), Some(command.clone()));

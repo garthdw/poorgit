@@ -111,7 +111,8 @@ impl Repo {
                     })
         };
 
-        let entries = self.git_on_paths(&["ls-tree", "-r", "-z", hash, "--"], &[path])?;
+        let entries =
+            self.git_on_paths(self.reading(&["ls-tree", "-r", "-z", hash, "--"]), &[path])?;
         if entries.is_empty() {
             let short = crate::short_hash(hash);
             bail!("{path} isn't in {short}, so there is nothing to check out");
@@ -144,7 +145,7 @@ impl Repo {
     pub fn checkout_files(&self, hash: &str, path: &BStr) -> Result<()> {
         // `submodule.recurse` would have it lose the changes in submodules.
         let checkout = ["checkout", "--no-recurse-submodules", hash, "--"];
-        self.git_on_paths(&checkout, &[path])?;
+        self.git_on_paths(self.writing(&checkout), &[path])?;
         Ok(())
     }
 }
@@ -222,14 +223,14 @@ impl Repo {
         let log = ["log", "--format=%H", "--no-show-signature"];
         let mut log = [&log[..], &["--full-history", "HEAD"]].concat();
         if let Some(base) = base {
-            let in_base = self.git_on_paths(&["ls-tree", base, "--"], &[path])?;
+            let in_base = self.git_on_paths(self.reading(&["ls-tree", base, "--"]), &[path])?;
             if !in_base.is_empty() {
                 return Ok(false);
             }
             log.extend(["--not", base]);
         }
         log.push("--");
-        let changed = self.git_on_paths(&log, &[path])?;
+        let changed = self.git_on_paths(self.reading(&log), &[path])?;
         Ok(changed
             .to_str()?
             .lines()
@@ -270,7 +271,9 @@ impl Repo {
         }));
         let in_the_way = self.in_the_way(&written)?;
         let refused = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
-        if let Some(path) = nul_separated(&self.git_on_paths(&refused, &in_the_way)?).next() {
+        if let Some(path) =
+            nul_separated(&self.git_on_paths(self.reading(&refused), &in_the_way)?).next()
+        {
             bail!(
                 "{} is untracked, and the rebase would overwrite it. You need to move, commit or \
                  delete it first.",
@@ -336,13 +339,13 @@ impl Repo {
         // Backwards, for what a commit has where there is a submodule.
         let backwards: &[&str] = if reverse { &[] } else { &["-R"] };
         let log = [&log[..], &each, &["--diff-filter=M"], &DELETED, backwards].concat();
-        let written = written(&self.git_with_stdin(&log, &hashes.join("\n"), &[])?);
+        let written = written(&self.reading(&log).stdout_given(&hashes.join("\n"))?);
         self.ignored_losses(&self.in_the_way(&written)?)
     }
 
     /// What would be lost for good of the ignored files, and submodules, at `in_the_way`.
     fn ignored_losses(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
-        let lost = self.git_on_paths(&LIST_IGNORED, in_the_way)?;
+        let lost = self.git_on_paths(self.reading(&LIST_IGNORED), in_the_way)?;
         let lost: BTreeSet<&[u8]> = nul_separated(&lost).collect();
         let mut lost_paths = lost
             .iter()
@@ -375,7 +378,9 @@ impl Repo {
             return Ok(Vec::new());
         }
         let staged = ["diff", "--cached", "--name-status", "-z", "--no-renames"];
-        let diff = self.git_stdout(&[&staged[..], &["HEAD", "--"]].concat())?;
+        let diff = self
+            .reading(&[&staged[..], &["HEAD", "--"]].concat())
+            .stdout()?;
         let mut fields = nul_separated(&diff);
         let mut staged = BTreeSet::new();
         while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
@@ -386,7 +391,7 @@ impl Repo {
         }
         let paths: Vec<&BStr> = staged.iter().copied().collect();
         // Those staged to be deleted but kept on disk, which git refuses to stash if not ignored.
-        let ignored = self.git_on_paths(&LIST_IGNORED, &paths)?;
+        let ignored = self.git_on_paths(self.reading(&LIST_IGNORED), &paths)?;
         let mut lost: BTreeSet<String> = nul_separated(&ignored)
             .filter(|path| staged.contains(path.as_bstr()))
             .map(|path| path.to_str_lossy().into_owned())
@@ -399,7 +404,7 @@ impl Repo {
     pub(crate) fn only_staged_in(&self, stash: &str) -> Result<Vec<String>> {
         let [head, index] = ["^1", "^2"].map(|parent| format!("{stash}{parent}"));
         let staged = ["diff", "--name-only", "-z", "--no-renames", &head, &index];
-        let staged = self.git_stdout(&[&staged[..], &["--"]].concat())?;
+        let staged = self.reading(&[&staged[..], &["--"]].concat()).stdout()?;
         let paths: Vec<&BStr> = nul_separated(&staged).map(BStr::new).collect();
         self.only_staged(
             [&[&head, &index], &[&index, stash], &[&head, stash]],
@@ -451,7 +456,10 @@ impl Repo {
     ) -> Result<BTreeMap<BString, Option<u64>>> {
         let diff = ["diff", "--raw", "--no-abbrev", "--numstat", "-z"];
         let options = ["--no-renames", "--ignore-submodules=dirty", MYERS];
-        let diff = self.git_on_paths(&[&diff[..], &options, from_to, &["--"]].concat(), paths)?;
+        let diff = self.git_on_paths(
+            self.reading(&[&diff[..], &options, from_to, &["--"]].concat()),
+            paths,
+        )?;
         let mut sizes = BTreeMap::new();
         let mut blobs = BTreeMap::new();
         let mut fields = nul_separated(&diff);
@@ -496,7 +504,7 @@ impl Repo {
         let options = ["--no-ext-diff", "--no-textconv", "--no-renames"];
         let diff = [&diff[..], &options, from_to, &["--"]].concat();
         let changed = self
-            .git_on_paths(&diff, &[path])?
+            .git_on_paths(self.reading(&diff), &[path])?
             .lines()
             .skip_while(|line| !line.starts_with(b"@@"))
             .filter(|line| line.starts_with(b"+") || line.starts_with(b"-"))
@@ -544,7 +552,7 @@ impl Repo {
     /// The files that `diff`, a git command given `DELETED`, says are deleted or replaced, for git
     /// to write again.
     pub(crate) fn deleted(&self, diff: &[&str]) -> Result<Vec<Written>> {
-        Ok(written(&self.git_stdout(diff)?))
+        Ok(written(&self.reading(diff).stdout()?))
     }
 
     /// The files and directories git would overwrite or delete to write `written`.
@@ -593,7 +601,8 @@ impl Repo {
             entries.push_str(&format!("0 {}\t{path}\0", "0".repeat(head.len())));
         }
         if let Some(parent) = &parent {
-            let before = self.git_on_paths(&["ls-tree", "-z", parent, "--"], paths)?;
+            let before =
+                self.git_on_paths(self.reading(&["ls-tree", "-z", parent, "--"]), paths)?;
             for entry in nul_separated(&before).filter(|entry| !entry.starts_with(b"040000")) {
                 entries.push_str(&format!("{}\0", entry.to_str()?));
             }
@@ -610,7 +619,7 @@ impl Repo {
             "HEAD",
             &tree,
         ];
-        let changed = self.git_stdout(&diff)?;
+        let changed = self.reading(&diff).stdout()?;
         let chosen: BTreeSet<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
         if let Some(other) = nul_separated(&changed).find(|path| !chosen.contains(path)) {
             bail!("that would also discard the changes to {}", other.as_bstr());

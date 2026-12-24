@@ -618,7 +618,8 @@ impl Repo {
         let limit = (limit != usize::MAX).then(|| format!("--max-count={limit}"));
         let command = ["rev-list".to_owned()].into_iter().chain(limit);
         let args: Vec<String> = command.chain(args.iter().cloned()).collect();
-        self.git_stdout(&[args.as_slice(), &["--".to_owned()]].concat())?
+        self.reading(&[args.as_slice(), &["--".to_owned()]].concat())
+            .stdout()?
             .lines()
             .map(|hash| Ok(ObjectId::from_hex(hash)?))
             .collect()
@@ -866,9 +867,9 @@ impl Repo {
         args.extend_from_slice(options);
         args.push("--");
         let diff = if paths.is_empty() {
-            self.git_stdout(&args)?
+            self.reading(&args).stdout()?
         } else {
-            self.git_on_paths(&args, paths)?
+            self.git_on_paths(self.reading(&args), paths)?
         };
         let mut counts = BTreeMap::new();
         let mut fields = nul_separated(&diff);
@@ -1144,12 +1145,12 @@ impl Repo {
     }
 
     fn cli_tags(&self) -> Result<Vec<Tag>> {
-        let output = self.git_stdout(&[
+        let output = self.reading(&[
             "for-each-ref",
             "--sort=-creatordate",
             "--format=%(refname:strip=2)%01%(objectname)%01%(*objectname)%01%(contents:subject)",
             "refs/tags",
-        ])?;
+        ]).stdout()?;
         let mut tags = Vec::new();
         for line in output.lines() {
             let mut fields = line.splitn(4, |&byte| byte == 1);
@@ -1203,14 +1204,16 @@ impl Repo {
     }
 
     fn cli_reflog(&self, reference: &str) -> Result<Vec<ReflogEntry>> {
-        let output = self.git(&[
-            "log",
-            "-g",
-            "-z",
-            "--format=%H%x01%ct%x01%gs",
-            reference,
-            "--",
-        ])?;
+        let output = self
+            .reading(&[
+                "log",
+                "-g",
+                "-z",
+                "--format=%H%x01%ct%x01%gs",
+                reference,
+                "--",
+            ])
+            .output()?;
         // `git log -g` fails for a ref that has no reflog.
         if !output.status.success() {
             return Ok(Vec::new());
@@ -1416,10 +1419,12 @@ impl Repo {
     }
 
     fn cli_refs(&self) -> Result<Refs> {
-        let output = self.git_stdout(&[
-            "for-each-ref",
-            "--format=%(objectname) %(*objectname) %(objecttype) %(*objecttype) %(refname)",
-        ])?;
+        let output = self
+            .reading(&[
+                "for-each-ref",
+                "--format=%(objectname) %(*objectname) %(objecttype) %(*objecttype) %(refname)",
+            ])
+            .stdout()?;
         let mut refs = RefMap::new();
         for line in output.lines() {
             let mut fields = line.splitn(5, |&byte| byte == b' ');

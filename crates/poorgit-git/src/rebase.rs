@@ -264,7 +264,7 @@ impl Repo {
         base: Option<&str>,
         edit: &TodoEdit,
     ) -> Result<GitCommand> {
-        let mut command = GitCommand::new(
+        let mut command = GitCommand::writing(
             &self.workdir,
             [
                 "rebase",
@@ -357,7 +357,7 @@ impl Repo {
     /// `git rebase --edit-todo`, writing `todos` in place of the stopped rebase's, for git to
     /// tidy up after, such as the update-refs it was to make.
     fn rewrite_rebase_todos_command(&self, editor: &Path, todos: &[Todo]) -> Result<GitCommand> {
-        let mut command = GitCommand::new(&self.workdir, ["rebase", "--edit-todo"]);
+        let mut command = GitCommand::writing(&self.workdir, ["rebase", "--edit-todo"]);
         let content = write_todos(todos, self.comment_char());
         command.env.extend(english_without_editor());
         command
@@ -390,7 +390,7 @@ impl Repo {
     /// `fixup!`, `squash!` and `amend!` commits above it into theirs, as lazygit's
     /// `SquashAllAboveFixupCommits`.
     pub fn autosquash_command(&self, base: Option<&str>) -> GitCommand {
-        let mut command = GitCommand::new(
+        let mut command = GitCommand::writing(
             &self.workdir,
             [
                 "rebase",
@@ -423,19 +423,19 @@ impl Repo {
         if !description.is_empty() {
             args.extend(["-m", description]);
         }
-        GitCommand::new(&self.workdir, &args)
+        GitCommand::writing(&self.workdir, &args)
     }
 
     /// Rewords `HEAD` in git's editor, which starts with `message`, or with the one it has.
     pub fn reword_head_in_editor_command(&self, message: Option<&str>) -> GitCommand {
         let mut args = vec!["commit", "--allow-empty", "--amend", "--only"];
         args.extend(crate::editing(message));
-        GitCommand::new(&self.workdir, args)
+        GitCommand::writing(&self.workdir, args)
     }
 
     /// Commits the index as a `fixup!` of `hash`.
     pub fn fixup_commit_command(&self, hash: &str) -> GitCommand {
-        GitCommand::new(&self.workdir, ["commit", &format!("--fixup={hash}")])
+        GitCommand::writing(&self.workdir, ["commit", &format!("--fixup={hash}")])
     }
 
     /// Commits an `amend!` of commit `hash`, giving it the message `summary` and `description`,
@@ -458,7 +458,7 @@ impl Repo {
         if !with_changes {
             args.extend(["--only", "--allow-empty"]);
         }
-        Ok(GitCommand::new(&self.workdir, &args))
+        Ok(GitCommand::writing(&self.workdir, &args))
     }
 
     /// Whether a rebase moves the branches pointing at the commits it rebases, as
@@ -640,7 +640,7 @@ impl Repo {
             (Operation::SquashMerge, "--abort") => &["reset", "--merge"],
             _ => &[operation.command(), step],
         };
-        let mut command = GitCommand::new(&self.workdir, args);
+        let mut command = GitCommand::writing(&self.workdir, args);
         command.env.extend(english_without_editor());
         let progress = |file: &str| LockRecovery::RetryUntilProgress {
             progress: self.repo.git_dir().join(file),
@@ -918,7 +918,9 @@ impl Repo {
     }
 
     fn cli_is_in_head(&self, revision: &str) -> Result<Option<bool>> {
-        let output = self.git(&["merge-base", "--is-ancestor", revision, "HEAD"])?;
+        let output = self
+            .reading(&["merge-base", "--is-ancestor", revision, "HEAD"])
+            .output()?;
         Ok(match output.status.code() {
             Some(0) => Some(true),
             Some(1) => Some(false),
@@ -1072,11 +1074,12 @@ impl Repo {
             Ok(id) => id,
             Err(_) => {
                 let output = self
-                    .git(&[
+                    .reading(&[
                         "rev-parse",
                         "--verify",
                         format!("{commit}^{{commit}}").as_str(),
                     ])
+                    .output()
                     .ok()
                     .filter(|output| output.status.success())?;
                 gix::ObjectId::from_hex(output.stdout.trim()).ok()?
