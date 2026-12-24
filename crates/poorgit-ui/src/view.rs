@@ -2852,13 +2852,14 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
     let title = markdown::title_rows(&pull_request.title, width, &app.theme);
     let based_on = selected.based_on.map(|number| format!(" (#{number})"));
     let stack = selected.stack.as_ref().map(|stack| {
-        format!(
-            " · {} of {} in a stack into {}",
-            stack.position, stack.size, stack.base
-        )
+        let text = app.theme.default_text;
+        [
+            Span::styled(format!("{} of {}", stack.position, stack.size), text.bold()),
+            Span::styled(" in a stack into ", text),
+            Span::styled(stack.base.as_str(), text.bold()),
+        ]
     });
     let mut by = vec![author_span(&selected.author, &app.theme)];
-    // Before the branches, whose names can run past the pane's edge.
     let counts = line_count_spans(app, PaneId::Main);
     if !counts.is_empty() {
         by.push(Span::styled(" · ", app.theme.inactive_border));
@@ -2866,11 +2867,10 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
     }
     by.push(Span::styled(
         format!(
-            " · {} → {}{}{}",
+            " · {} → {}{}",
             pull_request.head_ref_name,
             selected.base_ref_name,
             based_on.unwrap_or_default(),
-            stack.unwrap_or_default()
         ),
         app.theme.inactive_border,
     ));
@@ -2888,15 +2888,20 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
         }
         status.push(Span::styled(label, Style::new().fg(color)));
     }
-    let status = (!status.is_empty()).then(|| Line::from(status).into());
+    let status = (!status.is_empty()).then(|| markdown::span_rows(&status, width));
     let mut body = markdown::rows(&selected.body, width, app.look());
     if body.is_empty() {
         body.push(Line::styled("No description", app.theme.inactive_border).into());
     }
     title
         .into_iter()
-        .chain([Line::from(by).into()])
-        .chain(status)
+        .chain(markdown::span_rows(&by, width))
+        .chain(
+            stack
+                .into_iter()
+                .flat_map(|stack| markdown::span_rows(&stack, width)),
+        )
+        .chain(status.into_iter().flatten())
         .chain([TextRow::default()])
         .chain(body)
         .collect()
@@ -3866,19 +3871,19 @@ mod tests {
             size: 3,
         };
         for (base, based_on, stack, expected) in [
-            ("main", None, None, "topic → main"),
-            ("fix", Some(5), None, "topic → fix (#5)"),
+            ("main", None, None, ["topic → main", "✓ Passing"]),
+            ("fix", Some(5), None, ["topic → fix (#5)", "✓ Passing"]),
             (
                 "parser",
                 None,
                 Some(entry("main", 2)),
-                "topic → parser · 2 of 3 in a stack into main",
+                ["topic → parser", "2 of 3 in a stack into main"],
             ),
             (
                 "fix",
                 Some(5),
                 Some(entry("fix", 1)),
-                "topic → fix (#5) · 1 of 3 in a stack into fix",
+                ["topic → fix (#5)", "1 of 3 in a stack into fix"],
             ),
         ] {
             let app = app_reviewing()?;
@@ -3888,12 +3893,22 @@ mod tests {
                 stack,
                 ..reviewable()?
             };
-            let rows = description_rows(&app, &selected, 100);
+            let shown = |width| -> Vec<String> {
+                let rows = description_rows(&app, &selected, width);
+                rows.iter().map(|row| row.line.to_string()).collect()
+            };
+            let rows = shown(100);
             assert!(
-                rows.iter()
-                    .any(|row| row.line.to_string().ends_with(expected)),
-                "{expected}"
+                rows.windows(2)
+                    .any(|rows| rows[0].ends_with(expected[0]) && rows[1] == expected[1]),
+                "no {expected:?} in {rows:?}"
             );
+            let narrow = shown(16);
+            assert!(
+                narrow.iter().all(|row| row.width() <= 16),
+                "too wide: {narrow:?}"
+            );
+            assert!(narrow.join(" ").contains(expected[1]), "{narrow:?}");
         }
         Ok(())
     }
