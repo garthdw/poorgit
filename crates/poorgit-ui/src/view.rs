@@ -256,7 +256,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         if let Some(area) = app.pane_area(pane) {
             draw_pane(frame, app, pane, area);
             draw_title(frame, area, pane_title(app, pane), pane_border(app, pane));
-            if app.shown_merge().is_none() {
+            if app.shown_merge().is_none() && app.review_page().is_none() {
                 draw_subtitle(
                     frame,
                     area,
@@ -1138,19 +1138,23 @@ fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
     )
 }
 
-/// How many lines the diff in `pane` adds and deletes, which a pull request's other tabs show too,
-/// and, as the fork's `IgnoringWhitespaceSubTitle`, whether it ignores whitespace.
-fn diff_subtitle(app: &App, pane: PaneId) -> Line<'static> {
-    let mut spans = Vec::new();
-    if let Some(counts) = app.shown_line_counts(pane) {
-        let palette = app.theme.palette;
-        spans.extend([
+/// How many lines the diff in `pane` adds and deletes, once they are counted.
+fn line_count_spans(app: &App, pane: PaneId) -> Vec<Span<'static>> {
+    let palette = app.theme.palette;
+    app.shown_line_counts(pane).map_or_else(Vec::new, |counts| {
+        vec![
             Span::styled(format!("+{}", counts.added), palette.green),
             Span::raw(" "),
             Span::styled(format!("-{}", counts.deleted), palette.red),
-        ]);
-    }
-    if app.config.git.ignore_whitespace_in_diff_view && app.review_page().is_none() {
+        ]
+    })
+}
+
+/// How many lines the diff in `pane` adds and deletes, and, as the fork's
+/// `IgnoringWhitespaceSubTitle`, whether it ignores whitespace.
+fn diff_subtitle(app: &App, pane: PaneId) -> Line<'static> {
+    let mut spans = line_count_spans(app, pane);
+    if app.config.git.ignore_whitespace_in_diff_view {
         if !spans.is_empty() {
             spans.push(Span::raw(" "));
         }
@@ -2853,19 +2857,23 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
             stack.position, stack.size, stack.base
         )
     });
-    let mut by = vec![
-        author_span(&selected.author, &app.theme),
-        Span::styled(
-            format!(
-                " · {} → {}{}{}",
-                pull_request.head_ref_name,
-                selected.base_ref_name,
-                based_on.unwrap_or_default(),
-                stack.unwrap_or_default()
-            ),
-            app.theme.inactive_border,
+    let mut by = vec![author_span(&selected.author, &app.theme)];
+    // Before the branches, whose names can run past the pane's edge.
+    let counts = line_count_spans(app, PaneId::Main);
+    if !counts.is_empty() {
+        by.push(Span::styled(" · ", app.theme.inactive_border));
+        by.extend(counts);
+    }
+    by.push(Span::styled(
+        format!(
+            " · {} → {}{}{}",
+            pull_request.head_ref_name,
+            selected.base_ref_name,
+            based_on.unwrap_or_default(),
+            stack.unwrap_or_default()
         ),
-    ];
+        app.theme.inactive_border,
+    ));
     if let Some(checks) = pull_request.checks {
         let (icon, words, color) = branches::checks_presentation(checks, &app.theme.palette);
         by.push(Span::styled(" · ", app.theme.inactive_border));
@@ -3577,7 +3585,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_the_lines_of_a_pull_request_over_its_description()
+    fn counts_the_lines_of_a_pull_request_in_its_description()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_reviewing()?;
         let commits = reviews::Commits {
@@ -3600,8 +3608,13 @@ mod tests {
                 .into()),
         }));
         assert_eq!(app.review_page(), Some(Tab::Description));
-        let title = screen(&app, 120, 40)?.swap_remove(0);
-        assert!(title.ends_with("+11 -22─────╮"), "{title}");
+        let rows = screen(&app, 120, 40)?;
+        assert!(!rows[0].contains("+11 -22"), "{}", rows[0]);
+        assert!(
+            rows[2].contains("contributor · +11 -22 · topic → main"),
+            "{}",
+            rows[2]
+        );
         Ok(())
     }
 
