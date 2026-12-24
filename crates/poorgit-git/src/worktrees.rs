@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use gix::ObjectId;
 use gix::bstr::ByteSlice;
 
 use crate::rebase::rebased_branch_in;
@@ -176,7 +177,10 @@ fn unique_name(path: &Path, paths: &[PathBuf]) -> String {
 /// The branch a rebase or bisect under way in the worktree of `git_dir` left, as lazygit's
 /// `rebasedBranch` and `bisectedBranch` read it.
 fn busy_branch(git_dir: &Path) -> Option<String> {
-    rebased_branch_in(git_dir).or_else(|| crate::bisect::start_in(git_dir))
+    rebased_branch_in(git_dir).or_else(|| {
+        crate::bisect::start_in(git_dir)
+            .filter(|start| ObjectId::from_hex(start.as_bytes()).is_err())
+    })
 }
 
 #[cfg(test)]

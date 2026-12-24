@@ -6343,6 +6343,14 @@ mod tests {
             ]
         );
         assert!(!repo.worktrees()?[0].rebasing_or_bisecting);
+
+        // Started with no branch checked out, there is none to go back to.
+        git(&bisecting, &["bisect", "reset"])?;
+        git(&bisecting, &["checkout", "-q", "--detach"])?;
+        git(&bisecting, &["bisect", "start", "HEAD", "HEAD~3"])?;
+        let detached = &repo.worktrees()?[1];
+        assert_eq!(detached.name, "bisecting");
+        assert_eq!(detached.branch, None);
         Ok(())
     }
 
