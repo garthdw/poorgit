@@ -43,6 +43,9 @@ struct DiffView: View {
                 ProgressView()
                     .controlSize(.small)
             }
+            if let counts = model.diffLineCounts {
+                LineCountsView(counts: counts)
+            }
             if !model.renderers.isEmpty {
                 Picker("Renderer", selection: Binding(
                     get: { model.renderer },

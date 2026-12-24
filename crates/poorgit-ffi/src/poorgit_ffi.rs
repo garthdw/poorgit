@@ -14,8 +14,8 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Agents, Change, Command, CommitLayout, DiffRange, DiffRequest, Event, FetchTimes, FileTree,
-    Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions,
+    Agents, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, Event, FetchTimes,
+    FileTree, Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, TreeOptions,
     WantedOrder, WorkingTreeFiles, commit_cell, todo_count, wording,
 };
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -170,6 +170,15 @@ pub struct FfiCommitFileRow {
 pub struct FfiLineCounts {
     pub added: u64,
     pub deleted: u64,
+}
+
+impl From<LineCounts> for FfiLineCounts {
+    fn from(counts: LineCounts) -> Self {
+        Self {
+            added: counts.added,
+            deleted: counts.deleted,
+        }
+    }
 }
 
 pub type Layout = poorgit_core::Layout;
@@ -591,6 +600,13 @@ pub enum FfiEvent {
     Rendered {
         update: FfiDiffUpdate,
     },
+    /// How many lines diff `id` adds and deletes, `None` where its files are all binary, and how
+    /// many the diff of every file between the same commits does.
+    DiffLinesCounted {
+        id: u32,
+        counts: Option<FfiLineCounts>,
+        whole: FfiLineCounts,
+    },
     RenderNotice {
         message: String,
     },
@@ -672,6 +688,7 @@ struct BridgeState {
     /// order: an older answer would replace the files that `DiffCommitFile` diffs.
     files_wanted: Option<FilesWanted>,
     rendering: Option<Rendering>,
+    counted_lines: CountedLines,
     forges: Forges,
     /// The open pull requests listed last, and the remote they go into.
     pull_requests: Vec<Reviewable>,
@@ -701,6 +718,7 @@ impl BridgeState {
             can_order_files,
             files_wanted: None,
             rendering: None,
+            counted_lines: CountedLines::default(),
             forges,
             pull_requests: Vec::new(),
             pull_requests_remote: String::new(),
@@ -774,6 +792,17 @@ impl BridgeState {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// How many lines the diff shown changes, once they are counted.
+    fn diff_lines_counted(&self) -> Option<FfiEvent> {
+        let rendering = self.rendering.as_ref()?;
+        let request = &rendering.diff.request;
+        Some(FfiEvent::DiffLinesCounted {
+            id: rendering.id,
+            counts: self.counted_lines.of(request).map(Into::into),
+            whole: self.counted_lines.of_whole(request)?.into(),
+        })
     }
 
     fn refreshed(&mut self, mut snapshot: Snapshot) -> Answer {
@@ -1356,13 +1385,21 @@ impl CoreSession {
             in_order,
             hides_generated: None,
         };
-        {
+        let (event, count) = {
             let mut guard = lock(&self.state);
             let range_name = guard.range_name();
             guard.rendering = Some(Rendering {
                 id: view.id,
                 diff: ShownDiff::new(request.clone(), range_name),
             });
+            let count = guard.counted_lines.want(&request);
+            (guard.diff_lines_counted(), count)
+        };
+        if let Some(event) = event {
+            self.listener.on_event(event);
+        }
+        if let Some(count) = count {
+            self.session.send(count);
         }
         self.session.send(Command::Render {
             slot: DIFF_SLOT,
@@ -1714,6 +1751,14 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
                 update: convert_update(rendering, from, update.done, threads),
             })
         }
+        Event::LinesCounted {
+            diff,
+            result: Ok(counts),
+        } => {
+            let mut guard = lock(state);
+            guard.counted_lines.counted(&diff, counts);
+            guard.diff_lines_counted()
+        }
         Event::Cancelled(cancelled) => Some(FfiEvent::Cancelled {
             message: cancelled.message()?,
             cancels_commit: (cancelled.changes.iter())
@@ -1760,12 +1805,14 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::CommitLineCountsLoaded {
             result: Err(error), ..
         }
+        | Event::LinesCounted {
+            result: Err(error), ..
+        }
         | Event::BranchCompared {
             result: Err(error), ..
         } => Some(FfiEvent::Failed { message: error }),
         Event::ConflictsResolved(_)
         | Event::QueueChanged(_)
-        | Event::LinesCounted { .. }
         | Event::Discarded { .. }
         | Event::WorktreeAdded { .. }
         | Event::BranchCommitsLoaded { .. }
@@ -1998,10 +2045,7 @@ fn project_commit_files(
                     .unwrap_or_default(),
                 line_counts: line_counts
                     .and_then(|counts| counts.get(node.path()).copied().flatten())
-                    .map(|counts| FfiLineCounts {
-                        added: counts.added,
-                        deleted: counts.deleted,
-                    }),
+                    .map(FfiLineCounts::from),
                 viewed: review.and_then(|review| review.viewed(node.files())),
             }
         })

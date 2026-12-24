@@ -27,9 +27,11 @@ A render stops once it has the rows asked for, and `DiffPane::read_more` asks fo
 
 The working tree's diff isn't read ahead. Each refresh renders it again, so the thumb would start over every few seconds.
 
+The desktop app does the same up to 20,000 rows (`PoorgitModel.readAheadRows`), as it goes through every row read with each update.
+
 ## Line counts
 
-The `+12 -3` at the top right of a diff between commits comes from git, not from what the renderer drew, so it shows before the diff is read and is the same under every renderer. `Command::CountLines` counts every file between the two commits at once, and `DiffRequest::line_counts` adds up those the diff shows. Moving between the files of a pull request or commit therefore counts nothing again. [Generated files](commit-files.md#generated-files) that the diff leaves out aren't counted. A commit's own diff, and the working tree's, have no counts there.
+The `+12 -3` at the top right of a diff between commits comes from git, not from what the renderer drew, so it shows before the diff is read and is the same under every renderer. `Command::CountLines` counts every file between the two commits at once, and `DiffRequest::line_counts` adds up those the diff shows. `CountedLines` keeps the last ones for both apps, and asks for others only once the commits or what is left out change. Moving between the files of a pull request or commit therefore counts nothing again. [Generated files](commit-files.md#generated-files) that the diff leaves out aren't counted. A commit's own diff, and the working tree's, have no counts there.
 
 ## Images
 

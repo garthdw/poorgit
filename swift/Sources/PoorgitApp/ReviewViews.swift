@@ -99,6 +99,9 @@ struct PullRequestView: View {
                     Text("Draft")
                 }
                 ChecksIcon(checks: pullRequest.checks)
+                if let counts = detail.lineCounts {
+                    LineCountsView(counts: counts)
+                }
                 Spacer()
                 Picker("Show", selection: Binding(
                     get: { detail.tab },
