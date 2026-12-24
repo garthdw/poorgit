@@ -13,9 +13,9 @@ use poorgit_config::{
 use poorgit_core::amended::{self, MarkedBase};
 use poorgit_core::choices::{
     self, DeletionChoices, DiscardChoices, LocalDeletion, MergeKind, Nested, PushChoice,
-    UnmarkedConflict,
+    UnmarkedConflict, WorktreeBranch,
 };
-use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
+use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequestInto, PullRequests};
 use poorgit_core::{
     Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
     Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, CountedLines,
@@ -68,7 +68,7 @@ use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Leaving, Menu, MenuItem, MessageFor, PatchAction,
-    Popup, Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
+    Popup, Prompted, Purpose, TextBox, ThreadReader, Written,
 };
 use crate::popups::{Popups, Waiting};
 use crate::reviews::{self, Reviews};
@@ -673,7 +673,6 @@ const RESETS_PATCH: &str = "\n\nNote: This will reset the active custom patch!";
 const CONFLICTS: &str = "Conflicts!";
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
 const NO_BRANCH_CHECKED_OUT: &str = "No branch is checked out";
-const NO_COMMITS_YET: &str = "The checked-out branch has no commits yet";
 const REWORDING: &str = "Rewording";
 const MOVING: &str = "Moving";
 const CREATING_FIXUP_COMMIT: &str = "Creating fixup commit";
@@ -3513,7 +3512,7 @@ impl App {
             }
             Action::SetAsUpstream => match self.checked_out_branch() {
                 None => Some(NO_BRANCH_CHECKED_OUT),
-                Some(branch) => (!branch.is_real()).then_some(NO_COMMITS_YET),
+                Some(branch) => (!branch.is_real()).then_some(rules::NO_COMMITS_YET),
             },
             Action::DiscardChanges => {
                 let nodes = self.selected_nodes();
@@ -4098,7 +4097,7 @@ impl App {
                 if let Some(tag) = self.tags.selected() {
                     self.ask(
                         format!("Remote to push tag '{}' to:", tag.name),
-                        self.suggested_remote().to_owned(),
+                        choices::suggested_remote(&self.remotes.items).to_owned(),
                         Prompted::PushTag {
                             tag: tag.name.clone(),
                         },
@@ -5232,12 +5231,11 @@ impl App {
 
     /// Acts on the text typed into a prompt.
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
-        // As lazygit's `SanitizedBranchName`.
-        let name = text.trim().replace(' ', "-");
         match then {
-            Prompted::NewBranch { base } => {
-                self.send_change(Change::Branch(BranchOp::Create { name, base }))
-            }
+            Prompted::NewBranch { base } => self.send_change(Change::Branch(BranchOp::Create {
+                name: choices::branch_name(text),
+                base,
+            })),
             Prompted::CheckoutByName => {
                 let name = text.trim();
                 let op = match name.split_once('/') {
@@ -5261,10 +5259,11 @@ impl App {
                 };
                 self.start_rebase(RebaseOp::AmendAttribute { hashes, attribute })
             }
-            Prompted::RenameBranch { from } => {
-                self.send_change(Change::Branch(BranchOp::Rename { from, to: name }))
-            }
-            Prompted::PushUpstream { branch } => match parse_upstream(text) {
+            Prompted::RenameBranch { from } => self.send_change(Change::Branch(BranchOp::Rename {
+                from,
+                to: choices::branch_name(text),
+            })),
+            Prompted::PushUpstream { branch } => match choices::typed_upstream(text) {
                 Some(upstream) => self.sync(SyncOp::Push {
                     branch,
                     lease: None,
@@ -5272,7 +5271,7 @@ impl App {
                 }),
                 None => self.invalid_upstream(),
             },
-            Prompted::SetUpstream { branch } => match parse_upstream(text) {
+            Prompted::SetUpstream { branch } => match choices::typed_upstream(text) {
                 Some(upstream) => {
                     self.send_change(Change::Branch(BranchOp::SetUpstream { branch, upstream }))
                 }
@@ -5286,65 +5285,27 @@ impl App {
                 }),
             },
             Prompted::NewWorktreeBranch => {
-                let text = text.trim();
-                let remote = self.remotes.items.iter().find_map(|remote| {
-                    let branch = text.strip_prefix(&format!("{}/", remote.name))?;
-                    remote
-                        .branches
-                        .iter()
-                        .any(|known| known.name == branch)
-                        .then(|| branch.to_owned())
-                });
-                let (prompt, base, branch, dir) = if self
-                    .branches
-                    .items
-                    .iter()
-                    .any(|branch| branch.is_real() && branch.name == text)
-                {
-                    (
-                        format!("Worktree for branch '{text}':"),
-                        text.to_owned(),
-                        None,
-                        text.to_owned(),
-                    )
-                } else if let Some(branch) = remote {
-                    (
-                        format!("New branch '{branch}' tracking '{text}':"),
-                        format!("refs/remotes/{text}"),
-                        Some(branch.clone()),
-                        branch,
-                    )
-                } else {
-                    let checked_out = self.checked_out_branch();
-                    let Some(base) =
-                        checked_out.map_or_else(|| Some("HEAD".to_owned()), Branch::revision)
-                    else {
-                        return self.refuse(NO_COMMITS_YET);
-                    };
-                    let name = text.replace(' ', "-");
-                    (
-                        format!("New branch '{name}' from '{}':", short_ref_name(&base)),
-                        base,
-                        Some(name.clone()),
-                        name,
-                    )
+                let branches = &self.branches.items;
+                let branch = match WorktreeBranch::typed(text, branches, &self.remotes.items) {
+                    Ok(branch) => branch,
+                    Err(refused) => return self.refuse(refused),
                 };
-                // Beside the worktree poorgit has open, as lazygit suggests it first.
-                let path = self
-                    .current_worktree()
-                    .and_then(|worktree| worktree.path.parent())
-                    .map_or_else(
-                        || dir.clone(),
-                        |parent| parent.join(&dir).display().to_string(),
-                    );
-                self.ask(prompt, &path, Prompted::NewWorktreePath { base, branch });
+                let title = match &branch {
+                    WorktreeBranch::Local(branch) => format!("Worktree for branch '{branch}':"),
+                    WorktreeBranch::Tracking { branch, upstream } => {
+                        format!("New branch '{branch}' tracking '{upstream}':")
+                    }
+                    WorktreeBranch::New { branch, base } => {
+                        format!("New branch '{branch}' from '{}':", short_ref_name(base))
+                    }
+                };
+                let path = branch.suggested_path(&self.worktrees.items);
+                self.ask(title, path, Prompted::NewWorktreePath(branch));
                 vec![]
             }
-            Prompted::NewWorktreePath { base, branch } => self.send_change(Change::AddWorktree {
-                path: text.trim().to_owned(),
-                base,
-                branch,
-            }),
+            Prompted::NewWorktreePath(branch) => {
+                self.send_change(branch.add_at(text.trim().to_owned()))
+            }
             Prompted::Stash(kind) => self.change_stash(StashOp::Push {
                 kind,
                 message: text.to_owned(),
@@ -5389,7 +5350,7 @@ impl App {
                 hash,
                 message: text.to_owned(),
             }),
-            Prompted::PullUpstream { branch } => match parse_upstream(text) {
+            Prompted::PullUpstream { branch } => match choices::typed_upstream(text) {
                 Some(upstream) => self.sync(SyncOp::Pull {
                     branch,
                     upstream: Some(upstream),
@@ -5430,19 +5391,6 @@ impl App {
         self.notice =
             Some("Invalid upstream. Must be in the format '<remote> <branchname>'".into());
         vec![]
-    }
-
-    /// The name on its remote of local branch `branch`'s upstream, which a pull request is made
-    /// from or into.
-    fn remote_upstream(&self, branch: &str) -> Result<&str, String> {
-        self.branches
-            .items
-            .iter()
-            .find(|candidate| candidate.name == branch)
-            .and_then(|branch| branch.upstream.as_ref())
-            .filter(|upstream| !upstream.is_local())
-            .map(|upstream| upstream.branch.as_str())
-            .ok_or_else(|| "Cannot open a pull request for a branch with no upstream".into())
     }
 
     /// lazygit's `promptForBaseGithubRepo`: asks which of `remotes` pull requests go into.
@@ -5534,21 +5482,14 @@ impl App {
         ))
     }
 
-    /// lazygit's `GetPullRequestURL`: the page on `origin`'s hosting service that creates local
-    /// branch `from`'s pull request into `into`.
     fn pull_request_url(&self, from: &str, into: &PullRequestInto) -> Result<String, String> {
-        let from = self.remote_upstream(from)?;
-        let to = match into {
-            PullRequestInto::DefaultBranch => None,
-            PullRequestInto::UpstreamOf(branch) => Some(self.remote_upstream(branch)?),
-            PullRequestInto::Branch(branch) => Some(branch.as_str()),
-        };
-        let origin = self
-            .remote("origin")
-            .ok_or("A remote named 'origin' does not exist")?;
-        let repo = poorgit_hosting::HostedRepo::of_remote(&origin.url, &self.config.services)
-            .map_err(|error| format!("{error:#}"))?;
-        Ok(repo.pull_request_url(from, to))
+        pull_requests::page_to_create(
+            from,
+            into,
+            &self.branches.items,
+            &self.remotes.items,
+            &self.config.services,
+        )
     }
 
     fn create_pull_request(&mut self, from: &str, into: &PullRequestInto) -> Vec<Effect> {
@@ -5606,7 +5547,7 @@ impl App {
     /// Offers the remotes for local branch `from`'s pull request to go into, or the branches of
     /// the only one.
     fn pick_pull_request_remote(&mut self, from: String) -> Vec<Effect> {
-        if let Err(error) = self.remote_upstream(&from) {
+        if let Err(error) = pull_requests::upstream_of(&self.branches.items, &from) {
             self.alert(error);
             return vec![];
         }
@@ -5632,7 +5573,7 @@ impl App {
 
     /// Offers the branches of `remote` for local branch `from`'s pull request to go into.
     fn pick_pull_request_branch(&mut self, from: String, remote: &str) -> Vec<Effect> {
-        let upstream = self.remote_upstream(&from).map(str::to_owned);
+        let upstream = pull_requests::upstream_of(&self.branches.items, &from).map(str::to_owned);
         let found = self.remotes.items.iter().find(|r| r.name == remote);
         let (upstream, remote) = match (upstream, found) {
             (Ok(upstream), Some(found)) => (upstream, found),
@@ -5686,13 +5627,6 @@ impl App {
         Ok(selected.into_iter().cloned().collect())
     }
 
-    fn current_worktree(&self) -> Option<&Worktree> {
-        self.worktrees
-            .items
-            .iter()
-            .find(|worktree| worktree.current)
-    }
-
     fn remote(&self, name: &str) -> Option<&Remote> {
         self.remotes.items.iter().find(|remote| remote.name == name)
     }
@@ -5704,19 +5638,15 @@ impl App {
     }
 
     fn upstream_prompt(&self, title: &str, branch: &str, then: Prompted) -> Popup {
-        let suggested = format!("{} {branch}", self.suggested_remote());
+        let suggested = format!(
+            "{} {branch}",
+            choices::suggested_remote(&self.remotes.items)
+        );
         Popup::Prompt {
             title: format!("{title} as '<remote> <branchname>'"),
             input: TextInput::new(&suggested, false),
             then,
         }
-    }
-
-    /// `origin`, or the first remote there is.
-    fn suggested_remote(&self) -> &str {
-        self.remote("origin")
-            .or_else(|| self.remotes.items.first())
-            .map_or("origin", |remote| &remote.name)
     }
 
     /// Pushes the branches selected in the local branches, or else the checked-out one, each on
@@ -11494,17 +11424,6 @@ fn sync_status(op: &SyncOp) -> (&'static str, Vec<Item>) {
                 .map(|branch| Item::remote_branch(&branch.remote, &branch.branch))
                 .collect(),
         ),
-    }
-}
-
-/// An upstream typed as lazygit's `ParseUpstream` reads it: a remote and a branch.
-fn parse_upstream(text: &str) -> Option<NewUpstream> {
-    match text.split_whitespace().collect::<Vec<_>>()[..] {
-        [remote, branch] => Some(NewUpstream {
-            remote: remote.to_owned(),
-            branch: branch.to_owned(),
-        }),
-        _ => None,
     }
 }
 

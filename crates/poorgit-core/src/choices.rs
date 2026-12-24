@@ -10,10 +10,11 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Branch, Discards, FastForwardPreference, File, MergeVariant, NewUpstream, Operation,
-    PushTarget, RemoteTip, Resolution, StashKind, Submodule, UpstreamStatus, Worktree,
+    PushTarget, Remote, RemoteTip, Resolution, StashKind, Submodule, UpstreamStatus, Worktree,
 };
 
-use crate::{BranchDeletion, BranchOp, DiscardOp, LeftWorktrees, MergePlan, RebaseOp};
+use crate::rules::NO_COMMITS_YET;
+use crate::{BranchDeletion, BranchOp, Change, DiscardOp, LeftWorktrees, MergePlan, RebaseOp};
 
 /// How a branch is pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,10 +419,117 @@ pub fn merges(
     ]
 }
 
+/// A branch's name of what was `typed` for one, as lazygit's `SanitizedBranchName`.
+pub fn branch_name(typed: &str) -> String {
+    typed.trim().replace(' ', "-")
+}
+
+/// The remote to suggest for an upstream: `origin`, or the first there is.
+pub fn suggested_remote(remotes: &[Remote]) -> &str {
+    remotes
+        .iter()
+        .find(|remote| remote.name == "origin")
+        .or_else(|| remotes.first())
+        .map_or("origin", |remote| &remote.name)
+}
+
+/// The upstream `typed` as `<remote> <branch>`, as lazygit's `ParseUpstream` reads it.
+pub fn typed_upstream(typed: &str) -> Option<NewUpstream> {
+    match typed.split_whitespace().collect::<Vec<_>>()[..] {
+        [remote, branch] => Some(NewUpstream {
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        }),
+        _ => None,
+    }
+}
+
+/// What a new worktree checks out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeBranch {
+    Local(String),
+    /// A new branch that tracks `upstream`, such as `origin/topic`.
+    Tracking {
+        branch: String,
+        upstream: String,
+    },
+    /// A new branch at `base`.
+    New {
+        branch: String,
+        base: String,
+    },
+}
+
+impl WorktreeBranch {
+    /// The one that a user means by the name `typed`: a local branch, else one of a remote, else a
+    /// new one at the checked-out commit. Fails with why there can't be one.
+    pub fn typed(
+        typed: &str,
+        branches: &[Branch],
+        remotes: &[Remote],
+    ) -> Result<Self, &'static str> {
+        let typed = typed.trim();
+        if (branches.iter()).any(|branch| branch.is_real() && branch.name == typed) {
+            return Ok(Self::Local(typed.to_owned()));
+        }
+        let of_remote = remotes.iter().find_map(|remote| {
+            let name = typed.strip_prefix(&remote.name)?.strip_prefix('/')?;
+            (remote.branches.iter()).find(|branch| branch.name == name)
+        });
+        if let Some(branch) = of_remote {
+            return Ok(Self::Tracking {
+                branch: branch.name.clone(),
+                upstream: typed.to_owned(),
+            });
+        }
+        let checked_out = (branches.iter()).find(|branch| branch.head && !branch.detached);
+        let base = match checked_out {
+            Some(branch) => branch.revision().ok_or(NO_COMMITS_YET)?,
+            None => "HEAD".to_owned(),
+        };
+        Ok(Self::New {
+            branch: branch_name(typed),
+            base,
+        })
+    }
+
+    /// The branch it is checked out on.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Local(branch) | Self::Tracking { branch, .. } | Self::New { branch, .. } => {
+                branch
+            }
+        }
+    }
+
+    /// Where to suggest checking it out: beside the open one of `worktrees`, as lazygit suggests
+    /// first.
+    pub fn suggested_path(&self, worktrees: &[Worktree]) -> String {
+        let open = worktrees.iter().find(|worktree| worktree.current);
+        open.and_then(|worktree| worktree.path.parent())
+            .map_or_else(
+                || self.name().to_owned(),
+                |parent| parent.join(self.name()).display().to_string(),
+            )
+    }
+
+    /// Adds a worktree of it at `path`.
+    pub fn add_at(self, path: String) -> Change {
+        let (base, branch) = match self {
+            Self::Local(branch) => (branch, None),
+            Self::Tracking { branch, upstream } => {
+                (format!("refs/remotes/{upstream}"), Some(branch))
+            }
+            Self::New { branch, base } => (base, Some(branch)),
+        };
+        Change::AddWorktree { path, base, branch }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use poorgit_git::Upstream;
     use poorgit_git::test_support::blank_branch;
+    use poorgit_git::{RemoteBranch, Upstream};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -808,6 +916,67 @@ mod tests {
             file(b" M", "elsewhere"),
         ];
         assert_eq!(files_to_stage_for(&patch, &files), ["unstaged"]);
+    }
+
+    #[test]
+    fn reads_what_is_typed_for_an_upstream() {
+        assert_eq!(typed_upstream(" origin  topic "), Some(on_origin("topic")));
+        assert_eq!(typed_upstream("origin/topic"), None);
+        assert_eq!(suggested_remote(&[]), "origin");
+        let remotes = ["fork", "origin"].map(|name| remote(name, &[]));
+        assert_eq!(suggested_remote(&remotes), "origin");
+        assert_eq!(suggested_remote(&remotes[..1]), "fork");
+    }
+
+    fn remote(name: &str, branches: &[&str]) -> Remote {
+        Remote {
+            name: name.into(),
+            url: format!("git@github.com:me/{name}.git"),
+            branches: branches
+                .iter()
+                .map(|&branch| RemoteBranch {
+                    name: branch.into(),
+                    hash: "a".into(),
+                    timestamp: 0,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn finds_the_branch_a_new_worktree_is_for() {
+        let branches = [
+            Branch {
+                head: true,
+                ..branch("main")
+            },
+            branch("topic"),
+        ];
+        let remotes = [remote("origin", &["topic", "theirs"])];
+        let typed = |text| WorktreeBranch::typed(text, &branches, &remotes);
+        assert_eq!(typed("topic"), Ok(WorktreeBranch::Local("topic".into())));
+        let tracking = WorktreeBranch::Tracking {
+            branch: "theirs".into(),
+            upstream: "origin/theirs".into(),
+        };
+        assert_eq!(typed(" origin/theirs"), Ok(tracking.clone()));
+        let new = typed("my idea").unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(new.name(), "my-idea");
+
+        let open = Worktree {
+            current: true,
+            ..worktree("repo", "/code/repo")
+        };
+        assert_eq!(tracking.suggested_path(&[open]), "/code/theirs");
+        assert_eq!(tracking.suggested_path(&[]), "theirs");
+        assert_eq!(
+            tracking.add_at("/there".into()),
+            Change::AddWorktree {
+                path: "/there".into(),
+                base: "refs/remotes/origin/theirs".into(),
+                branch: Some("theirs".into()),
+            }
+        );
     }
 
     #[test]

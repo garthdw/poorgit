@@ -11,6 +11,7 @@ use anyhow::Result;
 use poorgit_diff::Kind;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{Branch, Commit, CommitStatus, Remote, Repo};
+use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{self, Cache, DiffLine, PullRequest, State, Tracking};
 
@@ -51,6 +52,52 @@ pub(crate) fn fetch(
         poorgit_git::command_log::log(Logged::Command(error));
     }
     Ok(fetched)
+}
+
+/// The branch a pull request goes into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullRequestInto {
+    /// The repository's default branch.
+    DefaultBranch,
+    /// The upstream of this local branch.
+    UpstreamOf(String),
+    /// This branch, by its name on the remote.
+    Branch(String),
+}
+
+/// The name on its remote of the upstream of local branch `name`, which a pull request is made from
+/// or into.
+pub fn upstream_of<'a>(branches: &'a [Branch], name: &str) -> Result<&'a str, String> {
+    branches
+        .iter()
+        .find(|branch| branch.name == name)
+        .and_then(|branch| branch.upstream.as_ref())
+        .filter(|upstream| !upstream.is_local())
+        .map(|upstream| upstream.branch.as_str())
+        .ok_or_else(|| "Cannot open a pull request for a branch with no upstream".into())
+}
+
+/// lazygit's `GetPullRequestURL`: the page on `origin`'s hosting service that creates the pull
+/// request of local branch `from` into `into`. `services` is as `HostedRepo::of_remote` has it.
+pub fn page_to_create(
+    from: &str,
+    into: &PullRequestInto,
+    branches: &[Branch],
+    remotes: &[Remote],
+    services: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    let from = upstream_of(branches, from)?;
+    let to = match into {
+        PullRequestInto::DefaultBranch => None,
+        PullRequestInto::UpstreamOf(branch) => Some(upstream_of(branches, branch)?),
+        PullRequestInto::Branch(branch) => Some(branch.as_str()),
+    };
+    let origin = (remotes.iter())
+        .find(|remote| remote.name == "origin")
+        .ok_or("A remote named 'origin' does not exist")?;
+    let repo =
+        HostedRepo::of_remote(&origin.url, services).map_err(|error| format!("{error:#}"))?;
+    Ok(repo.pull_request_url(from, to))
 }
 
 /// What the branches' pull requests follow from: each local branch's upstream, as its name,
