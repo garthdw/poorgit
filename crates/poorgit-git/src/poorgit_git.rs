@@ -1286,17 +1286,21 @@ impl Repo {
             .transpose()
     }
 
-    /// The diff of `paths` on `side` as git prints it for patches to be built from: with the
-    /// options it is shown with, but no colour, external diff or extra arguments.
+    /// The diff of the files at `paths` on `side` as git prints it for patches to be built from:
+    /// with the options it is shown with, but no colour, external diff or extra arguments.
     pub fn plain_diff(
         &self,
         paths: &[&BStr],
         side: DiffSide,
         options: &DiffOptions,
     ) -> Result<String> {
-        let command = self
+        let mut command = self
             .commands()
             .diff_command(paths, side, &options.plain())?;
+        // `--no-index` takes files, not pathspecs.
+        if side != DiffSide::Untracked {
+            only_files(&mut command, paths)?;
+        }
         let output = self.git(&command.args)?;
         // `--no-index` exits with 1 when the files differ, as an untracked file does from nothing.
         let differs = side == DiffSide::Untracked && output.status.code() == Some(1);
@@ -1745,6 +1749,32 @@ impl Commands {
         }
         Ok(GitCommand::new(&self.workdir, args))
     }
+}
+
+/// Has `command`, a diff of `paths`, leave out what is in a directory that took the place of one of
+/// them, or that one of them took the place of: a literal pathspec is of those files too.
+pub(crate) fn only_files(command: &mut GitCommand, paths: &[&BStr]) -> Result<()> {
+    let args = &mut command.args;
+    args.retain(|arg| arg != "--literal-pathspecs");
+    args.truncate(args.len().saturating_sub(paths.len()));
+    let pathspec = |parts: &[&[u8]]| -> Result<OsString> {
+        let pathspec = parts.concat();
+        Ok(gix::path::from_bstr(pathspec.as_bstr())?
+            .into_owned()
+            .into())
+    };
+    for path in paths {
+        args.push(pathspec(&[b":(literal)", path])?);
+        // `?` matches them too. Not `<path>/`, which a submodule at the path matches.
+        let mut escaped = path.to_vec();
+        for byte in &mut escaped {
+            if matches!(byte, b'\\' | b'*' | b'[') {
+                *byte = b'?';
+            }
+        }
+        args.push(pathspec(&[b":(exclude,glob)", &escaped, b"/**"])?);
+    }
+    Ok(())
 }
 
 /// How much of a command's arguments paths may take. macOS takes 1 MiB, the environment included.
