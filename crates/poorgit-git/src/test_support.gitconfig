@@ -1,0 +1,4 @@
+# The only git config that tests read.
+[maintenance]
+	# A process less for each commit.
+	auto = false
