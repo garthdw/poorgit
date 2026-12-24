@@ -57,6 +57,12 @@ impl PopupList {
             list.page(false, len, page);
         } else if keys.next_page.contains(key) {
             list.page(true, len, page);
+            // Going on past a heading would scroll by more than a page, and miss a row.
+            let on_page = self.selectable.iter().rev();
+            let mut on_page = on_page.skip_while(|&&to| to > list.selected);
+            if let Some(&last) = on_page.next().filter(|&&to| to > row) {
+                return Some(last);
+            }
         } else if keys.goto_top.contains(key) {
             list.selected = 0;
         } else if keys.goto_bottom.contains(key) {
@@ -117,7 +123,8 @@ mod tests {
 
     #[test]
     fn pages_by_rows_and_past_what_cannot_be_selected() {
-        assert_eq!(press(".", 1, 4), Some(4), "the heading is at the bottom");
+        assert_eq!(press(".", 1, 4), Some(2), "the heading is at the bottom");
+        assert_eq!(press(".", 2, 4), Some(4), "nothing else is on the page");
         assert_eq!(press(",", 5, 3), Some(2), "the heading is at the top");
         assert_eq!(press(">", 1, 3), Some(5));
         assert_eq!(press("<", 5, 3), Some(1));
