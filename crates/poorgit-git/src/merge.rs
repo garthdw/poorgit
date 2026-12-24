@@ -121,13 +121,12 @@ impl Repo {
 
     /// What cherry-picking `hashes` would lose for good, as `merge_losses`.
     pub fn cherry_pick_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        self.losses_applying(self.changes_of(hashes)?)
+        self.losses_replaying(hashes, false)
     }
 
     /// What reverting `hashes` would lose for good, as `merge_losses`.
     pub fn revert_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        let changes = self.changes_of(hashes)?.into_iter();
-        self.losses_applying(changes.map(|(parent, hash)| (hash, parent)))
+        self.losses_replaying(hashes, true)
     }
 
     /// What applying stash entry `index` would lose for good, as `merge_losses`. git refuses to
@@ -135,17 +134,6 @@ impl Repo {
     pub fn stash_losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
         let entry = crate::stash_ref(index);
         self.losses_applying([(format!("{entry}^1"), entry)])
-    }
-
-    /// Each of `hashes`, after the first parent it changes.
-    fn changes_of(&self, hashes: &[String]) -> Result<Vec<(String, String)>> {
-        hashes
-            .iter()
-            .map(|hash| {
-                let parent = self.first_parent(hash)?;
-                Ok((parent.unwrap_or_else(|| self.empty_tree()), hash.clone()))
-            })
-            .collect()
     }
 
     /// The tree with no files, which a root commit's changes are from.

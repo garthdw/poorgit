@@ -37,6 +37,20 @@ pub(crate) struct Written {
     is_stashed: bool,
 }
 
+/// The files that `diff`, which git printed given `DELETED`, says are deleted or replaced.
+fn written(diff: &[u8]) -> Vec<Written> {
+    let mut fields = nul_separated(diff);
+    let mut written = Vec::new();
+    while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
+        written.push(Written {
+            path: path.into(),
+            is_submodule: entry.starts_with(b":160000"),
+            is_stashed: false,
+        });
+    }
+    written
+}
+
 impl Repo {
     /// What checking out the file or directory `path` of commit `hash` would lose for good. Fails
     /// where there are changes to it, as lazygit does, or where it would delete what isn't at the
@@ -288,6 +302,25 @@ impl Repo {
         self.ignored_losses(&self.in_the_way(&written)?)
     }
 
+    /// What replaying commits on `HEAD`, or where `reverse`, reverting them, would lose for good, as
+    /// `losses_applying`. A merge's changes are those from its first parent.
+    pub(crate) fn losses_replaying(
+        &self,
+        hashes: &[String],
+        reverse: bool,
+    ) -> Result<Vec<DiscardLoss>> {
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let log = ["-c", "log.showRoot=true", "log", "--format=", "--stdin"];
+        let each = ["--no-walk", "--no-show-signature", "-m", "--first-parent"];
+        // Backwards, for what a commit has where there is a submodule.
+        let backwards: &[&str] = if reverse { &[] } else { &["-R"] };
+        let log = [&log[..], &each, &["--diff-filter=M"], &DELETED, backwards].concat();
+        let written = written(&self.git_with_stdin(&log, &hashes.join("\n"), &[])?);
+        self.ignored_losses(&self.in_the_way(&written)?)
+    }
+
     /// What would be lost for good of the ignored files, and submodules, at `in_the_way`.
     fn ignored_losses(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
         let lost = self.git_on_paths(&LIST_IGNORED, in_the_way)?;
@@ -492,17 +525,7 @@ impl Repo {
     /// The files that `diff`, a git command given `DELETED`, says are deleted or replaced, for git
     /// to write again.
     pub(crate) fn deleted(&self, diff: &[&str]) -> Result<Vec<Written>> {
-        let diff = self.git_stdout(diff)?;
-        let mut fields = nul_separated(&diff);
-        let mut deleted = Vec::new();
-        while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
-            deleted.push(Written {
-                path: path.into(),
-                is_submodule: entry.starts_with(b":160000"),
-                is_stashed: false,
-            });
-        }
-        Ok(deleted)
+        Ok(written(&self.git_stdout(diff)?))
     }
 
     /// The files and directories git would overwrite or delete to write `written`.
