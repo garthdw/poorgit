@@ -49,6 +49,75 @@ pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Until it is dropped, `<ctrl+c>` in the terminal is only for what poorgit runs there. They are one
+/// group to the terminal, which signals them all.
+#[cfg(unix)]
+pub struct LeavingInterrupts([(libc::c_int, libc::sigaction); 2]);
+
+#[cfg(unix)]
+impl LeavingInterrupts {
+    pub fn start() -> std::io::Result<Self> {
+        // A handler, as what is run would go on ignoring a signal that is ignored, but takes one
+        // that is handled as usual.
+        extern "C" fn leave(_: libc::c_int) {}
+        let handle = |signal| {
+            // SAFETY: zeroes are a valid `sigaction`, and `leave` does nothing that a handler can't.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                action.sa_flags = libc::SA_RESTART;
+                let mut before = std::mem::zeroed();
+                if libc::sigaction(signal, &raw const action, &raw mut before) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok((signal, before))
+            }
+        };
+        Ok(Self([handle(libc::SIGINT)?, handle(libc::SIGQUIT)?]))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LeavingInterrupts {
+    fn drop(&mut self) {
+        for (signal, before) in &self.0 {
+            // SAFETY: `before` is what `sigaction` gave for the same signal, so it can't fail.
+            unsafe { libc::sigaction(*signal, before, std::ptr::null_mut()) };
+        }
+    }
+}
+
+/// Until it is dropped, `<ctrl+c>` in the console is only for what poorgit runs there, though the
+/// console tells both.
+#[cfg(windows)]
+pub struct LeavingInterrupts(());
+
+#[cfg(windows)]
+unsafe extern "system" fn leave(event: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT).into()
+}
+
+#[cfg(windows)]
+impl LeavingInterrupts {
+    pub fn start() -> std::io::Result<Self> {
+        // SAFETY: `leave` is a function, there for as long as poorgit runs.
+        match unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(leave), 1) }
+        {
+            0 => Err(std::io::Error::last_os_error()),
+            _ => Ok(Self(())),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for LeavingInterrupts {
+    fn drop(&mut self) {
+        // SAFETY: as in `start`, which added it, so it can't fail.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(leave), 0) };
+    }
+}
+
 /// Stops poorgit, and what was started with it, until the shell it was started from continues it.
 #[cfg(unix)]
 pub fn suspend() -> std::io::Result<()> {
@@ -193,5 +262,26 @@ mod tests {
         let inside = Path::new("~").join("code");
         assert_eq!(with_tilde(&home.join("code")), inside.display().to_string());
         assert_eq!(with_tilde(Path::new("elsewhere")), "elsewhere");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leaves_an_interrupt_to_what_it_runs() -> anyhow::Result<()> {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let leaving = LeavingInterrupts::start()?;
+        // SAFETY: it only sends a signal, which would end the tests if it weren't handled.
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        let status = command("sh").args(["-c", "kill -INT $$"]).status()?;
+        assert_eq!(status.signal(), Some(libc::SIGINT));
+        drop(leaving);
+        // SAFETY: with no action to set, it only reads the one there is.
+        let action = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(libc::SIGINT, std::ptr::null(), &raw mut action);
+            action
+        };
+        assert_eq!(action.sa_sigaction, libc::SIG_DFL);
+        Ok(())
     }
 }

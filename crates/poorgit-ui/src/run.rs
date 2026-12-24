@@ -146,6 +146,7 @@ async fn suspended<T>(
     run: impl Future<Output = T>,
 ) -> Result<(EventStream, T)> {
     drop(events);
+    let _leaving = poorgit_platform::LeavingInterrupts::start()?;
     leave_terminal(mouse)?;
     let result = run.await;
     resume_terminal(mouse)?;

@@ -157,7 +157,14 @@ impl Repo {
         let is_open = |commit: &ObjectId| !marked.contains_key(commit);
         let expected = self.commit_named("BISECT_EXPECTED_REV").ok();
         let expected = expected.and_then(|hash| ObjectId::from_hex(hash.as_bytes()).ok());
-        let state = if !candidates.is_empty() && !candidates.iter().any(is_open) {
+        // First, as git can want to know of where branches split with no candidate left to test.
+        let state = if let Some(commit) = expected.filter(is_open) {
+            marked.insert(commit, BisectMark::Current);
+            BisectState::Testing {
+                commit: commit.to_string(),
+                checked_out: refs.commit("HEAD") == Some(commit),
+            }
+        } else if !candidates.is_empty() && !candidates.iter().any(is_open) {
             BisectState::Found(
                 (candidates.iter())
                     .map(|commit| {
@@ -167,12 +174,6 @@ impl Repo {
                     })
                     .collect::<Result<_>>()?,
             )
-        } else if let Some(commit) = expected.filter(is_open) {
-            marked.insert(commit, BisectMark::Current);
-            BisectState::Testing {
-                commit: commit.to_string(),
-                checked_out: refs.commit("HEAD") == Some(commit),
-            }
         } else {
             BisectState::Stuck
         };
@@ -410,6 +411,36 @@ mod tests {
         let refused = repo.mark_bisected(&base, "bad").unwrap_err().to_string();
         assert!(refused.contains("is bad"), "{refused}");
         assert_eq!(under_way(&repo)?.state, BisectState::Stuck);
+        Ok(())
+    }
+
+    #[test]
+    fn tests_where_branches_split_before_it_says_what_it_found() -> Result<()> {
+        let (dir, repo) = scratch(&[])?;
+        git(dir.path(), &["checkout", "-q", "-b", "fixed", "main~1"])?;
+        commit(dir.path(), [9])?;
+        repo.start_bisect(None, Some(("main", "bad")))?;
+        repo.mark_bisected("fixed", "good")?;
+        let base = repo.commit_named("main~1")?;
+        assert_eq!(
+            under_way(&repo)?.state,
+            BisectState::Testing {
+                commit: base.clone(),
+                checked_out: true,
+            }
+        );
+        repo.mark_bisected(&base, "good")?;
+        assert_eq!(found(&repo)?, ["c8"]);
+        Ok(())
+    }
+
+    #[test]
+    fn finds_a_commit_by_marking_others_than_the_one_to_test() -> Result<()> {
+        let (_dir, repo) = scratch(&[])?;
+        repo.start_bisect(None, Some(("main", "bad")))?;
+        repo.mark_bisected("main~7", "good")?;
+        repo.mark_bisected("main~1", "good")?;
+        assert_eq!(found(&repo)?, ["c8"]);
         Ok(())
     }
 
