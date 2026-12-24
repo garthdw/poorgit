@@ -382,6 +382,10 @@ struct CommentComposer: View {
     }
 }
 
+extension FfiAgents {
+    var all: [FfiAgent] { inRepository + nearby + elsewhere }
+}
+
 /// Gives something to the agent chosen, or chooses another.
 private struct AgentButton: View {
     let model: PoorgitModel
@@ -395,20 +399,15 @@ private struct AgentButton: View {
             }
             .disabled(model.agent == nil || model.sending != nil)
             Menu {
-                ForEach(Self.places, id: \.title) { place in
-                    let agents = (model.agents ?? []).filter { place.places.contains($0.place) }
-                    if !agents.isEmpty {
-                        Section(place.title) {
-                            ForEach(agents, id: \.id) { agent in
-                                Button(label(agent)) { model.chooseAgent(agent) }
-                            }
-                        }
+                if let agents = model.agents {
+                    section("In This Repository", agents.inRepository)
+                    section("Nearby", agents.nearby)
+                    section("Elsewhere", agents.elsewhere)
+                    if agents.all.isEmpty {
+                        Text("No agents are running")
                     }
+                    ForEach(agents.problems, id: \.self) { Text($0) }
                 }
-                if model.agents?.isEmpty == true {
-                    Text("No agents are running")
-                }
-                ForEach(model.agentProblems, id: \.self) { Text($0) }
                 Divider()
                 Button("Look Again", action: model.findAgents)
             } label: {
@@ -420,11 +419,16 @@ private struct AgentButton: View {
         }
     }
 
-    private static let places: [(title: String, places: [AgentPlace])] = [
-        ("In This Repository", [.worktree, .otherWorktree]),
-        ("Nearby", [.nearby]),
-        ("Elsewhere", [.elsewhere]),
-    ]
+    @ViewBuilder
+    private func section(_ title: String, _ agents: [FfiAgent]) -> some View {
+        if !agents.isEmpty {
+            Section(title) {
+                ForEach(agents, id: \.id) { agent in
+                    Button(label(agent)) { model.chooseAgent(agent) }
+                }
+            }
+        }
+    }
 
     private var title: String {
         guard let agent = model.agent else { return "Choose an Agent" }
@@ -433,7 +437,7 @@ private struct AgentButton: View {
 
     private func label(_ agent: FfiAgent) -> String {
         var notes = [String]()
-        if agent.place != .worktree { notes.append("in \(agent.folder)") }
+        if let folder = agent.folder { notes.append("in \(folder)") }
         if let status = agent.status { notes.append(status) }
         if agent.isPastedTo { notes.append("typed, you press Return") }
         return notes.isEmpty ? agent.name : "\(agent.name) (\(notes.joined(separator: ", ")))"

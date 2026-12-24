@@ -101,11 +101,10 @@ final class PoorgitModel {
     private(set) var sending: Sending?
     /// What was sent last and why it failed, if it did.
     private var sendingFailure: (what: Sending, why: String)?
-    private(set) var agents: [FfiAgent]?
-    private(set) var agentProblems: [String] = []
+    private(set) var agents: FfiAgents?
     /// The agent comments were given to last, or the likeliest one.
     private(set) var agentID: String?
-    var agent: FfiAgent? { agents?.first { $0.id == agentID } }
+    var agent: FfiAgent? { agents?.all.first { $0.id == agentID } }
     var commitSummary: String = ""
     private(set) var isCommitting = false
     /// How many lanes the commit graph takes, its widest row's at most, so wide histories leave
@@ -782,12 +781,10 @@ final class PoorgitModel {
             placeThreads(rows)
         case .reviewChanged(let failure):
             sent(failure: failure)
-        case .agentsFound(let agents, let problems):
+        case .agentsFound(let agents):
             self.agents = agents
-            agentProblems = problems
             if agent == nil {
-                // One elsewhere may have nothing to do with the repository, so it isn't assumed.
-                agentID = agents.first { [.worktree, .otherWorktree].contains($0.place) }?.id
+                agentID = agents.likeliest
             }
         case .sentToAgent(let to, let isPasted, let failure):
             sent(failure: failure)

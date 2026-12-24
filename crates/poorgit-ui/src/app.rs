@@ -17,7 +17,7 @@ use poorgit_core::choices::{
 };
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequests};
 use poorgit_core::{
-    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
+    Agents, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities, Change,
     Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, Destination, DiffRange,
     DiscardOp, EntityStaging, Event, FixupsOf, GraphedCommits, LeftWorktrees, MergePlan, PaneFile,
     PatchOp, Pick, RebaseFailure, RebaseOp, RemoteOp, Review, SelectedLines, SentChange, Snapshot,
@@ -1534,11 +1534,12 @@ impl App {
             }
             Message::Core(Event::AgentsFound(found)) => {
                 self.statuses.stop(FINDING_AGENTS);
+                let problems = found.problems.join("; ");
                 if let Some(comment) = self.unaddressed.take() {
-                    self.open_agents_menu(comment, found.agents);
+                    self.open_agents_menu(comment, found);
                 }
-                if !found.problems.is_empty() {
-                    self.notice = Some(found.problems.join("; "));
+                if !problems.is_empty() {
+                    self.notice = Some(problems);
                 }
             }
             Message::Core(Event::CommentSent {
@@ -8366,29 +8367,27 @@ impl App {
 
     /// Offers the `agents`, with none selected that may have nothing to do with the repository:
     /// those come after copying the comment.
-    fn open_agents_menu(&mut self, comment: AgentComment, agents: Vec<Agent>) {
-        let (elsewhere, agents): (Vec<_>, Vec<_>) = agents
-            .into_iter()
-            .partition(|agent| agent.place == Place::Elsewhere);
-        let (nearby, in_repository): (Vec<_>, Vec<_>) = agents
-            .into_iter()
-            .partition(|agent| agent.place == Place::Nearby);
-        let item = |agent| agent_item(agent, comment.clone());
-        let mut items: Vec<MenuItem> = in_repository.into_iter().map(item).collect();
+    fn open_agents_menu(&mut self, comment: AgentComment, found: Agents) {
+        let item = |section| {
+            let comment = comment.clone();
+            move |agent| agent_item(agent, section, comment.clone())
+        };
+        let in_repository = found.in_repository.into_iter();
+        let mut items: Vec<MenuItem> = in_repository.map(item("In this repository")).collect();
         items.push(MenuItem {
             label: "Copy to clipboard".into(),
             keys: vec![Key::new(KeyCode::Char('y'))],
             section: Some("No agent"),
             then: Chosen::CopyComment(comment.clone()),
         });
-        items.extend(nearby.into_iter().map(item));
-        if !elsewhere.is_empty() {
+        items.extend(found.nearby.into_iter().map(item("Nearby")));
+        if !found.elsewhere.is_empty() {
             items.push(MenuItem {
-                label: format!("Agents in other folders ({})…", elsewhere.len()),
+                label: format!("Agents in other folders ({})…", found.elsewhere.len()),
                 keys: vec![Key::new(KeyCode::Char('o'))],
-                section: Some("Elsewhere"),
+                section: Some(ELSEWHERE),
                 then: Chosen::AgentsElsewhere {
-                    agents: elsewhere,
+                    agents: found.elsewhere,
                     comment,
                 },
             });
@@ -8607,7 +8606,7 @@ impl App {
             Chosen::AgentsElsewhere { agents, comment } => {
                 let items = agents
                     .into_iter()
-                    .map(|agent| agent_item(agent, comment.clone()))
+                    .map(|agent| agent_item(agent, ELSEWHERE, comment.clone()))
                     .collect();
                 self.open_items_menu("Send comment to", items);
                 vec![]
@@ -11935,7 +11934,10 @@ fn universal_jumps(keys: &[Keybinding]) -> impl Iterator<Item = (&Keybinding, Ac
 }
 
 /// Offers to give `agent` the comment.
-fn agent_item(agent: Agent, comment: AgentComment) -> MenuItem {
+/// The menu section of agents that may have nothing to do with the repository.
+const ELSEWHERE: &str = "Elsewhere";
+
+fn agent_item(agent: Agent, section: &'static str, comment: AgentComment) -> MenuItem {
     const NAME_WIDTH: usize = 40;
     let mut label = branches::shorten(&agent.name, NAME_WIDTH);
     if agent.place != Place::Worktree {
@@ -11950,19 +11952,13 @@ fn agent_item(agent: Agent, comment: AgentComment) -> MenuItem {
     MenuItem {
         label,
         keys: Vec::new(),
-        section: Some(match agent.place {
-            Place::Worktree => "In this worktree",
-            Place::OtherWorktree => "In other worktrees of this repository",
-            Place::Nearby => "In the parent folder",
-            Place::Elsewhere => "Elsewhere",
-        }),
+        section: Some(section),
         then: Chosen::SendComment { agent, comment },
     }
 }
 
 #[cfg(test)]
 pub mod tests {
-    use poorgit_agents::Found;
     use poorgit_core::MoveTo;
     use poorgit_git::{Credential, Discards, FastForwardPreference, MergeVariant, UpstreamStatus};
     use poorgit_hosting::pull_request::{Stack, StackEntry, StackMember, Threads, ViewedState};
@@ -15881,9 +15877,9 @@ diff --git a/file1 b/file1
             status: Some("busy".into()),
             via: Via::ClaudeInbox(7),
         };
-        app.update(Message::Core(Event::AgentsFound(Found {
-            agents: vec![agent.clone()],
-            problems: Vec::new(),
+        app.update(Message::Core(Event::AgentsFound(Agents {
+            in_repository: vec![agent.clone()],
+            ..Agents::default()
         })));
         let send = key(&mut app, "<enter>");
         assert_eq!(
@@ -15928,12 +15924,12 @@ diff --git a/file1 b/file1
     fn selects_no_agent_that_is_outside_the_repository() {
         let mut app = diff_app(|_| {});
         let other = agent_at(Place::Elsewhere, "other", "/other", Via::ClaudeInbox(8));
-        let found = Found {
-            agents: vec![
-                agent_at(Place::Nearby, "beside", "/own/beside", Via::ClaudeInbox(7)),
-                other.clone(),
-            ],
+        let beside = agent_at(Place::Nearby, "beside", "/own/beside", Via::ClaudeInbox(7));
+        let found = Agents {
+            nearby: vec![beside],
+            elsewhere: vec![other.clone()],
             problems: vec!["Couldn't look in tmux".into()],
+            ..Agents::default()
         };
         app.find_agents(comment_why());
         app.update(Message::Core(Event::AgentsFound(found.clone())));
@@ -15966,7 +15962,7 @@ diff --git a/file1 b/file1
 
     #[test]
     fn says_what_an_agent_is_doing_and_what_is_left_to_the_user() {
-        let label = |agent| agent_item(agent, comment_why()).label;
+        let label = |agent| agent_item(agent, ELSEWHERE, comment_why()).label;
         let pasted = Via::Tmux { pane: "%1".into() };
         assert_eq!(
             label(agent_at(Place::Worktree, "agy", "/repo", pasted)),

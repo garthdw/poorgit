@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use poorgit_agents::{Agent, Comment, CommentedFile, Found, Place, Via};
+use poorgit_agents::{Agent, Comment, CommentedFile, Place, Via};
 use poorgit_config as config;
 use poorgit_diff::FileLines;
 use poorgit_git::bstr::{BStr, ByteSlice};
@@ -108,22 +108,66 @@ fn with_diffs(
     Ok(files.collect())
 }
 
+/// The coding agents found, by how likely they are to know about the repository's changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Agents {
+    /// Those in the repository's worktrees, the one open first.
+    pub in_repository: Vec<Agent>,
+    /// Those in a folder that has the worktree in it, or beside it.
+    pub nearby: Vec<Agent>,
+    pub elsewhere: Vec<Agent>,
+    /// Why some agents may be missing.
+    pub problems: Vec<String>,
+}
+
+impl Agents {
+    /// The one to offer first. One outside the repository may have nothing to do with it, so it is
+    /// never assumed.
+    pub fn likeliest(&self) -> Option<&Agent> {
+        self.in_repository.first()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Agent> {
+        (self.in_repository.iter())
+            .chain(&self.nearby)
+            .chain(&self.elsewhere)
+    }
+
+    fn add(&mut self, agent: Agent) {
+        let group = match agent.place {
+            Place::Worktree | Place::OtherWorktree => &mut self.in_repository,
+            Place::Nearby => &mut self.nearby,
+            Place::Elsewhere => &mut self.elsewhere,
+        };
+        group.push(agent);
+    }
+}
+
 /// Finds running agents for `workdir` and `worktrees`, plus the configured agent commands.
 pub fn find_agents(
     workdir: &Path,
     worktrees: &[PathBuf],
     configured: &[config::AgentCommand],
-) -> Found {
-    let mut found = poorgit_agents::find(workdir, worktrees);
-    found.agents.extend(configured.iter().map(|agent| Agent {
+) -> Agents {
+    let found = poorgit_agents::find(workdir, worktrees);
+    let configured = configured.iter().map(|agent| Agent {
         name: agent.name.clone(),
         cwd: workdir.to_owned(),
         place: Place::Worktree,
         status: None,
         via: Via::Command(agent.command.clone()),
-    }));
-    found.agents.sort_by_key(|agent| agent.place);
-    found
+    });
+    grouped(found.agents.into_iter().chain(configured), found.problems)
+}
+
+fn grouped(agents: impl Iterator<Item = Agent>, problems: Vec<String>) -> Agents {
+    let mut grouped = Agents {
+        problems,
+        ..Agents::default()
+    };
+    agents.for_each(|agent| grouped.add(agent));
+    grouped.in_repository.sort_by_key(|agent| agent.place);
+    grouped
 }
 
 #[cfg(test)]
@@ -133,6 +177,30 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn offers_an_agent_in_the_repository_first_and_none_outside_it() {
+        let agents = |places: &[Place]| {
+            let agents = places.iter().map(|&place| Agent {
+                name: format!("{place:?}"),
+                cwd: "/repo".into(),
+                place,
+                status: None,
+                via: Via::ClaudeInbox(7),
+            });
+            grouped(agents, Vec::new())
+        };
+        let first = |agents: &Agents| agents.likeliest().map(|agent| agent.place);
+        let (here, other) = (Place::Worktree, Place::OtherWorktree);
+        let all = agents(&[Place::Elsewhere, other, Place::Nearby, here]);
+        assert_eq!(first(&all), Some(here));
+        assert_eq!(
+            [&all.in_repository, &all.nearby, &all.elsewhere].map(Vec::len),
+            [2, 1, 1]
+        );
+        assert_eq!(first(&agents(&[Place::Nearby, other])), Some(other));
+        assert_eq!(first(&agents(&[Place::Elsewhere, Place::Nearby])), None);
+    }
 
     #[test]
     fn writes_a_comment_with_the_lines_as_git_has_them() -> Result<()> {

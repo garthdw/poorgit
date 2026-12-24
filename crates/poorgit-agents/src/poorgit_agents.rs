@@ -160,7 +160,6 @@ const OPENCODE_SESSIONS: usize = 3;
 /// What looking for agents found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
-    /// Those in the likeliest place first.
     pub agents: Vec<Agent>,
     /// Why some agents may be missing.
     pub problems: Vec<String>,
@@ -194,7 +193,6 @@ pub fn find(workdir: &Path, worktrees: &[PathBuf]) -> Found {
         }
     }
     found.agents = without_panes_of_sessions(found.agents);
-    found.agents.sort_by_key(|agent| agent.place);
     found
 }
 
