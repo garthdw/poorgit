@@ -1,0 +1,774 @@
+//! The ways to do something to the repository, each with why it can't be chosen if it can't, for a
+//! frontend to word and offer.
+//!
+//! Like `rules`, these only look at what a `Snapshot` has.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use poorgit_git::bstr::BString;
+use poorgit_git::{
+    Branch, Discards, FastForwardPreference, File, MergeVariant, NewUpstream, Operation,
+    PushTarget, RemoteTip, Resolution, Submodule, UpstreamStatus, Worktree,
+};
+
+use crate::{BranchDeletion, BranchOp, DiscardOp, LeftWorktrees, MergePlan, RebaseOp};
+
+/// How a branch is pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushChoice {
+    Push(PushTarget),
+    /// Over this commit, which its upstream has and it doesn't, once the user agrees.
+    Force(RemoteTip),
+    /// To an upstream that the user has to name.
+    AskForUpstream,
+}
+
+/// How to push `branch`, where `pushes_to_current` says whether `push.default` is `current`.
+pub fn push(branch: &Branch, pushes_to_current: bool) -> PushChoice {
+    // `git push` would push to a local upstream, or refuse to, and a pull request's ref takes none.
+    let upstream = branch.upstream.as_ref().filter(|upstream| {
+        !upstream.is_local()
+            && (upstream.status != UpstreamStatus::NotStored
+                || upstream.reference.starts_with("refs/heads/"))
+    });
+    match upstream {
+        Some(upstream) => match &upstream.push_replaces {
+            Some(replaced) => PushChoice::Force(replaced.clone()),
+            None => PushChoice::Push(PushTarget::Upstream),
+        },
+        // With a local upstream, git would push to this repository and make the branch its own
+        // upstream.
+        None if pushes_to_current && branch.upstream.is_none() => {
+            PushChoice::Push(PushTarget::Current)
+        }
+        None => PushChoice::AskForUpstream,
+    }
+}
+
+/// Checks out `branch` of a remote as lazygit's `CheckoutRemoteBranch`: as the one of `branches`
+/// of its name if there is one, which git would refuse to make again, else as a new one tracking
+/// it.
+pub fn checkout_remote(branches: &[Branch], branch: NewUpstream) -> BranchOp {
+    if branches.iter().any(|local| local.name == branch.branch) {
+        BranchOp::Checkout(branch.branch)
+    } else {
+        BranchOp::CheckoutRemote(branch.name())
+    }
+}
+
+/// Whether branches can be deleted here, on their remotes, or both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletionChoices {
+    pub local: Result<(), &'static str>,
+    /// The branches to delete from remotes.
+    pub remote: Result<Vec<NewUpstream>, &'static str>,
+    /// Those to delete from remotes along with the local ones.
+    pub both: Result<Vec<NewUpstream>, &'static str>,
+}
+
+/// Which of `branches` and their remote branches can be deleted.
+pub fn deletions(branches: &[&Branch]) -> DeletionChoices {
+    let local = if branches.iter().any(|branch| branch.head) {
+        Err("You cannot delete the checked out branch!")
+    } else {
+        Ok(())
+    };
+    let upstreams: Option<Vec<NewUpstream>> = branches
+        .iter()
+        .map(|branch| remote_upstream(branch))
+        .collect();
+    let remote = upstreams.ok_or(if branches.len() > 1 {
+        "Some of the selected branches have no upstream (or the upstream is not stored locally)"
+    } else {
+        "The selected branch has no upstream (or the upstream is not stored locally)"
+    });
+    DeletionChoices {
+        local,
+        both: local.and_then(|()| remote.clone()),
+        remote,
+    }
+}
+
+/// Where `branch`'s upstream is on a remote, unless it is gone or is another local branch,
+/// which a push of `--delete` to `.` would delete.
+fn remote_upstream(branch: &Branch) -> Option<NewUpstream> {
+    let upstream = branch.upstream.as_ref()?;
+    (!upstream.is_local() && upstream.status != UpstreamStatus::Gone).then(|| NewUpstream {
+        remote: upstream.remote.clone(),
+        branch: upstream.branch.clone(),
+    })
+}
+
+/// How local branches are deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalDeletion<'snapshot> {
+    Free(BranchDeletion),
+    /// Other worktrees have some of them checked out, which have to be left first.
+    CheckedOut {
+        /// Those branches, each with the worktree that has it.
+        by: Vec<(&'snapshot str, &'snapshot Worktree)>,
+        remove: BranchDeletion,
+        detach: Result<BranchDeletion, String>,
+    },
+}
+
+/// How to delete `branches`, and `upstreams` from their remotes. Unlike in lazygit, branches
+/// checked out in other worktrees can be deleted several at a time.
+pub fn local_deletion<'snapshot>(
+    branches: &[&'snapshot Branch],
+    upstreams: Vec<NewUpstream>,
+    worktrees: &'snapshot [Worktree],
+) -> LocalDeletion<'snapshot> {
+    let by: Vec<(&str, &Worktree)> = branches
+        .iter()
+        .filter_map(|branch| Some((branch.name.as_str(), branch.other_worktree(worktrees)?)))
+        .collect();
+    let deletion = BranchDeletion {
+        names: branches.iter().map(|branch| branch.name.clone()).collect(),
+        force: false,
+        worktrees: LeftWorktrees::None,
+        upstreams,
+    };
+    if by.is_empty() {
+        return LocalDeletion::Free(deletion);
+    }
+    let leaving = |worktrees| BranchDeletion {
+        worktrees,
+        ..deletion.clone()
+    };
+    let paths = || {
+        by.iter()
+            .map(|(_, worktree)| worktree.path.clone())
+            .collect()
+    };
+    // Detaching would move the detached `HEAD` that belongs to the rebase or bisect.
+    let busy = by
+        .iter()
+        .find(|(_, worktree)| worktree.rebasing_or_bisecting);
+    let detach = match busy {
+        Some((branch, worktree)) => Err(format!(
+            "Cannot detach worktree {} while '{branch}' is being rebased or bisected there",
+            worktree.name
+        )),
+        None => Ok(leaving(LeftWorktrees::Detach(paths()))),
+    };
+    let remove = leaving(LeftWorktrees::Remove {
+        paths: paths(),
+        accepted: Vec::new(),
+    });
+    LocalDeletion::CheckedOut { by, remove, detach }
+}
+
+/// What there is to discard of some files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscardChoices<'snapshot> {
+    /// The uncommitted changes of the submodule at `path`.
+    Submodule { path: String, reset: DiscardOp },
+    /// All of a linked worktree.
+    Worktree(&'snapshot Worktree, DiscardOp),
+    Files {
+        all: DiscardOp,
+        unstaged: Result<DiscardOp, &'static str>,
+    },
+}
+
+/// How to resolve a conflict in a file that git has put no markers in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmarkedConflict {
+    /// The likelier first.
+    pub resolutions: &'static [Resolution],
+    pub is_submodule: bool,
+    /// Whether both sides have the file, for a merge tool to merge, rather than one having deleted
+    /// or moved it.
+    pub both_have_it: bool,
+}
+
+/// The submodules and worktrees of a `Snapshot`, for those in the open worktree, which are among
+/// its files with changes, to be told from the rest.
+#[derive(Debug, Clone, Copy)]
+pub struct Nested<'snapshot> {
+    pub submodules: &'snapshot [Submodule],
+    pub worktrees: &'snapshot [Worktree],
+}
+
+impl<'snapshot> Nested<'snapshot> {
+    /// `path`, in full, as git has it in the open worktree, if it is in there.
+    fn in_open_worktree<'a>(&self, path: &'a Path) -> Option<&'a [u8]> {
+        let open = self.worktrees.iter().find(|worktree| worktree.current)?;
+        let path = path.strip_prefix(&open.path).ok()?;
+        Some(path.as_os_str().as_encoded_bytes())
+    }
+
+    fn is_at(&self, file: &File, path: &Path) -> bool {
+        self.in_open_worktree(path) == Some(file.path.as_slice())
+    }
+
+    pub fn is_submodule(&self, file: &File) -> bool {
+        self.submodules
+            .iter()
+            .any(|submodule| self.is_at(file, &submodule.path))
+    }
+
+    fn worktree_at(&self, file: &File) -> Option<&'snapshot Worktree> {
+        self.worktrees
+            .iter()
+            .find(|worktree| self.is_at(file, &worktree.path))
+    }
+
+    /// Why `files` can't be discarded together. It can be asked for every frame drawn, however
+    /// many files there are.
+    pub fn discard_refusal(&self, files: &[&File]) -> Option<&'static str> {
+        let first = files.first()?;
+        if files.iter().all(|file| file.path == first.path) {
+            return None;
+        }
+        let submodules = self.submodules.iter().map(|submodule| &submodule.path);
+        let worktrees = self.worktrees.iter().map(|worktree| &worktree.path);
+        let submodules: HashSet<&[u8]> = submodules
+            .filter_map(|path| self.in_open_worktree(path))
+            .collect();
+        let worktrees: HashSet<&[u8]> = worktrees
+            .filter_map(|path| self.in_open_worktree(path))
+            .collect();
+        let any_at = |paths: &HashSet<&[u8]>| {
+            files
+                .iter()
+                .any(|file| paths.contains(file.path.as_slice()))
+        };
+        if any_at(&submodules) {
+            Some("Multiselection not supported for submodules")
+        } else if any_at(&worktrees) {
+            Some("Multiselection not supported for worktrees")
+        } else {
+            None
+        }
+    }
+
+    /// What there is to discard of `files`, and of the `directories` they were chosen by.
+    pub fn discards(
+        &self,
+        files: Vec<File>,
+        directories: Vec<BString>,
+    ) -> DiscardChoices<'snapshot> {
+        if let Some(submodule) = files.iter().find(|file| self.is_submodule(file)) {
+            let path = submodule.path.to_string();
+            let reset = DiscardOp::Submodule(path.clone());
+            return DiscardChoices::Submodule { path, reset };
+        }
+        if let Some(worktree) = files.iter().find_map(|file| self.worktree_at(file)) {
+            let remove = DiscardOp::Worktree(worktree.path.clone());
+            return DiscardChoices::Worktree(worktree, remove);
+        }
+        let refused = if files.iter().any(File::has_merge_conflicts) {
+            Some("Files with merge conflicts have no staged version to go back to.")
+        } else if files.iter().any(File::has_staged_changes)
+            && files.iter().any(File::has_unstaged_changes)
+        {
+            None
+        } else {
+            Some("The selected items don't have both staged and unstaged changes.")
+        };
+        let discard = |discards| DiscardOp::Files {
+            discards,
+            files: files.clone(),
+            directories: directories.clone(),
+        };
+        DiscardChoices::Files {
+            all: discard(Discards::All),
+            unstaged: refused.map_or_else(|| Ok(discard(Discards::Unstaged)), Err),
+        }
+    }
+
+    /// How to resolve `file`, if it has a conflict without markers.
+    pub fn unmarked_conflict(&self, file: &File) -> Option<UnmarkedConflict> {
+        use Resolution::{Delete, Keep, Ours, Theirs};
+
+        if !file.has_merge_conflicts() || file.has_inline_merge_conflicts() {
+            return None;
+        }
+        let is_submodule = self.is_submodule(file);
+        let both_have_it = matches!(&file.short_status, b"UU" | b"AA");
+        let resolutions: &[Resolution] = match &file.short_status {
+            _ if both_have_it && is_submodule => &[Keep],
+            _ if both_have_it => &[Ours, Theirs, Keep, Delete],
+            b"DD" => &[Delete],
+            b"DU" | b"UD" => &[Delete, Keep],
+            _ => &[Keep, Delete],
+        };
+        Some(UnmarkedConflict {
+            resolutions,
+            is_submodule,
+            both_have_it,
+        })
+    }
+
+    /// Those of `files` whose unstaged changes have to go before git can abort `operation`, as
+    /// lazygit's `pathsToDiscardBeforeAbort`. git starts no merge, cherry-pick, revert or `git am`
+    /// over staged changes, nor over unstaged ones in a file it changes, so unstaged changes on
+    /// top of staged ones were made since it stopped; its abort keeps unstaged changes, but fails
+    /// where they are on top of staged ones it has to reset. A rebase's abort discards them all.
+    pub fn files_to_discard_before_abort(&self, operation: Operation, files: &[File]) -> Vec<File> {
+        if operation == Operation::Rebase {
+            return Vec::new();
+        }
+        files
+            .iter()
+            .filter(|file| {
+                file.has_staged_changes()
+                    && file.has_unstaged_changes()
+                    && !file.has_merge_conflicts()
+                    && !self.is_submodule(file)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeKind {
+    FastForward,
+    /// With a merge commit.
+    Commit,
+    /// The branch's changes as one, left staged.
+    SquashUncommitted,
+    /// The branch's changes as one commit.
+    Squash,
+}
+
+/// The ways to merge `branch` into `current`, the one git would take first, as lazygit's merge
+/// menu has them. `message` is the `git.merging.squashMergeMessage`.
+pub fn merges(
+    plan: MergePlan,
+    branch: &str,
+    current: &str,
+    files: &[File],
+    message: &str,
+) -> [(MergeKind, Result<RebaseOp, String>); 4] {
+    let MergePlan {
+        can_fast_forward,
+        preference,
+    } = plan;
+    let fast_forwards = match preference {
+        FastForwardPreference::FastForward => true,
+        FastForwardPreference::NonFastForward => false,
+        FastForwardPreference::Either => can_fast_forward,
+    };
+    let kinds = if fast_forwards {
+        [
+            (MergeKind::FastForward, MergeVariant::Regular),
+            (MergeKind::Commit, MergeVariant::NonFastForward),
+        ]
+    } else {
+        [
+            (MergeKind::Commit, MergeVariant::Regular),
+            (MergeKind::FastForward, MergeVariant::FastForward),
+        ]
+    };
+    let [first, second] = kinds.map(|(kind, variant)| {
+        let merge = if kind == MergeKind::FastForward && !can_fast_forward {
+            Err(format!("Cannot fast-forward '{current}' to '{branch}'"))
+        } else {
+            Ok(RebaseOp::Merge {
+                branch: branch.to_owned(),
+                variant,
+            })
+        };
+        (kind, merge)
+    });
+    // git won't merge over staged changes, but a squash merge it can fast-forward would add the
+    // branch's changes to them, and they couldn't be told apart.
+    let staged = files.iter().any(File::has_staged_changes);
+    let squash = |commit| {
+        if staged {
+            return Err("Cannot squash merge while there are staged changes".into());
+        }
+        Ok(RebaseOp::SquashMerge {
+            branch: branch.to_owned(),
+            message: message
+                .replace("{{selectedRef}}", branch)
+                .replace("{{currentBranch}}", current),
+            commit,
+        })
+    };
+    [
+        first,
+        second,
+        (MergeKind::SquashUncommitted, squash(false)),
+        (MergeKind::Squash, squash(true)),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use poorgit_git::Upstream;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn branch(name: &str) -> Branch {
+        Branch {
+            name: name.into(),
+            hash: "a".into(),
+            head: false,
+            detached: false,
+            timestamp: 0,
+            upstream: None,
+        }
+    }
+
+    fn tracking(name: &str, remote: &str, status: UpstreamStatus) -> Branch {
+        Branch {
+            upstream: Some(Upstream {
+                reference: format!("refs/remotes/{remote}/{name}"),
+                remote: remote.into(),
+                branch: name.into(),
+                status,
+                push_replaces: None,
+            }),
+            ..branch(name)
+        }
+    }
+
+    fn on_origin(name: &str) -> NewUpstream {
+        NewUpstream {
+            remote: "origin".into(),
+            branch: name.into(),
+        }
+    }
+
+    const LEVEL: UpstreamStatus = UpstreamStatus::Tracking {
+        ahead: 0,
+        behind: 0,
+    };
+
+    #[test]
+    fn pushes_to_the_upstream_there_is() {
+        let topic = tracking("topic", "origin", LEVEL);
+        let to_upstream = PushChoice::Push(PushTarget::Upstream);
+        assert_eq!(push(&topic, false), to_upstream);
+        assert_eq!(push(&topic, true), to_upstream);
+
+        let replaced = RemoteTip {
+            of: on_origin("refs/heads/topic"),
+            hash: "b".into(),
+        };
+        let mut diverged = topic;
+        if let Some(upstream) = &mut diverged.upstream {
+            upstream.push_replaces = Some(replaced.clone());
+        }
+        assert_eq!(push(&diverged, false), PushChoice::Force(replaced));
+
+        let new = branch("new");
+        assert_eq!(push(&new, false), PushChoice::AskForUpstream);
+        assert_eq!(push(&new, true), PushChoice::Push(PushTarget::Current));
+        let local = tracking("local", ".", LEVEL);
+        assert_eq!(push(&local, true), PushChoice::AskForUpstream);
+
+        let mut by_url = tracking("topic", "https://host/repo", UpstreamStatus::NotStored);
+        assert_eq!(push(&by_url, true), PushChoice::AskForUpstream);
+        if let Some(upstream) = &mut by_url.upstream {
+            upstream.reference = "refs/heads/topic".into();
+        }
+        assert_eq!(push(&by_url, false), to_upstream);
+    }
+
+    #[test]
+    fn deletes_what_isnt_checked_out_and_has_a_remote_branch() {
+        let topic = tracking("topic", "origin", LEVEL);
+        let choices = deletions(&[&topic]);
+        assert_eq!(choices.local, Ok(()));
+        assert_eq!(choices.remote, Ok(vec![on_origin("topic")]));
+        assert_eq!(choices.both, choices.remote);
+
+        let head = Branch {
+            head: true,
+            ..topic.clone()
+        };
+        let choices = deletions(&[&head]);
+        assert!(choices.local.is_err());
+        assert!(choices.remote.is_ok());
+        assert_eq!(choices.both, choices.local.map(|()| Vec::new()));
+
+        for without in [
+            branch("new"),
+            tracking("local", ".", LEVEL),
+            tracking("gone", "origin", UpstreamStatus::Gone),
+        ] {
+            let choices = deletions(&[&topic, &without]);
+            assert_eq!(choices.local, Ok(()));
+            assert!(choices.remote.is_err(), "{without:?}");
+            assert_eq!(choices.both, choices.remote);
+        }
+    }
+
+    fn worktree(name: &str, path: &str) -> Worktree {
+        Worktree {
+            name: name.into(),
+            path: path.into(),
+            branch: Some(name.into()),
+            rebasing_or_bisecting: false,
+            head: String::new(),
+            main: false,
+            current: false,
+            missing: false,
+        }
+    }
+
+    fn file(status: &[u8; 2], path: &str) -> File {
+        File {
+            path: path.into(),
+            previous_path: None,
+            short_status: *status,
+            conflict_marker_size: 7,
+        }
+    }
+
+    #[test]
+    fn discards_a_submodule_or_worktree_by_itself() {
+        let nested = Nested {
+            submodules: &[Submodule {
+                name: "module".into(),
+                path: "/open/module".into(),
+            }],
+            worktrees: &[
+                Worktree {
+                    current: true,
+                    ..worktree("open", "/open")
+                },
+                worktree("linked", "/open/linked"),
+                worktree("elsewhere", "/elsewhere"),
+            ],
+        };
+        let (module, linked) = (file(b" M", "module"), file(b"??", "linked"));
+        let plain = file(b" M", "plain");
+        assert_eq!(nested.discard_refusal(&[]), None);
+        assert_eq!(nested.discard_refusal(&[&module]), None);
+        assert_eq!(nested.discard_refusal(&[&plain, &plain]), None);
+        assert_eq!(nested.discard_refusal(&[&plain, &file(b" M", "b")]), None);
+        for alone in [&module, &linked] {
+            assert!(nested.discard_refusal(&[&plain, alone]).is_some());
+        }
+        assert_eq!(
+            nested.discards(vec![module], Vec::new()),
+            DiscardChoices::Submodule {
+                path: "module".into(),
+                reset: DiscardOp::Submodule("module".into()),
+            }
+        );
+        assert_eq!(
+            nested.discards(vec![linked], Vec::new()),
+            DiscardChoices::Worktree(
+                &nested.worktrees[1],
+                DiscardOp::Worktree("/open/linked".into())
+            )
+        );
+    }
+
+    const NOTHING_NESTED: Nested<'static> = Nested {
+        submodules: &[],
+        worktrees: &[],
+    };
+
+    #[test]
+    fn discards_only_unstaged_changes_where_there_are_staged_ones() {
+        let can_keep_staged = |files: &[File]| match NOTHING_NESTED
+            .discards(files.to_vec(), vec!["directory".into()])
+        {
+            DiscardChoices::Files { all, unstaged } => {
+                let expected = |discards| DiscardOp::Files {
+                    discards,
+                    files: files.to_vec(),
+                    directories: vec!["directory".into()],
+                };
+                assert_eq!(all, expected(Discards::All));
+                if let Ok(unstaged) = &unstaged {
+                    assert_eq!(unstaged, &expected(Discards::Unstaged));
+                }
+                unstaged.is_ok()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(can_keep_staged(&[file(b"MM", "a")]));
+        assert!(can_keep_staged(&[file(b"M ", "a"), file(b" M", "b")]));
+        assert!(!can_keep_staged(&[file(b" M", "a")]));
+        assert!(!can_keep_staged(&[file(b"M ", "a")]));
+        assert!(!can_keep_staged(&[file(b"MM", "a"), file(b"UU", "b")]));
+    }
+
+    #[test]
+    fn aborts_over_unstaged_changes_only_on_top_of_staged_ones() {
+        let both = file(b"MM", "both");
+        let files = [
+            both.clone(),
+            file(b"M ", "staged"),
+            file(b" M", "unstaged"),
+            file(b"UU", "conflicted"),
+        ];
+        let in_the_way =
+            |operation| NOTHING_NESTED.files_to_discard_before_abort(operation, &files);
+        assert_eq!(in_the_way(Operation::Merge), [both]);
+        assert_eq!(in_the_way(Operation::Rebase), []);
+    }
+
+    #[test]
+    fn resolves_conflicts_without_markers() {
+        use Resolution::{Delete, Keep, Ours, Theirs};
+
+        let nested = Nested {
+            submodules: &[Submodule {
+                name: "module".into(),
+                path: "/open/module".into(),
+            }],
+            worktrees: &[Worktree {
+                current: true,
+                ..worktree("open", "/open")
+            }],
+        };
+        let conflict = |status, path: &str| {
+            nested.unmarked_conflict(&File {
+                conflict_marker_size: 0,
+                ..file(status, path)
+            })
+        };
+        let resolutions = |status, path: &str| conflict(status, path).map(|it| it.resolutions);
+        assert_eq!(
+            resolutions(b"UU", "image"),
+            Some(&[Ours, Theirs, Keep, Delete][..])
+        );
+        assert_eq!(resolutions(b"UU", "module"), Some(&[Keep][..]));
+        assert_eq!(resolutions(b"DD", "a"), Some(&[Delete][..]));
+        assert_eq!(resolutions(b"UD", "a"), Some(&[Delete, Keep][..]));
+        assert_eq!(resolutions(b"AU", "a"), Some(&[Keep, Delete][..]));
+        assert_eq!(conflict(b"UD", "a").map(|it| it.both_have_it), Some(false));
+        assert_eq!(conflict(b" M", "a"), None);
+        assert_eq!(nested.unmarked_conflict(&file(b"UU", "marked")), None);
+    }
+
+    #[test]
+    fn merges_as_git_prefers_first() {
+        use FastForwardPreference::{Either, FastForward, NonFastForward};
+        use MergeKind::{Commit, FastForward as Forward};
+
+        let regular = |can_fast_forward, preference| {
+            let plan = MergePlan {
+                can_fast_forward,
+                preference,
+            };
+            let [first, second, ..] = merges(plan, "topic", "main", &[], "");
+            [first, second].map(|(kind, merge)| match merge {
+                Ok(RebaseOp::Merge { variant, .. }) => (kind, Some(variant)),
+                Ok(other) => panic!("{other:?}"),
+                Err(why) => {
+                    assert_eq!(why, "Cannot fast-forward 'main' to 'topic'");
+                    (kind, None)
+                }
+            })
+        };
+        let plain = Some(MergeVariant::Regular);
+        let forward = Some(MergeVariant::FastForward);
+        let commit = Some(MergeVariant::NonFastForward);
+        for (can_fast_forward, preference, expected) in [
+            (true, Either, [(Forward, plain), (Commit, commit)]),
+            (true, FastForward, [(Forward, plain), (Commit, commit)]),
+            (true, NonFastForward, [(Commit, plain), (Forward, forward)]),
+            (false, Either, [(Commit, plain), (Forward, None)]),
+            (false, FastForward, [(Forward, None), (Commit, commit)]),
+            (false, NonFastForward, [(Commit, plain), (Forward, None)]),
+        ] {
+            assert_eq!(regular(can_fast_forward, preference), expected);
+        }
+    }
+
+    #[test]
+    fn squashes_only_with_nothing_staged() {
+        let plan = MergePlan {
+            can_fast_forward: true,
+            preference: FastForwardPreference::Either,
+        };
+        let squashes = |files: &[File]| {
+            let message = "{{selectedRef}} into {{currentBranch}}";
+            let [.., uncommitted, committed] = merges(plan, "topic", "main", files, message);
+            [uncommitted, committed]
+        };
+        let squash = |commit| {
+            Ok(RebaseOp::SquashMerge {
+                branch: "topic".into(),
+                message: "topic into main".into(),
+                commit,
+            })
+        };
+        assert_eq!(
+            squashes(&[file(b" M", "a")]),
+            [
+                (MergeKind::SquashUncommitted, squash(false)),
+                (MergeKind::Squash, squash(true)),
+            ]
+        );
+        let refused = squashes(&[file(b"M ", "a")]);
+        assert!(refused.iter().all(|(_, squash)| squash.is_err()));
+    }
+
+    #[test]
+    fn leaves_the_worktrees_that_have_deleted_branches() {
+        let worktrees = [
+            worktree("idle", "/idle"),
+            Worktree {
+                rebasing_or_bisecting: true,
+                ..worktree("busy", "/busy")
+            },
+        ];
+        let (free, idle, busy) = (branch("free"), branch("idle"), branch("busy"));
+        let deleting = |names: &[&str], worktrees| BranchDeletion {
+            names: names.iter().map(|&name| name.into()).collect(),
+            force: false,
+            worktrees,
+            upstreams: vec![on_origin("free")],
+        };
+        let upstreams = || vec![on_origin("free")];
+        let expected = LocalDeletion::Free(deleting(&["free"], LeftWorktrees::None));
+        assert_eq!(local_deletion(&[&free], upstreams(), &worktrees), expected);
+
+        let removing = |names: &[&str], path: &str| {
+            let worktrees = LeftWorktrees::Remove {
+                paths: vec![path.into()],
+                accepted: Vec::new(),
+            };
+            deleting(names, worktrees)
+        };
+        let names = ["free", "idle"];
+        let expected = LocalDeletion::CheckedOut {
+            by: vec![("idle", &worktrees[0])],
+            remove: removing(&names, "/idle"),
+            detach: Ok(deleting(
+                &names,
+                LeftWorktrees::Detach(vec!["/idle".into()]),
+            )),
+        };
+        assert_eq!(
+            local_deletion(&[&free, &idle], upstreams(), &worktrees),
+            expected
+        );
+
+        let expected = LocalDeletion::CheckedOut {
+            by: vec![("busy", &worktrees[1])],
+            remove: removing(&["busy"], "/busy"),
+            detach: Err(
+                "Cannot detach worktree busy while 'busy' is being rebased or bisected there"
+                    .into(),
+            ),
+        };
+        assert_eq!(local_deletion(&[&busy], upstreams(), &worktrees), expected);
+    }
+
+    #[test]
+    fn checks_out_the_local_branch_of_a_remote_one() {
+        let branches = [branch("topic")];
+        let checkout = |name| checkout_remote(&branches, on_origin(name));
+        assert_eq!(checkout("topic"), BranchOp::Checkout("topic".into()));
+        assert_eq!(
+            checkout("other"),
+            BranchOp::CheckoutRemote("origin/other".into())
+        );
+    }
+}

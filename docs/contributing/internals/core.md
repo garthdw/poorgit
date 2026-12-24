@@ -161,6 +161,10 @@ Dropping a session stops its timers and renders, even one waiting to read more r
 
 `rules` says why something can't be done to a commit or a branch, such as squashing a merge or fast-forwarding a branch with no upstream. A frontend asks to leave the action out, or to say why. The functions only look at what a `Snapshot` has, so they can be asked for every frame. What depends on a frontend's own selection, focus or open tab stays with it (`App::refusal` in the TUI).
 
+## Choices
+
+`choices` gives the ways to do something that has several: pushing, deleting branches, discarding files, merging, resolving a conflict without markers. Each comes as the change that does it, or as why it can't be chosen, with the likeliest first where the order matters. The frontend words them, gives them keys and asks. The choices only look at what a `Snapshot` has, so one made from an old snapshot can still fail when the change is made.
+
 ## Capabilities and optional features
 
 Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`pull-requests`, `reviews`, `agents` and `consumers`, all on by default) and a runtime switch in `config.yml`'s `features` section. `Session::capabilities()` reports which are active, also turning `pull_requests` and `reviews` off when no forge is registered. The `reviews` Cargo feature turns on `pull-requests` too. Commands sent to a disabled subsystem answer with an error event rather than running, but for `FindAgents`, which finds none.
