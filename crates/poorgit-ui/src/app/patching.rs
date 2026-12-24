@@ -1214,7 +1214,7 @@ mod tests {
         let request = render_into(&effects, PaneId::Main);
         assert_eq!(request.source, Source::Stash(0));
         assert_eq!(
-            request.columns + view::GUTTER_WIDTH,
+            request.columns + layout::GUTTER_WIDTH,
             layout::inner(app.areas().main).width,
             "the diff makes room for the patch's marks"
         );

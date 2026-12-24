@@ -327,7 +327,7 @@ impl App {
     /// The width of the gutter beside a diff of `source`, none if nothing marks its lines.
     fn gutter_width(&self, source: &Source) -> u16 {
         if self.marked_patch(source).is_some() || self.under_review(source).is_some() {
-            view::GUTTER_WIDTH
+            layout::GUTTER_WIDTH
         } else {
             0
         }
@@ -4932,7 +4932,7 @@ diff --git a/file1 b/file1
         assert_eq!(patch_status(&app, "file1"), FileInPatch::Part);
         let narrower = render_into(&effects, PaneId::Main);
         assert_eq!(
-            narrower.columns + view::GUTTER_WIDTH,
+            narrower.columns + layout::GUTTER_WIDTH,
             request.columns,
             "the diff makes room for the marks"
         );

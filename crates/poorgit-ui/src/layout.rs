@@ -261,6 +261,9 @@ pub fn stacked_panes(section: Rect, weights: [u16; 2], fitted: Option<u16>) -> [
     split(section, Direction::Vertical, [main, secondary])
 }
 
+/// The columns beside a diff that mark its lines, such as those in the custom patch.
+pub const GUTTER_WIDTH: u16 = 2;
+
 /// lazygit's popup width: four sevenths of the screen, at least 80 columns where there are.
 pub fn popup_width(area: Rect) -> u16 {
     (area.width * 4 / 7)

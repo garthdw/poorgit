@@ -18,15 +18,15 @@ use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};
 use crate::list::List;
 use crate::popup::{
-    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, Written,
+    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, Written, menu_list,
 };
 use crate::popups::Waiting;
 use crate::search::SearchPrompt;
+use crate::status;
 use crate::task::{Leaving, Task};
 use crate::text_input::TextInput;
 use crate::widgets::message_box::MessageBox;
 use crate::widgets::{Outcome, text_field};
-use crate::{status, view};
 
 impl App {
     /// Answers the questions whose popups have closed: the one that was being `answered` with the
@@ -440,7 +440,7 @@ impl App {
                 offset,
                 then,
             }) => {
-                let text = view::confirmation_text(prompt, then, body);
+                let text = then.text(prompt, body);
                 let outcome = MessageBox::new(title, &text).key(keys, key, body, offset);
                 let then = then.clone();
                 match outcome {
@@ -747,15 +747,15 @@ impl App {
             .filter(|_| !menu.filters_as_typed)
             .find(|item| item.keys.contains(key));
         let page = layout::popup_rows(body).saturating_sub(menu.filter_rows().into());
-        let list = view::menu_list(&view::menu_rows(menu, body));
-        let selected = list
-            .row(menu.items.list.selected)
-            .and_then(|row| list.index(list.key(keys, key, row, page)?));
         let chosen = if let Some(item) = by_key {
             Some(item.then.clone())
         } else if keys.confirm.contains(key) {
             menu.items.selected().map(|item| item.then.clone())
         } else {
+            let list = menu_list(&menu.rows(body));
+            let selected = list
+                .row(menu.items.list.selected)
+                .and_then(|row| list.index(list.key(keys, key, row, page)?));
             if let Some(selected) = selected {
                 menu.items.list.selected = selected;
             } else if keys.scroll_left.contains(key) {

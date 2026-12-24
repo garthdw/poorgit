@@ -1980,7 +1980,7 @@ mod tests {
         let mut app = app_reviewing(&[7, 6]);
         let request = &app.main.shown.as_ref().expect("a diff").diff.request;
         assert_eq!(
-            request.columns + view::GUTTER_WIDTH,
+            request.columns + layout::GUTTER_WIDTH,
             layout::inner(app.areas().main).width
         );
         assert_eq!(marked_rows(&app), []);

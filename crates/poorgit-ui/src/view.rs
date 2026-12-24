@@ -7,7 +7,7 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
 use poorgit_filetree::FileTree;
 use poorgit_git::Credential;
-use poorgit_hosting::pull_request::{Merge, RemarkKind, Reviewable, Stack, Thread, ThreadState};
+use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::buffer::Cell;
@@ -24,7 +24,7 @@ use crate::branches;
 use crate::command_log::Entry;
 use crate::consumers::{self, ConsumersPopup, Item};
 use crate::layout::{
-    Panel, clear_of, inner, popup_of_rows, popup_rows, popup_text_area, popup_text_width,
+    GUTTER_WIDTH, Panel, clear_of, inner, popup_of_rows, popup_text_area, popup_text_width,
     popup_width,
 };
 use crate::list::{List, ListState};
@@ -33,12 +33,12 @@ use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::pictures::Fit;
 use crate::popup::{
-    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, TextBox, ThreadReader, Written,
+    Chosen, CommitMessage, Menu, MenuRow, Popup, TextBox, ThreadReader, Written, menu_list,
 };
 use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
-use crate::text::{expand_tabs, scrolled, shorten, time_ago, wrap};
+use crate::text::{expand_tabs, scrolled, time_ago, wrap};
 use crate::text_input::TextInput;
 use crate::widgets::frame::{
     draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title,
@@ -46,7 +46,7 @@ use crate::widgets::frame::{
 };
 use crate::widgets::message_box::MessageBox;
 use crate::widgets::panel_list::{PanelList, Selection};
-use crate::widgets::popup_list::{PopupList, draw_list};
+use crate::widgets::popup_list::draw_list;
 use crate::widgets::scrolling_text::ScrollingText;
 use crate::widgets::text_field::{draw_prompt, draw_text_input, draw_wrapped_input};
 
@@ -236,7 +236,7 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
             offset,
             then,
         }) => {
-            let text = confirmation_text(prompt, then, body);
+            let text = then.text(prompt, body);
             let keys = &app.config.keybinding.universal;
             let answers = [
                 key_hint(&keys.return_, "cancel"),
@@ -273,21 +273,6 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
         Some(Popup::Menu(menu)) => draw_menu(frame, app, menu, body),
         None => {}
     }
-}
-
-/// The text of a confirmation over `body`: for a merge, which pull requests it merges come first.
-pub fn confirmation_text(prompt: &str, then: &Confirmed, body: Rect) -> String {
-    let width = popup_text_width(body);
-    let order = then.merge().map(|(pull_request, merge)| {
-        let room = popup_rows(body).saturating_sub(wrap(prompt, width).len());
-        merge_order(pull_request, merge, width, room)
-    });
-    order
-        .iter()
-        .flatten()
-        .flat_map(|row| [row.as_str(), "\n"])
-        .chain([prompt])
-        .collect()
 }
 
 /// How often lazygit's default `gui.spinner` turns.
@@ -1064,9 +1049,6 @@ fn thread_style(app: &App, state: ThreadState) -> Style {
     }
 }
 
-/// The columns beside a diff that mark its lines, such as those in the custom patch.
-pub const GUTTER_WIDTH: u16 = 2;
-
 /// The consumers popup, centred over everything but the options bar: what is said about the
 /// report, the consumers in columns of kind, name and place, and the selected one's detail.
 fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Rect) {
@@ -1159,7 +1141,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         .filter_map(|item| Some(Span::raw(item.keys.first()?.to_string()).width()))
         .max();
     let key_column = key_width.map_or(0, |width| width + 1);
-    let rows = menu_rows(menu, area);
+    let rows = menu.rows(area);
     let selected_row = menu_list(&rows)
         .row(menu.items.list.selected)
         .unwrap_or_default();
@@ -1209,7 +1191,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
     // filter is typed into from the start, so that the menu doesn't move once it shows.
     let filter_rows = menu.filter_rows();
     let above = rows.iter().filter(|row| matches!(row, MenuRow::Above(_)));
-    let all_rows = above.count() + sectioned(menu.items.items.iter(), true).len();
+    let all_rows = above.count() + menu.unfiltered_rows();
     let height = u16::try_from(all_rows)
         .unwrap_or(u16::MAX)
         .saturating_add(2)
@@ -1270,116 +1252,6 @@ fn draw_menu_filter(
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(label, cyan), label_area);
     draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
-}
-
-/// The pull requests that `merge` merges with `pull_request`, in the order they do, then those of
-/// its stack that stay open and an empty row, at most `width` columns wide and `room` rows high.
-/// Empty for one that isn't in a stack with others.
-fn merge_order(pull_request: &Reviewable, merge: &Merge, width: usize, room: usize) -> Vec<String> {
-    const SELECTED: &str = "  ← selected";
-    let Some(Stack { below, above, .. }) = &merge.stack else {
-        return Vec::new();
-    };
-    let last = below.len() + 1;
-    let number_width = last.to_string().len();
-    let mut merging: Vec<String> = Vec::new();
-    if !below.is_empty() {
-        merging.extend((1..).zip(below).map(|(place, it)| {
-            let row = format!("{place:>number_width$}. #{} {}", it.number, it.title);
-            shorten(&row, width)
-        }));
-        let own = &pull_request.summary;
-        let row = format!("{last}. #{} {}", own.number, own.title);
-        let row = shorten(&row, width.saturating_sub(SELECTED.width()));
-        merging.push(row + SELECTED);
-    }
-    let mut staying: Vec<String> = above
-        .iter()
-        .enumerate()
-        .map(|(index, it)| {
-            let label = if index == 0 { "Stays open: " } else { "" };
-            let row = format!("{label:12}#{} {}", it.number, it.title);
-            shorten(&row, width)
-        })
-        .collect();
-    // An empty row follows each of the two.
-    let gaps = |merging: &[String], staying: &[String]| {
-        usize::from(!merging.is_empty()) + usize::from(!staying.is_empty())
-    };
-    let room = room.saturating_sub(gaps(&merging, &staying));
-    // Which ones merge matters more, but one row can say that others stay open.
-    if staying.len() > room.saturating_sub(merging.len()).max(1) {
-        staying = vec![format!("Stay open: {} pull requests", staying.len())];
-    }
-    shorten_rows(&mut merging, room.saturating_sub(staying.len()));
-    [merging, staying]
-        .into_iter()
-        .filter(|rows| !rows.is_empty())
-        .flat_map(|rows| rows.into_iter().chain([String::new()]))
-        .collect()
-}
-
-/// Leaves at most `room` of `rows`, though always the last: the first of them, and how many are
-/// left out before that one.
-fn shorten_rows(rows: &mut Vec<String>, room: usize) {
-    if rows.len() <= room.max(1) {
-        return;
-    }
-    let Some(last) = rows.pop() else { return };
-    // One row is for the last, and one for the count.
-    let kept = room.saturating_sub(2);
-    let left_out = rows.len() - kept;
-    rows.truncate(kept);
-    if room > 1 {
-        rows.push(format!("… {left_out} more"));
-    }
-    rows.push(last);
-}
-
-pub enum MenuRow<'a> {
-    /// Says something about the whole menu.
-    Above(String),
-    Heading(&'static str),
-    /// Between one section and the next.
-    Blank,
-    Item(&'a MenuItem),
-}
-
-/// The rows of `menu` over `area`: for ways to merge, which pull requests they merge come first.
-pub fn menu_rows(menu: &Menu, area: Rect) -> Vec<MenuRow<'_>> {
-    // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
-    let headed = !menu.items.filter().is_some_and(|filter| filter.fuzzy);
-    let order = menu.merge().map(|(pull_request, merge)| {
-        let item_rows = sectioned(menu.items.items.iter(), true).len();
-        let room = popup_rows(area).saturating_sub(item_rows);
-        merge_order(pull_request, merge, popup_text_width(area), room)
-    });
-    let order = order.into_iter().flatten().map(MenuRow::Above);
-    order
-        .chain(sectioned(menu.items.shown_from(0), headed))
-        .collect()
-}
-
-/// Of a menu's `rows`, its items can be selected.
-pub fn menu_list(rows: &[MenuRow]) -> PopupList {
-    PopupList::new(rows.iter().map(|row| matches!(row, MenuRow::Item(_))))
-}
-
-/// The rows for `items`, each section `headed` where it starts, as lazygit's.
-fn sectioned<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec<MenuRow<'a>> {
-    let mut rows = Vec::new();
-    let mut section = None;
-    for item in items {
-        if headed && item.section.is_some() && item.section != section {
-            if section.is_some() {
-                rows.push(MenuRow::Blank);
-            }
-            rows.extend(item.section.map(MenuRow::Heading));
-            section = item.section;
-        }
-        rows.push(MenuRow::Item(item));
-    }
-    rows
 }
 
 /// lazygit's commit message panel: the summary, with its length and whether the hooks are
@@ -1920,6 +1792,7 @@ mod tests {
     use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
     use crate::keybindings::Key;
     use crate::list::{RangeStart, StashEntry};
+    use crate::popup::{Confirmed, MenuItem, merge_order};
     use crate::reviews::Loaded;
     use poorgit_config::ScreenMode;
     use poorgit_core::CommitsOf;
@@ -1927,8 +1800,8 @@ mod tests {
     use poorgit_git::command_log::Logged;
     use poorgit_git::{File, Head, LineCounts};
     use poorgit_hosting::pull_request::{
-        Checks, Comment, MergeMethod, MergeOffer, Place, PullRequest, Remark, StackEntry,
-        StackMember, State, Threads, ViewedState,
+        Checks, Comment, Merge, MergeMethod, MergeOffer, Place, PullRequest, Remark, Stack,
+        StackEntry, StackMember, State, Threads, ViewedState,
     };
     use poorgit_renderer::Update;
     use ratatui::Terminal;
