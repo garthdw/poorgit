@@ -57,6 +57,7 @@ scripts/lazygit-icons.sh                            # regenerate lazygit's file 
 apps/mac/build.sh                                   # build the desktop app
 swift test --package-path apps/mac                  # the desktop app's unit tests, after building it
 apps/mac/test-in-background.swift <repository> <command>  # the only way to start it for a test: never take the user's focus
+just run vscode <repository>                        # build poorgit-json and the extension, and open VS Code with it; takes the user's focus
 scripts/docs                                        # lint the docs, check their links and build the site
 scripts/bench.sh                                    # benchmarks on a large repository, against their budgets
 cargo build --profile profiling                     # release with symbols

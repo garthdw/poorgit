@@ -13,6 +13,7 @@ poorgit is a shared core with UI layers on top. The core, in Rust, does everythi
 | --- | --- | --- |
 | Terminal app (TUI) | ratatui | Released for macOS and Linux |
 | macOS app | SwiftUI, through `poorgit-ffi` | [In development](https://github.com/garthdw/poorgit/milestone/2), and run from a checkout |
+| VS Code extension | TypeScript, through `poorgit-json` | A [prototype](internals/json-cli.md) for pull requests, run from a checkout |
 | Windows app | Not decided | A [goal](goals.md#where-it-is-going), after the [core and the TUI run on Windows](https://github.com/garthdw/poorgit/milestone/3) |
 
 So before you add something to a UI, ask whether another UI would need it too. If it would, it belongs in the core or in a crate below it.
@@ -21,7 +22,9 @@ So before you add something to a UI, ask whether another UI would need it too. I
 flowchart TD
   cli[poorgit] --> ui["poorgit-ui (ratatui)"]
   app["apps/mac (SwiftUI)"] --> ffi["poorgit-ffi (UniFFI)"]
+  extension["extensions/vscode (TypeScript)"] --> json["poorgit-json (JSON-RPC)"]
   ui --> core[poorgit-core]
+  json --> core
   ffi --> core
   core --> git[poorgit-git]
   core --> renderer[poorgit-renderer]
@@ -42,7 +45,7 @@ The diagram leaves out the smaller crates. Each layer uses the tool that fits it
 
 ## Crates
 
-What a user runs is in `apps/`: the terminal app's binary, `apps/poorgit`, and the macOS app, `apps/mac`. What plugs into another program goes in `extensions/`.
+What a user runs is in `apps/`: the terminal app's binary, `apps/poorgit`, the macOS app, `apps/mac`, and `apps/poorgit-json`, which serves the core as JSON ([notes](internals/json-cli.md)). What plugs into another program goes in `extensions/`, such as `extensions/vscode`.
 
 Everything poorgit does lives in library crates under `crates/`, each owning one area, so that an area can be tested without a terminal and without the layers above it. Add a crate with the first code that needs it, not ahead of it.
 
