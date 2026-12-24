@@ -26,6 +26,7 @@ use crate::autoscroll::Autoscroll;
 use crate::commits;
 use crate::keybindings::{KeyCode, Keybinding};
 use crate::layout::{self, Panel};
+use crate::list::ListState;
 use crate::list::{List, Listed};
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Prompted, Purpose};
 use crate::task::{Commit, MessageFor, Task};
@@ -174,6 +175,10 @@ impl App {
                         self.commit_files = None;
                     }
                     return self.focus_side_panel(Panel::Commits);
+                }
+                // The new branch, which is checked out, comes first.
+                if let RebaseOp::MoveCommits { .. } = &op {
+                    self.branches.list = ListState::default();
                 }
                 if let RebaseOp::Move { by, .. } | RebaseOp::MoveTodos { by, .. } = op {
                     self.commits.listed.list.shift(by, len, height);
@@ -1199,6 +1204,21 @@ impl App {
         Some(hash)
     }
 
+    /// The hash and subject of the commit that `view` has selected, or the message of a reflog
+    /// entry.
+    pub(super) fn selected_commit_name(&self, view: View) -> Option<(&str, &str)> {
+        let hash = self.selected_hash(view)?;
+        let subject = match view {
+            View::Commits => &self.selected_commit()?.subject,
+            View::BranchCommits => {
+                &(self.branch_commits.as_ref()?.commits.listed.selected()?).subject
+            }
+            View::Reflog => &self.reflog.selected()?.message,
+            _ => return None,
+        };
+        Some((hash, subject))
+    }
+
     pub(super) fn amend_last_commit(&mut self) -> Vec<Effect> {
         self.amend(
             Commit::Amend,
@@ -1324,6 +1344,13 @@ impl App {
                 Some("Amend"),
             ),
             (&universal.go_into, Action::OpenCommitFiles, None),
+            (&keys.commits.checkout_commit, Action::CheckoutCommit, None),
+            (&universal.new, Action::NewBranch, None),
+            (
+                &keys.branches.move_commits_to_new_branch,
+                Action::MoveCommitsToNewBranch,
+                None,
+            ),
             (&keys.commits.tag_commit, Action::TagCommit, None),
             (
                 &keys.commits.open_pull_request_in_browser,
@@ -1397,10 +1424,11 @@ impl App {
         let universal = &keys.universal;
         vec![
             (
-                &universal.select,
-                Action::CheckoutReflogCommit,
+                &keys.commits.checkout_commit,
+                Action::CheckoutCommit,
                 Some("Checkout"),
             ),
+            (&universal.new, Action::NewBranch, None),
             (&universal.go_into, Action::OpenCommitFiles, None),
             (
                 &keys.commits.view_reset_options,

@@ -49,6 +49,12 @@ If git signs your commits, poorgit refuses those that stop the rebase to commit,
 
 To rebase onto another branch, see [Branches](branches.md#rebase-onto-a-branch).
 
+## Check out a commit
+
+Press `<space>` on a commit to check it out, or a branch that points at it. Press `n` to create a branch from it.
+
+To move the commits that you haven't pushed to a new branch, press `N`. See [Branches](branches.md#move-commits-to-a-new-branch).
+
 ## Copy commits to another branch
 
 1. Select the commits, and press `C`.

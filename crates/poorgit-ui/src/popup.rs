@@ -437,6 +437,8 @@ pub enum Chosen {
 pub enum Prompted {
     /// Creates a branch of that name at `base`, or at `HEAD`.
     NewBranch { base: Option<String> },
+    /// Moves the commits not yet pushed to a new branch of that name, off `base` or where they are.
+    MoveCommits { base: Option<String> },
     /// Checks out the branch, remote branch, tag or commit of that name.
     CheckoutByName,
     /// Renames branch `from` to it.
@@ -499,9 +501,9 @@ pub enum Confirmed {
         op: StashOp,
         accepted: Vec<DiscardLoss>,
     },
-    /// Checks out a commit of the reflog, detaching `HEAD`.
-    CheckoutCommit(String),
     Checkout(Checkout),
+    /// Asks for the name of a new branch for the commits of this one that aren't pushed.
+    NameBranchToMoveTo(String),
     DeleteTag(String),
     /// Deletes comment `id` of the pending review of `pull_request`.
     DeleteComment {
@@ -593,7 +595,8 @@ impl Confirmed {
                 StashOp::Rename { .. } => "rename",
             },
             Self::Checkout(Checkout { stashes: true, .. }) => "stash and checkout",
-            Self::Checkout(_) | Self::CheckoutCommit(_) => "checkout",
+            Self::Checkout(_) => "checkout",
+            Self::NameBranchToMoveTo(_) => "continue",
             Self::RemoveRemote(_) => "remove",
             Self::Leave(Leaving::Quit) => "quit",
             Self::Leave(Leaving::Open(_)) => "leave",

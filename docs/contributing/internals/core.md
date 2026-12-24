@@ -23,7 +23,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `FindBaseBranch` | `BaseBranchFound`, with the main branch's full ref name |
 | `CompareBranch` | `BranchCompared`, with how a local branch compares with the main branch `FindBaseBranch` finds for it: the merge base, the commits ahead and behind, and the files and line counts it changes since, as `git diff main...branch` shows them. `None` without a main branch. The desktop app shows it for a selected branch; the terminal app shows a branch's log instead and never asks |
 | `CheckMarkedBase` | `MarkedBaseChecked`, saying whether the marked commit is still in `HEAD` |
-| `PlanMerge`, `PlanRebase` | `MergePlanned` and `RebasePlanned`, with the fast-forward preference or base branch |
+| `PlanMerge`, `PlanRebase`, `PlanMoveCommits` | `MergePlanned`, `RebasePlanned` and `MoveCommitsPlanned`, with the fast-forward preference or base branch |
 | `FindUnstaged` | `UnstagedFound`, with the unstaged files to stage before continuing |
 | `LoadConflicts` | `ConflictsLoaded`, reading a conflicted file in the working tree |
 | `AnswerCredential` | Delivers the answer to the latest `CredentialRequested` |

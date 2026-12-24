@@ -1849,6 +1849,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::WorktreeAdded { .. }
         | Event::BranchCommitsLoaded { .. }
         | Event::BaseBranchFound { .. }
+        | Event::MoveCommitsPlanned { .. }
         | Event::Rebased { .. }
         | Event::MarkedBaseChecked { .. }
         | Event::MergePlanned { .. }

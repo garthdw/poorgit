@@ -182,6 +182,10 @@ pub enum Action {
     CheckoutBranch,
     CheckoutByName,
     CheckoutPrevious,
+    ForceCheckout,
+    /// Offers to check out the selected commit, or a branch at it.
+    CheckoutCommit,
+    MoveCommitsToNewBranch,
     FastForward,
     RebaseOntoBranch,
     MergeIntoCurrentBranch,
@@ -220,7 +224,6 @@ pub enum Action {
     StashPop,
     StashDrop,
     StashRename,
-    CheckoutReflogCommit,
     TagCommit,
     NewTag,
     DeleteTag,
@@ -412,11 +415,13 @@ impl Action {
             Action::NextScreenMode => "Next screen mode (normal/half/fullscreen)",
             Action::PrevScreenMode => "Prev screen mode",
             Action::OpenCommitFiles => "View files",
-            Action::CheckoutBranch | Action::CheckoutReflogCommit | Action::CheckoutCommitFile => {
+            Action::CheckoutBranch | Action::CheckoutCommit | Action::CheckoutCommitFile => {
                 "Checkout"
             }
             Action::CheckoutByName => "Checkout by name",
             Action::CheckoutPrevious => "Checkout previous branch",
+            Action::ForceCheckout => "Force checkout",
+            Action::MoveCommitsToNewBranch => "Move commits to new branch",
             Action::FastForward => "Fast-forward",
             Action::RebaseOntoBranch => "Rebase branch",
             Action::MergeIntoCurrentBranch => "Merge",
@@ -814,6 +819,7 @@ impl Effect {
                     | Command::AnswerCredential(_)
                     | Command::PlanMerge(_)
                     | Command::PlanRebase { .. }
+                    | Command::PlanMoveCommits(_)
                     | Command::FindBaseBranch(_)
                     | Command::Change(Change::StageAll)
                     | Command::FindConsumers(_)
@@ -1369,6 +1375,16 @@ impl App {
             Message::Core(Event::BaseBranchFound { branch, .. })
                 if !self
                     .may_open_planned(Effect::Core(Command::FindBaseBranch(branch.clone()))) => {}
+            Message::Core(Event::MoveCommitsPlanned { branch, .. })
+                if !self
+                    .may_open_planned(Effect::Core(Command::PlanMoveCommits(branch.clone()))) => {}
+            Message::Core(Event::MoveCommitsPlanned {
+                branch,
+                base_branch,
+            }) => match base_branch {
+                Ok(base_branch) => self.open_move_commits_menu(&branch, base_branch),
+                Err(error) => self.alert(error),
+            },
             Message::Core(Event::MergePlanned { branch, plan }) => match plan {
                 Ok(plan) => self.open_merge_menu(&branch, plan),
                 Err(error) => self.alert(error),
@@ -1702,6 +1718,9 @@ impl App {
                 self.ask("Branch name:", "", Prompted::CheckoutByName);
             }
             Action::CheckoutPrevious => return self.checkout(BranchOp::CheckoutPrevious),
+            Action::ForceCheckout => return self.force_checkout_selected(),
+            Action::CheckoutCommit => self.offer_commit_checkout(),
+            Action::MoveCommitsToNewBranch => return self.move_commits_to_new_branch(),
             Action::NewBranch => self.ask_for_new_branch(),
             Action::RenameBranch => self.ask_to_rename_branch(),
             Action::DeleteBranch => self.offer_branch_deletion(),
@@ -1712,7 +1731,6 @@ impl App {
             }
             Action::RemoveWorktree => return self.remove_worktree(),
             Action::EnterSubmodule => return self.enter_submodule(),
-            Action::CheckoutReflogCommit => self.confirm_checking_out_commit(),
             Action::TagCommit => {
                 if let Some(commit) = self.commits.listed.selected() {
                     self.open_tag_popup(Some(commit.hash.clone()));

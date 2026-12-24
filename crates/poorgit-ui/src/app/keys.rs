@@ -333,6 +333,8 @@ impl App {
                 | Action::UpstreamOptions
                 | Action::SetAsUpstream
                 | Action::CheckoutBranch
+                | Action::ForceCheckout
+                | Action::CheckoutCommit
                 | Action::NewBranch
                 | Action::RenameBranch
                 | Action::RebaseOntoBranch
@@ -384,6 +386,14 @@ impl App {
             }
             Action::ResetToSelected if self.view(self.focused) == View::Commits => {
                 (self.commit_rules()).reset_to(self.commits.listed.list.selected)
+            }
+            Action::CheckoutCommit | Action::NewBranch
+                if self.view(self.focused) == View::Commits =>
+            {
+                (self.commit_rules()).check_out(self.commits.listed.list.selected)
+            }
+            Action::MoveCommitsToNewBranch => {
+                rules::move_commits_refusal(self.checked_out_branch())
             }
             Action::ResetToUpstream => rules::reset_to_upstream_refusal(self.checked_out_branch()),
             Action::DeleteBranch | Action::FastForward
@@ -777,7 +787,7 @@ mod tests {
         key(&mut app, "3");
         assert_eq!(
             hint_names(&app),
-            ["Reset", "Copy (cherry-pick)", "Exit subview"]
+            ["Checkout", "Reset", "Copy (cherry-pick)", "Exit subview"]
         );
     }
 
