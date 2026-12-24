@@ -20,6 +20,27 @@ use crate::pull_request::{
 const MARKED_AT_ONCE: usize = 20;
 /// GitHub says that a stack may take a few minutes.
 const TIME_TO_MERGE: Duration = Duration::from_mins(5);
+/// The fields of a `Node` that only a GitHub with stacks has.
+const STACK_FIELDS: &str = "stackAutoMergeRequest: autoMergeRequest(includeStack: true) {
+          pullRequest { number }
+        }
+        stack { number baseRefName size } stackEntry { position }";
+/// The fields of a `BaseRef`.
+const BASE_REF_FIELDS: &str = "target { oid }
+      associatedPullRequests(
+        first: 1, states: MERGED, orderBy: {field: CREATED_AT, direction: DESC}
+      ) { nodes { number baseRefName headRefOid } }";
+
+/// The fields of a `Node`.
+fn node_fields(stack_fields: &str) -> String {
+    format!(
+        "{NODE_FIELDS} id body baseRefName baseRefOid headRefOid mergeable
+        baseRef {{ target {{ oid }} }}
+        autoMergeRequest {{ pullRequest {{ number }} }} {stack_fields}
+        author {{ login }}
+        reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}"
+    )
+}
 
 #[derive(Deserialize)]
 struct Found {
@@ -63,6 +84,74 @@ struct Node {
     stack_entry: Option<Position>,
     author: Option<Login>,
     reviews: Nodes<PendingReview>,
+}
+
+impl Node {
+    /// It as a pull request into `repo`, but for the one it is based on.
+    fn into_reviewable(self, repo: &HostedRepo) -> Reviewable {
+        Reviewable {
+            repo: repo.clone(),
+            id: self.id,
+            summary: self.pull_request.into(),
+            author: login(self.author),
+            body: self.body,
+            base_ref_name: self.base_ref_name,
+            based_on: None,
+            stack: self
+                .stack
+                .zip(self.stack_entry)
+                .map(|(stack, own)| StackEntry {
+                    number: stack.number,
+                    base: stack.base_ref_name,
+                    position: own.position,
+                    size: stack.size,
+                }),
+            base_tip: self
+                .base_ref
+                .map_or_else(|| self.base_ref_oid.clone(), |base| base.target.oid),
+            base: self.base_ref_oid,
+            head: self.head_ref_oid,
+            conflicts: match self.mergeable {
+                MergeableState::Conflicting => Some(true),
+                MergeableState::Mergeable => Some(false),
+                MergeableState::Unknown => None,
+            },
+            auto_merge: self.auto_merge_request.is_some()
+                || self.stack_auto_merge_request.is_some(),
+            pending: self
+                .reviews
+                .nodes
+                .first()
+                .map_or(0, |review| review.comments.total_count),
+        }
+    }
+}
+
+/// The branch that a pull request goes into, and the pull request merged from it last.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BaseRef {
+    target: Target,
+    associated_pull_requests: Nodes<MergedFrom>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergedFrom {
+    number: u64,
+    base_ref_name: String,
+    head_ref_oid: String,
+}
+
+impl BaseRef {
+    /// The merged pull request that it was the branch of, if it is as it was then.
+    fn merged(self) -> Option<MergedBase> {
+        let merged = self.associated_pull_requests.nodes.into_iter().next()?;
+        (merged.head_ref_oid == self.target.oid).then_some(MergedBase {
+            number: merged.number,
+            into: merged.base_ref_name,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -367,22 +456,16 @@ impl Gh {
     pub(super) fn reviewable(&self, repo: &HostedRepo) -> Result<Vec<Reviewable>> {
         let found: Found = self.graphql_of_stacks(
             &repo.web_domain,
-            "stackAutoMergeRequest: autoMergeRequest(includeStack: true) {
-          pullRequest { number }
-        }
-        stack { number baseRefName size } stackEntry { position }",
+            STACK_FIELDS,
             |stack_fields| {
+                let fields = node_fields(stack_fields);
                 format!(
                     "query($owner: String!, $repo: String!) {{
   repository(owner: $owner, name: $repo) {{
     defaultBranchRef {{ name }}
     pullRequests(first: 50, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{
-        {NODE_FIELDS} id body baseRefName baseRefOid headRefOid mergeable
-        baseRef {{ target {{ oid }} }}
-        autoMergeRequest {{ pullRequest {{ number }} }} {stack_fields}
-        author {{ login }}
-        reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}
+        {fields}
       }}
     }}
   }}
@@ -393,43 +476,7 @@ impl Gh {
         )?;
         let default_branch = found.repository.default_branch_ref.map(|it| it.name);
         let nodes = found.repository.pull_requests.nodes.into_iter();
-        let mut pull_requests: Vec<_> = nodes
-            .map(|node| Reviewable {
-                repo: repo.clone(),
-                id: node.id,
-                summary: node.pull_request.into(),
-                author: login(node.author),
-                body: node.body,
-                base_ref_name: node.base_ref_name,
-                based_on: None,
-                stack: node
-                    .stack
-                    .zip(node.stack_entry)
-                    .map(|(stack, own)| StackEntry {
-                        number: stack.number,
-                        base: stack.base_ref_name,
-                        position: own.position,
-                        size: stack.size,
-                    }),
-                base_tip: node
-                    .base_ref
-                    .map_or_else(|| node.base_ref_oid.clone(), |base| base.target.oid),
-                base: node.base_ref_oid,
-                head: node.head_ref_oid,
-                conflicts: match node.mergeable {
-                    MergeableState::Conflicting => Some(true),
-                    MergeableState::Mergeable => Some(false),
-                    MergeableState::Unknown => None,
-                },
-                auto_merge: node.auto_merge_request.is_some()
-                    || node.stack_auto_merge_request.is_some(),
-                pending: node
-                    .reviews
-                    .nodes
-                    .first()
-                    .map_or(0, |review| review.comments.total_count),
-            })
-            .collect();
+        let mut pull_requests: Vec<_> = nodes.map(|node| node.into_reviewable(repo)).collect();
         let branches: HashMap<_, _> = pull_requests
             .iter()
             .filter(|it| !it.is_from_fork())
@@ -716,23 +763,6 @@ impl Gh {
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
-        struct BaseRef {
-            target: Commit,
-            associated_pull_requests: Nodes<MergedFrom>,
-        }
-        #[derive(Deserialize)]
-        struct Commit {
-            oid: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct MergedFrom {
-            number: u64,
-            base_ref_name: String,
-            head_ref_oid: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
         struct Allowed {
             default_branch_ref: Option<Branch>,
             merge_commit_allowed: bool,
@@ -752,10 +782,7 @@ impl Gh {
   node(id: $id) {{ ... on PullRequest {{
     state isDraft baseRefName headRefOid mergeStateStatus isMergeQueueEnabled isInMergeQueue
     baseRef {{
-      target {{ oid }}
-      associatedPullRequests(
-        first: 1, states: MERGED, orderBy: {{field: CREATED_AT, direction: DESC}}
-      ) {{ nodes {{ number baseRefName headRefOid }} }}
+      {BASE_REF_FIELDS}
     }}
     autoMergeRequest {{ pullRequest {{ number }} }}
     viewerCanEnableAutoMerge viewerCanDisableAutoMerge
@@ -821,13 +848,7 @@ impl Gh {
         let base_merged = node
             .base_ref
             .filter(|_| stack.is_none() && Some(&base) != default_branch.as_ref())
-            .and_then(|branch| {
-                let merged = branch.associated_pull_requests.nodes.into_iter().next()?;
-                (merged.head_ref_oid == branch.target.oid).then_some(MergedBase {
-                    number: merged.number,
-                    into: merged.base_ref_name,
-                })
-            });
+            .and_then(BaseRef::merged);
         let has_queue = node.is_merge_queue_enabled;
         ensure!(
             !node.is_in_merge_queue,
