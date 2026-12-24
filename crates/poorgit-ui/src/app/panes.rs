@@ -1,6 +1,6 @@
 //! The diff panes: what they show, selecting in them, and what is done with the selection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
@@ -59,6 +59,18 @@ pub(super) struct Sides {
 
 /// The menu section of agents that may have nothing to do with the repository.
 pub(super) const ELSEWHERE: &str = "Elsewhere";
+
+/// Which of `git.diffRenderers` draws the diffs.
+#[derive(Default)]
+pub(super) struct RendererChoice {
+    /// The one that `|` has picked.
+    picked: usize,
+    /// The one to go back to when the main pane loses focus, after taking focus switched to
+    /// `git.focusedDiffRenderer`; `None` once the user cycles.
+    browsing: Option<usize>,
+    /// What each one's probe found.
+    pub(super) speaks_osc1717: HashMap<usize, bool>,
+}
 
 impl App {
     pub(super) fn rendered(
@@ -975,8 +987,8 @@ impl App {
         if !self.diffs_files() {
             self.carry_on = None;
         }
-        if let Some(browsing) = self.browsing_renderer.take() {
-            self.renderer = browsing;
+        if let Some(browsing) = self.renderer.browsing.take() {
+            self.renderer.picked = browsing;
         }
         true
     }
@@ -984,7 +996,7 @@ impl App {
     /// As the main pane takes focus with a renderer that can't be acted on, switches to
     /// `git.focusedDiffRenderer` if that one can.
     pub(super) fn switch_to_focused_renderer(&mut self) {
-        if self.browsing_renderer.is_some() || self.can_be_acted_on(self.renderer) {
+        if self.renderer.browsing.is_some() || self.can_be_acted_on(self.renderer.picked) {
             return;
         }
         let focused_name = &self.config.git.focused_diff_renderer;
@@ -992,8 +1004,8 @@ impl App {
             !focused_name.is_empty() && renderer.display_name() == focused_name
         });
         if let Some(focused) = focused.filter(|&focused| self.speaks(focused)) {
-            self.browsing_renderer = Some(self.renderer);
-            self.renderer = focused;
+            self.renderer.browsing = Some(self.renderer.picked);
+            self.renderer.picked = focused;
         }
     }
 
@@ -1003,18 +1015,19 @@ impl App {
             let toast = "No other diff renderers configured".into();
             return vec![self.toast(toast, status::Kind::ErrorToast)];
         }
-        self.renderer = (self.renderer + step) % renderers.len();
-        self.browsing_renderer = None;
-        let name = renderers
-            .get(self.renderer)
-            .map_or("(default)", |renderer| match renderer.display_name() {
-                "" if renderer.kind == DiffRendererKind::ExtDiff => "(external diff)",
-                "" => "(default)",
-                name => name,
-            });
+        self.renderer.picked = (self.renderer.picked + step) % renderers.len();
+        self.renderer.browsing = None;
+        let name =
+            renderers
+                .get(self.renderer.picked)
+                .map_or("(default)", |renderer| match renderer.display_name() {
+                    "" if renderer.kind == DiffRendererKind::ExtDiff => "(external diff)",
+                    "" => "(default)",
+                    name => name,
+                });
         let toast = format!(
             "Diff renderer: {name} ({} of {})",
-            self.renderer + 1,
+            self.renderer.picked + 1,
             renderers.len()
         );
         let mut effects = vec![self.toast(toast, status::Kind::Toast)];
@@ -1023,7 +1036,7 @@ impl App {
     }
 
     fn speaks(&self, renderer: usize) -> bool {
-        self.speaks_osc1717.get(&renderer) == Some(&true)
+        self.renderer.speaks_osc1717.get(&renderer) == Some(&true)
     }
 
     /// Whether the rows the renderer draws can be traced back to the diff: git's own diff
@@ -1044,11 +1057,11 @@ impl App {
     /// focus and the picked one can't be acted on.
     pub(super) fn rendering_renderer(&self) -> Option<usize> {
         if self.config.git.diff_renderers.is_empty()
-            || (self.main_focused && !self.can_be_acted_on(self.renderer))
+            || (self.main_focused && !self.can_be_acted_on(self.renderer.picked))
         {
             None
         } else {
-            Some(self.renderer)
+            Some(self.renderer.picked)
         }
     }
 

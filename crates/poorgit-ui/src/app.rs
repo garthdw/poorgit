@@ -59,7 +59,7 @@ use crate::{Config, view};
 use changes::{Syncing, tag_status, undo_status};
 use committing::CommitDrag;
 use mouse::PaneDrag;
-use panes::{CarryOn, Sides};
+use panes::{CarryOn, RendererChoice, Sides};
 use patching::FilesFor;
 
 pub use poorgit_core::{CommentOn, DiffRequest};
@@ -973,13 +973,7 @@ pub struct App {
     /// A range being selected by dragging in a diff pane.
     pane_drag: Option<PaneDrag>,
     carry_on: Option<CarryOn>,
-    /// The renderer in `git.diffRenderers` that `|` has picked.
-    renderer: usize,
-    /// The renderer to go back to when the main pane loses focus, after taking focus switched
-    /// to `git.focusedDiffRenderer`; `None` once the user cycles.
-    browsing_renderer: Option<usize>,
-    /// What each renderer's probe found.
-    speaks_osc1717: HashMap<usize, bool>,
+    renderer: RendererChoice,
     pub background: Background,
     /// The selected node's unstaged changes.
     pub main: DiffPane,
@@ -1090,9 +1084,7 @@ impl App {
             focused_pane: PaneId::Main,
             pane_drag: None,
             carry_on: None,
-            renderer: 0,
-            browsing_renderer: None,
-            speaks_osc1717: HashMap::new(),
+            renderer: RendererChoice::default(),
             background,
             main: DiffPane::new(PaneId::Main),
             secondary: DiffPane::new(PaneId::Secondary),
@@ -1271,7 +1263,7 @@ impl App {
                 return self.pane_mut(pane).order_ready(initial, page);
             }
             Message::Core(Event::RendererProbed { renderer, speaks }) => {
-                self.speaks_osc1717.insert(renderer, speaks);
+                self.renderer.speaks_osc1717.insert(renderer, speaks);
                 if self.main_focused {
                     self.switch_to_focused_renderer();
                     return self.show_selected_diff();
