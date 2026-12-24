@@ -13,7 +13,8 @@ use poorgit_git::{
     UpstreamStatus,
 };
 use poorgit_hosting::pull_request::{
-    Remark, RemarkKind, Stack, StackEntry, StackMember, ThreadState, Threads, ViewedState,
+    MergeMessage, Remark, RemarkKind, Stack, StackEntry, StackMember, ThreadState, Threads,
+    ViewedState,
 };
 use poorgit_renderer::Consumers;
 use poorgit_term::Row;
@@ -4170,21 +4171,21 @@ fn offers_to_stage_everything_when_nothing_is_staged() {
     assert_eq!(app.commit_once_staged, Some(Commit::InEditor));
 }
 
-fn asked(event: Event) -> Message {
+pub(super) fn asked(event: Event) -> Message {
     Message::Core(Event::Asked {
         question: 7,
         event: Box::new(event),
     })
 }
 
-fn answer(change: Option<Change>) -> Effect {
+pub(super) fn answer(change: Option<Change>) -> Effect {
     Effect::Core(Command::Answer {
         question: 7,
         change,
     })
 }
 
-fn branch_not_found() -> Message {
+pub(super) fn branch_not_found() -> Message {
     asked(Event::BranchDone {
         op: BranchOp::Checkout("new".into()),
         result: Err(BranchFailure::NotFound),
@@ -4204,149 +4205,6 @@ fn answers_the_question_that_a_popup_asks() {
     });
     assert_eq!(key(&mut app, "<enter>"), [answer(Some(create))]);
     assert_eq!(key(&mut app, "<esc>"), [], "answered once");
-}
-
-#[test]
-fn declines_a_question_whose_popup_closes_without_an_answer() {
-    let mut app = app_with_branches();
-    app.update(branch_not_found());
-    app.update(Message::PopupRead(1));
-    assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
-
-    let diverged = asked(Event::Synced {
-        op: SyncOp::Pull {
-            branch: "main".into(),
-            upstream: None,
-            reconcile: None,
-        },
-        result: Err(SyncFailure::Diverged),
-    });
-    app.update(diverged);
-    app.update(Message::PopupRead(2));
-    assert_eq!(
-        key(&mut app, "j"),
-        [],
-        "a menu still asks with another item"
-    );
-    assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
-}
-
-#[test]
-fn goes_on_asking_a_question_as_its_popup_changes() {
-    let mut app = app_with_branches();
-    app.update(branch_not_found());
-    let Some(Popup::Confirm { prompt, .. }) = app.popups.shown_mut() else {
-        panic!("{:?}", app.popups.shown());
-    };
-    prompt.push_str(" Its remote has changed.");
-    assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
-    assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
-}
-
-#[test]
-fn asks_a_question_with_a_popup_shown_at_once() {
-    let mut app = app_with_branches();
-    app.popups.ask(7);
-    app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
-    assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
-    assert!(matches!(
-        &key(&mut app, "<enter>")[..],
-        [Effect::Core(Command::Answer {
-            question: 7,
-            change: Some(Change::Branch(_))
-        })]
-    ));
-}
-
-#[test]
-fn declines_a_question_given_up_on_as_another_popup_is_confirmed() {
-    let mut app = app_with_branches();
-    app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
-    app.update(asked(Event::StashDone {
-        op: StashOp::Apply("hash".into()),
-        result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),
-    }));
-    app.head = Some(Head::Branch("other".into()));
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [
-            Effect::Core(Command::Change(Change::Branch(BranchOp::Checkout(
-                "hash".into()
-            )))),
-            answer(None),
-        ]
-    );
-}
-
-#[test]
-fn asks_a_question_once_the_popup_in_use_is_closed() {
-    let mut app = app_with_branches();
-    app.alert("something else".into());
-    let losing = Event::StashDone {
-        op: StashOp::Apply("hash".into()),
-        result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),
-    };
-    assert_eq!(app.update(asked(losing)), [Effect::GiveTimeToRead(1)]);
-    app.update(Message::PopupRead(1));
-    assert_eq!(key(&mut app, "<esc>"), [Effect::GiveTimeToRead(2)]);
-    app.update(Message::PopupRead(2));
-    assert!(matches!(
-        &key(&mut app, "<enter>")[..],
-        [Effect::Core(Command::Answer {
-            question: 7,
-            change: Some(Change::Stash { .. })
-        })]
-    ));
-}
-
-#[test]
-fn declines_a_question_that_it_does_not_ask() {
-    let mut app = app_with_branches();
-    let gone = asked(Event::Synced {
-        op: SyncOp::Push {
-            branch: "gone".into(),
-            lease: None,
-            target: PushTarget::New(NewUpstream {
-                remote: "origin".into(),
-                branch: "gone".into(),
-            }),
-        },
-        result: Err(SyncFailure::Diverged),
-    });
-    assert_eq!(app.update(gone), [answer(None)]);
-}
-
-#[test]
-fn lets_go_of_what_is_cancelled_and_says_so_after_why() {
-    let mut app = app_with_branches();
-    app.statuses.start(COMMITTING);
-    app.sync(SyncOp::Fetch);
-    app.start_on(DELETING, vec![Item::Tag("v1".into())]);
-    app.alert("the checkout failed".into());
-    app.update(Message::Core(Event::Cancelled(Cancelled {
-        after: "Checkout branch topic".into(),
-        by_user: false,
-        changes: vec![
-            Change::Commit(CommitOp::Commit {
-                summary: "one".into(),
-                description: String::new(),
-                skip_hooks: false,
-            }),
-            Change::Sync(SyncOp::Fetch),
-            Change::Tag(TagOp::Delete("v1".into())),
-        ],
-    })));
-    assert!(!app.statuses.waiting());
-    assert_eq!(alert_message(&app), Some("the checkout failed"));
-    key(&mut app, "<esc>");
-    assert_eq!(
-        alert_message(&app),
-        Some(
-            "'Checkout branch topic' didn't succeed. What was queued after it and depends on it \
-             was cancelled:\n\n- Commit \"one\"\n- Fetch\n- Delete local tag v1"
-        )
-    );
-    assert_eq!(app.sync(SyncOp::Fetch).len(), 1, "another may start");
 }
 
 #[test]
@@ -4489,42 +4347,6 @@ pub(super) fn commit_render(effects: &[Effect]) -> Option<String> {
         } => Some(hash.clone()),
         _ => None,
     })
-}
-
-#[test]
-fn shows_a_range_of_commits_as_one_diff() {
-    let mut app = commits_panel(4);
-    key(&mut app, "j");
-    key(&mut app, "v");
-    let range = |effects: &[Effect]| {
-        effects.iter().find_map(|effect| match effect {
-            Effect::Render {
-                pane: PaneId::Main,
-                request: DiffRequest { source, .. },
-                ..
-            } => Some(source.clone()),
-            _ => None,
-        })
-    };
-    assert_eq!(
-        range(&key(&mut app, "j")),
-        Some(Source::CommitRange {
-            first: "c2".into(),
-            parent: Some("c3".into()),
-            last: "c1".into(),
-        })
-    );
-    assert_eq!(
-        range(&key(&mut app, "<s-up>")),
-        Some(Source::Commit("c1".into())),
-        "a range of one is one commit"
-    );
-    key(&mut app, "<s-up>");
-    assert_eq!(
-        commit_render(&key(&mut app, "<esc>")).as_deref(),
-        Some("c0"),
-        "one commit once the range ends"
-    );
 }
 
 #[test]
@@ -4963,7 +4785,7 @@ fn creates_a_branch_off_the_selected_one_and_renames_one() {
     );
 }
 
-fn deleting(names: &[&str], force: bool, worktrees: LeftWorktrees) -> BranchOp {
+pub(super) fn deleting(names: &[&str], force: bool, worktrees: LeftWorktrees) -> BranchOp {
     BranchOp::Delete(BranchDeletion {
         names: names.iter().map(ToString::to_string).collect(),
         force,
@@ -5724,7 +5546,7 @@ pub(super) fn app_with_pull_requests() -> App {
     app
 }
 
-fn alert_message(app: &App) -> Option<&str> {
+pub(super) fn alert_message(app: &App) -> Option<&str> {
     match app.popups.shown() {
         Some(Popup::Alert { message, .. }) => Some(message),
         _ => None,
@@ -8094,206 +7916,6 @@ fn says_where_changes_are_that_git_could_not_put_back() {
 }
 
 #[test]
-fn keeps_what_is_typed_when_something_else_wants_to_open() {
-    let mut app = app_with_branches();
-    key(&mut app, "n");
-    type_text(&mut app, "topic");
-    let opened = app.popups.shown().cloned();
-    let credential = Credential::Password;
-    app.update(Message::Core(Event::BranchDone {
-        op: deleting(&["feature"], false, LeftWorktrees::None),
-        result: Err(BranchFailure::NotMerged),
-    }));
-    app.update(Message::Core(Event::Rebased {
-        op: RebaseOp::Step(Operation::Merge, OperationStep::Continue),
-        result: conflicts(Operation::Merge),
-    }));
-    app.asked_messages.ask(MessageFor::Reword);
-    message_read(&mut app, "gone", "message");
-    app.update(Message::Core(Event::CredentialRequested(credential)));
-    assert_eq!(app.popups.shown(), opened.as_ref());
-
-    key(&mut app, "<esc>");
-    assert!(matches!(app.popups.shown(), Some(Popup::Credential { .. })));
-    key(&mut app, "<esc>");
-    assert_eq!(confirm_title(&app), Some("Force delete branch"));
-    key(&mut app, "<esc>");
-    assert!(matches!(app.popups.shown(), Some(Popup::Menu(menu)) if menu.title == CONFLICTS));
-    key(&mut app, "<esc>");
-    assert_eq!(app.popups.shown(), None);
-    assert_eq!(app.notice.as_deref(), Some("The commit has changed since"));
-}
-
-#[test]
-fn offers_nothing_for_conflicts_resolved_while_it_waited() {
-    let mut app = merging_app();
-    refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Merge));
-    key(&mut app, "c");
-    app.update(Message::Core(Event::Rebased {
-        op: RebaseOp::Step(Operation::Merge, OperationStep::Continue),
-        result: conflicts(Operation::Merge),
-    }));
-    refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Merge));
-    app.update(Message::Core(Event::ConflictsResolved(Operation::Merge)));
-    key(&mut app, "<esc>");
-    assert_eq!(confirm_title(&app), Some("Continue"));
-    key(&mut app, "<esc>");
-    assert_eq!(app.popups.shown(), None);
-}
-
-#[test]
-fn stays_in_the_repository_while_something_is_typed() {
-    let added = || {
-        Message::Core(Event::WorktreeAdded {
-            path: "/wt".into(),
-            result: Ok(()),
-        })
-    };
-    let mut app = app_with_branches();
-    assert!(matches!(app.update(added())[..], [Effect::OpenRepo { .. }]));
-    key(&mut app, "n");
-    let effects = app.update(added());
-    assert!(
-        matches!(effects[..], [Effect::ExpireStatus { .. }]),
-        "{effects:?}"
-    );
-}
-
-#[test]
-fn takes_no_key_meant_for_what_was_there_before_a_popup_opened() {
-    let mut app = app_with_branches();
-    app.update(Message::Core(Event::TagDone {
-        op: TagOp::Delete("v1".into()),
-        result: Err("failed".into()),
-    }));
-    let alert = app.popups.shown().cloned();
-    assert!(matches!(alert, Some(Popup::Alert { .. })));
-    for label in ["<esc>", "<enter>"] {
-        key_at_once(&mut app, label);
-        assert_eq!(app.popups.shown(), alert.as_ref());
-    }
-    app.update(Message::PopupRead(1));
-    key_at_once(&mut app, "<esc>");
-    assert_eq!(app.popups.shown(), None);
-
-    key_at_once(&mut app, "n");
-    app.update(Message::Core(Event::TagDone {
-        op: TagOp::Delete("v1".into()),
-        result: Err("failed".into()),
-    }));
-    for opened in [false, true] {
-        assert_eq!(app.popups.shown() == alert.as_ref(), opened);
-        key_at_once(&mut app, "<esc>");
-    }
-    assert_eq!(app.popups.shown(), alert.as_ref());
-}
-
-#[test]
-fn takes_keys_at_once_where_the_last_one_asked_for_the_popup() {
-    let mut app = app_with_branches();
-    key_at_once(&mut app, "r");
-    assert_eq!(
-        rebase_planned(&mut app, "refs/heads/feature", "feature", None),
-        []
-    );
-    key_at_once(&mut app, "<esc>");
-    assert_eq!(app.popups.shown(), None);
-
-    key_at_once(&mut app, "r");
-    key_at_once(&mut app, "j");
-    assert_eq!(
-        rebase_planned(&mut app, "refs/heads/feature", "feature", None),
-        [Effect::GiveTimeToRead(1)]
-    );
-    key_at_once(&mut app, "<esc>");
-    assert!(app.popups.shown().is_some());
-}
-
-#[test]
-fn says_what_failed_once_what_was_opened_since_is_closed() {
-    let mut app = app_with_branches();
-    key(&mut app, "n");
-    type_text(&mut app, "topic");
-    let opened = app.popups.shown().cloned();
-    for error in ["first", "second"] {
-        app.update(Message::Core(Event::TagDone {
-            op: TagOp::Delete("v1".into()),
-            result: Err(error.into()),
-        }));
-    }
-    assert_eq!(app.popups.shown(), opened.as_ref());
-    for error in ["first", "second"] {
-        key(&mut app, "<esc>");
-        assert!(
-            matches!(app.popups.shown(), Some(Popup::Alert { message, .. }) if message == error)
-        );
-    }
-    key(&mut app, "<esc>");
-    assert_eq!(app.popups.shown(), None);
-}
-
-#[test]
-fn copies_commits_and_pastes_them_oldest_first() {
-    let mut app = commits_panel(4);
-    assert_eq!(key(&mut app, "V"), []);
-    assert_eq!(app.notice.as_deref(), Some("No copied commits"));
-    key(&mut app, "C");
-    key(&mut app, "j");
-    key(&mut app, "j");
-    key(&mut app, "C");
-    assert_eq!(app.copied.shown(), ["c0", "c2"]);
-    key(&mut app, "v");
-    key(&mut app, "k");
-    key(&mut app, "C");
-    assert_eq!(
-        app.copied.shown(),
-        ["c0", "c1", "c2"],
-        "a range not all copied is copied"
-    );
-    key(&mut app, "C");
-    assert_eq!(app.copied.shown(), ["c0"], "and uncopied once it is");
-    key(&mut app, "<esc>");
-    key(&mut app, "C");
-    key(&mut app, "V");
-    assert_eq!(confirm_title(&app), Some("Cherry-pick"));
-    let paste = RebaseOp::CherryPick(vec!["c1".into(), "c0".into()]);
-    assert_eq!(key(&mut app, "<enter>"), rebase_effect(paste.clone()));
-    assert_eq!(shown_status(&app).as_deref(), Some("Cherry-picking"));
-    app.update(Message::Core(Event::Rebased {
-        op: paste.clone(),
-        result: Ok(()),
-    }));
-    assert_eq!(
-        app.copied.shown(),
-        [] as [String; 0],
-        "pasted, no longer marked"
-    );
-    key(&mut app, "V");
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        rebase_effect(paste.clone()),
-        "but pasted again"
-    );
-    key(&mut app, "C");
-    assert_eq!(
-        app.copied.shown(),
-        ["c1"],
-        "a copy after a paste starts afresh"
-    );
-    app.update(Message::Core(Event::Rebased {
-        op: paste,
-        result: Err(RebaseFailure::NotPutBack("in the stash".into())),
-    }));
-    assert_eq!(app.copied.shown(), [] as [String; 0], "pasted all the same");
-    assert!(
-        matches!(app.popups.shown(), Some(Popup::Alert { message, .. }) if message == "in the stash")
-    );
-    key(&mut app, "<esc>");
-    key(&mut app, "<c-r>");
-    assert_eq!(app.copied, Copied::default());
-}
-
-#[test]
 fn amends_an_attribute_of_head_or_of_a_range() {
     let mut app = commits_panel(4);
     key(&mut app, "a");
@@ -8536,7 +8158,7 @@ fn plans_a_menu_again_once_what_was_opened_since_is_closed() {
     }
 }
 
-fn rebase_planned(
+pub(super) fn rebase_planned(
     app: &mut App,
     branch: &str,
     name: &str,
@@ -8557,7 +8179,7 @@ fn rebase_onto(branch: &str, marked_base: Option<&str>, interactive: bool) -> Re
     })
 }
 
-fn menu_title(app: &App) -> Option<&str> {
+pub(super) fn menu_title(app: &App) -> Option<&str> {
     match app.popups.shown() {
         Some(Popup::Menu(menu)) => Some(&menu.title),
         _ => None,
@@ -8565,69 +8187,12 @@ fn menu_title(app: &App) -> Option<&str> {
 }
 
 /// Opens `feature`'s upstream options and picks `item`.
-fn pick_upstream_option(app: &mut App, item: &str) -> Vec<Effect> {
+pub(super) fn pick_upstream_option(app: &mut App, item: &str) -> Vec<Effect> {
     app.update(Message::Core(Event::BaseBranchFound {
         branch: "feature".into(),
         result: Ok(Some("refs/remotes/origin/main".into())),
     }));
     key(app, item)
-}
-
-#[test]
-fn offers_upstream_options_for_the_selected_branch() {
-    let mut app = app_with_branches();
-    app.branches.items[1].upstream = tracking(1, 0);
-    key(&mut app, "j");
-    assert_eq!(
-        key(&mut app, "u"),
-        [Effect::Core(Command::FindBaseBranch("feature".into()))]
-    );
-    let diverged_from = |from: &str| {
-        Effect::Core(Command::LoadBranchCommits {
-            of: CommitsOf {
-                reference: "refs/heads/feature".into(),
-                diverged_from: Some(from.into()),
-            },
-            limit: Some(300),
-            reload: false,
-        })
-    };
-    for (item, effect) in [
-        ("<enter>", diverged_from("refs/remotes/fork/topic")),
-        ("b", diverged_from("refs/remotes/origin/main")),
-        (
-            "u",
-            Effect::Core(Command::Change(Change::Branch(BranchOp::UnsetUpstream(
-                "feature".into(),
-            )))),
-        ),
-        (
-            "r",
-            Effect::Core(Command::PlanRebase {
-                branch: "refs/remotes/fork/topic".into(),
-                name: "fork/topic".into(),
-            }),
-        ),
-    ] {
-        assert_eq!(pick_upstream_option(&mut app, item), [effect], "{item}");
-        assert_eq!(app.popups.shown(), None);
-    }
-    assert_eq!(pick_upstream_option(&mut app, "g"), []);
-    assert_eq!(menu_title(&app), Some("Reset 'main' to fork/topic"));
-    key(&mut app, "<esc>");
-    assert_eq!(pick_upstream_option(&mut app, "s"), []);
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [Effect::Core(Command::Change(Change::Branch(
-            BranchOp::SetUpstream {
-                branch: "feature".into(),
-                upstream: NewUpstream {
-                    remote: "origin".into(),
-                    branch: "feature".into(),
-                },
-            }
-        )))]
-    );
 }
 
 #[test]
@@ -10144,35 +9709,6 @@ fn asks_for_credentials_masking_secrets_and_shows_failures() {
     ));
 }
 
-#[test]
-fn shows_what_is_under_way_until_it_finishes_and_toasts_for_a_while() {
-    let (mut app, _) = app_with(vec![file(b"M ", "a")]);
-    key(&mut app, "c");
-    type_text(&mut app, "message");
-    key(&mut app, "<enter>");
-    assert_eq!(shown_status(&app).as_deref(), Some("Committing"));
-    assert_eq!(app.notice, None, "the red notice is for errors");
-    app.update(Message::Core(Event::Committed {
-        op: CommitOp::Commit {
-            summary: String::new(),
-            description: String::new(),
-            skip_hooks: false,
-        },
-        result: Ok(()),
-    }));
-    assert_eq!(shown_status(&app), None);
-    let effects = key(&mut app, "|");
-    let [Effect::ExpireStatus { id, .. }] = effects[..] else {
-        panic!("expected the toast to expire, got {effects:?}");
-    };
-    assert_eq!(
-        shown_status(&app).as_deref(),
-        Some("No other diff renderers configured")
-    );
-    app.update(Message::StatusExpired(id));
-    assert_eq!(shown_status(&app), None);
-}
-
 const NEWEST_STASH: &str = "On main: newest-hash";
 
 pub(super) const OLDER_STASH: &str = "On main: older-hash";
@@ -11254,72 +10790,6 @@ fn pages_and_jumps_through_menus() {
 }
 
 #[test]
-fn pages_through_a_menu_without_passing_over_rows() {
-    let mut app = commits_panel(3);
-    app.update(Message::Resize {
-        width: 120,
-        height: 16,
-    });
-    key(&mut app, "?");
-    let selected = |app: &App| match app.popups.shown() {
-        Some(Popup::Menu(menu)) => (menu.items.list.selected, menu.items.len()),
-        _ => panic!("expected a menu"),
-    };
-    let shown = |app: &App| -> Vec<String> {
-        let popup = layout::popup_text_area(layout::popup_of_rows(app.body_area(), 0));
-        let (row, len) = selected(app);
-        let footer = format!("{} of {len}", row + 1);
-        screen(app)
-            .iter()
-            .map(|row| {
-                let columns = row.chars().skip(popup.x.into());
-                columns.take(popup.width.into()).collect::<String>()
-            })
-            .skip_while(|row| !row.contains("Keybindings"))
-            .skip(1)
-            .take_while(|row| !row.contains(&footer))
-            .collect()
-    };
-    let mut pages = 0;
-    loop {
-        let before = selected(&app);
-        let last = shown(&app).pop().unwrap_or_default();
-        key(&mut app, ".");
-        if selected(&app) == before {
-            break;
-        }
-        pages += 1;
-        assert!(shown(&app).contains(&last), "{last:?} is still shown");
-    }
-    assert!(pages > 1);
-}
-
-#[test]
-fn pages_to_the_top_of_consumers_whose_prompt_has_scrolled_away() {
-    let mut app = consumers_app("consumers");
-    key(&mut app, "0");
-    let effects = key(&mut app, "i");
-    find_consumers(&mut app, &effects);
-    let Some(Popup::Consumers(popup)) = app.popups.shown_mut() else {
-        panic!("expected the consumers popup");
-    };
-    let dependents = [r#"{"name": "legacy"}"#; 8].join(",");
-    popup.report = serde_json::from_str(&format!(
-        r#"{{"entity": {{"name": "early"}}, "basis": "textual", "complete": false,
-            "incompleteReasons": [{{"detail": "matched by name"}}],
-            "dependents": [{dependents}]}}"#
-    ))
-    .unwrap_or_else(|error| panic!("{error}"));
-    app.update(Message::Resize {
-        width: 80,
-        height: 8,
-    });
-    key(&mut app, ">");
-    key(&mut app, ",");
-    assert_eq!(consumers_popup(&app).map(|popup| popup.selected), Some(4));
-}
-
-#[test]
 fn cycles_the_consumers_depth() {
     let mut app = consumers_app("consumers");
     key(&mut app, "0");
@@ -11373,7 +10843,7 @@ fn says_why_there_are_no_consumers_to_show() {
     assert!(app.main_focused);
 }
 
-fn rebasing(op: RebaseOp) -> Effect {
+pub(super) fn rebasing(op: RebaseOp) -> Effect {
     Effect::Core(Command::Change(Change::Rebase {
         op,
         accepted: Vec::new(),
@@ -11776,12 +11246,12 @@ fn warns_that_the_rebase_goes_on_without_a_merge_aborted_in_it() {
     assert_eq!(key(&mut app, "<enter>"), go_on);
 }
 
-fn rebase_effect(op: RebaseOp) -> Vec<Effect> {
+pub(super) fn rebase_effect(op: RebaseOp) -> Vec<Effect> {
     vec![rebasing(op)]
 }
 
 /// Answers the last request for a commit's message, that of `hash`.
-fn message_read(app: &mut App, hash: &str, message: &str) {
+pub(super) fn message_read(app: &mut App, hash: &str, message: &str) {
     app.update(Message::Core(Event::CommitMessageLoaded {
         id: app.asked_messages.last_id,
         hash: hash.into(),
@@ -12627,7 +12097,11 @@ fn starts_a_rebase_from_the_branchs_first_commit() {
 pub(super) const CONFLICTED: &str = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\nb\n";
 
 /// A refresh finding `files`, while `operation` is under way.
-fn refresh_during(app: &mut App, files: Vec<File>, operation: Option<Operation>) -> Vec<Effect> {
+pub(super) fn refresh_during(
+    app: &mut App,
+    files: Vec<File>,
+    operation: Option<Operation>,
+) -> Vec<Effect> {
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
         operation,
         ..empty_snapshot(files)
@@ -13463,7 +12937,7 @@ fn discards_what_git_wont_abort_over_once_confirmed() {
 }
 
 /// The rows of the screen.
-fn screen(app: &App) -> Vec<String> {
+pub(super) fn screen(app: &App) -> Vec<String> {
     let backend = ratatui::backend::TestBackend::new(app.width, app.height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap_or_else(|error| panic!("{error}"));
     terminal
