@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result, bail, ensure};
+use gix::ObjectId;
 use gix::bstr::ByteSlice as _;
 use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
@@ -594,6 +595,71 @@ impl Repo {
         Ok(())
     }
 
+    /// The commits of the checked-out branch that its upstream doesn't have, to move to a branch off
+    /// `base`, if given, which may have some of them. A merge stands for the commits it merged.
+    pub fn unpushed(&self, base: Option<&str>) -> Result<Unpushed> {
+        let Head::Branch(branch) = self.head()? else {
+            bail!("Cannot move commits from a detached head");
+        };
+        let upstream = format!("{branch}@{{upstream}}^{{commit}}");
+        let upstream = self.git_line(&["rev-parse", "--verify", "--quiet", &upstream]);
+        let (Ok(upstream), Some(head)) = (upstream, self.head_id()?) else {
+            bail!("Cannot move commits from a branch that has no upstream branch");
+        };
+        let upstream = ObjectId::from_hex(upstream.as_bytes())?;
+        if !self.repo.is_ancestor(upstream, head)? {
+            bail!("Cannot move commits from a branch that is behind its upstream branch");
+        }
+        let excluded: Vec<String> = [Some(upstream.to_string()), base.map(str::to_owned)]
+            .into_iter()
+            .flatten()
+            .map(|commit| format!("^{commit}"))
+            .collect();
+        let mut args = vec!["rev-list", "--first-parent", "--reverse", "HEAD"];
+        args.extend(excluded.iter().map(String::as_str));
+        args.push("--");
+        let hashes = self.git_stdout(&args)?;
+        ensure!(
+            head != upstream && (base.is_none() || !hashes.trim().is_empty()),
+            "There are no unpushed commits to move to a new branch"
+        );
+        Ok(Unpushed {
+            hashes: hashes
+                .lines()
+                .map(|hash| hash.to_str_lossy().into_owned())
+                .collect(),
+            branch,
+            head: head.to_string(),
+            upstream: upstream.to_string(),
+        })
+    }
+
+    /// Checks out a new branch `name`, tracking nothing, at `base` or else `HEAD`, and takes the
+    /// branch that was checked out back to its upstream, without what was `unpushed`. Checks out only
+    /// with no more to lose than is `accepted`.
+    pub fn leave_unpushed(
+        &self,
+        unpushed: &Unpushed,
+        name: &str,
+        base: Option<&str>,
+        accepted: &[DiscardLoss],
+    ) -> Result<()> {
+        match base {
+            Some(base) => {
+                self.run_checkout(&["--no-track", "-b", name, base, "--"], base, accepted)?;
+            }
+            None => self.run_git(&["checkout", "--no-track", "-b", name, "--"])?,
+        }
+        self.run_git(&[
+            "update-ref",
+            "-m",
+            &format!("poorgit: move commits to {name}"),
+            &format!("refs/heads/{}", unpushed.branch),
+            &unpushed.upstream,
+            &unpushed.head,
+        ])
+    }
+
     /// Fetches the upstreams of `fast_forwards`' branches, a command for each remote, as lazygit's
     /// `fetchUpstreamBranches`: the explicit destination and the leading `+` update the
     /// remote-tracking branch even where the branch on the remote was rewritten, whatever the
@@ -792,6 +858,16 @@ impl Repo {
         ])?;
         Ok(!status.trim().is_empty())
     }
+}
+
+/// The commits of a branch that its upstream doesn't have, as `Repo::unpushed` found them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unpushed {
+    /// Oldest first.
+    pub hashes: Vec<String>,
+    branch: String,
+    head: String,
+    upstream: String,
 }
 
 /// A local branch to bring to its upstream, as `Repo::plan_fast_forward` found it.

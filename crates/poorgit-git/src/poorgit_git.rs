@@ -186,7 +186,8 @@ pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use staging::IgnoreIn;
 pub use sync::{
-    Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip, Stopper,
+    Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
+    Stopper, Unpushed,
 };
 pub use worktrees::{Submodule, Worktree};
 
@@ -908,7 +909,6 @@ impl Repo {
         }
     }
 
-    pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
     /// Checks out local branch `name`, discarding every change to tracked files and what else is in
     /// its way, unless that is more than is `accepted`, as lazygit's force checkout.
     pub fn force_checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
@@ -923,6 +923,7 @@ impl Repo {
         self.run_git(&["checkout", "--force", "--no-recurse-submodules", name, "--"])
     }
 
+    pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
         self.run_git(&["branch", "--move", from, to])
     }
 
@@ -5064,7 +5065,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn forces_a_checkout_once_what_it_loses_is_accepted() -> Result<()> {
         let scratch = Scratch::new(&[])?;
         scratch.write("a", "one")?;
@@ -5100,6 +5100,7 @@ mod tests {
         repo.force_checkout("main", &[]).context("nothing to lose")
     }
 
+    #[test]
     fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()> {
         let scratch = Scratch::new(&[])?;
         scratch.write("a", "1\n2\n3\n4\n5\n")?;

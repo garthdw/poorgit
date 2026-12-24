@@ -9,6 +9,7 @@ use poorgit_git::{Reset, Stopper, undo};
 use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
 use crate::protocol::{Cancelled, Change};
+use crate::rebase::RebaseOp;
 use crate::staging::DiscardOp;
 use crate::sync::SyncOp;
 
@@ -139,6 +140,10 @@ impl Branches {
                 step: undo::Step::Checkout(to),
                 ..
             } => Self::only([to]),
+            Change::Rebase {
+                op: RebaseOp::MoveCommits { name, .. },
+                ..
+            } => Self::only([name]),
             _ => self,
         }
     }
@@ -203,7 +208,13 @@ impl Touched {
                 BranchOp::Delete(deletion) => branches(Branches::only(&deletion.names)),
             },
             Change::AddWorktree { branch, .. } => branches(Branches::only(branch)),
-            Change::Rebase { .. } => checked_out_branch(),
+            Change::Rebase { op, .. } => {
+                let mut touched = checked_out_branch();
+                if let RebaseOp::MoveCommits { name, .. } = op {
+                    touched.branches.add(Branches::only([name]));
+                }
+                touched
+            }
             Change::Sync(op) => match op {
                 SyncOp::Pull { branch, .. } => Self {
                     working_tree: true,

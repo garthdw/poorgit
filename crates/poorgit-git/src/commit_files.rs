@@ -282,7 +282,7 @@ impl Repo {
 
     /// What checking out commit `to` in place of `HEAD` would lose for good of the ignored files in
     /// its way. git refuses to lose other untracked ones.
-    pub(crate) fn losses_checking_out(&self, to: &str) -> Result<Vec<DiscardLoss>> {
+    pub fn losses_checking_out(&self, to: &str) -> Result<Vec<DiscardLoss>> {
         // What an unborn branch has in the way is left to git's error.
         if !self.has_commits()? {
             return Ok(Vec::new());

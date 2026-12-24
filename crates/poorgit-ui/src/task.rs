@@ -64,7 +64,7 @@ pub fn rebase_verb(op: &RebaseOp) -> &'static str {
             (changes.first()).map_or("rebase", |change| edits(change.command))
         }
         RebaseOp::EditBranch | RebaseOp::Onto(_) => "rebase",
-        RebaseOp::Move { .. } | RebaseOp::MoveTodos { .. } => "move",
+        RebaseOp::Move { .. } | RebaseOp::MoveTodos { .. } | RebaseOp::MoveCommits { .. } => "move",
         RebaseOp::DiscardFromCommit { .. }
         | RebaseOp::Patch {
             op: PatchOp::Remove,
