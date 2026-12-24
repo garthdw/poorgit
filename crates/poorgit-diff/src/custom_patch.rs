@@ -68,10 +68,10 @@ impl CustomPatch {
     }
 
     /// How much of the files at `paths`, such as those of a directory, is in the patch.
-    pub fn files_status<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> FileInPatch {
+    pub fn files_status(&self, paths: impl IntoIterator<Item = impl AsRef<str>>) -> FileInPatch {
         paths
             .into_iter()
-            .map(|path| self.file_status(path))
+            .map(|path| self.file_status(path.as_ref()))
             .reduce(|all, status| {
                 if all == status {
                     all

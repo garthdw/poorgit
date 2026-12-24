@@ -2,15 +2,13 @@
 
 use std::collections::HashSet;
 
-use poorgit_core::rules;
+use poorgit_core::{pull_requests, rules};
 use poorgit_diff::selection;
 use poorgit_filetree::Layout;
-use poorgit_git::{CommitStatus, File};
+use poorgit_git::File;
 
 use super::committing::rebase_command;
-use super::{
-    Action, App, LogMove, Mode, Move, NO_BRANCH_CHECKED_OUT, NO_COMMENTS, NO_PULL_REQUEST, View,
-};
+use super::{Action, App, Mode, Move, NO_COMMENTS, View};
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
@@ -102,7 +100,8 @@ impl App {
     /// them.
     fn focused_keys(&self) -> Vec<ViewKey<'_>> {
         let mut focused = if self.command_log.focused {
-            self.command_log_keys()
+            let universal = &self.config.keybinding.universal;
+            vec![(&universal.return_, Action::LeaveCommandLog, None)]
         } else if !self.main_focused {
             self.view_keys(self.view(self.focused))
         } else if let Some(tab) = self.review_page() {
@@ -119,22 +118,6 @@ impl App {
         focused
     }
 
-    fn command_log_keys(&self) -> Vec<ViewKey<'_>> {
-        let universal = &self.config.keybinding.universal;
-        [
-            (&universal.prev_item, LogMove::Up),
-            (&universal.next_item, LogMove::Down),
-            (&universal.prev_page, LogMove::PageUp),
-            (&universal.next_page, LogMove::PageDown),
-            (&universal.goto_top, LogMove::Top),
-            (&universal.goto_bottom, LogMove::Bottom),
-        ]
-        .map(|(binding, to)| (binding, Action::ScrollCommandLog(to), None))
-        .into_iter()
-        .chain([(&universal.return_, Action::LeaveCommandLog, None)])
-        .collect()
-    }
-
     /// Whether the key of `action` is for it: with a rebase or merge under way, the one that merges
     /// a pull request is for the options of that.
     fn offers(&self, action: Action) -> bool {
@@ -142,7 +125,7 @@ impl App {
     }
 
     /// What the keybindings menu calls `action` where focus is now.
-    pub fn describe(&self, action: Action) -> Option<&'static str> {
+    pub(super) fn describe(&self, action: Action) -> Option<&'static str> {
         let staged = self.focused_pane == PaneId::Secondary;
         match action {
             Action::Return
@@ -237,7 +220,7 @@ impl App {
     }
 
     /// What escape does in the focused side panel or diff pane, as lazygit's `EscapeDescription`.
-    pub fn escape_hint(&self) -> Option<&'static str> {
+    pub(super) fn escape_hint(&self) -> Option<&'static str> {
         const DISMISS_RANGE: &str = "Dismiss range select";
         if self.main_focused {
             let selection = self.pane(self.focused_pane).selection;
@@ -331,7 +314,7 @@ impl App {
 
     /// Why `action` can't be done to what is selected, which leaves its key out of the options
     /// bar.
-    pub fn refusal(&self, action: Action) -> Option<&'static str> {
+    pub(super) fn refusal(&self, action: Action) -> Option<&'static str> {
         let acts_on_one = matches!(
             action,
             Action::Reword
@@ -413,10 +396,7 @@ impl App {
             {
                 rules::branch_refusal(self.branches.selected()?)
             }
-            Action::SetAsUpstream => match self.checked_out_branch() {
-                None => Some(NO_BRANCH_CHECKED_OUT),
-                Some(branch) => (!branch.is_real()).then_some(rules::NO_COMMITS_YET),
-            },
+            Action::SetAsUpstream => rules::set_upstream_refusal(self.checked_out_branch()),
             Action::DiscardChanges => {
                 let nodes = self.selected_nodes();
                 let files: Vec<&File> = nodes.iter().flat_map(|node| node.files()).collect();
@@ -469,27 +449,10 @@ impl App {
             Action::OpenPullRequest => self
                 .pull_request_to_open()
                 .is_none()
-                .then_some(NO_PULL_REQUEST),
-            Action::OpenPullRequestAtLine => {
-                let Some(diff) = self.pull_request_diff() else {
-                    return Some(NO_PULL_REQUEST);
-                };
-                if diff.spans_branches {
-                    Some("These commits are not all in the same pull request")
-                } else if self.pull_requests.of(diff.branch).is_none() {
-                    Some(NO_PULL_REQUEST)
-                } else if diff
-                    .commits
-                    .iter()
-                    .all(|commit| commit.status == CommitStatus::Pushed)
-                {
-                    None
-                } else if let [_] = diff.commits {
-                    Some("This commit is not part of the pull request")
-                } else {
-                    Some("Not all of these commits are part of the pull request")
-                }
-            }
+                .then_some(pull_requests::NO_PULL_REQUEST),
+            Action::OpenPullRequestAtLine => self
+                .pull_requests
+                .line_refusal(self.pull_request_diff().as_ref()),
             Action::MergeIntoCurrentBranch if self.view(self.focused) != View::RemoteBranches => {
                 rules::merge_refusal(self.branches.selected()?)
             }

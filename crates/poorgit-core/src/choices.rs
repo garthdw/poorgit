@@ -13,7 +13,7 @@ use poorgit_git::{
     PushTarget, Remote, RemoteTip, Resolution, StashKind, Submodule, UpstreamStatus, Worktree,
 };
 
-use crate::rules::NO_COMMITS_YET;
+use crate::rules::{NO_COMMITS_YET, checked_out};
 use crate::{BranchDeletion, BranchOp, Change, DiscardOp, LeftWorktrees, MergePlan, RebaseOp};
 
 /// How a branch is pushed.
@@ -482,8 +482,7 @@ impl WorktreeBranch {
                 upstream: typed.to_owned(),
             });
         }
-        let checked_out = (branches.iter()).find(|branch| branch.head && !branch.detached);
-        let base = match checked_out {
+        let base = match checked_out(branches) {
             Some(branch) => branch.revision().ok_or(NO_COMMITS_YET)?,
             None => "HEAD".to_owned(),
         };

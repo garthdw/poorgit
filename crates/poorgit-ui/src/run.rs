@@ -29,10 +29,11 @@ use ratatui::widgets::Clear;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::MissedTickBehavior;
 
-use crate::app::{App, Effect, Going, Message, Mouse, Opening};
+use crate::app::{App, Effect, Message, Mouse};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pictures::Pixels;
+use crate::task::{Going, Opening};
 use crate::view;
 
 /// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.

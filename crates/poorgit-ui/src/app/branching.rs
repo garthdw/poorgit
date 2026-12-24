@@ -22,8 +22,8 @@ use super::committing::commit_range;
 use super::files::reset_item;
 use super::keys::ViewKey;
 use super::{
-    Action, App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect, Going,
-    NO_BASE_BRANCH, NO_BRANCH_CHECKED_OUT, OpenOn, Opening, View,
+    Action, App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect,
+    NO_BASE_BRANCH, View,
 };
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
@@ -32,7 +32,7 @@ use crate::list::ListState;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Prompted, Purpose};
 use crate::status;
-use crate::task::{Leaving, Task};
+use crate::task::{Going, Leaving, OpenOn, Opening, Task};
 use crate::text_input::TextInput;
 
 impl App {
@@ -157,12 +157,11 @@ impl App {
             // As lazygit's `checkoutByName`, the branch can be made off the selected one.
             (Err(BranchFailure::NotFound), BranchOp::Checkout(name)) => {
                 let base = self.branches.selected().and_then(Branch::revision);
-                self.open(Popup::Confirm {
-                    title: "Branch not found".into(),
-                    prompt: format!("Branch not found. Create a new branch named {name}?"),
-                    offset: 0,
-                    then: Confirmed::Do(Task::Branch(BranchOp::Create { name, base })),
-                });
+                self.open(Popup::confirm(
+                    "Branch not found",
+                    format!("Branch not found. Create a new branch named {name}?"),
+                    Confirmed::Do(Task::Branch(BranchOp::Create { name, base })),
+                ));
             }
             (Err(BranchFailure::Losing(accepted)), op) => {
                 self.confirm_losing(Confirmed::Checkout(Checkout {
@@ -172,18 +171,16 @@ impl App {
                 }));
             }
             (Err(BranchFailure::ChangesInTheWay { accepted }), op) => {
-                self.open(Popup::Confirm {
-                    title: "Autostash?".into(),
-                    prompt: "You must stash and pop your changes to bring them across. \
-                             Do this automatically?"
-                        .into(),
-                    offset: 0,
-                    then: Confirmed::Checkout(Checkout {
+                self.open(Popup::confirm(
+                    "Autostash?",
+                    "You must stash and pop your changes to bring them across. \
+                     Do this automatically?",
+                    Confirmed::Checkout(Checkout {
                         op,
                         stashes: true,
                         accepted,
                     }),
-                });
+                ));
             }
             (Err(BranchFailure::NotFound | BranchFailure::NotMerged), _) => {}
             (Err(BranchFailure::Failed(error)), _) => {
@@ -362,7 +359,7 @@ impl App {
     }
 
     /// The page of the pull request that shows the main pane's diff, at its selected line.
-    pub(super) fn pull_request_line_url(&self) -> Option<String> {
+    fn pull_request_line_url(&self) -> Option<String> {
         let diff = self.pull_request_diff()?;
         let pull_request = self.pull_requests.of(diff.branch)?;
         let main = &self.main;
@@ -501,10 +498,7 @@ impl App {
     }
 
     pub(super) fn checked_out_branch(&self) -> Option<&Branch> {
-        self.branches
-            .items
-            .iter()
-            .find(|branch| branch.head && !branch.detached)
+        rules::checked_out(&self.branches.items)
     }
 
     /// The branches that pushing and pulling act on: those selected in the local branches, unlike
@@ -519,7 +513,7 @@ impl App {
             return Err(if selected.len() > 1 {
                 "Selected item is not a branch"
             } else {
-                NO_BRANCH_CHECKED_OUT
+                rules::NO_BRANCH_CHECKED_OUT
             });
         }
         Ok(selected.into_iter().cloned().collect())
@@ -641,16 +635,15 @@ impl App {
         replaced: RemoteTip,
         target: PushTarget,
     ) -> Popup {
-        Popup::Confirm {
-            title: "Force push".into(),
-            prompt: format!("{diverged} Force push?"),
-            offset: 0,
-            then: Confirmed::Do(Task::Sync(SyncOp::Push {
+        Popup::confirm(
+            "Force push",
+            format!("{diverged} Force push?"),
+            Confirmed::Do(Task::Sync(SyncOp::Push {
                 branch,
                 lease: Some(replaced),
                 target,
             })),
-        }
+        )
     }
 
     pub(super) fn current_branch(&self) -> Option<&str> {
@@ -680,7 +673,7 @@ impl App {
 
     /// The full name of the branch or tag selected, which no other ref can be taken for, and its
     /// short one.
-    pub(super) fn selected_ref(&self) -> Option<(String, String)> {
+    fn selected_ref(&self) -> Option<(String, String)> {
         match self.view(self.focused) {
             View::LocalBranches => self
                 .branches
@@ -909,15 +902,14 @@ impl App {
                           want to delete them?"
                         .into(),
                 };
-                self.open(Popup::Confirm {
-                    title: "Force delete branch".into(),
+                self.open(Popup::confirm(
+                    "Force delete branch",
                     prompt,
-                    offset: 0,
-                    then: Confirmed::DeleteBranches(BranchDeletion {
+                    Confirmed::DeleteBranches(BranchDeletion {
                         force: true,
                         ..deletion
                     }),
-                });
+                ));
             }
             BranchFailure::Losing(losses) => {
                 if let LeftWorktrees::Remove { accepted, .. } = &mut deletion.worktrees {
@@ -1103,7 +1095,7 @@ impl App {
         effects
     }
 
-    pub(super) fn selected_as_upstream(&self) -> Option<NewUpstream> {
+    fn selected_as_upstream(&self) -> Option<NewUpstream> {
         let open = self.remote_branches.as_ref()?;
         Some(NewUpstream {
             remote: open.remote.clone(),
@@ -1272,10 +1264,10 @@ impl App {
         let branches: Vec<_> = (self.branches.selected_items().into_iter())
             .cloned()
             .collect();
-        if !branches.is_empty() {
-            return self.fast_forward(&branches).unwrap_or_default();
+        if branches.is_empty() {
+            return vec![];
         }
-        vec![]
+        self.fast_forward(&branches).unwrap_or_default()
     }
 
     pub(super) fn plan_rebase_onto_selected(&mut self) -> Vec<Effect> {
@@ -1300,11 +1292,11 @@ impl App {
     }
 
     pub(super) fn create_pull_request_of_selected(&mut self) -> Vec<Effect> {
-        if let Some(branch) = self.branches.selected() {
-            let from = branch.name.clone();
-            return self.create_pull_request(&from, &PullRequestInto::DefaultBranch);
-        }
-        vec![]
+        let Some(branch) = self.branches.selected() else {
+            return vec![];
+        };
+        let from = branch.name.clone();
+        self.create_pull_request(&from, &PullRequestInto::DefaultBranch)
     }
 
     pub(super) fn open_pull_request(&mut self) -> Vec<Effect> {
@@ -1359,9 +1351,7 @@ impl App {
         match (result, op) {
             (Err(error), _) => self.alert(error),
             // As lazygit, a remote added is fetched at once.
-            (Ok(()), RemoteOp::Add { name, .. }) => {
-                return self.sync(SyncOp::FetchRemote(name));
-            }
+            (Ok(()), RemoteOp::Add { name, .. }) => return self.sync(SyncOp::FetchRemote(name)),
             (Ok(()), _) => {}
         }
         vec![]
@@ -2746,7 +2736,7 @@ mod tests {
         app.branches.items[0].head = false;
         assert_eq!(key(&mut app, "u"), []);
         assert_eq!(app.popups.shown(), None);
-        assert_eq!(app.notice.as_deref(), Some(NO_BRANCH_CHECKED_OUT));
+        assert_eq!(app.notice.as_deref(), Some(rules::NO_BRANCH_CHECKED_OUT));
     }
 
     #[test]

@@ -493,6 +493,12 @@ impl Keybinding {
         self.0.contains(key)
     }
 
+    /// All of its keys, as lazygit's `Keybinding.String` joins them.
+    pub fn all(&self) -> String {
+        let labels: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        labels.join(" or ")
+    }
+
     /// The key to show in hints, if any is bound.
     pub fn first(&self) -> Option<&Key> {
         self.0.first()

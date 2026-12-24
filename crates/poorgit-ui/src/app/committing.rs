@@ -385,9 +385,9 @@ impl App {
 
     /// Offers to continue `operation`, whose conflicts are all resolved.
     pub(super) fn offer_to_continue(&mut self, operation: Operation) {
-        self.open(Popup::Confirm {
-            title: "Continue".into(),
-            prompt: self.aborted_merge.as_deref().map_or_else(
+        self.open(Popup::confirm(
+            "Continue",
+            self.aborted_merge.as_deref().map_or_else(
                 || {
                     format!(
                         "All merge conflicts resolved. Continue {}?",
@@ -396,9 +396,8 @@ impl App {
                 },
                 without_merge_prompt,
             ),
-            offset: 0,
-            then: Confirmed::ContinueAfterConflicts(operation),
-        });
+            Confirmed::ContinueAfterConflicts(operation),
+        ));
     }
 
     /// Marks what the marked base was amended to, or finds whether it is still in the branch where
@@ -689,14 +688,13 @@ impl App {
 
     /// lazygit's revert of the selected commits, once confirmed, stashing the changes in the
     /// working tree around it.
-    pub(super) fn revert_commits(&mut self) {
+    pub(super) fn revert_commits(&mut self) -> Vec<Effect> {
         let range = self.commits.listed.list.selected_range();
         if let Some(refused) = self.commit_rules().revert(&range) {
-            self.notice = Some(refused.into());
-            return;
+            return self.refuse(refused);
         }
         let Some(commits) = self.commits.listed.items.get(range) else {
-            return;
+            return vec![];
         };
         let prompt = match commits {
             [commit] => format!(
@@ -711,6 +709,7 @@ impl App {
             prompt,
             Confirmed::Do(Task::Rebase(RebaseOp::Revert(hashes))),
         );
+        vec![]
     }
 
     /// lazygit's amend attribute menu for the selected commits: resetting or setting their
@@ -782,7 +781,7 @@ impl App {
     }
 
     /// Commits the staged changes as `commit` says.
-    pub(super) fn start_commit(&mut self, commit: Commit) -> Vec<Effect> {
+    fn start_commit(&mut self, commit: Commit) -> Vec<Effect> {
         match commit {
             Commit::Message { skip_hooks } => {
                 let (summary, description) = match &self.preserved_message {
@@ -1185,7 +1184,7 @@ impl App {
     }
 
     /// The selected commit, unless it is an update-ref or exec todo, which has none.
-    pub(super) fn selected_commit(&self) -> Option<&GitCommit> {
+    fn selected_commit(&self) -> Option<&GitCommit> {
         self.commits
             .listed
             .selected()
@@ -1213,53 +1212,54 @@ impl App {
         Some(hash)
     }
 
-    pub(super) fn confirm_amending(&mut self) {
-        self.confirm(
+    pub(super) fn amend_last_commit(&mut self) -> Vec<Effect> {
+        self.amend(
+            Commit::Amend,
             "Amend last commit",
             "Are you sure you want to amend last commit? Afterwards, you can \
              change the commit message from the commits panel.",
-            Confirmed::Do(Task::Commit(Commit::Amend)),
-        );
+        )
     }
 
     pub(super) fn amend_to(&mut self) -> Vec<Effect> {
         let Some(commit) = self.selected_commit() else {
             return vec![];
         };
-        let amend = Commit::AmendTo(commit.hash.clone());
+        self.amend(
+            Commit::AmendTo(commit.hash.clone()),
+            "Amend commit",
+            "Are you sure you want to amend this commit with your staged files?",
+        )
+    }
+
+    /// Amends as `amend` says, once confirmed unless `gui.skipAmendWarning` is set.
+    fn amend(&mut self, amend: Commit, title: &str, prompt: &str) -> Vec<Effect> {
         if self.config.gui.skip_amend_warning {
             return self.commit(amend);
         }
-        self.confirm(
-            "Amend commit",
-            "Are you sure you want to amend this commit with your staged files?",
-            Confirmed::Do(Task::Commit(amend)),
-        );
+        self.confirm(title, prompt, Confirmed::Do(Task::Commit(amend)));
         vec![]
     }
 
     pub(super) fn open_rebase_options(&mut self) -> Vec<Effect> {
-        match self.operation {
-            None => {
-                return self.refuse("You are currently neither rebasing nor merging");
-            }
-            Some(operation) => {
-                let steps = [
-                    ("continue", 'c', OperationStep::Continue),
-                    ("abort", 'a', OperationStep::Abort),
-                    ("skip", 's', OperationStep::Skip),
-                ];
-                let items = steps
-                    .into_iter()
-                    .filter(|&(_, _, step)| step != OperationStep::Skip || operation.can_skip())
-                    .map(|(label, key, step)| (label, Some(key), Chosen::Step(operation, step)));
-                let (title, _) = options_titles(operation);
-                self.open_menu(title, items);
-            }
-        }
+        let Some(operation) = self.operation else {
+            return self.refuse("You are currently neither rebasing nor merging");
+        };
+        let steps = [
+            ("continue", 'c', OperationStep::Continue),
+            ("abort", 'a', OperationStep::Abort),
+            ("skip", 's', OperationStep::Skip),
+        ];
+        let items = steps
+            .into_iter()
+            .filter(|&(_, _, step)| step != OperationStep::Skip || operation.can_skip())
+            .map(|(label, key, step)| (label, Some(key), Chosen::Step(operation, step)));
+        let (title, _) = options_titles(operation);
+        self.open_menu(title, items);
         vec![]
     }
 
+    /// As lazygit, marking it again unmarks it.
     pub(super) fn mark_rebase_base(&mut self) {
         let selected = self.selected_commit().map(|commit| commit.hash.clone());
         self.marked_base = selected.filter(|hash| self.marked_base.as_ref() != Some(hash));
@@ -1285,20 +1285,17 @@ impl App {
         result: Result<Vec<BString>, String>,
     ) -> Vec<Effect> {
         match result {
-            Ok(stage) if stage.is_empty() => {
-                return self.continue_operation(operation, stage);
-            }
+            Ok(stage) if stage.is_empty() => return self.continue_operation(operation, stage),
             Ok(stage) => {
                 let paths: Vec<String> = stage.iter().map(|path| format!("- {path}")).collect();
-                self.open(Popup::Confirm {
-                    title: "Continue".into(),
-                    prompt: format!(
+                self.open(Popup::confirm(
+                    "Continue",
+                    format!(
                         "These files have unstaged changes. Stage them and continue?\n\n{}",
                         wording::first_of(&paths, "\n")
                     ),
-                    offset: 0,
-                    then: Confirmed::StageAndContinue { operation, stage },
-                });
+                    Confirmed::StageAndContinue { operation, stage },
+                ));
             }
             Err(error) => self.notice = Some(error),
         }
@@ -1518,10 +1515,11 @@ mod tests {
         rebasing_app, refresh_commits, refresh_during, rendered, renders, rows, screen,
         shown_status, type_text, without_heads,
     };
-    use crate::app::{AMENDING, FilesTab, Going, Message, Mouse, OpenOn, Opening};
+    use crate::app::{AMENDING, FilesTab, Message, Mouse};
     use crate::keybindings::Key;
     use crate::pane::PaneId;
     use crate::status::Item;
+    use crate::task::{Going, OpenOn, Opening};
 
     #[test]
     fn commits_a_description_typed_after_toggling_focus() {

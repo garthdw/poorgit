@@ -1,9 +1,9 @@
 //! What is done, however a key, a menu or a confirmation came to ask for it.
 
-use poorgit_core::{BranchOp, RebaseOp, SyncOp};
-use poorgit_git::{OperationStep, TodoCommand};
+use std::path::PathBuf;
 
-use crate::app::Opening;
+use poorgit_core::{BranchOp, PatchOp, RebaseOp, SyncOp};
+use poorgit_git::{OperationStep, TodoCommand};
 
 /// What is done the same whether a menu item or a confirmation leads to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +64,11 @@ pub fn rebase_verb(op: &RebaseOp) -> &'static str {
         }
         RebaseOp::EditBranch | RebaseOp::Onto(_) => "rebase",
         RebaseOp::Move { .. } | RebaseOp::MoveTodos { .. } => "move",
-        RebaseOp::DiscardFromCommit { .. } => "discard",
+        RebaseOp::DiscardFromCommit { .. }
+        | RebaseOp::Patch {
+            op: PatchOp::Remove,
+            ..
+        } => "discard",
         RebaseOp::Step(_, OperationStep::Skip) => "skip",
         RebaseOp::Step(_, OperationStep::Abort) | RebaseOp::DiscardAndAbort { .. } => "abort",
         RebaseOp::Step(_, OperationStep::Continue)
@@ -139,4 +143,31 @@ pub enum MessageFor {
 pub enum Leaving {
     Quit,
     Open(Opening),
+}
+
+/// A repository to open in place of this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub path: PathBuf,
+    pub going: Going,
+    pub open_on: Option<OpenOn>,
+}
+
+/// Which way a repository opened in place of another is from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Going {
+    /// Into its submodule, keeping it to return to.
+    Into,
+    /// Back to the one it was entered from.
+    Back,
+    /// To another worktree.
+    Across,
+}
+
+/// The tab a repository switched to opens on, as lazygit's switch names the context to focus;
+/// without one, it opens as at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenOn {
+    Worktrees,
+    LocalBranches,
 }

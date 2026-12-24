@@ -14,7 +14,7 @@ use crate::layout::Panel;
 use crate::list::{ListState, rebuild_tree};
 use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Purpose};
-use crate::task::PatchAction;
+use crate::task::{PatchAction, Task};
 
 /// What to do with the files of a commit once they are read.
 #[derive(Debug)]
@@ -162,15 +162,8 @@ impl App {
 
     /// The selected file of the commit's files the commits panel shows.
     pub(super) fn selected_commit_file(&self) -> Option<&File> {
-        let commit_files = self
-            .commit_files
-            .as_ref()
-            .filter(|_| self.view(self.focused) == View::CommitFiles)?;
-        commit_files
-            .files
-            .rows()
-            .get(commit_files.list.selected)?
-            .node
+        self.focused_node()
+            .filter(|_| self.view(self.focused) == View::CommitFiles)?
             .file
             .as_ref()
     }
@@ -209,7 +202,7 @@ impl App {
         self.confirm(
             "Discard file changes",
             prompt,
-            Confirmed::DiscardFromCommit { hash, paths },
+            Confirmed::Do(Task::Rebase(RebaseOp::DiscardFromCommit { hash, paths })),
         );
     }
 
@@ -239,13 +232,16 @@ impl App {
         self.confirm(
             "Discard lines from commit",
             prompt,
-            Confirmed::DiscardLinesFromCommit(patch),
+            Confirmed::Do(Task::Rebase(RebaseOp::Patch {
+                patch,
+                op: PatchOp::Remove,
+            })),
         );
     }
 
     /// The commit whose diff `pane` shows, which a custom patch can be built from: a commit, a
     /// reflog or stash entry, or one of their files.
-    pub fn patch_source(&self, pane: PaneId) -> Option<PatchSource> {
+    pub(super) fn patch_source(&self, pane: PaneId) -> Option<PatchSource> {
         let view = self.view(self.focused);
         let can_rebase = match view {
             View::Commits => true,
@@ -509,34 +505,32 @@ impl App {
     }
 
     /// Whether `panel` shows a commit's files, opened from its commits.
-    pub fn commit_files_in(&self, panel: Panel) -> bool {
+    pub(super) fn commit_files_in(&self, panel: Panel) -> bool {
         self.commit_files
             .as_ref()
             .is_some_and(|commit_files| commit_files.panel == panel)
     }
 
     pub(super) fn checkout_commit_file(&mut self) -> Vec<Effect> {
-        if let Some(commit_files) = &self.commit_files
-            && let Some(row) = commit_files.files.rows().get(commit_files.list.selected)
-        {
-            return self.send_change(Change::Discard {
-                op: DiscardOp::Checkout {
-                    hash: commit_files.hash.clone(),
-                    path: row.node.path().to_owned(),
-                },
-                accepted: Vec::new(),
-            });
-        }
-        vec![]
+        let (Some(commit_files), Some(node)) = (&self.commit_files, self.focused_node()) else {
+            return vec![];
+        };
+        self.send_change(Change::Discard {
+            op: DiscardOp::Checkout {
+                hash: commit_files.hash.clone(),
+                path: node.path().to_owned(),
+            },
+            accepted: Vec::new(),
+        })
     }
 
     pub(super) fn open_commit_files(&mut self) -> Vec<Effect> {
         let panel = self.focused;
-        if let Some(hash) = self.selected_hash(self.view(panel)) {
-            let hash = hash.to_owned();
-            return vec![self.load_files(hash, FilesFor::Open(panel))];
-        }
-        vec![]
+        let Some(hash) = self.selected_hash(self.view(panel)) else {
+            return vec![];
+        };
+        let hash = hash.to_owned();
+        vec![self.load_files(hash, FilesFor::Open(panel))]
     }
 
     pub(super) fn close_files(&mut self) -> Vec<Effect> {
@@ -551,7 +545,7 @@ impl App {
     pub(super) fn commit_files_keys(&self) -> Vec<ViewKey<'_>> {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
-        vec![
+        let mut view_keys = vec![
             (
                 &keys.commit_files.checkout_commit_file,
                 Action::CheckoutCommitFile,
@@ -576,11 +570,10 @@ impl App {
             ),
             (&universal.open_file, Action::OpenFile, None),
             (&universal.return_, Action::CloseFiles, None),
-            (&keys.files.collapse_all, Action::CollapseAll, None),
-            (&keys.files.expand_all, Action::ExpandAll, None),
-            (&universal.go_into, Action::ToggleDirectory, None),
-            (&keys.files.toggle_staged_all, Action::TogglePatchAll, None),
-        ]
+        ];
+        view_keys.extend(self.tree_keys());
+        view_keys.push((&keys.files.toggle_staged_all, Action::TogglePatchAll, None));
+        view_keys
     }
 }
 
@@ -1214,7 +1207,7 @@ mod tests {
         let request = render_into(&effects, PaneId::Main);
         assert_eq!(request.source, Source::Stash(0));
         assert_eq!(
-            request.columns + view::GUTTER_WIDTH,
+            request.columns + layout::GUTTER_WIDTH,
             layout::inner(app.areas().main).width,
             "the diff makes room for the patch's marks"
         );

@@ -13,20 +13,20 @@ use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewReq
 use super::branching::open_commits;
 use super::committing::without_merge_prompt;
 use super::panes::{ELSEWHERE, agent_item};
-use super::{App, DELETING, Effect, FilesTab, Going, OpenOn, Opening, SENDING_COMMENT};
+use super::{App, DELETING, Effect, FilesTab, SENDING_COMMENT};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};
 use crate::list::List;
 use crate::popup::{
-    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, Written,
+    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, Written, menu_list,
 };
 use crate::popups::Waiting;
 use crate::search::SearchPrompt;
-use crate::task::{Leaving, Task};
+use crate::status;
+use crate::task::{Going, Leaving, OpenOn, Opening, Task};
 use crate::text_input::TextInput;
 use crate::widgets::message_box::MessageBox;
 use crate::widgets::{Outcome, text_field};
-use crate::{status, view};
 
 impl App {
     /// Answers the questions whose popups have closed: the one that was being `answered` with the
@@ -79,12 +79,11 @@ impl App {
                 Leaving::Quit => "Quit",
                 Leaving::Open(_) => "Leave repository",
             };
-            self.open(Popup::Confirm {
-                title: title.into(),
-                prompt: leaving_prompt(waiting),
-                offset: 0,
-                then: Confirmed::Leave(leaving),
-            });
+            self.open(Popup::confirm(
+                title,
+                leaving_prompt(waiting),
+                Confirmed::Leave(leaving),
+            ));
             return vec![];
         }
         match leaving {
@@ -238,12 +237,7 @@ impl App {
         prompt: impl Into<String>,
         then: Confirmed,
     ) {
-        self.popups.show(Popup::Confirm {
-            title: title.into(),
-            prompt: prompt.into(),
-            offset: 0,
-            then,
-        });
+        self.popups.show(Popup::confirm(title, prompt, then));
     }
 
     /// Asks for a line of text, starting as `initial`, in place of any popup open.
@@ -446,7 +440,7 @@ impl App {
                 offset,
                 then,
             }) => {
-                let text = view::confirmation_text(prompt, then, body);
+                let text = then.text(prompt, body);
                 let outcome = MessageBox::new(title, &text).key(keys, key, body, offset);
                 let then = then.clone();
                 match outcome {
@@ -552,13 +546,6 @@ impl App {
                 self.continue_operation(operation, stage)
             }
             Confirmed::Discard { op, accepted } => self.discard(op, accepted),
-            Confirmed::DiscardFromCommit { hash, paths } => {
-                self.start_rebase(RebaseOp::DiscardFromCommit { hash, paths })
-            }
-            Confirmed::DiscardLinesFromCommit(patch) => self.start_rebase(RebaseOp::Patch {
-                patch,
-                op: PatchOp::Remove,
-            }),
             Confirmed::LosingRebase { op, accepted, head } => {
                 self.start_losing_rebase(op, accepted, head)
             }
@@ -753,15 +740,15 @@ impl App {
             .filter(|_| !menu.filters_as_typed)
             .find(|item| item.keys.contains(key));
         let page = layout::popup_rows(body).saturating_sub(menu.filter_rows().into());
-        let list = view::menu_list(&view::menu_rows(menu, body));
-        let selected = list
-            .row(menu.items.list.selected)
-            .and_then(|row| list.index(list.key(keys, key, row, page)?));
         let chosen = if let Some(item) = by_key {
             Some(item.then.clone())
         } else if keys.confirm.contains(key) {
             menu.items.selected().map(|item| item.then.clone())
         } else {
+            let list = menu_list(&menu.rows(body));
+            let selected = list
+                .row(menu.items.list.selected)
+                .and_then(|row| list.index(list.key(keys, key, row, page)?));
             if let Some(selected) = selected {
                 menu.items.list.selected = selected;
             } else if keys.scroll_left.contains(key) {
@@ -995,17 +982,13 @@ impl App {
     pub(super) fn open_command_log_menu(&mut self) {
         self.open_menu(
             "Command log",
-            vec![
+            [
                 (
-                    "Toggle show/hide command log".to_owned(),
+                    "Toggle show/hide command log",
                     Some('t'),
                     Chosen::ToggleCommandLog,
                 ),
-                (
-                    "Focus command log".to_owned(),
-                    Some('f'),
-                    Chosen::FocusCommandLog,
-                ),
+                ("Focus command log", Some('f'), Chosen::FocusCommandLog),
             ],
         );
     }
@@ -1017,13 +1000,12 @@ impl App {
         };
         if !self.in_use() {
             self.open(popup);
-        } else {
-            // Before anything else, as git waits for the answer.
-            self.popups.wait_first(popup);
-            let toast = "git needs credentials, asked for once this is closed".into();
-            return vec![self.toast(toast, status::Kind::Toast)];
+            return vec![];
         }
-        vec![]
+        // Before anything else, as git waits for the answer.
+        self.popups.wait_first(popup);
+        let toast = "git needs credentials, asked for once this is closed".into();
+        vec![self.toast(toast, status::Kind::Toast)]
     }
 }
 
@@ -1071,12 +1053,7 @@ fn losing_popup(then: Confirmed) -> Popup {
         ),
     };
     let lost = wording::list_losses(then.losses());
-    Popup::Confirm {
-        title: title.into(),
-        prompt: format!("{loses} Are you sure?\n\n{lost}"),
-        offset: 0,
-        then,
-    }
+    Popup::confirm(title, format!("{loses} Are you sure?\n\n{lost}"), then)
 }
 
 /// Asks whether to leave while the changes of `waiting` are queued.

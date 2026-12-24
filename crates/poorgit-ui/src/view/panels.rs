@@ -488,9 +488,7 @@ fn commit_file_lines(app: &App, commit_files: &CommitFiles, area: Rect) -> Vec<L
         .take(usize::from(inner(area).height))
         .map(|row| {
             let in_patch = patch.map_or(FileInPatch::None, |patch| {
-                let paths: Vec<String> =
-                    row.node.files().map(|file| file.path.to_string()).collect();
-                patch.files_status(paths.iter().map(String::as_str))
+                patch.files_status(row.node.files().map(|file| file.path.to_string()))
             });
             let name_style = match in_patch {
                 FileInPatch::Whole => Style::new().fg(palette.green),

@@ -21,7 +21,6 @@ use super::{
 };
 use crate::keybindings::Key;
 use crate::layout::Panel;
-use crate::markdown::Look;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, TextBox, ThreadReader, Written};
 use crate::scrolling::{self, Scroll};
@@ -30,7 +29,7 @@ use crate::{branches, reviews, status, view};
 
 impl App {
     /// Whether what has focus is over a pull request to review.
-    pub fn is_reviewing(&self) -> bool {
+    pub(super) fn is_reviewing(&self) -> bool {
         self.view(self.focused).is_of_reviews()
     }
 
@@ -80,7 +79,7 @@ impl App {
     }
 
     /// Loads what the open files of a pull request lack: the files, or which are viewed.
-    pub(super) fn load_review_files(&mut self) -> Vec<Effect> {
+    fn load_review_files(&mut self) -> Vec<Effect> {
         let files = self.reviews.list_files();
         let viewed = self.reviews.load_viewed();
         files.into_iter().chain(viewed).map(Effect::Core).collect()
@@ -176,7 +175,7 @@ impl App {
         self.show_unviewed(next)
     }
 
-    pub(super) fn load_review_threads(&mut self) -> Vec<Effect> {
+    fn load_review_threads(&mut self) -> Vec<Effect> {
         let load = self.reviews.load_threads();
         load.into_iter().map(Effect::Core).collect()
     }
@@ -384,7 +383,7 @@ impl App {
     }
 
     /// Selects item `index` of the comments tab, or the last, and brings it into view.
-    pub(super) fn select_review_item(&mut self, index: usize) {
+    fn select_review_item(&mut self, index: usize) {
         self.reviews.select_item(index);
         let rows = view::review_item_rows(self, self.reviews.item_index());
         let page = self.page(PaneId::Main);
@@ -547,7 +546,7 @@ impl App {
 
     /// Asks which of `merges` to merge `pull_request` by, if there are several, or whether to have
     /// it go into another branch first, if it goes into that of a merged one.
-    pub(super) fn offer_merges(&mut self, pull_request: &Reviewable, merges: Vec<Merge>) {
+    fn offer_merges(&mut self, pull_request: &Reviewable, merges: Vec<Merge>) {
         let base_merged = merges.first().and_then(|merge| merge.base_merged.clone());
         if let [merge] = &merges[..]
             && base_merged.is_none()
@@ -599,7 +598,7 @@ impl App {
     }
 
     /// The first that `merge` merges with `pull_request`, as it was listed, if it is listed.
-    pub(super) fn lowest_merged<'a>(
+    fn lowest_merged<'a>(
         &'a self,
         pull_request: &'a Reviewable,
         merge: &Merge,
@@ -636,24 +635,19 @@ impl App {
                 };
                 self.text_box(title, suggested.trim_end(), then)
             }
-            None => Popup::Confirm {
+            None => Popup::confirm(
                 title,
-                prompt: merge_prompt(&pull_request, &merge),
-                offset: 0,
-                then: Confirmed::SendReview(Box::new(ReviewRequest {
+                merge_prompt(&pull_request, &merge),
+                Confirmed::SendReview(Box::new(ReviewRequest {
                     pull_request,
                     change: ReviewChange::Merge(merge),
                 })),
-            },
+            ),
         };
         self.open(popup);
     }
 
-    pub(super) fn ask_to_turn_off_auto_merge(
-        &mut self,
-        pull_request: Reviewable,
-        auto_merge: AutoMerge,
-    ) {
+    fn ask_to_turn_off_auto_merge(&mut self, pull_request: Reviewable, auto_merge: AutoMerge) {
         let numbers = listed(&auto_merge.covers);
         let prompt = match &auto_merge.covers[..] {
             [_] => format!("GitHub will no longer merge {numbers} once it is ready."),
@@ -742,10 +736,7 @@ impl App {
     /// A key while comments are read: scrolling, showing the next thread, replying to the one
     /// shown, or closing them.
     pub(super) fn threads_key(&mut self, key: &Key) -> Vec<Effect> {
-        let body = self.body_area();
-        let keys = &self.config.keybinding.universal;
-        let picture_rows = self.picture_rows();
-        let Some(Popup::Threads(reader)) = self.popups.shown_mut() else {
+        let Some(Popup::Threads(reader)) = self.popups.shown() else {
             return vec![];
         };
         let Some(thread) = reader.thread() else {
@@ -756,13 +747,11 @@ impl App {
             self.reply(reader);
             return vec![];
         }
-        let look = Look {
-            theme: &self.theme,
-            tab_width: self.config.gui.tab_width,
-            pictures: &self.pictures,
-            picture_rows,
+        let (page, rows) = view::thread_page_and_rows(self.body_area(), thread, self.look());
+        let keys = &self.config.keybinding.universal;
+        let Some(Popup::Threads(reader)) = self.popups.shown_mut() else {
+            return vec![];
         };
-        let (page, rows) = view::thread_page_and_rows(body, thread, look);
         let Some(scroll) = Scroll::by_key(keys, key, page) else {
             let last = reader.threads.len() - 1;
             let shown = if keys.prev_block.contains(key) {
@@ -836,15 +825,8 @@ impl App {
     }
 
     pub(super) fn scroll_review_page(&mut self, action: Action) -> Vec<Effect> {
-        let page = self.page(PaneId::Main);
-        let scroll = match action {
-            Action::PrevItem => Scroll::Up(1),
-            Action::NextItem => Scroll::Down(1),
-            Action::Select(Move::PrevPage) => Scroll::Up(page),
-            Action::Select(Move::NextPage) => Scroll::Down(page),
-            Action::Select(Move::Top) => Scroll::Up(usize::MAX),
-            Action::Select(Move::Bottom) => Scroll::Down(usize::MAX),
-            _ => return vec![],
+        let Some(scroll) = action.scroll(self.page(PaneId::Main)) else {
+            return vec![];
         };
         self.scroll(PaneId::Main, scroll)
     }
@@ -928,22 +910,28 @@ impl App {
     }
 
     pub(super) fn pull_requests_keys(&self) -> Vec<ViewKey<'_>> {
-        let keys = &self.config.keybinding;
-        let universal = &keys.universal;
-        vec![
-            (&universal.go_into, Action::Review, Some("Review")),
+        let review = &self.config.keybinding.universal.go_into;
+        let mut view_keys = vec![(review, Action::Review, Some("Review"))];
+        view_keys.extend(self.pull_request_keys());
+        view_keys
+    }
+
+    /// The keys acting on the pull request selected or under review.
+    fn pull_request_keys(&self) -> [ViewKey<'_>; 3] {
+        let keys = &self.config.keybinding.branches;
+        [
             (
-                &keys.branches.submit_review,
+                &keys.submit_review,
                 Action::SubmitReview,
                 Some("Submit review"),
             ),
             (
-                &keys.branches.merge_pull_request,
+                &keys.merge_pull_request,
                 Action::MergePullRequest,
                 Some("Merge"),
             ),
             (
-                &keys.branches.open_pull_request_in_browser,
+                &keys.open_pull_request_in_browser,
                 Action::OpenPullRequest,
                 Some("Open in browser"),
             ),
@@ -953,7 +941,7 @@ impl App {
     pub(super) fn review_files_keys(&self) -> Vec<ViewKey<'_>> {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
-        vec![
+        let mut view_keys = vec![
             (
                 &universal.select,
                 Action::ToggleViewed,
@@ -969,26 +957,11 @@ impl App {
                 Action::ToggleTreeView,
                 self.describe(Action::ToggleTreeView),
             ),
-            (
-                &keys.branches.submit_review,
-                Action::SubmitReview,
-                Some("Submit review"),
-            ),
-            (
-                &keys.branches.merge_pull_request,
-                Action::MergePullRequest,
-                Some("Merge"),
-            ),
-            (
-                &keys.branches.open_pull_request_in_browser,
-                Action::OpenPullRequest,
-                Some("Open in browser"),
-            ),
-            (&universal.return_, Action::CloseFiles, None),
-            (&keys.files.collapse_all, Action::CollapseAll, None),
-            (&keys.files.expand_all, Action::ExpandAll, None),
-            (&universal.go_into, Action::ToggleDirectory, None),
-        ]
+        ];
+        view_keys.extend(self.pull_request_keys());
+        view_keys.push((&universal.return_, Action::CloseFiles, None));
+        view_keys.extend(self.tree_keys());
+        view_keys
     }
 
     /// The keys of `tab`, shown in place of a pull request's diff.
@@ -1010,22 +983,8 @@ impl App {
             .chain([
                 (&universal.next_tab, Action::NextTab, Some("Next tab")),
                 (&universal.prev_tab, Action::PrevTab, None),
-                (
-                    &keys.branches.submit_review,
-                    Action::SubmitReview,
-                    Some("Submit review"),
-                ),
-                (
-                    &keys.branches.merge_pull_request,
-                    Action::MergePullRequest,
-                    Some("Merge"),
-                ),
-                (
-                    &keys.branches.open_pull_request_in_browser,
-                    Action::OpenPullRequest,
-                    Some("Open in browser"),
-                ),
             ])
+            .chain(self.pull_request_keys())
             .collect()
     }
 }
@@ -1981,7 +1940,7 @@ mod tests {
         let mut app = app_reviewing(&[7, 6]);
         let request = &app.main.shown.as_ref().expect("a diff").diff.request;
         assert_eq!(
-            request.columns + view::GUTTER_WIDTH,
+            request.columns + layout::GUTTER_WIDTH,
             layout::inner(app.areas().main).width
         );
         assert_eq!(marked_rows(&app), []);

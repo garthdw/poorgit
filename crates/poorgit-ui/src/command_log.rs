@@ -55,7 +55,7 @@ pub struct CommandLog {
 
 impl CommandLog {
     pub fn new(config: &Config) -> Self {
-        let key = all_keys(&config.keybinding.universal.extras_menu);
+        let key = config.keybinding.universal.extras_menu.all();
         Self {
             entries: vec![Entry::Header(format!(
                 "You can hide/focus this panel by pressing '{key}'"
@@ -189,16 +189,10 @@ impl CommandLog {
     }
 }
 
-/// All of a binding's keys, as lazygit's `Keybinding.String` joins them.
-fn all_keys(binding: &Keybinding) -> String {
-    let labels: Vec<String> = binding.0.iter().map(ToString::to_string).collect();
-    labels.join(" or ")
-}
-
 /// lazygit's tips about what poorgit does too, worded as lazygit words them.
 fn tips(config: &Config) -> Vec<String> {
     let keys = &config.keybinding;
-    let key = all_keys;
+    let key = Keybinding::all;
     vec![
         format!(
             "To start an interactive rebase, press '{}' on a commit. You can always abort the \

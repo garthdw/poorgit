@@ -69,7 +69,7 @@ pub(super) struct RendererChoice {
     /// `git.focusedDiffRenderer`; `None` once the user cycles.
     browsing: Option<usize>,
     /// What each one's probe found.
-    pub(super) speaks_osc1717: HashMap<usize, bool>,
+    speaks_osc1717: HashMap<usize, bool>,
 }
 
 impl App {
@@ -327,7 +327,7 @@ impl App {
     /// The width of the gutter beside a diff of `source`, none if nothing marks its lines.
     fn gutter_width(&self, source: &Source) -> u16 {
         if self.marked_patch(source).is_some() || self.under_review(source).is_some() {
-            view::GUTTER_WIDTH
+            layout::GUTTER_WIDTH
         } else {
             0
         }
@@ -408,7 +408,7 @@ impl App {
 
     /// Steps to the next line or block of the focused pane, or the one before, once the rest of a
     /// block too tall for the pane has been scrolled through.
-    pub(super) fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
+    fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
         let id = self.focused_pane;
         let page = self.page(id);
         let pane = self.pane_mut(id);
@@ -592,7 +592,7 @@ impl App {
 
     /// Offers the `agents`, with none selected that may have nothing to do with the repository:
     /// those come after copying the comment.
-    pub(super) fn open_agents_menu(&mut self, comment: AgentComment, found: Agents) {
+    fn open_agents_menu(&mut self, comment: AgentComment, found: Agents) {
         let item = |agent, section| agent_item(agent, section, comment.clone());
         let mut items: Vec<MenuItem> = (found.in_repository.into_iter())
             .map(|agent| item(agent, "In this repository"))
@@ -932,7 +932,7 @@ impl App {
     }
 
     /// The pane the scroll keys scroll: the focused one, or the upper one shown from a side panel.
-    pub(super) fn scrolled_pane(&self) -> PaneId {
+    fn scrolled_pane(&self) -> PaneId {
         if self.main_focused {
             self.focused_pane
         } else {
@@ -1033,6 +1033,15 @@ impl App {
         let mut effects = vec![self.toast(toast, status::Kind::Toast)];
         effects.extend(self.show_selected_diff());
         effects
+    }
+
+    pub(super) fn renderer_probed(&mut self, renderer: usize, speaks: bool) -> Vec<Effect> {
+        self.renderer.speaks_osc1717.insert(renderer, speaks);
+        if !self.main_focused {
+            return vec![];
+        }
+        self.switch_to_focused_renderer();
+        self.show_selected_diff()
     }
 
     fn speaks(&self, renderer: usize) -> bool {
@@ -1259,7 +1268,7 @@ impl App {
 
     /// The command that gives the session the diff's context and whitespace settings, for the
     /// patches it builds.
-    pub(super) fn diff_options(&self) -> Effect {
+    fn diff_options(&self) -> Effect {
         Effect::Core(Command::SetDiffOptions {
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
@@ -1338,8 +1347,9 @@ impl App {
         effects
     }
 
-    pub(super) fn step_in_pane(&mut self, action: Action) -> Vec<Effect> {
-        let down = action == Action::NextItem;
+    /// Until a diff pane has a line to select, its items are its lines. A diff with nothing to
+    /// select is scrolled instead.
+    pub(super) fn step_in_pane(&mut self, down: bool) -> Vec<Effect> {
         match self.pane(self.focused_pane).selection {
             Some(_) => self.step_through_diff(down),
             None if down => self.scroll(self.focused_pane, Scroll::Down(1)),
@@ -1349,13 +1359,14 @@ impl App {
 
     pub(super) fn leave_selection(&mut self) -> Vec<Effect> {
         let pane = self.pane_mut(self.focused_pane);
-        match pane.selection.and_then(selection::escape) {
-            Some(selection) => pane.selection = Some(selection),
-            None => return self.leave_main(),
-        }
+        let Some(selection) = pane.selection.and_then(selection::escape) else {
+            return self.leave_main();
+        };
+        pane.selection = Some(selection);
         vec![]
     }
 
+    /// As the fork's `ContextLinesController`, the diffs render again, keeping their places.
     pub(super) fn change_context(&mut self, by: i32) -> Vec<Effect> {
         let git = &mut self.config.git;
         git.diff_context_size = git.diff_context_size.saturating_add_signed(by);
@@ -1365,6 +1376,7 @@ impl App {
         effects
     }
 
+    /// As the fork's `ToggleWhitespaceAction`, the diffs render again, keeping their places.
     pub(super) fn toggle_whitespace(&mut self) -> Vec<Effect> {
         let git = &mut self.config.git;
         git.ignore_whitespace_in_diff_view = !git.ignore_whitespace_in_diff_view;
@@ -1373,9 +1385,9 @@ impl App {
         effects
     }
 
-    pub(super) fn scroll_main(&mut self, action: Action) -> Vec<Effect> {
+    pub(super) fn scroll_main(&mut self, down: bool) -> Vec<Effect> {
         let rows = self.config.gui.scroll_height;
-        let scroll = if action == Action::ScrollDownMain {
+        let scroll = if down {
             Scroll::Down(rows)
         } else {
             Scroll::Up(rows)
@@ -1455,7 +1467,7 @@ impl App {
         let of_files = self.diffs_files();
         let of_patch = self.patch_source(PaneId::Main).is_some();
         let of_commits = self.shows_commit_diff();
-        let has_entities = selection::has_entities(&pane.select_rows());
+        let has_entities = pane.has_entities();
         let has_consumers = has_entities
             && (pane.shown.as_ref())
                 .and_then(|shown| shown.diff.request.renderer)
@@ -1590,11 +1602,11 @@ impl App {
     /// The select toggle's hint in the options bar while a diff pane has a selection: what it
     /// does, or where the renderer states entities, which of its three ways the selection is
     /// made.
-    pub fn select_mode_hint(&self) -> Option<&'static str> {
+    fn select_mode_hint(&self) -> Option<&'static str> {
         let pane = self.pane(self.focused_pane);
         let mode = pane.selection.filter(|_| self.main_focused)?.mode;
         Some(match mode {
-            _ if !selection::has_entities(&pane.select_rows()) => match mode {
+            _ if !pane.has_entities() => match mode {
                 selection::Mode::Hunk { .. } => "Select line-by-line",
                 _ => "Select hunks",
             },
@@ -4932,7 +4944,7 @@ diff --git a/file1 b/file1
         assert_eq!(patch_status(&app, "file1"), FileInPatch::Part);
         let narrower = render_into(&effects, PaneId::Main);
         assert_eq!(
-            narrower.columns + view::GUTTER_WIDTH,
+            narrower.columns + layout::GUTTER_WIDTH,
             request.columns,
             "the diff makes room for the marks"
         );

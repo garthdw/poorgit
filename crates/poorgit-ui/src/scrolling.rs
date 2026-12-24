@@ -37,6 +37,11 @@ impl Scroll {
     }
 }
 
+/// The least offset that has `row` in a view `page` tall.
+pub fn offset_showing(row: usize, page: usize) -> usize {
+    (row + 1).saturating_sub(page.max(1))
+}
+
 /// The offset that brings `rows` of a view `page` tall into it from `offset`, its start first.
 pub fn scroll_into_view(offset: usize, page: usize, rows: Range<usize>) -> usize {
     if rows.start < offset {

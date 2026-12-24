@@ -53,7 +53,7 @@ use crate::reviews::{self, Reviews};
 use crate::scrolling::Scroll;
 use crate::search::{Match, SearchPrompt, Searched};
 use crate::status::{self, Statuses};
-use crate::task::{Commit, Leaving, MessageFor};
+use crate::task::{Commit, Leaving, MessageFor, OpenOn, Opening};
 use crate::theme::Theme;
 use crate::{Config, view};
 use changes::{Syncing, tag_status, undo_status};
@@ -247,7 +247,6 @@ pub enum Action {
     /// The changes that are running and queued, to cancel one.
     QueueMenu,
     /// A move through the focused command log.
-    ScrollCommandLog(LogMove),
     LeaveCommandLog,
     Reword,
     RewordInEditor,
@@ -321,7 +320,6 @@ impl Action {
                 | Action::NextItem
                 | Action::ScrollLeft
                 | Action::ScrollRight
-                | Action::ScrollCommandLog(_)
                 | Action::Select(
                     Move::PrevPage
                         | Move::NextPage
@@ -334,6 +332,19 @@ impl Action {
         )
     }
 
+    /// How it scrolls a view `page` rows tall that has nothing to select, if it moves.
+    fn scroll(self, page: usize) -> Option<Scroll> {
+        Some(match self {
+            Action::PrevItem => Scroll::Up(1),
+            Action::NextItem => Scroll::Down(1),
+            Action::Select(Move::PrevPage) => Scroll::Up(page),
+            Action::Select(Move::NextPage) => Scroll::Down(page),
+            Action::Select(Move::Top) => Scroll::Up(usize::MAX),
+            Action::Select(Move::Bottom) => Scroll::Down(usize::MAX),
+            _ => return None,
+        })
+    }
+
     /// lazygit's description of the binding, which the keybindings menu lists it as; `None`
     /// where lazygit gives none, which leaves it out.
     fn description(self) -> Option<&'static str> {
@@ -343,8 +354,7 @@ impl Action {
             | Action::PrevBlock
             | Action::NextBlock
             | Action::JumpToBlock(_)
-            | Action::Select(Move::Match(_))
-            | Action::ScrollCommandLog(LogMove::Up | LogMove::Down) => return None,
+            | Action::Select(Move::Match(_)) => return None,
             Action::CommitChanges => "Commit",
             Action::CommitWithoutHooks => "Commit changes without pre-commit hook",
             Action::AmendLastCommit => "Amend last commit",
@@ -374,16 +384,10 @@ impl Action {
             Action::Select(Move::ToggleRange) => "Toggle range select",
             Action::Select(Move::ExtendUp) => "Range select up",
             Action::Select(Move::ExtendDown) => "Range select down",
-            Action::Select(Move::PrevPage) | Action::ScrollCommandLog(LogMove::PageUp) => {
-                "Previous page"
-            }
-            Action::Select(Move::NextPage) | Action::ScrollCommandLog(LogMove::PageDown) => {
-                "Next page"
-            }
-            Action::Select(Move::Top) | Action::ScrollCommandLog(LogMove::Top) => "Scroll to top",
-            Action::Select(Move::Bottom) | Action::ScrollCommandLog(LogMove::Bottom) => {
-                "Scroll to bottom"
-            }
+            Action::Select(Move::PrevPage) => "Previous page",
+            Action::Select(Move::NextPage) => "Next page",
+            Action::Select(Move::Top) => "Scroll to top",
+            Action::Select(Move::Bottom) => "Scroll to bottom",
             Action::ScrollUpMain => "Scroll up main window",
             Action::ScrollDownMain => "Scroll down main window",
             Action::ScrollLeft => "Scroll left",
@@ -494,17 +498,6 @@ impl Action {
             Action::KeybindingsMenu => "Open keybindings menu",
         })
     }
-}
-
-/// A move through the focused command log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogMove {
-    Up,
-    Down,
-    PageUp,
-    PageDown,
-    Top,
-    Bottom,
 }
 
 /// A move of the selection in the focused diff pane.
@@ -660,8 +653,6 @@ const CONFLICTS: &str = "Conflicts!";
 
 const NO_BASE_BRANCH: &str = "Couldn't determine base branch";
 
-const NO_BRANCH_CHECKED_OUT: &str = "No branch is checked out";
-
 const REWORDING: &str = "Rewording";
 
 const MOVING: &str = "Moving";
@@ -677,14 +668,6 @@ const DROPPING: &str = "Dropping";
 /// lazygit's `loadAllCommitsMargin`: selecting a commit this near the last of those read
 /// reads the rest.
 const LOAD_ALL_COMMITS_MARGIN: usize = 100;
-
-/// The tab a repository switched to opens on, as lazygit's switch names the context to focus;
-/// without one, it opens as at startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenOn {
-    Worktrees,
-    LocalBranches,
-}
 
 /// The files panel's tabs, as lazygit's files window has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -737,10 +720,7 @@ pub fn options_titles(operation: Operation) -> (&'static str, &'static str) {
     }
 }
 
-/// Why a branch's pull request can't be acted on, as lazygit's `NoPullRequestForBranch`.
 const NO_COMMENTS: &str = "There are no comments to read";
-
-const NO_PULL_REQUEST: &str = "No pull request found for this branch";
 
 /// The files a commit changes, shown in place of the commits.
 #[derive(Debug)]
@@ -760,25 +740,6 @@ pub struct CommitFiles {
     /// As `CommitChanges` has them.
     pub versions: BTreeMap<BString, String>,
     pub list: ListState,
-}
-
-/// A repository to open in place of this one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opening {
-    pub path: PathBuf,
-    pub going: Going,
-    pub open_on: Option<OpenOn>,
-}
-
-/// Which way a repository opened in place of another is from it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Going {
-    /// Into its submodule, keeping it to return to.
-    Into,
-    /// Back to the one it was entered from.
-    Back,
-    /// To another worktree.
-    Across,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1263,11 +1224,7 @@ impl App {
                 return self.pane_mut(pane).order_ready(initial, page);
             }
             Message::Core(Event::RendererProbed { renderer, speaks }) => {
-                self.renderer.speaks_osc1717.insert(renderer, speaks);
-                if self.main_focused {
-                    self.switch_to_focused_renderer();
-                    return self.show_selected_diff();
-                }
+                return self.renderer_probed(renderer, speaks);
             }
             Message::Core(Event::ConsumersFound { request, report }) => {
                 self.consumers_found(request, report)
@@ -1597,6 +1554,13 @@ impl App {
         if resolves && self.open_unmarked_menu() {
             return vec![];
         }
+        if self.command_log.focused {
+            let height = usize::from(self.command_log_height());
+            if let Some(scroll) = action.scroll(height) {
+                self.command_log.scroll(scroll, height);
+                return vec![];
+            }
+        }
         match action {
             Action::Quit => return self.leave(Leaving::Quit),
             Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
@@ -1609,10 +1573,8 @@ impl App {
             {
                 return self.scroll_review_page(action);
             }
-            // Until a diff pane has a line to select, its items are its lines.
-            // A diff with nothing to select is scrolled instead.
             Action::PrevItem | Action::NextItem if self.main_focused => {
-                return self.step_in_pane(action);
+                return self.step_in_pane(action == Action::NextItem);
             }
             Action::Select(to) if !self.main_focused => return self.select_in_panel(to),
             Action::Select(to) => return self.select_in_pane(to),
@@ -1629,7 +1591,9 @@ impl App {
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::MergePullRequest => return self.load_merges(),
-            Action::PrevItem | Action::NextItem => return self.step_in_panel(action),
+            Action::PrevItem | Action::NextItem => {
+                return self.step_in_panel(action == Action::NextItem);
+            }
             Action::PrevBlock | Action::NextBlock => {
                 let forward = action == Action::NextBlock;
                 return self.focus_side_panel(cycle(&Panel::ALL, self.focused, forward));
@@ -1676,24 +1640,23 @@ impl App {
             Action::Merge(key) => return self.merge_act(key),
             Action::KeybindingsMenu => self.open_keybindings_menu(),
             Action::Return if !self.main_focused && self.mode().is_some() => self.reset_mode(),
-            // As lazygit, escape in a submodule goes back to the repository it was entered from.
             Action::Return if !self.main_focused => return self.return_to_parent(),
             Action::Return if self.review_page().is_some() => return self.leave_main(),
             Action::Return => return self.leave_selection(),
             Action::CycleDiffRenderers => return self.cycle_renderers(1),
-            // As the fork's `ContextLinesController` and `ToggleWhitespaceAction`: the diffs
-            // render again, keeping their places.
             Action::ChangeContext(by) => return self.change_context(by),
             Action::ToggleWhitespace => return self.toggle_whitespace(),
             Action::ToggleGenerated => return self.toggle_generated(),
             Action::NextScreenMode | Action::PrevScreenMode => {
-                return self.change_screen_mode(action);
+                return self.change_screen_mode(action == Action::NextScreenMode);
             }
             Action::CycleDiffRenderersReverse => {
                 let renderers = self.config.git.diff_renderers.len();
                 return self.cycle_renderers(renderers.saturating_sub(1));
             }
-            Action::ScrollUpMain | Action::ScrollDownMain => return self.scroll_main(action),
+            Action::ScrollUpMain | Action::ScrollDownMain => {
+                return self.scroll_main(action == Action::ScrollDownMain);
+            }
             Action::ScrollLeft => self.scroll_sideways(usize::saturating_sub),
             Action::ScrollRight => self.scroll_sideways(usize::saturating_add),
             // As lazygit, a conflicted file opens its merge conflicts view, another its diff to
@@ -1710,8 +1673,7 @@ impl App {
             }
             Action::CheckoutCommitFile => return self.checkout_commit_file(),
             Action::DiscardCommitFiles => self.confirm_discarding_commit_files(),
-            Action::EditFiles if self.list_len(self.focused) > 0 => return self.edit_files(),
-            Action::EditFiles => {}
+            Action::EditFiles => return self.edit_files(),
             Action::OpenFile => return self.open_file(),
             Action::EditLine => return self.edit_line(),
             Action::PatchOptions => return self.open_patch_options(),
@@ -1723,10 +1685,7 @@ impl App {
             Action::CommitChanges => return self.commit(Commit::Message { skip_hooks: false }),
             Action::CommitWithoutHooks => return self.commit(Commit::Message { skip_hooks: true }),
             Action::CommitInEditor => return self.commit(Commit::InEditor),
-            Action::AmendLastCommit if self.config.gui.skip_amend_warning => {
-                return self.commit(Commit::Amend);
-            }
-            Action::AmendLastCommit => self.confirm_amending(),
+            Action::AmendLastCommit => return self.amend_last_commit(),
             Action::OpenCommitFiles => return self.open_commit_files(),
             Action::CloseFiles => return self.close_files(),
             Action::CheckoutBranch => return self.checkout_selected(),
@@ -1774,7 +1733,6 @@ impl App {
             Action::QuickStartRebase => return self.quick_start_rebase(),
             Action::QueueMenu => return self.open_queue_menu(),
             Action::CommandLogMenu => self.open_command_log_menu(),
-            Action::ScrollCommandLog(to) => self.scroll_command_log(to),
             Action::LeaveCommandLog => self.leave_command_log(),
             Action::RebaseOptions => return self.open_rebase_options(),
             Action::Undo | Action::Redo => return self.confirm_undo(action == Action::Redo),
@@ -1834,12 +1792,11 @@ impl App {
             Action::ResetToUpstream => self.reset_to_upstream(),
             Action::ResetToSelected => self.reset_to_selected(),
             Action::AmendAttribute => return self.amend_attribute(),
-            // As lazygit, marking it again unmarks it.
             Action::MarkRebaseBase => self.mark_rebase_base(),
             Action::CopyCommits => self.copy_commits(),
             Action::PasteCommits => self.paste_commits(),
             Action::ResetCopiedCommits => self.copied = Copied::default(),
-            Action::RevertCommits => self.revert_commits(),
+            Action::RevertCommits => return self.revert_commits(),
             Action::Pull => return self.pull(),
             Action::Push => return self.push(),
         }
@@ -2196,33 +2153,20 @@ impl App {
         })
     }
 
-    fn step_in_panel(&mut self, action: Action) -> Vec<Effect> {
+    fn step_in_panel(&mut self, down: bool) -> Vec<Effect> {
         let scroll_off = self.config.gui.scroll_off();
         self.focus_side_panel_at(self.focused, |list, len, height| {
-            list.step(action == Action::NextItem, len, height, scroll_off);
+            list.step(down, len, height, scroll_off);
         })
     }
 
-    fn change_screen_mode(&mut self, action: Action) -> Vec<Effect> {
-        self.screen_mode = if action == Action::NextScreenMode {
+    fn change_screen_mode(&mut self, forward: bool) -> Vec<Effect> {
+        self.screen_mode = if forward {
             self.screen_mode.next()
         } else {
             self.screen_mode.previous()
         };
         self.relaid_out()
-    }
-
-    fn scroll_command_log(&mut self, to: LogMove) {
-        let height = usize::from(self.command_log_height());
-        let scroll = match to {
-            LogMove::Up => Scroll::Up(1),
-            LogMove::Down => Scroll::Down(1),
-            LogMove::PageUp => Scroll::Up(height),
-            LogMove::PageDown => Scroll::Down(height),
-            LogMove::Top => Scroll::Up(usize::MAX),
-            LogMove::Bottom => Scroll::Down(usize::MAX),
-        };
-        self.command_log.scroll(scroll, height);
     }
 }
 

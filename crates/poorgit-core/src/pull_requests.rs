@@ -184,6 +184,9 @@ pub fn pull_request_line(kind: &Kind) -> Option<DiffLine> {
     }
 }
 
+/// Why a branch's pull request can't be acted on, as lazygit's `NoPullRequestForBranch`.
+pub const NO_PULL_REQUEST: &str = "No pull request found for this branch";
+
 /// The pull requests of the local branches, by their names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PullRequests(HashMap<String, PullRequest>);
@@ -213,6 +216,27 @@ impl PullRequests {
     /// line a column for one, as in lazygit.
     pub fn any(&self) -> bool {
         !self.0.is_empty()
+    }
+
+    /// Why no pull request can be opened at a line of `diff`.
+    pub fn line_refusal(&self, diff: Option<&PullRequestDiff>) -> Option<&'static str> {
+        let Some(diff) = diff else {
+            return Some(NO_PULL_REQUEST);
+        };
+        if diff.spans_branches {
+            return Some("These commits are not all in the same pull request");
+        }
+        if self.of(diff.branch).is_none() {
+            return Some(NO_PULL_REQUEST);
+        }
+        let mut commits = diff.commits.iter();
+        if commits.all(|commit| commit.status == CommitStatus::Pushed) {
+            return None;
+        }
+        Some(match diff.commits {
+            [_] => "This commit is not part of the pull request",
+            _ => "Not all of these commits are part of the pull request",
+        })
     }
 
     /// lazygit's `pullRequestDiff`: which branch's pull request would show the diff of

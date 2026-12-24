@@ -2,9 +2,11 @@
 
 use std::path::PathBuf;
 
+use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr;
+
 use crate::keybindings::Key;
 use poorgit_agents::{Agent, Comment as AgentComment};
-use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
@@ -17,15 +19,19 @@ use poorgit_core::{
     BranchDeletion, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
 };
 use poorgit_hosting::pull_request::{
-    Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
+    Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Stack, Thread,
+    Verdict,
 };
 
 use crate::app::{Action, CommentOn, PatchToggle};
 use crate::consumers::ConsumersPopup;
-use crate::list::Listed;
+use crate::layout;
+use crate::list::{List, Listed};
 use crate::pane;
 use crate::task::{Commit, Leaving, MessageFor, PatchAction, Task, rebase_verb};
+use crate::text::{shorten, wrap};
 use crate::text_input::TextInput;
+use crate::widgets::popup_list::PopupList;
 use poorgit_git::undo;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +198,126 @@ impl Menu {
     pub fn filter_rows(&self) -> u16 {
         if self.filters_as_typed { 2 } else { 0 }
     }
+
+    /// Its rows over `area`: for ways to merge, which pull requests they merge come first.
+    pub fn rows(&self, area: Rect) -> Vec<MenuRow<'_>> {
+        // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
+        let headed = !self.items.filter().is_some_and(|filter| filter.fuzzy);
+        let order = self.merge().map(|(pull_request, merge)| {
+            let room = layout::popup_rows(area).saturating_sub(self.unfiltered_rows());
+            merge_order(pull_request, merge, layout::popup_text_width(area), room)
+        });
+        let order = order.into_iter().flatten().map(MenuRow::Above);
+        order
+            .chain(sectioned(self.items.shown_from(0), headed))
+            .collect()
+    }
+
+    /// How many rows its items take when none is filtered out.
+    pub fn unfiltered_rows(&self) -> usize {
+        sectioned(self.items.items.iter(), true).len()
+    }
+}
+
+/// A row of a menu.
+pub enum MenuRow<'a> {
+    /// Says something about the whole menu.
+    Above(String),
+    Heading(&'static str),
+    /// Between one section and the next.
+    Blank,
+    Item(&'a MenuItem),
+}
+
+/// Of a menu's `rows`, its items can be selected.
+pub fn menu_list(rows: &[MenuRow]) -> PopupList {
+    PopupList::new(rows.iter().map(|row| matches!(row, MenuRow::Item(_))))
+}
+
+/// The rows for `items`, each section `headed` where it starts, as lazygit's.
+fn sectioned<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec<MenuRow<'a>> {
+    let mut rows = Vec::new();
+    let mut section = None;
+    for item in items {
+        if headed && item.section.is_some() && item.section != section {
+            if section.is_some() {
+                rows.push(MenuRow::Blank);
+            }
+            rows.extend(item.section.map(MenuRow::Heading));
+            section = item.section;
+        }
+        rows.push(MenuRow::Item(item));
+    }
+    rows
+}
+
+/// The pull requests that `merge` merges with `pull_request`, in the order they do, then those of
+/// its stack that stay open and an empty row, at most `width` columns wide and `room` rows high.
+/// Empty for one that isn't in a stack with others.
+pub fn merge_order(
+    pull_request: &Reviewable,
+    merge: &Merge,
+    width: usize,
+    room: usize,
+) -> Vec<String> {
+    const SELECTED: &str = "  ← selected";
+    let Some(Stack { below, above, .. }) = &merge.stack else {
+        return Vec::new();
+    };
+    let last = below.len() + 1;
+    let number_width = last.to_string().len();
+    let mut merging: Vec<String> = Vec::new();
+    if !below.is_empty() {
+        merging.extend((1..).zip(below).map(|(place, it)| {
+            let row = format!("{place:>number_width$}. #{} {}", it.number, it.title);
+            shorten(&row, width)
+        }));
+        let own = &pull_request.summary;
+        let row = format!("{last}. #{} {}", own.number, own.title);
+        let row = shorten(&row, width.saturating_sub(SELECTED.width()));
+        merging.push(row + SELECTED);
+    }
+    let mut staying: Vec<String> = above
+        .iter()
+        .enumerate()
+        .map(|(index, it)| {
+            let label = if index == 0 { "Stays open: " } else { "" };
+            let row = format!("{label:12}#{} {}", it.number, it.title);
+            shorten(&row, width)
+        })
+        .collect();
+    // An empty row follows each of the two.
+    let gaps = |merging: &[String], staying: &[String]| {
+        usize::from(!merging.is_empty()) + usize::from(!staying.is_empty())
+    };
+    let room = room.saturating_sub(gaps(&merging, &staying));
+    // Which ones merge matters more, but one row can say that others stay open.
+    if staying.len() > room.saturating_sub(merging.len()).max(1) {
+        staying = vec![format!("Stay open: {} pull requests", staying.len())];
+    }
+    shorten_rows(&mut merging, room.saturating_sub(staying.len()));
+    [merging, staying]
+        .into_iter()
+        .filter(|rows| !rows.is_empty())
+        .flat_map(|rows| rows.into_iter().chain([String::new()]))
+        .collect()
+}
+
+/// Leaves at most `room` of `rows`, though always the last: the first of them, and how many are
+/// left out before that one.
+fn shorten_rows(rows: &mut Vec<String>, room: usize) {
+    if rows.len() <= room.max(1) {
+        return;
+    }
+    let Some(last) = rows.pop() else { return };
+    // One row is for the last, and one for the count.
+    let kept = room.saturating_sub(2);
+    let left_out = rows.len() - kept;
+    rows.truncate(kept);
+    if room > 1 {
+        rows.push(format!("… {left_out} more"));
+    }
+    rows.push(last);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,6 +474,18 @@ pub enum Prompted {
     },
 }
 
+impl Popup {
+    /// A question whose yes goes on to `then`.
+    pub fn confirm(title: impl Into<String>, prompt: impl Into<String>, then: Confirmed) -> Self {
+        Self::Confirm {
+            title: title.into(),
+            prompt: prompt.into(),
+            offset: 0,
+            then,
+        }
+    }
+}
+
 /// What confirming a `Popup::Confirm` goes on to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmed {
@@ -393,13 +531,6 @@ pub enum Confirmed {
         op: DiscardOp,
         accepted: Vec<DiscardLoss>,
     },
-    /// Takes the changes to the files at `paths` out of commit `hash`.
-    DiscardFromCommit {
-        hash: String,
-        paths: Vec<BString>,
-    },
-    /// Takes these lines, which aren't those of the custom patch, out of their commit.
-    DiscardLinesFromCommit(CustomPatch),
     /// Does `op`, losing what is `accepted`, if `HEAD` is still at commit `head`.
     LosingRebase {
         op: RebaseOp,
@@ -414,6 +545,21 @@ pub enum Confirmed {
 }
 
 impl Confirmed {
+    /// `prompt` as it is shown over `body`: for a merge, which pull requests it merges come first.
+    pub fn text(&self, prompt: &str, body: Rect) -> String {
+        let width = layout::popup_text_width(body);
+        let order = self.merge().map(|(pull_request, merge)| {
+            let room = layout::popup_rows(body).saturating_sub(wrap(prompt, width).len());
+            merge_order(pull_request, merge, width, room)
+        });
+        order
+            .iter()
+            .flatten()
+            .flat_map(|row| [row.as_str(), "\n"])
+            .chain([prompt])
+            .collect()
+    }
+
     /// The pull request that it merges, and how, if it does.
     pub fn merge(&self) -> Option<(&Reviewable, &Merge)> {
         match self {
@@ -424,9 +570,7 @@ impl Confirmed {
             _ => None,
         }
     }
-}
 
-impl Confirmed {
     /// What it does, in a word or few, to say on the popup what the confirm key does.
     pub fn verb(&self) -> &'static str {
         match self {
@@ -469,9 +613,7 @@ impl Confirmed {
                 | DiscardOp::Submodule(_)
                 | DiscardOp::Reset(_) => "discard",
             },
-            Self::DiscardFromCommit { .. }
-            | Self::DiscardLinesFromCommit(_)
-            | Self::DiscardPatch(_) => "discard",
+            Self::DiscardPatch(_) => "discard",
             Self::LosingRebase { op, .. } => rebase_verb(op),
         }
     }

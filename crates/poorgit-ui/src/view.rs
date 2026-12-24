@@ -7,7 +7,7 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
 use poorgit_filetree::FileTree;
 use poorgit_git::Credential;
-use poorgit_hosting::pull_request::{Merge, RemarkKind, Reviewable, Stack, Thread, ThreadState};
+use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
 use ratatui::buffer::Cell;
@@ -24,7 +24,7 @@ use crate::branches;
 use crate::command_log::Entry;
 use crate::consumers::{self, ConsumersPopup, Item};
 use crate::layout::{
-    Panel, clear_of, inner, popup_of_rows, popup_rows, popup_text_area, popup_text_width,
+    GUTTER_WIDTH, Panel, clear_of, inner, popup_of_rows, popup_text_area, popup_text_width,
     popup_width,
 };
 use crate::list::{List, ListState};
@@ -33,12 +33,12 @@ use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::pictures::Fit;
 use crate::popup::{
-    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, TextBox, ThreadReader, Written,
+    Chosen, CommitMessage, Menu, MenuRow, Popup, TextBox, ThreadReader, Written, menu_list,
 };
 use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
-use crate::text::{expand_tabs, scrolled, shorten, time_ago, wrap};
+use crate::text::{expand_tabs, scrolled, time_ago, wrap};
 use crate::text_input::TextInput;
 use crate::widgets::frame::{
     draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title,
@@ -46,7 +46,7 @@ use crate::widgets::frame::{
 };
 use crate::widgets::message_box::MessageBox;
 use crate::widgets::panel_list::{PanelList, Selection};
-use crate::widgets::popup_list::{PopupList, draw_list};
+use crate::widgets::popup_list::draw_list;
 use crate::widgets::scrolling_text::ScrollingText;
 use crate::widgets::text_field::{draw_prompt, draw_text_input, draw_wrapped_input};
 
@@ -178,8 +178,7 @@ fn panel_matches(app: &App, panel: Panel, lines: &[Line]) -> Vec<Vec<(Range<usiz
         let Some(row) = app.item_at(panel, y) else {
             return Vec::new();
         };
-        let text: String = line.spans.iter().map(|span| &*span.content).collect();
-        search.marks(row, &text, current)
+        search.marks(row, &line.to_string(), current)
     });
     matches.collect()
 }
@@ -236,7 +235,7 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
             offset,
             then,
         }) => {
-            let text = confirmation_text(prompt, then, body);
+            let text = then.text(prompt, body);
             let keys = &app.config.keybinding.universal;
             let answers = [
                 key_hint(&keys.return_, "cancel"),
@@ -273,21 +272,6 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
         Some(Popup::Menu(menu)) => draw_menu(frame, app, menu, body),
         None => {}
     }
-}
-
-/// The text of a confirmation over `body`: for a merge, which pull requests it merges come first.
-pub fn confirmation_text(prompt: &str, then: &Confirmed, body: Rect) -> String {
-    let width = popup_text_width(body);
-    let order = then.merge().map(|(pull_request, merge)| {
-        let room = popup_rows(body).saturating_sub(wrap(prompt, width).len());
-        merge_order(pull_request, merge, width, room)
-    });
-    order
-        .iter()
-        .flatten()
-        .flat_map(|row| [row.as_str(), "\n"])
-        .chain([prompt])
-        .collect()
 }
 
 /// How often lazygit's default `gui.spinner` turns.
@@ -518,7 +502,7 @@ fn draw_search_prompt(frame: &mut Frame, app: &App, prompt: &SearchPrompt, area:
         Layout::horizontal([Constraint::Length(8), Constraint::Fill(1)]).areas(area);
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(prefix, cyan), label);
-    draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
+    draw_text_input(frame, &app.theme, &prompt.input, input, true);
 }
 
 /// As `highlight_row`, keeping some of the background the renderer gave the text in `text`, so
@@ -1064,9 +1048,6 @@ fn thread_style(app: &App, state: ThreadState) -> Style {
     }
 }
 
-/// The columns beside a diff that mark its lines, such as those in the custom patch.
-pub const GUTTER_WIDTH: u16 = 2;
-
 /// The consumers popup, centred over everything but the options bar: what is said about the
 /// report, the consumers in columns of kind, name and place, and the selected one's detail.
 fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Rect) {
@@ -1159,7 +1140,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         .filter_map(|item| Some(Span::raw(item.keys.first()?.to_string()).width()))
         .max();
     let key_column = key_width.map_or(0, |width| width + 1);
-    let rows = menu_rows(menu, area);
+    let rows = menu.rows(area);
     let selected_row = menu_list(&rows)
         .row(menu.items.list.selected)
         .unwrap_or_default();
@@ -1209,18 +1190,10 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
     // filter is typed into from the start, so that the menu doesn't move once it shows.
     let filter_rows = menu.filter_rows();
     let above = rows.iter().filter(|row| matches!(row, MenuRow::Above(_)));
-    let all_rows = above.count() + sectioned(menu.items.items.iter(), true).len();
-    let height = u16::try_from(all_rows)
-        .unwrap_or(u16::MAX)
-        .saturating_add(2)
-        .min(area.height.saturating_sub(filter_rows));
+    let all_rows = above.count() + menu.unfiltered_rows();
     let [popup, filter_row] =
-        Layout::vertical([Constraint::Length(height), Constraint::Length(filter_rows)]).areas(
-            area.centered(
-                Constraint::Length(popup_width(area)),
-                Constraint::Length(height + filter_rows),
-            ),
-        );
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(filter_rows)])
+            .areas(popup_of_rows(area, all_rows + usize::from(filter_rows)));
     let border = focused_border(app, Searched::Menu);
     draw_popup_frame(frame, popup, menu.title.clone(), border);
     let len = menu.items.len();
@@ -1269,129 +1242,18 @@ fn draw_menu_filter(
         Layout::horizontal([Constraint::Length(label_width), Constraint::Fill(1)]).areas(row);
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(label, cyan), label_area);
-    draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
-}
-
-/// The pull requests that `merge` merges with `pull_request`, in the order they do, then those of
-/// its stack that stay open and an empty row, at most `width` columns wide and `room` rows high.
-/// Empty for one that isn't in a stack with others.
-fn merge_order(pull_request: &Reviewable, merge: &Merge, width: usize, room: usize) -> Vec<String> {
-    const SELECTED: &str = "  ← selected";
-    let Some(Stack { below, above, .. }) = &merge.stack else {
-        return Vec::new();
-    };
-    let last = below.len() + 1;
-    let number_width = last.to_string().len();
-    let mut merging: Vec<String> = Vec::new();
-    if !below.is_empty() {
-        merging.extend((1..).zip(below).map(|(place, it)| {
-            let row = format!("{place:>number_width$}. #{} {}", it.number, it.title);
-            shorten(&row, width)
-        }));
-        let own = &pull_request.summary;
-        let row = format!("{last}. #{} {}", own.number, own.title);
-        let row = shorten(&row, width.saturating_sub(SELECTED.width()));
-        merging.push(row + SELECTED);
-    }
-    let mut staying: Vec<String> = above
-        .iter()
-        .enumerate()
-        .map(|(index, it)| {
-            let label = if index == 0 { "Stays open: " } else { "" };
-            let row = format!("{label:12}#{} {}", it.number, it.title);
-            shorten(&row, width)
-        })
-        .collect();
-    // An empty row follows each of the two.
-    let gaps = |merging: &[String], staying: &[String]| {
-        usize::from(!merging.is_empty()) + usize::from(!staying.is_empty())
-    };
-    let room = room.saturating_sub(gaps(&merging, &staying));
-    // Which ones merge matters more, but one row can say that others stay open.
-    if staying.len() > room.saturating_sub(merging.len()).max(1) {
-        staying = vec![format!("Stay open: {} pull requests", staying.len())];
-    }
-    shorten_rows(&mut merging, room.saturating_sub(staying.len()));
-    [merging, staying]
-        .into_iter()
-        .filter(|rows| !rows.is_empty())
-        .flat_map(|rows| rows.into_iter().chain([String::new()]))
-        .collect()
-}
-
-/// Leaves at most `room` of `rows`, though always the last: the first of them, and how many are
-/// left out before that one.
-fn shorten_rows(rows: &mut Vec<String>, room: usize) {
-    if rows.len() <= room.max(1) {
-        return;
-    }
-    let Some(last) = rows.pop() else { return };
-    // One row is for the last, and one for the count.
-    let kept = room.saturating_sub(2);
-    let left_out = rows.len() - kept;
-    rows.truncate(kept);
-    if room > 1 {
-        rows.push(format!("… {left_out} more"));
-    }
-    rows.push(last);
-}
-
-pub enum MenuRow<'a> {
-    /// Says something about the whole menu.
-    Above(String),
-    Heading(&'static str),
-    /// Between one section and the next.
-    Blank,
-    Item(&'a MenuItem),
-}
-
-/// The rows of `menu` over `area`: for ways to merge, which pull requests they merge come first.
-pub fn menu_rows(menu: &Menu, area: Rect) -> Vec<MenuRow<'_>> {
-    // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
-    let headed = !menu.items.filter().is_some_and(|filter| filter.fuzzy);
-    let order = menu.merge().map(|(pull_request, merge)| {
-        let item_rows = sectioned(menu.items.items.iter(), true).len();
-        let room = popup_rows(area).saturating_sub(item_rows);
-        merge_order(pull_request, merge, popup_text_width(area), room)
-    });
-    let order = order.into_iter().flatten().map(MenuRow::Above);
-    order
-        .chain(sectioned(menu.items.shown_from(0), headed))
-        .collect()
-}
-
-/// Of a menu's `rows`, its items can be selected.
-pub fn menu_list(rows: &[MenuRow]) -> PopupList {
-    PopupList::new(rows.iter().map(|row| matches!(row, MenuRow::Item(_))))
-}
-
-/// The rows for `items`, each section `headed` where it starts, as lazygit's.
-fn sectioned<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec<MenuRow<'a>> {
-    let mut rows = Vec::new();
-    let mut section = None;
-    for item in items {
-        if headed && item.section.is_some() && item.section != section {
-            if section.is_some() {
-                rows.push(MenuRow::Blank);
-            }
-            rows.extend(item.section.map(MenuRow::Heading));
-            section = item.section;
-        }
-        rows.push(MenuRow::Item(item));
-    }
-    rows
+    draw_text_input(frame, &app.theme, &prompt.input, input, true);
 }
 
 /// lazygit's commit message panel: the summary, with its length and whether the hooks are
 /// skipped on its border, and the description below it.
 fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area: Rect) {
-    const DESCRIPTION_HEIGHT: u16 = 10;
-    let whole = area.centered(
-        Constraint::Length(popup_width(area)),
-        Constraint::Length((3 + DESCRIPTION_HEIGHT).min(area.height)),
-    );
+    const SUMMARY_HEIGHT: u16 = 3;
+    const DESCRIPTION_ROWS: usize = 8;
     let [summary, description] =
-        Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(whole);
+        Layout::vertical([Constraint::Length(SUMMARY_HEIGHT), Constraint::Fill(1)]).areas(
+            popup_of_rows(area, usize::from(SUMMARY_HEIGHT) + DESCRIPTION_ROWS),
+        );
     let mut subtitle = Vec::new();
     if popup.skips_hooks(&app.config.git.skip_hook_prefix) {
         subtitle.push("(hooks disabled)".to_owned());
@@ -1430,7 +1292,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
         };
         draw_popup_frame(frame, area, title, border);
         draw_subtitle(frame, area, subtitle, border);
-        draw_text_input(frame, input, inner(area), app.theme.default_text, focused);
+        draw_text_input(frame, &app.theme, input, inner(area), focused);
     }
 }
 
@@ -1800,9 +1662,9 @@ fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, pop
 }
 
 /// The keys that do something and what it `does`, for a border, if it has any.
-fn key_hint(Keybinding(keys): &Keybinding, does: &str) -> Option<String> {
-    let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
-    (!keys.is_empty()).then(|| format!("{} {does}", keys.join(" or ")))
+fn key_hint(binding: &Keybinding, does: &str) -> Option<String> {
+    binding.first()?;
+    Some(format!("{} {does}", binding.all()))
 }
 
 /// Where `text_box` goes in `area`, with the thread it replies to above it, if there is one and
@@ -1864,7 +1726,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     let failed: Vec<Line> = failed.into_iter().map(Line::raw).collect();
     frame.render_widget(Paragraph::new(failed).style(red), below);
 
-    draw_wrapped_input(frame, &text_box.input, typing, app.theme.default_text);
+    draw_wrapped_input(frame, &app.theme, &text_box.input, typing);
 }
 
 /// One of the lines a renderer's row is shown on, from column `left` of it, in a pane `width`
@@ -1916,10 +1778,11 @@ fn cell_color(color: StyleColor) -> Color {
 mod tests {
     use super::panels::{branch_lines, commit_lines, file_lines, stash_lines, worktree_lines};
     use super::*;
-    use crate::app::tests::{empty_app, empty_snapshot, file};
+    use crate::app::tests::{empty_app, empty_snapshot, file, screen};
     use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
     use crate::keybindings::Key;
     use crate::list::{RangeStart, StashEntry};
+    use crate::popup::{Confirmed, MenuItem, merge_order};
     use crate::reviews::Loaded;
     use poorgit_config::ScreenMode;
     use poorgit_core::CommitsOf;
@@ -1927,8 +1790,8 @@ mod tests {
     use poorgit_git::command_log::Logged;
     use poorgit_git::{File, Head, LineCounts};
     use poorgit_hosting::pull_request::{
-        Checks, Comment, MergeMethod, MergeOffer, Place, PullRequest, Remark, StackEntry,
-        StackMember, State, Threads, ViewedState,
+        Checks, Comment, Merge, MergeMethod, MergeOffer, Place, PullRequest, Remark, Stack,
+        StackEntry, StackMember, State, Threads, ViewedState,
     };
     use poorgit_renderer::Update;
     use ratatui::Terminal;
@@ -1952,7 +1815,7 @@ mod tests {
         // Wide enough for the title to end before it, as gocui draws it over a longer one.
         let app = app_with_file(*b"UU", 160, 40);
         let area = app.areas().panel(Panel::Files);
-        let rows = screen(&app, 160, 40)?;
+        let rows = screen(&app);
         let top: String = rows[usize::from(area.y)]
             .chars()
             .skip(usize::from(area.x))
@@ -2136,7 +1999,7 @@ mod tests {
         let files = inner(app.areas().panel(Panel::Files));
         let mut press = |key: &str| -> Result<String, Box<dyn std::error::Error>> {
             app.update(Message::Key(Key::parse(key).ok_or("a key")?));
-            let row: String = screen(&app, 120, 40)?[usize::from(files.y)]
+            let row: String = screen(&app)[usize::from(files.y)]
                 .chars()
                 .skip(files.x.into())
                 .take(files.width.into())
@@ -2164,19 +2027,6 @@ mod tests {
         let footer = app.areas().footer;
         let buffer = terminal.backend().buffer();
         Ok((0..width).map(|x| buffer[(x, footer.y)].symbol()).collect())
-    }
-
-    fn screen(
-        app: &App,
-        width: u16,
-        height: u16,
-    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
-        terminal.draw(|frame| draw(frame, app))?;
-        let buffer = terminal.backend().buffer();
-        Ok((0..height)
-            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
-            .collect())
     }
 
     fn reviewable() -> Result<Reviewable, Box<dyn std::error::Error>> {
@@ -2229,7 +2079,7 @@ mod tests {
         app.reviews.start_loading();
         let panel = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
             let area = inner(app.areas().panel(Panel::Branches));
-            let row = screen(app, 120, 40)?.swap_remove(area.y.into());
+            let row = screen(app).swap_remove(area.y.into());
             let text: String = row
                 .chars()
                 .skip(area.x.into())
@@ -2279,7 +2129,7 @@ mod tests {
                 .into()),
         }));
         assert_eq!(app.review_page(), Some(Tab::Description));
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         assert!(!rows[0].contains("+11 -22"), "{}", rows[0]);
         assert!(
             rows[2].contains("contributor · +11 -22 · topic → main"),
@@ -2302,7 +2152,7 @@ mod tests {
         app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
         let panel = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
             let area = app.areas().panel(Panel::Branches);
-            let rows = screen(app, 120, 40)?;
+            let rows = screen(app);
             Ok(rows[area.y.into()..]
                 .iter()
                 .take(7)
@@ -2362,7 +2212,7 @@ mod tests {
         let full = "#8 Name a build that isn't a release by its commit contributor 2 pending ";
         let panel = inner(app.areas().panel(Panel::Branches));
         let shows_it = |app: &App| -> Result<bool, Box<dyn std::error::Error>> {
-            Ok(screen(app, 120, 40)?[usize::from(panel.y)].contains(full))
+            Ok(screen(app)[usize::from(panel.y)].contains(full))
         };
         assert!(!shows_it(&app)?);
         assert!(app.hover(Position::new(panel.x + 3, panel.y)));
@@ -2371,9 +2221,9 @@ mod tests {
         app.update(Message::Key(Key::parse("j").ok_or("a key")?));
         assert!(!shows_it(&app)?);
 
-        let before = screen(&app, 120, 40)?;
+        let before = screen(&app);
         assert!(app.hover(Position::new(panel.x, panel.y + 1)));
-        assert_eq!(screen(&app, 120, 40)?, before, "it fits its panel");
+        assert_eq!(screen(&app), before, "it fits its panel");
         assert!(app.hover(Position::new(panel.right() + 5, panel.y)));
         assert_eq!(app.hovered, None);
         Ok(())
@@ -2402,7 +2252,7 @@ mod tests {
         );
         let panel = inner(app.areas().panel(Panel::Branches));
         let starts = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-            Ok(screen(app, 120, 40)?[usize::from(panel.y)..][..4]
+            Ok(screen(app)[usize::from(panel.y)..][..4]
                 .iter()
                 .map(|row| row.chars().skip(panel.x.into()).take(12).collect())
                 .collect())
@@ -2511,7 +2361,7 @@ mod tests {
                     pull_request: Box::new(reviewable()?),
                     merges: Ok(MergeOffer::Ways(merges)),
                 }));
-                let rows = screen(&app, 120, height)?.join("\n");
+                let rows = screen(&app).join("\n");
                 let last = match ways {
                     1 => "Each merges by a commit of its own.",
                     _ => "1 of 3",
@@ -2586,7 +2436,7 @@ mod tests {
         let mut app = app_reviewing()?;
         app.reviews.list.items[0].conflicts = Some(true);
         app.reviews.list.items[0].auto_merge = true;
-        let shown = screen(&app, 120, 40)?;
+        let shown = screen(&app);
         assert!(
             shown
                 .iter()
@@ -2599,7 +2449,7 @@ mod tests {
     #[test]
     fn describes_the_pull_request_selected() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_reviewing()?;
-        let shown = screen(&app, 120, 40)?;
+        let shown = screen(&app);
         let main = app.areas().main;
         let rows: Vec<_> = shown
             .iter()
@@ -2658,7 +2508,7 @@ mod tests {
             })]
         );
         assert_eq!(pictures(app.update(nothing())), []);
-        assert!(screen(&app, 120, 40)?[7].contains("[image: A cat]"));
+        assert!(screen(&app)[7].contains("[image: A cat]"));
 
         let effects = app.update(Message::Core(Event::ImageLoaded {
             url: url.into(),
@@ -2709,7 +2559,7 @@ mod tests {
         };
         let click =
             |app: &mut App, text: &str| -> Result<Vec<Effect>, Box<dyn std::error::Error>> {
-                let rows = screen(app, 120, 40)?;
+                let rows = screen(app);
                 let found = rows.iter().enumerate().find_map(|(row, shown)| {
                     let before = shown.split_once(text)?.0;
                     Some((before.chars().count(), row))
@@ -2811,7 +2661,7 @@ mod tests {
             (review_item_rows(&app, 0), review_item_rows(&app, 1)),
             (0..1, 2..7)
         );
-        assert!(screen(&app, 120, 40)?[0].contains("Diff - Comments (2) · #7"));
+        assert!(screen(&app)[0].contains("Diff - Comments (2) · #7"));
         Ok(())
     }
 
@@ -2846,7 +2696,7 @@ mod tests {
             offset: 0,
             before: app.main.place(),
         }));
-        let shown: Vec<_> = screen(&app, 120, 40)?
+        let shown: Vec<_> = screen(&app)
             .iter()
             .skip_while(|row| !row.contains("a.rs · resolved"))
             .take(9)
@@ -2880,7 +2730,7 @@ mod tests {
         }));
         for (height, above) in [(40, 9), (18, 5), (14, 0)] {
             app.update(Message::Resize { width: 120, height });
-            let shown = screen(&app, 120, height)?;
+            let shown = screen(&app);
             let row = |text| shown.iter().position(|row| row.contains(text));
             let reply = row("╭─Reply─").ok_or("no box")?;
             let thread = row("╭─a.rs · resolved─");
@@ -2992,10 +2842,7 @@ mod tests {
     fn says_how_to_go_back_from_what_was_opened_in_a_panel()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_reviewing()?;
-        let border = |app: &App, width| -> Result<String, Box<dyn std::error::Error>> {
-            let rows = screen(app, width, 40)?;
-            Ok(bottom_border(&rows, app.areas().panel(Panel::Branches)))
-        };
+        let border = |app: &App| bottom_border(&screen(app), app.areas().panel(Panel::Branches));
         let press = |app: &mut App, keys: &[&str]| -> Result<(), &'static str> {
             for key in keys {
                 app.update(Message::Key(Key::parse(key).ok_or("a key")?));
@@ -3003,34 +2850,31 @@ mod tests {
             Ok(())
         };
         const HINT: &str = "Go back: <esc>";
-        assert!(!border(&app, 120)?.contains(HINT), "a list of its own");
+        assert!(!border(&app).contains(HINT), "a list of its own");
         press(&mut app, &["<enter>"])?;
-        let shown = border(&app, 120)?;
+        let shown = border(&app);
         assert!(shown.starts_with("╰─Go back: <esc>──"), "{shown}");
         assert!(shown.ends_with("─0 of 0─╯"), "{shown}");
 
         press(&mut app, &["2"])?;
-        assert!(!border(&app, 120)?.contains(HINT), "without focus");
+        assert!(!border(&app).contains(HINT), "without focus");
         press(&mut app, &["3", "/", "a", "<enter>"])?;
-        assert!(!border(&app, 120)?.contains(HINT), "it ends the filter");
+        assert!(!border(&app).contains(HINT), "it ends the filter");
         press(&mut app, &["<esc>"])?;
-        assert!(border(&app, 120)?.contains(HINT));
+        assert!(border(&app).contains(HINT));
 
         app.update(Message::Resize {
             width: 60,
             height: 40,
         });
-        assert!(
-            !border(&app, 60)?.contains(HINT),
-            "no room beside the count"
-        );
+        assert!(!border(&app).contains(HINT), "no room beside the count");
         Ok(())
     }
 
     #[test]
     fn counts_a_lists_rows_on_its_bottom_border() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_with_file(*b" M", 120, 40);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let files = bottom_border(&rows, app.areas().panel(Panel::Files));
         assert!(files.ends_with("─1 of 1─╯"), "{files}");
         let stash = bottom_border(&rows, app.areas().panel(Panel::Stash));
@@ -3046,7 +2890,7 @@ mod tests {
         let mut app = app_with_file(*b"MM", 120, 40);
         for mode in [ScreenMode::Half, ScreenMode::Full] {
             app.screen_mode = mode;
-            let rows = screen(&app, 120, 40)?;
+            let rows = screen(&app);
             let files = app.areas().panel(Panel::Files);
             let border = bottom_border(&rows, files);
             assert!(border.ends_with("─1 of 1─╯"), "{mode:?}: {border}");
@@ -3111,7 +2955,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 100, 60);
         app.update(Message::Key(Key::parse("?").ok_or("a key")?));
-        let rows = screen(&app, 100, 60)?;
+        let rows = screen(&app);
         let column = |text: &str| -> Result<usize, String> {
             rows.iter()
                 .find_map(|row| Some(row[..row.find(text)?].chars().count()))
@@ -3132,7 +2976,7 @@ mod tests {
         for label in ["?", "q", "u", "i"] {
             app.update(Message::Key(Key::parse(label).ok_or("a key")?));
         }
-        let rows = screen(&app, 100, 60)?;
+        let rows = screen(&app);
         let menu_bottom = rows
             .iter()
             .position(|row| row.contains("─1 of 1─┤"))
@@ -3171,7 +3015,7 @@ mod tests {
             left: 0,
             filters_as_typed: false,
         }));
-        let rows = screen(&app, 80, 20)?;
+        let rows = screen(&app);
         let top = rows
             .iter()
             .position(|row| row.contains("Pick one"))
@@ -3209,7 +3053,7 @@ mod tests {
     #[test]
     fn draws_a_scrollbar_on_a_list_that_overflows() -> Result<(), Box<dyn std::error::Error>> {
         let (app, _) = app_with_files(40, *b" M", 120, 40);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let files = app.areas().panel(Panel::Files);
         let border = right_border(&rows, files);
         assert!(border.starts_with('▐'), "{border}");
@@ -3539,7 +3383,7 @@ mod tests {
                 });
             }
         }
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let main = app.pane_area(PaneId::Main).ok_or("the main pane")?;
         let border = right_border(&rows, main);
         assert!(border.starts_with('▐'), "{border}");
@@ -3547,11 +3391,11 @@ mod tests {
 
         let page = usize::from(inner(main).height);
         app.main.offset = 100 - page - 1;
-        let border = right_border(&screen(&app, 120, 40)?, main);
+        let border = right_border(&screen(&app), main);
         assert!(border.ends_with('│'), "a row is left: {border}");
         for offset in [100 - page, 99] {
             app.main.offset = offset;
-            let border = right_border(&screen(&app, 120, 40)?, main);
+            let border = right_border(&screen(&app), main);
             assert!(border.ends_with('▐'), "the last row is in view: {border}");
         }
         Ok(())
@@ -3560,7 +3404,7 @@ mod tests {
     #[test]
     fn titles_panels_after_a_line_with_their_jump_key() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_with_file(*b" M", 120, 40);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         assert!(rows[0].starts_with("╭─[1]─Status──"), "{}", rows[0]);
         let files = app.areas().panel(Panel::Files);
         assert!(
@@ -3595,7 +3439,7 @@ mod tests {
             if let Some(merge) = &mut app.merge {
                 merge.left = left;
             }
-            let rows = screen(&app, 120, 40)?;
+            let rows = screen(&app);
             let content = |row: u16| -> String {
                 rows[usize::from(main.y + row)]
                     .chars()
@@ -3776,7 +3620,7 @@ mod tests {
         let (mut app, _) = app_with_files(0, *b" M", 120, 40);
         let rows = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
             let area = inner(app.areas().panel(Panel::Branches));
-            Ok(screen(app, 120, 40)?[usize::from(area.y)..][..4]
+            Ok(screen(app)[usize::from(area.y)..][..4]
                 .iter()
                 .map(|row| {
                     row.chars()
@@ -3821,7 +3665,7 @@ mod tests {
                     )),
                 }));
                 let area = app.areas().panel(Panel::Branches);
-                Ok(screen(app, 120, 40)?[usize::from(area.y)..][..6]
+                Ok(screen(app)[usize::from(area.y)..][..6]
                     .iter()
                     .map(|row| {
                         let row: String = row.chars().take(usize::from(area.width)).collect();
@@ -3868,7 +3712,7 @@ mod tests {
             result: Ok(history(&[("c", &["b"]), ("b", &["a"]), ("a", &[])])),
         }));
         let area = inner(app.areas().panel(Panel::Branches));
-        let rows: Vec<String> = screen(&app, 120, 40)?[usize::from(area.y)..][..3]
+        let rows: Vec<String> = screen(&app)[usize::from(area.y)..][..3]
             .iter()
             .map(|row| row.chars().skip(usize::from(area.x)).take(5).collect())
             .collect();
@@ -3936,7 +3780,7 @@ mod tests {
         let mut app = app_with_file(*b" M", 120, 40);
         let main = app.pane_area(PaneId::Main).ok_or("the main pane")?;
         let title_row = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
-            Ok(screen(app, 120, 40)?[usize::from(main.y)]
+            Ok(screen(app)[usize::from(main.y)]
                 .chars()
                 .skip(usize::from(main.x))
                 .collect())
@@ -3952,7 +3796,7 @@ mod tests {
     fn titles_popups_after_a_line_as_gocui_does() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 120, 40);
         let top_row = |app: &App, title: &str| -> Result<String, Box<dyn std::error::Error>> {
-            let rows = screen(app, 120, 40)?;
+            let rows = screen(app);
             let row = rows
                 .into_iter()
                 .find(|row| row.contains(title))
@@ -4001,7 +3845,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 120, 40);
         let bottom_row = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
-            let rows = screen(app, 120, 40)?;
+            let rows = screen(app);
             let text = rows.iter().position(|row| row.contains("Are you sure?"));
             Ok(rows[text.ok_or("no question")? + 1].clone())
         };
@@ -4035,7 +3879,7 @@ mod tests {
         assert_eq!(extras.height, 10, "gui.commandLogSize and its border");
         assert_eq!(extras.bottom(), app.areas().footer.y, "at the bottom");
         assert_eq!(app.areas().main.bottom(), extras.y, "under the diff panes");
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let row = |y: u16| -> String {
             rows[usize::from(y)]
                 .chars()
@@ -4086,7 +3930,7 @@ mod tests {
             versions: Default::default(),
             list: ListState::default(),
         });
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let commits = usize::from(app.areas().panel(Panel::Commits).y);
         assert!(
             rows[commits].starts_with("╭─[4]─Commit files──"),
@@ -4096,7 +3940,7 @@ mod tests {
         let files = &mut app.commit_files.as_mut().ok_or("no files")?.files;
         files.set_layout(poorgit_filetree::Layout::Ordered);
         files.set_order(vec!["a".into()]);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         assert!(
             rows[commits].starts_with("╭─[4]─Commit files by dependency──"),
             "{}",
@@ -4110,7 +3954,7 @@ mod tests {
     {
         let mut app = app_with_file(*b" M", 120, 40);
         app.config.gui.show_panel_jumps = false;
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         assert!(rows[0].starts_with("╭─Status──"), "{}", rows[0]);
         assert!(rows[0].contains("╭─Unstaged changes──"), "{}", rows[0]);
         Ok(())
@@ -4119,7 +3963,7 @@ mod tests {
     #[test]
     fn numbers_the_staged_pane_when_it_is_the_only_one() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_with_file(*b"M ", 120, 40);
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let pane = app
             .pane_area(PaneId::Secondary)
             .filter(|_| !app.shows(PaneId::Main))
@@ -4135,7 +3979,7 @@ mod tests {
     #[test]
     fn cuts_a_long_title_short_of_the_corner() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_with_file(*b" M", 60, 20);
-        let rows = screen(&app, 60, 20)?;
+        let rows = screen(&app);
         let files = app.areas().panel(Panel::Files);
         let title: String = rows[usize::from(files.y)]
             .chars()
@@ -4162,7 +4006,7 @@ mod tests {
             let mut app = app_with_file(*b" M", 120, height);
             app.branches_tab = tab;
             let area = app.areas().panel(Panel::Branches);
-            let row = &screen(&app, 120, height)?[usize::from(area.y)];
+            let row = &screen(&app)[usize::from(area.y)];
             let title: String = row.chars().take(area.width.into()).collect();
             assert_eq!(title, expected);
         }
@@ -4199,7 +4043,7 @@ mod tests {
         let mut app = app_with_file(*b" M", 60, 40);
         app.statuses.start("Pulling");
         app.update(Message::Key(Key::parse("/").ok_or("a key")?));
-        let text = screen(&app, 60, 40)?.join("\n");
+        let text = screen(&app).join("\n");
         let footer = text.lines().last().unwrap_or_default();
         assert!(
             footer.starts_with("Pulling ") && footer.contains(" Filter: "),
@@ -4213,7 +4057,7 @@ mod tests {
         let mut app = app_with_file(*b" M", 200, 40);
         app.update(Message::Key(Key::parse("5").ok_or("a key")?));
         let footer = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
-            Ok(screen(app, 200, 40)?.pop().ok_or("a footer")?)
+            Ok(screen(app).pop().ok_or("a footer")?)
         };
         let text = footer(&app)?;
         assert!(text.starts_with("Keybindings: ? "), "{text}");
@@ -4303,7 +4147,7 @@ mod tests {
             },
             report: Ok(report),
         }));
-        let rows = screen(&app, 120, 40)?;
+        let rows = screen(&app);
         let row = |text: &str| -> Result<&String, String> {
             rows.iter()
                 .find(|row| row.contains(text))

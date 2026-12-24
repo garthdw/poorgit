@@ -14,14 +14,14 @@ use poorgit_git::{
 use super::changes::{discard_status, stash_status};
 use super::committing::{is_conflicts_menu, menu_key};
 use super::keys::ViewKey;
-use super::{Action, App, Effect, Going, MergeKey, OpenOn, Opening, View, tree_options};
+use super::{Action, App, Effect, MergeKey, View, tree_options};
 use crate::layout::Panel;
 use crate::list::{ListState, StashEntry, rebuild_tree_in_view};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, Prompted};
 use crate::status;
-use crate::task::Leaving;
+use crate::task::{Going, Leaving, OpenOn, Opening};
 
 impl App {
     pub(super) fn staged(&mut self, result: Result<Vec<String>, String>) -> Vec<Effect> {
@@ -376,7 +376,7 @@ impl App {
     }
 
     /// The diff the focused panel's files are of, unless they are the working tree's own.
-    pub(super) fn diff_of_files(&self) -> Option<OfDiff> {
+    fn diff_of_files(&self) -> Option<OfDiff> {
         let commit_files = self
             .commit_files
             .as_ref()
@@ -526,7 +526,7 @@ impl App {
 
     /// Whether the main pane shows the files panel's selected changes, rather than what the
     /// commits panel has selected.
-    pub fn diffs_files(&self) -> bool {
+    pub(super) fn diffs_files(&self) -> bool {
         matches!(self.view(self.focused), View::Status | View::Files)
     }
 
@@ -695,18 +695,22 @@ impl App {
         self.files.nodes(self.files_list.selected_range())
     }
 
+    /// As lazygit, escape in a submodule goes back to the repository it was entered from.
     pub(super) fn return_to_parent(&mut self) -> Vec<Effect> {
-        if let Some(parent) = self.parent_repos.last() {
-            return self.leave(Leaving::Open(Opening {
-                path: parent.clone(),
-                going: Going::Back,
-                open_on: None,
-            }));
-        }
-        vec![]
+        let Some(parent) = self.parent_repos.last() else {
+            return vec![];
+        };
+        self.leave(Leaving::Open(Opening {
+            path: parent.clone(),
+            going: Going::Back,
+            open_on: None,
+        }))
     }
 
     pub(super) fn edit_files(&mut self) -> Vec<Effect> {
+        if self.list_len(self.focused) == 0 {
+            return vec![];
+        }
         let paths = self
             .selected_files()
             .into_iter()
@@ -720,13 +724,13 @@ impl App {
     }
 
     pub(super) fn open_file(&mut self) -> Vec<Effect> {
-        if let Some(node) = self.focused_node() {
-            return vec![Effect::OpenFile {
-                path: node.path().to_string(),
-                diff: self.diff_of_files(),
-            }];
-        }
-        vec![]
+        let Some(node) = self.focused_node() else {
+            return vec![];
+        };
+        vec![Effect::OpenFile {
+            path: node.path().to_string(),
+            diff: self.diff_of_files(),
+        }]
     }
 
     pub(super) fn toggle_directory(&mut self) {
@@ -738,48 +742,42 @@ impl App {
     }
 
     pub(super) fn switch_worktree(&mut self) -> Vec<Effect> {
-        match self.worktrees.selected() {
-            Some(worktree) if worktree.current => {
-                return self.refuse("You are already in the selected worktree");
-            }
-            Some(worktree) => {
-                return self.leave(Leaving::Open(Opening {
-                    path: worktree.path.clone(),
-                    going: Going::Across,
-                    open_on: Some(OpenOn::Worktrees),
-                }));
-            }
-            None => {}
+        let Some(worktree) = self.worktrees.selected() else {
+            return vec![];
+        };
+        if worktree.current {
+            return self.refuse("You are already in the selected worktree");
         }
-        vec![]
+        self.leave(Leaving::Open(Opening {
+            path: worktree.path.clone(),
+            going: Going::Across,
+            open_on: Some(OpenOn::Worktrees),
+        }))
     }
 
     pub(super) fn remove_worktree(&mut self) -> Vec<Effect> {
-        match self.worktrees.selected() {
-            Some(worktree) if worktree.main => {
-                return self.refuse("You cannot remove the main worktree!");
-            }
-            Some(worktree) if worktree.current => {
-                return self.refuse("You cannot remove the current worktree!");
-            }
-            Some(worktree) => {
-                let path = worktree.path.clone();
-                return self.discard(DiscardOp::Worktree(path), Vec::new());
-            }
-            None => {}
+        let Some(worktree) = self.worktrees.selected() else {
+            return vec![];
+        };
+        if worktree.main {
+            return self.refuse("You cannot remove the main worktree!");
         }
-        vec![]
+        if worktree.current {
+            return self.refuse("You cannot remove the current worktree!");
+        }
+        let path = worktree.path.clone();
+        self.discard(DiscardOp::Worktree(path), Vec::new())
     }
 
     pub(super) fn enter_submodule(&mut self) -> Vec<Effect> {
-        if let Some(submodule) = self.submodules.selected() {
-            return self.leave(Leaving::Open(Opening {
-                path: submodule.path.clone(),
-                going: Going::Into,
-                open_on: None,
-            }));
-        }
-        vec![]
+        let Some(submodule) = self.submodules.selected() else {
+            return vec![];
+        };
+        self.leave(Leaving::Open(Opening {
+            path: submodule.path.clone(),
+            going: Going::Into,
+            open_on: None,
+        }))
     }
 
     pub(super) fn open_stash_options(&mut self) {
@@ -856,12 +854,20 @@ impl App {
             ),
             (&universal.open_file, Action::OpenFile, None),
             (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
+        ]);
+        view_keys.extend(self.tree_keys());
+        view_keys.push((&keys.files.fetch, Action::Fetch, None));
+        view_keys
+    }
+
+    /// The keys folding the directories of any tree of files.
+    pub(super) fn tree_keys(&self) -> [ViewKey<'_>; 3] {
+        let keys = &self.config.keybinding;
+        [
             (&keys.files.collapse_all, Action::CollapseAll, None),
             (&keys.files.expand_all, Action::ExpandAll, None),
-            (&universal.go_into, Action::ToggleDirectory, None),
-            (&keys.files.fetch, Action::Fetch, None),
-        ]);
-        view_keys
+            (&keys.universal.go_into, Action::ToggleDirectory, None),
+        ]
     }
 
     pub(super) fn worktrees_keys(&self) -> Vec<ViewKey<'_>> {
