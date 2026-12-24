@@ -164,6 +164,7 @@ pub struct FfiCommitFileRow {
     /// Whether the user has viewed it, for a pull request's file, or all the files in a
     /// directory. `None` until that is loaded.
     pub viewed: Option<ViewedState>,
+    pub is_generated: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -198,6 +199,8 @@ pub struct FfiCommitFiles {
     pub is_ordered: bool,
     /// How many files the commit changes, collapsed directories' included.
     pub file_count: u32,
+    /// The generated ones, collapsed directories' included, as `FfiThread::path` has them.
+    pub generated_paths: Vec<String>,
     pub rows: Vec<FfiCommitFileRow>,
 }
 
@@ -293,6 +296,9 @@ pub struct FfiDiffView {
     pub rows: u16,
     /// How many rows to read before waiting to be asked for more.
     pub rows_wanted: u32,
+    /// Leaves generated files out of a diff between commits, naming them above it with this on how
+    /// to have them shown.
+    pub hides_generated: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -600,7 +606,8 @@ pub enum FfiEvent {
         update: FfiDiffUpdate,
     },
     /// How many lines diff `id` adds and deletes, `None` where its files are all binary, and how
-    /// many the diff of every file between the same commits does.
+    /// many the diff of every file between the same commits does. Neither counts generated files
+    /// that the diff leaves out.
     DiffLinesCounted {
         id: u32,
         counts: Option<FfiLineCounts>,
@@ -1407,7 +1414,7 @@ impl CoreSession {
             context: self.diff_context,
             ignore_whitespace: self.ignore_whitespace,
             in_order,
-            hides_generated: None,
+            hides_generated: view.hides_generated,
         };
         let (event, count) = {
             let mut guard = lock(&self.state);
@@ -2070,6 +2077,7 @@ fn project_commit_files(
                     .and_then(|counts| counts.get(node.path()).copied().flatten())
                     .map(FfiLineCounts::from),
                 viewed: review.and_then(|review| review.viewed(node.files())),
+                is_generated: file.is_some_and(|entry| entry.is_generated),
             }
         })
         .collect();
@@ -2078,6 +2086,10 @@ fn project_commit_files(
         layout: tree.layout(),
         is_ordered: tree.is_ordered(),
         file_count: tree.files().len() as u32,
+        generated_paths: (tree.files().iter())
+            .filter(|file| file.is_generated)
+            .map(|file| file.path.to_str_lossy().into_owned())
+            .collect(),
         rows,
     }
 }
@@ -2218,6 +2230,25 @@ mod tests {
         }
     }
 
+    /// The text of every row of diff `id`, once all are read.
+    fn rendered(events: &Receiver<FfiEvent>, id: u32) -> anyhow::Result<Vec<String>> {
+        let mut rows: Vec<String> = Vec::new();
+        loop {
+            let update = wait_for(events, |event| match event {
+                FfiEvent::Rendered { update } if update.id == id => Some(update),
+                _ => None,
+            })?;
+            rows.truncate(update.from as usize);
+            rows.extend(update.rows.iter().map(|row| {
+                let spans = row.lines.iter().flat_map(|line| &line.spans);
+                spans.map(|span| span.text.as_str()).collect()
+            }));
+            if update.done {
+                return Ok(rows);
+            }
+        }
+    }
+
     fn commit(summary: &str) -> FfiCommand {
         FfiCommand::Commit {
             op: CommitOp::Commit {
@@ -2297,23 +2328,10 @@ mod tests {
                 columns: 80,
                 rows: 40,
                 rows_wanted: 400,
+                hides_generated: None,
             };
             session.send(command(view, hash.clone()));
-            let mut rows: Vec<String> = Vec::new();
-            loop {
-                let update = wait_for(&events, |event| match event {
-                    FfiEvent::Rendered { update } if update.id == id => Some(update),
-                    _ => None,
-                })?;
-                rows.truncate(update.from as usize);
-                rows.extend(update.rows.iter().map(|row| {
-                    let spans = row.lines.iter().flat_map(|line| &line.spans);
-                    spans.map(|span| span.text.as_str()).collect()
-                }));
-                if update.done {
-                    break;
-                }
-            }
+            let rows = rendered(&events, id)?;
             let names = rows.iter().filter_map(|row| row.strip_prefix("+++ b/"));
             anyhow::Ok(names.map(str::to_owned).collect::<Vec<_>>())
         };
@@ -2348,6 +2366,57 @@ mod tests {
             _ => None,
         })?;
         assert_eq!(diffed(4, uncommitted)?, ["b", "a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn leaves_generated_files_out_when_asked() -> anyhow::Result<()> {
+        let dir = repository()?;
+        std::fs::create_dir(dir.path().join("sub"))?;
+        for name in ["a", "sub/Cargo.lock"] {
+            std::fs::write(dir.path().join(name), "one\n")?;
+        }
+        git(dir.path(), &["add", "."])?;
+        git(dir.path(), &["commit", "-qm", "files"])?;
+        let hash = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let (session, events) = open(dir.path())?;
+
+        session.send(FfiCommand::LoadCommitFiles { hash: hash.clone() });
+        let files = wait_for(&events, |event| match event {
+            FfiEvent::CommitFilesLoaded { files } => Some(files),
+            _ => None,
+        })?;
+        assert_eq!(files.generated_paths, ["sub/Cargo.lock"]);
+        let marked = files.rows.iter().filter(|row| row.is_generated);
+        let marked: Vec<_> = marked.map(|row| row.display_path.as_str()).collect();
+        assert_eq!(marked, ["sub/Cargo.lock"]);
+
+        let diffed = |id, hides_generated| {
+            session.send(FfiCommand::DiffCommit {
+                hash: hash.clone(),
+                parent: None,
+                view: FfiDiffView {
+                    id,
+                    renderer: None,
+                    columns: 80,
+                    rows: 40,
+                    rows_wanted: 400,
+                    hides_generated,
+                },
+            });
+            rendered(&events, id)
+        };
+        let hidden = diffed(1, Some("look up".to_owned()))?;
+        assert_eq!(
+            hidden[..2],
+            [
+                "Generated files not shown (look up):",
+                "  sub/Cargo.lock  +1 -0"
+            ]
+        );
+        assert!(hidden.contains(&"+++ b/a".to_owned()));
+        assert!(!hidden.contains(&"+++ b/sub/Cargo.lock".to_owned()));
+        assert!(diffed(2, None)?.contains(&"+++ b/sub/Cargo.lock".to_owned()));
         Ok(())
     }
 
@@ -2439,6 +2508,7 @@ mod tests {
                 columns: 80,
                 rows: 40,
                 rows_wanted: 1000,
+                hides_generated: None,
             },
         });
         let mut rows = 0;
@@ -2498,6 +2568,7 @@ mod tests {
                     columns: 80,
                     rows: 40,
                     rows_wanted: 40,
+                    hides_generated: None,
                 },
             });
         }

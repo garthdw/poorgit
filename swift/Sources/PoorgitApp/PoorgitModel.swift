@@ -90,6 +90,8 @@ final class PoorgitModel {
     private(set) var changedFiles: FfiCommitFiles?
     /// The one whose diff is shown, or `nil` for all of them.
     private(set) var selectedChange: Data?
+    /// Whether the diffs of the commit, branch or pull request shown have its generated files too.
+    private(set) var showsGenerated = false
     var pullRequests: [FfiPullRequest]?
     /// Why there are no pull requests to list.
     var pullRequestsProblem: String?
@@ -346,6 +348,14 @@ final class PoorgitModel {
         }
     }
 
+    func showGenerated(_ shows: Bool) {
+        guard showsGenerated != shows else { return }
+        showsGenerated = shows
+        // No count follows if every file is left out.
+        pullRequestDetail?.lineCounts = nil
+        showChanges(path: selectedChange)
+    }
+
     private func applyComparison(branch: String, comparison: FfiBranchComparison?) {
         guard let detail = branchDetail, detail.name == branch else { return }
         branchDetail?.comparison = comparison
@@ -389,6 +399,7 @@ final class PoorgitModel {
         pullRequestDetail = nil
         changedFiles = nil
         selectedChange = nil
+        showsGenerated = false
         replies = [:]
         pendingCommitHash = nil
     }
@@ -411,7 +422,8 @@ final class PoorgitModel {
             renderer: renderer.map(UInt32.init),
             columns: diffColumns,
             rows: Self.diffPageRows,
-            rowsWanted: UInt32(diffRowsWanted)
+            rowsWanted: UInt32(diffRowsWanted),
+            hidesGenerated: showsGenerated ? nil : "choose Show Generated to show them"
         )
         session?.send(command: diffCommand(view))
     }
@@ -532,7 +544,12 @@ final class PoorgitModel {
     /// Shows the lines that `thread` is on, in the whole diff.
     func goTo(thread: FfiThread) {
         pullRequestDetail?.tab = .files
-        selectChange(path: nil)
+        if !showsGenerated, changedFiles?.generatedPaths.contains(thread.path) == true {
+            showsGenerated = true
+            showChanges(path: nil)
+        } else {
+            selectChange(path: nil)
+        }
         threadWanted = thread.id
         placeThreads(threadRows)
     }
