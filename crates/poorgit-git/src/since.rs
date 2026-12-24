@@ -59,13 +59,14 @@ impl Commands {
 impl Repo {
     /// The commit to diff a pull request from, for its changes since its head was `since`.
     ///
-    /// A pull request may have been rebased since, or have merged the branch it goes into. Then the
-    /// changes it had then are moved onto `merge_base`, where its own start now, so that what that
-    /// brought isn't in the diff. That needs git 2.40, and makes a commit that no ref keeps.
-    pub fn diff_start(&self, merge_base: &str, since: &str) -> Result<String> {
-        let [onto, tip] = [merge_base, since].map(|hash| ObjectId::from_hex(hash.as_bytes()));
-        let start = (self.repo.merge_base(onto?, tip?)?)
-            .with_context(|| format!("found no commit that {merge_base} and {since} come from"))?
+    /// A pull request may have been rebased since, or have merged the branch it goes into, which is
+    /// at `base`. Then the changes it had then are moved onto `merge_base`, where its own start now,
+    /// so that what that brought or took away isn't in the diff. That needs git 2.40, and makes a
+    /// commit that no ref keeps.
+    pub fn diff_start(&self, base: &str, merge_base: &str, since: &str) -> Result<String> {
+        let [into, tip] = [base, since].map(|hash| ObjectId::from_hex(hash.as_bytes()));
+        let start = (self.repo.merge_base(into?, tip?)?)
+            .with_context(|| format!("found no commit that {base} and {since} come from"))?
             .to_string();
         if start == merge_base {
             return Ok(since.to_owned());
@@ -152,7 +153,7 @@ mod tests {
             let repo = Repo::open(self.0.path())?;
             let head = self.git(&["rev-parse", "HEAD"])?;
             let base = self.git(&["merge-base", "main", "HEAD"])?;
-            let since = repo.diff_start(&base, since)?;
+            let since = repo.diff_start(&self.git(&["rev-parse", "main"])?, &base, since)?;
             let args = ["diff", "-U0", "--no-renames", &since, &head];
             let diff = GitCommand::reading(self.0.path(), args).stdout()?;
             let lines = diff.lines().filter(|line| {
@@ -171,7 +172,8 @@ mod tests {
         it.commit(&[("a", " two")])?;
         assert_eq!(it.changes_since(&first)?, ["-a 1 one", "+a 1 two"]);
         let base = it.git(&["rev-parse", "main"])?;
-        assert_eq!(Repo::open(it.0.path())?.diff_start(&base, &first)?, first);
+        let start = Repo::open(it.0.path())?.diff_start(&base, &base, &first)?;
+        assert_eq!(start, first);
         Ok(())
     }
 
@@ -212,15 +214,29 @@ mod tests {
     }
 
     #[test]
+    fn leaves_out_what_a_rebase_onto_an_older_commit_took_away() -> Result<()> {
+        let it = PullRequest::new()?;
+        it.git(&["switch", "-q", "main"])?;
+        it.commit(&[("b", " main")])?;
+        it.git(&["switch", "-q", "-C", "topic"])?;
+        let since = it.commit(&[("a", " one")])?;
+        it.git(&["rebase", "-q", "--onto", "main~", "main"])?;
+        assert_eq!(it.changes_since(&since)?, [""; 0]);
+        it.commit(&[("a", " two")])?;
+        assert_eq!(it.changes_since(&since)?, ["-a 1 one", "+a 1 two"]);
+        Ok(())
+    }
+
+    #[test]
     fn makes_the_same_commit_each_time() -> Result<()> {
         let it = PullRequest::new()?;
         let since = it.commit(&[("a", " one")])?;
         it.git(&["switch", "-q", "main"])?;
         let base = it.commit(&[("b", " main")])?;
         let repo = Repo::open(it.0.path())?;
-        let moved = repo.diff_start(&base, &since)?;
+        let moved = repo.diff_start(&base, &base, &since)?;
         assert_ne!(moved, since);
-        assert_eq!(repo.diff_start(&base, &since)?, moved);
+        assert_eq!(repo.diff_start(&base, &base, &since)?, moved);
         Ok(())
     }
 

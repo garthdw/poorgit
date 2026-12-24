@@ -431,7 +431,7 @@ impl Session {
                         shared.ask_for_credential(credential)
                     })?;
                     let repo = lock(&shared.head_repo).clone();
-                    repo.diff_start(&merge_base, &since)
+                    repo.diff_start(&commits.base, &merge_base, &since)
                 };
                 Event::ReviewStartFound {
                     start: find().map_err(error_text),

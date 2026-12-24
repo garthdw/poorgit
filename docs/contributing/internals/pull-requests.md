@@ -80,11 +80,12 @@ GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DI
 
 ### Changes since
 
-`branches.showChangesSince` (`W`) narrows a pull request's diff and files to the changes since an earlier head: that of the user's last review, which GitHub gives, or one of the last commits. `Review::show_since` holds the choice, and the diff's `Source::CommitRange` then starts from that commit instead of the merge base.
+`branches.showChangesSince` (`W`) narrows a pull request's diff and files to the changes since an earlier head: that of the user's last submitted review, which GitHub gives even while another is pending, or one of the last commits. `Review::show_since` holds the choice, and the diff's `Source::CommitRange` then starts from that commit instead of the merge base.
 
 There is no choice of the changes since each file was viewed. GitHub says that a file has changed since then, but not when that was, and poorgit can't know it for a mark made elsewhere.
 
-- **A rebase, or a merge of the base branch:** `Repo::diff_start` moves the earlier head onto the current merge base with `git merge-tree --merge-base`, which needs git 2.40, and the diff starts from the commit that makes. No ref keeps it, and it is the same each time, so its diff is known as the same one. Otherwise the diff would hold everything that the base branch brought. A file that conflicts in that is taken as it was, so its diff can hold some of it.
+- **A rebase, or a merge of the base branch:** `Repo::diff_start` moves the earlier head onto the current merge base with `git merge-tree --merge-base`, which needs git 2.40, and the diff starts from the commit that makes. No ref keeps it, and it is the same each time, so its diff is known as the same one. Otherwise the diff would hold everything that the base branch brought, or that a rebase onto an older commit of it took away. A file that conflicts in that is taken as it was, so its diff can hold some of it.
+- **Leaving a stack:** the commits of the pull requests below aren't on the base branch, so nothing tells them from the pull request's own. If they are gone from it, the diff shows them as removed.
 - **A force push:** the earlier head is fetched by hash if it is missing.
 - **New commits:** where the changes start is found again.
 - **Deleted lines:** GitHub numbers them as in the merge base, which they needn't be in this diff. `Review::threads_on` leaves threads on them out, and `Review::check_place` refuses comments on them.
