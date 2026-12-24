@@ -11,6 +11,7 @@ use poorgit_git::{
 use crate::COMMIT_LIMIT;
 use crate::commit_moves::{MoveTo, move_commits_to_args};
 use crate::rebase::{FixupsOf, PatchOp};
+use crate::rules::is_off_branch;
 
 /// The commits of `HEAD`, newest first as frontends list them, read as far as a plan needs them.
 pub(crate) struct Commits<'repo> {
@@ -199,7 +200,7 @@ impl<'repo> Commits<'repo> {
 
     /// The first commit that isn't the checked-out branch's own: a merge, or one on a main branch.
     fn first_off_branch(&mut self) -> Result<Option<usize>> {
-        self.find(|commit| commit.is_merge() || commit.status == CommitStatus::Merged)
+        self.find(is_off_branch)
     }
 
     /// The rebase of the checked-out branch's own commits that stops before the first.
