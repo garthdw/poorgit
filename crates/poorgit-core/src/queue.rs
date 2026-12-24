@@ -9,6 +9,7 @@ use poorgit_git::{Reset, Stopper, undo};
 use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
 use crate::protocol::{Cancelled, Change};
+use crate::rebase::RebaseOp;
 use crate::staging::DiscardOp;
 use crate::sync::SyncOp;
 
@@ -49,7 +50,9 @@ impl Lane {
             | Change::Stash { .. }
             | Change::Commit(_) => Self::Local,
             Change::Branch(op) => match op {
-                BranchOp::Checkout(_) | BranchOp::CheckoutPrevious => Self::Local,
+                BranchOp::Checkout(_) | BranchOp::ForceCheckout(_) | BranchOp::CheckoutPrevious => {
+                    Self::Local
+                }
                 // These write to git's config, as a push that sets an upstream does, or delete
                 // refs.
                 BranchOp::CheckoutRemote(_)
@@ -122,7 +125,9 @@ impl Branches {
     fn after(self, change: &Change) -> Self {
         match change {
             Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
-                BranchOp::Checkout(name) | BranchOp::Create { name, .. } => Self::only([name]),
+                BranchOp::Checkout(name)
+                | BranchOp::ForceCheckout(name)
+                | BranchOp::Create { name, .. } => Self::only([name]),
                 BranchOp::CheckoutRemote(name) => Self::only([&tracking_branch(name)]),
                 BranchOp::CheckoutPrevious => Self::Any,
                 BranchOp::Rename { from, to } if self == Self::only([from]) => Self::only([to]),
@@ -135,6 +140,10 @@ impl Branches {
                 step: undo::Step::Checkout(to),
                 ..
             } => Self::only([to]),
+            Change::Rebase {
+                op: RebaseOp::MoveCommits { name, .. },
+                ..
+            } => Self::only([name]),
             _ => self,
         }
     }
@@ -181,7 +190,9 @@ impl Touched {
             // Even one that only drops an entry: applying it may be what failed.
             | Change::Stash { .. } => working_tree(),
             Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
-                BranchOp::Checkout(_) | BranchOp::CheckoutPrevious => working_tree(),
+                BranchOp::Checkout(_)
+                | BranchOp::ForceCheckout(_)
+                | BranchOp::CheckoutPrevious => working_tree(),
                 BranchOp::CheckoutRemote(name) => Self {
                     working_tree: true,
                     branches: Branches::only([&tracking_branch(name)]),
@@ -197,7 +208,13 @@ impl Touched {
                 BranchOp::Delete(deletion) => branches(Branches::only(&deletion.names)),
             },
             Change::AddWorktree { branch, .. } => branches(Branches::only(branch)),
-            Change::Rebase { .. } => checked_out_branch(),
+            Change::Rebase { op, .. } => {
+                let mut touched = checked_out_branch();
+                if let RebaseOp::MoveCommits { name, .. } = op {
+                    touched.branches.add(Branches::only([name]));
+                }
+                touched
+            }
             Change::Sync(op) => match op {
                 SyncOp::Pull { branch, .. } => Self {
                     working_tree: true,

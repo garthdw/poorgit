@@ -45,7 +45,7 @@ impl Change {
                 ) => None,
             },
             Self::Branch(op) | Self::Checkout(Checkout { op, .. }) => match op {
-                BranchOp::Checkout(name) => Some(revision(name)),
+                BranchOp::Checkout(name) | BranchOp::ForceCheckout(name) => Some(revision(name)),
                 BranchOp::CheckoutPrevious => None,
                 BranchOp::CheckoutRemote(name) | BranchOp::Create { name, .. } => {
                     Some(name.clone())
@@ -108,6 +108,7 @@ fn rebase_object(op: &RebaseOp) -> Option<String> {
         RebaseOp::MoveTodos { targets, .. } => some_of(targets.iter().map(|target| match target {
             TodoTarget::Commit(name) | TodoTarget::UpdateRef(name) => revision(name),
         })),
+        RebaseOp::MoveCommits { name, .. } => Some(name.clone()),
         RebaseOp::Merge { branch, .. } | RebaseOp::SquashMerge { branch, .. } => {
             Some(revision(branch))
         }

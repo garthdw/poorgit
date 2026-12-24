@@ -216,7 +216,8 @@ const CONFLICT_MESSAGES: [&str; 7] = [
     "fix conflicts",
     "Resolve all conflicts manually",
     "Merge conflict in file",
-    "hint: after resolving the conflicts",
+    // Newer versions of git capitalise the "after" before this.
+    "resolving the conflicts, mark",
     "CONFLICT (content):",
 ];
 
@@ -1801,6 +1802,13 @@ pick c1 c
         assert!(stopped_for_conflicts(
             "Auto-merging a\nCONFLICT (content): Merge conflict in a\nerror: could not apply 1a2b3c4"
         ));
+        for after in ["after", "After"] {
+            let deleted = format!(
+                "CONFLICT (modify/delete): a deleted in HEAD and modified in b.\n\
+                 hint: {after} resolving the conflicts, mark them with"
+            );
+            assert!(stopped_for_conflicts(&deleted), "{deleted}");
+        }
         assert!(!stopped_for_conflicts("fatal: invalid upstream 'nope'"));
     }
 }

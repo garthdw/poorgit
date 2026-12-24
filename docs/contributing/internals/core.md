@@ -154,7 +154,7 @@ The `Rebased` that answers a frontend's command names the op it sent, even where
 A session works on the tokio runtime it was opened on, as its settings say:
 
 - With `git.autoRefresh`, it refreshes every `refresher.refreshInterval` seconds.
-- With `git.autoFetch`, it fetches every `refresher.fetchInterval` seconds, without asking for credentials, as lazygit's background fetch does. It then refreshes, and fetches the branches' pull requests again, as after a fetch asked for.
+- With `git.autoFetch`, it fetches every `refresher.fetchInterval` seconds, without asking for credentials, as lazygit's background fetch does. It then brings the branches of `git.autoForwardBranches` to their upstreams (`Repo::forward_behind`), refreshes, and fetches the branches' pull requests again, as after a fetch asked for. If a branch can't be brought there, only the command log says so.
 
 The first fetch is at once, unless `FetchTimes` says that the working tree was fetched within the interval, in which case it comes an interval after that fetch. The TUI shares one `FetchTimes` between the sessions it opens, so that going into a submodule and back doesn't fetch the repository again. The fetch runs on a thread of its own, which quitting doesn't wait for.
 

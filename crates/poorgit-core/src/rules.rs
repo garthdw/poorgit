@@ -411,6 +411,26 @@ pub fn reset_to_upstream_refusal(checked_out: Option<&Branch>) -> Option<&'stati
         .then_some("The checked-out branch has no upstream (or the upstream is not stored locally)")
 }
 
+/// Why the commits that the branch checked out, if one is, has yet to push can't be moved to a new
+/// branch, as lazygit's `CanMoveCommitsToNewBranch`.
+pub fn move_commits_refusal(checked_out: Option<&Branch>) -> Option<&'static str> {
+    let Some(branch) = checked_out else {
+        return Some("Cannot move commits from a detached head");
+    };
+    match branch.upstream.as_ref().map(|upstream| upstream.status) {
+        Some(UpstreamStatus::Tracking { behind: 1.., .. }) => {
+            Some("Cannot move commits from a branch that is behind its upstream branch")
+        }
+        Some(UpstreamStatus::Tracking { ahead: 0, .. }) => {
+            Some("There are no unpushed commits to move to a new branch")
+        }
+        Some(UpstreamStatus::Tracking { .. }) => None,
+        None | Some(UpstreamStatus::Gone | UpstreamStatus::NotStored) => {
+            Some("Cannot move commits from a branch that has no upstream branch")
+        }
+    }
+}
+
 /// Why `branch` can't be brought to its upstream, as its upstream status says.
 pub fn fast_forward_refusal(branch: &Branch) -> Option<&'static str> {
     let Some(upstream) = &branch.upstream else {
@@ -686,10 +706,10 @@ mod tests {
             .is_some()
         );
 
-        for (status, can_fast_forward, can_reset) in [
-            (None, false, false),
-            (Some(UpstreamStatus::Gone), false, false),
-            (Some(UpstreamStatus::NotStored), false, false),
+        for (status, can_fast_forward, can_reset, can_move) in [
+            (None, false, false, false),
+            (Some(UpstreamStatus::Gone), false, false, false),
+            (Some(UpstreamStatus::NotStored), false, false, false),
             (
                 Some(UpstreamStatus::Tracking {
                     ahead: 0,
@@ -697,6 +717,7 @@ mod tests {
                 }),
                 true,
                 true,
+                false,
             ),
             (
                 Some(UpstreamStatus::Tracking {
@@ -705,6 +726,7 @@ mod tests {
                 }),
                 false,
                 true,
+                true,
             ),
             (
                 Some(UpstreamStatus::Tracking {
@@ -713,6 +735,7 @@ mod tests {
                 }),
                 true,
                 true,
+                false,
             ),
         ] {
             let branch = branch("a", status);
@@ -720,7 +743,10 @@ mod tests {
             assert_eq!(refused.is_none(), can_fast_forward, "{branch:?}");
             let refused = reset_to_upstream_refusal(Some(&branch));
             assert_eq!(refused.is_none(), can_reset, "{branch:?}");
+            let refused = move_commits_refusal(Some(&branch));
+            assert_eq!(refused.is_none(), can_move, "{branch:?}");
         }
+        assert!(move_commits_refusal(None).is_some());
         assert!(reset_to_upstream_refusal(None).is_some());
     }
 }

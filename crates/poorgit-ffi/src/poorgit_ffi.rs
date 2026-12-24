@@ -334,6 +334,7 @@ pub type BranchOp = poorgit_core::BranchOp;
 #[uniffi::remote(Enum)]
 pub enum BranchOp {
     Checkout(String),
+    ForceCheckout(String),
     CheckoutPrevious,
     CheckoutRemote(String),
     Create {

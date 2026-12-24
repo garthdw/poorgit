@@ -29,6 +29,7 @@ impl Task {
                 BranchOp::Checkout(_)
                 | BranchOp::CheckoutPrevious
                 | BranchOp::CheckoutRemote(_) => "checkout",
+                BranchOp::ForceCheckout(_) => "force checkout",
                 BranchOp::Create { .. } => "create",
                 BranchOp::Rename { .. } => "rename",
                 BranchOp::SetUpstream { .. } => "set upstream",
@@ -63,7 +64,7 @@ pub fn rebase_verb(op: &RebaseOp) -> &'static str {
             (changes.first()).map_or("rebase", |change| edits(change.command))
         }
         RebaseOp::EditBranch | RebaseOp::Onto(_) => "rebase",
-        RebaseOp::Move { .. } | RebaseOp::MoveTodos { .. } => "move",
+        RebaseOp::Move { .. } | RebaseOp::MoveTodos { .. } | RebaseOp::MoveCommits { .. } => "move",
         RebaseOp::DiscardFromCommit { .. }
         | RebaseOp::Patch {
             op: PatchOp::Remove,

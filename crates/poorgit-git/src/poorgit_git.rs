@@ -186,7 +186,8 @@ pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use staging::IgnoreIn;
 pub use sync::{
-    Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip, Stopper,
+    Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
+    Stopper, Unpushed,
 };
 pub use worktrees::{Submodule, Worktree};
 
@@ -906,6 +907,20 @@ impl Repo {
             // overwrite any.
             None => self.run_git(&["checkout", "-b", name, "--"]),
         }
+    }
+
+    /// Checks out local branch `name`, discarding every change to tracked files and what else is in
+    /// its way, unless that is more than is `accepted`, as lazygit's force checkout.
+    pub fn force_checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
+        let plan = self.plan_reset(&Reset::To {
+            to: format!("refs/heads/{name}"),
+            mode: ResetMode::Hard,
+            head: None,
+        })?;
+        if loses_more(plan.losses(), accepted) {
+            return Err(WouldLose(plan.losses().to_vec()).into());
+        }
+        self.run_git(&["checkout", "--force", "--no-recurse-submodules", name, "--"])
     }
 
     pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
@@ -5050,6 +5065,42 @@ mod tests {
     }
 
     #[test]
+    fn forces_a_checkout_once_what_it_loses_is_accepted() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        scratch.write("a", "one")?;
+        scratch.commit_all("one")?;
+        scratch.git(&["switch", "-q", "-c", "topic"])?;
+        scratch.write("a", "topic")?;
+        scratch.write("ignored", "topic's")?;
+        scratch.commit_all("two")?;
+        scratch.git(&["switch", "-q", "main"])?;
+        scratch.write(".git/info/exclude", "ignored")?;
+        scratch.write("ignored", "mine")?;
+        scratch.write("a", "mine")?;
+        scratch.write("untracked", "mine")?;
+        let repo = Repo::open(scratch.path())?;
+
+        let refused = repo.force_checkout("topic", &[]).err().context("forced")?;
+        let WouldLose(losses) = refused.downcast()?;
+        assert_eq!(
+            losses,
+            [
+                DiscardLoss::Uncommitted(vec!["a".into()]),
+                DiscardLoss::Overwritten(vec!["ignored".into()]),
+            ]
+        );
+        assert_eq!(head_name(scratch.path())?, "main");
+
+        repo.force_checkout("topic", &losses)?;
+        assert_eq!(head_name(scratch.path())?, "topic");
+        assert_eq!(
+            git(scratch.path(), &["status", "--porcelain"])?,
+            "?? untracked\n"
+        );
+        repo.force_checkout("main", &[]).context("nothing to lose")
+    }
+
+    #[test]
     fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()> {
         let scratch = Scratch::new(&[])?;
         scratch.write("a", "1\n2\n3\n4\n5\n")?;
@@ -5464,6 +5515,47 @@ mod tests {
             assert_eq!(subjects(local.path(), "feature")?, ["three", "two", "one"]);
             assert_eq!(head_name(local.path())?, "main");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn forwards_only_what_is_behind_and_nobody_is_working_on() -> Result<()> {
+        let elsewhere = tempfile::tempdir()?;
+        let worktree = elsewhere.path().join("worktree");
+        let add_worktree = |local: &Scratch| {
+            local.git(&[
+                "worktree",
+                "add",
+                "-q",
+                &worktree.to_string_lossy(),
+                "feature",
+            ])
+        };
+        let (_upstream, local) = behind_its_upstream(no_setup)?;
+        let forward = |names: Option<&[String]>| -> Result<bool> {
+            let mut started = false;
+            Repo::open(local.path())?.forward_behind(names, || started = true)?;
+            Ok(started)
+        };
+        let is_forwarded = || -> Result<bool> { Ok(subjects(local.path(), "feature")?.len() == 3) };
+
+        assert!(!forward(Some(&["main".to_owned()]))?, "another branch");
+        local.git(&["switch", "-q", "feature"])?;
+        assert!(!forward(None)?, "checked out here");
+        local.git(&["switch", "-q", "main"])?;
+        add_worktree(&local)?;
+        std::fs::write(worktree.join("a"), "mine")?;
+        assert!(!forward(None)?, "changed in its worktree");
+        assert!(!is_forwarded()?);
+        git(&worktree, &["checkout", "-q", "--", "a"])?;
+        assert!(forward(None)?);
+        assert!(is_forwarded()?);
+        assert_eq!(git(&worktree, &["status", "--porcelain"])?, "");
+        assert!(!forward(None)?, "it is there already");
+
+        git(&worktree, &["reset", "-q", "--hard", "HEAD~1"])?;
+        git(&worktree, &["commit", "-q", "--allow-empty", "-m", "mine"])?;
+        assert!(!forward(None)?, "it has diverged");
         Ok(())
     }
 

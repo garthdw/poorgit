@@ -400,6 +400,13 @@ impl Refs {
         self.map.get(reference.as_bytes().as_bstr()).copied()
     }
 
+    /// The short names of the local branches.
+    pub(crate) fn local_branches(&self) -> impl Iterator<Item = &str> {
+        self.map
+            .keys()
+            .filter_map(|name| name.strip_prefix(b"refs/heads/")?.to_str().ok())
+    }
+
     /// The full name of the checked-out branch, if it has no commits yet.
     fn unborn_branch(&self) -> Option<BString> {
         match &self.head {
