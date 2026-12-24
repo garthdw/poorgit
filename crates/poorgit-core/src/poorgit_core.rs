@@ -3,6 +3,7 @@
 #[cfg(feature = "agents")]
 mod agents;
 pub mod amended;
+mod background_fetch;
 mod branches;
 mod change_names;
 pub mod choices;
@@ -34,6 +35,7 @@ mod workflow;
 
 #[cfg(feature = "agents")]
 pub use agents::{Agents, CommentOn};
+pub use background_fetch::FetchTimes;
 pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
 };
@@ -55,7 +57,7 @@ pub use render::{CountedDiff, CountedLines, DiffRequest, FileLineCounts, Source}
 #[cfg(feature = "reviews")]
 pub use review::Review;
 pub use rules::CommitRules;
-pub use session::{FetchTimes, Session};
+pub use session::Session;
 pub use settings::{Capabilities, Settings, load_config};
 pub use shown_diff::{ShownDiff, diff_lines};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
