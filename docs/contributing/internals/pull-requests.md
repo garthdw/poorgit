@@ -60,16 +60,16 @@ The comments tab lists `reviews::items`: the remarks on the pull request as a wh
 
 ## A pull request's files
 
-`universal.goInto` opens the files of the selected pull request in place of the list, as `View::ReviewFiles`. `reviews::Files` holds them. The main pane then has the diff alone, without the tabs: a `Source::CommitRange` limited to the paths selected, or for the root item, the same whole diff as the list shows. `App::is_reviewing` is whether either view has focus, so comments and their marks work in both.
+`universal.goInto` opens the files of the selected pull request in place of the list, as `View::ReviewFiles`. `reviews::Files` holds their tree and what is selected in it, and `Review`, in `poorgit-core`, what both apps know of the pull request: its threads, and which files are listed and viewed. The main pane then has the diff alone, without the tabs: a `Source::CommitRange` limited to the paths selected, or for the root item, the same whole diff as the list shows. `App::is_reviewing` is whether either view has focus, so comments and their marks work in both.
 
 `Repo::changes_between` lists the files, from the merge base to the head, so they show before GitHub answers. They are listed again when the head moves. A file that GitHub doesn't list, as where the two pair up renames differently, has no mark and can't be given one, and the count leaves it out.
 
 The files can be laid out in the order of a `fileOrderCommand`, as those of a commit can ([Commit files](commit-files.md#dependency-order)).
 
-GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DISMISSED` for one that has changed since it was viewed. `Gh::viewed_files` reads them, a page of 100 at a time, when the files are opened or refreshed, and once new commits are listed. A comment or a review changes none of them, so the list alone is loaded after one. `Gh::mark_viewed` sets them, 20 files to a request, as each is a mutation of its own and a request has 10 seconds.
+GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DISMISSED` for one that has changed since it was viewed. `Gh::viewed_files` reads them, a page of 100 at a time, when the files are opened or refreshed, and once the pull request has new commits. A comment or a review changes none of them, so the list alone is loaded after one. `Gh::mark_viewed` sets them, 20 files to a request, as each is a mutation of its own and a request has 10 seconds.
 
 - **At once:** a mark shows before it is sent. If it can't be sent, the states are loaded again.
-- **Racing a load:** states asked for before a mark may come after it, without it. `Reviews::viewed_loaded` drops them, and they are asked for again once no mark is on its way.
+- **Racing a load:** states asked for before a mark may come after it, without it. `Review::viewed_loaded` drops them, and they are asked for again once no mark is on its way. They are asked for one at a time, as a later answer could otherwise come first.
 - **New commits:** GitHub marks a file as it is at the head. A mark is refused if the head isn't the commit whose files are listed, or it would hide changes that the user hasn't seen.
 
 `branches.nextUnviewedFile` (`u`) goes through the files in the order they are shown, from the selected one and round again. The order doesn't change as files are viewed.

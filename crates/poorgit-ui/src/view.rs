@@ -695,7 +695,7 @@ fn focused_hints(app: &App) -> Vec<(&'static str, Option<String>)> {
             && pane
                 .shown
                 .as_ref()
-                .and_then(|shown| shown.request.renderer)
+                .and_then(|shown| shown.diff.request.renderer)
                 .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
                 .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty());
         let stage = (staging || app.patch_source(PaneId::Main).is_some())
@@ -1403,7 +1403,9 @@ fn review_files_title(app: &App) -> String {
         // Short enough to leave room for the count.
         by => format!("#{number}{by}"),
     };
-    match files.and_then(reviews::Files::viewed_count) {
+    let viewed = (files.zip(app.reviews.review()))
+        .and_then(|(files, review)| review.viewed_count(files.tree.files()));
+    match viewed {
         Some((viewed, files)) => format!("{title} · {viewed} of {files} viewed"),
         None => title,
     }
@@ -1420,7 +1422,7 @@ fn by_dependency(tree: Option<&FileTree>) -> &'static str {
 /// The files of a pull request, as those of a commit are drawn, after a mark for what the user has
 /// viewed: `✓`, on a dimmed line, or `●` where it has changed since.
 fn review_file_lines(app: &App, files: &reviews::Files, height: usize) -> Vec<Line<'static>> {
-    if !files.is_listed() {
+    if !app.reviews.is_listed() {
         return vec![Line::styled("loading...", app.theme.default_text)];
     }
     let grey = app.theme.inactive_border;
@@ -1431,7 +1433,8 @@ fn review_file_lines(app: &App, files: &reviews::Files, height: usize) -> Vec<Li
         .skip(files.list.offset)
         .take(height)
         .map(|row| {
-            let viewed = files.viewed(row.node);
+            let review = app.reviews.review();
+            let viewed = review.and_then(|review| review.viewed(row.node.files()));
             let default = app.theme.default_text;
             let (mark, style) = match viewed {
                 Some(ViewedState::Viewed) => (Span::styled("✓ ", grey), grey),
@@ -1939,7 +1942,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     let blend = pane
         .shown
         .as_ref()
-        .and_then(|shown| shown.request.renderer)
+        .and_then(|shown| shown.diff.request.renderer)
         .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
         .map(|renderer| renderer.selected_line_bg_blend)
         .unwrap_or_default();
@@ -3985,12 +3988,11 @@ mod tests {
         };
         assert_eq!(rows(&app), ["loading..."]);
         let offline = || Err("gh gave no answer".to_owned());
-        app.reviews.threads_loaded("PR_7".into(), offline());
+        app.reviews.threads_loaded("PR_7", offline());
         assert_eq!(rows(&app), ["gh gave no answer"]);
-        app.reviews
-            .threads_loaded("PR_7".into(), Ok(Threads::default()));
+        app.reviews.threads_loaded("PR_7", Ok(Threads::default()));
         assert_eq!(rows(&app), ["No comments"]);
-        app.reviews.threads_loaded("PR_7".into(), offline());
+        app.reviews.threads_loaded("PR_7", offline());
         assert_eq!(rows(&app), ["No comments"]);
 
         let thread = Thread {
@@ -4021,7 +4023,7 @@ mod tests {
             threads: vec![thread],
             remarks: vec![remark],
         };
-        app.reviews.threads_loaded("PR_7".into(), Ok(threads));
+        app.reviews.threads_loaded("PR_7", Ok(threads));
         let age = branches::time_ago(0);
         let shown = rows(&app);
         assert!(shown[1].starts_with("───"), "{shown:?}");

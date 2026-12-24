@@ -15,7 +15,7 @@ use poorgit_core::{
     AmendTarget, BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Cancelled, Capabilities,
     Change, Checkout, Command, CommitLayout, CommitOp, CommitsOf, ConflictPicker, DiffRange,
     DiscardOp, EntityStaging, Event, GraphedCommits, IntoBranch, LeftWorktrees, MergePlan,
-    PaneFile, Pick, RebaseFailure, RebaseOp, RemoteOp, SelectedLines, SentChange, Snapshot,
+    PaneFile, Pick, RebaseFailure, RebaseOp, RemoteOp, Review, SelectedLines, SentChange, Snapshot,
     StashOp, SyncFailure, SyncOp, TagOp, Unfinished, WantedOrder, stash_label,
 };
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
@@ -1585,7 +1585,7 @@ impl App {
                 if let Err(error) = &threads {
                     self.notice = Some(error.clone());
                 }
-                self.reviews.threads_loaded(id, threads);
+                self.reviews.threads_loaded(&id, threads);
                 if self.is_reviewing() {
                     return self.load_review_threads();
                 }
@@ -1642,17 +1642,21 @@ impl App {
                 if let Err(error) = &viewed {
                     self.notice = Some(error.clone());
                 }
-                self.reviews.viewed_loaded(&id, viewed.ok());
-                return self.load_review_files();
+                let review = self.reviews.review_mut(&id);
+                let load = review.and_then(|review| review.viewed_loaded(viewed.ok()));
+                let mut effects: Vec<_> = load.into_iter().map(Effect::Core).collect();
+                effects.extend(self.load_review_files());
+                return effects;
             }
             Message::Core(Event::ImageLoaded { url, image }) => self.pictures.loaded(url, image),
             Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
             Message::Core(Event::MarkedViewed { id, result }) => {
-                self.reviews.marked(&id, result.is_ok());
+                let review = self.reviews.review_mut(&id);
+                let load = review.and_then(|review| review.marked(result.is_ok()));
                 if let Err(error) = result {
                     self.alert(error);
                 }
-                return self.load_review_files();
+                return load.into_iter().map(Effect::Core).collect();
             }
             Message::Core(Event::GithubBaseRemoteSet(result)) => {
                 if let Err(error) = result {
@@ -2743,7 +2747,7 @@ impl App {
             .pane(pane)
             .shown
             .as_ref()
-            .map(|shown| &shown.request.source)
+            .map(|shown| &shown.diff.request.source)
             .filter(|_| !self.diffs_files())
         {
             return format!(
@@ -2779,7 +2783,7 @@ impl App {
         let selection = shown.selection.filter(|selection| {
             self.main_focused && self.focused_pane == pane && selection.selects_blocks()
         })?;
-        let rows = &shown.shown.as_ref()?.rows;
+        let rows = shown.shown.as_ref()?.diff.rows();
         let records: Vec<_> = rows.iter().map(|row| &row.records).collect();
         poorgit_diff::entity_breadcrumb_at(&records, selection.cursor).map(str::to_owned)
     }
@@ -4660,13 +4664,8 @@ impl App {
 
     /// Loads what the open files of a pull request lack: the files, or which are viewed.
     fn load_review_files(&mut self) -> Vec<Effect> {
-        let files = self.reviews.start_listing_files();
-        let files = files.map(|(commits, merge_base)| Command::LoadReviewFiles {
-            commits,
-            merge_base,
-        });
-        let viewed = self.reviews.start_loading_viewed();
-        let viewed = viewed.map(|it| Command::LoadViewedFiles(Box::new(it)));
+        let files = self.reviews.list_files();
+        let viewed = self.reviews.load_viewed();
         files.into_iter().chain(viewed).map(Effect::Core).collect()
     }
 
@@ -4690,15 +4689,16 @@ impl App {
     /// Marks the selected files of the pull request as viewed, and shows the next one to view, or
     /// marks them as not. That shows at once, and is taken back if it can't be sent.
     fn toggle_viewed(&mut self) -> Vec<Effect> {
-        let Some(files) = self.reviews.files_mut() else {
+        let Some((files, review)) = self.reviews.files_in_review() else {
             return vec![];
         };
-        let marked = match files.toggle_selected() {
+        let nodes = files.tree.nodes(files.list.selected_range());
+        let selected: Vec<_> = nodes.into_iter().flat_map(Node::files).collect();
+        let (mark, is_viewed) = match review.toggle_viewed(selected) {
             Ok(marked) => marked,
             Err(refused) => return self.refuse(refused),
         };
-        let is_viewed = marked.viewed;
-        let mut effects = self.send_marked(marked);
+        let mut effects = vec![Effect::Core(mark)];
         if is_viewed {
             effects.extend(self.select_next_unviewed());
         }
@@ -4713,7 +4713,8 @@ impl App {
         };
         // Until the next file's diff shows, pressing the key again would take the mark off the
         // file just viewed.
-        if (self.main.pending_request()).is_some_and(|next| !next.same_content(&shown.request)) {
+        if (self.main.pending_request()).is_some_and(|next| !next.same_content(&shown.diff.request))
+        {
             return vec![];
         }
         let path = self
@@ -4724,16 +4725,17 @@ impl App {
                 let (path, _) = poorgit_diff::line_to_edit(&lines, selection.cursor)?;
                 Some(path.to_owned())
             })
-            .unwrap_or_else(|| shown.request.path.to_string());
-        let Some(files) = self.reviews.files_mut() else {
+            .unwrap_or_else(|| shown.diff.request.path.to_string());
+        let Some((files, review)) = self.reviews.files_in_review() else {
             return vec![];
         };
-        let marked = match files.toggle_viewed(vec![path.clone()]) {
+        let read = files.tree.files().iter().filter(|file| file.path == path);
+        let (mark, is_viewed) = match review.toggle_viewed(read.collect()) {
             Ok(marked) => marked,
             Err(refused) => return self.refuse(refused),
         };
-        let next = (marked.viewed).then(|| files.select_unviewed_after(&path, height));
-        let mut effects = self.send_marked(marked);
+        let next = is_viewed.then(|| files.select_unviewed_after(review, &path, height));
+        let mut effects = vec![Effect::Core(mark)];
         if let Some(next) = next {
             effects.extend(self.show_unviewed(next));
         }
@@ -4748,35 +4750,18 @@ impl App {
         }
     }
 
-    fn send_marked(&self, marked: reviews::Marked) -> Vec<Effect> {
-        let Some(selected) = self.reviews.list.selected().cloned() else {
-            return vec![];
-        };
-        vec![Effect::Core(Command::MarkViewed {
-            pull_request: Box::new(Reviewable {
-                head: marked.head,
-                ..selected
-            }),
-            paths: marked.paths,
-            viewed: marked.viewed,
-        })]
-    }
-
     fn select_next_unviewed(&mut self) -> Vec<Effect> {
         let height = self.panel_height(self.focused);
-        let Some(files) = self.reviews.files_mut() else {
+        let Some((files, review)) = self.reviews.files_in_review() else {
             return vec![];
         };
-        let next = files.select_next_unviewed(height);
+        let next = files.select_next_unviewed(review, height);
         self.show_unviewed(next)
     }
 
     fn load_review_threads(&mut self) -> Vec<Effect> {
-        let pull_request = self.reviews.start_loading_threads().map(Box::new);
-        pull_request
-            .map(|value| Effect::Core(Command::LoadReviewThreads(value)))
-            .into_iter()
-            .collect()
+        let load = self.reviews.load_threads();
+        load.into_iter().map(Effect::Core).collect()
     }
 
     fn reviews_loaded(&mut self, result: Result<Fetched<reviews::Loaded>, String>) -> Vec<Effect> {
@@ -4830,7 +4815,7 @@ impl App {
         let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
             return vec![];
         };
-        let Some(pull_request) = self.under_review(&shown.request.source) else {
+        let Some(review) = self.under_review(&shown.diff.request.source) else {
             return vec![];
         };
         if self.main.selects_unread() {
@@ -4841,6 +4826,7 @@ impl App {
             Ok(place) => place,
             Err(refused) => return self.refuse(refused),
         };
+        let pull_request = &review.pull_request;
         let number = pull_request.summary.number;
         let name = [
             self.selected_breadcrumb(PaneId::Main),
@@ -4879,14 +4865,11 @@ impl App {
         })
     }
 
-    /// The pull request whose diff `source` is, if it is the one selected to review. New commits
-    /// leave the last diff shown until theirs is drawn.
-    fn under_review(&self, source: &Source) -> Option<&Reviewable> {
-        let Source::CommitRange { last, .. } = source else {
-            return None;
-        };
-        let selected = self.reviews.list.selected()?;
-        (self.is_reviewing() && selected.head == *last).then_some(selected)
+    /// The review of the pull request whose diff `source` is, if it is the one selected to review.
+    /// New commits leave the last diff shown until theirs is drawn.
+    fn under_review(&self, source: &Source) -> Option<&Review> {
+        let review = self.reviews.review()?;
+        (self.is_reviewing() && review.is_diff(source)).then_some(review)
     }
 
     /// The mark of the comments on each of `rows` of `pane`'s rendering, or `None` unless it is
@@ -4897,8 +4880,9 @@ impl App {
         rows: std::ops::Range<usize>,
     ) -> Option<Vec<Option<reviews::Mark>>> {
         let shown = self.pane(pane).shown.as_ref()?;
-        let pull_request = self.under_review(&shown.request.source)?;
-        let threads = self.reviews.threads_of(pull_request);
+        let threads = self
+            .under_review(&shown.diff.request.source)?
+            .threads_at_head();
         let lines = shown.diff_lines();
         let mark = |lines: &Vec<_>| {
             let marks = threads.iter();
@@ -4913,8 +4897,8 @@ impl App {
     fn threads_under_review(&self) -> &[Thread] {
         let shown = self.main.shown.as_ref();
         shown
-            .and_then(|shown| self.under_review(&shown.request.source))
-            .map_or(&[], |pull_request| self.reviews.threads_of(pull_request))
+            .and_then(|shown| self.under_review(&shown.diff.request.source))
+            .map_or(&[], Review::threads_at_head)
     }
 
     /// The threads on the selected rows of the pull request's diff, or the one selected in the
@@ -5035,7 +5019,7 @@ impl App {
         };
         // Until its commits are fetched, the pane shows nothing or the diff of another.
         let shown = self.main.shown.as_ref();
-        let shown = shown.filter(|shown| self.under_review(&shown.request.source).is_some());
+        let shown = shown.filter(|shown| self.under_review(&shown.diff.request.source).is_some());
         let Some(shown) = shown else {
             self.reviews.going_to = Some(thread);
             return vec![];
@@ -5748,7 +5732,7 @@ impl App {
             && !self.is_reviewing()
             && self.main.shown.as_ref().is_some_and(|shown| {
                 matches!(
-                    shown.request.source,
+                    shown.diff.request.source,
                     Source::Commit(_) | Source::CommitRange { .. } | Source::CommitFile { .. }
                 )
             })
@@ -7033,7 +7017,7 @@ impl App {
         if pane != PaneId::Main {
             return None;
         }
-        let commit = self.patch_commit(&self.pane(pane).shown.as_ref()?.request.source)?;
+        let commit = self.patch_commit(&self.pane(pane).shown.as_ref()?.diff.request.source)?;
         Some(PatchSource {
             commit: commit.to_owned(),
             can_rebase,
@@ -7069,7 +7053,9 @@ impl App {
     pub fn diff_area(&self, pane: PaneId) -> Option<Rect> {
         let mut area = view::inner(self.pane_area(pane)?);
         if let Some(shown) = &self.pane(pane).shown {
-            let gutter = self.gutter_width(&shown.request.source).min(area.width);
+            let gutter = self
+                .gutter_width(&shown.diff.request.source)
+                .min(area.width);
             area.x += gutter;
             area.width -= gutter;
         }
@@ -7080,7 +7066,7 @@ impl App {
     /// `None` when the pane has no gutter for it.
     pub fn patch_marks(&self, pane: PaneId, rows: std::ops::Range<usize>) -> Option<Vec<bool>> {
         let shown = self.pane(pane).shown.as_ref()?;
-        let patch = self.marked_patch(&shown.request.source)?;
+        let patch = self.marked_patch(&shown.diff.request.source)?;
         let lines = shown.diff_lines();
         Some(
             rows.map(|row| {
@@ -9010,7 +8996,7 @@ impl App {
         if files.is_empty() {
             return Err(NOTHING.into());
         }
-        let source = &shown.request.source;
+        let source = &shown.diff.request.source;
         if let Some(hash) = self.patch_commit(source) {
             return Ok(CommentOn::Commit {
                 hash: hash.to_owned(),
@@ -9078,7 +9064,7 @@ impl App {
     /// The renderer that drew the focused pane, if `can` says it can act.
     fn acting_renderer(&self, can: impl Fn(&DiffRenderer) -> bool) -> Option<usize> {
         let shown = self.pane(self.focused_pane).shown.as_ref()?;
-        let index = shown.request.renderer?;
+        let index = shown.diff.request.renderer?;
         let renderer = self.config.git.diff_renderers.get(index)?;
         can(renderer).then_some(index)
     }
@@ -10167,7 +10153,7 @@ impl App {
             pane.once_read = Some(Move::Match(to));
             return vec![pane.read_all()];
         }
-        let wraps = (pane.shown.as_ref()).is_some_and(|shown| shown.request.wraps(wrap_diffs));
+        let wraps = (pane.shown.as_ref()).is_some_and(|shown| shown.diff.request.wraps(wrap_diffs));
         pane.once_read = None;
         pane.go_to_match(to, page, columns.filter(|_| !wraps))
     }
@@ -10360,7 +10346,7 @@ impl App {
         if pane
             .shown
             .as_ref()
-            .is_some_and(|shown| !shown.request.wraps(wrap_diffs))
+            .is_some_and(|shown| !shown.diff.request.wraps(wrap_diffs))
         {
             pane.left = scroll(pane.left, columns);
             pane.clamp_left();
@@ -11305,7 +11291,7 @@ impl App {
         let Some(shown) = &self.pane(pane).shown else {
             return vec![];
         };
-        let version = match &shown.request.source {
+        let version = match &shown.diff.request.source {
             Source::Side(DiffSide::Staged) => Version::Index,
             Source::CommitRange { last, .. } => Version::Commit(last.clone()),
             source => self
@@ -11768,7 +11754,7 @@ impl App {
     /// its pull request's now.
     fn show_pull_request_header(&mut self) -> Vec<Effect> {
         let log = self.selected_branch_log();
-        let shown = self.main.shown.as_ref().map(|shown| &shown.request);
+        let shown = self.main.shown.as_ref().map(|shown| &shown.diff.request);
         let rendered = self.main.pending_request().or(shown);
         if self.view(self.focused) == View::LocalBranches
             && rendered.map(|request| &request.source) != log.as_ref()
@@ -12973,7 +12959,7 @@ pub mod tests {
 
     fn shown_text(app: &App) -> Option<String> {
         let main = app.main.shown.as_ref()?;
-        Some(main.rows.first()?.text.clone())
+        Some(main.diff.rows().first()?.text.clone())
     }
 
     #[test]
@@ -13241,7 +13227,7 @@ pub mod tests {
         assert_eq!(shown_text(&app), Some("a".into()));
         rendered(&mut app, &request, page, rows(3, "a"), true);
         assert_eq!(
-            app.main.shown.as_ref().map(|main| main.rows.len()),
+            app.main.shown.as_ref().map(|main| main.diff.rows().len()),
             Some(page + 3)
         );
     }
@@ -13357,7 +13343,7 @@ pub mod tests {
 
     fn row_text(app: &App, row: usize) -> Option<String> {
         let main = app.main.shown.as_ref()?;
-        Some(main.rows.get(row)?.text.clone())
+        Some(main.diff.rows().get(row)?.text.clone())
     }
 
     fn refresh(app: &mut App) -> DiffRequest {
@@ -14068,7 +14054,8 @@ pub mod tests {
     #[test]
     fn scrolls_the_focused_diff_sideways_until_it_is_left() {
         let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
-        app.main.shown.as_mut().expect("a diff").rows[0] = Row::from("+".repeat(300).as_str());
+        app.main.shown.as_mut().expect("a diff").diff.rows_mut()[0] =
+            Row::from("+".repeat(300).as_str());
         key(&mut app, "L");
         assert_eq!(app.main.left, 0, "from a side panel");
         key(&mut app, "0");
@@ -14114,7 +14101,14 @@ pub mod tests {
     fn scrolls_sideways_no_further_than_a_diffs_widest_row() {
         let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
         key(&mut app, "0");
-        let request = app.main.shown.as_ref().expect("a diff").request.clone();
+        let request = app
+            .main
+            .shown
+            .as_ref()
+            .expect("a diff")
+            .diff
+            .request
+            .clone();
         let wider = usize::from(request.columns) + 10;
         rendered(&mut app, &request, 0, text_rows(&"+".repeat(wider)), true);
         key(&mut app, "L");
@@ -14136,8 +14130,8 @@ pub mod tests {
         key(&mut app, "0");
         app.main.left = 10;
         let shown = app.main.shown.as_mut().expect("a diff");
-        shown.rows[0] = Row::from("0123456789 a link");
-        shown.rows[0].link(13..17, "https://example.com");
+        shown.diff.rows_mut()[0] = Row::from("0123456789 a link");
+        shown.diff.rows_mut()[0].link(13..17, "https://example.com");
         let main = view::inner(app.areas().main);
         let open = [Effect::OpenLink("https://example.com".into())];
         for (column, links) in [(2, false), (3, true), (6, true), (7, false)] {
@@ -14258,7 +14252,14 @@ pub mod tests {
         assert_eq!(offset_after(&mut app, "."), page - 1);
         assert_eq!(offset_after(&mut app, ","), 0);
         key(&mut app, ">");
-        let request = app.main.shown.as_ref().expect("a diff").request.clone();
+        let request = app
+            .main
+            .shown
+            .as_ref()
+            .expect("a diff")
+            .diff
+            .request
+            .clone();
         rendered(&mut app, &request, 100, rows(200), true);
         assert_eq!(app.main.offset, 300 - page);
         assert_eq!(offset_after(&mut app, "<"), 0);
@@ -14306,7 +14307,14 @@ pub mod tests {
                 key(&mut app, scroll);
             }
             let offset = app.main.offset;
-            let request = app.main.shown.as_ref().expect("a diff").request.clone();
+            let request = app
+                .main
+                .shown
+                .as_ref()
+                .expect("a diff")
+                .diff
+                .request
+                .clone();
             rendered(&mut app, &request, 100, rows(200), true);
             assert_eq!(app.main.offset, offset, "{scroll}");
         }
@@ -15152,6 +15160,7 @@ diff --git a/file2 b/file2
             .shown
             .as_ref()
             .expect("a rendering")
+            .diff
             .request
             .clone();
         let tall = selected(&app, PaneId::Main);
@@ -15310,7 +15319,11 @@ diff --git a/file2 b/file2
         let rows = plain_rows(&diff, 0);
         let file2 = rows.len() - 8;
         let mut app = focused_on(rows[..100].to_vec(), false);
-        let request = app.main.shown.as_ref().map(|shown| shown.request.clone());
+        let request = app
+            .main
+            .shown
+            .as_ref()
+            .map(|shown| shown.diff.request.clone());
         let Some(request) = request else {
             panic!("the main pane shows the diff");
         };
@@ -19341,7 +19354,8 @@ diff --git a/file1 b/file1
     }
 
     fn viewed_count(app: &App) -> Option<(usize, usize)> {
-        app.reviews.files()?.viewed_count()
+        let files = app.reviews.files()?.tree.files();
+        app.reviews.review()?.viewed_count(files)
     }
 
     fn marks(paths: &[&str], viewed: bool) -> impl Fn(&App) -> Effect {
@@ -19592,21 +19606,10 @@ diff --git a/file1 b/file1
 
         let mut newer = reviewable(&app, 7);
         newer.head = "newer".into();
-        reviews_loaded(&mut app, vec![newer]);
-        let commits = reviews::Commits {
-            head: "newer".into(),
-            ..review_commits(7)
-        };
-        app.update(Message::Core(Event::ReviewCommitsFetched {
-            commits: commits.clone(),
-            merge_base: Ok("start".into()),
-        }));
-        assert!(loads(&app.update(Message::Core(
-            Event::ReviewFilesLoaded {
-                commits,
-                files: Ok(vec![file(b"M ", "src/a.rs")]),
-            }
-        ))));
+        assert!(
+            loads(&reviews_loaded(&mut app, vec![newer])),
+            "new commits take marks off the files they change"
+        );
     }
 
     #[test]
@@ -19615,11 +19618,11 @@ diff --git a/file1 b/file1
         let mut newer = reviewable(&app, 7);
         newer.head = "newer".into();
         reviews_loaded(&mut app, vec![newer.clone()]);
-        let marked = key(&mut app, "<space>");
+        assert_eq!(key(&mut app, "<space>"), []);
         assert_eq!(
-            marked,
-            [marks(&["src/a.rs"], true)(&app)],
-            "of the commit whose files are listed, for the forge to refuse"
+            app.notice.as_deref(),
+            Some("The pull request's latest files are still being loaded"),
+            "a mark would be of what the user hasn't seen"
         );
         let commits = reviews::Commits {
             head: "newer".into(),
@@ -19707,7 +19710,7 @@ diff --git a/file1 b/file1
     #[test]
     fn shows_a_pull_requests_whole_diff_in_order_unless_it_is_being_read() {
         let mut app = app_reviewing(&[7, 6]);
-        assert!(!app.main.shown.as_ref().unwrap().request.in_order);
+        assert!(!app.main.shown.as_ref().unwrap().diff.request.in_order);
         order_files(&mut app);
         key(&mut app, "j");
         let request = render_into(&key(&mut app, "k"), PaneId::Main);
@@ -19930,7 +19933,11 @@ diff --git a/file1 b/file1
 
     /// The rows of the main pane with a mark, and the marks.
     fn marked_rows(app: &App) -> Vec<(usize, ThreadState)> {
-        let rows = app.main.shown.as_ref().map_or(0, |shown| shown.rows.len());
+        let rows = app
+            .main
+            .shown
+            .as_ref()
+            .map_or(0, |shown| shown.diff.rows().len());
         let marks = app.thread_marks(PaneId::Main, 0..rows);
         let marks = marks.expect("a gutter").into_iter().enumerate();
         marks
@@ -20087,7 +20094,7 @@ diff --git a/file1 b/file1
     fn marks_the_comments_on_the_commit_shown() {
         use ThreadState::{Open, Pending, Resolved};
         let mut app = app_reviewing(&[7, 6]);
-        let request = &app.main.shown.as_ref().expect("a diff").request;
+        let request = &app.main.shown.as_ref().expect("a diff").diff.request;
         assert_eq!(
             request.columns + view::GUTTER_WIDTH,
             view::inner(app.areas().main).width
@@ -27266,7 +27273,7 @@ index 1111111..2222222 100644
             .main
             .shown
             .as_ref()
-            .map(|shown| shown.request.clone())
+            .map(|shown| shown.diff.request.clone())
             .or_else(|| {
                 effects.iter().find_map(|effect| match effect {
                     Effect::Render { request, .. } => Some(request.clone()),
