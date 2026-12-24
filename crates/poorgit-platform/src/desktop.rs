@@ -1,6 +1,9 @@
 //! Opening files and links in their default programs, and the clipboard.
 
-use anyhow::{Result, anyhow};
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+
+use anyhow::{Context as _, Result, anyhow, ensure};
 
 /// Opens `{{filename}}` in its default program, as lazygit does.
 pub const OPEN_FILE: &str = if cfg!(target_os = "macos") {
@@ -24,8 +27,42 @@ const CLIPBOARD_TOOLS: [&[&str]; 4] = [
     &["termux-clipboard-set"],
 ];
 
+/// Copies `text` to the clipboard.
+pub fn copy(text: &str) -> Result<()> {
+    let (program, args) = clipboard_tool()?
+        .split_first()
+        .context("no clipboard tool")?;
+    let mut command = crate::command(program);
+    command.args(args);
+    copy_with(command, text)
+}
+
+/// Copies to the clipboard with `command`, which is given `input`.
+pub fn copy_with(mut command: Command, input: &str) -> Result<()> {
+    // Tools such as xclip and wl-copy stay behind to serve the clipboard, holding on to
+    // whatever output they were given, so they get none to wait on.
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("couldn't run {command:?}"))?;
+    child
+        .stdin
+        .take()
+        .context("no stdin for the clipboard")?
+        .write_all(input.as_bytes())
+        .context("couldn't give the clipboard the text")?;
+    let status = child.wait()?;
+    ensure!(
+        status.success(),
+        "copying to the clipboard failed: {status}"
+    );
+    Ok(())
+}
+
 /// The tool, with its arguments, that copies its stdin to the clipboard.
-pub fn clipboard_tool() -> Result<&'static [&'static str]> {
+fn clipboard_tool() -> Result<&'static [&'static str]> {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
     pick_clipboard_tool(wayland, |program| crate::on_path(program).is_some()).ok_or_else(|| {
         anyhow!(

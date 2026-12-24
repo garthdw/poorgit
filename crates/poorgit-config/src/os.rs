@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use poorgit_platform::{desktop, shell::quote};
+use poorgit_platform::desktop;
+use poorgit_platform::shell::{quote, shell_command};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -24,15 +25,6 @@ pub struct Os {
     pub open_link: String,
     /// Copies `{{text}}` to the clipboard; the platform's clipboard tool if empty.
     pub copy_to_clipboard_cmd: String,
-}
-
-/// How to copy text to the clipboard.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Clipboard {
-    /// `os.copyToClipboardCmd`, the text in it, to run in the user's shell.
-    Shell(String),
-    /// A clipboard tool and its arguments, to give the text on its stdin.
-    Tool(&'static [&'static str]),
 }
 
 /// A command to run in the user's shell.
@@ -90,13 +82,13 @@ impl Os {
         )
     }
 
-    /// How to copy `text` to the clipboard, as lazygit's `CopyToClipboard`.
-    pub fn copy_to_clipboard(&self, text: &str) -> anyhow::Result<Clipboard> {
-        if !self.copy_to_clipboard_cmd.is_empty() {
-            let command = resolve(&self.copy_to_clipboard_cmd, &[("text", &quote(text))]);
-            return Ok(Clipboard::Shell(command));
+    /// Copies `text` to the clipboard, as lazygit's `CopyToClipboard`.
+    pub fn copy_to_clipboard(&self, text: &str) -> anyhow::Result<()> {
+        if self.copy_to_clipboard_cmd.is_empty() {
+            return desktop::copy(text);
         }
-        desktop::clipboard_tool().map(Clipboard::Tool)
+        let command = resolve(&self.copy_to_clipboard_cmd, &[("text", &quote(text))]);
+        desktop::copy_with(shell_command(&command), "")
     }
 }
 
@@ -377,14 +369,14 @@ mod tests {
 
     #[test]
     fn copies_with_the_configured_command() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let copied = dir.path().join("copied");
         let os = Os {
-            copy_to_clipboard_cmd: "printf %s {{text}} | clip".into(),
+            copy_to_clipboard_cmd: format!("printf %s {{{{text}}}} > {}", copied.display()),
             ..Os::default()
         };
-        assert_eq!(
-            os.copy_to_clipboard("a \"b\"")?,
-            Clipboard::Shell(r#"printf %s "a \"b\"" | clip"#.into())
-        );
+        os.copy_to_clipboard("a \"patch\" of $HOME\n")?;
+        assert_eq!(std::fs::read_to_string(copied)?, "a \"patch\" of $HOME\n");
         Ok(())
     }
 }

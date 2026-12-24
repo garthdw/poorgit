@@ -14,7 +14,7 @@ mod os;
 mod theme;
 
 pub use app_state::AppState;
-pub use os::{Clipboard, Os, ShellCommand, guess_default_editor};
+pub use os::{Os, ShellCommand, guess_default_editor};
 pub use theme::{Background, ColorPatterns, ThemeConfig};
 
 /// The settings poorgit implements, under lazygit's key names and with its defaults.

@@ -1,5 +1,4 @@
-use std::fs::File;
-use std::io::{Read as _, Seek as _, stdout};
+use std::io::stdout;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,11 +19,10 @@ use poorgit_config::{self as config, AppState, Background};
 use poorgit_core::{
     Command, Event as CoreEvent, FetchTimes, Session, Settings, edit_command, paths_to_open,
 };
-use poorgit_git::bstr::ByteSlice;
 use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
-use poorgit_platform::shell::shell_command;
+use poorgit_platform::shell;
 use ratatui::DefaultTerminal;
 use ratatui::layout::{Position, Size};
 use ratatui::widgets::Clear;
@@ -510,7 +508,7 @@ impl Runner {
                 let os = self.os.clone();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let result = copy_to_clipboard(&os, &text).map_err(error_text);
+                    let result = os.copy_to_clipboard(&text).map_err(error_text);
                     send(&sender, Message::Copied { what, result });
                 });
             }
@@ -573,77 +571,16 @@ fn run_in_background(sender: &Sender, command: String) {
         // killed for writing to once poorgit quits.
         let result = tempfile::tempfile()
             .map_err(Into::into)
-            .and_then(|printed| run_in_shell(&command, Some(printed)));
+            .and_then(|printed| shell::run(&command, Some(printed)));
         if let Err(error) = result {
             send(&sender, Message::Notice(error_text(error)));
         }
     });
 }
 
-/// Runs `command` in the user's shell, as lazygit does, and waits for it. It has the terminal, or
-/// if `printed` is given, prints there, which says why it failed.
-fn run_in_shell(command: &str, mut printed: Option<File>) -> Result<()> {
-    let mut shell = shell_command(command);
-    if let Some(printed) = &printed {
-        shell
-            .stdin(std::process::Stdio::null())
-            .stdout(printed.try_clone()?)
-            .stderr(printed.try_clone()?);
-    }
-    let status = shell
-        .status()
-        .with_context(|| format!("couldn't run {command}"))?;
-    if status.success() {
-        return Ok(());
-    }
-    let mut output = Vec::new();
-    if let Some(printed) = &mut printed {
-        printed.rewind()?;
-        printed.read_to_end(&mut output)?;
-    }
-    match output.to_str_lossy().trim() {
-        "" => anyhow::bail!("{command} failed: {status}"),
-        output => anyhow::bail!("{output}"),
-    }
-}
-
 /// Runs `command` in the terminal, which has to be given to it first: it starts once awaited.
 async fn run_in_terminal(command: String) -> Result<()> {
-    tokio::task::spawn_blocking(move || run_in_shell(&command, None)).await?
-}
-
-/// Copies `text` to the clipboard, as `os` says to.
-fn copy_to_clipboard(os: &config::Os, text: &str) -> Result<()> {
-    use std::io::Write as _;
-    let (mut command, input) = match os.copy_to_clipboard(text)? {
-        config::Clipboard::Shell(command) => (shell_command(&command), ""),
-        config::Clipboard::Tool(tool) => {
-            let (program, args) = tool.split_first().context("no clipboard tool")?;
-            let mut command = poorgit_platform::command(program);
-            command.args(args);
-            (command, text)
-        }
-    };
-    // Tools such as xclip and wl-copy stay behind to serve the clipboard, holding on to
-    // whatever output they were given, so they get none to wait on.
-    let mut child = command
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .with_context(|| format!("couldn't run {command:?}"))?;
-    child
-        .stdin
-        .take()
-        .context("no stdin for the clipboard")?
-        .write_all(input.as_bytes())
-        .context("couldn't give the clipboard the text")?;
-    let status = child.wait()?;
-    anyhow::ensure!(
-        status.success(),
-        "copying to the clipboard failed: {status}"
-    );
-    Ok(())
+    tokio::task::spawn_blocking(move || shell::run(&command, None)).await?
 }
 
 /// An error with its causes, for the UI to show.
@@ -670,7 +607,7 @@ fn open_session(
             }
             CoreEvent::PatchBuilt(result) => {
                 let result =
-                    result.and_then(|text| copy_to_clipboard(&os, &text).map_err(error_text));
+                    result.and_then(|text| os.copy_to_clipboard(&text).map_err(error_text));
                 Message::Copied {
                     what: "Patch",
                     result,
@@ -922,19 +859,6 @@ mod tests {
             matches!(&message, Message::Notice(notice) if notice.contains("state.yml")),
             "{message:?}"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn copies_with_the_configured_command() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let copied = dir.path().join("copied");
-        let os = config::Os {
-            copy_to_clipboard_cmd: format!("printf %s {{{{text}}}} > {}", copied.display()),
-            ..config::Os::default()
-        };
-        copy_to_clipboard(&os, "a \"patch\" of $HOME\n")?;
-        assert_eq!(std::fs::read_to_string(copied)?, "a \"patch\" of $HOME\n");
         Ok(())
     }
 
