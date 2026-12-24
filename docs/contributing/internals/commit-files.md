@@ -23,7 +23,7 @@ The desktop app also has this layout for uncommitted changes. No hashes fix thei
 
 A `DiffRequest` that is `in_order` has its files in that order too, which git's `-O` gives it. `OrderFile` escapes the paths, as each line of git's order file is a pattern. The desktop app asks for it whenever it lists the files by dependency, and the TUI for the whole diff of a pull request. The TUI's commits panel doesn't: moving through commits would run the command for each. Its ordered list has no row for every file, so no whole diff is ever beside it.
 
-The diff and the list ask for the order at the same time, and the session runs the command once for both (`Shared::order_between`). `render_in_order` waits for it for `ORDER_WAIT`, which is long enough for semdiff to order most changes. After that the diff goes ahead by path, as the command has no time limit, and `OrderReady` tells the frontend once the order is known. The frontend renders the same request again only if the diff is still at its top with nothing selected, as anything else would move what is being read. The TUI's diff pane selects its first change as it takes focus, which doesn't count.
+The diff and the list ask for the order at the same time, and the session runs the command once for both (`Diffs::order_between`). `Diffs::start_in_order` waits for it for `ORDER_WAIT`, which is long enough for semdiff to order most changes. After that the diff goes ahead by path, as the command has no time limit, and `OrderReady` tells the frontend once the order is known. The frontend renders the same request again only if the diff is still at its top with nothing selected, as anything else would move what is being read. The TUI's diff pane selects its first change as it takes focus, which doesn't count.
 
 Uncommitted changes don't wait: they are in the order that `OrderUncommittedFiles` found last, and the desktop app draws them again when a new one changes its list.
 
@@ -31,7 +31,7 @@ Uncommitted changes don't wait: they are in the order that `OrderUncommittedFile
 
 `Repo::mark_generated` says which files are generated, by the `linguist-generated` attribute, or by name for lockfiles without it. It reads the attributes from an index made of the commit's tree, as a pull request's commit is seldom checked out. On a repository of 6,000 files that takes 6 ms, however many of them changed.
 
-A `DiffRequest` between commits with `hides_generated` leaves those files out. The session finds them (`Shared::hidden_in`), gives git the paths of the others, and writes a notice of those left out above the diff, as it does a log's header. The text of `hides_generated` ends the notice's first line, as only the frontend knows its keys. The files of the last range are kept, so moving through them reads them once.
+A `DiffRequest` between commits with `hides_generated` leaves those files out. The session finds them (`Diffs::hidden_in`), gives git the paths of the others, and writes a notice of those left out above the diff, as it does a log's header. The text of `hides_generated` ends the notice's first line, as only the frontend knows its keys. The files of the last range are kept, so moving through them reads them once.
 
 - **A commit in the commits panel** (`Source::Commit`) isn't covered, as moving through commits would look for the files of each.
 - **The desktop app** shows every file, as it has no way to show those left out yet.
