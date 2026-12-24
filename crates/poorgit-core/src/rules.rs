@@ -29,11 +29,15 @@ const NOT_CHECKED_OUT: &str = "This commit isn't on the checked-out branch";
 /// their places in the list.
 #[derive(Debug, Clone, Copy)]
 pub struct CommitRules<'snapshot> {
-    pub commits: &'snapshot [Commit],
-    pub operation: Option<Operation>,
+    commits: &'snapshot [Commit],
+    operation: Option<Operation>,
 }
 
 impl<'snapshot> CommitRules<'snapshot> {
+    pub fn new(commits: &'snapshot [Commit], operation: Option<Operation>) -> Self {
+        Self { commits, operation }
+    }
+
     /// The commit that `HEAD` is at: the first of its own that isn't a todo.
     pub fn head(&self) -> Option<&'snapshot Commit> {
         (self.commits.iter()).find(|commit| !commit.is_todo() && !commit.off_head)
@@ -528,10 +532,7 @@ mod tests {
             commit("merge", &["root", "other"]),
             commit("root", &[]),
         ];
-        let rules = CommitRules {
-            commits: &commits,
-            operation: None,
-        };
+        let rules = CommitRules::new(&commits, None);
         let squash = |range| rules.edit(&range, TodoCommand::Squash);
         assert_eq!(squash(0..=0), None);
         assert_eq!(squash(0..=1), Some("Cannot squash or fixup a merge commit"));
@@ -557,10 +558,7 @@ mod tests {
         assert_eq!(rules.move_patch("top", "root"), None);
         assert_eq!(rules.rebase_branch(), None);
         assert_eq!(rules.squash_branch(), None);
-        let from_merge = CommitRules {
-            commits: &commits[1..],
-            ..rules
-        };
+        let from_merge = CommitRules::new(&commits[1..], None);
         assert!(from_merge.rebase_branch().is_some());
         assert!(from_merge.squash_branch().is_some());
     }
@@ -581,10 +579,7 @@ mod tests {
                 ..commit("base", &[])
             },
         ];
-        let rules = CommitRules {
-            commits: &commits,
-            operation: None,
-        };
+        let rules = CommitRules::new(&commits, None);
         assert_eq!(rules.head().map(|head| head.hash.as_str()), Some("head"));
         assert_eq!(rules.rebase_branch(), None);
         let refused = Some(NOT_CHECKED_OUT);
@@ -611,10 +606,7 @@ mod tests {
             todo("fixup", TodoCommand::Fixup),
             commit("top", &["root"]),
         ];
-        let rules = CommitRules {
-            commits: &commits,
-            operation: Some(Operation::Rebase),
-        };
+        let rules = CommitRules::new(&commits, Some(Operation::Rebase));
         assert!(rules.copy(&(0..=1)).is_some());
         assert_eq!(rules.copy(&(1..=2)), None);
         assert!(rules.revert(&(0..=0)).is_some());
@@ -649,10 +641,7 @@ mod tests {
             commit("head", &["below"]),
             commit("below", &[]),
         ];
-        let during = |operation| CommitRules {
-            commits: &commits,
-            operation: Some(operation),
-        };
+        let during = |operation| CommitRules::new(&commits, Some(operation));
         let rules = during(Operation::Rebase);
         let drop = |range| rules.edit(&range, TodoCommand::Drop);
         assert_eq!(drop(0..=1), None);
@@ -683,10 +672,7 @@ mod tests {
             refs_above: 0,
         };
         let commits = [commit("top", &["below"]), commit("below", &[])];
-        let rules = CommitRules {
-            commits: &commits,
-            operation: None,
-        };
+        let rules = CommitRules::new(&commits, None);
         assert_eq!(
             rules.edit_op(&(0..=0), TodoCommand::Fixup, "-C"),
             Ok(RebaseOp::Edit {
@@ -715,10 +701,7 @@ mod tests {
             todo("other", TodoCommand::Pick),
             commit("made", &[]),
         ];
-        let rules = CommitRules {
-            commits: &todos,
-            operation: Some(Operation::Rebase),
-        };
+        let rules = CommitRules::new(&todos, Some(Operation::Rebase));
         let dropped = vec![TodoChange::new("pick", TodoCommand::Drop)];
         assert_eq!(
             rules.edit_op(&(1..=1), TodoCommand::Drop, ""),

@@ -12,7 +12,7 @@ use poorgit_git::{
     WouldLose, loses_more, short_ref_name,
 };
 
-use crate::{GraphedCommits, error_text, wording};
+use crate::{GraphedCommits, error_text, log_options, wording};
 
 /// A change to the branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,11 +312,12 @@ pub fn read_commits(
     let refs = repo.refs()?;
     let read = |reference, hidden| {
         let limit = limit.unwrap_or(usize::MAX);
-        let order = git.log.order.flag();
-        repo.ref_commits(&refs, reference, hidden, order, limit, &git.main_branches)
+        let options = log_options(git);
+        repo.ref_commits(&refs, reference, hidden, options, limit, &git.main_branches)
+            .map(GraphedCommits::from)
     };
     Ok(match &of.diverged_from {
-        None => read(&of.reference, None)?.into(),
+        None => read(&of.reference, None)?,
         // Read apart, for neither side to crowd out the other.
         Some(other) => GraphedCommits::diverged(
             read(other, Some(&of.reference))?,

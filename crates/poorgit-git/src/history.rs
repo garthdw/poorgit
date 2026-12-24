@@ -495,7 +495,7 @@ impl Repo {
             head,
             None,
             upstream,
-            options.order,
+            options,
             limit,
             main_branches,
         )
@@ -504,13 +504,13 @@ impl Repo {
     /// The commits of `reference`, a full ref name such as `refs/heads/topic`, that aren't of
     /// `hidden`, another, as `commits` has `HEAD`'s, for lazygit's sub-commits view: against a local
     /// branch's upstream, and a remote branch or tag counting them all pushed, as it has none.
-    /// `order` is as `LogOptions` has it.
+    /// The whole graph that `options` may ask for doesn't apply to it.
     pub fn ref_commits(
         &self,
         refs: &Refs,
         reference: &str,
         hidden: Option<&str>,
-        order: Option<&str>,
+        options: LogOptions,
         limit: usize,
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
@@ -535,14 +535,14 @@ impl Repo {
             tip,
             hidden,
             upstream,
-            order,
+            options,
             limit,
             main_branches,
         )
     }
 
-    /// The commits from `head` that aren't of `hidden`, in `order`, at most `limit`, each with its
-    /// status against `upstream`, the upstream of the branch they are of, if it has one, and
+    /// The commits from `head` that aren't of `hidden`, as `options` has them, at most `limit`,
+    /// each with its status against `upstream`, the upstream of the branch they are of, if it has one, and
     /// `main_branches`.
     #[expect(clippy::too_many_arguments)]
     fn commits_from(
@@ -551,7 +551,7 @@ impl Repo {
         head: ObjectId,
         hidden: Option<&ObjectId>,
         upstream: Option<ObjectId>,
-        order: Option<&str>,
+        options: LogOptions,
         limit: usize,
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
@@ -559,7 +559,7 @@ impl Repo {
         let unmerged = (!mains.is_empty())
             .then(|| self.reachable(head, &mains))
             .transpose()?;
-        let listed = match order {
+        let listed = match options.order {
             Some(order) => {
                 let mut args = vec![order.to_owned(), head.to_string()];
                 args.extend(hidden.map(|hidden| format!("^{hidden}")));
@@ -1526,7 +1526,14 @@ mod tests {
         let refs = repo.refs()?;
         let subjects = |reference: &str| -> Result<Vec<String>> {
             Ok(repo
-                .ref_commits(&refs, reference, None, None, 300, &["main".to_owned()])?
+                .ref_commits(
+                    &refs,
+                    reference,
+                    None,
+                    LogOptions::default(),
+                    300,
+                    &["main".to_owned()],
+                )?
                 .into_iter()
                 .map(|commit| format!("{} {:?}", commit.subject, commit.status))
                 .collect())
@@ -1540,7 +1547,14 @@ mod tests {
 
         let unmerged = |reference, hidden| -> Result<Vec<String>> {
             Ok(repo
-                .ref_commits(&refs, reference, Some(hidden), None, 300, &[])?
+                .ref_commits(
+                    &refs,
+                    reference,
+                    Some(hidden),
+                    LogOptions::default(),
+                    300,
+                    &[],
+                )?
                 .into_iter()
                 .map(|commit| commit.subject)
                 .collect())
@@ -1582,7 +1596,14 @@ mod tests {
                 "{init_args:?}"
             );
             assert_eq!(
-                repo.ref_commits(&refs, "refs/heads/main", None, None, 300, &[])?,
+                repo.ref_commits(
+                    &refs,
+                    "refs/heads/main",
+                    None,
+                    LogOptions::default(),
+                    300,
+                    &[]
+                )?,
                 []
             );
         }

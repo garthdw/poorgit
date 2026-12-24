@@ -3299,7 +3299,10 @@ mod tests {
                 },
                 limit: Some(300),
                 reload,
-                result: Ok(GraphedCommits::diverged(commits(remote), commits(local))),
+                result: Ok(GraphedCommits::diverged(
+                    commits(remote).into(),
+                    commits(local).into(),
+                )),
             }))
         };
         let selected = |app: &App| {

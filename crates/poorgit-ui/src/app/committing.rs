@@ -581,10 +581,7 @@ impl App {
     }
 
     pub(super) fn commit_rules(&self) -> CommitRules<'_> {
-        CommitRules {
-            commits: &self.commits.listed.items,
-            operation: self.operation,
-        }
+        CommitRules::new(&self.commits.listed.items, self.operation)
     }
 
     pub(super) fn head_commit(&self) -> Option<String> {

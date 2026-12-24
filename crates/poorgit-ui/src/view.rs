@@ -3882,10 +3882,7 @@ mod tests {
                         diverged_from: Some("refs/remotes/origin/topic".into()),
                     },
                     reload: false,
-                    result: Ok(GraphedCommits::diverged(
-                        history(remote).commits,
-                        history(local).commits,
-                    )),
+                    result: Ok(GraphedCommits::diverged(history(remote), history(local))),
                 }));
                 let area = app.areas().panel(Panel::Branches);
                 Ok(screen(app)[usize::from(area.y)..][..6]
