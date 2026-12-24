@@ -88,7 +88,7 @@ There is no choice of the changes since each file was viewed. GitHub says that a
 - **Leaving a stack:** the commits of the pull requests below aren't on the base branch, so nothing tells them from the pull request's own. If they are gone from it, the diff shows them as removed.
 - **A force push:** the earlier head is fetched by hash if it is missing.
 - **New commits:** where the changes start is found again.
-- **Deleted lines:** GitHub numbers them as in the merge base, which they needn't be in this diff. `Review::threads_on` leaves threads on them out, and `Review::check_place` refuses comments on them.
+- **Deleted lines:** GitHub numbers them as in the merge base, which they needn't be in this diff. `Review::threads_on` leaves threads on them out, `<enter>` in the comments tab doesn't go to them, and `Review::place_of` refuses comments on them.
 
 ## Reviewing
 

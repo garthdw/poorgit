@@ -464,8 +464,13 @@ impl Review {
         let threads = threads.filter(|threads| threads.head == self.pull_request.head);
         let threads = threads.into_iter().flat_map(|threads| &threads.threads);
         threads
-            .filter(|thread| self.is_whole_diff(source) || !is_on_old_lines(&thread.place))
+            .filter(|thread| self.numbers_lines_of(source, thread))
             .collect()
+    }
+
+    /// Whether the line numbers of `thread` are those of the diff `source` of this pull request.
+    pub fn numbers_lines_of(&self, source: &Source, thread: &Thread) -> bool {
+        self.is_whole_diff(source) || !is_on_old_lines(&thread.place)
     }
 
     /// Whether `source` is all that the pull request changes, or all it changes in some files.
@@ -494,7 +499,8 @@ impl Review {
     }
 
     /// The lines of `shown` that thread `id` is on, and its comments for an agent to address, after
-    /// the user's own `text`. One whose lines have changed, or aren't read yet, stands for its file.
+    /// the user's own `text`. One whose lines have changed, or aren't in the diff or read yet, stands
+    /// for its file.
     #[cfg(feature = "agents")]
     pub fn thread_for_agent(
         &self,
@@ -506,7 +512,9 @@ impl Review {
             return Err("The diff shown isn't the pull request's".into());
         }
         let thread = self.thread(id)?;
-        let lines = rows_of(thread, shown.lines()).and_then(|rows| shown.lines().get(rows));
+        let lines = Some(thread)
+            .filter(|thread| self.numbers_lines_of(&shown.request.source, thread))
+            .and_then(|thread| shown.lines().get(rows_of(thread, shown.lines())?));
         let lines = lines.map(|lines| FileLines::of(lines.iter().flatten()));
         let lines = lines.unwrap_or_else(|| {
             vec![FileLines {
@@ -863,18 +871,38 @@ mod tests {
         Ok(())
     }
 
+    /// The diff of only some of the pull request's changes.
+    fn partial_rendering() -> ShownDiff {
+        let source = Source::CommitRange {
+            first: "base".into(),
+            parent: Some("seen".into()),
+            last: "head".into(),
+        };
+        rendering(source, None)
+    }
+
+    #[cfg(feature = "agents")]
+    #[test]
+    fn gives_an_agent_no_other_lines_for_a_thread_on_deleted_ones() -> Result<(), String> {
+        let mut review = review();
+        fetch(&mut review);
+        let on = |id: &str, shown: &ShownDiff| {
+            let (lines, _) = review.thread_for_agent(id, shown, "Fix")?;
+            let lines = lines.iter().map(FileLines::describe);
+            Ok::<_, String>(lines.collect::<Vec<_>>())
+        };
+        let on_lines = on("deleted", &review_rendering())?;
+        assert_ne!(on_lines, [""]);
+        assert_eq!(on("deleted", &partial_rendering())?, [""], "its file");
+        assert_eq!(on("added", &partial_rendering())?, ["line 2"]);
+        Ok(())
+    }
+
     #[test]
     fn keeps_deleted_lines_out_of_comments_on_only_some_changes() -> Result<(), String> {
         let mut review = review();
         fetch(&mut review);
-        let some = rendering(
-            Source::CommitRange {
-                first: "base".into(),
-                parent: Some("seen".into()),
-                last: "head".into(),
-            },
-            None,
-        );
+        let some = partial_rendering();
         let threads = review.thread_rows(&some).into_iter();
         assert_eq!(threads.map(|(id, _)| id).collect::<Vec<_>>(), ["added"]);
         let refused = Err("Show all changes to comment on deleted lines".into());

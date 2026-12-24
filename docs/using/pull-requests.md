@@ -163,7 +163,7 @@ The **Comments** tab lists everything said on the pull request: first the genera
 |-----|--------|
 | `j`, `k` | Select the next or previous comment. |
 | `J`, `K` | Scroll. |
-| `<enter>` | Go to the comment's lines in the diff, unless they have changed since. |
+| `<enter>` | Go to the comment's lines in the diff, unless they have changed since. For one on deleted lines, show all changes first. |
 | `t` | Reply to a comment on lines. |
 | `d` | Delete your pending comment. |
 

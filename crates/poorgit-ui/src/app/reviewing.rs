@@ -518,11 +518,14 @@ impl App {
         };
         // Until its commits are fetched, the pane shows nothing or the diff of another.
         let shown = self.main.shown.as_ref();
-        let shown = shown.filter(|shown| self.under_review(&shown.diff.request.source).is_some());
-        let Some(shown) = shown else {
+        let review = shown.and_then(|shown| self.under_review(&shown.diff.request.source));
+        let (Some(shown), Some(review)) = (shown, review) else {
             self.reviews.going_to = Some(thread);
             return vec![];
         };
+        if !review.numbers_lines_of(&shown.diff.request.source, &thread) {
+            return self.refuse("Show all changes to see comments on deleted lines");
+        }
         if reviews::rows_of(&thread, &shown.diff_lines()).is_some() {
             self.reviews.show_tab(reviews::Tab::Diff);
             return self.select_thread(&thread);
@@ -1823,6 +1826,32 @@ mod tests {
         key(&mut app, "W");
         key(&mut app, "a");
         assert_eq!(pending_request(&app).source, review_source(7));
+    }
+
+    #[test]
+    fn goes_to_no_other_lines_for_a_comment_on_deleted_ones() {
+        use poorgit_hosting::pull_request::DiffLine::Old;
+        let mut app = app_offering_changes();
+        key(&mut app, "1");
+        start_found(&mut app, "second", Ok("seen"));
+        review_diff_rendered(&mut app, &["file1"]);
+        let mut deleted = thread(1, ThreadState::Open, "deleted");
+        deleted.place.lines = Some((Old(1), Old(1)));
+        let added = thread(1, ThreadState::Open, "added");
+        threads_loaded(&mut app, 7, "head7", vec![deleted, added]);
+        key(&mut app, "<esc>");
+        key(&mut app, "0");
+        key(&mut app, "[");
+        assert_eq!(app.review_tab(), Some(reviews::Tab::Comments));
+        assert_eq!(key(&mut app, "<enter>"), []);
+        assert_eq!(
+            app.notice.take().as_deref(),
+            Some("Show all changes to see comments on deleted lines")
+        );
+        assert_eq!(app.review_tab(), Some(reviews::Tab::Comments));
+        key(&mut app, "j");
+        key(&mut app, "<enter>");
+        assert_eq!(app.review_tab(), Some(reviews::Tab::Diff));
     }
 
     #[test]
