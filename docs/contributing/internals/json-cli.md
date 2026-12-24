@@ -30,7 +30,7 @@ Messages are JSON-RPC 2.0, one on each line. The types are in `apps/poorgit-json
 
 ## The extension
 
-`extensions/vscode` lists the pull requests in the Source Control view. A file opens as a read-only document of the diff's rows, with their colours as decorations and the threads as VS Code's comments. The conversation opens as Markdown, with the threads that are no longer on the diff.
+`extensions/vscode` lists the pull requests in a view of its own, under a pull request icon in the activity bar. A file opens as a read-only document of the diff's rows, with their colours as decorations and the threads as VS Code's comments. The conversation opens as Markdown, with the threads that are no longer on the diff.
 
 It serves the first folder of a workspace, and does nothing in one that isn't trusted, as a repository's configuration can run commands. An extension can't tell how wide an editor is, so `poorgit.diffColumns` sets how wide diffs are laid out.
 

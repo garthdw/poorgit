@@ -29,11 +29,20 @@
     "virtualWorkspaces": false
   },
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "poorgit",
+          "title": "poorgit",
+          "icon": "$(git-pull-request)"
+        }
+      ]
+    },
     "views": {
-      "scm": [
+      "poorgit": [
         {
           "id": "poorgit.pullRequests",
-          "name": "Pull Requests (poorgit)",
+          "name": "Pull Requests",
           "icon": "$(git-pull-request)"
         }
       ]
