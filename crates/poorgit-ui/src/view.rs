@@ -2874,31 +2874,30 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
         ),
         app.theme.inactive_border,
     ));
-    if let Some(checks) = pull_request.checks {
-        let (icon, words, color) = branches::checks_presentation(checks, &app.theme.palette);
-        by.push(Span::styled(" · ", app.theme.inactive_border));
-        by.push(Span::styled(
-            format!("{icon} {words}"),
-            Style::new().fg(color),
-        ));
-    }
     let palette = &app.theme.palette;
-    for (holds, label, color) in [
-        (selected.conflicts == Some(true), "Conflicts", palette.red),
-        (selected.auto_merge, "Auto-merge", palette.magenta),
-    ] {
-        if holds {
-            by.push(Span::styled(" · ", app.theme.inactive_border));
-            by.push(Span::styled(label, Style::new().fg(color)));
+    let checks = pull_request.checks.map(|checks| {
+        let (icon, words, color) = branches::checks_presentation(checks, palette);
+        (format!("{icon} {words}"), color)
+    });
+    let conflicts = (selected.conflicts == Some(true)).then(|| ("Conflicts".into(), palette.red));
+    let auto_merge = (selected.auto_merge).then(|| ("Auto-merge".into(), palette.magenta));
+    let mut status = Vec::new();
+    for (label, color) in [checks, conflicts, auto_merge].into_iter().flatten() {
+        if !status.is_empty() {
+            status.push(Span::styled(" · ", app.theme.inactive_border));
         }
+        status.push(Span::styled(label, Style::new().fg(color)));
     }
+    let status = (!status.is_empty()).then(|| Line::from(status).into());
     let mut body = markdown::rows(&selected.body, width, app.look());
     if body.is_empty() {
         body.push(Line::styled("No description", app.theme.inactive_border).into());
     }
     title
         .into_iter()
-        .chain([Line::from(by).into(), TextRow::default()])
+        .chain([Line::from(by).into()])
+        .chain(status)
+        .chain([TextRow::default()])
         .chain(body)
         .collect()
 }
@@ -3890,10 +3889,9 @@ mod tests {
                 ..reviewable()?
             };
             let rows = description_rows(&app, &selected, 100);
-            let expected = format!("{expected} · ✓");
             assert!(
                 rows.iter()
-                    .any(|row| row.line.to_string().contains(&expected)),
+                    .any(|row| row.line.to_string().ends_with(expected)),
                 "{expected}"
             );
         }
@@ -3910,7 +3908,7 @@ mod tests {
         assert!(
             shown
                 .iter()
-                .any(|row| row.contains("topic → main · ✓ Passing · Conflicts · Auto-merge")),
+                .any(|row| row.contains(" ✓ Passing · Conflicts · Auto-merge")),
             "{shown:#?}"
         );
         Ok(())
@@ -3932,10 +3930,11 @@ mod tests {
             "{rows:?}"
         );
         assert_eq!(
-            rows[1..5],
+            rows[1..6],
             [
                 "Add feature",
-                "contributor · topic → main · ✓ Passing",
+                "contributor · topic → main",
+                "✓ Passing",
                 "",
                 "Adds it."
             ]
@@ -3977,7 +3976,7 @@ mod tests {
             })]
         );
         assert_eq!(pictures(app.update(nothing())), []);
-        assert!(screen(&app, 120, 40)?[6].contains("[image: A cat]"));
+        assert!(screen(&app, 120, 40)?[7].contains("[image: A cat]"));
 
         let effects = app.update(Message::Core(Event::ImageLoaded {
             url: url.into(),
