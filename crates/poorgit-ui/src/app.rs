@@ -27,7 +27,7 @@ use poorgit_core::{
 pub use poorgit_core::{CommentOn, DiffRequest, Source};
 use poorgit_core::{CommitRules, rules, wording};
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
-use poorgit_diff::{ChangeLine, CustomPatch, FileInPatch, FileLines};
+use poorgit_diff::{CustomPatch, FileLines, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
@@ -726,7 +726,7 @@ fn deletion_items(deletion: &BranchDeletion) -> Vec<Item> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchToggle {
     pub source: PatchSource,
-    pub files: Vec<PatchFile>,
+    pub files: Vec<ToggledFile>,
 }
 
 /// The commit a custom patch is built from, and whether the patch can be moved out of it.
@@ -734,13 +734,6 @@ pub struct PatchToggle {
 pub struct PatchSource {
     pub commit: String,
     pub can_rebase: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PatchFile {
-    pub path: String,
-    /// The lines, or `None` for the whole file.
-    pub lines: Option<Vec<ChangeLine>>,
 }
 
 /// lazygit's title of `operation`'s options menu, and the options bar's name for the key that opens
@@ -4127,7 +4120,9 @@ impl App {
                 self.branch_commits = None;
                 return self.show_selected_diff();
             }
-            Action::Stash(kind) if !self.has_changes_to_stash(kind) => {
+            Action::Stash(kind)
+                if !self.nested().has_changes_to_stash(kind, self.files.files()) =>
+            {
                 return self.refuse("You have no files to stash");
             }
             Action::Stash(kind) => {
@@ -4297,7 +4292,7 @@ impl App {
             },
             files: files
                 .into_iter()
-                .map(|file| PatchFile {
+                .map(|file| ToggledFile {
                     path: file.path.to_string(),
                     lines: None,
                 })
@@ -6649,9 +6644,9 @@ impl App {
         if pane.selects_unread() {
             return self.refuse(STILL_READING);
         }
-        let files: Vec<PatchFile> = FileLines::of_changes(shown.selected_lines(selection))
+        let files: Vec<ToggledFile> = FileLines::of_changes(shown.selected_lines(selection))
             .into_iter()
-            .map(|file| PatchFile {
+            .map(|file| ToggledFile {
                 path: file.path,
                 lines: Some(file.changes),
             })
@@ -6682,23 +6677,7 @@ impl App {
         let patch = self.patch.get_or_insert_with(|| {
             CustomPatch::new(toggle.source.commit.clone(), toggle.source.can_rebase)
         });
-        let is_in = |file: &PatchFile| match &file.lines {
-            None => patch.file_status(&file.path) == FileInPatch::Whole,
-            Some(lines) => lines
-                .first()
-                .is_some_and(|&line| patch.includes(&file.path, line)),
-        };
-        // Lines go by the first of them, as lazygit's selection does.
-        let include = match toggle.files.first() {
-            Some(first) if first.lines.is_some() => !is_in(first),
-            _ => !toggle.files.iter().all(is_in),
-        };
-        for file in &toggle.files {
-            match &file.lines {
-                None => patch.set_file(&file.path, include),
-                Some(lines) => patch.set_lines(&file.path, lines, include),
-            }
-        }
+        patch.toggle(&toggle.files);
         if patch.is_empty() {
             self.patch = None;
         }
@@ -6803,14 +6782,7 @@ impl App {
                 return vec![Effect::Core(Command::BuildPatch(patch.clone()))];
             }
             PatchAction::Apply { reverse } => {
-                let stage: Vec<String> = self
-                    .files
-                    .files()
-                    .iter()
-                    .filter(|file| file.has_unstaged_changes())
-                    .map(|file| file.path.to_string())
-                    .filter(|path| patch.files().any(|patched| patched == path))
-                    .collect();
+                let stage = choices::files_to_stage_for(patch, self.files.files());
                 if !stage.is_empty() && !confirmed {
                     self.confirm(
                         "Must stage files",
@@ -6844,7 +6816,10 @@ impl App {
                 PatchOp::MoveTo(hash)
             }
             PatchAction::IntoIndex => {
-                if self.has_changes_to_stash(StashKind::Tracked) && !confirmed {
+                let has_changes = self
+                    .nested()
+                    .has_changes_to_stash(StashKind::Tracked, self.files.files());
+                if has_changes && !confirmed {
                     self.confirm(
                         "Must stash",
                         "Pulling a patch out into the index requires stashing and unstashing \
@@ -7306,15 +7281,6 @@ impl App {
         } else {
             self.open(popup);
         }
-    }
-
-    /// Whether git would stash anything, as lazygit's `IsWorkingTreeDirtyExceptSubmodules`, going by
-    /// the last refresh.
-    fn has_changes_to_stash(&self, kind: StashKind) -> bool {
-        let takes_untracked = matches!(kind, StashKind::IncludeUntracked | StashKind::Snapshot);
-        let nested = self.nested();
-        let mut files = self.files.files().iter();
-        files.any(|file| (takes_untracked || !file.is_untracked()) && !nested.is_submodule(file))
     }
 
     fn nested(&self) -> Nested<'_> {
@@ -11605,6 +11571,7 @@ fn agent_item(agent: Agent, section: &'static str, comment: AgentComment) -> Men
 pub mod tests {
     use poorgit_agents::Place;
     use poorgit_core::{CountedDiff, MoveTo, PaneFile};
+    use poorgit_diff::{ChangeLine, FileInPatch};
     use poorgit_git::{
         Credential, Discards, FastForwardPreference, MergeVariant, TodoTarget, UpstreamStatus,
     };

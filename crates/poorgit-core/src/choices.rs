@@ -6,10 +6,11 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Branch, Discards, FastForwardPreference, File, MergeVariant, NewUpstream, Operation,
-    PushTarget, RemoteTip, Resolution, Submodule, UpstreamStatus, Worktree,
+    PushTarget, RemoteTip, Resolution, StashKind, Submodule, UpstreamStatus, Worktree,
 };
 
 use crate::{BranchDeletion, BranchOp, DiscardOp, LeftWorktrees, MergePlan, RebaseOp};
@@ -323,6 +324,24 @@ impl<'snapshot> Nested<'snapshot> {
             .cloned()
             .collect()
     }
+
+    /// Whether stashing what `kind` takes of the changes to `files` would stash anything, as
+    /// lazygit's `IsWorkingTreeDirtyExceptSubmodules`.
+    pub fn has_changes_to_stash(&self, kind: StashKind, files: &[File]) -> bool {
+        let takes_untracked = matches!(kind, StashKind::IncludeUntracked | StashKind::Snapshot);
+        files
+            .iter()
+            .any(|file| (takes_untracked || !file.is_untracked()) && !self.is_submodule(file))
+    }
+}
+
+/// The paths of those of `files` to stage before `patch` can be applied to the index.
+pub fn files_to_stage_for(patch: &CustomPatch, files: &[File]) -> Vec<String> {
+    let unstaged = files.iter().filter(|file| file.has_unstaged_changes());
+    unstaged
+        .map(|file| file.path.to_string())
+        .filter(|path| patch.files().any(|patched| patched == path))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -754,6 +773,41 @@ mod tests {
             ),
         };
         assert_eq!(local_deletion(&[&busy], upstreams(), &worktrees), expected);
+    }
+
+    #[test]
+    fn has_changes_to_stash_outside_submodules() {
+        let submodules = [Submodule {
+            name: "sub".into(),
+            path: "/repo/sub".into(),
+        }];
+        let worktrees = [Worktree {
+            current: true,
+            ..worktree("main", "/repo")
+        }];
+        let nested = Nested {
+            submodules: &submodules,
+            worktrees: &worktrees,
+        };
+        let stashes = |kind, files: &[File]| nested.has_changes_to_stash(kind, files);
+        assert!(stashes(StashKind::Tracked, &[file(b" M", "a")]));
+        assert!(!stashes(StashKind::Tracked, &[file(b" M", "sub")]));
+        assert!(!stashes(StashKind::Tracked, &[file(b"??", "a")]));
+        assert!(stashes(StashKind::IncludeUntracked, &[file(b"??", "a")]));
+    }
+
+    #[test]
+    fn stages_the_unstaged_files_that_a_patch_changes() {
+        let mut patch = CustomPatch::new("c0".into(), true);
+        for path in ["staged", "unstaged", "unchanged"] {
+            patch.set_file(path, true);
+        }
+        let files = [
+            file(b"M ", "staged"),
+            file(b"MM", "unstaged"),
+            file(b" M", "elsewhere"),
+        ];
+        assert_eq!(files_to_stage_for(&patch, &files), ["unstaged"]);
     }
 
     #[test]
