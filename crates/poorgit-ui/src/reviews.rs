@@ -97,8 +97,6 @@ impl Files {
 #[derive(Debug)]
 struct Known {
     review: Review,
-    /// Where its diff starts, once that is fetched, or why that can't be found.
-    merge_base: Option<Result<String, String>>,
     /// What `Reviews::asked` was as its threads were asked for last, once they are loaded: they are
     /// out of date once it has moved on.
     threads_asked: Option<u64>,
@@ -110,7 +108,6 @@ impl Known {
     fn new(review: Review) -> Self {
         Self {
             review,
-            merge_base: None,
             threads_asked: None,
             threads_error: None,
         }
@@ -211,7 +208,7 @@ impl Reviews {
     pub fn loaded(&mut self, loaded: Option<Loaded>, height: usize) -> bool {
         let asked_since = self.loading.take().is_some_and(|asked| asked != self.asked);
         for known in self.known.values_mut() {
-            known.merge_base.take_if(|merge_base| merge_base.is_err());
+            known.review.retry_commits();
         }
         if let Some(loaded) = loaded {
             let mut before = std::mem::take(&mut self.known);
@@ -220,11 +217,7 @@ impl Reviews {
                 let (pull_request, remote) = (pull_request.clone(), loaded.remote.clone());
                 let known = match before.remove(&id) {
                     Some(mut known) => {
-                        let commits = known.review.commits.clone();
                         known.review.reopen(pull_request, remote);
-                        known
-                            .merge_base
-                            .take_if(|_| known.review.commits != commits);
                         known
                     }
                     None => Known::new(Review::new(pull_request, remote)),
@@ -266,25 +259,13 @@ impl Reviews {
         Some(&mut self.known.get_mut(id)?.review)
     }
 
-    /// Where the selected pull request's diff starts, or why that can't be found: none until it
-    /// is fetched.
-    pub fn selected_merge_base(&self) -> Option<&Result<String, String>> {
-        self.selected_known()?.merge_base.as_ref()
-    }
-
-    /// The commits that the selected pull request's diff is from and to, once they are fetched.
-    pub fn selected_range(&self) -> Option<(String, String)> {
-        let known = self.selected_known()?;
-        let from = known.merge_base.as_ref()?.as_ref().ok()?;
-        Some((from.clone(), known.review.commits.head.clone()))
-    }
-
     /// The commits to fetch now, if the selected pull request's haven't been.
     pub fn start_fetching(&mut self) -> Option<Commits> {
-        if self.fetching.is_some() || self.selected_merge_base().is_some() {
+        if self.fetching.is_some() {
             return None;
         }
-        self.fetching = self.review().map(|review| review.commits.clone());
+        let review = self.review().filter(|review| review.wants_commits())?;
+        self.fetching = Some(review.commits.clone());
         self.fetching.clone()
     }
 
@@ -415,17 +396,14 @@ impl Reviews {
     /// Asks for the files of the pull request whose files are open, if those listed are of other
     /// commits.
     pub fn list_files(&mut self) -> Option<Command> {
-        let merge_base = self.selected_merge_base()?.as_ref().ok()?.clone();
         let (files, review) = self.files_in_review()?;
         let commits = Some(&review.commits);
         if review.listed.as_ref() == commits || files.listing.as_ref() == commits {
             return None;
         }
+        let load = review.load_files()?;
         files.listing = commits.cloned();
-        Some(Command::LoadReviewFiles {
-            commits: review.commits.clone(),
-            merge_base,
-        })
+        Some(load)
     }
 
     /// Takes the files listed between `commits`, or closes them if they couldn't be, unless others
@@ -464,9 +442,7 @@ impl Reviews {
     pub fn fetched(&mut self, commits: Commits, merge_base: Result<String, String>) {
         self.fetching = None;
         for known in self.known.values_mut() {
-            if known.review.commits == commits {
-                known.merge_base = Some(merge_base.clone());
-            }
+            known.review.fetched(&commits, merge_base.clone());
         }
     }
 }

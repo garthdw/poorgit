@@ -1483,17 +1483,16 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             commits,
             merge_base,
         } => {
-            let review = guard.review.as_ref().filter(|it| it.commits == commits);
-            let Some(review) = review else {
+            let Some(review) = &mut guard.review else {
                 return Answer::default();
             };
+            if !review.fetched(&commits, merge_base.clone()) {
+                return Answer::default();
+            }
             match merge_base {
                 Ok(merge_base) => {
                     let id = review.pull_request.id.clone();
-                    let load = Command::LoadReviewFiles {
-                        commits: commits.clone(),
-                        merge_base: merge_base.clone(),
-                    };
+                    let load = review.load_files();
                     // Kept for the files, which come without it.
                     let files = CommitChanges {
                         parent: Some(merge_base.clone()),
@@ -1511,7 +1510,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                             head: commits.head,
                             merge_base,
                         }),
-                        commands: [Some(load), order].into_iter().flatten().collect(),
+                        commands: [load, order].into_iter().flatten().collect(),
                     }
                 }
                 Err(error) => failed(error),
