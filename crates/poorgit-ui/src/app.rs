@@ -1,6 +1,7 @@
 mod branching;
 mod changes;
 mod committing;
+mod files;
 mod keys;
 mod mouse;
 mod patching;
@@ -17,13 +18,12 @@ use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, ScreenMode, SplitDiff,
 };
-use poorgit_core::choices::{self, DiscardChoices, Nested, UnmarkedConflict};
+use poorgit_core::choices;
 use poorgit_core::pull_requests::{PullRequestInto, PullRequests};
 use poorgit_core::{
-    Agents, BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, ConflictPicker,
-    CountedLines, DiffRange, DiscardOp, EntityStaging, Event, FileVersion, OfDiff, Pick, RemoteOp,
-    SelectedLines, Snapshot, Source, StashOp, SyncOp, Unfinished, WantedOrder, stash_label,
-    wording,
+    Agents, BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines,
+    DiffRange, DiscardOp, EntityStaging, Event, FileVersion, OfDiff, RemoteOp, SelectedLines,
+    Snapshot, Source, SyncOp, Unfinished, stash_label, wording,
 };
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{CustomPatch, FileLines, ToggledFile};
@@ -31,9 +31,9 @@ use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Branch, Commit as GitCommit, DiffSide, DiscardLoss, File, Head, LineCounts, MergeStrategy,
-    NewUpstream, Operation, OperationStep, ReflogEntry, Remote, RemoteBranch, Reset, ResetMode,
-    Resolution, StashKind, Submodule, Tag, Worktree, short_hash,
+    Branch, Commit as GitCommit, DiffSide, File, Head, LineCounts, NewUpstream, Operation,
+    OperationStep, ReflogEntry, Remote, RemoteBranch, StashKind, Submodule, Tag, Worktree,
+    short_hash,
 };
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request::{MergeOffer, ReviewRequest, Reviewable};
@@ -49,7 +49,7 @@ use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::icons::Icons;
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel, Size};
-use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view};
+use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree};
 use crate::markdown::Look;
 use crate::merge_conflicts::MergeView;
 use crate::pane::{DiffPane, PaneId, Rendering};
@@ -65,10 +65,8 @@ use crate::text::shorten;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::{Config, diffstat, view};
-use changes::{
-    Syncing, commit_status, discard_status, in_footer, stash_status, tag_status, undo_status,
-};
-use committing::{CommitDrag, is_conflicts_menu, menu_key};
+use changes::{Syncing, commit_status, in_footer, tag_status, undo_status};
+use committing::CommitDrag;
 use mouse::PaneDrag;
 use patching::FilesFor;
 
@@ -1741,85 +1739,6 @@ impl App {
         effects
     }
 
-    fn staged(&mut self, result: Result<Vec<String>, String>) -> Vec<Effect> {
-        match result {
-            Ok(warnings) if !warnings.is_empty() => {
-                return vec![self.toast(warnings.join("; "), status::Kind::Toast)];
-            }
-            Ok(_) => {}
-            Err(error) => {
-                self.notice = Some(error);
-                self.carry_on = None;
-            }
-        }
-        vec![]
-    }
-
-    fn discarded(
-        &mut self,
-        op: DiscardOp,
-        result: Result<Vec<DiscardLoss>, String>,
-    ) -> Vec<Effect> {
-        self.stop_status(discard_status(&op));
-        match result {
-            Ok(losses) if losses.is_empty() => {
-                if let DiscardOp::Files { files, .. } = &op {
-                    let nodes = self.selected_nodes();
-                    let selected = nodes.iter().flat_map(|node| node.files());
-                    if selected
-                        .map(|file| &file.path)
-                        .eq(files.iter().map(|file| &file.path))
-                    {
-                        self.files_list.collapse_to_top();
-                    }
-                }
-                // As lazygit's `ResetToRef`.
-                if let DiscardOp::Reset(Reset::To { to, .. }) = &op
-                    && to != "HEAD"
-                {
-                    self.commits.listed.list = ListState::default();
-                    self.reflog.list = ListState::default();
-                }
-            }
-            Ok(losses) => {
-                self.confirm_losing(Confirmed::Discard {
-                    op,
-                    accepted: losses,
-                });
-                return vec![];
-            }
-            Err(error) => {
-                self.carry_on = None;
-                self.alert(error);
-            }
-        }
-        vec![]
-    }
-
-    fn stash_done(&mut self, op: StashOp, result: Result<Vec<DiscardLoss>, String>) -> Vec<Effect> {
-        self.statuses.stop(stash_status(&op));
-        match result {
-            Ok(accepted) if !accepted.is_empty() => {
-                self.confirm_losing(Confirmed::Stash { op, accepted });
-                return vec![];
-            }
-            Ok(_) => match op {
-                StashOp::Apply(_) | StashOp::Pop(_)
-                    if self.config.gui.switch_to_files_after_stash_apply =>
-                {
-                    return self.focus_side_panel(Panel::Files);
-                }
-                // The entry renamed is stored again as the newest.
-                StashOp::Rename { .. } => self.stash.list = ListState::default(),
-                _ => {}
-            },
-            Err(error) => {
-                self.alert(error);
-            }
-        }
-        vec![]
-    }
-
     fn rendered(
         &mut self,
         pane: PaneId,
@@ -2806,307 +2725,10 @@ impl App {
         effects
     }
 
-    fn act_on_stash(&mut self, action: Action) -> Vec<Effect> {
-        let (Some(index), Some(StashEntry(entry))) =
-            (self.stash.selected_index(), self.stash.selected())
-        else {
-            return vec![];
-        };
-        let hash = entry.hash.clone();
-        let (title, prompt, op) = match action {
-            Action::StashApply if self.config.gui.skip_stash_warning => {
-                return self.change_stash(StashOp::Apply(hash));
-            }
-            Action::StashApply => (
-                "Stash apply",
-                "Are you sure you want to apply this stash entry?",
-                StashOp::Apply(hash),
-            ),
-            Action::StashPop => (
-                "Stash pop",
-                "Are you sure you want to pop this stash entry?",
-                StashOp::Pop(hash),
-            ),
-            Action::StashDrop => (
-                "Stash drop",
-                "Are you sure you want to drop the selected stash entry(ies)?",
-                StashOp::Drop(hash),
-            ),
-            _ => {
-                self.ask(
-                    format!("Rename stash: refs/stash@{{{index}}}"),
-                    entry.message.clone(),
-                    Prompted::RenameStash { hash },
-                );
-                return vec![];
-            }
-        };
-        self.confirm(
-            title,
-            prompt,
-            Confirmed::Stash {
-                op,
-                accepted: Vec::new(),
-            },
-        );
-        vec![]
-    }
-
     /// Says why the action can't be done.
     fn refuse(&mut self, why: impl Into<String>) -> Vec<Effect> {
         self.notice = Some(why.into());
         vec![]
-    }
-
-    /// The merge conflicts view, while the main pane shows it in place of the files' diff.
-    pub fn shown_merge(&self) -> Option<&MergeView> {
-        self.merge.as_ref().filter(|_| self.diffs_files())
-    }
-
-    /// Shows the conflicts read from `path`, if it is still selected, or its diff once it has
-    /// none left.
-    fn conflicts_loaded(&mut self, path: String, result: Result<String, String>) -> Vec<Effect> {
-        let marker_size = self
-            .selected_node()
-            .and_then(|node| node.file.as_ref())
-            .filter(|file| file.path == path.as_bytes() && file.has_inline_merge_conflicts())
-            .map(|file| file.conflict_marker_size);
-        let (content, marker_size) = match (result, marker_size) {
-            (Ok(content), Some(marker_size)) if self.diffs_files() => (content, marker_size),
-            (Ok(_), _) => return vec![],
-            (Err(error), _) => return self.refuse(&error),
-        };
-        match &mut self.merge {
-            Some(merge) if merge.picker.path == path => merge.picker.reload(content),
-            _ => {
-                let picker = ConflictPicker::new(path.clone(), content, marker_size);
-                self.merge = Some(MergeView::new(picker));
-            }
-        }
-        if (self.merge.as_ref()).is_some_and(|merge| merge.picker.has_conflicts()) {
-            self.unmarked = None;
-            let page = self.page(PaneId::Main);
-            if let Some(merge) = &mut self.merge {
-                merge.scroll_to_selection(page);
-            }
-            return vec![];
-        }
-        self.merge = None;
-        self.unmarked = Some(path);
-        self.show_selected_diff()
-    }
-
-    /// Does `key` in the merge conflicts view, as lazygit's merge conflicts panel does.
-    fn merge_act(&mut self, key: MergeKey) -> Vec<Effect> {
-        let page = self.page(PaneId::Main);
-        let diffs_files = self.diffs_files();
-        let Some(merge) = self.merge.as_mut().filter(|_| diffs_files) else {
-            return vec![];
-        };
-        let path = merge.picker.path.clone();
-        let written = match key {
-            MergeKey::PickHunk => merge.picker.resolve(merge.picker.pick()),
-            MergeKey::PickBoth => merge.picker.resolve(Pick::Both),
-            MergeKey::Undo => merge.picker.undo(),
-            MergeKey::PrevHunk | MergeKey::NextHunk => {
-                merge.picker.step_hunk(key == MergeKey::NextHunk);
-                merge.scroll_to_selection(page);
-                return vec![];
-            }
-            MergeKey::PrevConflict | MergeKey::NextConflict => {
-                merge.picker.step_conflict(key == MergeKey::NextConflict);
-                merge.scroll_to_selection(page);
-                return vec![];
-            }
-            MergeKey::Edit => {
-                let line = Some(merge.picker.selected_line());
-                return vec![Effect::Edit {
-                    paths: vec![path],
-                    line,
-                    diff: None,
-                }];
-            }
-            MergeKey::OpenFile => return vec![Effect::OpenFile { path, diff: None }],
-            MergeKey::Options => {
-                self.open_merge_options(path);
-                return vec![];
-            }
-        };
-        let Some(content) = written else {
-            return vec![];
-        };
-        merge.scroll_to_selection(page);
-        let resolved = !merge.picker.has_conflicts();
-        let mut effects = self.send_change(Change::WriteFile { path, content });
-        // As lazygit, the last conflict resolved goes back to the files.
-        if resolved {
-            effects.extend(self.leave_main());
-        }
-        effects
-    }
-
-    /// lazygit's merge conflict menu: resolving the file at `path` as a whole.
-    fn open_merge_options(&mut self, path: String) {
-        let merge = |strategy| Chosen::MergeFile(path.clone(), strategy);
-        self.open_menu(
-            "Resolve merge conflicts",
-            vec![
-                ("Use current changes", Some('c'), merge(MergeStrategy::Ours)),
-                (
-                    "Use incoming changes",
-                    Some('i'),
-                    merge(MergeStrategy::Theirs),
-                ),
-                ("Use both", Some('b'), merge(MergeStrategy::Union)),
-                ("Open external merge tool", Some('m'), Chosen::MergeTool),
-            ],
-        );
-    }
-
-    /// The menu for the selected file, if its conflict has no markers to resolve: the sides to
-    /// choose from, or if one deleted or moved it, lazygit's keeping or deleting it, the likelier
-    /// first.
-    fn open_unmarked_menu(&mut self) -> bool {
-        let selects_one = self.view(self.focused) == View::Files
-            && !self.main_focused
-            && !self.files_list.selects_several();
-        let Some(file) = self.selected_conflict().filter(|_| selects_one) else {
-            return false;
-        };
-        let Some(conflict) = self.nested().unmarked_conflict(file) else {
-            return false;
-        };
-        let UnmarkedConflict {
-            resolutions,
-            is_submodule,
-            both_have_it,
-        } = conflict;
-        let resolve = |&resolution: &Resolution| {
-            let (label, key) = match resolution {
-                Resolution::Ours => ("Use current changes", 'c'),
-                Resolution::Theirs => ("Use incoming changes", 'i'),
-                Resolution::Keep if is_submodule => ("Use the commit checked out", 'k'),
-                Resolution::Keep if both_have_it => ("Keep file as it is", 'k'),
-                Resolution::Keep => ("Keep file", 'k'),
-                Resolution::Delete if is_submodule => ("Remove submodule", 'd'),
-                Resolution::Delete => ("Delete file", 'd'),
-            };
-            let path = file.path.clone();
-            (
-                label,
-                Some(key),
-                Chosen::ResolveConflict { path, resolution },
-            )
-        };
-        let merge_tool = ("Open external merge tool", Some('m'), Chosen::MergeTool);
-        let items: Vec<_> = resolutions
-            .iter()
-            .map(resolve)
-            .chain(both_have_it.then_some(merge_tool))
-            .collect();
-        let title = if both_have_it {
-            "Resolve merge conflicts"
-        } else {
-            "Merge conflicts"
-        };
-        self.open_menu(title, items);
-        true
-    }
-
-    /// Tells the user where their uncommitted changes are if git, having stashed them around a
-    /// rebase or the like, stashed them for good as they conflicted. It doesn't fail over that.
-    fn say_what_stayed_stashed(&mut self, snapshot: &Snapshot) {
-        let Some(newest) = snapshot.stash.first() else {
-            return;
-        };
-        let is_known = |StashEntry(known): &StashEntry| known.hash == newest.hash;
-        // Only a later refresh can tell whether it is new.
-        if self.head.is_none()
-            || newest.message != "autostash"
-            || self.stash.items.iter().any(is_known)
-        {
-            return;
-        }
-        let message = if snapshot.files.iter().any(File::has_merge_conflicts) {
-            "Your uncommitted changes conflicted when git put them back. They are also in the \
-             stash, as 'autostash'."
-        } else {
-            "Git couldn't put your uncommitted changes back. They are in the stash, as 'autostash'."
-        };
-        self.alert(message.into());
-    }
-
-    /// Takes in what a refresh says of the conflicts: an offer to continue is withdrawn once
-    /// the operation has moved on or has conflicts again.
-    fn conflicts_refreshed(&mut self, snapshot: &Snapshot) {
-        self.unmarked = None;
-        let had_conflicts = self.has_conflicts();
-        let conflicted = snapshot.files.iter().any(File::has_merge_conflicts);
-        let conflicts_again = conflicted && !had_conflicts;
-        self.popups.close_if(|popup| match popup {
-            Popup::Confirm {
-                then:
-                    Confirmed::ContinueAfterConflicts(operation)
-                    | Confirmed::StageAndContinue { operation, .. },
-                ..
-            } => conflicts_again || snapshot.operation != Some(*operation),
-            _ => false,
-        });
-        if had_conflicts && !conflicted {
-            self.popups.forget_waiting(is_conflicts_menu);
-        }
-    }
-
-    /// Whether the last refresh found conflicted files.
-    fn has_conflicts(&self) -> bool {
-        self.files.files().iter().any(File::has_merge_conflicts)
-    }
-
-    /// Those of the focused panel's selected rows that are files.
-    fn selected_files(&self) -> Vec<&File> {
-        let Some((tree, list)) = self.tree(self.view(self.focused)) else {
-            return Vec::new();
-        };
-        let selected = list.selected_range();
-        tree.rows()
-            .into_iter()
-            .take(selected.end() + 1)
-            .skip(*selected.start())
-            .filter_map(|row| row.node.file.as_ref())
-            .collect()
-    }
-
-    /// The diff the focused panel's files are of, unless they are the working tree's own.
-    fn diff_of_files(&self) -> Option<OfDiff> {
-        let commit_files = self
-            .commit_files
-            .as_ref()
-            .filter(|_| self.view(self.focused) == View::CommitFiles)?;
-        Some(self.of_diff(FileVersion::Commit(commit_files.hash.clone())))
-    }
-
-    fn of_diff(&self, version: FileVersion) -> OfDiff {
-        OfDiff {
-            worktree: self
-                .other_worktree_of_diff()
-                .map(|worktree| worktree.path.clone()),
-            version,
-        }
-    }
-
-    /// The other worktree that has the branch whose commit is shown checked out, and so the files
-    /// as the branch has them, as lazygit's `otherWorktreeOfDiff`.
-    fn other_worktree_of_diff(&self) -> Option<&Worktree> {
-        let branch_commits = self
-            .branch_commits
-            .as_ref()
-            .filter(|_| self.focused == Panel::Branches)?;
-        self.branches
-            .items
-            .iter()
-            .find(|branch| branch_commits.of.reference == format!("refs/heads/{}", branch.name))?
-            .other_worktree(&self.worktrees.items)
-            .filter(|worktree| !worktree.missing)
     }
 
     /// The width of the gutter beside a diff of `source`, none if nothing marks its lines.
@@ -3129,105 +2751,6 @@ impl App {
             area.width -= gutter;
         }
         Some(area)
-    }
-
-    fn change_stash(&mut self, op: StashOp) -> Vec<Effect> {
-        self.change_stash_losing(op, Vec::new())
-    }
-
-    /// Does `op`, which asks first if it would lose more than is `accepted`.
-    fn change_stash_losing(&mut self, op: StashOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
-        self.send_change(Change::Stash { op, accepted })
-    }
-
-    /// lazygit's discard menu for the selected files and directories: every change, or only the
-    /// unstaged ones where there are staged ones too, or for a submodule, its uncommitted ones, or
-    /// for a worktree, all of it.
-    fn discard_changes(&mut self) {
-        let nodes = self.selected_nodes();
-        let files: Vec<File> = nodes
-            .iter()
-            .flat_map(|node| node.files())
-            .cloned()
-            .collect();
-        let directories: Vec<BString> = nodes
-            .iter()
-            .filter(|node| !node.is_file())
-            .map(|node| node.path().to_owned())
-            .collect();
-        let (all, unstaged) = match self.nested().discards(files, directories) {
-            DiscardChoices::Submodule { path, reset } => {
-                let label = "Stash uncommitted submodule changes and update";
-                self.open_menu(path, [(label, None, Chosen::Discard(reset))]);
-                return;
-            }
-            DiscardChoices::Worktree(worktree, remove) => {
-                self.open_menu(
-                    format!("Remove worktree '{}'?", worktree.name),
-                    [("Remove worktree", Some('w'), Chosen::Discard(remove))],
-                );
-                return;
-            }
-            DiscardChoices::Files { all, unstaged } => (all, unstaged),
-        };
-        let unstaged = unstaged.map_or_else(|why| Chosen::Refused(why.into()), Chosen::Discard);
-        let confirm = menu_key(&self.config.keybinding.files.confirm_discard);
-        self.open_menu(
-            "Discard changes",
-            [
-                ("Discard all changes", confirm, Chosen::Discard(all)),
-                ("Discard unstaged changes", Some('u'), unstaged),
-            ],
-        );
-    }
-
-    /// lazygit's `createResetMenu`.
-    fn open_reset_options(&mut self) {
-        let to_head = |mode| Reset::To {
-            to: "HEAD".into(),
-            mode,
-            head: self.head_commit(),
-        };
-        let everything = if self.submodules.items.is_empty() {
-            "Nuke working tree"
-        } else {
-            "Nuke working tree (and reset submodules)"
-        };
-        let items = [
-            (everything, 'x', Reset::Everything),
-            ("Discard unstaged changes", 'u', Reset::Unstaged),
-            ("Discard untracked files", 'c', Reset::Untracked),
-            ("Discard staged changes", 'S', Reset::Staged),
-            ("Soft reset", 's', to_head(ResetMode::Soft)),
-            ("Mixed reset", 'm', to_head(ResetMode::Mixed)),
-            ("Hard reset", 'h', to_head(ResetMode::Hard)),
-        ];
-        self.open_menu("Reset", items.map(reset_item));
-    }
-
-    /// Starts `op`, which asks first if it would lose more than is `accepted`.
-    fn discard(&mut self, op: DiscardOp, accepted: Vec<DiscardLoss>) -> Vec<Effect> {
-        if let DiscardOp::Lines { ask, .. } = &op
-            && (!ask || !accepted.is_empty())
-        {
-            self.carry_on_from(None);
-        }
-        self.send_change(Change::Discard { op, accepted })
-    }
-
-    fn nested(&self) -> Nested<'_> {
-        Nested {
-            submodules: &self.submodules.items,
-            worktrees: &self.worktrees.items,
-        }
-    }
-
-    /// The selected file, if it has merge conflicts.
-    fn selected_conflict(&self) -> Option<&File> {
-        self.selected_node()?
-            .file
-            .as_ref()
-            .filter(|file| file.has_merge_conflicts())
     }
 
     /// Focuses `pane` and starts its selection, switching the renderer to
@@ -3325,19 +2848,6 @@ impl App {
         let selection = change(selection, &pane.select_rows());
         pane.once_read = None;
         select(pane, selection, page)
-    }
-
-    /// Stages the files of `nodes`, or unstages them if there is nothing left to stage.
-    fn toggle_staged(&self, nodes: &[&Node]) -> Vec<Effect> {
-        let files: Vec<File> = nodes
-            .iter()
-            .flat_map(|node| node.files())
-            .cloned()
-            .collect();
-        if files.is_empty() {
-            return vec![];
-        }
-        vec![Effect::Core(Command::Change(Change::ToggleStaged(files)))]
     }
 
     /// Stages what the focused pane has selected, or unstages it in the staged pane. Whole units
@@ -3999,12 +3509,6 @@ impl App {
         }
     }
 
-    /// Whether the main pane shows the files panel's selected changes, rather than what the
-    /// commits panel has selected.
-    pub fn diffs_files(&self) -> bool {
-        matches!(self.view(self.focused), View::Status | View::Files)
-    }
-
     /// The list `view` shows, unless it shows a tree.
     fn listed(&self, view: View) -> Option<&dyn List> {
         Some(match view {
@@ -4235,171 +3739,6 @@ impl App {
     fn toast(&mut self, message: String, kind: status::Kind) -> Effect {
         let (id, after) = self.statuses.toast(message, kind);
         Effect::ExpireStatus { id, after }
-    }
-
-    fn commit_tree_options(&self) -> Options {
-        let can_order = self.config.git.file_orderer().is_some();
-        self.commit_layout
-            .options(tree_options(&self.config), can_order)
-    }
-
-    /// What `ToggleTreeView` lays the focused panel's files out as.
-    fn next_layout(&self) -> Option<Layout> {
-        let view = self.view(self.focused);
-        let (tree, _) = self.tree(view)?;
-        let can_order = view != View::Files && self.config.git.file_orderer().is_some();
-        Some(match tree.layout() {
-            Layout::Flat if can_order => Layout::Ordered,
-            layout => layout.toggled(),
-        })
-    }
-
-    fn change_layout(&mut self) -> Vec<Effect> {
-        let Some(layout) = self.next_layout() else {
-            return vec![];
-        };
-        let view = self.view(self.focused);
-        let effects = self.change_tree(|tree| tree.set_layout(layout));
-        if view == View::Files {
-            return effects;
-        }
-        self.commit_layout.choose(layout);
-        let ordering = self.show_in_order(view);
-        effects.into_iter().chain(ordering).collect()
-    }
-
-    /// The commits that the files `view` shows change between.
-    fn range_of(&self, view: View) -> Option<DiffRange> {
-        match view {
-            View::CommitFiles => {
-                let shown = self.commit_files.as_ref()?;
-                Some((shown.parent.clone(), shown.hash.clone()))
-            }
-            View::ReviewFiles => self.reviews.review()?.source()?.range(),
-            _ => None,
-        }
-    }
-
-    /// Shows the diff of what is selected in `view`, with its files in the renderer's order if they
-    /// are laid out by it, which is asked for if it isn't known yet.
-    fn show_in_order(&mut self, view: View) -> Vec<Effect> {
-        let range = self
-            .range_of(view)
-            .filter(|_| self.config.git.file_orderer().is_some());
-        let layout = self.tree(view).map(|(tree, _)| tree.layout());
-        let wanted = range
-            .zip(layout)
-            .and_then(|(range, layout)| self.commit_layout.want_order(layout, &range));
-        let mut ordering = None;
-        match wanted {
-            Some(WantedOrder::Known(paths)) => self.put_in_order(view, paths),
-            Some(WantedOrder::Ask(command)) => ordering = Some(Effect::Core(*command)),
-            None => {}
-        }
-        let shown = self.show_selected_diff();
-        shown.into_iter().chain(ordering).collect()
-    }
-
-    /// Keeps the selected path selected, or the first row until the user has moved from it.
-    fn put_in_order(&mut self, view: View, paths: Vec<BString>) {
-        let panel = match &self.commit_files {
-            Some(commit_files) if view == View::CommitFiles => commit_files.panel,
-            _ => Panel::Branches,
-        };
-        let height = self.panel_height(panel);
-        let is_reading = self.main_focused;
-        let Some((tree, list)) = self.tree_mut(view) else {
-            return;
-        };
-        let is_untouched = !is_reading && list.selected == 0 && list.range.is_none();
-        rebuild_tree_in_view(tree, list, height, |tree| {
-            tree.set_order(paths);
-        });
-        if is_untouched {
-            list.selected = 0;
-            list.scroll_to_selection(tree.rows().len(), height);
-        }
-    }
-
-    fn files_ordered(
-        &mut self,
-        range: DiffRange,
-        paths: Result<Vec<String>, String>,
-    ) -> Vec<Effect> {
-        let paths = match self.commit_layout.ordered(range.clone(), paths) {
-            Ok(paths) => paths,
-            Err(error) => {
-                self.notice = Some(error);
-                return vec![];
-            }
-        };
-        for view in [View::CommitFiles, View::ReviewFiles] {
-            if self.range_of(view).as_ref() == Some(&range) {
-                self.put_in_order(view, paths.clone());
-            }
-        }
-        if self.range_of(self.view(self.focused)).is_some() {
-            self.show_selected_diff()
-        } else {
-            vec![]
-        }
-    }
-
-    /// Changes the focused panel's tree with `change`, keeping the selected path where it is still
-    /// shown, and in view.
-    fn change_tree(&mut self, change: impl FnOnce(&mut FileTree)) -> Vec<Effect> {
-        let height = self.panel_height(self.focused);
-        let Some((tree, list)) = self.tree_mut(self.view(self.focused)) else {
-            return vec![];
-        };
-        rebuild_tree_in_view(tree, list, height, change);
-        self.show_selected_diff()
-    }
-
-    /// The tree of files `view` shows, and its selection.
-    fn tree(&self, view: View) -> Option<(&FileTree, &ListState)> {
-        match view {
-            View::Files => Some((&self.files, &self.files_list)),
-            View::CommitFiles => self
-                .commit_files
-                .as_ref()
-                .map(|commit_files| (&commit_files.files, &commit_files.list)),
-            View::ReviewFiles => self.reviews.files().map(|files| (&files.tree, &files.list)),
-            _ => None,
-        }
-    }
-
-    fn tree_mut(&mut self, view: View) -> Option<(&mut FileTree, &mut ListState)> {
-        match view {
-            View::Files => Some((&mut self.files, &mut self.files_list)),
-            View::CommitFiles => self
-                .commit_files
-                .as_mut()
-                .map(|commit_files| (&mut commit_files.files, &mut commit_files.list)),
-            View::ReviewFiles => self
-                .reviews
-                .files_mut()
-                .map(|files| (&mut files.tree, &mut files.list)),
-            _ => None,
-        }
-    }
-
-    /// The file or directory selected in the focused panel, if it shows a tree of files.
-    fn focused_node(&self) -> Option<&Node> {
-        let (tree, list) = self.tree(self.view(self.focused))?;
-        Some(tree.rows().get(list.selected)?.node)
-    }
-
-    pub fn selected_node(&self) -> Option<&Node> {
-        self.files
-            .rows()
-            .get(self.files_list.selected)
-            .map(|row| row.node)
-    }
-
-    /// The selected files and directories, less those inside a directory also selected.
-    fn selected_nodes(&self) -> Vec<&Node> {
-        self.files.nodes(self.files_list.selected_range())
     }
 
     /// How many rows of its list `panel` shows.
@@ -4782,10 +4121,6 @@ impl BranchCommits {
         }
         list.selected != before
     }
-}
-
-fn reset_item((label, key, reset): (&str, char, Reset)) -> (&str, Option<char>, Chosen) {
-    (label, Some(key), Chosen::Discard(DiscardOp::Reset(reset)))
 }
 
 /// A row of a list of commits that has others among them.

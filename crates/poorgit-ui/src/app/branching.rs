@@ -18,9 +18,10 @@ use poorgit_hosting::pull_request::PullRequest;
 
 use super::changes::{branch_status, sync_status};
 use super::committing::commit_range;
+use super::files::reset_item;
 use super::{
     App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect, Going,
-    NO_BASE_BRANCH, NO_BRANCH_CHECKED_OUT, OpenOn, Opening, View, reset_item,
+    NO_BASE_BRANCH, NO_BRANCH_CHECKED_OUT, OpenOn, Opening, View,
 };
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
