@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -70,6 +70,7 @@ use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Leaving, Menu, MenuItem, MessageFor, PatchAction,
     Popup, Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
+use crate::popups::{Popups, Waiting};
 use crate::reviews::{self, Reviews};
 use crate::scrolling;
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
@@ -964,44 +965,6 @@ enum FilesFor {
     Reload,
 }
 
-/// What the changes waiting are held for.
-#[derive(Debug)]
-struct Question {
-    id: u64,
-    /// The popup that asks it, which closes as it is answered.
-    popup: Popup,
-}
-
-impl Question {
-    fn is_asked_by(&self, popup: &Popup) -> bool {
-        match (popup, &self.popup) {
-            // What is selected in it changes.
-            (Popup::Menu(menu), Popup::Menu(asking)) => menu.title == asking.title,
-            (popup, asking) => popup == asking,
-        }
-    }
-
-    fn waits_as(&self, waiting: &Waiting) -> bool {
-        match waiting {
-            Waiting::Popup(popup) | Waiting::Losing { popup, .. } => self.is_asked_by(popup),
-            Waiting::Plan(_) => false,
-        }
-    }
-}
-
-/// What opens once the popup in use is closed.
-#[derive(Debug, PartialEq, Eq)]
-enum Waiting {
-    Popup(Box<Popup>),
-    /// Asks before losing something, if `head` is still what is checked out.
-    Losing {
-        popup: Box<Popup>,
-        head: Option<Head>,
-    },
-    /// Works a menu out again, as what it offers may have changed while it waited.
-    Plan(Box<Effect>),
-}
-
 /// A fetch, pull or push under way or queued.
 #[derive(Debug)]
 struct Syncing {
@@ -1046,11 +1009,6 @@ pub struct App {
     pub branch_commits: Option<BranchCommits>,
     pushes_to_current: bool,
     updates_refs: bool,
-    /// How many popups have opened unexpectedly, as a key meant for what was there before isn't an
-    /// answer to one.
-    popups_opened: u64,
-    /// The last of them to have been shown long enough to read.
-    popup_read: u64,
     /// Whether a popup opened by `open` since the last message.
     popup_arrived: bool,
     /// Whether the last key pressed started what answers with a popup, which is then expected.
@@ -1096,9 +1054,6 @@ pub struct App {
     pub parent_repos: Vec<PathBuf>,
     /// The fetches, pulls and pushes under way or queued, oldest first.
     syncing: Vec<Syncing>,
-    /// The question of the event being handled, until a popup is to ask it.
-    asked: Option<u64>,
-    questions: Vec<Question>,
     /// The most commits the last refresh read, or `None` once refreshes read them all.
     commit_limit: Option<usize>,
     pub focused: Panel,
@@ -1138,7 +1093,7 @@ pub struct App {
     pub statuses: Statuses,
     /// The changes sent that aren't done.
     unfinished: Unfinished,
-    pub popup: Option<Popup>,
+    pub popups: Popups,
     /// The prompt for what to filter or search for, which takes the keys before `popup`, whose
     /// menu it may filter.
     pub prompt: Option<SearchPrompt>,
@@ -1147,8 +1102,6 @@ pub struct App {
     awaited_match: Option<(View, Match)>,
     /// What each was filtered or searched for before, the latest last.
     search_history: HashMap<Searched, Vec<String>>,
-    /// What opens once the popup in use is closed.
-    waiting: VecDeque<Waiting>,
     /// The commit to start once everything has been staged for it.
     commit_once_staged: Option<Commit>,
     /// What worked out the menu in use.
@@ -1201,8 +1154,6 @@ impl App {
             branch_commits: None,
             pushes_to_current: false,
             updates_refs: false,
-            popups_opened: 0,
-            popup_read: 0,
             popup_arrived: false,
             asked_for_popup: false,
             copied: Copied::default(),
@@ -1231,8 +1182,6 @@ impl App {
             submodules: Listed::default(),
             parent_repos: Vec::new(),
             syncing: Vec::new(),
-            asked: None,
-            questions: Vec::new(),
             commit_limit: None,
             focused: Panel::Files,
             main_focused: false,
@@ -1252,11 +1201,10 @@ impl App {
             notice: None,
             statuses: Statuses::default(),
             unfinished: Unfinished::default(),
-            popup: None,
+            popups: Popups::default(),
             prompt: None,
             awaited_match: None,
             search_history: HashMap::new(),
-            waiting: VecDeque::new(),
             commit_once_staged: None,
             planned: None,
             preserved_message: (String::new(), String::new()),
@@ -1306,16 +1254,18 @@ impl App {
         ) {
             self.hovered = None;
         }
+        let answering = self.popups.question().filter(|_| typed);
         let mut effects = self.handle(message);
         if typed {
             self.asked_for_popup = effects.iter().any(Effect::answers_with_popup);
         }
         // A menu that closes on its own takes the prompt filtering it along.
         self.prompt.take_if(|prompt| {
-            prompt.searched == Searched::Menu && !matches!(self.popup, Some(Popup::Menu(_)))
+            prompt.searched == Searched::Menu
+                && !matches!(self.popups.shown(), Some(Popup::Menu(_)))
         });
         let unexpected = std::mem::take(&mut self.popup_arrived) && !typed && !self.is_expected();
-        let free = self.popup.is_none();
+        let free = self.popups.shown().is_none();
         effects.extend(self.open_waiting());
         if effects.iter().any(|effect| {
             matches!(effect, Effect::Core(Command::Change(change))
@@ -1323,13 +1273,12 @@ impl App {
         }) {
             self.changed_since_syncs();
         }
-        self.answer_questions(&mut effects, typed);
-        if unexpected || (free && self.popup.is_some()) {
-            self.popups_opened += 1;
-            effects.push(Effect::GiveTimeToRead(self.popups_opened));
+        self.answer_questions(&mut effects, answering);
+        if unexpected || (free && self.popups.shown().is_some()) {
+            effects.push(Effect::GiveTimeToRead(self.popups.give_time_to_read()));
         }
-        if self.popup.is_none() {
-            self.popup_read = self.popups_opened;
+        if self.popups.shown().is_none() {
+            self.popups.read_all();
             self.planned = None;
         }
         // Out of the normal screen mode, the windows move as focus does, and a diff is laid out
@@ -1374,20 +1323,14 @@ impl App {
         self.show_selected_diff()
     }
 
-    /// Answers the questions whose popups have closed: with the change among `effects`, if it was
-    /// `typed`, or else by doing without. Each must be, as the changes waiting are held until then.
-    fn answer_questions(&mut self, effects: &mut Vec<Effect>, typed: bool) {
-        let (popup, waiting) = (&self.popup, &self.waiting);
-        let closed = self.questions.extract_if(.., |question| {
-            !popup
-                .as_ref()
-                .is_some_and(|popup| question.is_asked_by(popup))
-                && !waiting.iter().any(|waiting| question.waits_as(waiting))
-        });
-        for question in closed.map(|question| question.id).chain(self.asked.take()) {
-            let position = effects
-                .iter()
-                .position(|effect| typed && matches!(effect, Effect::Core(Command::Change(_))));
+    /// Answers the questions whose popups have closed: the one that was being `answered` with the
+    /// change among `effects`, if there is one, and any other by doing without. Each must be, as the
+    /// changes waiting are held until then.
+    fn answer_questions(&mut self, effects: &mut Vec<Effect>, answered: Option<u64>) {
+        for question in self.popups.take_closed() {
+            let position = effects.iter().position(|effect| {
+                answered == Some(question) && matches!(effect, Effect::Core(Command::Change(_)))
+            });
             let index = position.unwrap_or(effects.len());
             let change = match position.map(|index| effects.remove(index)) {
                 Some(Effect::Core(Command::Change(change))) => Some(change),
@@ -1400,7 +1343,7 @@ impl App {
     fn handle(&mut self, message: Message) -> Vec<Effect> {
         match message {
             Message::Core(Event::Asked { question, event }) => {
-                self.asked = Some(question);
+                self.popups.ask(question);
                 return self.handle(Message::Core(*event));
             }
             Message::Key(key) => return self.key(&key),
@@ -1454,8 +1397,8 @@ impl App {
                 match report {
                     Ok(report) => {
                         // Found further from the ones shown.
-                        if matches!(self.popup, Some(Popup::Consumers(_))) {
-                            self.popup = None;
+                        if matches!(self.popups.shown(), Some(Popup::Consumers(_))) {
+                            self.popups.close();
                         }
                         self.open(Popup::Consumers(ConsumersPopup::new(request, report)));
                     }
@@ -1512,7 +1455,7 @@ impl App {
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
             Message::RecheckReviews => return self.recheck_reviews(),
-            Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
+            Message::PopupRead(popup) => self.popups.read(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(unfinished)) => self.queue_changed(unfinished),
             Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
@@ -1627,7 +1570,7 @@ impl App {
                     self.autoscroll_pane(generation)
                 };
             }
-            Message::Paste(_) if self.popup_read != self.popups_opened => {}
+            Message::Paste(_) if !self.popups.is_read() => {}
             Message::Paste(text) => return self.paste(&text),
             Message::Core(Event::StagedAll(result)) => {
                 return match result {
@@ -1670,7 +1613,7 @@ impl App {
                     self.open(popup);
                 } else {
                     // Before anything else, as git waits for the answer.
-                    self.waiting.push_front(Waiting::Popup(Box::new(popup)));
+                    self.popups.wait_first(popup);
                     let toast = "git needs credentials, asked for once this is closed".into();
                     return vec![self.toast(toast, status::Kind::Toast)];
                 }
@@ -1805,7 +1748,7 @@ impl App {
         if self.prompt.is_some() {
             return self.prompt_key(key);
         }
-        if self.popup.is_some() {
+        if self.popups.shown().is_some() {
             return self.popup_key(key);
         }
         // As the fork's `handleCommitDragCancel`: nothing happens on release then.
@@ -1886,7 +1829,7 @@ impl App {
         let line = text.trim_matches(['\r', '\n']);
         let line = line.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
         let mut effects = Vec::new();
-        if matches!(&self.popup, Some(Popup::Menu(menu)) if menu.filters_as_typed)
+        if matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed)
             && self.prompt.is_none()
         {
             effects = self.start_search();
@@ -1896,7 +1839,7 @@ impl App {
             effects.extend(self.filter_as_typed());
             return effects;
         }
-        match &mut self.popup {
+        match self.popups.shown_mut() {
             Some(Popup::CommitMessage(popup)) => popup.paste(text),
             Some(Popup::TextBox(text_box)) => text_box.input.insert(text),
             Some(Popup::Prompt { input, .. } | Popup::Credential { input, .. }) => {
@@ -1986,12 +1929,12 @@ impl App {
             prompt,
             then: Confirmed::Leave(_),
             ..
-        }) = &mut self.popup
+        }) = self.popups.shown_mut()
         {
             *prompt = leaving_prompt(waiting);
         }
         let height = popup_height(self.body_area());
-        if let Some(Popup::Menu(menu)) = &mut self.popup
+        if let Some(Popup::Menu(menu)) = self.popups.shown_mut()
             && menu.title == QUEUE_MENU
         {
             let shown = std::mem::take(&mut menu.items.items);
@@ -2058,7 +2001,8 @@ impl App {
     fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
         self.stop_status(Some(sync_status(&op)));
         self.forget_sync(&op);
-        self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
+        self.popups
+            .close_if(|popup| matches!(popup, Popup::Credential { .. }));
         match (result, op) {
             (Ok(()), SyncOp::DeleteBranches(_)) => self.branches.list.collapse_to_top(),
             (Ok(()), _) => {}
@@ -2442,7 +2386,7 @@ impl App {
                 });
                 let view = ("View conflicts".to_owned(), None, Chosen::ViewConflicts);
                 // The one for an earlier stop is out of date.
-                self.close_if(is_conflicts_menu);
+                self.popups.close_if(is_conflicts_menu);
                 self.open_menu(CONFLICTS, std::iter::once(view).chain(abort));
             }
             Err(RebaseFailure::StepFailed { error, .. }) => {
@@ -4717,7 +4661,8 @@ impl App {
     /// sending it. A comment to an agent goes on wherever it is on now, as the agent's changes
     /// since can have moved its lines.
     fn write(&mut self, title: String, then: Written) {
-        self.popup = Some(self.text_box(title, "", then));
+        let text_box = self.text_box(title, "", then);
+        self.popups.show(text_box);
     }
 
     /// The box that `write` opens, which otherwise starts with `suggested` in it.
@@ -5809,7 +5754,8 @@ impl App {
 
     /// Asks for an upstream for `then`, offering `branch` of the remote lazygit suggests.
     fn ask_for_upstream(&mut self, branch: &str, then: Prompted) {
-        self.popup = Some(self.upstream_prompt("Enter upstream", branch, then));
+        self.popups
+            .show(self.upstream_prompt("Enter upstream", branch, then));
     }
 
     fn upstream_prompt(&self, title: &str, branch: &str, then: Prompted) -> Popup {
@@ -5999,7 +5945,7 @@ impl App {
 
     /// Asks for a yes before `then`, in place of any popup open.
     fn confirm(&mut self, title: impl Into<String>, prompt: impl Into<String>, then: Confirmed) {
-        self.popup = Some(Popup::Confirm {
+        self.popups.show(Popup::Confirm {
             title: title.into(),
             prompt: prompt.into(),
             then,
@@ -6008,7 +5954,7 @@ impl App {
 
     /// Asks for a line of text, starting as `initial`, in place of any popup open.
     fn ask(&mut self, title: impl Into<String>, initial: impl Into<String>, then: Prompted) {
-        self.popup = Some(Popup::Prompt {
+        self.popups.show(Popup::Prompt {
             title: title.into(),
             input: TextInput::new(&initial.into(), false),
             then,
@@ -6017,40 +5963,25 @@ impl App {
 
     /// Opens `popup`, once the one in use, if any, is closed.
     fn open(&mut self, popup: Popup) {
-        self.asks_with(&popup);
-        if !self.in_use() {
-            self.show(popup);
-            self.popup_arrived = self.popup.is_some();
-        } else if self.popup.as_ref() != Some(&popup) {
-            self.wait(Waiting::Popup(Box::new(popup)));
-        }
-    }
-
-    /// Has `popup` ask the question of the event being handled, if it has one.
-    fn asks_with(&mut self, popup: &Popup) {
-        if let Some(id) = self.asked.take() {
-            let popup = popup.clone();
-            self.questions.push(Question { id, popup });
+        if self.in_use() {
+            self.popups.wait(Waiting::Popup(Box::new(popup)));
+        } else {
+            let question = self.popups.take_unasked();
+            self.show(popup, question);
+            self.popup_arrived = self.popups.shown().is_some();
         }
     }
 
     /// Whether a popup or the search prompt is open, which others wait for.
     fn in_use(&self) -> bool {
-        self.popup.is_some() || self.prompt.is_some()
+        self.popups.shown().is_some() || self.prompt.is_some()
     }
 
-    /// Shows `popup`, unless it is too late for it.
-    fn show(&mut self, popup: Popup) {
+    /// Shows `popup` to ask `question`, unless it is too late for it.
+    fn show(&mut self, popup: Popup, question: Option<u64>) {
         match self.too_late_for(&popup) {
             Some(why) => self.notice = Some(why.into()),
-            None => self.popup = Some(popup),
-        }
-    }
-
-    /// Opens `waiting` once the popup in use is closed, and once however often it was asked for.
-    fn wait(&mut self, waiting: Waiting) {
-        if !self.waiting.contains(&waiting) {
-            self.waiting.push_back(waiting);
+            None => self.popups.show_asking(popup, question),
         }
     }
 
@@ -6062,7 +5993,7 @@ impl App {
             return true;
         }
         if self.planned.as_ref() != Some(&plan) {
-            self.wait(Waiting::Plan(Box::new(plan)));
+            self.popups.wait(Waiting::Plan(Box::new(plan)));
         }
         false
     }
@@ -6071,12 +6002,12 @@ impl App {
     fn open_waiting(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         while !self.in_use()
-            && let Some(waiting) = self.waiting.pop_front()
+            && let Some((waiting, question)) = self.popups.next_waiting()
         {
             match waiting {
-                Waiting::Popup(popup) => self.show(*popup),
+                Waiting::Popup(popup) => self.show(*popup, question),
                 Waiting::Losing { popup, head } if head == self.head => {
-                    self.popup = Some(*popup);
+                    self.popups.show_asking(*popup, question);
                 }
                 Waiting::Losing { popup, .. } => {
                     self.notice = Some(
@@ -6164,18 +6095,11 @@ impl App {
         }));
     }
 
-    /// Closes the popup in use, or any that waits for it to close, if it is `outdated`.
-    fn close_if(&mut self, outdated: impl Fn(&Popup) -> bool) {
-        self.popup.take_if(|popup| outdated(popup));
-        self.waiting
-            .retain(|waiting| !matches!(waiting, Waiting::Popup(popup) if outdated(popup)));
-    }
-
     /// Whether the popup that just opened answers the last key pressed.
     fn is_expected(&self) -> bool {
         self.asked_for_popup
             && matches!(
-                self.popup,
+                self.popups.shown(),
                 Some(
                     Popup::Menu(_)
                         | Popup::CommitMessage(_)
@@ -6413,7 +6337,7 @@ impl App {
         let had_conflicts = self.has_conflicts();
         let conflicted = snapshot.files.iter().any(File::has_merge_conflicts);
         let conflicts_again = conflicted && !had_conflicts;
-        self.close_if(|popup| match popup {
+        self.popups.close_if(|popup| match popup {
             Popup::Confirm {
                 then:
                     Confirmed::ContinueAfterConflicts(operation)
@@ -6423,9 +6347,7 @@ impl App {
             _ => false,
         });
         if had_conflicts && !conflicted {
-            self.waiting.retain(
-                |waiting| !matches!(waiting, Waiting::Popup(popup) if is_conflicts_menu(popup)),
-            );
+            self.popups.forget_waiting(is_conflicts_menu);
         }
     }
 
@@ -6947,7 +6869,7 @@ impl App {
                 {
                     return self.refuse(refused);
                 }
-                self.popup = Some(Popup::CommitMessage(CommitMessage::new(
+                self.popups.show(Popup::CommitMessage(CommitMessage::new(
                     "",
                     "",
                     Purpose::PatchCommit { before },
@@ -7162,7 +7084,7 @@ impl App {
 
     /// lazygit's tag prompt: the commit message panel naming a tag of `at`, or of `HEAD`.
     fn open_tag_popup(&mut self, at: Option<String>) {
-        self.popup = Some(Popup::CommitMessage(CommitMessage::new(
+        self.popups.show(Popup::CommitMessage(CommitMessage::new(
             "",
             "",
             Purpose::Tag { at },
@@ -7408,10 +7330,9 @@ impl App {
     fn confirm_losing(&mut self, then: Confirmed) {
         let popup = losing_popup(then);
         if self.in_use() {
-            self.asks_with(&popup);
             let head = self.head.clone();
             let popup = Box::new(popup);
-            self.wait(Waiting::Losing { popup, head });
+            self.popups.wait(Waiting::Losing { popup, head });
         } else {
             self.open(popup);
         }
@@ -8280,10 +8201,10 @@ impl App {
     }
 
     fn popup_key(&mut self, key: &Key) -> Vec<Effect> {
-        if self.popup_read != self.popups_opened {
+        if !self.popups.is_read() {
             return vec![];
         }
-        if matches!(&self.popup, Some(Popup::Menu(menu)) if menu.filters_as_typed)
+        if matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed)
             && key.types_text()
             && !self.drives_filtered_menu(key)
         {
@@ -8293,16 +8214,16 @@ impl App {
         }
         let body = self.body_area();
         let keys = &self.config.keybinding.universal;
-        match &mut self.popup {
+        match self.popups.shown_mut() {
             Some(Popup::Consumers(_)) => self.consumers_key(key),
             Some(Popup::Confirm { then, .. }) => {
                 let then = then.clone();
                 if keys.confirm.contains(key) {
-                    self.popup = None;
+                    self.popups.close();
                     self.confirmed(then)
                 } else {
                     if keys.return_.contains(key) {
-                        self.popup = None;
+                        self.popups.close();
                         if let Confirmed::LosingRebase { op, .. } = then {
                             self.reopen_message(op);
                         }
@@ -8315,7 +8236,7 @@ impl App {
             }) => {
                 let limit = view::message_scroll_limit(body, message);
                 if keys.confirm.contains(key) || keys.return_.contains(key) {
-                    self.popup = None;
+                    self.popups.close();
                 } else if keys.prev_item.contains(key) {
                     // It may be past the end of a popup that has grown since.
                     *offset = (*offset).min(limit).saturating_sub(1);
@@ -8340,7 +8261,7 @@ impl App {
                 };
                 match answer {
                     Some(answer) => {
-                        self.popup = None;
+                        self.popups.close();
                         vec![Effect::Core(Command::AnswerCredential(answer))]
                     }
                     None => vec![],
@@ -8349,11 +8270,11 @@ impl App {
             Some(Popup::Prompt { input, then, .. }) => {
                 if keys.confirm.contains(key) {
                     let (text, then) = (input.text().to_owned(), then.clone());
-                    self.popup = None;
+                    self.popups.close();
                     return self.prompted(&text, then);
                 }
                 if keys.return_.contains(key) {
-                    self.popup = None;
+                    self.popups.close();
                 } else {
                     input.key(key);
                 }
@@ -8594,7 +8515,7 @@ impl App {
     fn menu_key(&mut self, key: &Key) -> Vec<Effect> {
         let body = self.body_area();
         let keys = &self.config.keybinding.universal;
-        let Some(Popup::Menu(menu)) = &mut self.popup else {
+        let Some(Popup::Menu(menu)) = self.popups.shown_mut() else {
             return vec![];
         };
         let by_key = menu
@@ -8630,14 +8551,14 @@ impl App {
                 if menu.items.filter().is_some() {
                     menu.items.set_filter(None);
                 } else {
-                    self.popup = None;
+                    self.popups.close();
                 }
             }
             None
         };
         match chosen {
             Some(chosen) => {
-                self.popup = None;
+                self.popups.close();
                 self.chosen(chosen)
             }
             None => vec![],
@@ -8647,9 +8568,9 @@ impl App {
     /// The prompt of the filter row under the open menu, if it filters as it is typed and the
     /// filtering has started.
     pub fn menu_filter(&self) -> Option<&SearchPrompt> {
-        self.prompt
-            .as_ref()
-            .filter(|_| matches!(&self.popup, Some(Popup::Menu(menu)) if menu.filters_as_typed))
+        self.prompt.as_ref().filter(
+            |_| matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed),
+        )
     }
 
     /// Whether `key` moves through or picks from a menu that filters as it is typed, rather than
@@ -8657,7 +8578,7 @@ impl App {
     /// filtering starts, and then only those that type nothing.
     fn drives_filtered_menu(&self, key: &Key) -> bool {
         let keys = &self.config.keybinding.universal;
-        matches!(&self.popup, Some(Popup::Menu(menu)) if menu.filters_as_typed)
+        matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed)
             && (self.prompt.is_none() || !key.types_text())
             && [
                 &keys.confirm,
@@ -8680,7 +8601,7 @@ impl App {
         let body = self.body_area();
         let keys = &self.config.keybinding.universal;
         let picture_rows = self.picture_rows();
-        let Some(Popup::Threads(reader)) = &mut self.popup else {
+        let Some(Popup::Threads(reader)) = self.popups.shown_mut() else {
             return vec![];
         };
         let Some(thread) = reader.thread() else {
@@ -8721,7 +8642,7 @@ impl App {
             } else {
                 if keys.return_.contains(key) || keys.confirm.contains(key) {
                     self.main.go_back(reader.before);
-                    self.popup = None;
+                    self.popups.close();
                 }
                 return vec![];
             };
@@ -8743,12 +8664,12 @@ impl App {
         let keys = &self.config.keybinding.universal;
         let sends = keys.confirm_in_editor.contains(key);
         if !sends && !keys.return_.contains(key) {
-            if let Some(Popup::TextBox(text_box)) = &mut self.popup {
+            if let Some(Popup::TextBox(text_box)) = self.popups.shown_mut() {
                 text_box.input.key(key);
             }
             return vec![];
         }
-        let Some(Popup::TextBox(text_box)) = self.popup.take() else {
+        let Some(Popup::TextBox(text_box)) = self.popups.close() else {
             return vec![];
         };
         let is_empty = text_box.input.text().trim().is_empty();
@@ -8756,7 +8677,7 @@ impl App {
             if let Written::Reply(reader) = &text_box.then
                 && self.review_page().is_none()
             {
-                self.popup = Some(Popup::Threads(reader.clone()));
+                self.popups.show(Popup::Threads(reader.clone()));
             }
             if !is_empty {
                 self.unsent = Some(text_box);
@@ -8764,7 +8685,7 @@ impl App {
             return vec![];
         }
         if let Some(refused) = text_box.then.refuses_empty().filter(|_| is_empty) {
-            self.popup = Some(Popup::TextBox(text_box));
+            self.popups.show(Popup::TextBox(text_box));
             return self.refuse(refused);
         }
         let text = text_box.input.text().trim().to_owned();
@@ -8834,7 +8755,7 @@ impl App {
     /// A key while the commit message popup is open: typing, switching between the summary
     /// and the description, committing, or closing it with the message kept for next time.
     fn commit_message_key(&mut self, key: &Key) -> Vec<Effect> {
-        let Some(Popup::CommitMessage(popup)) = &mut self.popup else {
+        let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() else {
             return vec![];
         };
         let keys = &self.config.keybinding.universal;
@@ -8845,7 +8766,7 @@ impl App {
             if is_commit && popup.message() != popup.initial {
                 self.preserved_message = popup.message();
             }
-            self.popup = None;
+            self.popups.close();
         } else if keys.toggle_panel.contains(key) {
             popup.in_description = !popup.in_description;
         } else if let (true, Purpose::Tag { at }) = (confirm, &popup.purpose) {
@@ -8858,7 +8779,7 @@ impl App {
                 at: at.clone(),
                 message,
             };
-            self.popup = None;
+            self.popups.close();
             return self.send_change(Change::Tag(op));
         } else if confirm {
             if popup.summary.text().trim().is_empty() {
@@ -8892,7 +8813,7 @@ impl App {
                     }
                 }
                 Purpose::Commit { .. } | Purpose::Tag { .. } => {
-                    self.popup = None;
+                    self.popups.close();
                     // Kept until the commit succeeds, so that a failing hook doesn't lose it.
                     self.preserved_message = (summary.clone(), description.clone());
                     return self.send_change(Change::Commit(CommitOp::Commit {
@@ -8902,7 +8823,7 @@ impl App {
                     }));
                 }
             };
-            self.popup = None;
+            self.popups.close();
             return self.start_rebase(op);
         } else {
             popup.focused_mut().key(key);
@@ -8914,7 +8835,7 @@ impl App {
     /// changing the depth, or closing it.
     fn consumers_key(&mut self, key: &Key) -> Vec<Effect> {
         let height = popup_height(self.body_area());
-        let Some(Popup::Consumers(popup)) = &mut self.popup else {
+        let Some(Popup::Consumers(popup)) = self.popups.shown_mut() else {
             return vec![];
         };
         let keys = &self.config.keybinding.universal;
@@ -8943,11 +8864,11 @@ impl App {
         match outcome {
             Outcome::Stay => vec![],
             Outcome::Close => {
-                self.popup = None;
+                self.popups.close();
                 vec![]
             }
             Outcome::Edit { path, line } => {
-                self.popup = None;
+                self.popups.close();
                 vec![Effect::Edit {
                     paths: vec![path],
                     line: Some(line),
@@ -9088,7 +9009,7 @@ impl App {
 
     /// What `/` filters or searches.
     pub fn searched(&self) -> Option<Searched> {
-        match &self.popup {
+        match self.popups.shown() {
             Some(Popup::Menu(_)) => return Some(Searched::Menu),
             Some(_) => return None,
             None => {}
@@ -9106,7 +9027,7 @@ impl App {
 
     /// What the list `searched` is filtered by.
     pub fn filter(&self, searched: Searched) -> Option<&Filter> {
-        match (searched, &self.popup) {
+        match (searched, self.popups.shown()) {
             (Searched::View(view), _) => match self.tree(view) {
                 Some((tree, _)) => tree.filter(),
                 None => self.listed(view)?.filter(),
@@ -9207,7 +9128,7 @@ impl App {
             text: text.to_owned(),
             fuzzy: self.config.gui.filter_mode == FilterMode::Fuzzy,
         });
-        let view = match (searched, &mut self.popup) {
+        let view = match (searched, self.popups.shown_mut()) {
             (Searched::View(view), _) => view,
             (Searched::Menu, Some(Popup::Menu(menu))) => {
                 // As the fork's keybindings menu, `@` filters by the items' keys.
@@ -9905,7 +9826,7 @@ impl App {
             return vec![Effect::OpenLink(link)];
         }
         // What is behind a popup only scrolls.
-        if self.popup.is_some() && kind == Mouse::Click {
+        if self.popups.shown().is_some() && kind == Mouse::Click {
             return vec![];
         }
         let areas = self.areas();
@@ -11848,7 +11769,7 @@ pub mod tests {
 
     /// As `key`, keeping the `HEAD` that changes were planned on.
     fn key_with_heads(app: &mut App, label: &str) -> Vec<Effect> {
-        app.popup_read = app.popups_opened;
+        app.popups.read_all();
         key_at_once(app, label)
     }
 
@@ -14613,7 +14534,7 @@ diff --git a/file1 b/file1
                 patch: "the patch".into(),
             }]),
         }));
-        match &app.popup {
+        match app.popups.shown() {
             Some(Popup::Confirm { title, prompt, .. }) => (title.clone(), prompt.clone()),
             popup => panic!("{popup:?}"),
         }
@@ -14686,7 +14607,7 @@ diff --git a/file1 b/file1
             op: op.clone(),
             result: Err("it failed".into()),
         }));
-        assert!(matches!(&app.popup, Some(Popup::Alert { .. })));
+        assert!(matches!(app.popups.shown(), Some(Popup::Alert { .. })));
         key(&mut app, "<esc>");
         assert!(matches!(
             key(&mut app, "<space>")[..],
@@ -15788,7 +15709,9 @@ diff --git a/file1 b/file1
             failed.contains(&Effect::Core(Command::FindAgents)),
             "offered again, not lost"
         );
-        assert!(matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "gone"));
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Alert { message, .. }) if message == "gone")
+        );
     }
 
     fn agent_at(place: Place, name: &str, folder: &str, via: Via) -> Agent {
@@ -15902,7 +15825,7 @@ diff --git a/file1 b/file1
     }
 
     fn commit_popup(app: &App) -> Option<&CommitMessage> {
-        match &app.popup {
+        match app.popups.shown() {
             Some(Popup::CommitMessage(popup)) => Some(popup),
             _ => None,
         }
@@ -15926,7 +15849,7 @@ diff --git a/file1 b/file1
             key(&mut app, "<enter>"),
             [commit_effect("my commit message q", "", false)]
         );
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert_eq!(
             app.update(Message::Core(Event::Committed {
                 op: CommitOp::Commit {
@@ -16010,7 +15933,7 @@ diff --git a/file1 b/file1
         key(&mut app, "c");
         type_text(&mut app, "kept");
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         key(&mut app, "w");
         assert_eq!(
             commit_popup(&app).map(|popup| popup.summary.text()),
@@ -16027,8 +15950,8 @@ diff --git a/file1 b/file1
             result: Err("hook failed".into()),
         }));
         assert_eq!(
-            app.popup,
-            Some(Popup::Alert {
+            app.popups.shown(),
+            Some(&Popup::Alert {
                 title: "Error".into(),
                 message: "hook failed".into(),
                 offset: 0
@@ -16058,7 +15981,7 @@ diff --git a/file1 b/file1
     fn offers_to_stage_everything_when_nothing_is_staged() {
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "c");
-        assert!(matches!(app.popup, Some(Popup::Confirm { .. })));
+        assert!(matches!(app.popups.shown(), Some(Popup::Confirm { .. })));
         assert_eq!(
             key(&mut app, "<enter>"),
             [Effect::Core(Command::Change(Change::StageAll))]
@@ -16074,7 +15997,7 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "c");
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None, "cancelled");
+        assert_eq!(app.popups.shown(), None, "cancelled");
 
         let mut app = diff_app(|config| config.gui.skip_no_staged_files_warning = true);
         app.update(Message::Core(Event::Refreshed(Ok(Box::new(
@@ -16150,6 +16073,53 @@ diff --git a/file1 b/file1
             "a menu still asks with another item"
         );
         assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
+    }
+
+    #[test]
+    fn goes_on_asking_a_question_as_its_popup_changes() {
+        let mut app = app_with_branches();
+        app.update(branch_not_found());
+        let Some(Popup::Confirm { prompt, .. }) = app.popups.shown_mut() else {
+            panic!("{:?}", app.popups.shown());
+        };
+        prompt.push_str(" Its remote has changed.");
+        assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
+        assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
+    }
+
+    #[test]
+    fn asks_a_question_with_a_popup_shown_at_once() {
+        let mut app = app_with_branches();
+        app.popups.ask(7);
+        app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
+        assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
+        assert!(matches!(
+            &key(&mut app, "<enter>")[..],
+            [Effect::Core(Command::Answer {
+                question: 7,
+                change: Some(Change::Branch(_))
+            })]
+        ));
+    }
+
+    #[test]
+    fn declines_a_question_given_up_on_as_another_popup_is_confirmed() {
+        let mut app = app_with_branches();
+        app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
+        app.update(asked(Event::StashDone {
+            op: StashOp::Apply("hash".into()),
+            result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),
+        }));
+        app.head = Some(Head::Branch("other".into()));
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [
+                Effect::Core(Command::Change(Change::Branch(BranchOp::Checkout(
+                    "hash".into()
+                )))),
+                answer(None),
+            ]
+        );
     }
 
     #[test]
@@ -16235,7 +16205,7 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b"M ", "a")]);
         assert_eq!(key(&mut app, "A"), []);
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, .. }) if title == "Amend last commit"
         ));
         assert_eq!(
@@ -16313,14 +16283,18 @@ diff --git a/file1 b/file1
         }
         let limit = view::message_scroll_limit(app.body_area(), &message.join("\n"));
         assert!(limit > 0);
-        assert!(matches!(app.popup, Some(Popup::Alert { offset, .. }) if offset == limit));
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Alert { offset, .. }) if *offset == limit)
+        );
 
         // A taller popup reaches the end sooner.
         let (width, height) = (app.width, app.height + 10);
         app.update(Message::Resize { width, height });
         key(&mut app, "k");
         let above = limit - 10 - 1;
-        assert!(matches!(app.popup, Some(Popup::Alert { offset, .. }) if offset == above));
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Alert { offset, .. }) if *offset == above)
+        );
     }
 
     fn git_commit(hash: &str, parents: &[&str]) -> GitCommit {
@@ -16468,7 +16442,7 @@ diff --git a/file1 b/file1
         assert!(app.main_focused);
         assert_eq!(key(&mut app, "<space>"), []);
         assert_eq!(key(&mut app, "c"), []);
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
     }
 
     #[test]
@@ -16802,7 +16776,7 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "n");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { title, .. })
                 if title == "New branch name (branch is off of 'feature')"
         ));
@@ -16885,7 +16859,7 @@ diff --git a/file1 b/file1
         key(&mut app, "d");
         key(&mut app, "r");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, prompt, .. }) if title == "Delete branch 'main-there'?"
                 && prompt == "Are you sure you want to delete the remote branch 'main-there' \
                     from 'origin'?"
@@ -16914,7 +16888,7 @@ diff --git a/file1 b/file1
         key(&mut app, "d");
         key(&mut app, "b");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, prompt, .. }) if title == "Delete local and remote branch"
                 && prompt == "Are you sure you want to delete both 'feature' from your machine, \
                     and 'feature-there' from 'fork'?"
@@ -17127,7 +17101,7 @@ diff --git a/file1 b/file1
             result: Err(BranchFailure::Losing(changes.clone())),
         }));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. }) if prompt.contains("'/code/wt-b': uncommitted changes")
         ));
         assert_eq!(
@@ -17154,7 +17128,7 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         assert_eq!(key(&mut app, "<space>"), []);
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, prompt, .. }) if title == "Switch to worktree"
                 && prompt == "This branch is checked out by worktree linked. Do you want to \
                     switch to that worktree?"
@@ -17245,7 +17219,7 @@ diff --git a/file1 b/file1
             result: Err(BranchFailure::NotMerged),
         }));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. }) if prompt == "Some of the selected branches are \
                 not fully merged. Are you sure you want to delete them?"
         ));
@@ -17279,7 +17253,7 @@ diff --git a/file1 b/file1
             result: Err(BranchFailure::NotMerged),
         }));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, .. }) if title == "Force delete branch"
         ));
         assert_eq!(
@@ -17326,7 +17300,7 @@ diff --git a/file1 b/file1
         let by_name = |app: &mut App, name: &str| {
             key(app, "c");
             assert!(matches!(
-                &app.popup,
+                app.popups.shown(),
                 Some(Popup::Prompt { title, .. }) if title == "Branch name:"
             ));
             type_text(app, name);
@@ -17360,7 +17334,7 @@ diff --git a/file1 b/file1
             result: Err(BranchFailure::NotFound),
         }));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, prompt, .. }) if title == "Branch not found"
                 && prompt == "Branch not found. Create a new branch named fix/typo?"
         ));
@@ -17479,7 +17453,7 @@ diff --git a/file1 b/file1
                 )))]
             );
             assert_eq!(app.branch_operation("topic"), Some("Fast-forwarding"));
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
         }
     }
 
@@ -17506,7 +17480,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<shift+down>");
         assert_eq!(key(&mut app, "f"), []);
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Alert { message, .. })
                 if message == "Cannot fast-forward a branch with commits to push"
         ));
@@ -17549,7 +17523,7 @@ diff --git a/file1 b/file1
             );
             let mut app = range(1, up);
             assert_eq!(key(&mut app, "p"), [], "none is pulled if one can't be");
-            assert!(matches!(&app.popup, Some(Popup::Alert { .. })));
+            assert!(matches!(app.popups.shown(), Some(Popup::Alert { .. })));
         }
     }
 
@@ -17595,7 +17569,7 @@ diff --git a/file1 b/file1
     }
 
     fn alert_message(app: &App) -> Option<&str> {
-        match &app.popup {
+        match app.popups.shown() {
             Some(Popup::Alert { message, .. }) => Some(message),
             _ => None,
         }
@@ -17630,7 +17604,7 @@ diff --git a/file1 b/file1
         app.remotes.items[0].url = "git@example.com:fork/repo.git".into();
         assert_eq!(key(&mut app, "o"), []);
         assert_eq!(alert_message(&app), Some("Unsupported git service"));
-        app.popup = None;
+        app.popups.close();
         app.config
             .services
             .insert("example.com".into(), "gitea:git.example.com".into());
@@ -17670,7 +17644,7 @@ diff --git a/file1 b/file1
         }
         assert_eq!(key(&mut app, "<enter>"), []);
         assert!(
-            matches!(&app.popup, Some(Popup::Menu(menu)) if menu.title == "Select target remote")
+            matches!(app.popups.shown(), Some(Popup::Menu(menu)) if menu.title == "Select target remote")
         );
         assert_eq!(
             menu_labels(&app),
@@ -17678,7 +17652,9 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "j");
         assert_eq!(key(&mut app, "<enter>"), []);
-        assert!(matches!(&app.popup, Some(Popup::Menu(menu)) if menu.title == "topic → upstream/"));
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Menu(menu)) if menu.title == "topic → upstream/")
+        );
         assert_eq!(
             menu_labels(&app),
             [(None, "dev".into()), (None, "main".into())]
@@ -17699,8 +17675,10 @@ diff --git a/file1 b/file1
         key(&mut app, "O");
         key(&mut app, "j");
         key(&mut app, "<enter>");
-        assert!(matches!(&app.popup, Some(Popup::Menu(menu)) if menu.title == "main → origin/"));
-        app.popup = None;
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Menu(menu)) if menu.title == "main → origin/")
+        );
+        app.popups.close();
         app.branches.items[0].upstream = None;
         key(&mut app, "O");
         key(&mut app, "j");
@@ -17723,7 +17701,7 @@ diff --git a/file1 b/file1
                 Some("Action does not support range selection, please select a single item"),
                 "{pull_request_key}"
             );
-            assert_eq!(app.popup, None, "{pull_request_key}");
+            assert_eq!(app.popups.shown(), None, "{pull_request_key}");
         }
     }
 
@@ -17939,7 +17917,7 @@ diff --git a/file1 b/file1
         app.update(Message::Core(Event::PullRequestsFound(Err(
             "API rate limit exceeded".into(),
         ))));
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert_eq!(app.notice, None);
         assert_eq!(
             logged_commands(&app),
@@ -17994,7 +17972,7 @@ diff --git a/file1 b/file1
         let remotes = hosted_remotes(&app);
         app.update(Message::Core(Event::BaseRemoteNeeded(remotes)));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Menu(menu)) if menu.title == "Select base repository for pull requests"
         ));
         assert_eq!(
@@ -18248,7 +18226,7 @@ diff --git a/file1 b/file1
             hosted_remotes(&app),
         )))));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Menu(menu)) if menu.title == "Select base repository for pull requests"
         ));
         key(&mut app, "<enter>");
@@ -18443,7 +18421,7 @@ diff --git a/file1 b/file1
         let refused = "#7 has new commits. Refresh to see them";
         let load = Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7))));
         assert!(marked_viewed(&mut app, Err(refused.into())).contains(&load));
-        assert!(app.popup.is_some());
+        assert!(app.popups.shown().is_some());
         viewed_loaded(&mut app, &UNVIEWED);
         assert_eq!(viewed_count(&app), Some((1, 4)));
     }
@@ -18867,7 +18845,7 @@ diff --git a/file1 b/file1
     }
 
     fn text_box(app: &App) -> &TextBox {
-        match &app.popup {
+        match app.popups.shown() {
             Some(Popup::TextBox(text_box)) => text_box,
             popup => panic!("{popup:?}"),
         }
@@ -18895,13 +18873,13 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         app.update(Message::Paste("not?\nReally".into()));
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "Why\nnot?\nReally");
 
         let written = text_box(&app).input.clone();
         let request = sent(&mut app);
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert_eq!(shown_status(&app).as_deref(), Some("Sending to GitHub"));
         app.update(Message::Core(Event::Reviewed {
             request,
@@ -19008,7 +18986,7 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "t");
         key(&mut app, "v");
-        assert_eq!((&app.popup, app.main.selection), (&None, None));
+        assert_eq!((app.popups.shown(), app.main.selection), (None, None));
         key(&mut app, "]");
         assert_eq!(app.review_tab(), Some(Diff));
         key(&mut app, "[");
@@ -19065,10 +19043,10 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(text_box(&app).title, format!("Reply on #7 · file1 R{line}"));
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None, "the comment is still on the tab");
+        assert_eq!(app.popups.shown(), None, "the comment is still on the tab");
         key(&mut app, "d");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. }) if prompt == "pending"
         ));
         key(&mut app, "<esc>");
@@ -19173,7 +19151,7 @@ diff --git a/file1 b/file1
         ];
         threads_loaded(&mut app, 7, "head7", threads);
         key(&mut app, "<enter>");
-        let reading = |app: &App| match &app.popup {
+        let reading = |app: &App| match app.popups.shown() {
             Some(Popup::Threads(reader)) => {
                 let shown = &reader.threads[reader.shown].comments[0].body;
                 (reader.threads.len(), shown.clone(), reader.offset)
@@ -19206,7 +19184,7 @@ diff --git a/file1 b/file1
         key(&mut app, "h");
         assert_eq!(reading(&app), (2, long, 0));
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert!(app.main_focused);
     }
 
@@ -19220,12 +19198,12 @@ diff --git a/file1 b/file1
         let before = selected(&app, PaneId::Main);
         key(&mut app, "<enter>");
         key(&mut app, "l");
-        let reading = app.popup.clone();
+        let reading = app.popups.shown().cloned();
         key(&mut app, "t");
         assert_eq!(text_box(&app).title, format!("Reply on #7 · file1 R{line}"));
         type_text(&mut app, "Because");
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, reading);
+        assert_eq!(app.popups.shown(), reading.as_ref());
 
         // The other thread is on the same line.
         key(&mut app, "h");
@@ -19268,7 +19246,7 @@ diff --git a/file1 b/file1
             thread(line, ThreadState::Open, "open"),
         ];
         threads_loaded(&mut app, 7, "head7", threads);
-        let reading = |app: &App| match &app.popup {
+        let reading = |app: &App| match app.popups.shown() {
             Some(Popup::Threads(reader)) => reader.threads[reader.shown].comments[0].body.clone(),
             popup => panic!("{popup:?}"),
         };
@@ -19352,7 +19330,7 @@ diff --git a/file1 b/file1
         threads_loaded(&mut app, 7, "head7", vec![submitted, pending("one")]);
         key(&mut app, "d");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. }) if prompt == "one"
         ));
         let expected = delete(&app, "one");
@@ -19391,7 +19369,7 @@ diff --git a/file1 b/file1
         ] {
             key(&mut app, "S");
             assert!(matches!(
-                &app.popup,
+                app.popups.shown(),
                 Some(Popup::Menu(menu)) if menu.title == "Submit review of #7 (0 pending)"
             ));
             key(&mut app, chosen);
@@ -19586,9 +19564,9 @@ diff --git a/file1 b/file1
             title: shown,
             prompt: asked,
             ..
-        }) = &app.popup
+        }) = app.popups.shown()
         else {
-            panic!("{:?}", app.popup);
+            panic!("{:?}", app.popups.shown());
         };
         assert!(shown.starts_with(title), "{shown}");
         assert_eq!(asked, prompt);
@@ -19702,7 +19680,7 @@ diff --git a/file1 b/file1
             base_merged: Some(merged_base()),
             ..merge_commit()
         };
-        let labels = |app: &App| match &app.popup {
+        let labels = |app: &App| match app.popups.shown() {
             Some(Popup::Menu(menu)) => {
                 let items = menu.items.items.iter();
                 items.map(|item| item.label.clone()).collect::<Vec<_>>()
@@ -19780,16 +19758,16 @@ diff --git a/file1 b/file1
         ] {
             app.offer_merges(&pull_request, vec![merge.clone(), merge.clone()]);
             assert_eq!(menu_title(&app), Some(expected));
-            app.popup = None;
+            app.popups.close();
             app.offer_merges(&pull_request, vec![merge]);
-            let title = match &app.popup {
+            let title = match app.popups.shown() {
                 Some(Popup::TextBox(text_box)) => &text_box.title,
                 Some(Popup::Confirm { title, .. }) => title,
                 Some(Popup::Menu(menu)) => &menu.title,
                 popup => panic!("{popup:?}"),
             };
             assert!(title.starts_with(expected), "{title}");
-            app.popup = None;
+            app.popups.close();
         }
     }
 
@@ -19833,8 +19811,8 @@ diff --git a/file1 b/file1
         };
         key(&mut app, "m");
         merges_loaded(&mut app, Ok(vec![merge.clone()]));
-        let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
-            panic!("{:?}", app.popup);
+        let Some(Popup::Confirm { title, prompt, .. }) = app.popups.shown() else {
+            panic!("{:?}", app.popups.shown());
         };
         assert!(
             title.starts_with("Merge 3 pull requests into trunk"),
@@ -19870,7 +19848,7 @@ diff --git a/file1 b/file1
         merges_loaded(&mut app, Ok(vec![merge_commit(), rebase.clone()]));
         assert_eq!(menu_title(&app), Some("Merge #7 into main"));
         key(&mut app, "r");
-        assert!(matches!(&app.popup, Some(Popup::Confirm { .. })));
+        assert!(matches!(app.popups.shown(), Some(Popup::Confirm { .. })));
         let [Effect::Core(Command::Review(request))] = &key(&mut app, "<enter>")[..] else {
             panic!("nothing was sent");
         };
@@ -19883,7 +19861,7 @@ diff --git a/file1 b/file1
         key(&mut app, "m");
         merges_loaded(&mut app, Err("#7 has conflicts with main".into()));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Alert { message, .. }) if message == "#7 has conflicts with main"
         ));
     }
@@ -19936,7 +19914,7 @@ diff --git a/file1 b/file1
                 ..empty_snapshot(vec![file(status, "a")])
             })))));
         };
-        let alert = |app: &mut App| match app.popup.take() {
+        let alert = |app: &mut App| match app.popups.close() {
             Some(Popup::Alert { message, .. }) => Some(message),
             _ => None,
         };
@@ -19961,7 +19939,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_branches();
         key(&mut app, "n");
         type_text(&mut app, "topic");
-        let opened = app.popup.clone();
+        let opened = app.popups.shown().cloned();
         let credential = Credential::Password;
         app.update(Message::Core(Event::BranchDone {
             op: deleting(&["feature"], false, LeftWorktrees::None),
@@ -19974,16 +19952,16 @@ diff --git a/file1 b/file1
         app.asked_messages.ask(MessageFor::Reword);
         message_read(&mut app, "gone", "message");
         app.update(Message::Core(Event::CredentialRequested(credential)));
-        assert_eq!(app.popup, opened);
+        assert_eq!(app.popups.shown(), opened.as_ref());
 
         key(&mut app, "<esc>");
-        assert!(matches!(app.popup, Some(Popup::Credential { .. })));
+        assert!(matches!(app.popups.shown(), Some(Popup::Credential { .. })));
         key(&mut app, "<esc>");
         assert_eq!(confirm_title(&app), Some("Force delete branch"));
         key(&mut app, "<esc>");
-        assert!(matches!(&app.popup, Some(Popup::Menu(menu)) if menu.title == CONFLICTS));
+        assert!(matches!(app.popups.shown(), Some(Popup::Menu(menu)) if menu.title == CONFLICTS));
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert_eq!(app.notice.as_deref(), Some("The commit has changed since"));
     }
 
@@ -20001,7 +19979,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<esc>");
         assert_eq!(confirm_title(&app), Some("Continue"));
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
     }
 
     #[test]
@@ -20029,15 +20007,15 @@ diff --git a/file1 b/file1
             op: TagOp::Delete("v1".into()),
             result: Err("failed".into()),
         }));
-        let alert = app.popup.clone();
+        let alert = app.popups.shown().cloned();
         assert!(matches!(alert, Some(Popup::Alert { .. })));
         for label in ["<esc>", "<enter>"] {
             key_at_once(&mut app, label);
-            assert_eq!(app.popup, alert);
+            assert_eq!(app.popups.shown(), alert.as_ref());
         }
         app.update(Message::PopupRead(1));
         key_at_once(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
 
         key_at_once(&mut app, "n");
         app.update(Message::Core(Event::TagDone {
@@ -20045,10 +20023,10 @@ diff --git a/file1 b/file1
             result: Err("failed".into()),
         }));
         for opened in [false, true] {
-            assert_eq!(app.popup == alert, opened);
+            assert_eq!(app.popups.shown() == alert.as_ref(), opened);
             key_at_once(&mut app, "<esc>");
         }
-        assert_eq!(app.popup, alert);
+        assert_eq!(app.popups.shown(), alert.as_ref());
     }
 
     #[test]
@@ -20060,7 +20038,7 @@ diff --git a/file1 b/file1
             []
         );
         key_at_once(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
 
         key_at_once(&mut app, "r");
         key_at_once(&mut app, "j");
@@ -20069,7 +20047,7 @@ diff --git a/file1 b/file1
             [Effect::GiveTimeToRead(1)]
         );
         key_at_once(&mut app, "<esc>");
-        assert!(app.popup.is_some());
+        assert!(app.popups.shown().is_some());
     }
 
     #[test]
@@ -20077,20 +20055,22 @@ diff --git a/file1 b/file1
         let mut app = app_with_branches();
         key(&mut app, "n");
         type_text(&mut app, "topic");
-        let opened = app.popup.clone();
+        let opened = app.popups.shown().cloned();
         for error in ["first", "second"] {
             app.update(Message::Core(Event::TagDone {
                 op: TagOp::Delete("v1".into()),
                 result: Err(error.into()),
             }));
         }
-        assert_eq!(app.popup, opened);
+        assert_eq!(app.popups.shown(), opened.as_ref());
         for error in ["first", "second"] {
             key(&mut app, "<esc>");
-            assert!(matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == error));
+            assert!(
+                matches!(app.popups.shown(), Some(Popup::Alert { message, .. }) if message == error)
+            );
         }
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
     }
 
     #[test]
@@ -20147,7 +20127,7 @@ diff --git a/file1 b/file1
         }));
         assert_eq!(app.copied.shown(), [] as [String; 0], "pasted all the same");
         assert!(
-            matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "in the stash")
+            matches!(app.popups.shown(), Some(Popup::Alert { message, .. }) if message == "in the stash")
         );
         key(&mut app, "<esc>");
         key(&mut app, "<c-r>");
@@ -20179,7 +20159,7 @@ diff --git a/file1 b/file1
         key(&mut app, "a");
         key(&mut app, "c");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { title, .. }) if title == "Add co-author (must look like 'Name <Email>')"
         ));
         type_text(&mut app, "Co <co@example.com>");
@@ -20217,7 +20197,7 @@ diff --git a/file1 b/file1
         let mut app = commits_panel(3);
         key(&mut app, "t");
         assert_eq!(confirm_title(&app), Some("Revert commit"));
-        let prompt = |app: &App| match &app.popup {
+        let prompt = |app: &App| match app.popups.shown() {
             Some(Popup::Confirm { prompt, .. }) => prompt.clone(),
             _ => String::new(),
         };
@@ -20241,7 +20221,7 @@ diff --git a/file1 b/file1
     fn refuses_to_revert_a_todo_that_isnt_a_commit() {
         let mut app = rebasing_app();
         assert_eq!(key(&mut app, "t"), []);
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert_eq!(
             app.notice.as_deref(),
             Some("Can't revert an update-ref or exec todo")
@@ -20385,13 +20365,13 @@ diff --git a/file1 b/file1
         for (message, plan) in planned {
             let mut app = app_with_branches();
             key(&mut app, "n");
-            let opened = app.popup.clone();
+            let opened = app.popups.shown().cloned();
             assert!(opened.is_some());
             app.update(message());
-            assert_eq!(app.popup, opened);
+            assert_eq!(app.popups.shown(), opened.as_ref());
             assert_eq!(key(&mut app, "<esc>"), [plan]);
             app.update(message());
-            assert!(matches!(app.popup, Some(Popup::Menu(_))));
+            assert!(matches!(app.popups.shown(), Some(Popup::Menu(_))));
             app.update(message());
             assert_eq!(key(&mut app, "<esc>"), [], "asked for twice");
         }
@@ -20419,7 +20399,7 @@ diff --git a/file1 b/file1
     }
 
     fn menu_title(app: &App) -> Option<&str> {
-        match &app.popup {
+        match app.popups.shown() {
             Some(Popup::Menu(menu)) => Some(&menu.title),
             _ => None,
         }
@@ -20471,7 +20451,7 @@ diff --git a/file1 b/file1
             ),
         ] {
             assert_eq!(pick_upstream_option(&mut app, item), [effect], "{item}");
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
         }
         assert_eq!(pick_upstream_option(&mut app, "g"), []);
         assert_eq!(menu_title(&app), Some("Reset 'main' to fork/topic"));
@@ -20522,7 +20502,7 @@ diff --git a/file1 b/file1
 
             app.branches.items.truncate(1);
             pick_upstream_option(&mut app, "<f1>");
-            assert_eq!(app.popup, None, "the branch is gone");
+            assert_eq!(app.popups.shown(), None, "the branch is gone");
         }
     }
 
@@ -20533,7 +20513,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         assert_eq!(key(&mut app, "u"), []);
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. }) if prompt == "Are you sure you want to set the \
                 upstream branch of 'main' to 'origin/topic'?"
         ));
@@ -20551,7 +20531,7 @@ diff --git a/file1 b/file1
         );
         app.branches.items[0].head = false;
         assert_eq!(key(&mut app, "u"), []);
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert_eq!(app.notice.as_deref(), Some(NO_BRANCH_CHECKED_OUT));
     }
 
@@ -20712,7 +20692,7 @@ diff --git a/file1 b/file1
             }));
             assert_eq!(confirm_title(&app), Some(title));
             assert!(
-                matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if prompt.starts_with(loses))
+                matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. }) if prompt.starts_with(loses))
             );
             app.update(Message::PopupRead(read));
             let accepted = accepted.clone();
@@ -21107,10 +21087,10 @@ diff --git a/file1 b/file1
             key(&mut app, "3");
             assert_eq!(key(&mut app, "f"), [], "{message}");
             assert!(
-                matches!(&app.popup, Some(Popup::Alert { title, message: said, .. })
+                matches!(app.popups.shown(), Some(Popup::Alert { title, message: said, .. })
                     if title == "Error" && said == message),
                 "{:?}",
-                app.popup
+                app.popups.shown()
             );
         }
     }
@@ -21141,7 +21121,7 @@ diff --git a/file1 b/file1
         let mut app = app_on_branch(Some(upstream), false);
         assert_eq!(key(&mut app, "P"), []);
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { input, .. }) if input.text() == "fork topic"
         ));
     }
@@ -21206,7 +21186,7 @@ diff --git a/file1 b/file1
         let mut app = app_with_branches();
         assert_eq!(key(&mut app, "&"), []);
         assert_eq!(app.notice.as_deref(), Some("Nothing is running or queued"));
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
 
         app.update(queue_changed(
             vec![fetch(), commit()],
@@ -21235,7 +21215,7 @@ diff --git a/file1 b/file1
             }
             assert_eq!(key(&mut app, "<enter>"), effects, "{item}");
             assert_eq!(app.notice.as_deref(), notice);
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
         }
     }
 
@@ -21285,7 +21265,7 @@ diff --git a/file1 b/file1
             }))
         };
         app.update(cancelled(vec![fetch()]));
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert_eq!(app.sync(SyncOp::Fetch).len(), 1, "it is no longer queued");
         app.update(cancelled(vec![fetch(), Change::StageAll]));
         assert_eq!(
@@ -21305,7 +21285,7 @@ diff --git a/file1 b/file1
             op: SyncOp::Fetch,
             result: Err(SyncFailure::Stopped),
         }));
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert_eq!(shown_status(&app).as_deref(), Some("Stopped: Fetch"));
     }
 
@@ -21339,7 +21319,7 @@ diff --git a/file1 b/file1
         let plain = |name| push(name, None, PushTarget::Upstream);
         assert_eq!(key(&mut app, "P"), [plain("main"), plain("topic")]);
 
-        let asked = |app: &App| match &app.popup {
+        let asked = |app: &App| match app.popups.shown() {
             Some(Popup::Confirm { prompt, .. }) => prompt.clone(),
             Some(Popup::Prompt { title, input, .. }) => format!("{title}: {}", input.text()),
             popup => format!("{popup:?}"),
@@ -21375,7 +21355,7 @@ diff --git a/file1 b/file1
             key(&mut app, "<enter>"),
             [push("new", None, PushTarget::New(upstream))]
         );
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
     }
 
     #[test]
@@ -21501,7 +21481,7 @@ diff --git a/file1 b/file1
             }));
             assert_eq!(app.branch_operation("topic"), None);
             assert!(matches!(
-                &app.popup,
+                app.popups.shown(),
                 Some(Popup::Menu(menu)) if menu.title == "'topic' and its upstream have diverged"
             ));
             assert_eq!(
@@ -21510,7 +21490,7 @@ diff --git a/file1 b/file1
                     reconcile
                 )))))]
             );
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
         }
     }
 
@@ -21565,7 +21545,7 @@ diff --git a/file1 b/file1
         }));
         assert_eq!(app.branch_operation("topic"), None);
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, prompt, .. })
                 if title == "Checkout branch" && prompt.ends_with("- ignored: local.conf")
         ));
@@ -21585,7 +21565,7 @@ diff --git a/file1 b/file1
         }));
         assert_eq!(app.branch_operation("topic"), None);
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, prompt, .. })
                 if title == "Autostash?"
                     && prompt == "You must stash and pop your changes to bring them across. \
@@ -21673,7 +21653,7 @@ diff --git a/file1 b/file1
             result: Err(BranchFailure::NotMerged),
         }));
         assert_eq!(app.branch_operation("topic"), None);
-        app.popup = None;
+        app.popups.close();
 
         key(&mut app, "d");
         key(&mut app, "b");
@@ -21811,7 +21791,9 @@ diff --git a/file1 b/file1
     fn asks_before_force_pushing_over_a_moved_upstream() {
         let mut app = app_on_branch(tracking(1, 2), false);
         assert_eq!(key(&mut app, "P"), []);
-        assert!(matches!(&app.popup, Some(Popup::Confirm { title, .. }) if title == "Force push"));
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Confirm { title, .. }) if title == "Force push")
+        );
         // A fetch in the background finds more before the answer.
         let mut fetched = tracking(1, 3);
         if let Some(upstream) = &mut fetched {
@@ -21857,7 +21839,7 @@ diff --git a/file1 b/file1
         };
         app.update(rejected());
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. })
                 if prompt.starts_with("'topic' has diverged from 'theirs' of fork,")
         ));
@@ -21873,18 +21855,18 @@ diff --git a/file1 b/file1
         app.branches.items[0].head = false;
         app.update(rejected());
         assert!(
-            matches!(&app.popup, Some(Popup::Confirm { .. })),
+            matches!(app.popups.shown(), Some(Popup::Confirm { .. })),
             "pushed by name, whichever branch is checked out"
         );
 
-        app.popup = None;
+        app.popups.close();
         app.update(Message::Core(Event::Synced {
             op: SyncOp::Fetch,
             result: Ok(()),
         }));
         app.branches.items.clear();
         app.update(rejected());
-        assert_eq!(app.popup, None, "the branch is gone by now");
+        assert_eq!(app.popups.shown(), None, "the branch is gone by now");
         assert!(app.notice.is_some());
     }
 
@@ -21894,7 +21876,7 @@ diff --git a/file1 b/file1
             let mut app = app_on_branch(tracking_local(), pushes_to_current);
             assert_eq!(key(&mut app, "P"), []);
             assert!(matches!(
-                &app.popup,
+                app.popups.shown(),
                 Some(Popup::Prompt { input, .. }) if input.text() == "fork topic"
             ));
         }
@@ -21905,7 +21887,7 @@ diff --git a/file1 b/file1
         let mut app = app_on_branch(None, false);
         key(&mut app, "P");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { input, .. }) if input.text() == "fork topic"
         ));
         assert_eq!(
@@ -21965,7 +21947,7 @@ diff --git a/file1 b/file1
         app.update(Message::Core(Event::CredentialRequested(
             Credential::Password,
         )));
-        app.update(Message::PopupRead(app.popups_opened));
+        app.popups.read_all();
         app.update(Message::Paste("pasted\n".into()));
         assert_eq!(
             key(&mut app, "<enter>"),
@@ -21984,7 +21966,7 @@ diff --git a/file1 b/file1
             result: Err(SyncFailure::Failed("Authentication failed".into())),
         }));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Alert { message, .. }) if message == "Authentication failed"
         ));
     }
@@ -22097,7 +22079,7 @@ diff --git a/file1 b/file1
         }
         key(&mut app, "r");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { title, input, .. })
                 if title == "Rename stash: refs/stash@{1}" && input.text() == "On main: older"
         ));
@@ -22177,11 +22159,11 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b"??", "new")]);
         key(&mut app, "s");
         assert_eq!(app.notice.as_deref(), Some("You have no files to stash"));
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         key(&mut app, "S");
         key(&mut app, "U");
         assert!(matches!(
-            app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt {
                 then: Prompted::Stash(StashKind::IncludeUntracked),
                 ..
@@ -22424,7 +22406,7 @@ diff --git a/file1 b/file1
         key(&mut app, "j");
         key(&mut app, "T");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::CommitMessage(popup)) if popup.titles() == ("Tag name", "Tag description")
         ));
         type_text(&mut app, "v2");
@@ -22494,10 +22476,10 @@ diff --git a/file1 b/file1
             result: Err("failed".into()),
         }));
         assert_eq!(app.operation_on(&v1), None);
-        app.popup = None;
+        app.popups.close();
         key(&mut app, "P");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { input, .. }) if input.text() == "origin"
         ));
         assert_eq!(
@@ -22549,7 +22531,7 @@ diff --git a/file1 b/file1
         type_text(&mut app, "-main");
         key(&mut app, "<enter>");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { title, .. }) if title == "Enter updated remote url for origin:"
         ));
         type_text(&mut app, "/elsewhere");
@@ -22593,7 +22575,7 @@ diff --git a/file1 b/file1
         key(&mut app, "<enter>");
         key(&mut app, "d");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, prompt, .. })
                 if title == "Delete branch 'topic'?"
                     && prompt
@@ -22689,10 +22671,10 @@ diff --git a/file1 b/file1
     fn undoes_and_redoes_through_the_reflog_and_not_mid_rebase() {
         let mut app = app_with_reflog_and_tags();
         assert_eq!(key(&mut app, "Z"), [], "nothing undone to redo");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         key(&mut app, "z");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { title, prompt, .. })
                 if title == "Undo" && prompt == "Are you sure you want to soft reset to 'r1'?"
         ));
@@ -22796,7 +22778,7 @@ diff --git a/file1 b/file1
             key(&mut app, "n");
             type_text(&mut app, name);
             assert_eq!(key(&mut app, "<enter>"), []);
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
             assert_eq!(
                 app.notice.take().as_deref(),
                 Some("The checked-out branch has no commits yet"),
@@ -22812,7 +22794,7 @@ diff --git a/file1 b/file1
         type_text(&mut app, "existing");
         key(&mut app, "<enter>");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { title, input, .. })
                 if title == "Worktree for branch 'existing':" && input.text() == "/code/existing"
         ));
@@ -22842,7 +22824,7 @@ diff --git a/file1 b/file1
         type_text(&mut app, "new idea");
         key(&mut app, "<enter>");
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Prompt { title, .. }) if title == "New branch 'new-idea' from 'repo':"
         ));
         assert_eq!(
@@ -22943,7 +22925,7 @@ diff --git a/file1 b/file1
 
     #[test]
     fn asks_before_leaving_changes_that_wait() {
-        let prompt = |app: &App| match &app.popup {
+        let prompt = |app: &App| match app.popups.shown() {
             Some(Popup::Confirm { prompt, .. }) => Some(prompt.clone()),
             _ => None,
         };
@@ -22961,7 +22943,7 @@ diff --git a/file1 b/file1
         assert!(prompt(&app).is_some_and(|prompt| prompt.starts_with("Nothing is queued")));
         queue(&mut app, vec![Change::StageAll]);
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert!(!app.quit);
 
         assert_eq!(key(&mut app, "<esc>"), []);
@@ -23054,7 +23036,7 @@ diff --git a/file1 b/file1
     }
 
     fn consumers_popup(app: &App) -> Option<&ConsumersPopup> {
-        match &app.popup {
+        match app.popups.shown() {
             Some(Popup::Consumers(popup)) => Some(popup),
             _ => None,
         }
@@ -23103,7 +23085,7 @@ diff --git a/file1 b/file1
             }],
             "the possible caller at its one site, past the INCOMPLETE heading"
         );
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert!(app.main_focused);
     }
 
@@ -23111,7 +23093,7 @@ diff --git a/file1 b/file1
     fn pages_and_jumps_through_menus() {
         let mut app = commits_panel(3);
         key(&mut app, "@");
-        let selected = |app: &App| match &app.popup {
+        let selected = |app: &App| match app.popups.shown() {
             Some(Popup::Menu(menu)) => Some(menu.items.list.selected),
             _ => None,
         };
@@ -23146,7 +23128,7 @@ diff --git a/file1 b/file1
         key(&mut app, "0");
         let effects = key(&mut app, "i");
         find_consumers(&mut app, &effects);
-        let Some(Popup::Consumers(popup)) = &mut app.popup else {
+        let Some(Popup::Consumers(popup)) = app.popups.shown_mut() else {
             panic!("expected the consumers popup");
         };
         let dependents = [r#"{"name": "legacy"}"#; 8].join(",");
@@ -23174,7 +23156,10 @@ diff --git a/file1 b/file1
         let mut depths = Vec::new();
         for _ in 0..3 {
             let effects = key(&mut app, "d");
-            assert!(app.popup.is_some(), "open until the next report comes");
+            assert!(
+                app.popups.shown().is_some(),
+                "open until the next report comes"
+            );
             depths.push(find_consumers(&mut app, &effects).depth);
             depths.push(consumers_popup(&app).map_or(9, |popup| popup.request.depth));
         }
@@ -23184,7 +23169,7 @@ diff --git a/file1 b/file1
             Some("Consumers of Outer › early depth ≤ 1")
         );
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert!(app.main_focused, "escape closes the popup alone");
     }
 
@@ -23212,7 +23197,7 @@ diff --git a/file1 b/file1
             app.notice.as_deref(),
             Some("The consumersCommand failed: no report for depth 7")
         );
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
         assert!(app.main_focused);
     }
 
@@ -23271,7 +23256,7 @@ diff --git a/file1 b/file1
     }
 
     fn confirm_title(app: &App) -> Option<&str> {
-        match &app.popup {
+        match app.popups.shown() {
             Some(Popup::Confirm { title, .. }) => Some(title),
             _ => None,
         }
@@ -23283,7 +23268,7 @@ diff --git a/file1 b/file1
     }
 
     fn menu_labels(app: &App) -> Vec<(Option<char>, String)> {
-        match &app.popup {
+        match app.popups.shown() {
             Some(Popup::Menu(menu)) => menu
                 .items
                 .items
@@ -23334,7 +23319,7 @@ diff --git a/file1 b/file1
             app.notice.as_deref(),
             Some("There's no commit below to squash into")
         );
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
     }
 
     #[test]
@@ -23378,7 +23363,7 @@ diff --git a/file1 b/file1
         app.commits.items[0].parents.push("other".into());
         key(&mut app, "d");
         assert!(
-            matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if prompt.contains("merge commit"))
+            matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. }) if prompt.contains("merge commit"))
         );
         assert_eq!(
             key(&mut app, "<enter>"),
@@ -23433,7 +23418,7 @@ diff --git a/file1 b/file1
                 ""
             )]))]
         );
-        assert_eq!(app.popup, None, "without asking");
+        assert_eq!(app.popups.shown(), None, "without asking");
         for (label, command) in [
             ("s", TodoCommand::Squash),
             ("f", TodoCommand::Fixup),
@@ -23511,7 +23496,9 @@ diff --git a/file1 b/file1
         );
         app.operation = Some(Operation::Rebase);
         key(&mut app, "m");
-        assert!(matches!(&app.popup, Some(Popup::Menu(menu)) if menu.title == "Rebase options"));
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Menu(menu)) if menu.title == "Rebase options")
+        );
         assert_eq!(
             menu_labels(&app),
             [
@@ -23536,7 +23523,7 @@ diff --git a/file1 b/file1
             "a merge has nothing to skip"
         );
         key(&mut app, "<esc>");
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
     }
 
     #[test]
@@ -23557,13 +23544,15 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "<enter>");
         assert_eq!(app.focused, Panel::Files);
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
 
         app.update(Message::Core(Event::Rebased {
             op: RebaseOp::ChangeTodos(Vec::new()),
             result: Err(RebaseFailure::Failed("fatal: no".into())),
         }));
-        assert!(matches!(&app.popup, Some(Popup::Alert { message, .. }) if message == "fatal: no"));
+        assert!(
+            matches!(app.popups.shown(), Some(Popup::Alert { message, .. }) if message == "fatal: no")
+        );
     }
 
     fn conflicts(operation: Operation) -> Result<(), RebaseFailure> {
@@ -23592,7 +23581,7 @@ diff --git a/file1 b/file1
     fn warns_that_the_rebase_goes_on_without_a_merge_aborted_in_it() {
         let warning = "The merge \"Merge branch 'topic'\" was aborted. Continuing the rebase \
                        leaves it out, along with the commits it merged. Continue anyway?";
-        let warns = |app: &App| matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if prompt == warning);
+        let warns = |app: &App| matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. }) if prompt == warning);
         let go_on = rebase_effect(RebaseOp::Step(Operation::Rebase, OperationStep::Continue));
         let mut app = commits_panel(3);
         app.update(Message::Core(Event::Rebased {
@@ -23717,7 +23706,7 @@ diff --git a/file1 b/file1
                 else {
                     panic!("{purpose:?}: {:?}", app.notice);
                 };
-                assert_eq!(app.popup, None);
+                assert_eq!(app.popups.shown(), None);
                 op
             };
             let is_back = |app: &App, after: &str| {
@@ -23734,7 +23723,7 @@ diff --git a/file1 b/file1
 
             let op = submit(&mut app);
             asked(&mut app, op);
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             key(&mut app, "<esc>");
             is_back(&app, "answering no");
 
@@ -23742,7 +23731,7 @@ diff --git a/file1 b/file1
             app.alert("in use".into());
             asked(&mut app, op);
             let checked_out = app.head.replace(Head::Branch("other".into()));
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             key(&mut app, "<esc>");
             is_back(&app, "another checkout");
             app.head = checked_out;
@@ -23752,13 +23741,13 @@ diff --git a/file1 b/file1
                 op,
                 result: Err(RebaseFailure::Failed("refused".into())),
             }));
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             key(&mut app, "<esc>");
             is_back(&app, "a failure");
 
             let op = submit(&mut app);
             asked(&mut app, op);
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             app.commits.items.drain(..2);
             let effects = key_with_heads(&mut app, "<enter>");
             let [Effect::Core(Command::Change(Change::Rebase { op, head, .. }))] = &effects[..]
@@ -23770,7 +23759,7 @@ diff --git a/file1 b/file1
                 op: op.clone(),
                 result: Err(RebaseFailure::Failed("`HEAD` has moved".into())),
             }));
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             key(&mut app, "<esc>");
             is_back(&app, "answering yes once `HEAD` has moved");
         }
@@ -24560,11 +24549,11 @@ diff --git a/file1 b/file1
         ] {
             let mut app = app_with_repositories(vec![file(b"D ", path), file(b"??", path)]);
             key(&mut app, "d");
-            assert!(app.popup.is_some(), "one, with two changes");
+            assert!(app.popups.shown().is_some(), "one, with two changes");
             let mut app = app_with_repositories(vec![file(b" M", "a"), file(b" M", path)]);
             assert_eq!(key(&mut app, "d"), []);
             assert_eq!(app.notice.as_deref(), Some(refused));
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
         }
     }
 
@@ -24746,8 +24735,8 @@ diff --git a/file1 b/file1
             })
         };
         assert_eq!(app.update(would_lose()), [Effect::GiveTimeToRead(1)]);
-        let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
-            panic!("{:?}", app.popup);
+        let Some(Popup::Confirm { title, prompt, .. }) = app.popups.shown() else {
+            panic!("{:?}", app.popups.shown());
         };
         assert_eq!(title, "Discard changes");
         assert_eq!(
@@ -24761,12 +24750,12 @@ diff --git a/file1 b/file1
              in/tree/6, in/tree/7, in/tree/8, in/tree/9, and 2 more"
         );
         assert_eq!(key(&mut app, "<esc>"), []);
-        assert_eq!(app.popup, None);
+        assert_eq!(app.popups.shown(), None);
 
         app.update(would_lose());
         app.update(Message::PopupRead(1));
         assert_eq!(key_at_once(&mut app, "<enter>"), [], "meant for the panel");
-        assert!(app.popup.is_some());
+        assert!(app.popups.shown().is_some());
         app.update(Message::PopupRead(2));
         assert_eq!(
             key(&mut app, "<enter>"),
@@ -24826,7 +24815,7 @@ diff --git a/file1 b/file1
             ),
         ] {
             assert_eq!(key(&mut app, "g"), []);
-            let Some(Popup::Menu(menu)) = &app.popup else {
+            let Some(Popup::Menu(menu)) = app.popups.shown() else {
                 panic!("no menu for {to}");
             };
             assert_eq!(menu.title, title);
@@ -24855,7 +24844,7 @@ diff --git a/file1 b/file1
         for upstream in [None, Some(gone)] {
             let mut app = app_on_branch(upstream, false);
             assert_eq!(key(&mut app, "g"), []);
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
             assert!(app.notice.is_some_and(|notice| notice.contains("upstream")));
         }
     }
@@ -24903,7 +24892,7 @@ diff --git a/file1 b/file1
                 DiscardLoss::Untracked(vec!["new".into(), "other".into()]),
             ]),
         }));
-        let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
+        let Some(Popup::Confirm { title, prompt, .. }) = app.popups.shown() else {
             panic!("no question");
         };
         assert_eq!(title, "Nuke working tree");
@@ -24926,7 +24915,7 @@ diff --git a/file1 b/file1
             panic!("{effects:?}");
         };
         key(&mut app, "c");
-        let popup = app.popup.clone();
+        let popup = app.popups.shown().cloned();
         assert!(matches!(popup, Some(Popup::CommitMessage(_))), "{popup:?}");
         let would_lose = |app: &mut App| {
             let result = Ok(vec![DiscardLoss::History("nested".into())]);
@@ -24936,16 +24925,20 @@ diff --git a/file1 b/file1
             }))
         };
         assert_eq!(would_lose(&mut app), []);
-        assert_eq!(app.popup, popup);
+        assert_eq!(app.popups.shown(), popup.as_ref());
         assert_eq!(key(&mut app, "<esc>"), [Effect::GiveTimeToRead(1)]);
         assert_eq!(confirm_title(&app), Some("Discard changes"));
 
         would_lose(&mut app);
-        app.popup = popup;
+        app.popups.show(popup.expect("the commit message popup"));
         would_lose(&mut app);
         app.head = Some(Head::Branch("other".into()));
         assert_eq!(key(&mut app, "<esc>"), []);
-        assert_eq!(app.popup, None, "what it was about is no longer there");
+        assert_eq!(
+            app.popups.shown(),
+            None,
+            "what it was about is no longer there"
+        );
         assert!(app.notice.is_some());
     }
 
@@ -25273,7 +25266,7 @@ diff --git a/file1 b/file1
         assert_eq!(key(&mut app, "a"), []);
         assert_eq!(confirm_title(&app), Some("Abort the merge"));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. }) if prompt.ends_with("Are you sure?\n\n- b")
         ));
         assert_eq!(
@@ -25306,7 +25299,7 @@ diff --git a/file1 b/file1
         refresh_during(&mut app, vec![file(b"MM", "a")], Some(Operation::Merge));
         app.update(unstaged_found(&["a", "b"]));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. }) if prompt.ends_with("continue?\n\n- a\n- b")
         ));
     }
@@ -25337,7 +25330,7 @@ diff --git a/file1 b/file1
                 let mut app = merging_app();
                 refresh_during(&mut app, files.clone(), operation);
                 assert_eq!(app.update(unstaged_found(unstaged)), []);
-                assert_eq!(app.popup, None, "{files:?} {operation:?}");
+                assert_eq!(app.popups.shown(), None, "{files:?} {operation:?}");
             }
         }
     }
@@ -25348,7 +25341,7 @@ diff --git a/file1 b/file1
         refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Rebase));
         app.update(Message::Core(Event::ConflictsResolved(Operation::Rebase)));
         assert!(matches!(
-            &app.popup,
+            app.popups.shown(),
             Some(Popup::Confirm { prompt, .. })
                 if prompt == "All merge conflicts resolved. Continue the rebase?"
         ));
@@ -25395,7 +25388,11 @@ diff --git a/file1 b/file1
                 }
                 assert_eq!(confirm_title(&app), Some("Continue"));
                 refresh_during(&mut app, files.clone(), operation);
-                assert_eq!(app.popup.is_some(), offers, "{files:?} {operation:?}");
+                assert_eq!(
+                    app.popups.shown().is_some(),
+                    offers,
+                    "{files:?} {operation:?}"
+                );
             }
         }
     }
@@ -25416,7 +25413,11 @@ diff --git a/file1 b/file1
             key(&mut app, "c");
             assert_eq!(confirm_title(&app), Some("Continue"));
             refresh_during(&mut app, vec![file(after, "a")], operation);
-            assert_eq!(app.popup.is_some(), warns, "{after:?} {operation:?}");
+            assert_eq!(
+                app.popups.shown().is_some(),
+                warns,
+                "{after:?} {operation:?}"
+            );
         }
     }
 
@@ -25508,7 +25509,7 @@ index 1111111..2222222 100644
                 |effect: &Effect| matches!(effect, Effect::Core(Command::LoadCommitFiles { .. }));
             assert!(!effects.iter().any(loads), "{effects:?}");
             assert_eq!(key(app, "d"), []);
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
         };
         let mut app = commit_files_app();
         let alike = GitCommit {
@@ -25627,8 +25628,8 @@ index 1111111..2222222 100644
             op: op("file1"),
             result: Ok(losses.clone()),
         }));
-        let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
-            panic!("{:?}", app.popup);
+        let Some(Popup::Confirm { title, prompt, .. }) = app.popups.shown() else {
+            panic!("{:?}", app.popups.shown());
         };
         assert_eq!(title, "Checkout file");
         assert_eq!(
@@ -25664,8 +25665,8 @@ index 1111111..2222222 100644
         let mut app = commit_files_app();
         key(&mut app, "<space>");
         key(&mut app, "d");
-        let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
-            panic!("{:?}", app.popup);
+        let Some(Popup::Confirm { title, prompt, .. }) = app.popups.shown() else {
+            panic!("{:?}", app.popups.shown());
         };
         assert_eq!(title, "Discard file changes");
         assert!(prompt.ends_with("\n\nNote: This will reset the active custom patch!"));
@@ -25685,7 +25686,7 @@ index 1111111..2222222 100644
         key(&mut app, "j");
         key(&mut app, "d");
         assert!(
-            matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if !prompt.contains("Note"))
+            matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. }) if !prompt.contains("Note"))
         );
         assert_eq!(
             key(&mut app, "<enter>"),
@@ -25723,7 +25724,7 @@ index 1111111..2222222 100644
         }));
         assert_eq!(effects, [Effect::GiveTimeToRead(1)]);
         assert!(
-            matches!(&app.popup, Some(Popup::Confirm { prompt, .. }) if prompt.ends_with("- ignored: .env"))
+            matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. }) if prompt.ends_with("- ignored: .env"))
         );
         assert_eq!(key_at_once(&mut app, "<enter>"), [], "not read yet");
         app.update(Message::PopupRead(1));
@@ -25755,7 +25756,7 @@ index 1111111..2222222 100644
     fn discards_only_from_the_branchs_commits() {
         let refused = |app: &mut App| {
             assert_eq!(key(app, "d"), []);
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
             assert!(!hint_names(app).contains(&"Discard"));
             app.notice.clone().unwrap_or_default()
         };
@@ -26390,7 +26391,7 @@ index 1111111..2222222 100644
         for upstream in [None, tracking(0, 3)] {
             app.branches.items[0].upstream = upstream;
             assert_eq!(key(&mut app, "P"), []);
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
             assert_eq!(
                 app.notice.take().as_deref(),
                 Some("There is nothing to push yet")
@@ -26513,8 +26514,8 @@ index 1111111..2222222 100644
             );
             app.patch = Some(CustomPatch::new("c0".into(), true));
             assert_eq!(key(&mut app, "d"), []);
-            let Some(Popup::Confirm { title, prompt, .. }) = &app.popup else {
-                panic!("{:?}", app.popup);
+            let Some(Popup::Confirm { title, prompt, .. }) = app.popups.shown() else {
+                panic!("{:?}", app.popups.shown());
             };
             assert_eq!(title, "Discard lines from commit");
             assert_eq!(
@@ -26542,7 +26543,7 @@ index 1111111..2222222 100644
     fn discards_no_lines_from_what_isnt_a_commit_to_rewrite() {
         let refused = |app: &mut App| {
             assert_eq!(key(app, "d"), []);
-            assert_eq!(app.popup, None);
+            assert_eq!(app.popups.shown(), None);
             app.notice.clone().unwrap_or_default()
         };
         let mut stash = app_with_stash();
@@ -27039,10 +27040,10 @@ index 1111111..2222222 100644
         key(&mut app, "/");
         app.alert("late".into());
         app.update(Message::Refresh);
-        assert!(app.popup.is_none());
+        assert!(app.popups.shown().is_none());
         type_text(&mut app, "q");
         key(&mut app, "<esc>");
-        assert!(matches!(app.popup, Some(Popup::Alert { .. })));
+        assert!(matches!(app.popups.shown(), Some(Popup::Alert { .. })));
         assert!(!app.quit);
     }
 
@@ -27242,7 +27243,7 @@ index 1111111..2222222 100644
         let mut app = commits_panel(3);
         key(&mut app, "g");
         search_for(&mut app, "hard");
-        let menu = |app: &App| match &app.popup {
+        let menu = |app: &App| match app.popups.shown() {
             Some(Popup::Menu(menu)) => menu
                 .items
                 .shown_from(0)
@@ -27268,7 +27269,7 @@ index 1111111..2222222 100644
             ),
             "{effects:?}"
         );
-        assert!(app.popup.is_none());
+        assert!(app.popups.shown().is_none());
     }
 
     #[test]
@@ -27281,7 +27282,7 @@ index 1111111..2222222 100644
 
     /// The section, key and label of each item the keybindings menu shows.
     fn keybindings(app: &App) -> Vec<(&'static str, String, String)> {
-        let Some(Popup::Menu(menu)) = &app.popup else {
+        let Some(Popup::Menu(menu)) = app.popups.shown() else {
             return Vec::new();
         };
         assert_eq!(menu.title, "Keybindings");
@@ -27414,7 +27415,7 @@ index 1111111..2222222 100644
     fn strikes_out_the_keybindings_that_would_be_refused() {
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "?");
-        let Some(Popup::Menu(menu)) = &app.popup else {
+        let Some(Popup::Menu(menu)) = app.popups.shown() else {
             panic!("no menu");
         };
         let then = |label: &str| {
@@ -27459,7 +27460,7 @@ index 1111111..2222222 100644
             ),
             "{effects:?}"
         );
-        assert!(app.popup.is_none() && app.prompt.is_none());
+        assert!(app.popups.shown().is_none() && app.prompt.is_none());
     }
 
     /// The fork's `PasteIntoKeybindingsMenu`.
@@ -27492,7 +27493,7 @@ index 1111111..2222222 100644
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "?");
         key(&mut app, "j");
-        let selected = |app: &App| match &app.popup {
+        let selected = |app: &App| match app.popups.shown() {
             Some(Popup::Menu(menu)) => Some(menu.items.list.selected),
             _ => None,
         };
@@ -27513,7 +27514,7 @@ index 1111111..2222222 100644
         key(&mut app, "s");
         assert!(keybindings(&app).len() > 1);
         key(&mut app, "<down>");
-        let selected = |app: &App| match &app.popup {
+        let selected = |app: &App| match app.popups.shown() {
             Some(Popup::Menu(menu)) => Some(menu.items.list.selected),
             _ => None,
         };
@@ -27524,12 +27525,12 @@ index 1111111..2222222 100644
         );
         key(&mut app, "<esc>");
         assert!(app.prompt.is_none());
-        let Some(Popup::Menu(menu)) = &app.popup else {
+        let Some(Popup::Menu(menu)) = app.popups.shown() else {
             panic!("the menu stays open");
         };
         assert!(menu.items.filter().is_none());
         key(&mut app, "<esc>");
-        assert!(app.popup.is_none());
+        assert!(app.popups.shown().is_none());
     }
 
     #[test]

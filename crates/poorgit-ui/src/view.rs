@@ -310,7 +310,7 @@ fn panel_lines<'a>(app: &'a App, panel: Panel, area: Rect) -> Vec<Line<'a>> {
 
 /// The row the pointer rests on, over what is beside its panel, if the panel is too narrow for it.
 fn draw_hovered_row(frame: &mut Frame, app: &App) {
-    let Some((panel, row)) = app.hovered.filter(|_| app.popup.is_none()) else {
+    let Some((panel, row)) = app.hovered.filter(|_| app.popups.shown().is_none()) else {
         return;
     };
     let area = app.areas().panel(panel);
@@ -438,7 +438,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
-    match &app.popup {
+    match app.popups.shown() {
         Some(Popup::Consumers(popup)) => draw_consumers(frame, app, popup, body),
         Some(Popup::Confirm {
             title,
@@ -519,7 +519,7 @@ fn first(binding: &Keybinding) -> Option<String> {
 /// `width`.
 fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
     let keys = &app.config.keybinding;
-    let hints: Vec<(&str, Option<String>)> = match &app.popup {
+    let hints: Vec<(&str, Option<String>)> = match app.popups.shown() {
         Some(Popup::Consumers(_)) => vec![
             ("Open", first(&keys.universal.confirm)),
             ("Change depth", Some("d".to_owned())),
@@ -583,7 +583,7 @@ fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
 /// The keys for what is under way, coloured to stand out, as lazygit's mode-specific keybindings.
 /// They do nothing in a popup, so unlike lazygit's they don't show over one.
 fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
-    if app.popup.is_some() {
+    if app.popups.shown().is_some() {
         return Vec::new();
     }
     let keys = &app.config.keybinding;
@@ -2732,7 +2732,7 @@ pub fn pictures_shown(app: &App) -> (Vec<Rc<str>>, Vec<Rc<Fit>>) {
     let page = app
         .pane_area(PaneId::Main)
         .map(|area| review_page_text(app, area));
-    let popup = match &app.popup {
+    let popup = match app.popups.shown() {
         Some(Popup::Threads(reader)) => threads_text(app, reader),
         Some(Popup::TextBox(text_box)) => {
             let (replied_to, _) = text_box_layout(app, text_box, app.body_area());
@@ -2756,7 +2756,7 @@ pub fn pictures_shown(app: &App) -> (Vec<Rc<str>>, Vec<Rc<Fit>>) {
 /// Where the link leads that is at `position` in what is on screen of a pull request's
 /// description or comments, if there is one.
 pub fn link_at(app: &App, position: Position) -> Option<String> {
-    let text = match &app.popup {
+    let text = match app.popups.shown() {
         Some(Popup::Threads(reader)) => threads_text(app, reader)?,
         Some(_) => return None,
         None => review_page_text(app, app.pane_area(PaneId::Main)?),
@@ -4065,7 +4065,7 @@ mod tests {
             click(&mut app, "the docs")?,
             [Effect::OpenLink("https://a.dev".into())]
         );
-        app.popup = Some(Popup::Threads(ThreadReader {
+        app.popups.show(Popup::Threads(ThreadReader {
             pull_request,
             threads: vec![thread],
             shown: 0,
@@ -4172,7 +4172,7 @@ mod tests {
             ],
         };
         let mut app = app_with_file(*b" M", 120, 40);
-        app.popup = Some(Popup::Threads(ThreadReader {
+        app.popups.show(Popup::Threads(ThreadReader {
             pull_request: reviewable()?,
             threads: vec![thread.clone(), thread],
             shown: 1,
@@ -4205,10 +4205,10 @@ mod tests {
             "{shown:?}"
         );
 
-        let Some(Popup::Threads(reader)) = app.popup.take() else {
+        let Some(Popup::Threads(reader)) = app.popups.close() else {
             panic!("closed");
         };
-        app.popup = Some(Popup::TextBox(TextBox {
+        app.popups.show(Popup::TextBox(TextBox {
             title: "Reply".into(),
             input: TextInput::new("Since", true),
             then: Written::Reply(reader),
@@ -4250,7 +4250,7 @@ mod tests {
                 is_resolved,
                 comments: Vec::new(),
             };
-            app.popup = Some(Popup::Threads(ThreadReader {
+            app.popups.show(Popup::Threads(ThreadReader {
                 pull_request: reviewable()?,
                 threads: vec![thread],
                 shown: 0,
@@ -4451,7 +4451,7 @@ mod tests {
             then,
             section: None,
         };
-        app.popup = Some(Popup::Menu(Menu {
+        app.popups.show(Popup::Menu(Menu {
             title: "Pick one".into(),
             items: vec![
                 item("allowed", Chosen::MergeTool),
@@ -4532,7 +4532,7 @@ mod tests {
     #[test]
     fn counts_and_scrolls_a_long_menu() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 80, 20);
-        app.popup = Some(Popup::Menu(Menu {
+        app.popups.show(Popup::Menu(Menu {
             title: "Pick one".into(),
             items: (0..30)
                 .map(|index| MenuItem {
@@ -5354,22 +5354,23 @@ mod tests {
                 .chain(['╮'])
                 .collect())
         };
-        app.popup = Some(Popup::Alert {
+        app.popups.show(Popup::Alert {
             title: "Error".into(),
             message: "it broke".into(),
             offset: 0,
         });
         assert!(top_row(&app, "Error")?.starts_with("╭─Error──"));
-        app.popup = Some(Popup::Credential {
+        app.popups.show(Popup::Credential {
             credential: Credential::Username,
             input: crate::text_input::TextInput::new("", false),
         });
         assert!(top_row(&app, "Username")?.starts_with("╭─Username──"));
-        app.popup = Some(Popup::CommitMessage(crate::popup::CommitMessage::new(
-            "fix",
-            "",
-            crate::popup::Purpose::Commit { skip_hooks: false },
-        )));
+        app.popups
+            .show(Popup::CommitMessage(crate::popup::CommitMessage::new(
+                "fix",
+                "",
+                crate::popup::Purpose::Commit { skip_hooks: false },
+            )));
         let summary = top_row(&app, "Commit summary")?;
         assert!(summary.starts_with("╭─Commit summary──"), "{summary}");
         assert!(

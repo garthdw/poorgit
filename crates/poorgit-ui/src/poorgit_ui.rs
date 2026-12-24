@@ -16,6 +16,7 @@ mod merge_conflicts;
 mod pane;
 mod pictures;
 mod popup;
+mod popups;
 mod restore;
 mod reviews;
 mod run;
