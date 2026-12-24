@@ -19,7 +19,7 @@ env:
   BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
 
 jobs:
-  # Every job is on Linux, as macOS runners are hard to get. `.githooks/pre-push` runs the checks on
+  # No job is on macOS, as its runners are hard to get. `.githooks/pre-push` runs the checks on
   # the Mac that a change is pushed from, and is all that builds the SwiftUI app.
   test:
     # The name that `main` requires.
@@ -57,6 +57,36 @@ jobs:
         run: cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
       - if: steps.changes.outputs.code
         run: cargo test --no-fail-fast
+
+  # Shows that poorgit builds with MSVC and starts, which the Clippy run for Windows on Linux can't.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - id: changes
+        run: |
+          if scripts/changed rust "$BASE" HEAD; then
+            echo "code=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.changes.outputs.code
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # libghostty-vt builds with zig.
+      - if: steps.changes.outputs.code
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - if: steps.changes.outputs.code
+        run: cargo run --bin poorgit -- --version
 
   # Calls the core from Swift, through the bindings that the macOS app uses. The runner has Swift.
   swift-bindings:
