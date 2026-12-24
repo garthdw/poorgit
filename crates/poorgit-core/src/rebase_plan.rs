@@ -15,10 +15,9 @@ use crate::rules::is_off_branch;
 
 /// The commits of `HEAD`, newest first as frontends list them, read as far as a plan needs them.
 pub(crate) struct Commits<'repo> {
-    pub(crate) repo: &'repo Repo,
+    repo: &'repo Repo,
     git: &'repo config::Git,
-    /// Read once, as are the next two, so that all is planned on the same ones: a rebase is planned
-    /// to find what it would lose, and again to run it.
+    /// Read once, as are the next two, so that all of a plan is on the same ones.
     refs: Option<Refs>,
     branches: Option<Vec<Branch>>,
     worktrees: Option<Vec<Worktree>>,
