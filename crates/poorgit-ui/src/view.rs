@@ -178,8 +178,7 @@ fn panel_matches(app: &App, panel: Panel, lines: &[Line]) -> Vec<Vec<(Range<usiz
         let Some(row) = app.item_at(panel, y) else {
             return Vec::new();
         };
-        let text: String = line.spans.iter().map(|span| &*span.content).collect();
-        search.marks(row, &text, current)
+        search.marks(row, &line.to_string(), current)
     });
     matches.collect()
 }
@@ -503,7 +502,7 @@ fn draw_search_prompt(frame: &mut Frame, app: &App, prompt: &SearchPrompt, area:
         Layout::horizontal([Constraint::Length(8), Constraint::Fill(1)]).areas(area);
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(prefix, cyan), label);
-    draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
+    draw_text_input(frame, &app.theme, &prompt.input, input, true);
 }
 
 /// As `highlight_row`, keeping some of the background the renderer gave the text in `text`, so
@@ -1192,17 +1191,9 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
     let filter_rows = menu.filter_rows();
     let above = rows.iter().filter(|row| matches!(row, MenuRow::Above(_)));
     let all_rows = above.count() + menu.unfiltered_rows();
-    let height = u16::try_from(all_rows)
-        .unwrap_or(u16::MAX)
-        .saturating_add(2)
-        .min(area.height.saturating_sub(filter_rows));
     let [popup, filter_row] =
-        Layout::vertical([Constraint::Length(height), Constraint::Length(filter_rows)]).areas(
-            area.centered(
-                Constraint::Length(popup_width(area)),
-                Constraint::Length(height + filter_rows),
-            ),
-        );
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(filter_rows)])
+            .areas(popup_of_rows(area, all_rows + usize::from(filter_rows)));
     let border = focused_border(app, Searched::Menu);
     draw_popup_frame(frame, popup, menu.title.clone(), border);
     let len = menu.items.len();
@@ -1251,19 +1242,18 @@ fn draw_menu_filter(
         Layout::horizontal([Constraint::Length(label_width), Constraint::Fill(1)]).areas(row);
     let cyan = Style::new().fg(app.theme.palette.cyan);
     frame.render_widget(Line::styled(label, cyan), label_area);
-    draw_text_input(frame, &prompt.input, input, app.theme.default_text, true);
+    draw_text_input(frame, &app.theme, &prompt.input, input, true);
 }
 
 /// lazygit's commit message panel: the summary, with its length and whether the hooks are
 /// skipped on its border, and the description below it.
 fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area: Rect) {
-    const DESCRIPTION_HEIGHT: u16 = 10;
-    let whole = area.centered(
-        Constraint::Length(popup_width(area)),
-        Constraint::Length((3 + DESCRIPTION_HEIGHT).min(area.height)),
-    );
+    const SUMMARY_HEIGHT: u16 = 3;
+    const DESCRIPTION_ROWS: usize = 8;
     let [summary, description] =
-        Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(whole);
+        Layout::vertical([Constraint::Length(SUMMARY_HEIGHT), Constraint::Fill(1)]).areas(
+            popup_of_rows(area, usize::from(SUMMARY_HEIGHT) + DESCRIPTION_ROWS),
+        );
     let mut subtitle = Vec::new();
     if popup.skips_hooks(&app.config.git.skip_hook_prefix) {
         subtitle.push("(hooks disabled)".to_owned());
@@ -1302,7 +1292,7 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
         };
         draw_popup_frame(frame, area, title, border);
         draw_subtitle(frame, area, subtitle, border);
-        draw_text_input(frame, input, inner(area), app.theme.default_text, focused);
+        draw_text_input(frame, &app.theme, input, inner(area), focused);
     }
 }
 
@@ -1736,7 +1726,7 @@ fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
     let failed: Vec<Line> = failed.into_iter().map(Line::raw).collect();
     frame.render_widget(Paragraph::new(failed).style(red), below);
 
-    draw_wrapped_input(frame, &text_box.input, typing, app.theme.default_text);
+    draw_wrapped_input(frame, &app.theme, &text_box.input, typing);
 }
 
 /// One of the lines a renderer's row is shown on, from column `left` of it, in a pane `width`

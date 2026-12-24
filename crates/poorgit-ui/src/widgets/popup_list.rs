@@ -10,6 +10,7 @@ use super::frame::{draw_scrollbar, highlight_row};
 use crate::keybindings::{Key, UniversalKeys};
 use crate::layout::popup_text_area;
 use crate::list::ListState;
+use crate::scrolling::offset_showing;
 use crate::theme::Theme;
 
 pub struct PopupList {
@@ -45,7 +46,7 @@ impl PopupList {
         let len = self.selectable.last()? + 1;
         let mut list = ListState {
             selected: row,
-            offset: first_shown(row, page),
+            offset: offset_showing(row, page),
             range: None,
         };
         if keys.prev_item.contains(key) {
@@ -86,16 +87,11 @@ pub fn draw_list(
     border: Style,
 ) {
     let area = popup_text_area(popup);
-    let offset = first_shown(selected, area.height.into());
+    let offset = offset_showing(selected, area.height.into());
     draw_scrollbar(frame, popup, lines.len(), offset, border);
     let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
     frame.render_widget(Paragraph::new(visible).style(theme.default_text), area);
     highlight_row(frame, area, selected - offset, theme.selected_line);
-}
-
-/// The first row shown of a list with `selected` in view.
-fn first_shown(selected: usize, page: usize) -> usize {
-    (selected + 1).saturating_sub(page.max(1))
 }
 
 #[cfg(test)]

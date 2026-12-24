@@ -67,7 +67,7 @@ impl PanelList<'_> {
             draw_subtitle(frame, area, subtitle, self.border);
         }
         if let Some(selection) = &self.selection {
-            let Selection { count, .. } = selection;
+            let count = &selection.count;
             draw_list_footer(frame, area, count, self.border);
             if let Some(key) = &selection.go_back {
                 draw_go_back(frame, key, area, count.len(), self.border);
@@ -81,7 +81,7 @@ impl PanelList<'_> {
             if matches.is_empty() {
                 continue;
             }
-            let text: String = line.spans.iter().map(|span| &*span.content).collect();
+            let text = line.to_string();
             let matches = matches.iter().cloned();
             highlight_matches(frame, theme.palette, area, self.left, &text, matches);
         }
