@@ -1842,6 +1842,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
             result: Err(error), ..
         } => Some(FfiEvent::Failed { message: error }),
         Event::ConflictsResolved(_)
+        | Event::LeftStashed(_)
         | Event::QueueChanged(_)
         | Event::Discarded { .. }
         | Event::WorktreeAdded { .. }
@@ -2650,6 +2651,7 @@ mod tests {
             operation: None,
             rebased_branch: None,
             aborted_merge: None,
+            stop: None,
             worktrees: Vec::new(),
             submodules: Vec::new(),
         })))

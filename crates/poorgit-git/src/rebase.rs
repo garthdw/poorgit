@@ -191,6 +191,16 @@ impl Operation {
     }
 }
 
+/// Where what is under way has stopped, to tell once it has moved on or another has started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    pub operation: Operation,
+    /// The rebase under way, which `operation` may be a step of.
+    pub rebase: Option<String>,
+    /// What it has done, or is doing, there.
+    pub at: String,
+}
+
 /// Continuing, skipping or aborting the operation under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationStep {
@@ -682,6 +692,45 @@ impl Repo {
         losses.extend(self.losses_replaying(&picked, false)?);
         losses.extend(self.losses_replaying(&reverted, true)?);
         Ok(losses)
+    }
+
+    /// Where what is under way has stopped, if anything is.
+    pub fn stop(&self) -> Option<Stop> {
+        let operation = self.operation()?;
+        let read = |path: &str| {
+            let content = std::fs::read(self.repo.git_dir().join(path)).unwrap_or_default();
+            content.as_bstr().to_string()
+        };
+        let picking = |head| format!("{:?} {}", self.stopped_at(head), read("sequencer/todo"));
+        let rebase = self.rebase_id();
+        let of_operation = match operation {
+            // A merge that a rebase makes again is a step of it.
+            Operation::Merge if rebase.is_none() => read("MERGE_HEAD"),
+            Operation::SquashMerge => read("SQUASH_MSG"),
+            Operation::CherryPick => picking("CHERRY_PICK_HEAD"),
+            Operation::Revert => picking("REVERT_HEAD"),
+            Operation::Merge | Operation::Rebase | Operation::ApplyPatches => String::new(),
+        };
+        let of_rebase = [read("rebase-merge/done"), read("rebase-apply/next")].concat();
+        Some(Stop {
+            operation,
+            rebase,
+            at: of_rebase + &of_operation,
+        })
+    }
+
+    /// What tells the rebase under way from others: where it started, what it is onto, and when it
+    /// started, where the filesystem says, as the same rebase can be started again.
+    fn rebase_id(&self) -> Option<String> {
+        ["rebase-merge", "rebase-apply"]
+            .into_iter()
+            .find_map(|dir| {
+                let dir = self.repo.git_dir().join(dir);
+                let from = std::fs::read_to_string(dir.join("orig-head")).ok()?;
+                let onto = std::fs::read_to_string(dir.join("onto")).ok()?;
+                let started = dir.metadata().and_then(|metadata| metadata.created()).ok();
+                Some(format!("{} {} {started:?}", from.trim(), onto.trim()))
+            })
     }
 
     /// The commit that the rebase under way started from.

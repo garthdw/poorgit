@@ -10,7 +10,7 @@ use poorgit_core::{
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    AuthorChange, Commit as GitCommit, DiscardLoss, File, Operation, OperationStep, TodoChange,
+    AuthorChange, Commit as GitCommit, DiscardLoss, File, OperationStep, Stop, TodoChange,
     TodoCommand, short_hash, undo,
 };
 use ratatui::layout::Position;
@@ -383,20 +383,20 @@ impl App {
         vec![]
     }
 
-    /// Offers to continue `operation`, whose conflicts are all resolved.
-    pub(super) fn offer_to_continue(&mut self, operation: Operation) {
+    /// Offers to continue from `stop`, where the conflicts are all resolved.
+    pub(super) fn offer_to_continue(&mut self, stop: Stop) {
         self.open(Popup::confirm(
             "Continue",
             self.aborted_merge.as_deref().map_or_else(
                 || {
                     format!(
                         "All merge conflicts resolved. Continue {}?",
-                        wording::operation_name(operation)
+                        wording::operation_name(stop.operation)
                     )
                 },
                 without_merge_prompt,
             ),
-            Confirmed::ContinueAfterConflicts(operation),
+            Confirmed::ContinueAfterConflicts(stop),
         ));
     }
 
@@ -432,19 +432,6 @@ impl App {
         let shown = self.commit_files.as_mut()?;
         shown.becomes.clone_from(&becomes);
         Some(self.load_files(becomes?, FilesFor::Reload))
-    }
-
-    /// Continues `operation`, staging `stage` first.
-    pub(super) fn continue_operation(
-        &mut self,
-        operation: Operation,
-        stage: Vec<BString>,
-    ) -> Vec<Effect> {
-        if stage.is_empty() {
-            self.start_rebase(RebaseOp::Step(operation, OperationStep::Continue))
-        } else {
-            self.start_rebase(RebaseOp::StageAndContinue { operation, stage })
-        }
     }
 
     /// lazygit's reword: the selected commit's message to edit in the commit message popup, or
@@ -1281,11 +1268,13 @@ impl App {
 
     pub(super) fn unstaged_found(
         &mut self,
-        operation: Operation,
+        stop: Stop,
         result: Result<Vec<BString>, String>,
     ) -> Vec<Effect> {
         match result {
-            Ok(stage) if stage.is_empty() => return self.continue_operation(operation, stage),
+            Ok(stage) if stage.is_empty() => {
+                return self.start_rebase(RebaseOp::StageAndContinue { stop, stage });
+            }
             Ok(stage) => {
                 let paths: Vec<String> = stage.iter().map(|path| format!("- {path}")).collect();
                 self.open(Popup::confirm(
@@ -1294,7 +1283,7 @@ impl App {
                         "These files have unstaged changes. Stage them and continue?\n\n{}",
                         wording::first_of(&paths, "\n")
                     ),
-                    Confirmed::StageAndContinue { operation, stage },
+                    Confirmed::StageAndContinue { stop, stage },
                 ));
             }
             Err(error) => self.notice = Some(error),
@@ -1500,8 +1489,8 @@ mod tests {
     use poorgit_core::{BranchOp, DiscardOp, Event, MergePlan, MoveTo, Snapshot, SyncOp};
     use poorgit_diff::CustomPatch;
     use poorgit_git::{
-        Branch, CommitStatus, DiffSide, Discards, FastForwardPreference, Head, MergeVariant, Reset,
-        TodoTarget, UpstreamStatus,
+        Branch, CommitStatus, DiffSide, Discards, FastForwardPreference, Head, MergeVariant,
+        Operation, Reset, TodoTarget, UpstreamStatus,
     };
 
     use crate::Config;
@@ -1513,7 +1502,7 @@ mod tests {
         empty_snapshot, file, files_read, git_commit, key, key_with_heads, menu_labels,
         merge_planned, merging_app, message_read, mouse, patched_app, rebase_effect, rebasing,
         rebasing_app, refresh_commits, refresh_during, rendered, renders, rows, screen,
-        shown_status, type_text, without_heads,
+        shown_status, stopped_at, type_text, without_heads,
     };
     use crate::app::{AMENDING, FilesTab, Message, Mouse};
     use crate::keybindings::Key;
@@ -2553,7 +2542,10 @@ mod tests {
         let warning = "The merge \"Merge branch 'topic'\" was aborted. Continuing the rebase \
                        leaves it out, along with the commits it merged. Continue anyway?";
         let warns = |app: &App| matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. }) if prompt == warning);
-        let go_on = rebase_effect(RebaseOp::Step(Operation::Rebase, OperationStep::Continue));
+        let go_on = rebase_effect(RebaseOp::StageAndContinue {
+            stop: stopped_at(Operation::Rebase),
+            stage: Vec::new(),
+        });
         let mut app = commits_panel(3);
         app.update(Message::Core(Event::Rebased {
             op: RebaseOp::Step(Operation::Rebase, OperationStep::Continue),
@@ -2563,10 +2555,13 @@ mod tests {
         key(&mut app, "a");
         app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
             operation: Some(Operation::Rebase),
+            stop: Some(stopped_at(Operation::Rebase)),
             aborted_merge: Some("Merge branch 'topic'".into()),
             ..empty_snapshot(Vec::new())
         })))));
-        app.update(Message::Core(Event::ConflictsResolved(Operation::Rebase)));
+        app.update(Message::Core(Event::ConflictsResolved(stopped_at(
+            Operation::Rebase,
+        ))));
         assert!(warns(&app));
         key(&mut app, "<esc>");
         key(&mut app, "m");
@@ -3484,7 +3479,7 @@ mod tests {
     /// The files at `paths` found to have unstaged changes on the way to continuing a merge.
     fn unstaged_found(paths: &[&str]) -> Message {
         Message::Core(Event::UnstagedFound {
-            operation: Operation::Merge,
+            stop: stopped_at(Operation::Merge),
             result: Ok(paths.iter().map(|&path| path.into()).collect()),
         })
     }
@@ -3535,7 +3530,9 @@ mod tests {
     fn offers_to_continue_once_the_conflicts_it_stopped_for_are_resolved() {
         let mut app = merging_app();
         refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Rebase));
-        app.update(Message::Core(Event::ConflictsResolved(Operation::Rebase)));
+        app.update(Message::Core(Event::ConflictsResolved(stopped_at(
+            Operation::Rebase,
+        ))));
         assert!(matches!(
             app.popups.shown(),
             Some(Popup::Confirm { prompt, .. })
@@ -3543,23 +3540,28 @@ mod tests {
         ));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Core(Command::FindUnstaged(Operation::Rebase))]
+            [Effect::Core(Command::FindUnstaged(stopped_at(
+                Operation::Rebase
+            )))]
         );
         let found = |files: &[&str]| {
             Message::Core(Event::UnstagedFound {
-                operation: Operation::Rebase,
+                stop: stopped_at(Operation::Rebase),
                 result: Ok(files.iter().map(|&file| file.into()).collect()),
             })
         };
         assert_eq!(
             app.update(found(&[])),
-            rebase_effect(RebaseOp::Step(Operation::Rebase, OperationStep::Continue))
+            rebase_effect(RebaseOp::StageAndContinue {
+                stop: stopped_at(Operation::Rebase),
+                stage: Vec::new(),
+            })
         );
         app.update(found(&["a"]));
         assert_eq!(
             key(&mut app, "<enter>"),
             rebase_effect(RebaseOp::StageAndContinue {
-                operation: Operation::Rebase,
+                stop: stopped_at(Operation::Rebase),
                 stage: vec!["a".into()],
             })
         );
@@ -3577,7 +3579,9 @@ mod tests {
             for modified in [false, true] {
                 let mut app = merging_app();
                 refresh_during(&mut app, vec![file(b"M ", "a")], merge);
-                app.update(Message::Core(Event::ConflictsResolved(Operation::Merge)));
+                app.update(Message::Core(Event::ConflictsResolved(stopped_at(
+                    Operation::Merge,
+                ))));
                 if modified {
                     key(&mut app, "<enter>");
                     app.update(unstaged_found(&["a"]));
@@ -3591,6 +3595,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn stops_offering_to_continue_a_rebase_continued_to_another_stop() {
+        let mut app = merging_app();
+        refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Rebase));
+        app.update(Message::Core(Event::ConflictsResolved(stopped_at(
+            Operation::Rebase,
+        ))));
+        assert_eq!(confirm_title(&app), Some("Continue"));
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
+            operation: Some(Operation::Rebase),
+            stop: Some(Stop {
+                at: "edit".into(),
+                ..stopped_at(Operation::Rebase)
+            }),
+            ..empty_snapshot(vec![file(b" M", "a")])
+        })))));
+        assert_eq!(app.popups.shown(), None);
     }
 
     #[test]

@@ -7,8 +7,8 @@ use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    CommitChanges, Credential, DiscardLoss, File, GitCommand, LineCounts, MergeStrategy, Operation,
-    Resolution, undo,
+    CommitChanges, Credential, DiscardLoss, File, GitCommand, LineCounts, MergeStrategy,
+    Resolution, Stop, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::HostedRepo;
@@ -86,9 +86,9 @@ pub enum Command {
     /// Finds the base branch of the checked-out one, after checking `branch` exists, answered by
     /// `Event::RebasePlanned`, which gives back `name`.
     PlanRebase { branch: String, name: String },
-    /// Finds the files with unstaged changes to stage before continuing this operation, answered
-    /// by `Event::UnstagedFound`.
-    FindUnstaged(Operation),
+    /// Finds the files with unstaged changes to stage before continuing from this stop, answered by
+    /// `Event::UnstagedFound`.
+    FindUnstaged(Stop),
     /// Reads the conflicted file at this path relative to the working tree, answered by
     /// `Event::ConflictsLoaded`.
     LoadConflicts(String),
@@ -422,10 +422,13 @@ pub(crate) type OnEvent = dyn Fn(Event) + Send + Sync;
 pub enum Event {
     /// The repository's state, or why it couldn't be read.
     Refreshed(Result<Box<Snapshot>, String>),
-    /// Every conflict that `operation` stopped for at the frontend's asking is resolved, which a
-    /// refresh says after `Refreshed`, for the frontend to offer to continue it, as lazygit does.
+    /// Every conflict that an operation stopped for here at the frontend's asking is resolved, which
+    /// a refresh says after `Refreshed`, for the frontend to offer to continue it, as lazygit does.
     /// A squash merge left uncommitted isn't offered: the user asked for its changes alone.
-    ConflictsResolved(Operation),
+    ConflictsResolved(Stop),
+    /// The changes stashed around moving a custom patch won't be put back, as it stopped for
+    /// conflicts and its rebase has ended since. They are in the stash entry with this message.
+    LeftStashed(String),
     /// Which changes are running, or wait for those before them, is different. Told while the queue
     /// is locked, so that the latest comes last: a listener that sends a `Change` before it returns
     /// would wait forever.
@@ -495,10 +498,10 @@ pub enum Event {
         name: String,
         base_branch: Result<Option<String>, String>,
     },
-    /// The files with unstaged changes to stage before continuing `operation`, or why they
+    /// The files with unstaged changes to stage before continuing from `stop`, or why they
     /// couldn't be found.
     UnstagedFound {
-        operation: Operation,
+        stop: Stop,
         result: Result<Vec<BString>, String>,
     },
     /// The content of the conflicted file at `path`, or why it couldn't be read.

@@ -10,7 +10,7 @@ use poorgit_agents::{Agent, Comment as AgentComment};
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
-    Resolution, StashKind,
+    Resolution, StashKind, Stop,
 };
 
 use poorgit_core::choices::WorktreeBranch;
@@ -519,11 +519,11 @@ pub enum Confirmed {
         redo: bool,
         head: Option<String>,
     },
-    /// Continues what is under way, its conflicts resolved.
-    ContinueAfterConflicts(Operation),
+    /// Continues what is under way, its conflicts resolved, if it is still at this stop.
+    ContinueAfterConflicts(Stop),
     /// Stages the files at `stage`, then continues what is under way.
     StageAndContinue {
-        operation: Operation,
+        stop: Stop,
         stage: Vec<BString>,
     },
     /// Discards changes in the working tree, losing what is `accepted`.

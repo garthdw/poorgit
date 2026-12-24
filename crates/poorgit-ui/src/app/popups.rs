@@ -540,11 +540,11 @@ impl App {
                 open_on: Some(OpenOn::LocalBranches),
             })),
             Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
-            Confirmed::ContinueAfterConflicts(operation) => {
-                vec![Effect::Core(Command::FindUnstaged(operation))]
+            Confirmed::ContinueAfterConflicts(stop) => {
+                vec![Effect::Core(Command::FindUnstaged(stop))]
             }
-            Confirmed::StageAndContinue { operation, stage } => {
-                self.continue_operation(operation, stage)
+            Confirmed::StageAndContinue { stop, stage } => {
+                self.start_rebase(RebaseOp::StageAndContinue { stop, stage })
             }
             Confirmed::Discard { op, accepted } => self.discard(op, accepted),
             Confirmed::LosingRebase { op, accepted, head } => {
@@ -667,14 +667,14 @@ impl App {
                 vec![]
             }
             Chosen::Step(operation, OperationStep::Continue) => {
-                let Some(merge) = &self.aborted_merge else {
-                    return self.continue_operation(operation, Vec::new());
+                let (Some(merge), Some(stop)) = (&self.aborted_merge, self.stop.clone()) else {
+                    return self.start_rebase(RebaseOp::Step(operation, OperationStep::Continue));
                 };
                 self.confirm(
                     "Continue",
                     without_merge_prompt(merge),
                     Confirmed::StageAndContinue {
-                        operation,
+                        stop,
                         stage: Vec::new(),
                     },
                 );
@@ -1098,7 +1098,7 @@ mod tests {
         commits_panel, confirm_title, conflicts, consumers_app, consumers_popup, deleting, file,
         find_consumers, key, key_at_once, menu_title, merging_app, message_read,
         pick_upstream_option, rebase_effect, rebase_planned, refresh_during, screen, shown_status,
-        tracking, type_text,
+        stopped_at, tracking, type_text,
     };
     use crate::app::{COMMITTING, CONFLICTS, Copied, Message};
     use crate::pane::PaneId;
@@ -1326,7 +1326,9 @@ mod tests {
             result: conflicts(Operation::Merge),
         }));
         refresh_during(&mut app, vec![file(b"M ", "a")], Some(Operation::Merge));
-        app.update(Message::Core(Event::ConflictsResolved(Operation::Merge)));
+        app.update(Message::Core(Event::ConflictsResolved(stopped_at(
+            Operation::Merge,
+        ))));
         key(&mut app, "<esc>");
         assert_eq!(confirm_title(&app), Some("Continue"));
         key(&mut app, "<esc>");

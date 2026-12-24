@@ -69,7 +69,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::{
-    Branch, Commit, File, Head, Operation, ReflogEntry, Remote, Repo, Submodule, Tag, Worktree,
+    Branch, Commit, File, Head, Operation, ReflogEntry, Remote, Repo, Stop, Submodule, Tag,
+    Worktree,
 };
 use poorgit_graph::Graph;
 
@@ -103,6 +104,8 @@ pub struct Snapshot {
     pub tags: Vec<Tag>,
     /// The rebase, merge or the like under way.
     pub operation: Option<Operation>,
+    /// Where it has stopped.
+    pub stop: Option<Stop>,
     /// The branch the rebase under way rebases, which `HEAD` is detached from meanwhile.
     pub rebased_branch: Option<String>,
     /// The subject of a merge aborted in the rebase under way, which goes on without it.
@@ -194,6 +197,7 @@ pub fn read_snapshot(
             commit_limit.unwrap_or(usize::MAX),
             &git.main_branches,
         )?);
+        let stop = repo.stop();
         let snapshot = Snapshot {
             head: refs.head().clone(),
             files: Vec::new(),
@@ -206,7 +210,8 @@ pub fn read_snapshot(
             stash: repo.reflog("refs/stash")?,
             reflog: repo.reflog("HEAD")?,
             tags: repo.tags()?,
-            operation: repo.operation(),
+            operation: stop.as_ref().map(|stop| stop.operation),
+            stop,
             rebased_branch: repo.rebased_branch(),
             aborted_merge: repo.aborted_merge()?,
             worktrees: repo.worktrees()?,

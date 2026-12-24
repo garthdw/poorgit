@@ -179,8 +179,8 @@ pub use lock_errors::LockRecovery;
 pub use merge::{FastForwardPreference, MergeVariant};
 pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop};
 pub use rebase::{
-    EDIT_TODO_ARG, Operation, OperationStep, Ran, RebaseOnto, TodoChange, TodoCommand, TodoEdit,
-    TodoTarget, edit_todo_file, stopped_for_conflicts,
+    EDIT_TODO_ARG, Operation, OperationStep, Ran, RebaseOnto, Stop, TodoChange, TodoCommand,
+    TodoEdit, TodoTarget, edit_todo_file, stopped_for_conflicts,
 };
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;

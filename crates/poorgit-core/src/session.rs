@@ -44,7 +44,7 @@ use crate::staging;
 use crate::stash;
 use crate::sync::{self, SyncFailure};
 use crate::workflow::Workflow;
-use crate::{COMMIT_LIMIT, error_text, lock, read_snapshot};
+use crate::{COMMIT_LIMIT, Snapshot, error_text, lock, read_snapshot};
 
 type Answer<T> = Mutex<Option<Sender<T>>>;
 
@@ -283,9 +283,9 @@ impl Session {
                     base_branch,
                 }
             }),
-            Command::FindUnstaged(operation) => self.shared.run(move |_, repo| {
+            Command::FindUnstaged(stop) => self.shared.run(move |_, repo| {
                 let result = repo.unstaged_files().map_err(error_text);
-                Event::UnstagedFound { operation, result }
+                Event::UnstagedFound { stop, result }
             }),
             Command::LoadConflicts(path) => self.shared.spawn(move |shared| {
                 let result = std::fs::read(shared.workdir().join(&path))
@@ -821,9 +821,18 @@ impl Shared {
                     let result = Err(error.into());
                     return Event::Rebased { op, result };
                 }
+                let stop = repo.stop();
+                if let RebaseOp::StageAndContinue { stop: asked_at, .. } = &op
+                    && stop.as_ref() != Some(asked_at)
+                {
+                    let result = Err(RebaseFailure::Failed(
+                        "Not continued, as it has moved on since you were asked".into(),
+                    ));
+                    return Event::Rebased { op, result };
+                }
                 let git = self.git();
                 let started = || (self.on_event)(Event::Started(op.action()));
-                let resumed = lock(&self.workflow).resume(&op);
+                let resumed = lock(&self.workflow).resume(&op, stop.as_ref());
                 let result = resumed.and_then(|resumed| {
                     let run = resumed.as_ref().unwrap_or(&op);
                     let runner = Runner {
@@ -834,12 +843,13 @@ impl Shared {
                         commit: &|op| self.commit(repo, op),
                     };
                     let result = runner.rebase(run, &accepted, started);
-                    if let (
-                        Some(RebaseOp::Resume { steps, .. }),
-                        Err(RebaseFailure::WouldLose(_) | RebaseFailure::Failed(_)),
-                    ) = (resumed, &result)
-                    {
-                        lock(&self.workflow).not_resumed(steps);
+                    let mut workflow = lock(&self.workflow);
+                    match (resumed, &result) {
+                        (
+                            Some(RebaseOp::Resume { steps, .. }),
+                            Err(RebaseFailure::WouldLose(_) | RebaseFailure::Failed(_)),
+                        ) => workflow.not_resumed(steps, stop),
+                        _ => workflow.rebased(&op, &result, repo.stop()),
                     }
                     result
                 });
@@ -966,10 +976,12 @@ impl Shared {
         let snapshot = read_snapshot(&self.repo, &self.git(), commit_limit)
             .map(Box::new)
             .map_err(error_text);
-        let after = snapshot
-            .as_ref()
-            .ok()
-            .map(|snapshot| lock(&self.workflow).refreshed(&snapshot.files, snapshot.operation));
+        let after = snapshot.as_ref().ok().map(|snapshot| {
+            let Snapshot {
+                files, stop, stash, ..
+            } = &**snapshot;
+            lock(&self.workflow).refreshed(files, stop.as_ref(), stash)
+        });
         #[cfg(feature = "pull-requests")]
         let basis = snapshot
             .as_ref()
@@ -984,8 +996,11 @@ impl Shared {
         let Some(after) = after else {
             return;
         };
-        if let Some(operation) = after.resolved {
-            (self.on_event)(Event::ConflictsResolved(operation));
+        if let Some(stop) = after.resolved {
+            (self.on_event)(Event::ConflictsResolved(stop));
+        }
+        if let Some(message) = after.left_stashed {
+            (self.on_event)(Event::LeftStashed(message));
         }
         if after.aborts_squash_merge {
             self.enqueue(Change::Rebase {
@@ -2046,10 +2061,16 @@ mod tests {
         refreshed(&mut events).await?;
 
         std::fs::write(dir.path().join("file1"), "edited\n")?;
-        session.send(Command::FindUnstaged(Operation::Merge));
+        let stop = Repo::open(dir.path())?
+            .stop()
+            .context("nothing is under way")?;
+        session.send(Command::FindUnstaged(stop.clone()));
         match next(&mut events).await? {
-            Event::UnstagedFound { operation, result } => {
-                assert_eq!(operation, Operation::Merge);
+            Event::UnstagedFound {
+                stop: found,
+                result,
+            } => {
+                assert_eq!(found, stop);
                 assert_eq!(result, Ok(vec!["file1".into()]));
             }
             event => anyhow::bail!("{event:?} rather than unstaged files"),
@@ -2092,8 +2113,75 @@ mod tests {
         refreshed(&mut events).await?;
         assert!(matches!(
             next(&mut events).await?,
-            Event::ConflictsResolved(Operation::Merge)
+            Event::ConflictsResolved(stop) if stop.operation == Operation::Merge
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn continues_nothing_that_has_moved_on_since_it_asked() -> Result<()> {
+        let dir = repo_with_file("base\n", "base\n")?;
+        let git = |args: &[&str]| git(dir.path(), args);
+        let write = |name: &str, content: &str| std::fs::write(dir.path().join(name), content);
+        git(&["switch", "-q", "-c", "topic"])?;
+        for (file, content) in [("file1", "one\n"), ("file1", "two\n"), ("file2", "three\n")] {
+            write(file, content)?;
+            git(&["add", file])?;
+            git(&["commit", "-q", "-m", content])?;
+        }
+        git(&["switch", "-q", "main"])?;
+        write("file1", "ours\n")?;
+        git(&["commit", "-q", "-am", "ours"])?;
+        git(&["switch", "-q", "topic"])?;
+        git(&["rebase", "-q", "main"]).expect_err("conflicts");
+        write("file1", "resolved\n")?;
+        git(&["add", "file1"])?;
+
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let rebase = |op| {
+            session.send(Command::Change(Change::Rebase {
+                op,
+                accepted: Vec::new(),
+                head: None,
+            }));
+        };
+        rebase(RebaseOp::Step(Operation::Rebase, OperationStep::Continue));
+        assert!(matches!(
+            done(&mut events).await?,
+            Event::Rebased {
+                result: Err(RebaseFailure::Conflicts { .. }),
+                ..
+            }
+        ));
+        refreshed(&mut events).await?;
+        let todo = dir.path().join(".git/rebase-merge/git-rebase-todo");
+        std::fs::write(
+            &todo,
+            std::fs::read_to_string(&todo)?.replace("pick", "edit"),
+        )?;
+        write("file1", "resolved again\n")?;
+        session.send(Command::Refresh);
+        let stop = match done(&mut events).await? {
+            Event::ConflictsResolved(stop) => stop,
+            event => anyhow::bail!("{event:?} rather than resolved conflicts"),
+        };
+
+        // Continued elsewhere, to the `edit`.
+        git(&["-c", "core.editor=true", "rebase", "--continue"])?;
+        let head = git(&["rev-parse", "HEAD"])?;
+        write("file2", "changed\n")?;
+        rebase(RebaseOp::StageAndContinue {
+            stop,
+            stage: vec!["file2".into()],
+        });
+        assert!(matches!(
+            done(&mut events).await?,
+            Event::Rebased { result: Err(RebaseFailure::Failed(error)), .. }
+                if error.starts_with("Not continued")
+        ));
+        assert_eq!(git(&["rev-parse", "HEAD"])?, head);
+        assert_eq!(git(&["status", "--porcelain"])?, " M file2\n");
+        assert!(todo.exists(), "still at the `edit`");
         Ok(())
     }
 
@@ -2135,20 +2223,20 @@ mod tests {
         write("untracked", "precious")?;
         write("file1", "resolved")?;
         session.send(Command::Refresh);
-        let operation = match done(&mut events).await? {
-            Event::ConflictsResolved(operation) => operation,
+        let stop = match done(&mut events).await? {
+            Event::ConflictsResolved(stop) => stop,
             event => anyhow::bail!("{event:?} rather than resolved conflicts"),
         };
         if let Some(fixed) = fixed {
             write("file1", fixed)?;
         }
-        session.send(Command::FindUnstaged(operation));
+        session.send(Command::FindUnstaged(stop.clone()));
         let stage = match done(&mut events).await? {
             Event::UnstagedFound { result, .. } => result.map_err(anyhow::Error::msg)?,
             event => anyhow::bail!("{event:?} rather than unstaged files"),
         };
         rebase(RebaseOp::StageAndContinue {
-            operation,
+            stop,
             stage: stage.clone(),
         });
         assert!(matches!(

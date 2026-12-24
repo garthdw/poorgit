@@ -15,7 +15,7 @@ use poorgit_filetree::Layout;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, FastForwardPreference,
-    File, Head, NewUpstream, Operation, PushTarget, ReflogEntry, Remote, RemoteTip, Reset,
+    File, Head, NewUpstream, Operation, PushTarget, ReflogEntry, Remote, RemoteTip, Reset, Stop,
     Submodule, Tag, TodoCommand, UpstreamStatus, Worktree,
 };
 use poorgit_hosting::forge::{Fetched, HostedRemote};
@@ -55,6 +55,7 @@ pub fn empty_snapshot(files: Vec<File>) -> Snapshot {
         reflog: Vec::new(),
         tags: Vec::new(),
         operation: None,
+        stop: None,
         rebased_branch: None,
         aborted_merge: None,
         worktrees: Vec::new(),
@@ -2033,6 +2034,15 @@ pub(super) fn message_read(app: &mut App, hash: &str, message: &str) {
 
 pub(super) const CONFLICTED: &str = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\nb\n";
 
+/// The one place where `operation` stops, as `refresh_during` has it.
+pub(super) fn stopped_at(operation: Operation) -> Stop {
+    Stop {
+        operation,
+        rebase: None,
+        at: String::new(),
+    }
+}
+
 /// A refresh finding `files`, while `operation` is under way.
 pub(super) fn refresh_during(
     app: &mut App,
@@ -2041,6 +2051,7 @@ pub(super) fn refresh_during(
 ) -> Vec<Effect> {
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
         operation,
+        stop: operation.map(stopped_at),
         ..empty_snapshot(files)
     })))))
 }

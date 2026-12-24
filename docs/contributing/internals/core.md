@@ -141,8 +141,9 @@ After any command that may have changed the repository, the session sends its ev
 
 Some operations go on over several commands and refreshes. The session sees them through itself, in its `Workflow`, so that every frontend behaves alike:
 
-- When a rebase, merge or the like that the frontend asked for stops for conflicts, the refresh that finds them all resolved is followed by `ConflictsResolved`, naming the operation, for the frontend to offer to continue it. A squash merge left uncommitted isn't offered, as the user asked for its changes alone. Conflicts the user ran into outside poorgit are left for them to continue.
+- When a rebase, merge or the like that the frontend asked for stops for conflicts, the refresh that finds them all resolved is followed by `ConflictsResolved`, with where it stopped, for the frontend to offer to continue it. It is forgotten once a refresh finds another operation, or the same one stopped elsewhere. A squash merge left uncommitted isn't offered, as the user asked for its changes alone. Conflicts the user ran into outside poorgit are left for them to continue.
 - When a custom patch's move stops, the session keeps the steps it has left. A `Rebase` that continues or skips the rebase then takes them in place of `git rebase --continue`, and fails where skipping would lose the patch. They are forgotten once a refresh finds nothing under way.
+- The steps that moving a custom patch has left are kept with the rebase they are for (`Stop::rebase`), and forgotten once a refresh finds it over or another under way. If they were still to put stashed changes back, `LeftStashed` follows, naming the stash entry.
 - When a discard leaves a squash merge with no changes, the refresh after it aborts the merge, sending `Started` and `Rebased` as if the frontend had asked.
 
 The `Rebased` that answers a frontend's command names the op it sent, even where the session ran another in its place.
