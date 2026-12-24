@@ -1,5 +1,6 @@
 //! Running a program in a terminal of its own.
 
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 
 use anyhow::{Context as _, Result};
@@ -8,6 +9,15 @@ use portable_pty::SlavePty;
 use portable_pty::{Child, ExitStatus, MasterPty, PtySize, native_pty_system};
 
 pub use portable_pty::CommandBuilder;
+
+/// As `crate::command`, to run in a pty.
+pub fn command(program: impl AsRef<OsStr>) -> CommandBuilder {
+    let mut command = CommandBuilder::new(program);
+    for name in crate::INHERITED_REPOSITORY {
+        command.env_remove(name);
+    }
+    command
+}
 
 /// A program running in a pty, whose output is read from this. Reading ends once the program has
 /// exited, and it may not exit before it is all read.

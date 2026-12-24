@@ -6,21 +6,6 @@ use anyhow::{Result, bail};
 use poorgit_config::ScreenMode;
 use poorgit_git::Repo;
 
-/// What git has commands it runs, such as an alias, take for the repository to use. poorgit finds
-/// its own by path, and runs git in others too.
-const INHERITED_REPOSITORY: [&str; 10] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_DIR",
-    "GIT_GRAFT_FILE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_WORK_TREE",
-];
-
 const USAGE: &str = "usage: poorgit [--version | [--use-config-dir <dir>] \
                      [--screen-mode normal|half|full] [path]]";
 
@@ -91,20 +76,9 @@ fn main() -> Result<()> {
         screen_mode,
         path,
     } = parse_args(first.into_iter().chain(args))?;
-    for name in INHERITED_REPOSITORY {
-        // SAFETY: no other thread has been started yet.
-        unsafe { std::env::remove_var(name) };
-    }
-    let mut config = match poorgit_config::config_path(config_dir.as_deref()) {
-        Some(config_path) => poorgit_config::load(&config_path)?,
-        None => poorgit_ui::Loaded::default(),
-    };
+    let mut config: poorgit_ui::Loaded = poorgit_core::load_config(config_dir.as_deref())?;
     if let Some(screen_mode) = screen_mode {
         config.config.gui.screen_mode = screen_mode;
-    }
-    let git = &config.config.git.path;
-    if !git.is_empty() {
-        poorgit_git::use_git(git)?;
     }
     run(
         Repo::open(&path)?,

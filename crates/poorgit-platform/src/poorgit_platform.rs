@@ -4,11 +4,37 @@
 use std::ffi::OsStr;
 use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub mod desktop;
 pub mod git;
 pub mod pty;
 pub mod shell;
+
+/// What git has commands it runs, such as an alias or a hook, take for the repository to use.
+const INHERITED_REPOSITORY: [&str; 10] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
+/// A command that runs `program`, for poorgit to start every other program with. It is without the
+/// repository that git may have started poorgit for: poorgit finds its own by path, and runs git in
+/// others too.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for name in INHERITED_REPOSITORY {
+        command.env_remove(name);
+    }
+    command
+}
 
 /// Whether `path` is a file that can be run.
 pub fn is_executable(path: &Path) -> bool {

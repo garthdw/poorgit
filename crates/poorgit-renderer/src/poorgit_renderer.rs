@@ -124,7 +124,7 @@ fn probe(renderer: &DiffRenderer) -> Result<Vec<u8>> {
         // its own diff with no arguments describes itself.
         DiffRendererKind::RawGit => {
             anyhow::ensure!(!renderer.args.is_empty(), "git's own diff needs no records");
-            let mut command = std::process::Command::new(poorgit_git::git_program());
+            let mut command = poorgit_platform::command(poorgit_git::git_program());
             command
                 .args(["diff", "--no-index"])
                 .args(&renderer.args)

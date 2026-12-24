@@ -977,7 +977,7 @@ pub fn edit_todo_file(path: &Path) -> Result<()> {
         format!("poorgit edits a rebase's todos only when {TODO_EDIT_VAR} says how")
     })?;
     let edit: TodoEdit = serde_json::from_str(&edit).context("reading how to edit the todos")?;
-    // git runs the sequence editor in the repository, with its config.
+    // git runs the sequence editor in the repository, with its config, and variables that name it.
     let output = std::process::Command::new("git")
         .args(["config", "--get", "core.commentChar"])
         .output()
