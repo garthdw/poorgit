@@ -53,6 +53,7 @@ use crate::widgets::frame::{
     draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title, highlight_row,
 };
 use crate::widgets::message_box::MessageBox;
+use crate::widgets::popup_list::{PopupList, draw_list};
 use crate::widgets::scrolling_text::ScrollingText;
 use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
 use poorgit_core::wording;
@@ -1954,7 +1955,8 @@ fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Re
     );
     draw_popup_frame(frame, popup_area, title, app.theme.active_border);
     let selected = popup.prompt_rows() + popup.selected;
-    draw_popup_lines(frame, app, popup_area, lines, selected);
+    let border = app.theme.active_border;
+    draw_list(frame, &app.theme, popup_area, lines, selected, border);
 }
 
 /// lazygit's menu: each item's key, if it has one, in cyan before its label, and the selected
@@ -1967,26 +1969,13 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         .filter_map(|item| Some(Span::raw(item.keys.first()?.to_string()).width()))
         .max();
     let key_column = key_width.map_or(0, |width| width + 1);
-    // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
-    let headed = !menu.items.filter().is_some_and(|filter| filter.fuzzy);
-    let rows = menu_rows(menu.items.shown_from(0), headed);
-    let item_rows = menu_rows(menu.items.items.iter(), true).len();
-    let order = menu.merge().map(|(pull_request, merge)| {
-        let room = popup_rows(area).saturating_sub(item_rows);
-        merge_order(pull_request, merge, popup_text_width(area), room)
-    });
-    let order = order.unwrap_or_default();
-    let order_rows = order.len();
-    let selected_line = rows
+    let rows = menu_rows(menu, area);
+    let selected_row = menu_list(&rows)
+        .row(menu.items.list.selected)
+        .unwrap_or_default();
+    let lines: Vec<Line> = rows
         .iter()
-        .enumerate()
-        .filter(|(_, row)| matches!(row, MenuRow::Item(_)))
-        .nth(menu.items.list.selected)
-        .map_or(0, |(line, _)| order_rows + line);
-    let lines: Vec<Line> = order
-        .into_iter()
-        .map(Line::raw)
-        .chain(rows.iter().map(|row| {
+        .map(|row| {
             let line = match row {
                 MenuRow::Heading(heading) => Line::from(vec![
                     Span::raw(" ".repeat(key_column)),
@@ -1997,6 +1986,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]),
+                MenuRow::Above(text) => return Line::raw(text.as_str()),
                 MenuRow::Blank => Line::default(),
                 MenuRow::Item(item) => {
                     let mut spans = Vec::new();
@@ -2023,12 +2013,14 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                 }
             };
             scrolled(&line, menu.left, popup_text_width(area))
-        }))
+        })
         .collect();
     // As lazygit, a filtered menu stays as tall as it was, and the fork keeps the row its
     // filter is typed into from the start, so that the menu doesn't move once it shows.
     let filter_rows = menu.filter_rows();
-    let height = u16::try_from(order_rows + item_rows)
+    let above = rows.iter().filter(|row| matches!(row, MenuRow::Above(_)));
+    let all_rows = above.count() + sectioned(menu.items.items.iter(), true).len();
+    let height = u16::try_from(all_rows)
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(area.height.saturating_sub(filter_rows));
@@ -2047,9 +2039,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         _ => menu.items.list.selected + 1,
     };
     draw_list_footer(frame, popup, &format!("{selected} of {len}"), border);
-    let line_count = lines.len();
-    let offset = draw_popup_lines(frame, app, popup, lines, selected_line);
-    draw_scrollbar(frame, popup, line_count, offset, border);
+    draw_list(frame, &app.theme, popup, lines, selected_row, border);
     if let Some(prompt) = app.menu_filter() {
         draw_menu_filter(frame, app, prompt, popup, filter_row, border);
     }
@@ -2156,15 +2146,37 @@ fn shorten_rows(rows: &mut Vec<String>, room: usize) {
     rows.push(last);
 }
 
-enum MenuRow<'a> {
+pub enum MenuRow<'a> {
+    /// Says something about the whole menu.
+    Above(String),
     Heading(&'static str),
     /// Between one section and the next.
     Blank,
     Item(&'a MenuItem),
 }
 
-/// The rows of a menu showing `items`, each section `headed` where it starts, as lazygit's.
-fn menu_rows<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec<MenuRow<'a>> {
+/// The rows of `menu` over `area`: for ways to merge, which pull requests they merge come first.
+pub fn menu_rows(menu: &Menu, area: Rect) -> Vec<MenuRow<'_>> {
+    // As lazygit, a fuzzy filter's best matches come first, which would jumble the sections.
+    let headed = !menu.items.filter().is_some_and(|filter| filter.fuzzy);
+    let order = menu.merge().map(|(pull_request, merge)| {
+        let item_rows = sectioned(menu.items.items.iter(), true).len();
+        let room = popup_rows(area).saturating_sub(item_rows);
+        merge_order(pull_request, merge, popup_text_width(area), room)
+    });
+    let order = order.into_iter().flatten().map(MenuRow::Above);
+    order
+        .chain(sectioned(menu.items.shown_from(0), headed))
+        .collect()
+}
+
+/// Of a menu's `rows`, its items can be selected.
+pub fn menu_list(rows: &[MenuRow]) -> PopupList {
+    PopupList::new(rows.iter().map(|row| matches!(row, MenuRow::Item(_))))
+}
+
+/// The rows for `items`, each section `headed` where it starts, as lazygit's.
+fn sectioned<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec<MenuRow<'a>> {
     let mut rows = Vec::new();
     let mut section = None;
     for item in items {
@@ -2178,23 +2190,6 @@ fn menu_rows<'a>(items: impl Iterator<Item = &'a MenuItem>, headed: bool) -> Vec
         rows.push(MenuRow::Item(item));
     }
     rows
-}
-
-/// Draws `lines` inside `popup`'s border and margin with line `selected` highlighted, giving
-/// how far they are scrolled: as little as keeps the selection in view.
-fn draw_popup_lines(
-    frame: &mut Frame,
-    app: &App,
-    popup: Rect,
-    lines: Vec<Line>,
-    selected: usize,
-) -> usize {
-    let inner = popup_text_area(popup);
-    let offset = (selected + 1).saturating_sub(usize::from(inner.height));
-    let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
-    frame.render_widget(Paragraph::new(visible).style(app.theme.default_text), inner);
-    highlight_row(frame, inner, selected - offset, app.theme.selected_line);
-    offset
 }
 
 /// lazygit's commit message panel: the summary, with its length and whether the hooks are

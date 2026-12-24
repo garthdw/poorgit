@@ -58,7 +58,7 @@ use crate::commits;
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::diffstat;
 use crate::icons::Icons;
-use crate::keybindings::{Key, KeyCode, Keybinding, UniversalKeys};
+use crate::keybindings::{Key, KeyCode, Keybinding};
 use crate::layout::{self, Panel, Size};
 use crate::list::{
     FilterOn, List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view,
@@ -8492,23 +8492,18 @@ impl App {
             .iter()
             .filter(|_| !menu.filters_as_typed)
             .find(|item| item.keys.contains(key));
-        let body = Rect {
-            height: body.height.saturating_sub(menu.filter_rows()),
-            ..body
-        };
-        let (len, height) = (menu.items.len(), layout::popup_rows(body));
-        let list = &mut menu.items.list;
+        let page = layout::popup_rows(body).saturating_sub(menu.filter_rows().into());
+        let list = view::menu_list(&view::menu_rows(menu, body));
+        let selected = list
+            .row(menu.items.list.selected)
+            .and_then(|row| list.index(list.key(keys, key, row, page)?));
         let chosen = if let Some(item) = by_key {
             Some(item.then.clone())
         } else if keys.confirm.contains(key) {
             menu.items.selected().map(|item| item.then.clone())
         } else {
-            if keys.prev_item.contains(key) {
-                list.step(false, len, height, None);
-            } else if keys.next_item.contains(key) {
-                list.step(true, len, height, None);
-            } else if let Some(to) = jump_in_popup(keys, key, list.selected, len, height) {
-                list.selected = to;
+            if let Some(selected) = selected {
+                menu.items.list.selected = selected;
             } else if keys.scroll_left.contains(key) {
                 menu.left = menu.left.saturating_sub(layout::popup_text_width(body) / 3);
             } else if keys.scroll_right.contains(key) {
@@ -8794,17 +8789,9 @@ impl App {
         };
         let keys = &self.config.keybinding.universal;
         let prompt = popup.prompt_rows();
-        let outcome = if keys.prev_item.contains(key) || keys.next_item.contains(key) {
-            popup.step(keys.next_item.contains(key));
-            consumers::Outcome::Stay
-        } else if let Some(row) = jump_in_popup(
-            keys,
-            key,
-            prompt + popup.selected,
-            prompt + popup.items().len(),
-            height,
-        ) {
-            popup.select(row.saturating_sub(prompt));
+        let selected = popup.list().key(keys, key, prompt + popup.selected, height);
+        let outcome = if let Some(row) = selected {
+            popup.selected = row - prompt;
             consumers::Outcome::Stay
         } else if keys.confirm.contains(key) {
             popup.confirm()
@@ -11252,34 +11239,6 @@ fn rebase_command(action: Action) -> TodoCommand {
         Action::DropCommit => TodoCommand::Drop,
         _ => TodoCommand::Pick,
     }
-}
-
-/// The item `key` pages or jumps to in a popup's list, which scrolls only to keep the selected
-/// item in view.
-fn jump_in_popup(
-    keys: &UniversalKeys,
-    key: &Key,
-    selected: usize,
-    len: usize,
-    height: usize,
-) -> Option<usize> {
-    let mut list = ListState {
-        selected,
-        offset: (selected + 1).saturating_sub(height.max(1)),
-        range: None,
-    };
-    if keys.prev_page.contains(key) {
-        list.page(false, len, height);
-    } else if keys.next_page.contains(key) {
-        list.page(true, len, height);
-    } else if keys.goto_top.contains(key) {
-        list.select(0, len, height);
-    } else if keys.goto_bottom.contains(key) {
-        list.select(len, len, height);
-    } else {
-        return None;
-    }
-    Some(list.selected)
 }
 
 fn reset_item((label, key, reset): (&str, char, Reset)) -> (&str, Option<char>, Chosen) {
@@ -23058,6 +23017,47 @@ diff --git a/file1 b/file1
         assert_eq!(consumers_popup(&app).map(|popup| popup.selected), last);
         key(&mut app, ",");
         assert_eq!(consumers_popup(&app).map(|popup| popup.selected), Some(0));
+    }
+
+    #[test]
+    fn pages_through_a_menu_without_passing_over_rows() {
+        let mut app = commits_panel(3);
+        app.update(Message::Resize {
+            width: 120,
+            height: 16,
+        });
+        key(&mut app, "?");
+        let selected = |app: &App| match app.popups.shown() {
+            Some(Popup::Menu(menu)) => (menu.items.list.selected, menu.items.len()),
+            _ => panic!("expected a menu"),
+        };
+        let shown = |app: &App| -> Vec<String> {
+            let popup = layout::popup_text_area(layout::popup_of_rows(app.body_area(), 0));
+            let (row, len) = selected(app);
+            let footer = format!("{} of {len}", row + 1);
+            screen(app)
+                .iter()
+                .map(|row| {
+                    let columns = row.chars().skip(popup.x.into());
+                    columns.take(popup.width.into()).collect::<String>()
+                })
+                .skip_while(|row| !row.contains("Keybindings"))
+                .skip(1)
+                .take_while(|row| !row.contains(&footer))
+                .collect()
+        };
+        let mut pages = 0;
+        loop {
+            let before = selected(&app);
+            let last = shown(&app).pop().unwrap_or_default();
+            key(&mut app, ".");
+            if selected(&app) == before {
+                break;
+            }
+            pages += 1;
+            assert!(shown(&app).contains(&last), "{last:?} is still shown");
+        }
+        assert!(pages > 1);
     }
 
     #[test]
