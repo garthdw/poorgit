@@ -2663,132 +2663,10 @@ impl App {
 
     /// The keys of what has focus, and the universal keys, with what each does.
     fn bindings(&self) -> (Bindings<'_>, Bindings<'_>) {
-        let keys = &self.config.keybinding;
-        let universal = &keys.universal;
-        // As in lazygit, the files' diff commits as the files panel does.
-        let commit_keys = self
-            .commit_keys()
-            .into_iter()
-            .filter(|_| self.diffs_files())
-            .map(|(binding, action, _)| (binding, action));
-        let merge_keys = [
-            (&universal.select, MergeKey::PickHunk),
-            (&keys.main.pick_both_hunks, MergeKey::PickBoth),
-            (&universal.prev_item, MergeKey::PrevHunk),
-            (&universal.next_item, MergeKey::NextHunk),
-            (&keys.main.prev_hunk, MergeKey::PrevConflict),
-            (&keys.main.next_hunk, MergeKey::NextConflict),
-            (&universal.undo, MergeKey::Undo),
-            (&universal.edit, MergeKey::Edit),
-            (&universal.open_file, MergeKey::OpenFile),
-            (&keys.files.open_merge_options, MergeKey::Options),
-        ]
-        .into_iter()
-        .filter(|_| self.shown_merge().is_some())
-        .map(|(binding, key)| (binding, Action::Merge(key)));
-        let review_tabs = [
-            (&universal.next_tab, Action::NextTab),
-            (&universal.prev_tab, Action::PrevTab),
-        ];
-        let mut focused: Bindings = if self.command_log.focused {
-            [
-                (&universal.prev_item, LogMove::Up),
-                (&universal.next_item, LogMove::Down),
-                (&universal.prev_page, LogMove::PageUp),
-                (&universal.next_page, LogMove::PageDown),
-                (&universal.goto_top, LogMove::Top),
-                (&universal.goto_bottom, LogMove::Bottom),
-            ]
-            .map(|(binding, to)| (binding, Action::ScrollCommandLog(to)))
-            .into_iter()
-            .chain([(&universal.return_, Action::LeaveCommandLog)])
-            .collect()
-        } else if self.main_focused && self.review_page().is_some() {
-            let comment_keys = [
-                (&universal.go_into, Action::GoToComment),
-                (&keys.main.comment, Action::Comment),
-                (&universal.remove, Action::DeleteComment),
-            ];
-            comment_keys
-                .into_iter()
-                .filter(|_| self.reviews.tab == reviews::Tab::Comments)
-                .chain(review_tabs)
-                .chain([
-                    (&keys.branches.submit_review, Action::SubmitReview),
-                    (&keys.branches.merge_pull_request, Action::MergePullRequest),
-                    (
-                        &keys.branches.open_pull_request_in_browser,
-                        Action::OpenPullRequest,
-                    ),
-                ])
-                .collect()
-        } else if self.main_focused {
-            merge_keys
-                .chain([
-                    (&universal.toggle_panel, Action::TogglePanel),
-                    (&universal.edit, Action::EditLine),
-                    (
-                        &universal.select,
-                        if self.view(self.focused) == View::ReviewFiles {
-                            Action::ToggleFileViewed
-                        } else {
-                            Action::Stage
-                        },
-                    ),
-                    (&keys.main.stage_entity, Action::StageEntity),
-                    (&keys.main.stage_change_unit, Action::StageChangeUnit),
-                    (&keys.main.show_consumers, Action::ShowConsumers),
-                    (&keys.main.comment, Action::Comment),
-                    (&keys.main.prev_hunk, Action::Select(Move::PrevHunk)),
-                    (&keys.main.next_hunk, Action::Select(Move::NextHunk)),
-                    (&keys.main.prev_file, Action::Select(Move::PrevFile)),
-                    (&keys.main.next_file, Action::Select(Move::NextFile)),
-                    (
-                        &keys.main.toggle_select_hunk,
-                        Action::Select(Move::ToggleHunk),
-                    ),
-                    (
-                        &universal.toggle_range_select,
-                        Action::Select(Move::ToggleRange),
-                    ),
-                    (&universal.range_select_up, Action::Select(Move::ExtendUp)),
-                    (
-                        &universal.range_select_down,
-                        Action::Select(Move::ExtendDown),
-                    ),
-                ])
-                .chain(
-                    (self.diffs_files()
-                        || self.shows_commit_diff()
-                        || self.patch_source(PaneId::Main).is_some())
-                    .then_some((&universal.remove, Action::DiscardLines)),
-                )
-                .chain(commit_keys)
-                .chain(
-                    self.is_reviewing()
-                        .then_some([
-                            (&universal.go_into, Action::ReadComments),
-                            (&universal.remove, Action::DeleteComment),
-                            (&keys.branches.submit_review, Action::SubmitReview),
-                            (&keys.branches.merge_pull_request, Action::MergePullRequest),
-                        ])
-                        .into_iter()
-                        .flatten()
-                        .chain(self.review_tab().map(|_| review_tabs).into_iter().flatten()),
-                )
-                .chain(self.shows_commit_diff().then_some((
-                    &keys.commits.open_pull_request_in_browser,
-                    Action::OpenPullRequestAtLine,
-                )))
-                .collect()
-        } else {
-            self.view_keys(self.view(self.focused))
-                .into_iter()
-                .map(|(binding, action, _)| (binding, action))
-                .collect()
-        };
-        focused.retain(|(_, action)| self.offers(*action));
-        let universal = &keys.universal;
+        let focused = (self.focused_keys().into_iter())
+            .map(|(binding, action, _)| (binding, action))
+            .collect();
+        let universal = &self.config.keybinding.universal;
         let universal = [
             (&universal.quit, Action::Quit),
             (&universal.prev_item, Action::PrevItem),
@@ -2840,8 +2718,262 @@ impl App {
             (&universal.next_screen_mode, Action::NextScreenMode),
             (&universal.prev_screen_mode, Action::PrevScreenMode),
         ];
-        let jumps = universal_jumps(&keys.universal.jump_to_block);
+        let jumps = universal_jumps(&self.config.keybinding.universal.jump_to_block);
         (focused, universal.into_iter().chain(jumps).collect())
+    }
+
+    /// The keys what has focus takes, those the options bar names first, in the order it names
+    /// them.
+    fn focused_keys(&self) -> Vec<ViewKey<'_>> {
+        let mut focused = if self.command_log.focused {
+            self.command_log_keys()
+        } else if !self.main_focused {
+            self.view_keys(self.view(self.focused))
+        } else if let Some(tab) = self.review_page() {
+            self.review_page_keys(tab)
+        } else if self.shown_merge().is_some() {
+            let beneath = self.pane_keys().into_iter();
+            (self.merge_keys().into_iter())
+                .chain(beneath.map(|(binding, action, _)| (binding, action, None)))
+                .collect()
+        } else {
+            self.pane_keys()
+        };
+        focused.retain(|(_, action, _)| self.offers(*action));
+        focused
+    }
+
+    fn command_log_keys(&self) -> Vec<ViewKey<'_>> {
+        let universal = &self.config.keybinding.universal;
+        [
+            (&universal.prev_item, LogMove::Up),
+            (&universal.next_item, LogMove::Down),
+            (&universal.prev_page, LogMove::PageUp),
+            (&universal.next_page, LogMove::PageDown),
+            (&universal.goto_top, LogMove::Top),
+            (&universal.goto_bottom, LogMove::Bottom),
+        ]
+        .map(|(binding, to)| (binding, Action::ScrollCommandLog(to), None))
+        .into_iter()
+        .chain([(&universal.return_, Action::LeaveCommandLog, None)])
+        .collect()
+    }
+
+    fn merge_keys(&self) -> [ViewKey<'_>; 10] {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        [
+            (&universal.select, MergeKey::PickHunk, Some("Pick hunk")),
+            (
+                &keys.main.pick_both_hunks,
+                MergeKey::PickBoth,
+                Some("Pick both hunks"),
+            ),
+            (
+                &universal.prev_item,
+                MergeKey::PrevHunk,
+                Some("Previous hunk"),
+            ),
+            (&universal.next_item, MergeKey::NextHunk, Some("Next hunk")),
+            (
+                &keys.main.prev_hunk,
+                MergeKey::PrevConflict,
+                Some("Previous conflict"),
+            ),
+            (
+                &keys.main.next_hunk,
+                MergeKey::NextConflict,
+                Some("Next conflict"),
+            ),
+            (&universal.undo, MergeKey::Undo, Some("Undo")),
+            (&universal.edit, MergeKey::Edit, Some("Edit file")),
+            (&universal.open_file, MergeKey::OpenFile, None),
+            (
+                &keys.files.open_merge_options,
+                MergeKey::Options,
+                Some("View merge conflict options"),
+            ),
+        ]
+        .map(|(binding, key, hint)| (binding, Action::Merge(key), hint))
+    }
+
+    /// The keys of `tab`, shown in place of a pull request's diff.
+    fn review_page_keys(&self, tab: reviews::Tab) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        let of_comments = [
+            (&keys.main.comment, Action::Comment, Some("Reply")),
+            (&universal.go_into, Action::GoToComment, Some("Go to lines")),
+            (
+                &universal.remove,
+                Action::DeleteComment,
+                Some("Delete comment"),
+            ),
+        ];
+        of_comments
+            .into_iter()
+            .filter(|_| tab == reviews::Tab::Comments)
+            .chain([
+                (&universal.next_tab, Action::NextTab, Some("Next tab")),
+                (&universal.prev_tab, Action::PrevTab, None),
+                (
+                    &keys.branches.submit_review,
+                    Action::SubmitReview,
+                    Some("Submit review"),
+                ),
+                (
+                    &keys.branches.merge_pull_request,
+                    Action::MergePullRequest,
+                    Some("Merge"),
+                ),
+                (
+                    &keys.branches.open_pull_request_in_browser,
+                    Action::OpenPullRequest,
+                    Some("Open in browser"),
+                ),
+            ])
+            .collect()
+    }
+
+    /// The keys of a focused diff pane.
+    fn pane_keys(&self) -> Vec<ViewKey<'_>> {
+        let keys = &self.config.keybinding;
+        let universal = &keys.universal;
+        let pane = self.pane(self.focused_pane);
+        let selects = pane.selection.is_some();
+        let of_files = self.diffs_files();
+        let of_patch = self.patch_source(PaneId::Main).is_some();
+        let of_commits = self.shows_commit_diff();
+        let has_entities = selection::has_entities(&pane.select_rows());
+        let has_consumers = has_entities
+            && (pane.shown.as_ref())
+                .and_then(|shown| shown.diff.request.renderer)
+                .and_then(|renderer| self.config.git.diff_renderers.get(renderer))
+                .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty());
+        let named = |action, is_named: bool| is_named.then(|| self.describe(action)).flatten();
+
+        let mut pane_keys = vec![(
+            &universal.toggle_panel,
+            Action::TogglePanel,
+            (self.shows(PaneId::Secondary)).then_some("Switch diff pane"),
+        )];
+        if self.is_reviewing() {
+            pane_keys.push((
+                &universal.go_into,
+                Action::ReadComments,
+                selects.then_some("Read comments"),
+            ));
+            if self.view(self.focused) == View::ReviewFiles {
+                pane_keys.push((
+                    &universal.select,
+                    Action::ToggleFileViewed,
+                    Some("Toggle viewed"),
+                ));
+            }
+            pane_keys.extend([
+                (
+                    &keys.main.comment,
+                    Action::Comment,
+                    selects.then_some("Comment"),
+                ),
+                (
+                    &universal.remove,
+                    Action::DeleteComment,
+                    selects.then_some("Delete comment"),
+                ),
+            ]);
+        }
+        pane_keys.push((
+            &keys.main.toggle_select_hunk,
+            Action::Select(Move::ToggleHunk),
+            self.select_mode_hint(),
+        ));
+        if self.is_reviewing() {
+            pane_keys.extend([
+                (
+                    &keys.branches.submit_review,
+                    Action::SubmitReview,
+                    selects.then_some("Submit review"),
+                ),
+                (
+                    &keys.branches.merge_pull_request,
+                    Action::MergePullRequest,
+                    None,
+                ),
+            ]);
+        }
+        if self.view(self.focused) != View::ReviewFiles {
+            pane_keys.push((
+                &universal.select,
+                Action::Stage,
+                named(Action::Stage, of_files || of_patch),
+            ));
+        }
+        if of_files || of_patch || of_commits {
+            // In the staged pane it does what staging's key does.
+            let discards = self.focused_pane == PaneId::Main;
+            pane_keys.push((
+                &universal.remove,
+                Action::DiscardLines,
+                named(Action::DiscardLines, discards),
+            ));
+        }
+        pane_keys.extend([
+            (
+                &keys.main.stage_entity,
+                Action::StageEntity,
+                named(Action::StageEntity, of_files && has_entities),
+            ),
+            (
+                &keys.main.stage_change_unit,
+                Action::StageChangeUnit,
+                named(Action::StageChangeUnit, of_files && has_entities),
+            ),
+            (
+                &keys.main.show_consumers,
+                Action::ShowConsumers,
+                has_consumers.then_some("Show consumers"),
+            ),
+        ]);
+        if !self.is_reviewing() {
+            pane_keys.push((
+                &keys.main.comment,
+                Action::Comment,
+                Some("Comment to agent"),
+            ));
+        }
+        pane_keys.push((&universal.edit, Action::EditLine, None));
+        pane_keys.extend(
+            [
+                (&keys.main.prev_hunk, Move::PrevHunk),
+                (&keys.main.next_hunk, Move::NextHunk),
+                (&keys.main.prev_file, Move::PrevFile),
+                (&keys.main.next_file, Move::NextFile),
+                (&universal.toggle_range_select, Move::ToggleRange),
+                (&universal.range_select_up, Move::ExtendUp),
+                (&universal.range_select_down, Move::ExtendDown),
+            ]
+            .map(|(binding, to)| (binding, Action::Select(to), None)),
+        );
+        if of_files {
+            // As in lazygit, the files' diff commits as the files panel does.
+            let commit_keys = self.commit_keys();
+            pane_keys.extend(commit_keys.map(|(binding, action, _)| (binding, action, None)));
+        }
+        if self.review_tab().is_some() {
+            pane_keys.extend([
+                (&universal.next_tab, Action::NextTab, None),
+                (&universal.prev_tab, Action::PrevTab, None),
+            ]);
+        }
+        if of_commits {
+            pane_keys.push((
+                &keys.commits.open_pull_request_in_browser,
+                Action::OpenPullRequestAtLine,
+                None,
+            ));
+        }
+        pane_keys
     }
 
     /// Whether the key of `action` is for it: with a rebase or merge under way, the one that merges
@@ -2923,20 +3055,23 @@ impl App {
         }));
     }
 
-    /// The options bar's names for the keys of the focused side panel, with their bindings.
-    pub fn view_hints(&self) -> Vec<(&'static str, &Keybinding)> {
+    /// The options bar's names for the keys of what has focus, with their bindings, left out where
+    /// they wouldn't do anything, as lazygit leaves out disabled ones.
+    pub fn focused_hints(&self) -> Vec<(&'static str, &Keybinding)> {
         if self.command_log.focused {
             return Vec::new();
         }
-        let selects_nothing = self.list_len(self.focused) == 0;
-        self.view_keys(self.view(self.focused))
+        let selects_nothing = !self.main_focused && self.list_len(self.focused) == 0;
+        let names_escape = !self.main_focused || self.shown_merge().is_none();
+        self.focused_keys()
             .into_iter()
             .filter_map(|(binding, action, hint)| Some((hint?, binding, action)))
             .filter(|(_, _, action)| !(selects_nothing && action.needs_selection()))
-            .filter(|(_, _, action)| self.offers(*action) && self.refusal(*action).is_none())
+            .filter(|(_, _, action)| self.refusal(*action).is_none())
             .map(|(hint, binding, _)| (hint, binding))
             .chain(
                 self.escape_hint()
+                    .filter(|_| names_escape)
                     .map(|hint| (hint, &self.config.keybinding.universal.return_)),
             )
             .collect()
@@ -20397,7 +20532,11 @@ diff --git a/file1 b/file1
     #[test]
     fn refuses_to_rebase_onto_a_branch_while_rebasing_or_merging() {
         let mut app = app_with_branches();
-        let hinted = |app: &App| app.view_hints().iter().any(|(hint, _)| *hint == "Rebase");
+        let hinted = |app: &App| {
+            app.focused_hints()
+                .iter()
+                .any(|(hint, _)| *hint == "Rebase")
+        };
         assert!(hinted(&app));
         app.operation = Some(Operation::Merge);
         assert_eq!(key(&mut app, "r"), []);
@@ -26053,7 +26192,56 @@ index 1111111..2222222 100644
     }
 
     fn hint_names(app: &App) -> Vec<&str> {
-        app.view_hints().iter().map(|(hint, _)| *hint).collect()
+        app.focused_hints().iter().map(|(hint, _)| *hint).collect()
+    }
+
+    #[test]
+    fn names_the_keys_of_a_focused_diff() {
+        let mut app = merging_app();
+        key(&mut app, "0");
+        assert_eq!(
+            hint_names(&app),
+            [
+                "Pick hunk",
+                "Pick both hunks",
+                "Previous hunk",
+                "Next hunk",
+                "Previous conflict",
+                "Next conflict",
+                "Undo",
+                "Edit file",
+                "View merge conflict options"
+            ]
+        );
+
+        let mut app = app_reviewing(&[7]);
+        review_diff(&mut app);
+        assert_eq!(
+            hint_names(&app),
+            [
+                "Comment",
+                "Select line-by-line",
+                "Submit review",
+                "Exit back to side panel"
+            ]
+        );
+    }
+
+    #[test]
+    fn names_the_key_that_merges_a_pull_request_only_while_it_does() {
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "0");
+        assert_eq!(app.review_page(), Some(reviews::Tab::Description));
+        let at_rest = [
+            "Next tab",
+            "Submit review",
+            "Merge",
+            "Open in browser",
+            "Exit back to side panel",
+        ];
+        assert_eq!(hint_names(&app), at_rest);
+        app.operation = Some(Operation::Rebase);
+        assert!(!hint_names(&app).contains(&"Merge"));
     }
 
     #[test]

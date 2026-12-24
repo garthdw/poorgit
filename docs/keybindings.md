@@ -298,21 +298,21 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | Key | Action |
 |-----|--------|
 | `<tab>` | Switch diff pane |
-| `e` | Edit file |
+| `a` | Toggle hunk selection |
 | `<space>` | Stage |
+| `d` | Discard |
 | `s` | Stage entity |
 | `u` | Stage change unit |
 | `i` | Show consumers |
 | `t` | Comment |
+| `e` | Edit file |
 | `<left>`, `h` | Go to previous hunk |
 | `<right>`, `l` | Go to next hunk |
 | `N` | Go to previous file |
 | `n` | Go to next file |
-| `a` | Toggle hunk selection |
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
 | `<shift+down>` | Range select down |
-| `d` | Discard |
 | `c` | Commit |
 | `w` | Commit changes without pre-commit hook |
 | `A` | Amend last commit |
@@ -330,8 +330,8 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 
 | Key | Action |
 |-----|--------|
-| `<enter>` | Go to the comment's lines |
 | `t` | Comment |
+| `<enter>` | Go to the comment's lines |
 | `d` | Delete pending comment |
 | `]` | Next tab |
 | `[` | Previous tab |
