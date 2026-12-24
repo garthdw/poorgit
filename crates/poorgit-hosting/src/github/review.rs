@@ -11,9 +11,9 @@ use serde::de::DeserializeOwned;
 use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
-    AutoMerge, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer, MergedBase, Place,
-    Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, StackLink,
-    StackMember, Thread, Threads, Verdict, ViewedState,
+    AutoMerge, BuildsOn, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer,
+    MergedBase, Place, Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack,
+    StackEntry, StackLink, StackMember, State, Thread, Threads, Verdict, ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
@@ -493,6 +493,76 @@ impl Gh {
             }
         }
         Ok(pull_requests)
+    }
+
+    /// What `pull_request` builds on now, however long ago that was updated.
+    pub(super) fn builds_on(&self, pull_request: &Reviewable) -> Result<BuildsOn> {
+        #[derive(Deserialize)]
+        struct Data {
+            node: Asked,
+        }
+        #[derive(Deserialize)]
+        struct Asked {
+            #[serde(flatten)]
+            node: Node,
+            base: Option<Base>,
+            repository: Defaults,
+        }
+        #[derive(Deserialize)]
+        struct Base {
+            #[serde(flatten)]
+            branch: BaseRef,
+            open: Nodes<Node>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Defaults {
+            default_branch_ref: Option<Branch>,
+        }
+        let repo = &pull_request.repo;
+        let Data { node: asked } = self.graphql_of_stacks(
+            &repo.web_domain,
+            STACK_FIELDS,
+            |stack_fields| {
+                let fields = node_fields(stack_fields);
+                format!(
+                    "query($id: ID!) {{
+  node(id: $id) {{ ... on PullRequest {{
+    {fields}
+    repository {{ defaultBranchRef {{ name }} }}
+    base: baseRef {{
+      {BASE_REF_FIELDS}
+      open: associatedPullRequests(first: 10, states: OPEN) {{ nodes {{ {fields} }} }}
+    }}
+  }} }}
+}}"
+                )
+            },
+            &[("id", &pull_request.id)],
+        )?;
+        let pull_request = asked.node.into_reviewable(repo);
+        let number = pull_request.summary.number;
+        match pull_request.summary.state {
+            State::Open | State::Draft => {}
+            State::Merged => bail!("#{number} is already merged"),
+            State::Closed => bail!("#{number} is closed"),
+        }
+        let default_branch = asked.repository.default_branch_ref.map(|it| it.name);
+        // One that brings the default branch into a release isn't what the others wait for.
+        let base =
+            (asked.base).filter(|_| Some(&pull_request.base_ref_name) != default_branch.as_ref());
+        let (open, merged) = base.map_or_else(Default::default, |base| {
+            let open = (base.open.nodes.into_iter())
+                .map(|node| node.into_reviewable(repo))
+                .filter(|it| !it.is_from_fork())
+                .collect();
+            (open, base.branch.merged())
+        });
+        Ok(BuildsOn {
+            pull_request,
+            open,
+            merged,
+        })
     }
 
     /// The answer to the query that `query` makes with `stack_fields`, which ask about stacks, or
@@ -1401,7 +1471,7 @@ mod tests {
     use super::*;
     use crate::Provider;
     use crate::github::fake_gh;
-    use crate::pull_request::{Checks, PullRequest, StackTop, State, ThreadState};
+    use crate::pull_request::{Checks, PullRequest, StackTop, ThreadState};
 
     #[test]
     fn lists_the_open_pull_requests() -> Result<()> {
@@ -1536,6 +1606,54 @@ JSON"#,
         };
         let stacks: Vec<_> = found.into_iter().filter_map(|it| it.stack).collect();
         assert_eq!(stacks, [entry(2), entry(1)]);
+        Ok(())
+    }
+
+    #[test]
+    fn finds_what_a_pull_request_builds_on_now() -> Result<()> {
+        let node = |number: u64, state: &str, owner: &str, base: &str| {
+            serde_json::json!({
+                "id": "PR", "number": number, "title": "", "headRefName": "head", "state": state,
+                "isDraft": false, "url": "", "headRef": null,
+                "headRepositoryOwner": {"login": owner}, "body": "", "baseRefName": base,
+                "baseRefOid": "", "baseRef": null, "headRefOid": "", "author": null,
+                "mergeable": "UNKNOWN", "autoMergeRequest": null, "reviews": {"nodes": []},
+            })
+        };
+        let builds_on = |state: &str, base: &str, merged_head: &str| {
+            let dir = tempfile::tempdir()?;
+            let mut asked = node(2, state, "me", base);
+            asked["repository"] = serde_json::json!({"defaultBranchRef": {"name": "main"}});
+            asked["base"] = serde_json::json!({
+                "target": {"oid": "tip"},
+                "associatedPullRequests": {"nodes": [
+                    {"number": 7, "baseRefName": "main", "headRefOid": merged_head}
+                ]},
+                "open": {"nodes": [node(1, "OPEN", "me", "main"), node(3, "OPEN", "fork", "main")]},
+            });
+            let answer = serde_json::json!({"data": {"node": asked}});
+            let gh = fake_gh(dir.path(), &format!("cat <<'JSON'\n{answer}\nJSON"))?;
+            let found = gh.builds_on(&reviewed()?)?;
+            let open: Vec<_> = found.open.iter().map(|it| it.summary.number).collect();
+            let merged = found.merged.map(|it| it.number);
+            anyhow::Ok((found.pull_request.base_ref_name, open, merged))
+        };
+        assert_eq!(
+            builds_on("OPEN", "topic", "tip")?,
+            ("topic".into(), vec![1], Some(7)),
+            "but not one from a fork"
+        );
+        assert_eq!(
+            builds_on("OPEN", "topic", "older")?,
+            ("topic".into(), vec![1], None),
+            "as its branch went on"
+        );
+        assert_eq!(
+            builds_on("OPEN", "main", "tip")?,
+            ("main".into(), vec![], None)
+        );
+        let merged = builds_on("MERGED", "topic", "tip").map_err(|error| error.to_string());
+        assert_eq!(merged, Err("#2 is already merged".into()));
         Ok(())
     }
 
