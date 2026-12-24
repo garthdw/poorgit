@@ -11,6 +11,8 @@ use poorgit_git::{
     StashKind,
 };
 
+use poorgit_core::choices::WorktreeBranch;
+use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
     BranchDeletion, BranchOp, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
     SyncOp,
@@ -311,17 +313,6 @@ pub enum Chosen {
     FocusCommandLog,
 }
 
-/// The branch a pull request goes into.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PullRequestInto {
-    /// The repository's default branch.
-    DefaultBranch,
-    /// The upstream of this local branch.
-    UpstreamOf(String),
-    /// This branch, by its name on the remote.
-    Branch(String),
-}
-
 /// What confirming a `Popup::Prompt` does with the text typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompted {
@@ -354,11 +345,8 @@ pub enum Prompted {
     /// Names the branch a new worktree checks out: an existing one, a remote one to track,
     /// or a new one made from the branch checked out.
     NewWorktreeBranch,
-    /// Adds a worktree at it, checking out `base`, or a new branch `branch` made from it.
-    NewWorktreePath {
-        base: String,
-        branch: Option<String>,
-    },
+    /// Adds a worktree at it, checking this out.
+    NewWorktreePath(WorktreeBranch),
     /// Makes it, `Name <email>`, the author of the commits of `hashes`, oldest first, or a
     /// co-author if `co_author`.
     Author {

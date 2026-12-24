@@ -16,6 +16,7 @@ const CANNOT_REBASE_NOW: &str = "Cannot rebase while rebasing or merging";
 const MUST_SELECT_TODOS: &str =
     "When rebasing, this action only works on a selection of TODO commits.";
 const NOT_A_BRANCH: &str = "Selected item is not a branch";
+pub const NO_COMMITS_YET: &str = "The checked-out branch has no commits yet";
 /// Why changes can't be taken out of a commit that isn't one of `HEAD`'s.
 const NOT_LOCAL: &str = "Changes can only be discarded from local commits";
 const CANNOT_MOVE_FURTHER: &str = "Cannot move any further";
