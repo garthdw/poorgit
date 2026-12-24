@@ -7,8 +7,8 @@ use poorgit_agents::{Agent, Comment as AgentComment};
 use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Resolution,
-    StashKind,
+    Credential, DiscardLoss, MergeStrategy, NewUpstream, Operation, OperationStep, Reset,
+    Resolution, StashKind,
 };
 
 use poorgit_core::choices::WorktreeBranch;
@@ -17,14 +17,14 @@ use poorgit_core::{
     BranchDeletion, Checkout, CommitsOf, DiscardOp, LeftWorktrees, RebaseOp, StashOp,
 };
 use poorgit_hosting::pull_request::{
-    Comment, Merge, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
+    Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Verdict,
 };
 
 use crate::app::{Action, CommentOn, PatchToggle};
 use crate::consumers::ConsumersPopup;
 use crate::list::Listed;
 use crate::pane;
-use crate::task::{Commit, Leaving, MessageFor, PatchAction, Task};
+use crate::task::{Commit, Leaving, MessageFor, PatchAction, Task, rebase_verb};
 use crate::text_input::TextInput;
 use poorgit_git::undo;
 
@@ -427,6 +427,55 @@ impl Confirmed {
 }
 
 impl Confirmed {
+    /// What it does, in a word or few, to say on the popup what the confirm key does.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Self::Do(task) => task.verb(),
+            Self::SendReview(request) => match &request.change {
+                ReviewChange::Merge(merge) if merge.method == MergeMethod::Queue => "add to queue",
+                ReviewChange::Merge(merge) if merge.when_ready => "merge when ready",
+                ReviewChange::Merge(_) => "merge",
+                ReviewChange::TurnOffAutoMerge(_) => "turn off",
+                _ => "send",
+            },
+            Self::StageAllThen(_) => "commit all",
+            Self::DeleteBranches(BranchDeletion { force: true, .. }) => "force delete",
+            Self::DeleteBranches(_) | Self::DeleteTag(_) | Self::DeleteComment { .. } => "delete",
+            Self::Stash { op, .. } => match op {
+                StashOp::Push { .. } => "stash",
+                StashOp::Apply(_) => "apply",
+                StashOp::Pop(_) => "pop",
+                StashOp::Drop(_) => "drop",
+                StashOp::Rename { .. } => "rename",
+            },
+            Self::Checkout(Checkout { stashes: true, .. }) => "stash and checkout",
+            Self::Checkout(_) | Self::CheckoutCommit(_) => "checkout",
+            Self::RemoveRemote(_) => "remove",
+            Self::Leave(Leaving::Quit) => "quit",
+            Self::Leave(Leaving::Open(_)) => "leave",
+            Self::SwitchWorktree(_) => "switch",
+            Self::Undo { redo: false, .. } => "undo",
+            Self::Undo { redo: true, .. } => "redo",
+            Self::StageAndContinue { stage, .. } if !stage.is_empty() => "stage and continue",
+            Self::ContinueAfterConflicts(_) | Self::StageAndContinue { .. } | Self::Patch(_) => {
+                "continue"
+            }
+            Self::Discard { op, .. } => match op {
+                DiscardOp::Worktree(_) => "remove",
+                DiscardOp::Checkout { .. } => "checkout",
+                DiscardOp::Reset(Reset::To { .. }) => "reset",
+                DiscardOp::Files { .. }
+                | DiscardOp::Lines { .. }
+                | DiscardOp::Submodule(_)
+                | DiscardOp::Reset(_) => "discard",
+            },
+            Self::DiscardFromCommit { .. }
+            | Self::DiscardLinesFromCommit(_)
+            | Self::DiscardPatch(_) => "discard",
+            Self::LosingRebase { op, .. } => rebase_verb(op),
+        }
+    }
+
     /// What it loses for good, that had to be asked about.
     pub fn losses(&self) -> &[DiscardLoss] {
         match self {

@@ -239,8 +239,8 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
             let text = confirmation_text(prompt, then, body);
             let keys = &app.config.keybinding.universal;
             let answers = [
-                key_hint(&keys.confirm, "confirm"),
                 key_hint(&keys.return_, "cancel"),
+                key_hint(&keys.confirm, then.verb()),
             ];
             let footer = Vec::from_iter(answers.into_iter().flatten()).join("─");
             MessageBox::new(title, &text)
@@ -4013,12 +4013,12 @@ mod tests {
         });
         let bottom = bottom_row(&app)?;
         assert!(
-            bottom.contains("─<enter> confirm─<esc> cancel─╯"),
+            bottom.contains("─<esc> cancel─<enter> delete─╯"),
             "{bottom}"
         );
         app.config.keybinding.universal.confirm = Keybinding(vec![Key::parse("y").ok_or("a key")?]);
         let bottom = bottom_row(&app)?;
-        assert!(bottom.contains("─y confirm─"), "{bottom}");
+        assert!(bottom.contains("─<esc> cancel─y delete─"), "{bottom}");
         Ok(())
     }
 
