@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -70,7 +70,7 @@ use crate::popup::{
     Chosen, Commit, CommitMessage, Confirmed, Leaving, Menu, MenuItem, MessageFor, PatchAction,
     Popup, Prompted, PullRequestInto, Purpose, TextBox, ThreadReader, Written,
 };
-use crate::popups::Popups;
+use crate::popups::{Popups, Waiting};
 use crate::reviews::{self, Reviews};
 use crate::scrolling;
 use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
@@ -965,44 +965,6 @@ enum FilesFor {
     Reload,
 }
 
-/// What the changes waiting are held for.
-#[derive(Debug)]
-struct Question {
-    id: u64,
-    /// The popup that asks it, which closes as it is answered.
-    popup: Popup,
-}
-
-impl Question {
-    fn is_asked_by(&self, popup: &Popup) -> bool {
-        match (popup, &self.popup) {
-            // What is selected in it changes.
-            (Popup::Menu(menu), Popup::Menu(asking)) => menu.title == asking.title,
-            (popup, asking) => popup == asking,
-        }
-    }
-
-    fn waits_as(&self, waiting: &Waiting) -> bool {
-        match waiting {
-            Waiting::Popup(popup) | Waiting::Losing { popup, .. } => self.is_asked_by(popup),
-            Waiting::Plan(_) => false,
-        }
-    }
-}
-
-/// What opens once the popup in use is closed.
-#[derive(Debug, PartialEq, Eq)]
-enum Waiting {
-    Popup(Box<Popup>),
-    /// Asks before losing something, if `head` is still what is checked out.
-    Losing {
-        popup: Box<Popup>,
-        head: Option<Head>,
-    },
-    /// Works a menu out again, as what it offers may have changed while it waited.
-    Plan(Box<Effect>),
-}
-
 /// A fetch, pull or push under way or queued.
 #[derive(Debug)]
 struct Syncing {
@@ -1047,11 +1009,6 @@ pub struct App {
     pub branch_commits: Option<BranchCommits>,
     pushes_to_current: bool,
     updates_refs: bool,
-    /// How many popups have opened unexpectedly, as a key meant for what was there before isn't an
-    /// answer to one.
-    popups_opened: u64,
-    /// The last of them to have been shown long enough to read.
-    popup_read: u64,
     /// Whether a popup opened by `open` since the last message.
     popup_arrived: bool,
     /// Whether the last key pressed started what answers with a popup, which is then expected.
@@ -1097,9 +1054,6 @@ pub struct App {
     pub parent_repos: Vec<PathBuf>,
     /// The fetches, pulls and pushes under way or queued, oldest first.
     syncing: Vec<Syncing>,
-    /// The question of the event being handled, until a popup is to ask it.
-    asked: Option<u64>,
-    questions: Vec<Question>,
     /// The most commits the last refresh read, or `None` once refreshes read them all.
     commit_limit: Option<usize>,
     pub focused: Panel,
@@ -1148,8 +1102,6 @@ pub struct App {
     awaited_match: Option<(View, Match)>,
     /// What each was filtered or searched for before, the latest last.
     search_history: HashMap<Searched, Vec<String>>,
-    /// What opens once the popup in use is closed.
-    waiting: VecDeque<Waiting>,
     /// The commit to start once everything has been staged for it.
     commit_once_staged: Option<Commit>,
     /// What worked out the menu in use.
@@ -1202,8 +1154,6 @@ impl App {
             branch_commits: None,
             pushes_to_current: false,
             updates_refs: false,
-            popups_opened: 0,
-            popup_read: 0,
             popup_arrived: false,
             asked_for_popup: false,
             copied: Copied::default(),
@@ -1232,8 +1182,6 @@ impl App {
             submodules: Listed::default(),
             parent_repos: Vec::new(),
             syncing: Vec::new(),
-            asked: None,
-            questions: Vec::new(),
             commit_limit: None,
             focused: Panel::Files,
             main_focused: false,
@@ -1257,7 +1205,6 @@ impl App {
             prompt: None,
             awaited_match: None,
             search_history: HashMap::new(),
-            waiting: VecDeque::new(),
             commit_once_staged: None,
             planned: None,
             preserved_message: (String::new(), String::new()),
@@ -1307,6 +1254,7 @@ impl App {
         ) {
             self.hovered = None;
         }
+        let answering = self.popups.question().filter(|_| typed);
         let mut effects = self.handle(message);
         if typed {
             self.asked_for_popup = effects.iter().any(Effect::answers_with_popup);
@@ -1325,13 +1273,12 @@ impl App {
         }) {
             self.changed_since_syncs();
         }
-        self.answer_questions(&mut effects, typed);
+        self.answer_questions(&mut effects, answering);
         if unexpected || (free && self.popups.shown().is_some()) {
-            self.popups_opened += 1;
-            effects.push(Effect::GiveTimeToRead(self.popups_opened));
+            effects.push(Effect::GiveTimeToRead(self.popups.give_time_to_read()));
         }
         if self.popups.shown().is_none() {
-            self.popup_read = self.popups_opened;
+            self.popups.read_all();
             self.planned = None;
         }
         // Out of the normal screen mode, the windows move as focus does, and a diff is laid out
@@ -1376,20 +1323,14 @@ impl App {
         self.show_selected_diff()
     }
 
-    /// Answers the questions whose popups have closed: with the change among `effects`, if it was
-    /// `typed`, or else by doing without. Each must be, as the changes waiting are held until then.
-    fn answer_questions(&mut self, effects: &mut Vec<Effect>, typed: bool) {
-        let (popup, waiting) = (self.popups.shown(), &self.waiting);
-        let closed = self.questions.extract_if(.., |question| {
-            !popup
-                .as_ref()
-                .is_some_and(|popup| question.is_asked_by(popup))
-                && !waiting.iter().any(|waiting| question.waits_as(waiting))
-        });
-        for question in closed.map(|question| question.id).chain(self.asked.take()) {
-            let position = effects
-                .iter()
-                .position(|effect| typed && matches!(effect, Effect::Core(Command::Change(_))));
+    /// Answers the questions whose popups have closed: the one that was being `answered` with the
+    /// change among `effects`, if there is one, and any other by doing without. Each must be, as the
+    /// changes waiting are held until then.
+    fn answer_questions(&mut self, effects: &mut Vec<Effect>, answered: Option<u64>) {
+        for question in self.popups.take_closed() {
+            let position = effects.iter().position(|effect| {
+                answered == Some(question) && matches!(effect, Effect::Core(Command::Change(_)))
+            });
             let index = position.unwrap_or(effects.len());
             let change = match position.map(|index| effects.remove(index)) {
                 Some(Effect::Core(Command::Change(change))) => Some(change),
@@ -1402,7 +1343,7 @@ impl App {
     fn handle(&mut self, message: Message) -> Vec<Effect> {
         match message {
             Message::Core(Event::Asked { question, event }) => {
-                self.asked = Some(question);
+                self.popups.ask(question);
                 return self.handle(Message::Core(*event));
             }
             Message::Key(key) => return self.key(&key),
@@ -1514,7 +1455,7 @@ impl App {
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
             Message::RecheckReviews => return self.recheck_reviews(),
-            Message::PopupRead(popup) => self.popup_read = self.popup_read.max(popup),
+            Message::PopupRead(popup) => self.popups.read(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(unfinished)) => self.queue_changed(unfinished),
             Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
@@ -1629,7 +1570,7 @@ impl App {
                     self.autoscroll_pane(generation)
                 };
             }
-            Message::Paste(_) if self.popup_read != self.popups_opened => {}
+            Message::Paste(_) if !self.popups.is_read() => {}
             Message::Paste(text) => return self.paste(&text),
             Message::Core(Event::StagedAll(result)) => {
                 return match result {
@@ -1672,7 +1613,7 @@ impl App {
                     self.open(popup);
                 } else {
                     // Before anything else, as git waits for the answer.
-                    self.waiting.push_front(Waiting::Popup(Box::new(popup)));
+                    self.popups.wait_first(popup);
                     let toast = "git needs credentials, asked for once this is closed".into();
                     return vec![self.toast(toast, status::Kind::Toast)];
                 }
@@ -2060,7 +2001,8 @@ impl App {
     fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
         self.stop_status(Some(sync_status(&op)));
         self.forget_sync(&op);
-        self.close_if(|popup| matches!(popup, Popup::Credential { .. }));
+        self.popups
+            .close_if(|popup| matches!(popup, Popup::Credential { .. }));
         match (result, op) {
             (Ok(()), SyncOp::DeleteBranches(_)) => self.branches.list.collapse_to_top(),
             (Ok(()), _) => {}
@@ -2444,7 +2386,7 @@ impl App {
                 });
                 let view = ("View conflicts".to_owned(), None, Chosen::ViewConflicts);
                 // The one for an earlier stop is out of date.
-                self.close_if(is_conflicts_menu);
+                self.popups.close_if(is_conflicts_menu);
                 self.open_menu(CONFLICTS, std::iter::once(view).chain(abort));
             }
             Err(RebaseFailure::StepFailed { error, .. }) => {
@@ -6021,20 +5963,12 @@ impl App {
 
     /// Opens `popup`, once the one in use, if any, is closed.
     fn open(&mut self, popup: Popup) {
-        self.asks_with(&popup);
-        if !self.in_use() {
-            self.show(popup);
+        if self.in_use() {
+            self.popups.wait(Waiting::Popup(Box::new(popup)));
+        } else {
+            let question = self.popups.take_unasked();
+            self.show(popup, question);
             self.popup_arrived = self.popups.shown().is_some();
-        } else if self.popups.shown() != Some(&popup) {
-            self.wait(Waiting::Popup(Box::new(popup)));
-        }
-    }
-
-    /// Has `popup` ask the question of the event being handled, if it has one.
-    fn asks_with(&mut self, popup: &Popup) {
-        if let Some(id) = self.asked.take() {
-            let popup = popup.clone();
-            self.questions.push(Question { id, popup });
         }
     }
 
@@ -6043,18 +5977,11 @@ impl App {
         self.popups.shown().is_some() || self.prompt.is_some()
     }
 
-    /// Shows `popup`, unless it is too late for it.
-    fn show(&mut self, popup: Popup) {
+    /// Shows `popup` to ask `question`, unless it is too late for it.
+    fn show(&mut self, popup: Popup, question: Option<u64>) {
         match self.too_late_for(&popup) {
             Some(why) => self.notice = Some(why.into()),
-            None => self.popups.show(popup),
-        }
-    }
-
-    /// Opens `waiting` once the popup in use is closed, and once however often it was asked for.
-    fn wait(&mut self, waiting: Waiting) {
-        if !self.waiting.contains(&waiting) {
-            self.waiting.push_back(waiting);
+            None => self.popups.show_asking(popup, question),
         }
     }
 
@@ -6066,7 +5993,7 @@ impl App {
             return true;
         }
         if self.planned.as_ref() != Some(&plan) {
-            self.wait(Waiting::Plan(Box::new(plan)));
+            self.popups.wait(Waiting::Plan(Box::new(plan)));
         }
         false
     }
@@ -6075,12 +6002,12 @@ impl App {
     fn open_waiting(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         while !self.in_use()
-            && let Some(waiting) = self.waiting.pop_front()
+            && let Some((waiting, question)) = self.popups.next_waiting()
         {
             match waiting {
-                Waiting::Popup(popup) => self.show(*popup),
+                Waiting::Popup(popup) => self.show(*popup, question),
                 Waiting::Losing { popup, head } if head == self.head => {
-                    self.popups.show(*popup);
+                    self.popups.show_asking(*popup, question);
                 }
                 Waiting::Losing { popup, .. } => {
                     self.notice = Some(
@@ -6166,13 +6093,6 @@ impl App {
             initial: Default::default(),
             ..CommitMessage::new(&summary, &description, purpose)
         }));
-    }
-
-    /// Closes the popup in use, or any that waits for it to close, if it is `outdated`.
-    fn close_if(&mut self, outdated: impl Fn(&Popup) -> bool) {
-        self.popups.close_if(&outdated);
-        self.waiting
-            .retain(|waiting| !matches!(waiting, Waiting::Popup(popup) if outdated(popup)));
     }
 
     /// Whether the popup that just opened answers the last key pressed.
@@ -6417,7 +6337,7 @@ impl App {
         let had_conflicts = self.has_conflicts();
         let conflicted = snapshot.files.iter().any(File::has_merge_conflicts);
         let conflicts_again = conflicted && !had_conflicts;
-        self.close_if(|popup| match popup {
+        self.popups.close_if(|popup| match popup {
             Popup::Confirm {
                 then:
                     Confirmed::ContinueAfterConflicts(operation)
@@ -6427,9 +6347,7 @@ impl App {
             _ => false,
         });
         if had_conflicts && !conflicted {
-            self.waiting.retain(
-                |waiting| !matches!(waiting, Waiting::Popup(popup) if is_conflicts_menu(popup)),
-            );
+            self.popups.forget_waiting(is_conflicts_menu);
         }
     }
 
@@ -7412,10 +7330,9 @@ impl App {
     fn confirm_losing(&mut self, then: Confirmed) {
         let popup = losing_popup(then);
         if self.in_use() {
-            self.asks_with(&popup);
             let head = self.head.clone();
             let popup = Box::new(popup);
-            self.wait(Waiting::Losing { popup, head });
+            self.popups.wait(Waiting::Losing { popup, head });
         } else {
             self.open(popup);
         }
@@ -8284,7 +8201,7 @@ impl App {
     }
 
     fn popup_key(&mut self, key: &Key) -> Vec<Effect> {
-        if self.popup_read != self.popups_opened {
+        if !self.popups.is_read() {
             return vec![];
         }
         if matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed)
@@ -11852,7 +11769,7 @@ pub mod tests {
 
     /// As `key`, keeping the `HEAD` that changes were planned on.
     fn key_with_heads(app: &mut App, label: &str) -> Vec<Effect> {
-        app.popup_read = app.popups_opened;
+        app.popups.read_all();
         key_at_once(app, label)
     }
 
@@ -16156,6 +16073,53 @@ diff --git a/file1 b/file1
             "a menu still asks with another item"
         );
         assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
+    }
+
+    #[test]
+    fn goes_on_asking_a_question_as_its_popup_changes() {
+        let mut app = app_with_branches();
+        app.update(branch_not_found());
+        let Some(Popup::Confirm { prompt, .. }) = app.popups.shown_mut() else {
+            panic!("{:?}", app.popups.shown());
+        };
+        prompt.push_str(" Its remote has changed.");
+        assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
+        assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
+    }
+
+    #[test]
+    fn asks_a_question_with_a_popup_shown_at_once() {
+        let mut app = app_with_branches();
+        app.popups.ask(7);
+        app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
+        assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
+        assert!(matches!(
+            &key(&mut app, "<enter>")[..],
+            [Effect::Core(Command::Answer {
+                question: 7,
+                change: Some(Change::Branch(_))
+            })]
+        ));
+    }
+
+    #[test]
+    fn declines_a_question_given_up_on_as_another_popup_is_confirmed() {
+        let mut app = app_with_branches();
+        app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
+        app.update(asked(Event::StashDone {
+            op: StashOp::Apply("hash".into()),
+            result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),
+        }));
+        app.head = Some(Head::Branch("other".into()));
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [
+                Effect::Core(Command::Change(Change::Branch(BranchOp::Checkout(
+                    "hash".into()
+                )))),
+                answer(None),
+            ]
+        );
     }
 
     #[test]
@@ -21983,7 +21947,7 @@ diff --git a/file1 b/file1
         app.update(Message::Core(Event::CredentialRequested(
             Credential::Password,
         )));
-        app.update(Message::PopupRead(app.popups_opened));
+        app.popups.read_all();
         app.update(Message::Paste("pasted\n".into()));
         assert_eq!(
             key(&mut app, "<enter>"),
@@ -23759,7 +23723,7 @@ diff --git a/file1 b/file1
 
             let op = submit(&mut app);
             asked(&mut app, op);
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             key(&mut app, "<esc>");
             is_back(&app, "answering no");
 
@@ -23767,7 +23731,7 @@ diff --git a/file1 b/file1
             app.alert("in use".into());
             asked(&mut app, op);
             let checked_out = app.head.replace(Head::Branch("other".into()));
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             key(&mut app, "<esc>");
             is_back(&app, "another checkout");
             app.head = checked_out;
@@ -23777,13 +23741,13 @@ diff --git a/file1 b/file1
                 op,
                 result: Err(RebaseFailure::Failed("refused".into())),
             }));
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             key(&mut app, "<esc>");
             is_back(&app, "a failure");
 
             let op = submit(&mut app);
             asked(&mut app, op);
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             app.commits.items.drain(..2);
             let effects = key_with_heads(&mut app, "<enter>");
             let [Effect::Core(Command::Change(Change::Rebase { op, head, .. }))] = &effects[..]
@@ -23795,7 +23759,7 @@ diff --git a/file1 b/file1
                 op: op.clone(),
                 result: Err(RebaseFailure::Failed("`HEAD` has moved".into())),
             }));
-            app.update(Message::PopupRead(app.popups_opened));
+            app.popups.read_all();
             key(&mut app, "<esc>");
             is_back(&app, "answering yes once `HEAD` has moved");
         }
