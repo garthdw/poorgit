@@ -224,7 +224,6 @@ impl App {
                     branch,
                     upstream: Some(upstream),
                     reconcile: None,
-                    accepted: Vec::new(),
                 }),
                 None => self.invalid_upstream(),
             },
@@ -1046,9 +1045,6 @@ fn losing_popup(then: Confirmed) -> Popup {
         Confirmed::LosingRebase { op, .. } if !matches!(op, RebaseOp::DiscardFromCommit { .. }) => {
             (op.action(), "Rebasing discards the following for good.")
         }
-        Confirmed::Do(Task::Sync(SyncOp::Pull { .. })) => {
-            ("Pull", "Pulling discards the following for good.")
-        }
         Confirmed::Stash { op, .. } => (op.action(), "This discards the following for good."),
         Confirmed::Checkout(_) => (
             "Checkout branch",
@@ -1117,7 +1113,6 @@ mod tests {
                 branch: "main".into(),
                 upstream: None,
                 reconcile: None,
-                accepted: Vec::new(),
             },
             result: Err(SyncFailure::Diverged),
         });
