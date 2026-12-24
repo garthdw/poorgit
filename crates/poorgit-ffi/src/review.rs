@@ -384,6 +384,7 @@ mod tests {
             previous_path: None,
             short_status: *b" M",
             conflict_marker_size: poorgit_git::MARKER_SIZE,
+            is_generated: false,
         }
     }
 
@@ -398,6 +399,7 @@ mod tests {
             context: 3,
             ignore_whitespace: false,
             in_order: false,
+            hides_generated: None,
         };
         let mut diff = ShownDiff::new(request, range_name.map(str::to_owned));
         // As a renderer gives them, a part at a time.

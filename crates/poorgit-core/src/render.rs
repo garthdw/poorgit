@@ -1,6 +1,6 @@
 //! Diff and log rendering, renderer probing and entity consumer lookup.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 #[cfg(feature = "consumers")]
 use std::path::Path;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::Commands;
 use poorgit_git::bstr::{BStr, BString};
-use poorgit_git::{DiffOptions, DiffSide, IndexCopy, OrderFile};
+use poorgit_git::{DiffOptions, DiffSide, File, IndexCopy, LineCounts, OrderFile};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::{
     Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
@@ -51,7 +51,7 @@ pub enum Source {
 
 impl Source {
     /// The commits it is the changes between, which fix the order to read its files in.
-    pub(crate) fn range(&self) -> Option<DiffRange> {
+    pub fn range(&self) -> Option<DiffRange> {
         match self {
             Self::CommitFile { hash, parent } => Some((parent.clone(), hash.clone())),
             Self::CommitRange { parent, last, .. } => Some((parent.clone(), last.clone())),
@@ -80,6 +80,9 @@ pub struct DiffRequest {
     /// Whether its files are in the order that a renderer's `fileOrderCommand` gives, rather than
     /// by path.
     pub in_order: bool,
+    /// Leaves out the changes to generated files between commits, naming the files above the diff
+    /// with this on how to have them shown.
+    pub hides_generated: Option<String>,
 }
 
 impl DiffRequest {
@@ -193,11 +196,78 @@ impl Renders {
     }
 }
 
+/// The files that change between two commits.
+pub(crate) struct Changed {
+    pub files: Vec<File>,
+    /// How many lines change in the generated ones, by path, `None` for a binary one.
+    pub generated: BTreeMap<BString, Option<LineCounts>>,
+}
+
+/// The diff without its generated files.
+pub(crate) struct Hidden {
+    /// Names those left out, as terminal output.
+    notice: String,
+    /// What there is besides them.
+    paths: Vec<BString>,
+}
+
+impl Hidden {
+    /// What to show for `request`, a diff of files `changed`, or `None` if none of those is
+    /// generated.
+    pub(crate) fn of(request: &DiffRequest, hint: &str, changed: &Changed) -> Option<Self> {
+        let is_shown = |file: &&File| {
+            request.paths.is_empty()
+                || (file.paths()).any(|path| request.paths.iter().any(|shown| is_in(path, shown)))
+        };
+        let (generated, mut rest): (Vec<&File>, Vec<&File>) = (changed.files.iter())
+            .filter(is_shown)
+            .partition(|file| file.is_generated);
+        if generated.is_empty() {
+            return None;
+        }
+        let mut notice = format!("Generated files not shown ({hint}):\r\n");
+        for file in generated.iter().take(NAMED) {
+            let counts = match changed.generated.get(&file.path) {
+                Some(Some(LineCounts { added, deleted })) => {
+                    format!("\x1b[32m+{added}\x1b[m \x1b[31m-{deleted}\x1b[m")
+                }
+                _ => "binary".to_owned(),
+            };
+            // A path is whatever its author made it, escape sequences included.
+            let path = (file.path.to_string()).replace(char::is_control, "\u{fffd}");
+            notice.push_str(&format!("  {path}  {counts}\r\n"));
+        }
+        if let Some(more) = generated.len().checked_sub(NAMED).filter(|&more| more > 0) {
+            notice.push_str(&format!("  and {more} more\r\n"));
+        }
+        notice.push_str("\r\n");
+        // Renames first, as `FileTree::diff_paths` has them.
+        rest.sort_by_key(|file| file.previous_path.is_none());
+        let paths = rest.into_iter().flat_map(File::paths);
+        Some(Self {
+            notice,
+            paths: paths.map(ToOwned::to_owned).collect(),
+        })
+    }
+}
+
+/// How many generated files are named above a diff without them.
+const NAMED: usize = 10;
+
+/// Whether `path` is `of`, or in it, `.` being everything.
+fn is_in(path: &BStr, of: &BString) -> bool {
+    of == "."
+        || path
+            .strip_prefix(of.as_slice())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+}
+
 /// What a render is to show.
 pub(crate) struct Wanted<'a> {
     pub request: &'a DiffRequest,
     /// The paths of its files in the order to show them, any others after them.
     pub order: Option<&'a [String]>,
+    pub hidden: Option<Hidden>,
     pub rows: usize,
 }
 
@@ -216,7 +286,13 @@ pub(crate) fn start_render(
     let renderer = request
         .renderer
         .and_then(|index| git.diff_renderers.get(index));
-    let paths: Vec<&BStr> = request.paths.iter().map(AsRef::as_ref).collect();
+    let hidden = wanted.hidden.as_ref();
+    let paths: Vec<&BStr> = hidden
+        .map_or(&*request.paths, |hidden| &hidden.paths)
+        .iter()
+        .map(AsRef::as_ref)
+        .collect();
+    let hides_all = hidden.is_some() && paths.is_empty();
     let command = |renderer| {
         let options = DiffOptions {
             context: request.context,
@@ -225,6 +301,12 @@ pub(crate) fn start_render(
             ..diff_options(renderer, git)
         };
         let command = match &request.source {
+            // No paths would be all of them, where a commit against itself has no diff.
+            Source::CommitFile { hash, .. } | Source::CommitRange { last: hash, .. }
+                if hides_all =>
+            {
+                commands.commit_diff_command(hash, Some(hash), &[], &options)?
+            }
             Source::Side(DiffSide::Unstaged) => {
                 return commands.unstaged_diff_command(&paths, &options);
             }
@@ -265,7 +347,7 @@ pub(crate) fn start_render(
             header: Some(header),
             ..
         } => format!("{header}\r\n{}\r\n", "─".repeat(values.width.into())).into_bytes(),
-        _ => Vec::new(),
+        _ => hidden.map_or_else(Vec::new, |hidden| hidden.notice.clone().into_bytes()),
     };
     let start = |(command, index), renderer| {
         let on_update = on_update.clone();

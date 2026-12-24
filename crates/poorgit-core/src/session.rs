@@ -46,7 +46,7 @@ use crate::queue::{Branches, Queue, Running, Unfinished};
 use crate::rebase::{self, MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
-use crate::render::{self, DiffRequest, Renders, Wanted};
+use crate::render::{self, Changed, DiffRequest, Hidden, Renders, Wanted};
 #[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::staging::{self, DiscardOp, EntityStaging, SelectedLines};
@@ -1055,6 +1055,8 @@ struct Shared {
     head_repo: Mutex<Repo>,
     renders: Mutex<Renders>,
     orders: Mutex<HashMap<DiffRange, Order>>,
+    /// The files of the range rendered last, for the renders of each that follow.
+    changed: Mutex<Option<(DiffRange, Arc<Changed>)>>,
     /// The latest order of the uncommitted changes.
     uncommitted_order: Mutex<Option<Vec<String>>>,
     /// Held while a comment or review is sent: GitHub allows one pending review, which two
@@ -1140,6 +1142,7 @@ impl Session {
             fetch_ended: Condvar::new(),
             renders: Mutex::default(),
             orders: Mutex::default(),
+            changed: Mutex::default(),
             uncommitted_order: Mutex::default(),
             #[cfg(feature = "reviews")]
             reviewing: Mutex::new(()),
@@ -1317,7 +1320,10 @@ impl Session {
                 let threshold = shared.git().rename_similarity_threshold;
                 let files = repo
                     .changes_between(Some(&merge_base), &commits.head, threshold)
-                    .map(|changes| changes.files)
+                    .and_then(|mut changes| {
+                        repo.mark_generated(&commits.head, &mut changes.files)?;
+                        Ok(changes.files)
+                    })
                     .map_err(error_text);
                 Event::ReviewFilesLoaded { commits, files }
             }),
@@ -1378,6 +1384,10 @@ impl Session {
             Command::LoadCommitFiles { id, hash } => self.shared.run(move |shared, repo| {
                 let result = repo
                     .commit_files(&hash, shared.git().rename_similarity_threshold)
+                    .and_then(|mut changes| {
+                        repo.mark_generated(&hash, &mut changes.files)?;
+                        Ok(changes)
+                    })
                     .map_err(error_text);
                 Event::CommitFilesLoaded { id, hash, result }
             }),
@@ -2002,9 +2012,14 @@ impl Shared {
                 });
             }
         };
+        let hidden = self.hidden_in(request).unwrap_or_else(|error| {
+            (self.on_event)(Event::RenderNotice(error_text(error)));
+            None
+        });
         let wanted = Wanted {
             request,
             order,
+            hidden,
             rows: rows_wanted,
         };
         let on_notice = |notice| (self.on_event)(Event::RenderNotice(notice));
@@ -2024,6 +2039,42 @@ impl Shared {
                 update: Err(error_text(error)),
             }),
         }
+    }
+
+    /// The generated files to leave out of the diff `request` is for, if any.
+    fn hidden_in(&self, request: &DiffRequest) -> anyhow::Result<Option<Hidden>> {
+        let Some((hint, range)) = (request.hides_generated.as_ref()).zip(request.source.range())
+        else {
+            return Ok(None);
+        };
+        let known = lock(&self.changed).clone();
+        let changed = match known.filter(|(of, _)| *of == range) {
+            Some((_, changed)) => changed,
+            None => {
+                let changed = Arc::new(self.changed_between(&range)?);
+                *lock(&self.changed) = Some((range, changed.clone()));
+                changed
+            }
+        };
+        Ok(Hidden::of(request, hint, &changed))
+    }
+
+    fn changed_between(&self, (from, to): &DiffRange) -> anyhow::Result<Changed> {
+        let threshold = self.git().rename_similarity_threshold;
+        let repo = lock(&self.head_repo).clone();
+        let mut files = repo.changes_between(from.as_deref(), to, threshold)?.files;
+        repo.mark_generated(to, &mut files)?;
+        let generated: Vec<_> = (files.iter())
+            .filter(|file| file.is_generated)
+            .flat_map(File::paths)
+            .collect();
+        let generated = if generated.is_empty() {
+            BTreeMap::new()
+        } else {
+            let from = from.clone().unwrap_or_else(|| repo.empty_tree());
+            repo.line_counts_between(&from, to, &generated, threshold)?
+        };
+        Ok(Changed { files, generated })
     }
 
     /// Starts `job` with its files in the order of `range`, or by path if that takes longer than
@@ -3343,6 +3394,7 @@ mod tests {
             previous_path: None,
             short_status: *status,
             conflict_marker_size: poorgit_git::MARKER_SIZE,
+            is_generated: false,
         }]
     }
 
@@ -5005,6 +5057,7 @@ mod tests {
             context: 1,
             ignore_whitespace: false,
             in_order: false,
+            hides_generated: None,
         };
         session.send(Command::Render {
             slot: 0,
@@ -5087,6 +5140,7 @@ mod tests {
             context: 3,
             ignore_whitespace: false,
             in_order: false,
+            hides_generated: None,
         }
     }
 
@@ -5234,6 +5288,7 @@ mod tests {
                 context: 3,
                 ignore_whitespace: false,
                 in_order,
+                hides_generated: None,
             },
             rows_wanted: usize::MAX,
         };
@@ -5284,6 +5339,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leaves_generated_files_out_of_a_diff_between_commits() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        std::fs::create_dir(dir.path().join("made"))?;
+        for name in ["a.rs", "made/b\u{1b}c", "Cargo.lock"] {
+            std::fs::write(dir.path().join(name), "new line\n")?;
+        }
+        std::fs::write(
+            dir.path().join(".gitattributes"),
+            "made/** linguist-generated\n",
+        )?;
+        git(dir.path(), &["add", "."])?;
+        git(dir.path(), &["commit", "-qm", "files"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let last = Repo::open(dir.path())?.head_hash()?;
+        let parent = git(dir.path(), &["rev-parse", "HEAD~"])?.trim().to_owned();
+        let whole = |parent| render::Source::CommitRange {
+            first: last.clone(),
+            parent,
+            last: last.clone(),
+        };
+        let file = render::Source::CommitFile {
+            hash: last.clone(),
+            parent: Some(parent.clone()),
+        };
+        let mut diff = async |source, paths: &[&str], hides: bool| -> Result<String> {
+            session.send(Command::Render {
+                slot: 0,
+                id: 0,
+                request: DiffRequest {
+                    path: BString::default(),
+                    paths: paths.iter().map(|path| (*path).into()).collect(),
+                    source,
+                    renderer: None,
+                    columns: 80,
+                    rows: 20,
+                    context: 3,
+                    ignore_whitespace: false,
+                    in_order: false,
+                    hides_generated: hides.then(|| "press x".to_owned()),
+                },
+                rows_wanted: usize::MAX,
+            });
+            let mut rows = Vec::new();
+            loop {
+                if let Event::Rendered { update, .. } = next(&mut events).await? {
+                    let update = update.map_err(anyhow::Error::msg)?;
+                    rows.truncate(update.from);
+                    rows.extend(update.rows.into_iter().map(|row| row.text));
+                    if update.done {
+                        return Ok(rows.join("\n"));
+                    }
+                }
+            }
+        };
+
+        for parent in [Some(parent), None] {
+            let text = diff(whole(parent), &[], true).await?;
+            assert!(
+                text.starts_with(
+                    "Generated files not shown (press x):\n  Cargo.lock  +1 -0\n  made/b\u{fffd}c  +1 -0\n"
+                ),
+                "{text}"
+            );
+            assert!(text.contains(" a.rs "), "the stat: {text}");
+            assert!(text.contains("+++ b/a.rs"), "{text}");
+            assert!(!text.contains("+++ b/Cargo.lock"), "{text}");
+            assert!(!text.contains("+++ b/made"), "{text}");
+        }
+        let text = diff(file.clone(), &["Cargo.lock"], true).await?;
+        assert_eq!(
+            text.trim_end(),
+            "Generated files not shown (press x):\n  Cargo.lock  +1 -0"
+        );
+        let text = diff(file.clone(), &["Cargo.lock"], false).await?;
+        assert!(text.contains("+new line"), "{text}");
+        let text = diff(file, &["a.rs"], true).await?;
+        assert!(text.starts_with("diff --git"), "{text}");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dropping_the_session_stops_a_paused_render() -> Result<()> {
         let old: String = (1..=500).map(|line| format!("{line}\n")).collect();
         let new: String = (1..=500).map(|line| format!("line {line}\n")).collect();
@@ -5302,6 +5438,7 @@ mod tests {
                 context: 3,
                 ignore_whitespace: false,
                 in_order: false,
+                hides_generated: None,
             },
             rows_wanted: 1,
         });

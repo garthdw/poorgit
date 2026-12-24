@@ -27,6 +27,16 @@ The diff and the list ask for the order at the same time, and the session runs t
 
 Uncommitted changes don't wait: they are in the order that `OrderUncommittedFiles` found last, and the desktop app draws them again when a new one changes its list.
 
+## Generated files
+
+`Repo::mark_generated` says which files are generated, by the `linguist-generated` attribute, or by name for lockfiles without it. It reads the attributes from an index made of the commit's tree, as a pull request's commit is seldom checked out. On a repository of 6,000 files that takes 6 ms, however many of them changed.
+
+A `DiffRequest` between commits with `hides_generated` leaves those files out. The session finds them (`Shared::hidden_in`), gives git the paths of the others, and writes a notice of those left out above the diff, as it does a log's header. The text of `hides_generated` ends the notice's first line, as only the frontend knows its keys. The files of the last range are kept, so moving through them reads them once.
+
+- **A commit in the commits panel** (`Source::Commit`) isn't covered, as moving through commits would look for the files of each.
+- **The desktop app** shows every file, as it has no way to show those left out yet.
+- **`<ctrl+g>`** in the TUI keeps the range whose generated files are shown (`App::generated_shown`), so another starts with them left out.
+
 ## Checking out
 
 `c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `Repo::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.

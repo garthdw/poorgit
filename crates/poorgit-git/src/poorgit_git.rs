@@ -18,6 +18,7 @@ pub mod command_log;
 mod commit_files;
 mod conflicts;
 mod discard;
+mod generated;
 mod history;
 mod lock_errors;
 mod merge;
@@ -206,6 +207,8 @@ pub struct File {
     /// attribute says for a file with conflicts, as lazygit's `ConflictMarkerSize`; git's 7
     /// otherwise. 0 where git puts none in a file both sides changed, such as a binary one.
     pub conflict_marker_size: usize,
+    /// Whether it is generated, once `Repo::mark_generated` has said so.
+    pub is_generated: bool,
 }
 
 /// Which changes a stash takes.
@@ -516,6 +519,7 @@ impl File {
             previous_path: None,
             short_status,
             conflict_marker_size: MARKER_SIZE,
+            is_generated: false,
         }
     }
 
@@ -2026,6 +2030,7 @@ mod tests {
             previous_path: None,
             short_status: *status,
             conflict_marker_size: MARKER_SIZE,
+            is_generated: false,
         }
     }
 

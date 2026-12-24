@@ -492,6 +492,7 @@ mod tests {
             path: path.into(),
             previous_path: previous_path.map(Into::into),
             conflict_marker_size: 0,
+            is_generated: false,
         };
         let line = |path: &str, kind, unit| DiffLine {
             path: path.into(),

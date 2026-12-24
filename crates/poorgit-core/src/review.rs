@@ -93,6 +93,7 @@ impl Review {
 
     /// The path of the next file of `tree` that the user has yet to view as it is now, after the
     /// file `from`, or from the first in the directory `from`, and starting again after the last.
+    /// Generated files come once no other is left.
     pub fn next_to_view(&self, tree: &FileTree, from: Option<&Node>) -> Option<BString> {
         let files: Vec<_> = tree.root().files().collect();
         let start = from
@@ -102,11 +103,13 @@ impl Review {
                 Some(index + usize::from(node.is_file()))
             })
             .unwrap_or_default();
-        let mut files = files.iter().cycle().skip(start).take(files.len());
-        let next = files.find(|file| {
+        let files = files.iter().cycle().skip(start).take(files.len());
+        let unviewed = files.filter(|file| {
             self.viewed([**file])
                 .is_some_and(|state| state != ViewedState::Viewed)
         });
+        // Of several least ones, it gives the first.
+        let next = unviewed.min_by_key(|file| file.is_generated);
         next.map(|file| file.path.clone())
     }
 
@@ -355,6 +358,7 @@ mod tests {
             previous_path: None,
             short_status: *b" M",
             conflict_marker_size: poorgit_git::MARKER_SIZE,
+            is_generated: false,
         }
     }
 
@@ -369,6 +373,7 @@ mod tests {
             context: 3,
             ignore_whitespace: false,
             in_order: false,
+            hides_generated: None,
         };
         let mut rendering = ShownDiff::new(request, range_name.map(str::to_owned));
         // As a renderer gives them, a part at a time.
@@ -581,6 +586,30 @@ mod tests {
             (Some("b"), "a/one"),
         ] {
             assert_eq!(next(&review, from).as_deref(), Some(expected), "{from:?}");
+        }
+    }
+
+    #[test]
+    fn leaves_generated_files_to_view_until_no_other_is_left() {
+        let mut review = review();
+        let files = ["a.lock", "b.rs", "c.lock", "d.rs"].map(|path| File {
+            is_generated: path.ends_with("lock"),
+            ..file(path)
+        });
+        let mut tree = FileTree::new(Options::default());
+        tree.set_files(files.to_vec());
+        let mut states: BTreeMap<_, _> = files
+            .iter()
+            .map(|file| (file.path.to_string(), ViewedState::Unviewed))
+            .collect();
+        let mut from = None;
+        for expected in ["b.rs", "d.rs", "a.lock", "c.lock"] {
+            review.load_viewed();
+            review.viewed_loaded(Some(states.clone()));
+            let next = review.next_to_view(&tree, from);
+            assert_eq!(next, Some(expected.into()));
+            states.insert(expected.to_owned(), ViewedState::Viewed);
+            from = tree.node_at(expected.into());
         }
     }
 
