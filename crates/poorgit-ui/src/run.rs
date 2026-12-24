@@ -19,7 +19,7 @@ use futures::StreamExt;
 use poorgit_config::{self as config, AppState, Background};
 use poorgit_core::{
     Command, Event as CoreEvent, FetchTimes, Session, Settings, edit_command, full_path,
-    paths_to_open,
+    paths_to_open, recent_repositories,
 };
 use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
@@ -189,6 +189,7 @@ async fn event_loop(
         app.background,
         state_path,
     )?;
+    runner.remember_opened();
     app.capabilities = runner.session.capabilities();
     let mut events = EventStream::new();
     let mut spinner = tokio::time::interval(view::SPINNER_RATE);
@@ -232,12 +233,14 @@ async fn event_loop(
                                 parents.pop();
                             }
                             Going::Across => {}
+                            Going::Elsewhere => parents.clear(),
                         }
                         if drop_waiting {
                             runner.session.send(Command::DropWaiting);
                         }
                         let name = repo_name(&opened);
                         runner.open(opened, &app.config.git);
+                        runner.remember_opened();
                         app = app.switched_to(name);
                         app.capabilities = runner.session.capabilities();
                         app.parent_repos = parents;
@@ -457,6 +460,11 @@ impl Runner {
         });
     }
 
+    fn remember_opened(&self) {
+        let workdir = self.commands.workdir().to_owned();
+        self.remember(move |state| state.repository_opened(&workdir));
+    }
+
     fn run(&mut self, effect: Effect) {
         match effect {
             Effect::Core(command) => self.session.send(command),
@@ -543,6 +551,19 @@ impl Runner {
                 let workdir = self.commands.workdir();
                 let path = full_path(workdir, worktree.as_deref().unwrap_or(workdir), &path);
                 self.copy(path.display().to_string(), "File path".into());
+            }
+            Effect::FindRecentRepositories => {
+                let state_path = self.state_path.clone();
+                let open = self.commands.workdir().to_owned();
+                let sender = self.sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    let found = state_path
+                        .as_deref()
+                        .map_or(Ok(AppState::default()), AppState::load)
+                        .map(|state| recent_repositories(&state.recent_repositories, &open))
+                        .map_err(error_text);
+                    send(&sender, Message::RecentRepositoriesFound(found));
+                });
             }
             Effect::RememberCommandLog { hidden } => {
                 self.remember(move |state| state.hide_command_log = hidden);
@@ -889,6 +910,33 @@ mod tests {
         let (_, message) = message.await?.context("the runner went away")?;
         assert!(
             matches!(&message, Message::Notice(notice) if notice.contains("state.yml")),
+            "{message:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn finds_the_repositories_it_remembers_opening() -> Result<()> {
+        let (_other_dir, other) = repo_with("one\n", "one")?;
+        let (_dir, repo) = repo_with("one\n", "one")?;
+        let state = tempfile::tempdir()?;
+        let state_path = state.path().join("state.yml");
+        let (channel, mut messages) = mpsc::unbounded_channel();
+        let recent = poorgit_core::RecentRepository {
+            path: other.workdir().to_owned(),
+            head: Some(other.head()?),
+        };
+        AppState::update(&state_path, |state| state.repository_opened(&recent.path))?;
+        let mut runner = Runner {
+            state_path: Some(state_path),
+            ..runner_sending(repo, channel)
+        };
+        runner.remember_opened();
+        runner.run(Effect::FindRecentRepositories);
+        let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
+        let (_, message) = message.await?.context("the runner went away")?;
+        assert!(
+            matches!(&message, Message::RecentRepositoriesFound(Ok(found)) if *found == [recent]),
             "{message:?}"
         );
         Ok(())

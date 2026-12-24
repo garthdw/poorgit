@@ -20,7 +20,7 @@ use poorgit_core::choices::WorktreeBranch;
 use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
     BranchDeletion, Checkout, CommitsOf, DiffSelection, DiscardOp, LeftWorktrees, RebaseOp,
-    StashOp, TextToCopy,
+    RecentRepository, StashOp, TextToCopy,
 };
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
@@ -395,6 +395,8 @@ pub enum Chosen {
     },
     /// Says why it can't be done.
     Refused(String),
+    /// Switches to it.
+    OpenRepository(RecentRepository),
     /// Cancels the change with this `SentChange::id`, called `name`.
     CancelChange {
         id: u64,

@@ -6,8 +6,8 @@ use poorgit_config::{
 };
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, Change, Command, CommitOp, DiffRequest, DiscardOp,
-    Event, GraphedCommits, LeftWorktrees, MergePlan, MoveTo, RebaseFailure, RebaseOp, SentChange,
-    Snapshot, Source, StashOp, SyncOp, Unfinished,
+    Event, GraphedCommits, LeftWorktrees, MergePlan, MoveTo, RebaseFailure, RebaseOp,
+    RecentRepository, SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
 };
 use poorgit_diff::selection::{self, Blocks};
 use poorgit_diff::{CustomPatch, FileInPatch};
@@ -1777,6 +1777,38 @@ fn enters_a_submodule_and_escapes_back_to_its_parent() {
         }]
     );
     assert_eq!(key(&mut app, "<esc>"), [], "nowhere to go back to");
+}
+
+#[test]
+fn switches_to_a_recent_repository_with_nothing_to_go_back_to() {
+    let mut app = app_with_worktrees();
+    app.parent_repos = vec!["/code/parent".into()];
+    assert_eq!(key(&mut app, "<c-r>"), [Effect::FindRecentRepositories]);
+    key(&mut app, "1");
+    assert_eq!(key(&mut app, "<enter>"), [Effect::FindRecentRepositories]);
+
+    assert_eq!(app.update(Message::RecentRepositoriesFound(Ok(vec![]))), []);
+    assert_eq!(app.popups.shown(), None);
+    assert!(app.notice.is_some());
+
+    key(&mut app, "<enter>");
+    app.update(Message::RecentRepositoriesFound(Ok(vec![
+        RecentRepository {
+            path: "/code/other".into(),
+            head: None,
+        },
+    ])));
+    assert_eq!(
+        key_at_once(&mut app, "<enter>"),
+        [Effect::OpenRepo {
+            opening: Opening {
+                path: "/code/other".into(),
+                going: Going::Elsewhere,
+                open_on: None
+            },
+            drop_waiting: false,
+        }]
+    );
 }
 
 #[test]

@@ -204,7 +204,8 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 
 | Section | Names |
 |---------|-------|
-| `universal` | `quit`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `toggleGeneratedInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `extrasMenu`, `queueMenu`, `startSearch`, `nextMatch`, `prevMatch` |
+| `universal` | `quit`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `toggleGeneratedInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `openRecentRepos`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `extrasMenu`, `queueMenu`, `startSearch`, `nextMatch`, `prevMatch` |
+| `status` | `recentRepos` |
 | `files` | `toggleTreeView`, `collapseAll`, `expandAll`, `commitChanges`, `commitChangesWithoutHook`, `amendLastCommit`, `commitChangesWithEditor`, `fetch`, `stashAllChanges`, `viewStashOptions`, `viewResetOptions`, `openMergeOptions`, `toggleStagedAll`, `confirmDiscard` |
 | `branches` | `checkoutBranchByName`, `checkoutPreviousBranch`, `renameBranch`, `pushTag`, `fetchRemote`, `fastForward`, `rebaseBranch`, `mergeIntoCurrentBranch`, `setUpstream`, `createPullRequest`, `viewPullRequestOptions`, `copyPullRequestURL`, `openPullRequestInBrowser`, `submitReview`, `mergePullRequest`, `stackPullRequest`, `nextUnviewedFile` |
 | `commits` | `tagCommit`, `squashDown`, `markCommitAsFixup`, `pickCommit`, `renameCommit`, `renameCommitWithEditor`, `setFixupMessage`, `createFixupCommit`, `squashAboveCommits`, `moveDownCommit`, `moveUpCommit`, `amendToCommit`, `startInteractiveRebase`, `markCommitAsBaseForRebase`, `cherryPickCopy`, `pasteCommits`, `resetCherryPick`, `revertCommit`, `viewResetOptions`, `resetCommitAuthor`, `openPullRequestInBrowser` |
@@ -215,4 +216,7 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 
 ## What poorgit remembers
 
-poorgit keeps `state.yml` in `$XDG_STATE_HOME/poorgit/`, if you set that variable. Otherwise it is in `~/Library/Application Support/poorgit/` on macOS, or `~/.local/state/poorgit/` on Linux. With `--use-config-dir`, it sits beside `config.yml`. The file records whether you hid the command log.
+poorgit keeps `state.yml` in `$XDG_STATE_HOME/poorgit/`, if you set that variable. Otherwise it is in `~/Library/Application Support/poorgit/` on macOS, or `~/.local/state/poorgit/` on Linux. With `--use-config-dir`, it sits beside `config.yml`. The file records:
+
+- whether you hid the command log
+- the repositories that you opened

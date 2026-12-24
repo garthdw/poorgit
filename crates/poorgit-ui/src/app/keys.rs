@@ -59,6 +59,7 @@ impl App {
             (&universal.scroll_left, Action::ScrollLeft),
             (&universal.scroll_right, Action::ScrollRight),
             (&universal.refresh, Action::Refresh),
+            (&universal.open_recent_repos, Action::RecentRepositories),
             (&universal.undo, Action::Undo),
             (&universal.redo, Action::Redo),
             (&universal.push, Action::Push),
@@ -280,7 +281,11 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         let mut view_keys = match view {
-            View::Status => return Vec::new(),
+            View::Status => vec![(
+                &keys.status.recent_repos,
+                Action::RecentRepositories,
+                Some("Switch to a recent repo"),
+            )],
             View::Files => self.files_keys(),
             View::Worktrees => self.worktrees_keys(),
             View::Submodules => vec![
@@ -883,6 +888,7 @@ mod tests {
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         let mut tables = vec![keybindings_table("Everywhere", app.bindings().1)];
         for (heading, view) in [
+            ("Status", View::Status),
             ("Files", View::Files),
             ("Worktrees", View::Worktrees),
             ("Submodules", View::Submodules),

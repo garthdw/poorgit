@@ -38,6 +38,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `H` | Scroll left |
 | `L` | Scroll right |
 | `R` | Refresh |
+| `<ctrl+r>` | Switch to a recent repo |
 | `z` | Undo |
 | `Z` | Redo |
 | `P` | Push |
@@ -58,6 +59,12 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<ctrl+g>` | Show or hide generated files |
 | `+` | Next screen mode (normal/half/fullscreen) |
 | `_` | Prev screen mode |
+
+## Status
+
+| Key | Action |
+|-----|--------|
+| `<enter>` | Switch to a recent repo |
 
 ## Files
 

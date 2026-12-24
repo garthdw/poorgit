@@ -163,6 +163,8 @@ pub enum Going {
     Back,
     /// To another worktree.
     Across,
+    /// To a repository that has nothing to do with it, from which none is returned to.
+    Elsewhere,
 }
 
 /// The tab a repository switched to opens on, as lazygit's switch names the context to focus;

@@ -1032,9 +1032,7 @@
           "$ref": "#/$defs/StashKeys"
         },
         "status": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/StatusKeys"
         },
         "submodules": {
           "deprecated": true,
@@ -1343,6 +1341,32 @@
         },
         "renameStash": {
           "$ref": "#/$defs/Keybinding"
+        }
+      },
+      "type": "object"
+    },
+    "StatusKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.status`.",
+      "properties": {
+        "allBranchesLogGraph": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "allBranchesLogGraphReverse": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "checkForUpdate": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "recentRepos": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Lists the repositories opened before, to switch to one."
         }
       },
       "type": "object"
@@ -1676,9 +1700,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "openRecentRepos": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Lists the repositories opened before, to switch to one."
         },
         "optionMenu": {
           "$ref": "#/$defs/Keybinding",

@@ -1,4 +1,6 @@
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,9 @@ pub struct AppState {
     /// `gui.showCommandLog`.
     #[serde(rename = "hidecommandlog")]
     pub hide_command_log: bool,
+    /// The working trees opened, the latest first.
+    #[serde(rename = "recentrepos")]
+    pub recent_repositories: Vec<PathBuf>,
 }
 
 impl AppState {
@@ -32,9 +37,22 @@ impl AppState {
         serde_saphyr::from_str(&yaml).with_context(|| format!("reading {}", path.display()))
     }
 
+    /// Puts the repository at `workdir` first of the recent ones, leaving out those that are gone.
+    pub fn repository_opened(&mut self, workdir: &Path) {
+        // YAML has no way to write a path that isn't text.
+        if workdir.to_str().is_none() {
+            return;
+        }
+        self.recent_repositories
+            .retain(|recent| recent != workdir && recent.join(".git").exists());
+        self.recent_repositories.insert(0, workdir.to_owned());
+    }
+
     /// Reads `path`, changes what it found with `update` and writes it back, so that what another
     /// poorgit changed in the meantime stays.
     pub fn update(path: &Path, update: impl FnOnce(&mut Self)) -> Result<()> {
+        static UPDATING: Mutex<()> = Mutex::new(());
+        let _updating = UPDATING.lock().unwrap_or_else(PoisonError::into_inner);
         // What can't be read is replaced, as it would never be read otherwise.
         let mut state = Self::load(path).unwrap_or_default();
         update(&mut state);
@@ -42,13 +60,22 @@ impl AppState {
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, yaml));
+            .and_then(|()| replace(path, &yaml));
         match written {
             // As lazygit, which users with a read-only state directory asked to fail quietly.
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
             written => written.with_context(|| format!("writing {}", path.display())),
         }
     }
+}
+
+/// Puts `text` in the file at `path` at once, as another poorgit that read half of it would write
+/// that back.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    file.write_all(text.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -82,7 +109,58 @@ mod tests {
             &path,
             "lastupdatecheck: 0\nrecentrepos:\n- /tmp/repo\nhidecommandlog: true\n",
         )?;
-        assert!(AppState::load(&path)?.hide_command_log);
+        let state = AppState::load(&path)?;
+        assert!(state.hide_command_log);
+        assert_eq!(state.recent_repositories, [PathBuf::from("/tmp/repo")]);
+        Ok(())
+    }
+
+    #[test]
+    fn puts_the_repository_opened_first_and_drops_those_gone() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let [older, newer, gone] = ["older", "newer", "gone"].map(|name| dir.path().join(name));
+        for repository in [&older, &newer] {
+            std::fs::create_dir_all(repository.join(".git"))?;
+        }
+        std::fs::create_dir(&gone)?;
+        let mut state = AppState {
+            recent_repositories: vec![newer.clone(), gone, older.clone()],
+            ..AppState::default()
+        };
+        state.repository_opened(&older);
+        assert_eq!(state.recent_repositories, [older, newer]);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_every_update_made_at_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.yml");
+        let repositories: Vec<_> = (0..20).map(|n| dir.path().join(n.to_string())).collect();
+        for repository in &repositories {
+            std::fs::create_dir_all(repository.join(".git"))?;
+        }
+        std::thread::scope(|scope| {
+            let updates: Vec<_> = (repositories.iter())
+                .map(|repository| {
+                    let path = &path;
+                    scope.spawn(move || {
+                        AppState::update(path, |state| state.repository_opened(repository))
+                    })
+                })
+                .collect();
+            for update in updates {
+                update
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("an update panicked"))??;
+            }
+            anyhow::Ok(())
+        })?;
+        let mut remembered = AppState::load(&path)?.recent_repositories;
+        remembered.sort();
+        let mut expected = repositories;
+        expected.sort();
+        assert_eq!(remembered, expected);
         Ok(())
     }
 

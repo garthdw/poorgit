@@ -43,7 +43,7 @@ poorgit doesn't have these features of lazygit:
 | Branches | The log of all branches |
 | Submodules | Adding, updating and removing them |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
-| Everywhere | Custom commands, running a shell command, recent repositories, suspending with `ctrl+z`, git-flow, translations, Windows |
+| Everywhere | Custom commands, running a shell command, suspending with `ctrl+z`, git-flow, translations, Windows |
 
 [The issues](https://github.com/garthdw/poorgit/issues) track the planned ones.
 

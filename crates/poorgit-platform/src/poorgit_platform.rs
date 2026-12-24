@@ -129,6 +129,15 @@ pub fn cache_dir() -> Option<PathBuf> {
     dirs::cache_dir().map(poorgit_in)
 }
 
+/// `path` with the user's home directory as `~`.
+pub fn with_tilde(path: &Path) -> String {
+    match dirs::home_dir().and_then(|home| Some(path.strip_prefix(home).ok()?.to_owned())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
 fn xdg_home(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable)
         .filter(|home| !home.is_empty())
@@ -137,4 +146,19 @@ fn xdg_home(variable: &str) -> Option<PathBuf> {
 
 fn poorgit_in(directory: PathBuf) -> PathBuf {
     directory.join("poorgit")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn shortens_the_home_directory() {
+        let home = dirs::home_dir().unwrap_or_default();
+        assert_eq!(with_tilde(&home), "~");
+        let inside = Path::new("~").join("code");
+        assert_eq!(with_tilde(&home.join("code")), inside.display().to_string());
+        assert_eq!(with_tilde(Path::new("elsewhere")), "elsewhere");
+    }
 }

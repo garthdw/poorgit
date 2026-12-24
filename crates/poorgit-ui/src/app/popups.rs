@@ -2,8 +2,8 @@
 
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
-    BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RemoteOp,
-    SentChange, StashOp, SyncOp, TagOp, wording,
+    BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RecentRepository,
+    RemoteOp, SentChange, StashOp, SyncOp, TagOp, wording,
 };
 use poorgit_git::{
     AuthorChange, Credential, NewUpstream, OperationStep, PushTarget, short_ref_name,
@@ -96,6 +96,27 @@ impl App {
                 drop_waiting: false,
             }],
         }
+    }
+
+    pub(super) fn open_recent_repositories_menu(&mut self, repositories: Vec<RecentRepository>) {
+        if repositories.is_empty() {
+            self.notice = Some("You haven't opened another repository yet".into());
+            return;
+        }
+        let items = repositories
+            .into_iter()
+            .map(|repository| MenuItem {
+                // What a filter looks through. `view` draws it in columns.
+                label: poorgit_platform::with_tilde(&repository.path),
+                keys: Vec::new(),
+                then: Chosen::OpenRepository(repository),
+                section: None,
+            })
+            .collect();
+        self.open(Popup::Menu(Menu {
+            filters_as_typed: true,
+            ..Menu::new("Recent repositories", items)
+        }));
     }
 
     /// Acts on the text typed into a prompt.
@@ -598,6 +619,11 @@ impl App {
             Chosen::Do(task) => self.carry_out(task),
             Chosen::EditMessage { hash, then } => vec![self.load_message(hash, then)],
             Chosen::Refused(why) => self.refuse(why),
+            Chosen::OpenRepository(repository) => self.leave(Leaving::Open(Opening {
+                path: repository.path,
+                going: Going::Elsewhere,
+                open_on: None,
+            })),
             Chosen::Copy { text, what } => vec![Effect::Copy {
                 text,
                 what: what.into(),

@@ -21,7 +21,7 @@ use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, Snapshot, SyncOp, Unfinished,
+    Event, OfDiff, RecentRepository, Snapshot, SyncOp, Unfinished,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -95,7 +95,10 @@ impl View {
     /// Whether the tab keys switch tabs in it: a commit's or pull request's files show in place of
     /// the tabs, and the stash has none.
     fn switches_tabs(self) -> bool {
-        !matches!(self, View::CommitFiles | View::ReviewFiles | View::Stash)
+        !matches!(
+            self,
+            View::Status | View::CommitFiles | View::ReviewFiles | View::Stash
+        )
     }
 
     /// Whether it is opened from another view, in its place.
@@ -127,6 +130,8 @@ impl View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Quit,
+    /// Offers the repositories opened before, to switch to one.
+    RecentRepositories,
     PrevItem,
     NextItem,
     PrevBlock,
@@ -382,6 +387,7 @@ impl Action {
             Action::CommitInEditor => "Commit changes using git editor",
             Action::FindFixupBase => FIND_FIXUP_BASE,
             Action::Quit => "Quit",
+            Action::RecentRepositories => "Switch to a recent repo",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
             Action::ToggleStagedAll => "Stage all",
@@ -598,6 +604,8 @@ pub enum Message {
     /// The order of the files of the diff in this pane, which went ahead without it, is known.
     OrderReady(PaneId),
     Notice(String),
+    /// The repositories opened before, but for this one, the latest first.
+    RecentRepositoriesFound(Result<Vec<RecentRepository>, String>),
     /// The command of an editor that needs the terminal.
     EditorFound(String),
     /// A git command that changed something, or what it printed, for the command log.
@@ -800,6 +808,8 @@ pub enum Effect {
         /// Whether to drop the changes waiting in this one, once the other has opened.
         drop_waiting: bool,
     },
+    /// Answered by `Message::RecentRepositoriesFound`.
+    FindRecentRepositories,
     /// Takes toast `id` away after a while.
     ExpireStatus {
         id: u64,
@@ -863,18 +873,19 @@ impl Effect {
     fn answers_with_popup(&self) -> bool {
         matches!(
             self,
-            Self::Core(
-                Command::Change(Change::Sync(_))
-                    | Command::AnswerCredential(_)
-                    | Command::PlanMerge(_)
-                    | Command::PlanRebase { .. }
-                    | Command::PlanMoveCommits(_)
-                    | Command::FindBaseBranch(_)
-                    | Command::Change(Change::StageAll)
-                    | Command::FindConsumers(_)
-                    | Command::LoadMerges(_)
-                    | Command::LoadCommitMessage { .. }
-            )
+            Self::FindRecentRepositories
+                | Self::Core(
+                    Command::Change(Change::Sync(_))
+                        | Command::AnswerCredential(_)
+                        | Command::PlanMerge(_)
+                        | Command::PlanRebase { .. }
+                        | Command::PlanMoveCommits(_)
+                        | Command::FindBaseBranch(_)
+                        | Command::Change(Change::StageAll)
+                        | Command::FindConsumers(_)
+                        | Command::LoadMerges(_)
+                        | Command::LoadCommitMessage { .. }
+                )
         )
     }
 }
@@ -1302,6 +1313,10 @@ impl App {
                 result,
             }) => return self.comment_sent(comment, &to, result),
             Message::Notice(notice) => self.notice = Some(notice),
+            Message::RecentRepositoriesFound(Ok(found)) => {
+                self.open_recent_repositories_menu(found);
+            }
+            Message::RecentRepositoriesFound(Err(error)) => self.notice = Some(error),
             Message::EditorFound(command) => return vec![Effect::RunEditor(command)],
             Message::CommandLogged(logged) => self.command_log.log(logged),
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
@@ -1642,6 +1657,7 @@ impl App {
         }
         match action {
             Action::Quit => return self.leave(Leaving::Quit),
+            Action::RecentRepositories => return vec![Effect::FindRecentRepositories],
             Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
                 if self.main_focused && self.review_page() == Some(reviews::Tab::Comments) =>
             {
