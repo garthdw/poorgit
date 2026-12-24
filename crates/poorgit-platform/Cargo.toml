@@ -19,6 +19,7 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 same-file.workspace = true
+windows-sys.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
