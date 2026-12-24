@@ -16,8 +16,9 @@ use poorgit_git::{
 use ratatui::layout::Position;
 
 use super::changes::{in_footer, rebase_status};
+use super::patching::FilesFor;
 use super::{
-    Action, App, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, Effect, FilesFor,
+    Action, App, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, Effect,
     LOAD_ALL_COMMITS_MARGIN, Mode, View, first_row_shown,
 };
 use crate::autoscroll::Autoscroll;

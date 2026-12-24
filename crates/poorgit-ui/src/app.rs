@@ -3,6 +3,7 @@ mod changes;
 mod committing;
 mod keys;
 mod mouse;
+mod patching;
 mod popups;
 mod reviewing;
 mod searching;
@@ -16,14 +17,13 @@ use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, FileTreeSortOrder, ScreenMode, SplitDiff,
 };
-use poorgit_core::amended;
 use poorgit_core::choices::{self, DiscardChoices, Nested, UnmarkedConflict};
 use poorgit_core::pull_requests::{PullRequestInto, PullRequests};
 use poorgit_core::{
     Agents, BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, ConflictPicker,
-    CountedLines, DiffRange, DiscardOp, EntityStaging, Event, FileVersion, OfDiff, PatchOp, Pick,
-    RebaseOp, RemoteOp, SelectedLines, Snapshot, Source, StashOp, SyncOp, Unfinished, WantedOrder,
-    stash_label, wording,
+    CountedLines, DiffRange, DiscardOp, EntityStaging, Event, FileVersion, OfDiff, Pick, RemoteOp,
+    SelectedLines, Snapshot, Source, StashOp, SyncOp, Unfinished, WantedOrder, stash_label,
+    wording,
 };
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
 use poorgit_diff::{CustomPatch, FileLines, ToggledFile};
@@ -31,9 +31,9 @@ use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Branch, Commit as GitCommit, CommitChanges, DiffSide, DiscardLoss, File, Head, LineCounts,
-    MergeStrategy, NewUpstream, Operation, OperationStep, ReflogEntry, Remote, RemoteBranch, Reset,
-    ResetMode, Resolution, StashKind, Submodule, Tag, Worktree, short_hash,
+    Branch, Commit as GitCommit, DiffSide, DiscardLoss, File, Head, LineCounts, MergeStrategy,
+    NewUpstream, Operation, OperationStep, ReflogEntry, Remote, RemoteBranch, Reset, ResetMode,
+    Resolution, StashKind, Submodule, Tag, Worktree, short_hash,
 };
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request::{MergeOffer, ReviewRequest, Reviewable};
@@ -54,15 +54,13 @@ use crate::markdown::Look;
 use crate::merge_conflicts::MergeView;
 use crate::pane::{DiffPane, PaneId, Rendering};
 use crate::pictures::{Fit, Fitting, Pictures};
-use crate::popup::{
-    Chosen, CommitMessage, Confirmed, MenuItem, Popup, Prompted, Purpose, TextBox, Written,
-};
+use crate::popup::{Chosen, Confirmed, MenuItem, Popup, Prompted, TextBox, Written};
 use crate::popups::Popups;
 use crate::reviews::{self, Reviews};
 use crate::scrolling::Scroll;
 use crate::search::{Match, SearchPrompt, Searched};
 use crate::status::{self, Statuses};
-use crate::task::{Commit, Leaving, MessageFor, PatchAction, Task};
+use crate::task::{Commit, Leaving, MessageFor, Task};
 use crate::text::shorten;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
@@ -72,6 +70,7 @@ use changes::{
 };
 use committing::{CommitDrag, is_conflicts_menu, menu_key};
 use mouse::PaneDrag;
+use patching::FilesFor;
 
 pub use poorgit_core::{CommentOn, DiffRequest};
 
@@ -917,15 +916,6 @@ impl<T> Asked<T> {
     fn answered(&mut self, id: u32) -> Option<T> {
         self.waiting.remove(&id)
     }
-}
-
-/// What to do with the files of a commit once they are read.
-#[derive(Debug)]
-enum FilesFor {
-    /// Show them in this panel.
-    Open(Panel),
-    /// Show them in place of those of the commit that has become this one.
-    Reload,
 }
 
 /// Which sides of a diff have changes.
@@ -1826,52 +1816,6 @@ impl App {
             Err(error) => {
                 self.alert(error);
             }
-        }
-        vec![]
-    }
-
-    fn load_files(&mut self, hash: String, then: FilesFor) -> Effect {
-        let id = self.asked_files.ask(then);
-        Effect::Core(Command::LoadCommitFiles { id, hash })
-    }
-
-    fn commit_files_loaded(
-        &mut self,
-        id: u32,
-        hash: String,
-        result: Result<CommitChanges, String>,
-    ) -> Vec<Effect> {
-        let panel = match self.asked_files.answered(id) {
-            Some(FilesFor::Open(panel)) => panel,
-            Some(FilesFor::Reload) => return self.commit_files_reloaded(hash, result),
-            None => return vec![],
-        };
-        let view = self.view(panel);
-        if self.selected_hash(view) != Some(&hash) {
-            return vec![];
-        }
-        match result {
-            Ok(CommitChanges {
-                parent,
-                files,
-                versions,
-            }) => {
-                let mut tree = FileTree::new(self.commit_tree_options());
-                tree.set_files(files);
-                self.commit_files = Some(CommitFiles {
-                    panel,
-                    parent,
-                    hash,
-                    can_rebase: view == View::Commits,
-                    branch: self.branch_worked_on().map(str::to_owned),
-                    becomes: None,
-                    files: tree,
-                    versions,
-                    list: ListState::default(),
-                });
-                return self.show_in_order(View::CommitFiles);
-            }
-            Err(error) => self.notice = Some(error),
         }
         vec![]
     }
@@ -2823,33 +2767,6 @@ impl App {
         }
     }
 
-    fn toggle_patch_files(&mut self, all: bool) -> Vec<Effect> {
-        let Some(commit_files) = &self.commit_files else {
-            return vec![];
-        };
-        let mut files = Vec::new();
-        if all {
-            files.extend(commit_files.files.root().files());
-        } else {
-            let nodes = self.selected_commit_nodes();
-            files.extend(nodes.into_iter().flat_map(Node::files));
-        }
-        let toggle = PatchToggle {
-            source: PatchSource {
-                commit: commit_files.hash.clone(),
-                can_rebase: commit_files.can_rebase,
-            },
-            files: files
-                .into_iter()
-                .map(|file| ToggledFile {
-                    path: file.path.to_string(),
-                    lines: None,
-                })
-                .collect(),
-        };
-        self.toggle_patch(toggle)
-    }
-
     fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
         if self.main_focused {
             let tab = cycle(&reviews::Tab::ALL, self.reviews.tab, forward);
@@ -3145,150 +3062,6 @@ impl App {
         self.files.files().iter().any(File::has_merge_conflicts)
     }
 
-    /// Shows the files of commit `hash`, which the one whose files are shown has become, unless
-    /// they were closed or it was rewritten again meanwhile. A patch of it is kept only if it is
-    /// still of the same changes.
-    fn commit_files_reloaded(
-        &mut self,
-        hash: String,
-        result: Result<CommitChanges, String>,
-    ) -> Vec<Effect> {
-        let Some(shown) = self
-            .commit_files
-            .as_mut()
-            .filter(|shown| shown.becomes.as_ref() == Some(&hash))
-        else {
-            return vec![];
-        };
-        let CommitChanges {
-            parent,
-            files,
-            versions,
-        } = match result {
-            Ok(changes) => changes,
-            Err(error) => {
-                self.notice = Some(error);
-                return vec![];
-            }
-        };
-        if let Some(patch) = self
-            .patch
-            .as_mut()
-            .filter(|patch| patch.commit == shown.hash)
-        {
-            if amended::patch_holds(patch, &shown.versions, &versions) {
-                patch.commit.clone_from(&hash);
-            } else {
-                self.patch = None;
-                self.notice = Some(
-                    "The custom patch was reset, as its commit no longer has the same changes"
-                        .into(),
-                );
-            }
-        }
-        let panel = shown.panel;
-        shown.hash = hash;
-        shown.parent = parent;
-        shown.versions = versions;
-        rebuild_tree(&mut shown.files, &mut shown.list, |tree| {
-            tree.set_files(files);
-        });
-        self.clamp_list(panel);
-        self.show_in_order(View::CommitFiles)
-    }
-
-    /// The place among the commits of commit `hash`.
-    fn position_of(&self, hash: &str) -> Option<usize> {
-        self.commits
-            .listed
-            .items
-            .iter()
-            .position(|commit| commit.hash == hash)
-    }
-
-    /// The selected file of the commit's files the commits panel shows.
-    fn selected_commit_file(&self) -> Option<&File> {
-        let commit_files = self
-            .commit_files
-            .as_ref()
-            .filter(|_| self.view(self.focused) == View::CommitFiles)?;
-        commit_files
-            .files
-            .rows()
-            .get(commit_files.list.selected)?
-            .node
-            .file
-            .as_ref()
-    }
-
-    /// The nodes of the commit's files selected, less those inside a directory also selected.
-    fn selected_commit_nodes(&self) -> Vec<&Node> {
-        self.commit_files.as_ref().map_or_else(Vec::new, |shown| {
-            shown.files.nodes(shown.list.selected_range())
-        })
-    }
-
-    /// Asks before taking the changes to the selected files out of the commit, as lazygit does.
-    fn confirm_discarding_commit_files(&mut self) {
-        let Some(hash) = self.commit_files.as_ref().map(|shown| shown.hash.clone()) else {
-            return;
-        };
-        // For a rename, the file goes back to its previous path.
-        let paths: Vec<BString> = self
-            .selected_commit_nodes()
-            .into_iter()
-            .flat_map(Node::files)
-            .flat_map(File::paths)
-            .map(ToOwned::to_owned)
-            .collect();
-        if paths.is_empty() {
-            return;
-        }
-        let mut prompt = "Are you sure you want to discard changes to the selected file(s) from \
-                          this commit?\n\nThis action will start a rebase, reverting these file \
-                          changes. Be aware that if subsequent commits depend on these changes, \
-                          you may need to resolve conflicts."
-            .to_owned();
-        if self.patch.is_some() {
-            prompt.push_str(RESETS_PATCH);
-        }
-        self.confirm(
-            "Discard file changes",
-            prompt,
-            Confirmed::DiscardFromCommit { hash, paths },
-        );
-    }
-
-    /// Asks before taking the lines the main pane has selected out of the commit at `source`, as
-    /// the fork's `CommitDiffActions.DiscardSelection`.
-    fn confirm_discarding_commit_lines(&mut self, source: PatchSource) {
-        let pane = self.pane(PaneId::Main);
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
-            return;
-        };
-        if pane.selects_unread() {
-            self.notice = Some(STILL_READING.into());
-            return;
-        }
-        let mut patch = CustomPatch::new(source.commit, source.can_rebase);
-        for file in FileLines::of_changes(shown.selected_lines(selection)) {
-            patch.set_lines(&file.path, &file.changes, true);
-        }
-        if patch.is_empty() {
-            return;
-        }
-        let mut prompt =
-            "Are you sure you want to discard the selected lines from this commit?".to_owned();
-        if self.patch.is_some() {
-            prompt.push_str(RESETS_PATCH);
-        }
-        self.confirm(
-            "Discard lines from commit",
-            prompt,
-            Confirmed::DiscardLinesFromCommit(patch),
-        );
-    }
-
     /// Those of the focused panel's selected rows that are files.
     fn selected_files(&self) -> Vec<&File> {
         let Some((tree, list)) = self.tree(self.view(self.focused)) else {
@@ -3336,45 +3109,6 @@ impl App {
             .filter(|worktree| !worktree.missing)
     }
 
-    /// The commit whose diff `pane` shows, which a custom patch can be built from: a commit, a
-    /// reflog or stash entry, or one of their files.
-    pub fn patch_source(&self, pane: PaneId) -> Option<PatchSource> {
-        let view = self.view(self.focused);
-        let can_rebase = match view {
-            View::Commits => true,
-            View::CommitFiles => self
-                .commit_files
-                .as_ref()
-                .is_some_and(|commit_files| commit_files.can_rebase),
-            View::BranchCommits | View::Reflog | View::Stash => false,
-            _ => return None,
-        };
-        if pane != PaneId::Main {
-            return None;
-        }
-        let commit = self.patch_commit(&self.pane(pane).shown.as_ref()?.diff.request.source)?;
-        Some(PatchSource {
-            commit: commit.to_owned(),
-            can_rebase,
-        })
-    }
-
-    /// The commit that a custom patch can be built from in a diff of `source`.
-    fn patch_commit<'a>(&'a self, source: &'a Source) -> Option<&'a str> {
-        match source {
-            Source::Commit(hash) | Source::CommitFile { hash, .. } => Some(hash),
-            Source::Stash(index) => Some(&self.stash.items.get(*index)?.0.hash),
-            _ => None,
-        }
-    }
-
-    /// The custom patch, if a diff of `source` has a gutter for the marks of its lines.
-    fn marked_patch(&self, source: &Source) -> Option<&CustomPatch> {
-        self.patch
-            .as_ref()
-            .filter(|patch| self.patch_commit(source) == Some(&patch.commit))
-    }
-
     /// The width of the gutter beside a diff of `source`, none if nothing marks its lines.
     fn gutter_width(&self, source: &Source) -> u16 {
         if self.marked_patch(source).is_some() || self.under_review(source).is_some() {
@@ -3395,232 +3129,6 @@ impl App {
             area.width -= gutter;
         }
         Some(area)
-    }
-
-    /// Whether each of `rows` of `pane`'s rendering shows a change line in the custom patch, or
-    /// `None` when the pane has no gutter for it.
-    pub fn patch_marks(&self, pane: PaneId, rows: std::ops::Range<usize>) -> Option<Vec<bool>> {
-        let shown = self.pane(pane).shown.as_ref()?;
-        let patch = self.marked_patch(&shown.diff.request.source)?;
-        let lines = shown.diff_lines();
-        Some(
-            rows.map(|row| {
-                lines.get(row).is_some_and(|lines| {
-                    lines.iter().any(|line| {
-                        line.change_lines()
-                            .into_iter()
-                            .any(|change| patch.includes(&line.path, change))
-                    })
-                })
-            })
-            .collect(),
-        )
-    }
-
-    /// Toggles the selected lines of the commit's diff in the main pane in the custom patch.
-    fn toggle_patch_lines(&mut self, source: PatchSource) -> Vec<Effect> {
-        if self.config.git.diff_context_size == 0 {
-            return self.refuse_without_context("Creating custom patches");
-        }
-        let pane = self.pane(PaneId::Main);
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
-            return vec![];
-        };
-        if pane.selects_unread() {
-            return self.refuse(STILL_READING);
-        }
-        let files: Vec<ToggledFile> = FileLines::of_changes(shown.selected_lines(selection))
-            .into_iter()
-            .map(|file| ToggledFile {
-                path: file.path,
-                lines: Some(file.changes),
-            })
-            .collect();
-        if files.is_empty() {
-            return vec![];
-        }
-        self.toggle_patch(PatchToggle { source, files })
-    }
-
-    /// Makes `toggle` to the custom patch, as lazygit's patch building does: in, unless what
-    /// it toggles is all in already, then out. A patch of another commit is discarded first,
-    /// once confirmed.
-    fn toggle_patch(&mut self, toggle: PatchToggle) -> Vec<Effect> {
-        if self
-            .patch
-            .as_ref()
-            .is_some_and(|patch| patch.commit != toggle.source.commit)
-        {
-            self.confirm(
-                "Discard patch",
-                "You can only build a patch from one commit/stash-entry at a time. \
-                 Discard current patch?",
-                Confirmed::DiscardPatch(toggle),
-            );
-            return vec![];
-        }
-        let patch = self.patch.get_or_insert_with(|| {
-            CustomPatch::new(toggle.source.commit.clone(), toggle.source.can_rebase)
-        });
-        patch.toggle(&toggle.files);
-        if patch.is_empty() {
-            self.patch = None;
-        }
-        let mut effects = Vec::new();
-        // As lazygit's, the selection moves on past the lines toggled, which are still there.
-        if toggle.files.iter().any(|file| file.lines.is_some())
-            && let Some(selection) = self.main.selection
-        {
-            let mode = selection.carried_mode();
-            let rows = self.main.select_rows();
-            let ordinal = selection::change_ordinal(&rows, selection.rows().end, mode);
-            effects = self.select_change(PaneId::Main, &rows, ordinal, mode);
-        }
-        // The diff makes room for the patch's marks as it starts, and gives it back as it ends.
-        effects.extend(self.show_selected_diff());
-        effects
-    }
-
-    /// lazygit's patch options menu.
-    fn open_patch_options(&mut self) -> Vec<Effect> {
-        let Some(patch) = &self.patch else {
-            return self.refuse(
-                "No patch created yet. To start building a patch, use 'space' on a commit file \
-                 or enter to add specific lines",
-            );
-        };
-        let short = short_hash(&patch.commit);
-        let remove = format!("Remove patch from original commit ({short})");
-        let mut items: Vec<(String, Option<char>, Chosen)> = vec![
-            (
-                "Reset patch".into(),
-                Some('c'),
-                Chosen::Patch(PatchAction::Reset),
-            ),
-            (
-                "Apply patch".into(),
-                Some('a'),
-                Chosen::Patch(PatchAction::Apply { reverse: false }),
-            ),
-            (
-                "Apply patch in reverse".into(),
-                Some('r'),
-                Chosen::Patch(PatchAction::Apply { reverse: true }),
-            ),
-        ];
-        let refused = (self.commit_rules()).take_from(&patch.commit, patch.can_rebase);
-        if refused.is_none() {
-            items.extend([
-                (remove, Some('d'), Chosen::Patch(PatchAction::Remove)),
-                (
-                    "Move patch out into index".into(),
-                    Some('i'),
-                    Chosen::Patch(PatchAction::IntoIndex),
-                ),
-                (
-                    "Move patch into new commit after the original commit".into(),
-                    Some('n'),
-                    Chosen::Patch(PatchAction::NewCommit { before: false }),
-                ),
-                (
-                    "Move patch into new commit before the original commit".into(),
-                    Some('N'),
-                    Chosen::Patch(PatchAction::NewCommit { before: true }),
-                ),
-            ]);
-            if self.view(self.focused) == View::Commits
-                && let Some(commit) = self.commits.listed.selected()
-                && commit.hash != patch.commit
-            {
-                let short = short_hash(&commit.hash);
-                items.insert(
-                    1,
-                    (
-                        format!("Move patch to selected commit ({short})"),
-                        Some('m'),
-                        Chosen::Patch(PatchAction::MoveTo(commit.hash.clone())),
-                    ),
-                );
-            }
-        }
-        items.push((
-            "Copy patch to clipboard".into(),
-            Some('y'),
-            Chosen::Patch(PatchAction::Copy),
-        ));
-        self.open_menu("Patch options", items);
-        vec![]
-    }
-
-    /// Does `action` with the custom patch, first asking to stage or stash what it would
-    /// otherwise clash with unless `confirmed`.
-    fn patch_action(&mut self, action: PatchAction, confirmed: bool) -> Vec<Effect> {
-        let Some(patch) = &self.patch else {
-            return vec![];
-        };
-        let op = match action {
-            PatchAction::Reset => {
-                self.patch = None;
-                return self.show_selected_diff();
-            }
-            PatchAction::Copy => {
-                return vec![Effect::Core(Command::BuildPatch(patch.clone()))];
-            }
-            PatchAction::Apply { reverse } => {
-                let stage = choices::files_to_stage_for(patch, self.files.files());
-                if !stage.is_empty() && !confirmed {
-                    self.confirm(
-                        "Must stage files",
-                        "Applying a patch to the index requires staging the unstaged \
-                         files that are affected by the patch. Note that you might get \
-                         conflicts when applying the patch. Continue?",
-                        Confirmed::Patch(action),
-                    );
-                    return vec![];
-                }
-                PatchOp::Apply { reverse, stage }
-            }
-            PatchAction::NewCommit { before } => {
-                if before
-                    && let Some(refused) = self.commit_rules().split_patch_before(&patch.commit)
-                {
-                    return self.refuse(refused);
-                }
-                self.popups.show(Popup::CommitMessage(CommitMessage::new(
-                    "",
-                    "",
-                    Purpose::PatchCommit { before },
-                )));
-                return vec![];
-            }
-            PatchAction::Remove => PatchOp::Remove,
-            PatchAction::MoveTo(hash) => {
-                if let Some(refused) = self.commit_rules().move_patch(&patch.commit, &hash) {
-                    return self.refuse(refused);
-                }
-                PatchOp::MoveTo(hash)
-            }
-            PatchAction::IntoIndex => {
-                let has_changes = self
-                    .nested()
-                    .has_changes_to_stash(StashKind::Tracked, self.files.files());
-                if has_changes && !confirmed {
-                    self.confirm(
-                        "Must stash",
-                        "Pulling a patch out into the index requires stashing and unstashing \
-                         your changes. If something goes wrong, you'll be able to access your \
-                         files from the stash. Continue?",
-                        Confirmed::Patch(action),
-                    );
-                    return vec![];
-                }
-                PatchOp::IntoIndex
-            }
-        };
-        self.start_rebase(RebaseOp::Patch {
-            patch: patch.clone(),
-            op,
-        })
     }
 
     fn change_stash(&mut self, op: StashOp) -> Vec<Effect> {
@@ -4481,13 +3989,6 @@ impl App {
             Panel::Stash if self.commit_files_in(Panel::Stash) => View::CommitFiles,
             Panel::Stash => View::Stash,
         }
-    }
-
-    /// Whether `panel` shows a commit's files, opened from its commits.
-    pub fn commit_files_in(&self, panel: Panel) -> bool {
-        self.commit_files
-            .as_ref()
-            .is_some_and(|commit_files| commit_files.panel == panel)
     }
 
     /// `panel`'s title: the commits panel shows a commit's files in place of the commits.
