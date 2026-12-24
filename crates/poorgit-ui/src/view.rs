@@ -5,6 +5,7 @@ use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
+use poorgit_core::wording;
 use poorgit_filetree::{FileTree, StatusFilter};
 use poorgit_git::Credential;
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
@@ -799,15 +800,19 @@ fn has_rows(app: &App, panel: Panel) -> bool {
 
 /// lazygit's status of the mode under way, with its reset.
 fn mode_status(app: &App) -> Option<Line<'static>> {
-    let status = match (app.mode()?, app.copied.shown().len()) {
-        (Mode::MarkedBase, _) => "Marked a base commit for rebase".to_owned(),
-        (Mode::Copied, 1) => "1 commit copied".to_owned(),
-        (Mode::Copied, copied) => format!("{copied} commits copied"),
+    let palette = app.theme.palette;
+    let cyan = Style::new().fg(palette.cyan);
+    let yellow = Style::new().fg(palette.yellow);
+    let (status, style) = match (app.mode()?, app.copied.shown().len()) {
+        (Mode::Patch, _) => ("Building patch".to_owned(), yellow.bold()),
+        (Mode::MarkedBase, _) => ("Marked a base commit for rebase".to_owned(), cyan),
+        (Mode::Copied, 1) => ("1 commit copied".to_owned(), cyan),
+        (Mode::Copied, copied) => (format!("{copied} commits copied"), cyan),
+        (Mode::Stopped(operation), _) => (wording::operation_status(operation).to_owned(), yellow),
     };
-    let cyan = Style::new().fg(app.theme.palette.cyan);
     Some(Line::from(vec![
-        Span::styled(format!("{status} "), cyan),
-        Span::styled(crate::app::RESET, cyan.add_modifier(Modifier::UNDERLINED)),
+        Span::styled(format!("{status} "), style),
+        Span::styled(crate::app::RESET, style.add_modifier(Modifier::UNDERLINED)),
     ]))
 }
 
@@ -1967,6 +1972,17 @@ mod tests {
         assert_eq!(buffer[(10, footer.y)].symbol(), "S");
         assert_eq!(buffer[(10, footer.y)].fg, app.theme.palette.red);
         Ok(())
+    }
+
+    #[test]
+    fn says_in_the_footer_what_escape_resets() {
+        let mut app = app_with_file(*b" M", 200, 40);
+        let shown = |app: &App| mode_status(app).map(|line| line.to_string());
+        assert_eq!(shown(&app), None);
+        app.operation = Some(poorgit_git::Operation::Rebase);
+        assert_eq!(shown(&app).as_deref(), Some("Rebasing (Reset)"));
+        app.patch = Some(poorgit_diff::CustomPatch::new("a".into(), true));
+        assert_eq!(shown(&app).as_deref(), Some("Building patch (Reset)"));
     }
 
     #[test]

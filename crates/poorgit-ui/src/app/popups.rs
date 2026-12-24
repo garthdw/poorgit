@@ -723,26 +723,7 @@ impl App {
                 );
                 vec![]
             }
-            Chosen::Step(operation, OperationStep::Abort) => {
-                let files = self
-                    .nested()
-                    .files_to_discard_before_abort(operation, self.files.files());
-                if files.is_empty() {
-                    return self.start_rebase(RebaseOp::Step(operation, OperationStep::Abort));
-                }
-                let name = wording::operation_name(operation);
-                let paths: Vec<String> = files.iter().map(|file| file.path.to_string()).collect();
-                self.confirm(
-                    format!("Abort {name}"),
-                    format!(
-                        "Aborting {name} also discards the unstaged changes of these files. Are \
-                         you sure?\n\n- {}",
-                        paths.join("\n- ")
-                    ),
-                    Confirmed::Do(Task::Rebase(RebaseOp::DiscardAndAbort { operation, files })),
-                );
-                vec![]
-            }
+            Chosen::Step(operation, OperationStep::Abort) => self.abort(operation, false),
             Chosen::Step(operation, step) => self.start_rebase(RebaseOp::Step(operation, step)),
             Chosen::Patch(action) => self.patch_action(action, false),
             // As lazygit's extras menu, whose toggle also leaves the log it hides.
