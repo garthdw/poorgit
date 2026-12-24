@@ -9,7 +9,8 @@ use poorgit_config::{EnlargedSideViewLocation, MainPanelSplitMode};
 use poorgit_core::{CountedDiff, MoveTo, PaneFile};
 use poorgit_diff::{ChangeLine, FileInPatch};
 use poorgit_git::{
-    Credential, Discards, FastForwardPreference, MergeVariant, TodoTarget, UpstreamStatus,
+    CommitStatus, Credential, Discards, FastForwardPreference, MergeVariant, TodoTarget,
+    UpstreamStatus,
 };
 use poorgit_hosting::pull_request::{
     Remark, RemarkKind, Stack, StackEntry, StackMember, ThreadState, Threads, ViewedState,
@@ -4872,7 +4873,7 @@ pub(super) fn app_with_local_branches(branches: Vec<Branch>) -> App {
     app
 }
 
-fn log_render(effects: &[Effect]) -> Option<String> {
+pub(super) fn log_render(effects: &[Effect]) -> Option<String> {
     effects.iter().find_map(|effect| match effect {
         Effect::Render {
             pane: PaneId::Main,
@@ -5555,7 +5556,7 @@ fn app_on_branch(upstream: Option<poorgit_git::Upstream>, pushes_to_current: boo
     app
 }
 
-fn tracking(ahead: usize, behind: usize) -> Option<poorgit_git::Upstream> {
+pub(super) fn tracking(ahead: usize, behind: usize) -> Option<poorgit_git::Upstream> {
     Some(poorgit_git::Upstream {
         reference: "refs/remotes/fork/topic".into(),
         remote: "fork".into(),
@@ -5565,7 +5566,7 @@ fn tracking(ahead: usize, behind: usize) -> Option<poorgit_git::Upstream> {
     })
 }
 
-fn topic_on_fork(hash: &str) -> RemoteTip {
+pub(super) fn topic_on_fork(hash: &str) -> RemoteTip {
     RemoteTip {
         of: NewUpstream {
             remote: "fork".into(),
@@ -5684,7 +5685,7 @@ fn pulls_a_range_of_branches_wherever_its_cursor_is() {
 
 /// Branches `main`, checked out, and `feature`, which track `origin`'s `main` and `topic`,
 /// with `origin` the fork `https://github.com/fork/repo` and `upstream` its parent.
-fn app_with_pull_requests() -> App {
+pub(super) fn app_with_pull_requests() -> App {
     let tracking = |branch: &str| {
         Some(poorgit_git::Upstream {
             reference: format!("refs/remotes/origin/{branch}"),
@@ -5913,7 +5914,7 @@ fn opens_the_checked_out_branchs_pull_request_from_the_commits() {
 
 /// The commits panel of `commits_panel(3)` on branch `topic`, whose pull request 7 is cached,
 /// focused on the diff of `c0`, the branch's head, at its deleted line.
-fn app_over_a_pull_requests_diff() -> App {
+pub(super) fn app_over_a_pull_requests_diff() -> App {
     let mut app = commits_panel(3);
     app.config.gui.use_hunk_mode_in_diff_view = false;
     app.branches.items = vec![Branch {
@@ -6025,7 +6026,7 @@ fn copies_the_url_of_the_page_that_creates_a_pull_request() {
 }
 
 /// The branches' pull requests are `found`.
-fn pull_requests_found<const COUNT: usize>(
+pub(super) fn pull_requests_found<const COUNT: usize>(
     app: &mut App,
     found: [(&str, PullRequest); COUNT],
 ) -> Vec<Effect> {
@@ -6035,7 +6036,7 @@ fn pull_requests_found<const COUNT: usize>(
         .collect()))))
 }
 
-fn fetched_pull_request(head: &str, owner: &str, number: u64) -> PullRequest {
+pub(super) fn fetched_pull_request(head: &str, owner: &str, number: u64) -> PullRequest {
     PullRequest {
         head_ref_name: head.into(),
         head_owner: owner.into(),
@@ -6159,7 +6160,7 @@ fn hosted_remotes(app: &App) -> Vec<HostedRemote> {
 }
 
 /// Open pull request `number`, between commits `base` and `head` followed by its number.
-fn reviewable(app: &App, number: u64) -> Reviewable {
+pub(super) fn reviewable(app: &App, number: u64) -> Reviewable {
     let remotes = [("upstream", app.remotes.items[1].url.as_str())];
     Reviewable {
         repo: app.forges.remotes(remotes, &app.config.services)[0]
@@ -6180,12 +6181,12 @@ fn reviewable(app: &App, number: u64) -> Reviewable {
     }
 }
 
-fn load_reviews(app: &mut App, numbers: &[u64]) -> Vec<Effect> {
+pub(super) fn load_reviews(app: &mut App, numbers: &[u64]) -> Vec<Effect> {
     let pull_requests = numbers.iter().map(|&it| reviewable(app, it)).collect();
     reviews_loaded(app, pull_requests)
 }
 
-fn reviews_loaded(app: &mut App, pull_requests: Vec<Reviewable>) -> Vec<Effect> {
+pub(super) fn reviews_loaded(app: &mut App, pull_requests: Vec<Reviewable>) -> Vec<Effect> {
     app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::Found(
         reviews::Loaded {
             remote: "upstream".into(),
@@ -6194,7 +6195,7 @@ fn reviews_loaded(app: &mut App, pull_requests: Vec<Reviewable>) -> Vec<Effect> 
     )))))
 }
 
-fn review_commits(number: u64) -> reviews::Commits {
+pub(super) fn review_commits(number: u64) -> reviews::Commits {
     reviews::Commits {
         remote: "upstream".into(),
         base: "base".into(),
@@ -6202,7 +6203,7 @@ fn review_commits(number: u64) -> reviews::Commits {
     }
 }
 
-fn review_commits_fetched(
+pub(super) fn review_commits_fetched(
     app: &mut App,
     number: u64,
     merge_base: Result<&str, &str>,
@@ -6213,7 +6214,7 @@ fn review_commits_fetched(
     }))
 }
 
-fn review_source(number: u64) -> Source {
+pub(super) fn review_source(number: u64) -> Source {
     Source::CommitRange {
         first: "base".into(),
         parent: Some("start".into()),
@@ -6222,7 +6223,7 @@ fn review_source(number: u64) -> Source {
 }
 
 /// The pull requests tab, loading, over the remotes of `app_with_pull_requests`.
-fn app_loading_reviews() -> App {
+pub(super) fn app_loading_reviews() -> App {
     let mut app = app_with_pull_requests();
     let effects = key(&mut app, "[");
     assert_eq!(app.view(Panel::Branches), View::PullRequests);
@@ -6231,7 +6232,7 @@ fn app_loading_reviews() -> App {
 }
 
 /// The pull requests tab, showing the diff of the first of `numbers`.
-fn app_reviewing(numbers: &[u64]) -> App {
+pub(super) fn app_reviewing(numbers: &[u64]) -> App {
     let mut app = app_loading_reviews();
     load_reviews(&mut app, numbers);
     review_commits_fetched(&mut app, numbers[0], Ok("start"));
@@ -6427,7 +6428,7 @@ fn review_diff(app: &mut App) {
 }
 
 /// The files of pull request 7, of which `viewed` are the states, with `src/a.rs` selected.
-fn app_with_review_files(viewed: &[(&str, ViewedState)]) -> App {
+pub(super) fn app_with_review_files(viewed: &[(&str, ViewedState)]) -> App {
     let mut app = app_reviewing(&[7, 6]);
     assert_eq!(
         key(&mut app, "<enter>"),
@@ -6450,7 +6451,7 @@ fn app_with_review_files(viewed: &[(&str, ViewedState)]) -> App {
     app
 }
 
-fn review_files_loaded(app: &mut App, number: u64) -> Vec<Effect> {
+pub(super) fn review_files_loaded(app: &mut App, number: u64) -> Vec<Effect> {
     let files = ["README.md", "src/a.rs", "src/b.rs", "test.rs"];
     app.update(Message::Core(Event::ReviewFilesLoaded {
         commits: review_commits(number),
@@ -6458,7 +6459,7 @@ fn review_files_loaded(app: &mut App, number: u64) -> Vec<Effect> {
     }))
 }
 
-fn viewed_loaded(app: &mut App, viewed: &[(&str, ViewedState)]) -> Vec<Effect> {
+pub(super) fn viewed_loaded(app: &mut App, viewed: &[(&str, ViewedState)]) -> Vec<Effect> {
     let viewed = viewed.iter().map(|(path, state)| ((*path).into(), *state));
     app.update(Message::Core(Event::ViewedFilesLoaded {
         id: "PR_7".into(),
@@ -6473,7 +6474,7 @@ fn marked_viewed(app: &mut App, result: Result<(), String>) -> Vec<Effect> {
     }))
 }
 
-fn selected_review_path(app: &App) -> String {
+pub(super) fn selected_review_path(app: &App) -> String {
     app.focused_node()
         .map(|node| node.path().to_string())
         .unwrap_or_default()
@@ -6506,7 +6507,7 @@ fn marks(paths: &[&str], viewed: bool) -> impl Fn(&App) -> Effect {
     }
 }
 
-const UNVIEWED: [(&str, ViewedState); 4] = [
+pub(super) const UNVIEWED: [(&str, ViewedState); 4] = [
     ("README.md", ViewedState::Viewed),
     ("src/a.rs", ViewedState::Unviewed),
     ("src/b.rs", ViewedState::ChangedSince),
@@ -11426,7 +11427,7 @@ pub(super) fn commits_panel(count: usize) -> App {
     app
 }
 
-fn confirm_title(app: &App) -> Option<&str> {
+pub(super) fn confirm_title(app: &App) -> Option<&str> {
     match app.popups.shown() {
         Some(Popup::Confirm { title, .. }) => Some(title),
         _ => None,
@@ -11552,7 +11553,7 @@ fn edits_a_commit_at_once() {
 
 /// A rebase stopped at `c2`, above `c3`, with `c0` and `c1` to pick and the update-ref of a
 /// branch.
-fn rebasing_app() -> App {
+pub(super) fn rebasing_app() -> App {
     let mut app = commits_panel(4);
     let todo = |command| {
         Some(poorgit_git::TodoAction {
@@ -11726,7 +11727,7 @@ fn offers_to_view_or_abort_conflicts_a_rebase_stopped_for() {
     );
 }
 
-fn conflicts(operation: Operation) -> Result<(), RebaseFailure> {
+pub(super) fn conflicts(operation: Operation) -> Result<(), RebaseFailure> {
     Err(RebaseFailure::Conflicts {
         operation: Some(operation),
         left: Vec::new(),
@@ -12623,7 +12624,7 @@ fn starts_a_rebase_from_the_branchs_first_commit() {
     assert_eq!(key(&mut app, "i"), rebase_effect(RebaseOp::EditBranch));
 }
 
-const CONFLICTED: &str = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\nb\n";
+pub(super) const CONFLICTED: &str = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\nb\n";
 
 /// A refresh finding `files`, while `operation` is under way.
 fn refresh_during(app: &mut App, files: Vec<File>, operation: Option<Operation>) -> Vec<Effect> {
@@ -12635,7 +12636,7 @@ fn refresh_during(app: &mut App, files: Vec<File>, operation: Option<Operation>)
 
 /// The files panel on `a`, conflicted, its conflicts read; `b`, changed, is left out while
 /// there are conflicts.
-fn merging_app() -> App {
+pub(super) fn merging_app() -> App {
     let (mut app, effects) = app_with(vec![file(b"UU", "a"), file(b"M ", "b")]);
     assert!(effects.contains(&Effect::Core(Command::LoadConflicts("a".into()))));
     assert!(renders(&effects).is_empty(), "no diff of a conflicted file");
@@ -14393,7 +14394,7 @@ fn builds_a_patch_of_a_stash_entry_from_its_files_or_its_diff() {
     assert_eq!(patch_status(&app, "file1"), FileInPatch::Part);
 }
 
-fn hint_names(app: &App) -> Vec<&str> {
+pub(super) fn hint_names(app: &App) -> Vec<&str> {
     app.focused_hints().iter().map(|(hint, _)| *hint).collect()
 }
 
@@ -14426,330 +14427,6 @@ fn names_the_keys_of_a_focused_diff() {
             "Submit review",
             "Exit back to side panel"
         ]
-    );
-}
-
-#[test]
-fn names_the_key_that_merges_a_pull_request_only_while_it_does() {
-    let mut app = app_reviewing(&[7]);
-    key(&mut app, "0");
-    assert_eq!(app.review_page(), Some(reviews::Tab::Description));
-    let at_rest = [
-        "Next tab",
-        "Submit review",
-        "Merge",
-        "Open in browser",
-        "Exit back to side panel",
-    ];
-    assert_eq!(hint_names(&app), at_rest);
-    app.operation = Some(Operation::Rebase);
-    assert!(!hint_names(&app).contains(&"Merge"));
-}
-
-#[test]
-fn names_the_keys_of_a_commits_files_while_it_has_any() {
-    let mut app = commit_files_app();
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Checkout",
-            "Discard",
-            "Edit",
-            "Toggle file included in patch",
-            "Exit subview"
-        ]
-    );
-    key(&mut app, "k");
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Checkout",
-            "Discard",
-            "Toggle file included in patch",
-            "Exit subview"
-        ],
-        "a directory can't be edited"
-    );
-    key(&mut app, "<esc>");
-    key(&mut app, "<enter>");
-    files_read(&mut app, "c1", Ok(changes("c2", Vec::new())));
-    assert_eq!(hint_names(&app), ["Exit subview"]);
-    assert_eq!(key(&mut app, "e"), []);
-    assert_eq!(app.notice, None, "there is no directory to refuse to edit");
-}
-
-#[test]
-fn names_only_the_keys_that_need_no_selection_in_empty_panels() {
-    let mut app = empty_app();
-    for (panel, tabs) in [
-        (
-            "2",
-            vec![
-                (View::Files, vec!["Commit", "Stash", "Reset"]),
-                (View::Worktrees, vec!["New worktree"]),
-                (View::Submodules, vec![]),
-            ],
-        ),
-        (
-            "3",
-            vec![
-                (View::LocalBranches, vec![]),
-                (View::Remotes, vec!["New remote"]),
-                (View::Tags, vec!["New tag"]),
-                (View::PullRequests, vec![]),
-            ],
-        ),
-        ("4", vec![(View::Commits, vec![]), (View::Reflog, vec![])]),
-        ("5", vec![(View::Stash, vec![])]),
-    ] {
-        key(&mut app, panel);
-        for (view, hints) in tabs {
-            assert_eq!(app.view(app.focused), view);
-            assert_eq!(hint_names(&app), hints, "{view:?}");
-            key(&mut app, "]");
-        }
-    }
-}
-
-#[test]
-fn names_only_the_way_out_of_a_remote_without_branches() {
-    let mut app = empty_app();
-    key(&mut app, "3");
-    key(&mut app, "]");
-    app.remotes.items.push(Remote {
-        name: "origin".into(),
-        url: String::new(),
-        branches: Vec::new(),
-    });
-    key(&mut app, "<enter>");
-    assert_eq!(app.view(app.focused), View::RemoteBranches);
-    assert_eq!(hint_names(&app), ["Exit subview"]);
-}
-
-#[test]
-fn leaves_out_the_keys_refused_for_the_selected_commits() {
-    let mut app = commits_panel(3);
-    key(&mut app, "j");
-    key(&mut app, "v");
-    key(&mut app, "k");
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Squash",
-            "Fixup",
-            "Drop",
-            "Edit",
-            "Copy (cherry-pick)",
-            "Dismiss range select"
-        ],
-        "one commit at a time is reworded or amended"
-    );
-    key(&mut app, "v");
-    key(&mut app, ">");
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Reword",
-            "Drop",
-            "Edit",
-            "Amend",
-            "Reset",
-            "Copy (cherry-pick)"
-        ],
-        "nothing is below the oldest commit to squash it into"
-    );
-}
-
-#[test]
-fn leaves_out_the_keys_refused_mid_rebase() {
-    let mut app = rebasing_app();
-    assert_eq!(hint_names(&app), ["Drop"], "of an update-ref");
-    assert_eq!(key(&mut app, "C"), []);
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("Cannot cherry-pick this kind of todo item")
-    );
-    key(&mut app, "j");
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Squash",
-            "Fixup",
-            "Drop",
-            "Edit",
-            "Reset",
-            "Copy (cherry-pick)"
-        ],
-        "of a pick"
-    );
-    key(&mut app, "j");
-    key(&mut app, "j");
-    assert_eq!(
-        hint_names(&app),
-        ["Reword", "Amend", "Reset", "Copy (cherry-pick)"],
-        "of the head commit"
-    );
-    key(&mut app, "j");
-    assert_eq!(
-        hint_names(&app),
-        ["Reset", "Copy (cherry-pick)"],
-        "below it"
-    );
-}
-
-#[test]
-fn leaves_out_the_keys_refused_for_the_selected_branch() {
-    let mut app = app_with_branches();
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Checkout",
-            "New branch",
-            "Delete",
-            "Rebase",
-            "Reset",
-            "Upstream"
-        ]
-    );
-    key(&mut app, "j");
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Checkout",
-            "New branch",
-            "Delete",
-            "Rebase",
-            "Merge",
-            "Reset",
-            "Upstream"
-        ]
-    );
-    let detached = Branch {
-        detached: true,
-        ..branch("detached", false)
-    };
-    let unborn = Branch {
-        hash: String::new(),
-        ..branch("unborn", false)
-    };
-    for item in [detached, unborn] {
-        let name = item.name.clone();
-        let mut hints = vec!["Checkout", "New branch", "Merge"];
-        if item.detached {
-            hints.insert(2, "Rebase");
-        }
-        app.branches.items[1] = item;
-        assert_eq!(hint_names(&app), hints);
-        for label in ["d", "R", "f", "g"] {
-            assert_eq!(key(&mut app, label), []);
-            assert_eq!(
-                app.notice.take().as_deref(),
-                Some("Selected item is not a branch"),
-                "{label} on {name}"
-            );
-        }
-    }
-}
-
-#[test]
-fn expects_no_commits_of_an_unborn_branch() {
-    let mut app = app_with_branches();
-    app.branches.items[0].hash.clear();
-    key(&mut app, "j");
-    assert_eq!(log_render(&key(&mut app, "k")), None);
-    for upstream in [None, tracking(0, 3)] {
-        app.branches.items[0].upstream = upstream;
-        assert_eq!(key(&mut app, "P"), []);
-        assert_eq!(app.popups.shown(), None);
-        assert_eq!(
-            app.notice.take().as_deref(),
-            Some("There is nothing to push yet")
-        );
-    }
-    key(&mut app, "n");
-    type_text(&mut app, "next");
-    assert_eq!(
-        key(&mut app, "<enter>"),
-        [Effect::Core(Command::Change(Change::Branch(
-            BranchOp::Create {
-                name: "next".into(),
-                base: None,
-            }
-        )))]
-    );
-}
-
-#[test]
-fn names_the_copy_key_wherever_commits_are_listed() {
-    let mut app = commits_panel(3);
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Squash",
-            "Fixup",
-            "Reword",
-            "Drop",
-            "Edit",
-            "Amend",
-            "Reset",
-            "Copy (cherry-pick)"
-        ]
-    );
-    app.reflog.items = vec![ReflogEntry {
-        hash: "r0".into(),
-        timestamp: 0,
-        message: String::new(),
-        amends: None,
-    }];
-    key(&mut app, "]");
-    assert_eq!(
-        hint_names(&app),
-        ["Checkout", "Reset", "Copy (cherry-pick)"]
-    );
-    app.branch_commits = Some(BranchCommits {
-        local_from: None,
-        of: CommitsOf::new("refs/heads/topic"),
-        commits: CommitList {
-            listed: vec![git_commit("c0", &[])].into(),
-            ..CommitList::default()
-        },
-    });
-    key(&mut app, "3");
-    assert_eq!(
-        hint_names(&app),
-        ["Reset", "Copy (cherry-pick)", "Exit subview"]
-    );
-}
-
-#[test]
-fn names_the_way_out_of_a_remotes_branches_last() {
-    let mut app = app_with_branches();
-    key(&mut app, "]");
-    key(&mut app, "<enter>");
-    assert_eq!(
-        hint_names(&app),
-        [
-            "Checkout",
-            "Rebase",
-            "Merge",
-            "Delete",
-            "Set as upstream",
-            "Exit subview"
-        ]
-    );
-}
-
-#[test]
-fn discards_another_commits_patch_once_confirmed() {
-    let mut app = commit_files_app();
-    app.patch = Some(CustomPatch::new("c0".into(), true));
-    key(&mut app, "<space>");
-    assert_eq!(confirm_title(&app), Some("Discard patch"));
-    key(&mut app, "<enter>");
-    assert_eq!(patch_status(&app, "file1"), FileInPatch::Whole);
-    assert_eq!(
-        app.patch.as_ref().map(|patch| patch.commit.as_str()),
-        Some("c1")
     );
 }
 
@@ -15091,237 +14768,4 @@ pub(super) fn keybindings(app: &App) -> Vec<(&'static str, String, String)> {
             (item.section.unwrap_or_default(), key, item.label.clone())
         })
         .collect()
-}
-
-/// A table of `bindings` for `docs/keybindings.md`, each description once.
-fn keybindings_table(heading: &str, bindings: Vec<(&Keybinding, Action)>) -> String {
-    let mut described = HashSet::new();
-    let rows: String = bindings
-        .into_iter()
-        .filter_map(|(binding, action)| {
-            let label = action.description()?;
-            let keys: Vec<_> = binding
-                .0
-                .iter()
-                .map(|key| match key.to_string().as_str() {
-                    "`" => "`` ` ``".to_owned(),
-                    key => format!("`{}`", key.replace('|', "\\|")),
-                })
-                .collect();
-            (!keys.is_empty() && described.insert(label))
-                .then(|| format!("| {} | {label} |\n", keys.join(", ")))
-        })
-        .collect();
-    format!("## {heading}\n\n| Key | Action |\n|-----|--------|\n{rows}")
-}
-
-/// Run with `UPDATE_DOCS=1` to write the tables after changing a key or its description.
-#[test]
-fn documents_the_default_keybindings() -> Result<(), Box<dyn std::error::Error>> {
-    const START: &str = "<!-- Generated by `documents_the_default_keybindings`. -->\n";
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    let mut tables = vec![keybindings_table("Everywhere", app.bindings().1)];
-    for (heading, view) in [
-        ("Files", View::Files),
-        ("Worktrees", View::Worktrees),
-        ("Submodules", View::Submodules),
-        ("Local branches", View::LocalBranches),
-        ("Remotes", View::Remotes),
-        ("Branches of a remote", View::RemoteBranches),
-        ("Tags", View::Tags),
-        ("Pull requests", View::PullRequests),
-        ("Files of a pull request", View::ReviewFiles),
-        ("Commits", View::Commits),
-        ("Commits of a branch or tag", View::BranchCommits),
-        ("Files of a commit", View::CommitFiles),
-        ("Reflog", View::Reflog),
-        ("Stash", View::Stash),
-    ] {
-        let keys = app.view_keys(view).into_iter();
-        let bindings = keys.map(|(binding, action, _)| (binding, action)).collect();
-        tables.push(keybindings_table(heading, bindings));
-    }
-    app.main_focused = true;
-    let mut commits = app_over_a_pull_requests_diff();
-    commits.main_focused = true;
-    let mut reviewing = app_reviewing(&[7]);
-    reviewing.reviews.tab = reviews::Tab::Diff;
-    reviewing.main_focused = true;
-    let mut reviewing_files = app_with_review_files(&UNVIEWED);
-    reviewing_files.main_focused = true;
-    let diff = [&app, &commits, &reviewing, &reviewing_files]
-        .into_iter()
-        .flat_map(|app| app.bindings().0);
-    tables.push(keybindings_table("Diff", diff.collect()));
-    reviewing.reviews.tab = reviews::Tab::Comments;
-    let comments = reviewing.bindings().0;
-    tables.push(keybindings_table("Comments of a pull request", comments));
-    let mut merging = merging_app();
-    merging.main_focused = true;
-    let conflicts = merging.bindings().0.into_iter();
-    tables.push(keybindings_table(
-        "Merge conflicts",
-        conflicts
-            .filter(|(_, action)| matches!(action, Action::Merge(_)))
-            .collect(),
-    ));
-    let generated = tables.join("\n");
-
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/keybindings.md");
-    let page = std::fs::read_to_string(path)?;
-    let (written, documented) = page.split_once(START).ok_or("no generated part")?;
-    if std::env::var_os("UPDATE_DOCS").is_some() {
-        std::fs::write(path, format!("{written}{START}\n{generated}"))?;
-    } else {
-        assert_eq!(documented.trim_start(), generated, "run with UPDATE_DOCS=1");
-    }
-    Ok(())
-}
-
-#[test]
-fn strikes_out_the_keybindings_that_would_be_refused() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    key(&mut app, "?");
-    let Some(Popup::Menu(menu)) = app.popups.shown() else {
-        panic!("no menu");
-    };
-    let then = |label: &str| {
-        menu.items
-            .items
-            .iter()
-            .find(|item| item.label == label)
-            .map(|item| item.then.clone())
-    };
-    assert_eq!(
-        then("Stage all"),
-        Some(Chosen::Act(Action::ToggleStagedAll))
-    );
-    assert!(
-        matches!(
-            then("View upstream reset options"),
-            Some(Chosen::Refused(_))
-        ),
-        "no upstream to reset to"
-    );
-}
-
-/// The fork's keybindings menu, which filters as it is typed rather than taking its items'
-/// keys.
-#[test]
-fn filters_the_keybindings_as_they_are_typed() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    key(&mut app, "?");
-    for label in ["s", "t", "a", "g", "e", "<space>", "a", "l", "l"] {
-        assert_eq!(key(&mut app, label), [], "{label} only filters");
-    }
-    let labels: Vec<_> = keybindings(&app)
-        .into_iter()
-        .map(|(_, _, label)| label)
-        .collect();
-    assert_eq!(labels, ["Stage all"]);
-    let effects = key(&mut app, "<enter>");
-    assert!(
-        matches!(
-            &effects[..],
-            [Effect::Core(Command::Change(Change::ToggleStaged(_)))]
-        ),
-        "{effects:?}"
-    );
-    assert!(app.popups.shown().is_none() && app.prompt.is_none());
-}
-
-/// The fork's `PasteIntoKeybindingsMenu`.
-#[test]
-fn filters_the_keybindings_by_what_is_pasted_without_running_one() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    key(&mut app, "?");
-    assert_eq!(app.update(Message::Paste("stage all\n".into())), []);
-    let labels: Vec<_> = keybindings(&app)
-        .into_iter()
-        .map(|(_, _, label)| label)
-        .collect();
-    assert_eq!(labels, ["Stage all"]);
-}
-
-/// The fork's `@` in the keybindings menu's filter, which looks through every key of each
-/// binding, not only the one shown.
-#[test]
-fn filters_the_keybindings_by_key_after_an_at_sign() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    key(&mut app, "?");
-    app.update(Message::Paste("@<ctrl+c>".into()));
-    assert_eq!(keybindings(&app), [("Global", "q".into(), "Quit".into())]);
-}
-
-/// As the fork's `KeybindOnEdit`: until the filtering starts, the menu's printable keys
-/// still move through it.
-#[test]
-fn moves_through_the_keybindings_with_letters_until_filtering() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    key(&mut app, "?");
-    key(&mut app, "j");
-    let selected = |app: &App| match app.popups.shown() {
-        Some(Popup::Menu(menu)) => Some(menu.items.list.selected),
-        _ => None,
-    };
-    assert_eq!(selected(&app), Some(1));
-    assert!(app.prompt.is_none());
-    key(&mut app, "s");
-    key(&mut app, "j");
-    assert_eq!(
-        app.prompt.as_ref().map(|prompt| prompt.input.text()),
-        Some("sj")
-    );
-}
-
-#[test]
-fn moves_through_the_filtered_keybindings_and_escapes_the_filter_first() {
-    let (mut app, _) = app_with(vec![file(b" M", "a")]);
-    key(&mut app, "?");
-    key(&mut app, "s");
-    assert!(keybindings(&app).len() > 1);
-    key(&mut app, "<down>");
-    let selected = |app: &App| match app.popups.shown() {
-        Some(Popup::Menu(menu)) => Some(menu.items.list.selected),
-        _ => None,
-    };
-    assert_eq!(selected(&app), Some(1));
-    assert_eq!(
-        app.prompt.as_ref().map(|prompt| prompt.input.text()),
-        Some("s")
-    );
-    key(&mut app, "<esc>");
-    assert!(app.prompt.is_none());
-    let Some(Popup::Menu(menu)) = app.popups.shown() else {
-        panic!("the menu stays open");
-    };
-    assert!(menu.items.filter().is_none());
-    key(&mut app, "<esc>");
-    assert!(app.popups.shown().is_none());
-}
-
-#[test]
-fn hides_and_refuses_subsystems_disabled_in_features() {
-    let mut config = Config::default();
-    config.features.pull_requests = false;
-    config.features.reviews = false;
-    config.features.agents = false;
-    config.features.consumers = false;
-    let mut app = App::new("repo".into(), config, Background::Dark);
-    assert_eq!(app.capabilities, Capabilities::default());
-
-    assert_eq!(app.start(), [Effect::Core(Command::Refresh)]);
-
-    app.focused = Panel::Branches;
-    for expected in [BranchesTab::Remotes, BranchesTab::Tags, BranchesTab::Local] {
-        key(&mut app, "]");
-        assert_eq!(app.branches_tab, expected);
-    }
-
-    app.focused = Panel::Files;
-    app.main_focused = true;
-    key(&mut app, "t");
-    assert_eq!(app.notice.as_deref(), Some("Agents are disabled"));
-    key(&mut app, "i");
-    assert_eq!(app.notice.as_deref(), Some("Consumers are disabled"));
 }
