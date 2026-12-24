@@ -306,6 +306,10 @@ impl Default for FilesKeys {
 pub struct BranchesKeys {
     pub checkout_branch_by_name: Keybinding,
     pub checkout_previous_branch: Keybinding,
+    /// Checks out the selected branch, discarding the changes to tracked files.
+    pub force_checkout_branch: Keybinding,
+    /// Moves the commits not yet pushed to a new branch.
+    pub move_commits_to_new_branch: Keybinding,
     pub rename_branch: Keybinding,
     pub push_tag: Keybinding,
     pub fetch_remote: Keybinding,
@@ -332,6 +336,8 @@ impl Default for BranchesKeys {
         Self {
             checkout_branch_by_name: keys(&["c"]),
             checkout_previous_branch: keys(&["-"]),
+            force_checkout_branch: keys(&["F"]),
+            move_commits_to_new_branch: keys(&["N"]),
             rename_branch: keys(&["R"]),
             push_tag: keys(&["P"]),
             fetch_remote: keys(&["f"]),
@@ -354,6 +360,7 @@ impl Default for BranchesKeys {
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommitsKeys {
+    pub checkout_commit: Keybinding,
     pub tag_commit: Keybinding,
     pub squash_down: Keybinding,
     pub mark_commit_as_fixup: Keybinding,
@@ -390,6 +397,7 @@ pub struct CommitsKeys {
 impl Default for CommitsKeys {
     fn default() -> Self {
         Self {
+            checkout_commit: keys(&["<space>"]),
             tag_commit: keys(&["T"]),
             squash_down: keys(&["s"]),
             mark_commit_as_fixup: keys(&["f"]),

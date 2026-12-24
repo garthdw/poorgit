@@ -2,15 +2,15 @@
 
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
-    BranchOp, Change, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RemoteOp, SentChange,
-    StashOp, SyncOp, TagOp, wording,
+    BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RemoteOp,
+    SentChange, StashOp, SyncOp, TagOp, wording,
 };
 use poorgit_git::{
     AuthorChange, Credential, NewUpstream, OperationStep, PushTarget, short_ref_name,
 };
 use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
 
-use super::branching::open_commits;
+use super::branching::{new_branch_prompt, open_commits};
 use super::committing::without_merge_prompt;
 use super::panes::{ELSEWHERE, agent_item};
 use super::{App, DELETING, Effect, FilesTab, SENDING_COMMENT};
@@ -101,10 +101,14 @@ impl App {
     /// Acts on the text typed into a prompt.
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
         match then {
-            Prompted::NewBranch { base } => self.send_change(Change::Branch(BranchOp::Create {
+            Prompted::NewBranch { base } => self.checkout(BranchOp::Create {
                 name: choices::branch_name(text),
                 base,
-            })),
+            }),
+            Prompted::MoveCommits { base } => self.start_rebase(RebaseOp::MoveCommits {
+                name: choices::branch_name(text),
+                base,
+            }),
             Prompted::CheckoutByName => {
                 let name = text.trim();
                 let op = match name.split_once('/') {
@@ -509,9 +513,16 @@ impl App {
             Confirmed::Do(task) => self.carry_out(task),
             Confirmed::StageAllThen(commit) => self.stage_all_then(commit),
             Confirmed::DeleteBranches(deletion) => self.delete(deletion),
-            Confirmed::CheckoutCommit(hash) => self.checkout(BranchOp::Checkout(hash)),
             Confirmed::Checkout(checkout) => {
                 self.show_local_branches_and_send(Change::Checkout(checkout))
+            }
+            Confirmed::NameBranchToMoveTo(branch) => {
+                self.ask(
+                    new_branch_prompt(&branch),
+                    "",
+                    Prompted::MoveCommits { base: None },
+                );
+                vec![]
             }
             Confirmed::DeleteComment { pull_request, id } => {
                 self.statuses.start(DELETING);
@@ -562,6 +573,9 @@ impl App {
             Task::Commit(commit) => self.commit(commit),
             Task::Rebase(op) => self.start_rebase(op),
             Task::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
+            Task::Branch(op @ (BranchOp::Checkout(_) | BranchOp::Create { .. })) => {
+                self.checkout(op)
+            }
             Task::Branch(op) => self.send_change(Change::Branch(op)),
             Task::Sync(op) => self.sync(op),
         }
@@ -1032,6 +1046,7 @@ fn losing_popup(then: Confirmed) -> Popup {
                 op @ (RebaseOp::Merge { .. }
                 | RebaseOp::SquashMerge { .. }
                 | RebaseOp::CherryPick(_)
+                | RebaseOp::MoveCommits { .. }
                 | RebaseOp::Revert(_)),
             ..
         } => (op.action(), "This discards the following for good."),
@@ -1046,6 +1061,13 @@ fn losing_popup(then: Confirmed) -> Popup {
             (op.action(), "Rebasing discards the following for good.")
         }
         Confirmed::Stash { op, .. } => (op.action(), "This discards the following for good."),
+        Confirmed::Checkout(Checkout {
+            op: BranchOp::ForceCheckout(_),
+            ..
+        }) => (
+            "Force checkout branch",
+            "This discards the following for good.",
+        ),
         Confirmed::Checkout(_) => (
             "Checkout branch",
             "Checking this out discards the following for good.",
@@ -1138,11 +1160,15 @@ mod tests {
         assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
     }
 
+    fn checkout() -> Confirmed {
+        Confirmed::Do(Task::Branch(BranchOp::Checkout("hash".into())))
+    }
+
     #[test]
     fn asks_a_question_with_a_popup_shown_at_once() {
         let mut app = app_with_branches();
         app.popups.ask(7);
-        app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
+        app.confirm("Undo", "Undo?", checkout());
         assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
         assert!(matches!(
             &key(&mut app, "<enter>")[..],
@@ -1156,7 +1182,7 @@ mod tests {
     #[test]
     fn declines_a_question_given_up_on_as_another_popup_is_confirmed() {
         let mut app = app_with_branches();
-        app.confirm("Undo", "Undo?", Confirmed::CheckoutCommit("hash".into()));
+        app.confirm("Undo", "Undo?", checkout());
         app.update(asked(Event::StashDone {
             op: StashOp::Apply("hash".into()),
             result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),

@@ -87,6 +87,9 @@ pub enum Command {
     /// Finds the base branch of the checked-out one, after checking `branch` exists, answered by
     /// `Event::RebasePlanned`, which gives back `name`.
     PlanRebase { branch: String, name: String },
+    /// Finds the base branch of `branch`, the checked-out one, for its commits to be moved off,
+    /// answered by `Event::MoveCommitsPlanned`.
+    PlanMoveCommits(String),
     /// Finds the files with unstaged changes to stage before continuing from this stop, answered by
     /// `Event::UnstagedFound`.
     FindUnstaged(Stop),
@@ -514,6 +517,12 @@ pub enum Event {
     RebasePlanned {
         branch: String,
         name: String,
+        base_branch: Result<Option<String>, String>,
+    },
+    /// The base branch of the checked-out `branch`, by its full ref name, if any, for its commits
+    /// to be moved to a new branch.
+    MoveCommitsPlanned {
+        branch: String,
         base_branch: Result<Option<String>, String>,
     },
     /// The files with unstaged changes to stage before continuing from `stop`, or why they

@@ -82,9 +82,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "forceCheckoutBranch": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Checks out the selected branch, discarding the changes to tracked files."
         },
         "mergeIntoCurrentBranch": {
           "$ref": "#/$defs/Keybinding"
@@ -93,9 +92,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "moveCommitsToNewBranch": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Moves the commits not yet pushed to a new branch."
         },
         "nextUnviewedFile": {
           "$ref": "#/$defs/Keybinding",
@@ -175,9 +173,7 @@
           "description": "Amends the staged changes into the selected commit."
         },
         "checkoutCommit": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding"
         },
         "cherryPickCopy": {
           "$ref": "#/$defs/Keybinding",

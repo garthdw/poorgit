@@ -119,6 +119,12 @@ impl<'snapshot> CommitRules<'snapshot> {
             .then_some("Cannot reset to this kind of todo item")
     }
 
+    /// Why the commit at `index` can't be checked out, or a branch made of it.
+    pub fn check_out(&self, index: usize) -> Option<&'static str> {
+        self.has_no_commit(&(index..=index))
+            .then_some("This kind of todo item has no commit to check out")
+    }
+
     /// Why the commit at `index` can't be the base that a rebase onto a branch leaves behind.
     pub fn mark_base(&self, index: usize) -> Option<&'static str> {
         (self.commits.get(index)?.is_todo())
@@ -615,6 +621,8 @@ mod tests {
         assert_eq!(rules.revert(&(2..=2)), None);
         assert!(rules.reset_to(0).is_some());
         assert_eq!(rules.reset_to(1), None);
+        assert!(rules.check_out(0).is_some());
+        assert_eq!(rules.check_out(1), None);
         assert!(rules.mark_base(1).is_some());
         assert_eq!(rules.mark_base(2), None);
         assert_eq!(rules.set_fixup_message(1), None);

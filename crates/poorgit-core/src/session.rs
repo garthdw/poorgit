@@ -263,6 +263,14 @@ impl Session {
                     branch,
                 }
             }),
+            Command::PlanMoveCommits(branch) => self.shared.run(move |shared, repo| {
+                let reference = format!("refs/heads/{branch}");
+                let base_branch = repo.base_branch(&reference, &shared.git().main_branches);
+                Event::MoveCommitsPlanned {
+                    base_branch: base_branch.map_err(error_text),
+                    branch,
+                }
+            }),
             Command::CheckMarkedBase(hash) => self.shared.run(move |_, repo| {
                 let in_branch = repo.is_in_head(&hash).map_err(error_text);
                 Event::MarkedBaseChecked {
