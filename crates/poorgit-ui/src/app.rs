@@ -3639,10 +3639,10 @@ impl App {
             }
             Action::DiscardCommitFiles => {
                 let commit_files = self.commit_files.as_ref()?;
-                self.discard_from_commit_refusal(&commit_files.hash, commit_files.can_rebase)
+                (self.commit_rules()).take_from(&commit_files.hash, commit_files.can_rebase)
             }
             Action::DiscardLines if !self.diffs_files() => match self.patch_source(PaneId::Main) {
-                Some(source) => self.discard_from_commit_refusal(&source.commit, source.can_rebase),
+                Some(source) => (self.commit_rules()).take_from(&source.commit, source.can_rebase),
                 None => Some("Changes cannot be discarded from a multiselection of commits"),
             },
             Action::EditFiles if self.list_len(self.focused) > 0 => self
@@ -6597,15 +6597,6 @@ impl App {
         );
     }
 
-    /// Why changes can't be discarded from commit `hash`, which may be rebased if `can_rebase`.
-    fn discard_from_commit_refusal(&self, hash: &str, can_rebase: bool) -> Option<&'static str> {
-        if can_rebase {
-            self.commit_rules().discard_from(hash)
-        } else {
-            Some(rules::NOT_LOCAL)
-        }
-    }
-
     /// Asks before taking the lines the main pane has selected out of the commit at `source`, as
     /// the fork's `CommitDiffActions.DiscardSelection`.
     fn confirm_discarding_commit_lines(&mut self, source: PatchSource) {
@@ -6871,8 +6862,8 @@ impl App {
                 Chosen::Patch(PatchAction::Apply { reverse: true }),
             ),
         ];
-        let index = self.position_of(&patch.commit);
-        if let (Some(index), None, true) = (index, self.operation, patch.can_rebase) {
+        let refused = (self.commit_rules()).take_from(&patch.commit, patch.can_rebase);
+        if refused.is_none() {
             items.extend([
                 (remove, Some('d'), Chosen::Patch(PatchAction::Remove)),
                 (
@@ -6891,10 +6882,9 @@ impl App {
                     Chosen::Patch(PatchAction::NewCommit { before: true }),
                 ),
             ]);
-            let selected = self.commits.list.selected;
             if self.view(self.focused) == View::Commits
-                && selected != index
-                && let Some(commit) = self.commits.items.get(selected)
+                && let Some(commit) = self.commits.selected()
+                && commit.hash != patch.commit
             {
                 let short = short_hash(&commit.hash);
                 items.insert(
@@ -6922,8 +6912,6 @@ impl App {
         let Some(patch) = &self.patch else {
             return vec![];
         };
-        let index = self.position_of(&patch.commit);
-        let merge = "Not supported for a patch from a merge commit";
         let op = match action {
             PatchAction::Reset => {
                 self.patch = None;
@@ -6954,8 +6942,10 @@ impl App {
                 PatchOp::Apply { reverse, stage }
             }
             PatchAction::NewCommit { before } => {
-                if before && index.is_some_and(|index| self.commits.items[index].is_merge()) {
-                    return self.refuse(merge);
+                if before
+                    && let Some(refused) = self.commit_rules().split_patch_before(&patch.commit)
+                {
+                    return self.refuse(refused);
                 }
                 self.popup = Some(Popup::CommitMessage(CommitMessage::new(
                     "",
@@ -6966,13 +6956,8 @@ impl App {
             }
             PatchAction::Remove => PatchOp::Remove,
             PatchAction::MoveTo(hash) => {
-                let to = self.position_of(&hash);
-                if to > index
-                    && to
-                        .and_then(|to| self.commits.items.get(to))
-                        .is_some_and(GitCommit::is_merge)
-                {
-                    return self.refuse("Cannot move a patch to a merge commit");
+                if let Some(refused) = self.commit_rules().move_patch(&patch.commit, &hash) {
+                    return self.refuse(refused);
                 }
                 PatchOp::MoveTo(hash)
             }

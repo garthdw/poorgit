@@ -17,7 +17,7 @@ const MUST_SELECT_TODOS: &str =
     "When rebasing, this action only works on a selection of TODO commits.";
 const NOT_A_BRANCH: &str = "Selected item is not a branch";
 /// Why changes can't be taken out of a commit that isn't one of `HEAD`'s.
-pub const NOT_LOCAL: &str = "Changes can only be discarded from local commits";
+const NOT_LOCAL: &str = "Changes can only be discarded from local commits";
 const CANNOT_MOVE_FURTHER: &str = "Cannot move any further";
 
 /// The commits of `HEAD`, as a `Snapshot` lists them, and what is under way. Those acted on are by
@@ -247,14 +247,32 @@ impl<'snapshot> CommitRules<'snapshot> {
         })
     }
 
-    /// Why changes can't be taken out of commit `hash`.
-    pub fn discard_from(&self, hash: &str) -> Option<&'static str> {
-        if !self.commits.iter().any(|commit| commit.hash == hash) {
+    fn position(&self, hash: &str) -> Option<usize> {
+        self.commits.iter().position(|commit| commit.hash == hash)
+    }
+
+    /// Why changes can't be taken out of commit `hash`, to discard them or, as a custom patch, to
+    /// put them elsewhere. `can_rebase` is as `CustomPatch` has it.
+    pub fn take_from(&self, hash: &str, can_rebase: bool) -> Option<&'static str> {
+        if !can_rebase || self.position(hash).is_none() {
             return Some(NOT_LOCAL);
         }
         self.operation.map(|_| {
             "You cannot build a patch or run patch commands while in a merging or rebasing state"
         })
+    }
+
+    /// Why a custom patch of commit `hash` can't go into a new commit before it.
+    pub fn split_patch_before(&self, hash: &str) -> Option<&'static str> {
+        (self.commits.get(self.position(hash)?)?.is_merge())
+            .then_some("Not supported for a patch from a merge commit")
+    }
+
+    /// Why a custom patch of commit `from` can't be moved into commit `to`.
+    pub fn move_patch(&self, from: &str, to: &str) -> Option<&'static str> {
+        let (from, to) = (self.position(from)?, self.position(to)?);
+        (to > from && self.commits.get(to)?.is_merge())
+            .then_some("Cannot move a patch to a merge commit")
     }
 }
 
@@ -367,8 +385,14 @@ mod tests {
         assert!(rules.move_commits(&(0..=1)).is_some(), "with a merge");
         assert!(rules.amend_attribute(&(0..=1)).is_some());
         assert_eq!(rules.amend_attribute(&(0..=0)), None);
-        assert_eq!(rules.discard_from("root"), None);
-        assert_eq!(rules.discard_from("gone"), Some(NOT_LOCAL));
+        assert_eq!(rules.take_from("root", true), None);
+        assert_eq!(rules.take_from("root", false), Some(NOT_LOCAL));
+        assert_eq!(rules.take_from("gone", true), Some(NOT_LOCAL));
+        assert!(rules.split_patch_before("merge").is_some());
+        assert_eq!(rules.split_patch_before("top"), None);
+        assert!(rules.move_patch("top", "merge").is_some());
+        assert_eq!(rules.move_patch("root", "merge"), None, "up into a merge");
+        assert_eq!(rules.move_patch("top", "root"), None);
         assert!(rules.has_own_commits());
         let from_merge = CommitRules {
             commits: &commits[1..],
@@ -413,7 +437,7 @@ mod tests {
         assert_eq!(rules.amend(4), Some(ALREADY_REBASING));
         assert_eq!(rules.amend_attribute(&(3..=3)), None);
         assert_eq!(rules.amend_attribute(&(3..=4)), Some(ALREADY_REBASING));
-        assert!(rules.discard_from("head").is_some());
+        assert!(rules.take_from("head", true).is_some());
     }
 
     #[test]
