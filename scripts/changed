@@ -12,12 +12,12 @@ paths=(. ':!docs' ':!docs-site' ':!.claude' ':!.vale' ':!.vale.ini' ':(exclude,g
 extra=()
 case $check in
   rust)
-    paths+=(':!swift')
+    paths+=(':!apps/mac')
     # A test reads it.
     extra=(docs/keybindings.md)
     ;;
   # The TUI's crates, which poorgit-ffi never depends on.
-  swift) paths+=(':!crates/poorgit' ':!crates/poorgit-ui') ;;
+  swift) paths+=(':!apps/poorgit' ':!crates/poorgit-ui') ;;
   *)
     echo "changed: no check called $check" >&2
     exit 2

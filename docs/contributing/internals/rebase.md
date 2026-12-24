@@ -14,7 +14,7 @@ poorgit rebases as lazygit does: it runs `git rebase --interactive` with itself 
 Each frontend says in `Settings::sequence_editor` which program git runs:
 
 - The TUI gives its own executable, whose `main.rs` checks for `--edit-rebase-todo` before anything else.
-- The desktop app gives `poorgit-sequence-editor`, a small binary built with `poorgit-ffi`, as its own executable would open another window. `swift/build.sh` links it beside the app's.
+- The desktop app gives `poorgit-sequence-editor`, a small binary built with `poorgit-ffi`, as its own executable would open another window. `apps/mac/build.sh` links it beside the app's.
 
 Either hands the todo file to `poorgit_git::edit_todo_file` and does nothing else in this mode. `Repo::rebase_command` sets:
 
@@ -94,4 +94,4 @@ Dragging the selected commits with the mouse moves them, as the lazygit fork's `
 
 ## Testing
 
-Rebases need the poorgit binary as their editor, so they are tested in `crates/poorgit/tests/rebase.rs`, where Cargo gives the built binary's path. The todo list's parsing and editing are unit-tested in `poorgit-git`.
+Rebases need the poorgit binary as their editor, so they are tested in `apps/poorgit/tests/rebase.rs`, where Cargo gives the built binary's path. The todo list's parsing and editing are unit-tested in `poorgit-git`.

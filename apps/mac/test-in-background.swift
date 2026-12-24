@@ -1,7 +1,7 @@
 #!/usr/bin/env swift
 // Runs a test that drives the app, and makes sure the app never takes the focus from the user:
 //
-//     swift/test-in-background.swift <repository> <command> [argument...]
+//     apps/mac/test-in-background.swift <repository> <command> [argument...]
 //
 // The app opens the repository behind other windows, and the command gets its process ID in
 // `POORGIT_PID`. The app is stopped when the command ends. If the app comes to the front, takes
