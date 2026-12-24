@@ -601,6 +601,13 @@ impl Repo {
         } else {
             self.gix_status(rename_threshold)
         }?;
+        if files
+            .iter()
+            .any(|file| file.is_untracked() && !file.path.is_ascii())
+        {
+            let recomposed = self.recomposed_names()?;
+            files.retain(|file| !file.is_untracked() || !recomposed.contains(&file.path));
+        }
         let conflicted: Vec<&mut File> = files
             .iter_mut()
             .filter(|file| file.has_inline_merge_conflicts())
@@ -730,6 +737,7 @@ impl Repo {
         Commands {
             workdir: self.workdir.clone(),
             object_hash: self.repo.object_hash(),
+            composes_accents: self.composes_accents(),
         }
     }
 
@@ -1068,7 +1076,15 @@ impl Repo {
     /// Stages every change, untracked files included, unless there are conflicts to resolve.
     pub fn stage_all(&self) -> Result<()> {
         self.check_resolved(&self.status(50)?)?;
-        self.run_git(&["add", "-A"])
+        let mut args = vec!["add".to_owned(), "-A".to_owned()];
+        let recomposed = self.recomposed_names()?;
+        if !recomposed.is_empty() {
+            args.extend(["--".to_owned(), ".".to_owned()]);
+            for name in recomposed {
+                args.push(format!(":(exclude,literal){}", name.to_str()?));
+            }
+        }
+        self.run_git(&args)
     }
 
     /// The files of the index whose changes in the working tree aren't staged, leaving out those
@@ -1494,6 +1510,7 @@ fn check_output(args: &[impl AsRef<OsStr>], output: Output) -> Result<Vec<u8>> {
 pub struct Commands {
     workdir: PathBuf,
     object_hash: gix::hash::Kind,
+    composes_accents: bool,
 }
 
 impl Commands {
@@ -1735,6 +1752,8 @@ impl Commands {
             .iter()
             .map(|path| Ok(gix::path::from_bstr(*path)?.into_owned().into_os_string()))
             .collect::<Result<Vec<_>>>()?;
+        let as_spelled = discard::as_spelled(&args, &paths, self.composes_accents);
+        args.splice(0..0, as_spelled.iter().map(OsString::from));
         let size: usize = paths.iter().map(|path| size_in_arguments(path)).sum();
         if size > PATHS_SIZE_LIMIT {
             let mut file = tempfile::NamedTempFile::new().context("couldn't make a file")?;
