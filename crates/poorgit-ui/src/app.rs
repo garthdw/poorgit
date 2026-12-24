@@ -38,7 +38,6 @@ use poorgit_git::{
     Resolution, StashKind, Submodule, Tag, TodoChange, TodoCommand, Worktree, short_hash,
     short_ref_name,
 };
-use poorgit_graph::Graph;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
     AutoMerge, Checks, Comment, Merge, MergeMessage, MergeMethod, MergeOffer, MergedBase,
@@ -54,7 +53,7 @@ use crate::Config;
 use crate::autoscroll::{Autoscroll, Tick};
 use crate::branches::{self, BranchColors, BranchLook};
 use crate::command_log::CommandLog;
-use crate::commits;
+use crate::commits::{self, CommitList};
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::diffstat;
 use crate::icons::Icons;
@@ -955,8 +954,7 @@ pub struct App {
     pub head: Option<Head>,
     pub files: FileTree,
     pub files_list: ListState,
-    pub commits: Listed<GitCommit>,
-    pub commit_graph: Graph,
+    pub commits: CommitList,
     /// The selected commit's files, while the commits panel shows them.
     pub commit_files: Option<CommitFiles>,
     pub commit_layout: CommitLayout,
@@ -982,8 +980,6 @@ pub struct App {
     pub command_log: CommandLog,
     /// The selected commits being dragged, to move them where they are dropped.
     commit_drag: Option<CommitDrag>,
-    /// The commits whose line marks them as the head of a branch of the stack.
-    pub stack_branch_heads: HashSet<String>,
     pub stash: Listed<StashEntry>,
     pub commits_tab: CommitsTab,
     pub reflog: Listed<ReflogEntry>,
@@ -1014,8 +1010,6 @@ pub struct App {
     pub parent_repos: Vec<PathBuf>,
     /// The fetches, pulls and pushes under way or queued, oldest first.
     syncing: Vec<Syncing>,
-    /// The most commits the last refresh read, or `None` once refreshes read them all.
-    commit_limit: Option<usize>,
     pub focused: Panel,
     /// A diff pane has focus, over the side panel in `focused`.
     pub main_focused: bool,
@@ -1103,8 +1097,7 @@ impl App {
             head: None,
             files,
             files_list: ListState::default(),
-            commits: Listed::default(),
-            commit_graph: Graph::default(),
+            commits: CommitList::default(),
             commit_files: None,
             commit_layout: CommitLayout::default(),
             branches: Listed::default(),
@@ -1122,7 +1115,6 @@ impl App {
             asked_messages: Asked::default(),
             asked_files: Asked::default(),
             commit_drag: None,
-            stack_branch_heads: HashSet::new(),
             stash: Listed::default(),
             commits_tab: CommitsTab::Commits,
             reflog: Listed::default(),
@@ -1142,7 +1134,6 @@ impl App {
             submodules: Listed::default(),
             parent_repos: Vec::new(),
             syncing: Vec::new(),
-            commit_limit: None,
             focused: Panel::Files,
             main_focused: false,
             focused_pane: PaneId::Main,
@@ -1739,14 +1730,9 @@ impl App {
         let [files_height, branches_height, commits_height, stash_height] =
             [Panel::Files, Panel::Branches, Panel::Commits, Panel::Stash]
                 .map(|panel| self.panel_height(panel));
-        // A refresh reading the first commits may land after the one asking for all.
-        if self.commits.items.is_empty()
-            || self.commit_limit.is_some()
-            || snapshot.commit_limit.is_none()
-        {
-            self.commits.set(snapshot.commits.commits, commits_height);
-            self.commit_graph = snapshot.commits.graph;
-            self.commit_limit = snapshot.commit_limit;
+        if !self.commits.has_more_than(snapshot.commit_limit) {
+            self.commits
+                .set(snapshot.commits, snapshot.commit_limit, commits_height);
         }
         self.branches.set(snapshot.branches, branches_height);
         self.remotes.set(snapshot.remotes, branches_height);
@@ -1761,8 +1747,8 @@ impl App {
         self.aborted_merge = snapshot.aborted_merge;
         self.worktrees.set(snapshot.worktrees, files_height);
         self.submodules.set(snapshot.submodules, files_height);
-        self.stack_branch_heads =
-            self.stack_branch_heads_in(&self.commits.items, self.current_branch());
+        self.commits.stack_branch_heads =
+            self.stack_branch_heads_in(&self.commits.listed.items, self.current_branch());
         if let Some(open) = &mut self.remote_branches {
             let mut remotes = self.remotes.items.iter();
             match remotes.find(|remote| remote.name == open.remote) {
@@ -2018,7 +2004,7 @@ impl App {
                 if let DiscardOp::Reset(Reset::To { to, .. }) = &op
                     && to != "HEAD"
                 {
-                    self.commits.list = ListState::default();
+                    self.commits.listed.list = ListState::default();
                     self.reflog.list = ListState::default();
                 }
             }
@@ -2055,30 +2041,29 @@ impl App {
         match (result, shown) {
             // Closed, or another opened, while a refresh read them.
             (_, None) if reload => {}
-            // Asked for before all of them were.
-            (Ok(_), Some(shown)) if reload && limit.is_some() && shown.limit.is_none() => {}
+            (Ok(_), Some(shown)) if reload && shown.commits.has_more_than(limit) => {}
             (Ok(read), Some(shown)) if reload => {
                 // Commits fetched come in above the local ones.
                 let moved = shown.local_from.is_some() && shown.follow_selected(&read.commits);
-                shown.commits.set(read.commits, height);
-                if moved {
-                    let len = shown.commits.items.len();
-                    shown.commits.list.scroll_as_little(len, height);
-                }
-                shown.graph = read.graph;
                 shown.local_from = read.local_from;
-                shown.stack_branch_heads = stack_branch_heads;
+                shown.commits.set(read, limit, height);
+                shown.commits.stack_branch_heads = stack_branch_heads;
+                if moved {
+                    let listed = &mut shown.commits.listed;
+                    listed.list.scroll_as_little(listed.items.len(), height);
+                }
             }
             (Ok(read), _) => {
-                let mut listed = Listed::default();
-                listed.set(read.commits, height);
+                let local_from = read.local_from;
+                let mut commits = CommitList {
+                    stack_branch_heads,
+                    ..CommitList::default()
+                };
+                commits.set(read, limit, height);
                 self.branch_commits = Some(BranchCommits {
                     of,
-                    limit,
-                    commits: listed,
-                    graph: read.graph,
-                    local_from: read.local_from,
-                    stack_branch_heads,
+                    commits,
+                    local_from,
                 });
             }
             // The branch is gone, deleted say.
@@ -2291,14 +2276,17 @@ impl App {
             ..
         } = &op
         {
-            self.commits.list.collapse_to_top();
+            self.commits.listed.list.collapse_to_top();
         }
         if let RebaseOp::Onto(_) = &op
             && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. }))
         {
             self.marked_base = None;
         }
-        let (len, height) = (self.commits.items.len(), self.panel_height(Panel::Commits));
+        let (len, height) = (
+            self.commits.listed.items.len(),
+            self.panel_height(Panel::Commits),
+        );
         match result {
             Ok(()) => {
                 // Its todos are there to be changed.
@@ -2312,10 +2300,10 @@ impl App {
                     return self.focus_side_panel(Panel::Commits);
                 }
                 if let RebaseOp::Move { by, .. } | RebaseOp::MoveTodos { by, .. } = op {
-                    self.commits.list.shift(by, len, height);
+                    self.commits.listed.list.shift(by, len, height);
                 }
                 if let RebaseOp::DeleteUpdateRefs { references, .. } = &op {
-                    self.commits.list.shrink_range(references.len());
+                    self.commits.listed.list.shrink_range(references.len());
                 }
                 // The lines taken out of the commit are gone from its diff.
                 if self.main_focused
@@ -2336,8 +2324,8 @@ impl App {
                 }
                 // As lazygit's `CheckMergeOrRebaseAndSelectHeadCommit`.
                 if matches!(op, RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. }) {
-                    self.commits.list.range = None;
-                    self.commits.list.select(0, len, height);
+                    self.commits.listed.list.range = None;
+                    self.commits.listed.list.select(0, len, height);
                 }
             }
             Err(RebaseFailure::Conflicts { operation, .. }) => {
@@ -3498,20 +3486,22 @@ impl App {
             | Action::Fixup
             | Action::EditCommit
             | Action::DropCommit
-            | Action::PickCommit => (self.commit_rules())
-                .edit(&self.commits.list.selected_range(), rebase_command(action)),
-            Action::Reword | Action::RewordInEditor => {
-                self.commit_rules().reword(self.commits.list.selected)
-            }
-            Action::AmendTo => self.commit_rules().amend(self.commits.list.selected),
+            | Action::PickCommit => (self.commit_rules()).edit(
+                &self.commits.listed.list.selected_range(),
+                rebase_command(action),
+            ),
+            Action::Reword | Action::RewordInEditor => self
+                .commit_rules()
+                .reword(self.commits.listed.list.selected),
+            Action::AmendTo => self.commit_rules().amend(self.commits.listed.list.selected),
             Action::CopyCommits if self.view(self.focused) == View::Commits => {
-                let range = self.commits.list.selected_range();
-                (self.commits.items.get(range)?)
+                let range = self.commits.listed.list.selected_range();
+                (self.commits.listed.items.get(range)?)
                     .iter()
                     .any(|commit| commit.hash.is_empty())
                     .then_some("Cannot cherry-pick this kind of todo item")
             }
-            Action::MarkRebaseBase => (self.commits.selected()?.is_todo())
+            Action::MarkRebaseBase => (self.commits.listed.selected()?.is_todo())
                 .then_some("Cannot rebase from a todo: select a commit below them"),
             Action::ResetToSelected if self.view(self.focused) == View::Commits => self
                 .selected_commit()
@@ -3970,7 +3960,7 @@ impl App {
                 }
             }
             Action::TagCommit => {
-                if let Some(commit) = self.commits.selected() {
+                if let Some(commit) = self.commits.listed.selected() {
                     self.open_tag_popup(Some(commit.hash.clone()));
                 }
             }
@@ -5513,13 +5503,17 @@ impl App {
         // has them.
         let (commits, ranged, listed) = if of_branch {
             let branch_commits = self.branch_commits.as_ref()?;
-            let ranged = commit_range(&branch_commits.commits).is_some()
+            let ranged = commit_range(&branch_commits.commits.listed).is_some()
                 && !branch_commits.selects_both_sides();
             let listed = branch_commits.of.reference.strip_prefix("refs/heads/")?;
-            (&branch_commits.commits, ranged, listed)
+            (&branch_commits.commits.listed, ranged, listed)
         } else {
             let listed = self.checked_out_branch()?.name.as_str();
-            (&self.commits, commit_range(&self.commits).is_some(), listed)
+            (
+                &self.commits.listed,
+                commit_range(&self.commits.listed).is_some(),
+                listed,
+            )
         };
         let range = if ranged {
             commits.list.selected_range()
@@ -5847,14 +5841,19 @@ impl App {
     /// their todos the action's command, and otherwise by starting an interactive rebase that
     /// does.
     fn rebase_commit(&mut self, action: Action) -> Vec<Effect> {
-        let range = self.commits.list.selected_range();
+        let range = self.commits.listed.list.selected_range();
         let command = rebase_command(action);
         let edit = |flag: &str| self.commit_rules().edit_op(&range, command, flag);
         let op = match edit("") {
             Ok(op) => op,
             Err(refused) => return self.refuse(refused),
         };
-        let commits = self.commits.items.get(range.clone()).unwrap_or_default();
+        let commits = self
+            .commits
+            .listed
+            .items
+            .get(range.clone())
+            .unwrap_or_default();
         let (title, prompt) = match (&op, command, commits) {
             (_, _, []) => return vec![],
             (RebaseOp::DeleteUpdateRefs { .. }, ..) => (
@@ -6337,7 +6336,7 @@ impl App {
     fn follow_marked_base(&mut self) -> Option<Effect> {
         let marked = self.marked_base.as_ref()?;
         match amended::marked_base(
-            &self.commits.items,
+            &self.commits.listed.items,
             &self.reflog.items,
             self.operation,
             marked,
@@ -6358,8 +6357,9 @@ impl App {
         let shown = self.commit_files.as_ref()?;
         let branch = self.branch_worked_on();
         let is_followed = shown.can_rebase && branch.is_some() && branch == shown.branch.as_deref();
-        let becomes = amended::version_among(&self.commits.items, &self.reflog.items, &shown.hash)
-            .filter(|hash| is_followed && *hash != shown.hash);
+        let becomes =
+            amended::version_among(&self.commits.listed.items, &self.reflog.items, &shown.hash)
+                .filter(|hash| is_followed && *hash != shown.hash);
         let shown = self.commit_files.as_mut()?;
         shown.becomes.clone_from(&becomes);
         Some(self.load_files(becomes?, FilesFor::Reload))
@@ -6420,6 +6420,7 @@ impl App {
     /// The place among the commits of commit `hash`.
     fn position_of(&self, hash: &str) -> Option<usize> {
         self.commits
+            .listed
             .items
             .iter()
             .position(|commit| commit.hash == hash)
@@ -6764,7 +6765,7 @@ impl App {
                 ),
             ]);
             if self.view(self.focused) == View::Commits
-                && let Some(commit) = self.commits.selected()
+                && let Some(commit) = self.commits.listed.selected()
                 && commit.hash != patch.commit
             {
                 let short = short_hash(&commit.hash);
@@ -6874,7 +6875,12 @@ impl App {
     /// lazygit's reword: the selected commit's message to edit in the commit message popup, or
     /// in git's editor.
     fn reword(&mut self, in_editor: bool) -> Vec<Effect> {
-        let Some(commit) = self.commits.items.get(self.commits.list.selected) else {
+        let Some(commit) = self
+            .commits
+            .listed
+            .items
+            .get(self.commits.listed.list.selected)
+        else {
             return vec![];
         };
         let hash = commit.hash.clone();
@@ -6895,7 +6901,7 @@ impl App {
     /// Moves the selected commits past the one below or above them, as lazygit's `moveDown` and
     /// `moveUp` do: mid-rebase by moving their todos, otherwise by rebasing.
     fn move_commit(&mut self, down: bool) -> Vec<Effect> {
-        let range = self.commits.list.selected_range();
+        let range = self.commits.listed.list.selected_range();
         if let Some(refused) = self.commit_rules().move_past(&range, down) {
             return self.refuse(refused);
         }
@@ -6939,7 +6945,7 @@ impl App {
             return Vec::new();
         }
         poorgit_git::update_ref_branches(
-            &self.commits.items,
+            &self.commits.listed.items,
             &self.branches.items,
             self.current_branch(),
             &self.config.git.main_branches,
@@ -6949,7 +6955,7 @@ impl App {
 
     /// lazygit's set-fixup-message menu, for a fixup todo of the rebase under way.
     fn set_fixup_message(&mut self) -> Vec<Effect> {
-        let Some(commit) = self.commits.selected() else {
+        let Some(commit) = self.commits.listed.selected() else {
             return vec![];
         };
         if self.operation.is_none() {
@@ -7017,7 +7023,7 @@ impl App {
 
     fn commit_rules(&self) -> CommitRules<'_> {
         CommitRules {
-            commits: &self.commits.items,
+            commits: &self.commits.listed.items,
             operation: self.operation,
         }
     }
@@ -7094,8 +7100,8 @@ impl App {
                     .into_iter()
                     .collect(),
             ),
-            (View::BranchCommits, Some(branch_commits)) => commits(&branch_commits.commits),
-            _ => commits(&self.commits),
+            (View::BranchCommits, Some(branch_commits)) => commits(&branch_commits.commits.listed),
+            _ => commits(&self.commits.listed),
         };
         if self.copied.from != Some(from) || self.copied.pasted {
             self.copied = Copied {
@@ -7143,7 +7149,12 @@ impl App {
     /// lazygit's revert of the selected commits, once confirmed, stashing the changes in the
     /// working tree around it.
     fn revert_commits(&mut self) {
-        let Some(commits) = self.commits.items.get(self.commits.list.selected_range()) else {
+        let Some(commits) = self
+            .commits
+            .listed
+            .items
+            .get(self.commits.listed.list.selected_range())
+        else {
             return;
         };
         if commits.iter().any(|commit| commit.hash.is_empty()) {
@@ -7317,11 +7328,11 @@ impl App {
     /// author, or adding a co-author, `HEAD` alone by amending it, the rest by a rebase that stops
     /// at each in turn, as its `GenericAmend`.
     fn amend_attribute(&mut self) -> Vec<Effect> {
-        let range = self.commits.list.selected_range();
+        let range = self.commits.listed.list.selected_range();
         if let Some(refused) = self.commit_rules().amend_attribute(&range) {
             return self.refuse(refused);
         }
-        let Some(commits) = self.commits.items.get(range) else {
+        let Some(commits) = self.commits.listed.items.get(range) else {
             return vec![];
         };
         let oldest_first = commits.iter().rev();
@@ -9421,14 +9432,15 @@ impl App {
     /// Reads the rest of the commits that `view` lists, if there may be more, once `row` is near
     /// the last one read, as lazygit does.
     fn load_all_commits(&mut self, view: View, row: usize) -> Option<Effect> {
-        let len = self.listed(view)?.len();
-        let limit = match view {
-            View::Commits => &mut self.commit_limit,
-            View::BranchCommits => &mut self.branch_commits.as_mut()?.limit,
+        let commits = match view {
+            View::Commits => &mut self.commits,
+            View::BranchCommits => &mut self.branch_commits.as_mut()?.commits,
             _ => return None,
         };
-        limit.take_if(|limit| len >= *limit && row + LOAD_ALL_COMMITS_MARGIN > *limit)?;
-        self.listed_mut(view)?.start_reading();
+        let len = commits.listed.len();
+        let near_end = |limit: &mut usize| len >= *limit && row + LOAD_ALL_COMMITS_MARGIN > *limit;
+        commits.limit.take_if(near_end)?;
+        commits.listed.start_reading();
         match view {
             View::Commits => Some(Effect::Core(Command::LoadAllCommits)),
             _ => self.branch_commits.as_ref().map(BranchCommits::reload),
@@ -9557,10 +9569,10 @@ impl App {
             View::LocalBranches => &self.branches,
             View::Remotes => &self.remotes,
             View::RemoteBranches => &self.remote_branches.as_ref()?.branches,
-            View::BranchCommits => &self.branch_commits.as_ref()?.commits,
+            View::BranchCommits => &self.branch_commits.as_ref()?.commits.listed,
             View::Tags => &self.tags,
             View::PullRequests => &self.reviews.list,
-            View::Commits => &self.commits,
+            View::Commits => &self.commits.listed,
             View::Reflog => &self.reflog,
             View::Stash => &self.stash,
         })
@@ -9574,10 +9586,10 @@ impl App {
             View::LocalBranches => &mut self.branches,
             View::Remotes => &mut self.remotes,
             View::RemoteBranches => &mut self.remote_branches.as_mut()?.branches,
-            View::BranchCommits => &mut self.branch_commits.as_mut()?.commits,
+            View::BranchCommits => &mut self.branch_commits.as_mut()?.commits.listed,
             View::Tags => &mut self.tags,
             View::PullRequests => &mut self.reviews.list,
-            View::Commits => &mut self.commits,
+            View::Commits => &mut self.commits.listed,
             View::Reflog => &mut self.reflog,
             View::Stash => &mut self.stash,
         })
@@ -9605,18 +9617,10 @@ impl App {
     /// end of the section the selection is in.
     fn bottom_row(&self) -> usize {
         match (self.view(self.focused), &self.branch_commits) {
-            (View::Commits, _) => commits::section_end(
-                &self.commits.items,
-                self.commits.list.selected,
-                &self.stack_branch_heads,
-                None,
-            ),
-            (View::BranchCommits, Some(branch_commits)) => commits::section_end(
-                &branch_commits.commits.items,
-                branch_commits.commits.list.selected,
-                &branch_commits.stack_branch_heads,
-                branch_commits.local_from,
-            ),
+            (View::Commits, _) => self.commits.section_end(None),
+            (View::BranchCommits, Some(branch_commits)) => branch_commits
+                .commits
+                .section_end(branch_commits.local_from),
             _ => self.list_len(self.focused).saturating_sub(1),
         }
     }
@@ -9858,9 +9862,9 @@ impl App {
     /// `handleCommitDragPress`: only on the selection of the focused commits, and only of commits
     /// that can move, so that any other press is a click.
     fn start_commit_drag(&mut self, row: usize) -> bool {
-        let range = self.commits.list.selected_range();
+        let range = self.commits.listed.list.selected_range();
         let (start, end) = (*range.start(), *range.end());
-        let Some(commits) = self.commits.items.get(range.clone()) else {
+        let Some(commits) = self.commits.listed.items.get(range.clone()) else {
             return false;
         };
         let movable = if self.operation.is_some() {
@@ -9895,7 +9899,7 @@ impl App {
     /// The highest and lowest places the commits from `start` to `end` can be dropped: anywhere,
     /// or mid-rebase among the todos around them, as the fork's `commitDragInsertionBounds`.
     fn drag_bounds(&self, start: usize, end: usize) -> (Destination, Destination) {
-        let items = &self.commits.items;
+        let items = &self.commits.listed.items;
         let at = |index| Destination {
             index,
             refs_above: 0,
@@ -9923,7 +9927,7 @@ impl App {
             View::BranchCommits => {
                 let branch_commits = self.branch_commits.as_ref()?;
                 let local_from = branch_commits.local_from?;
-                let mut rows: Vec<CommitRow> = (0..branch_commits.commits.items.len())
+                let mut rows: Vec<CommitRow> = (0..branch_commits.commits.listed.items.len())
                     .map(CommitRow::Commit)
                     .collect();
                 let headings = [(local_from, "Local"), (0, "Remote")];
@@ -9945,7 +9949,7 @@ impl App {
         } else {
             Vec::new()
         };
-        let len = self.commits.items.len();
+        let len = self.commits.listed.items.len();
         let mut rows = Vec::new();
         for index in 0..=len {
             let branches = refs_at(&stack, index).len();
@@ -9975,7 +9979,7 @@ impl App {
     fn drag_destination(&self, drag: &CommitDrag, pointer: isize) -> Option<Destination> {
         let stack = self.update_ref_branches();
         let rows = self.rows_while_dragging(drag);
-        let first = first_row_shown(&rows, self.commits.list.offset);
+        let first = first_row_shown(&rows, self.commits.listed.list.offset);
         let row = usize::try_from(isize::try_from(first).unwrap_or(isize::MAX) + pointer).ok();
         // A drop row counts as the row below it.
         let pointed = row.map(|row| {
@@ -10034,7 +10038,7 @@ impl App {
         let pointer = isize::from(i16::try_from(position.y).unwrap_or(i16::MAX))
             - isize::from(i16::try_from(inner.y).unwrap_or(i16::MAX));
         let pressed = isize::try_from(drag.pressed).unwrap_or(isize::MAX)
-            - isize::try_from(self.commits.list.offset).unwrap_or(0);
+            - isize::try_from(self.commits.listed.list.offset).unwrap_or(0);
         drag.moved = true;
         drag.left_pressed_row |= pointer != pressed;
         drag.destination = self.drag_destination(&drag, pointer);
@@ -10056,12 +10060,15 @@ impl App {
         };
         let mut effects = Vec::new();
         if let Some(direction) = drag.autoscroll.direction(generation) {
-            let (len, height) = (self.commits.items.len(), self.panel_height(Panel::Commits));
-            let before = self.commits.list.offset;
+            let (len, height) = (
+                self.commits.listed.items.len(),
+                self.panel_height(Panel::Commits),
+            );
+            let before = self.commits.listed.list.offset;
             if drag.can_scroll(direction) {
-                self.commits.list.scroll(direction, len, height);
+                self.commits.listed.list.scroll(direction, len, height);
             }
-            if self.commits.list.offset == before {
+            if self.commits.listed.list.offset == before {
                 drag.autoscroll.cancel();
             } else {
                 drag.destination = self.drag_destination(&drag, drag.autoscroll.pointer());
@@ -10083,10 +10090,13 @@ impl App {
         let Some(drag) = self.commit_drag.take() else {
             return vec![];
         };
-        let (len, height) = (self.commits.items.len(), self.panel_height(Panel::Commits));
+        let (len, height) = (
+            self.commits.listed.items.len(),
+            self.panel_height(Panel::Commits),
+        );
         if !drag.moved {
-            self.commits.list.range = None;
-            self.commits.list.select(drag.pressed, len, height);
+            self.commits.listed.list.range = None;
+            self.commits.listed.list.select(drag.pressed, len, height);
             return self.show_selected_diff();
         }
         let Some(destination) = drag.destination else {
@@ -10095,6 +10105,7 @@ impl App {
         // Where they are found only once, together, as they were dragged; else nothing is guessed.
         let mut found = (0..len).filter(|&start| {
             self.commits
+                .listed
                 .items
                 .get(start..start + drag.dragged.len())
                 .is_some_and(|commits| {
@@ -10111,7 +10122,7 @@ impl App {
         let moved = isize::try_from(start).unwrap_or(isize::MAX)
             - isize::try_from(drag.start).unwrap_or(isize::MAX);
         if moved != 0 {
-            self.commits.list.shift(moved, len, height);
+            self.commits.listed.list.shift(moved, len, height);
         }
         let destination = Destination {
             index: destination.index.saturating_add_signed(moved),
@@ -10650,10 +10661,10 @@ impl App {
                     )
                 }),
             (View::BranchCommits, _) => self.branch_commits.as_ref().and_then(|branch_commits| {
-                commit_range(&branch_commits.commits)
+                commit_range(&branch_commits.commits.listed)
                     .filter(|_| !branch_commits.selects_both_sides())
                     .or_else(|| {
-                        let commit = branch_commits.commits.selected()?;
+                        let commit = branch_commits.commits.listed.selected()?;
                         Some(Source::Commit(commit.hash.clone()))
                     })
                     .map(|source| (BString::default(), Vec::new(), source))
@@ -10685,7 +10696,7 @@ impl App {
     }
 
     fn selected_commit_range(&self) -> Option<Source> {
-        commit_range(&self.commits)
+        commit_range(&self.commits.listed)
     }
 
     /// The Nerd Font icons to show, as `gui.nerdFontsVersion` has it.
@@ -10750,6 +10761,7 @@ impl App {
     /// The selected commit, unless it is an update-ref or exec todo, which has none.
     fn selected_commit(&self) -> Option<&GitCommit> {
         self.commits
+            .listed
             .selected()
             .filter(|commit| !commit.hash.is_empty())
     }
@@ -10759,7 +10771,15 @@ impl App {
     fn selected_hash(&self, view: View) -> Option<&str> {
         let hash = match view {
             View::Commits => &self.selected_commit()?.hash,
-            View::BranchCommits => &self.branch_commits.as_ref()?.commits.selected()?.hash,
+            View::BranchCommits => {
+                &self
+                    .branch_commits
+                    .as_ref()?
+                    .commits
+                    .listed
+                    .selected()?
+                    .hash
+            }
             View::Reflog => &self.reflog.selected()?.hash,
             View::Stash => &self.stash.selected()?.0.hash,
             _ => return None,
@@ -11131,15 +11151,10 @@ fn open_commits(of: CommitsOf) -> Effect {
 #[derive(Debug)]
 pub struct BranchCommits {
     pub of: CommitsOf,
-    /// How many were read at most, until all are.
-    limit: Option<usize>,
-    pub commits: Listed<GitCommit>,
-    pub graph: Graph,
+    pub commits: CommitList,
     /// Where the local commits start, below the remote ones, if they are of two branches that
     /// diverged.
     pub local_from: Option<usize>,
-    /// The commits that are the head of a branch of its stack.
-    pub stack_branch_heads: HashSet<String>,
 }
 
 /// The headings above the remote and the local commits of two branches that diverged.
@@ -11150,14 +11165,14 @@ impl BranchCommits {
     fn reload(&self) -> Effect {
         Effect::Core(Command::LoadBranchCommits {
             of: self.of.clone(),
-            limit: self.limit,
+            limit: self.commits.limit,
             reload: true,
         })
     }
 
     /// Whether commits of both sides of a divergence are selected, which have no diff in common.
     fn selects_both_sides(&self) -> bool {
-        let range = self.commits.list.selected_range();
+        let range = self.commits.listed.list.selected_range();
         self.local_from
             .is_some_and(|local_from| *range.start() < local_from && *range.end() >= local_from)
     }
@@ -11165,7 +11180,7 @@ impl BranchCommits {
     /// Moves the selection to where `commits`, about to be listed, have the selected ones, if that
     /// is elsewhere.
     fn follow_selected(&mut self, commits: &[GitCommit]) -> bool {
-        let Listed { items, list, .. } = &mut self.commits;
+        let Listed { items, list, .. } = &mut self.commits.listed;
         let follow = |index: &mut usize| {
             if let Some(selected) = items.get(*index)
                 && let Some(moved) = commits.iter().position(|it| it.hash == selected.hash)
@@ -16306,7 +16321,7 @@ diff --git a/file1 b/file1
             .expect("the commit's patch renders");
         rendered(&mut app, &request, 0, rows(3, "patch"), true);
         let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-            commits: app.commits.items.clone().into(),
+            commits: app.commits.listed.items.clone().into(),
             ..empty_snapshot(vec![file(b"MM", "a")])
         })))));
         assert_eq!(
@@ -16347,7 +16362,7 @@ diff --git a/file1 b/file1
         key(&mut app, "4");
         let selected = |app: &mut App, label: &str| {
             key(app, label);
-            app.commits.list.selected
+            app.commits.listed.list.selected
         };
         let height = app.panel_height(Panel::Commits);
         assert_eq!(selected(&mut app, "."), height - 1);
@@ -16356,9 +16371,9 @@ diff --git a/file1 b/file1
         assert_eq!(selected(&mut app, "<home>"), 0);
         key(&mut app, "v");
         key(&mut app, ">");
-        assert_eq!(app.commits.list.selected_range(), 0..=99);
+        assert_eq!(app.commits.listed.list.selected_range(), 0..=99);
         key(&mut app, "<");
-        assert_eq!(app.commits.list.selected_range(), 0..=0);
+        assert_eq!(app.commits.listed.list.selected_range(), 0..=0);
     }
 
     #[test]
@@ -16366,20 +16381,20 @@ diff --git a/file1 b/file1
         let mut app = app_with_commits(300, Some(300));
         key(&mut app, "4");
         assert!(key(&mut app, ">").contains(&Effect::Core(Command::LoadAllCommits)));
-        assert_eq!(app.commits.list.selected, 299);
+        assert_eq!(app.commits.listed.list.selected, 299);
     }
 
     #[test]
     fn stops_at_the_end_of_the_branch_before_the_bottom() {
         let mut app = app_with_commits(5, None);
-        for commit in &mut app.commits.items[3..] {
+        for commit in &mut app.commits.listed.items[3..] {
             commit.status = CommitStatus::Merged;
         }
         key(&mut app, "4");
         key(&mut app, ">");
-        assert_eq!(app.commits.list.selected, 2);
+        assert_eq!(app.commits.listed.list.selected, 2);
         key(&mut app, ">");
-        assert_eq!(app.commits.list.selected, 4);
+        assert_eq!(app.commits.listed.list.selected, 4);
     }
 
     #[test]
@@ -16394,7 +16409,7 @@ diff --git a/file1 b/file1
                 .count();
         }
         assert_eq!(loads, 1);
-        assert_eq!(app.commits.list.selected, 250);
+        assert_eq!(app.commits.listed.list.selected, 250);
         let stale: Vec<GitCommit> = (0..300)
             .map(|index| git_commit(&format!("s{index}"), &[]))
             .collect();
@@ -16403,7 +16418,11 @@ diff --git a/file1 b/file1
             ..empty_snapshot(vec![])
         })))));
         assert_eq!(
-            app.commits.items.first().map(|commit| commit.hash.as_str()),
+            app.commits
+                .listed
+                .items
+                .first()
+                .map(|commit| commit.hash.as_str()),
             Some("c0"),
             "a limited refresh started before asking for all is ignored"
         );
@@ -17708,7 +17727,7 @@ diff --git a/file1 b/file1
         );
 
         let mut app = app_over_a_pull_requests_diff();
-        app.commits.items[0].status = CommitStatus::Unpushed;
+        app.commits.listed.items[0].status = CommitStatus::Unpushed;
         assert_eq!(key(&mut app, "G"), []);
         assert_eq!(
             app.notice.as_deref(),
@@ -20747,7 +20766,7 @@ diff --git a/file1 b/file1
         assert_eq!(
             app.branch_commits
                 .as_ref()
-                .map(|commits| commits.commits.list.range),
+                .map(|commits| commits.commits.listed.list.range),
             Some(None)
         );
         assert_eq!(
@@ -20802,7 +20821,7 @@ diff --git a/file1 b/file1
             }))
         };
         let selected = |app: &App| {
-            let commits = &app.branch_commits.as_ref()?.commits;
+            let commits = &app.branch_commits.as_ref()?.commits.listed;
             commits.selected().map(|commit| commit.hash.clone())
         };
         load(&mut app, false, &["r1", "r0"], &["l1", "l0"]);
@@ -20823,7 +20842,7 @@ diff --git a/file1 b/file1
         assert_eq!(
             app.branch_commits
                 .as_ref()
-                .map(|shown| shown.commits.list.selected_range()),
+                .map(|shown| shown.commits.listed.list.selected_range()),
             Some(2..=4),
             "commits fetched leave the same ones selected"
         );
@@ -20838,7 +20857,12 @@ diff --git a/file1 b/file1
         let long: Vec<&str> = long.iter().map(String::as_str).collect();
         let offset = |app: &App| {
             let shown = app.branch_commits.as_ref();
-            shown.map(|shown| (shown.commits.list.selected, shown.commits.list.offset))
+            shown.map(|shown| {
+                (
+                    shown.commits.listed.list.selected,
+                    shown.commits.listed.list.offset,
+                )
+            })
         };
         load(&mut app, false, &long[40..], &["l0"]);
         key(&mut app, "<end>");
@@ -20906,7 +20930,10 @@ diff --git a/file1 b/file1
         load(&mut app, 300, Some(300), true);
         load(&mut app, 400, None, true);
         let shown = app.branch_commits.as_ref();
-        assert_eq!(shown.map(|shown| shown.commits.list.selected), Some(350));
+        assert_eq!(
+            shown.map(|shown| shown.commits.listed.list.selected),
+            Some(350)
+        );
     }
 
     #[test]
@@ -20935,10 +20962,12 @@ diff --git a/file1 b/file1
             reload: true,
         })));
         loaded(&mut app, true, Ok(commits(&["f2", "f1", "f0"])));
-        let shown = app
-            .branch_commits
-            .as_ref()
-            .map(|shown| (shown.commits.items.len(), shown.commits.list.selected));
+        let shown = app.branch_commits.as_ref().map(|shown| {
+            (
+                shown.commits.listed.items.len(),
+                shown.commits.listed.list.selected,
+            )
+        });
         assert_eq!(shown, Some((3, 1)), "the selection stays");
         key(&mut app, "<esc>");
         loaded(&mut app, true, Ok(commits(&["f2"])));
@@ -22872,7 +22901,7 @@ diff --git a/file1 b/file1
         let inner = layout::inner(app.areas().panel(Panel::Commits));
         let effects = mouse(&mut app, Mouse::Click, inner.x + 1, inner.y + 2);
         assert_eq!(app.focused, Panel::Commits);
-        assert_eq!(app.commits.list.selected, 2);
+        assert_eq!(app.commits.listed.list.selected, 2);
         assert_eq!(
             commit_render(&effects).as_deref(),
             Some("c2"),
@@ -23185,7 +23214,7 @@ diff --git a/file1 b/file1
     /// Commits `c0` (the newest) to the root `c{count - 1}`, with the commits panel focused.
     fn commits_panel(count: usize) -> App {
         let mut app = app_with_commits(count, None);
-        if let Some(root) = app.commits.items.last_mut() {
+        if let Some(root) = app.commits.listed.items.last_mut() {
             root.parents.clear();
         }
         key(&mut app, "4");
@@ -23297,7 +23326,7 @@ diff --git a/file1 b/file1
         assert_eq!(shown_status(&app).as_deref(), Some("Dropping"));
 
         let mut app = commits_panel(3);
-        app.commits.items[0].parents.push("other".into());
+        app.commits.listed.items[0].parents.push("other".into());
         key(&mut app, "d");
         assert!(
             matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. }) if prompt.contains("merge commit"))
@@ -23326,11 +23355,11 @@ diff --git a/file1 b/file1
                 flag: String::new(),
             })
         };
-        for commit in &mut app.commits.items[..2] {
+        for commit in &mut app.commits.listed.items[..2] {
             commit.status = CommitStatus::Rebasing;
             commit.action = todo(TodoCommand::Pick);
         }
-        app.commits.items.insert(
+        app.commits.listed.items.insert(
             0,
             GitCommit {
                 hash: String::new(),
@@ -23685,7 +23714,7 @@ diff --git a/file1 b/file1
             let op = submit(&mut app);
             asked(&mut app, op);
             app.popups.read_all();
-            app.commits.items.drain(..2);
+            app.commits.listed.items.drain(..2);
             let effects = key_with_heads(&mut app, "<enter>");
             let [Effect::Core(Command::Change(Change::Rebase { op, head, .. }))] = &effects[..]
             else {
@@ -23718,9 +23747,9 @@ diff --git a/file1 b/file1
             effects => panic!("{effects:?}"),
         };
         let come_above = |app: &mut App| {
-            let mut newer = app.commits.items[0].clone();
+            let mut newer = app.commits.listed.items[0].clone();
             newer.hash = "newer".into();
-            app.commits.items.insert(0, newer);
+            app.commits.listed.items.insert(0, newer);
         };
         for (keys, asked_on) in [
             // A rebase changes the commit asked about, whatever has come above it since.
@@ -23746,9 +23775,9 @@ diff --git a/file1 b/file1
             let mut app = commits_panel(3);
             key(&mut app, "j");
             key(&mut app, label);
-            let mut newer = app.commits.items[0].clone();
+            let mut newer = app.commits.listed.items[0].clone();
             newer.hash = "newer".into();
-            app.commits.items.insert(0, newer);
+            app.commits.listed.items.insert(0, newer);
             assert_eq!(key(&mut app, "<enter>"), rebase_effect(op));
         }
     }
@@ -23805,7 +23834,7 @@ diff --git a/file1 b/file1
             result: Ok(()),
         }));
         assert_eq!(
-            app.commits.list.selected, 2,
+            app.commits.listed.list.selected, 2,
             "the selection follows the commit"
         );
         assert_eq!(
@@ -23816,7 +23845,7 @@ diff --git a/file1 b/file1
         key(&mut app, "k");
         assert_eq!(key(&mut app, "<c-k>"), []);
         assert_eq!(app.notice.as_deref(), Some("Cannot move any further"));
-        app.commits.items[0].parents.push("other".into());
+        app.commits.listed.items[0].parents.push("other".into());
         assert_eq!(key(&mut app, "<c-j>"), []);
         assert_eq!(app.notice.as_deref(), Some("Cannot move a merge commit"));
     }
@@ -23846,7 +23875,7 @@ diff --git a/file1 b/file1
             },
             result: Ok(()),
         }));
-        assert_eq!(app.commits.list.selected, 0);
+        assert_eq!(app.commits.listed.list.selected, 0);
         key(&mut app, "j");
         key(&mut app, "j");
         assert_eq!(key(&mut app, "<c-j>"), [], "not past the commit stopped at");
@@ -23863,7 +23892,7 @@ diff --git a/file1 b/file1
             result: Ok(()),
         }));
         assert_eq!(app.view(Panel::Commits), View::Reflog);
-        assert_eq!(app.commits.list.selected, 2);
+        assert_eq!(app.commits.listed.list.selected, 2);
     }
 
     #[test]
@@ -23885,15 +23914,19 @@ diff --git a/file1 b/file1
         let mut app = commits_panel(5);
         key(&mut app, "v");
         key(&mut app, "j");
-        assert_eq!(app.commits.list.selected_range(), 0..=1);
+        assert_eq!(app.commits.listed.list.selected_range(), 0..=1);
         key(&mut app, "<esc>");
-        assert_eq!(app.commits.list.selected_range(), 1..=1, "escape ends it");
+        assert_eq!(
+            app.commits.listed.list.selected_range(),
+            1..=1,
+            "escape ends it"
+        );
         key(&mut app, "<s-down>");
         key(&mut app, "<s-down>");
-        assert_eq!(app.commits.list.selected_range(), 1..=3);
+        assert_eq!(app.commits.listed.list.selected_range(), 1..=3);
         key(&mut app, "k");
         assert_eq!(
-            app.commits.list.selected_range(),
+            app.commits.listed.list.selected_range(),
             2..=2,
             "moving without shift ends it"
         );
@@ -23924,7 +23957,10 @@ diff --git a/file1 b/file1
             result: Ok(()),
         }));
         assert_eq!(
-            (app.commits.list.selected, app.commits.list.range),
+            (
+                app.commits.listed.list.selected,
+                app.commits.listed.list.range
+            ),
             (0, None),
             "the commit left in the first one's place is selected"
         );
@@ -23952,7 +23988,7 @@ diff --git a/file1 b/file1
     #[test]
     fn acts_on_a_range_ending_at_a_merge_as_lazygit() {
         let mut app = commits_panel(5);
-        app.commits.items[2].parents.push("other".into());
+        app.commits.listed.items[2].parents.push("other".into());
         key(&mut app, "v");
         key(&mut app, "j");
         key(&mut app, "j");
@@ -24047,16 +24083,19 @@ diff --git a/file1 b/file1
         let mut app = commits_panel(4);
         key(&mut app, "<shift+down>");
         assert_eq!(on_commit_row(&mut app, Mouse::Click, 0), []);
-        assert!(app.commits.list.selects_several(), "pressing keeps it");
+        assert!(
+            app.commits.listed.list.selects_several(),
+            "pressing keeps it"
+        );
         on_commit_row(&mut app, Mouse::Release, 0);
-        assert_eq!(app.commits.list.selected_range(), 0..=0);
+        assert_eq!(app.commits.listed.list.selected_range(), 0..=0);
         on_commit_row(&mut app, Mouse::Click, 2);
         assert_eq!(
             app.commit_rows(Panel::Commits),
             None,
             "elsewhere, a click as ever"
         );
-        assert_eq!(app.commits.list.selected, 2);
+        assert_eq!(app.commits.listed.list.selected, 2);
         assert_eq!(on_commit_row(&mut app, Mouse::Release, 2), []);
     }
 
@@ -24097,7 +24136,7 @@ diff --git a/file1 b/file1
         assert_eq!(key(&mut app, "<esc>"), []);
         assert_eq!(app.commit_rows(Panel::Commits), None);
         assert_eq!(on_commit_row(&mut app, Mouse::Release, 4), []);
-        assert_eq!(app.commits.list.selected, 0);
+        assert_eq!(app.commits.listed.list.selected, 0);
     }
 
     #[test]
@@ -24111,7 +24150,7 @@ diff --git a/file1 b/file1
         };
         assert_eq!(tick.after, std::time::Duration::from_millis(300));
         let next = app.update(Message::Autoscroll(tick.generation));
-        assert_eq!(app.commits.list.offset, 1);
+        assert_eq!(app.commits.listed.list.offset, 1);
         assert!(
             matches!(next[..], [Effect::Autoscroll(next)] if next.after < tick.after),
             "{next:?}"
@@ -24165,7 +24204,7 @@ diff --git a/file1 b/file1
             result: Ok(()),
         }));
         assert_eq!(
-            app.commits.list.selected_range(),
+            app.commits.listed.list.selected_range(),
             2..=3,
             "the range follows the commits"
         );
@@ -24214,7 +24253,7 @@ diff --git a/file1 b/file1
             op: up,
             result: Ok(()),
         }));
-        assert_eq!(app.commits.list.selected_range(), 0..=1);
+        assert_eq!(app.commits.listed.list.selected_range(), 0..=1);
         key(&mut app, "<esc>");
         key(&mut app, "j");
         key(&mut app, "<s-down>");
@@ -24242,7 +24281,7 @@ diff --git a/file1 b/file1
             result: Ok(()),
         }));
         assert_eq!(
-            app.commits.list.selected_range(),
+            app.commits.listed.list.selected_range(),
             0..=0,
             "the range is short of the update-ref"
         );
@@ -24330,7 +24369,7 @@ diff --git a/file1 b/file1
                 .as_deref()
                 .is_some_and(|notice| notice.starts_with("Cannot squash commits in current branch"))
         );
-        app.commits.items[2].status = CommitStatus::Merged;
+        app.commits.listed.items[2].status = CommitStatus::Merged;
         key(&mut app, "S");
         assert_eq!(
             key(&mut app, "b"),
@@ -24353,7 +24392,7 @@ diff --git a/file1 b/file1
             app.notice.as_deref(),
             Some("This action only works on fixup commits")
         );
-        if let Some(todo) = &mut app.commits.items[1].action {
+        if let Some(todo) = &mut app.commits.listed.items[1].action {
             todo.command = TodoCommand::Fixup;
         }
         key(&mut app, "c");
@@ -24376,7 +24415,7 @@ diff --git a/file1 b/file1
                 .as_deref()
                 .is_some_and(|notice| notice.ends_with("by selecting the commit and pressing `e`."))
         );
-        app.commits.items[2].status = CommitStatus::Merged;
+        app.commits.listed.items[2].status = CommitStatus::Merged;
         assert_eq!(key(&mut app, "i"), rebase_effect(RebaseOp::EditBranch));
     }
 
@@ -24799,7 +24838,7 @@ diff --git a/file1 b/file1
             op: op.clone(),
             result: Ok(Vec::new()),
         }));
-        assert_eq!(app.commits.list.selected, 0);
+        assert_eq!(app.commits.listed.list.selected, 0);
         assert_eq!(shown_status(&app), None);
     }
 
@@ -25723,7 +25762,7 @@ index 1111111..2222222 100644
             result: Err(RebaseFailure::WouldLose(losses)),
         }));
         app.update(Message::PopupRead(2));
-        app.commits.items.remove(0);
+        app.commits.listed.items.remove(0);
         assert!(
             matches!(
                 &key_with_heads(&mut app, "<enter>")[..],
@@ -25747,7 +25786,7 @@ index 1111111..2222222 100644
         assert!(refused(&mut app).contains("merging or rebasing state"));
         let local = "Changes can only be discarded from local commits";
         let mut app = commit_files_app();
-        app.commits.items.remove(1);
+        app.commits.listed.items.remove(1);
         assert_eq!(refused(&mut app), local, "no longer on the branch");
         let mut app = app_with_stash();
         key(&mut app, "5");
@@ -26420,12 +26459,12 @@ index 1111111..2222222 100644
             ["Checkout", "Reset", "Copy (cherry-pick)"]
         );
         app.branch_commits = Some(BranchCommits {
-            limit: None,
             local_from: None,
             of: CommitsOf::new("refs/heads/topic"),
-            commits: vec![git_commit("c0", &[])].into(),
-            graph: Graph::default(),
-            stack_branch_heads: HashSet::new(),
+            commits: CommitList {
+                listed: vec![git_commit("c0", &[])].into(),
+                ..CommitList::default()
+            },
         });
         key(&mut app, "3");
         assert_eq!(
@@ -26690,7 +26729,7 @@ index 1111111..2222222 100644
     fn applies_the_patch_staging_the_files_it_touches_first() {
         let mut app = patched_app();
         app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-            commits: app.commits.items.clone().into(),
+            commits: app.commits.listed.items.clone().into(),
             ..empty_snapshot(vec![file(b" M", "file1")])
         })))));
         key(&mut app, "<c-p>");
@@ -27035,7 +27074,7 @@ index 1111111..2222222 100644
         key(&mut app, "4");
         key(&mut app, "j");
         search_for(&mut app, "c1");
-        let selected = |app: &App| app.commits.list.selected;
+        let selected = |app: &App| app.commits.listed.list.selected;
         assert_eq!(selected(&app), 1, "the first from the selected one on");
         assert_eq!(app.list_len(Panel::Commits), 400, "all still listed");
         let shown = key(&mut app, "n");
@@ -27052,7 +27091,7 @@ index 1111111..2222222 100644
         search_for(&mut app, "SUBJECT");
         assert_eq!(selected(&app), 200, "nothing has it in capitals");
         search_for(&mut app, "subject c5");
-        assert_eq!(app.commits.list.selected_range(), 5..=5);
+        assert_eq!(app.commits.listed.list.selected_range(), 5..=5);
     }
 
     #[test]
@@ -27067,7 +27106,7 @@ index 1111111..2222222 100644
         let started = |text: &str| {
             let mut app = app_with_commits(300, Some(300));
             key(&mut app, "4");
-            app.commits.list.selected = 150;
+            app.commits.listed.list.selected = 150;
             let effects = search_for(&mut app, text);
             assert_eq!(
                 effects.first(),
@@ -27076,25 +27115,28 @@ index 1111111..2222222 100644
             app
         };
         let mut app = started("c10");
-        assert_eq!(app.commits.list.selected, 150, "it may not be the next");
+        assert_eq!(
+            app.commits.listed.list.selected, 150,
+            "it may not be the next"
+        );
         load(&mut app);
-        assert_eq!(app.commits.list.selected, 1000);
+        assert_eq!(app.commits.listed.list.selected, 1000);
         load(&mut app);
-        assert_eq!(app.commits.list.selected, 1000, "only once");
+        assert_eq!(app.commits.listed.list.selected, 1000, "only once");
 
         let mut app = started("c5000");
         load(&mut app);
-        assert_eq!(app.commits.list.selected, 5000);
+        assert_eq!(app.commits.listed.list.selected, 5000);
         assert_eq!(pending_request(&app).source, Source::Commit("c5000".into()));
 
         let app = started("c200");
-        assert_eq!(app.commits.list.selected, 200, "found already");
+        assert_eq!(app.commits.listed.list.selected, 200, "found already");
 
         for (done, selected) in [("j", 151), ("<esc>", 150), ("v", 150), ("d", 150)] {
             let mut app = started("c5000");
             key(&mut app, done);
             load(&mut app);
-            assert_eq!(app.commits.list.selected, selected, "after {done}");
+            assert_eq!(app.commits.listed.list.selected, selected, "after {done}");
         }
     }
 

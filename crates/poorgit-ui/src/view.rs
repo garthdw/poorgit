@@ -1305,24 +1305,18 @@ fn mode_status(app: &App) -> Option<Line<'static>> {
 /// across the hash column and their names in yellow, and a cyan marker where the commits go, lined
 /// up with the subjects, as the lazygit fork draws them.
 fn commit_lines(app: &App, panel: Panel, height: usize) -> Vec<Line<'static>> {
-    let (listed, graph, branch_heads, options) = match (app.view(panel), &app.branch_commits) {
+    let (list, options) = match (app.view(panel), &app.branch_commits) {
         (View::BranchCommits, Some(branch_commits)) => (
             &branch_commits.commits,
-            &branch_commits.graph,
-            &branch_commits.stack_branch_heads,
             commits::LineOptions {
                 marked_base: None,
                 local_from: branch_commits.local_from,
                 ..app.commit_line_options()
             },
         ),
-        _ => (
-            &app.commits,
-            &app.commit_graph,
-            &app.stack_branch_heads,
-            app.commit_line_options(),
-        ),
+        _ => (&app.commits, app.commit_line_options()),
     };
+    let listed = &list.listed;
     let offset = listed.list.offset;
     let shown: Vec<CommitRow> = match app.commit_rows(panel) {
         Some(rows) => {
@@ -1343,8 +1337,15 @@ fn commit_lines(app: &App, panel: Panel, height: usize) -> Vec<Line<'static>> {
         .selected()
         .filter(|_| app.focused == panel)
         .map(|commit| commit.hash.as_str());
-    let mut lines =
-        commits::lines(commits, graph, offset, selected, branch_heads, &options).into_iter();
+    let mut lines = commits::lines(
+        commits,
+        &list.graph,
+        offset,
+        selected,
+        &list.stack_branch_heads,
+        &options,
+    )
+    .into_iter();
     let stack = LazyCell::new(|| app.update_ref_branches());
     let indent = LazyCell::new(|| commits::graph_column(commits, offset, &options));
     shown
@@ -2818,7 +2819,7 @@ mod tests {
     fn names_the_keys_for_what_is_under_way_first() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", 200, 40);
         let palette = app.theme.palette;
-        app.commits.items = history(&[("a", &[])]).commits;
+        app.commits.listed.items = history(&[("a", &[])]).commits;
         app.operation = Some(poorgit_git::Operation::CherryPick);
         app.patch = Some(poorgit_diff::CustomPatch::new("a".into(), true));
         let patch = ("View custom patch options: <ctrl+p>", palette.yellow);
@@ -4440,7 +4441,7 @@ mod tests {
             })))));
         };
         let drawn = |app: &mut App, offset| -> Vec<String> {
-            app.commits.list.offset = offset;
+            app.commits.listed.list.offset = offset;
             commit_lines(app, Panel::Commits, 3)
                 .iter()
                 .map(|line| line.to_string().trim_end().to_owned())
