@@ -426,12 +426,11 @@ impl Repo {
         GitCommand::new(&self.workdir, &args)
     }
 
-    /// Rewords `HEAD` in git's editor.
-    pub fn reword_head_in_editor_command(&self) -> GitCommand {
-        GitCommand::new(
-            &self.workdir,
-            ["commit", "--allow-empty", "--amend", "--only"],
-        )
+    /// Rewords `HEAD` in git's editor, which starts with `message`, or with the one it has.
+    pub fn reword_head_in_editor_command(&self, message: Option<&str>) -> GitCommand {
+        let mut args = vec!["commit", "--allow-empty", "--amend", "--only"];
+        args.extend(crate::editing(message));
+        GitCommand::new(&self.workdir, args)
     }
 
     /// Commits the index as a `fixup!` of `hash`.

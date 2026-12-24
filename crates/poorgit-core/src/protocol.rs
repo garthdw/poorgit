@@ -379,7 +379,7 @@ impl Change {
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             Self::SetGithubBaseRemote(_) => "Select base repository for pull requests",
             Self::Commit(op) => match op {
-                CommitOp::Commit { .. } | CommitOp::InEditor => "Commit",
+                CommitOp::Commit { .. } | CommitOp::InEditor { .. } => "Commit",
                 CommitOp::Amend => "Amend commit",
                 CommitOp::MergeTool => "Open merge tool",
             },

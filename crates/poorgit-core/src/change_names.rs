@@ -87,7 +87,7 @@ impl Change {
             Self::SetGithubBaseRemote(_) => None,
             Self::Commit(op) => match op {
                 CommitOp::Commit { summary, .. } => quoted(summary),
-                CommitOp::Amend | CommitOp::InEditor | CommitOp::MergeTool => None,
+                CommitOp::Amend | CommitOp::InEditor { .. } | CommitOp::MergeTool => None,
             },
             Self::Undo { step, .. } => Some(match step {
                 undo::Step::SoftReset(to)
@@ -120,7 +120,7 @@ fn rebase_object(op: &RebaseOp) -> Option<String> {
             some_of(hashes.iter().map(|hash| revision(hash)))
         }
         RebaseOp::Reword { hash, .. }
-        | RebaseOp::RewordInEditor(hash)
+        | RebaseOp::RewordInEditor { hash, .. }
         | RebaseOp::AmendTo(hash) => Some(revision(hash)),
         RebaseOp::DiscardFromCommit { hash, .. } => Some(format!("from {}", revision(hash))),
         RebaseOp::CreateFixup(hash) | RebaseOp::CreateAmend { hash, .. } => {

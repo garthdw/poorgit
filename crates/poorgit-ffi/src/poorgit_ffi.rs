@@ -325,7 +325,10 @@ pub enum CommitOp {
         skip_hooks: bool,
     },
     Amend,
-    InEditor,
+    InEditor {
+        message: Option<String>,
+        skip_hooks: bool,
+    },
     MergeTool,
 }
 
@@ -2457,7 +2460,10 @@ mod tests {
         let dir = repository()?;
         let (session, events) = open(dir.path())?;
         session.send(FfiCommand::Commit {
-            op: CommitOp::InEditor,
+            op: CommitOp::InEditor {
+                message: None,
+                skip_hooks: false,
+            },
         });
         let failure = wait_for(&events, |event| match event {
             FfiEvent::Committed { failure, .. } => Some(failure),

@@ -780,7 +780,10 @@ mod tests {
         )?;
         // Holds the session's repository lock until TerminalFinished arrives.
         runner.run(Effect::Core(Command::Change(Change::Commit(
-            CommitOp::InEditor,
+            CommitOp::InEditor {
+                message: None,
+                skip_hooks: false,
+            },
         ))));
         let asked = runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(5), terminal_requests.recv()).await

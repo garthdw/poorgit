@@ -1215,9 +1215,9 @@
           "type": "string"
         },
         "readFromClipboardCmd": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "default": "",
+          "description": "Prints the text on the clipboard; the platform's clipboard tool if empty.",
+          "type": "string"
         },
         "shellFunctionsFile": {
           "deprecated": true,

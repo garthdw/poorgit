@@ -19,22 +19,55 @@ pub const OPEN_LINK: &str = if cfg!(target_os = "macos") {
     "xdg-open {{link}} >/dev/null"
 };
 
+/// The commands that copy their stdin to the clipboard, and print what is on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClipboardTool {
+    copy: &'static [&'static str],
+    paste: &'static [&'static str],
+}
+
+const MACOS_CLIPBOARD_TOOL: ClipboardTool = ClipboardTool {
+    copy: &["pbcopy"],
+    paste: &["pbpaste"],
+};
+
+const WAYLAND_CLIPBOARD_TOOL: ClipboardTool = ClipboardTool {
+    copy: &["wl-copy"],
+    paste: &["wl-paste", "--no-newline"],
+};
+
 /// The clipboard tools lazygit's clipboard library tries away from macOS, in its order.
-const CLIPBOARD_TOOLS: [&[&str]; 4] = [
-    &["wl-copy"],
-    &["xclip", "-in", "-selection", "clipboard"],
-    &["xsel", "--input", "--clipboard"],
-    &["termux-clipboard-set"],
+const CLIPBOARD_TOOLS: [ClipboardTool; 4] = [
+    WAYLAND_CLIPBOARD_TOOL,
+    ClipboardTool {
+        copy: &["xclip", "-in", "-selection", "clipboard"],
+        paste: &["xclip", "-out", "-selection", "clipboard"],
+    },
+    ClipboardTool {
+        copy: &["xsel", "--input", "--clipboard"],
+        paste: &["xsel", "--output", "--clipboard"],
+    },
+    ClipboardTool {
+        copy: &["termux-clipboard-set"],
+        paste: &["termux-clipboard-get"],
+    },
 ];
 
 /// Copies `text` to the clipboard.
 pub fn copy(text: &str) -> Result<()> {
-    let (program, args) = clipboard_tool()?
-        .split_first()
-        .context("no clipboard tool")?;
+    copy_with(command_of(clipboard_tool()?.copy)?, text)
+}
+
+/// The text on the clipboard.
+pub fn paste() -> Result<String> {
+    paste_with(command_of(clipboard_tool()?.paste)?)
+}
+
+fn command_of(tool: &[&str]) -> Result<Command> {
+    let (program, args) = tool.split_first().context("no clipboard tool")?;
     let mut command = crate::command(program);
     command.args(args);
-    copy_with(command, text)
+    Ok(command)
 }
 
 /// Copies to the clipboard with `command`, which is given `input`.
@@ -61,8 +94,22 @@ pub fn copy_with(mut command: Command, input: &str) -> Result<()> {
     Ok(())
 }
 
-/// The tool, with its arguments, that copies its stdin to the clipboard.
-fn clipboard_tool() -> Result<&'static [&'static str]> {
+/// The text on the clipboard, which `command` prints.
+pub fn paste_with(mut command: Command) -> Result<String> {
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("couldn't run {command:?}"))?;
+    ensure!(
+        output.status.success(),
+        "reading the clipboard failed: {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"))
+}
+
+fn clipboard_tool() -> Result<ClipboardTool> {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
     pick_clipboard_tool(wayland, |program| crate::on_path(program).is_some()).ok_or_else(|| {
         anyhow!(
@@ -72,19 +119,16 @@ fn clipboard_tool() -> Result<&'static [&'static str]> {
     })
 }
 
-/// `pbcopy` on macOS, else the first of [`CLIPBOARD_TOOLS`] that is `installed`, Wayland's only if
+/// macOS's own, else the first of [`CLIPBOARD_TOOLS`] that is `installed`, Wayland's only if
 /// `wayland`.
-fn pick_clipboard_tool(
-    wayland: bool,
-    installed: impl Fn(&str) -> bool,
-) -> Option<&'static [&'static str]> {
+fn pick_clipboard_tool(wayland: bool, installed: impl Fn(&str) -> bool) -> Option<ClipboardTool> {
     if cfg!(target_os = "macos") {
-        return Some(&["pbcopy"]);
+        return Some(MACOS_CLIPBOARD_TOOL);
     }
     CLIPBOARD_TOOLS
         .into_iter()
-        .filter(|tool| wayland || tool[0] != "wl-copy")
-        .find(|tool| installed(tool[0]))
+        .filter(|tool| wayland || *tool != WAYLAND_CLIPBOARD_TOOL)
+        .find(|tool| (tool.copy.first()).is_some_and(|program| installed(program)))
 }
 
 #[cfg(test)]
@@ -94,21 +138,23 @@ mod tests {
 
     #[test]
     fn picks_the_clipboard_tool_as_lazygit_does() {
+        let copies_with = |wayland, installed: &dyn Fn(&str) -> bool| {
+            pick_clipboard_tool(wayland, installed).map(|tool| tool.copy)
+        };
         if cfg!(target_os = "macos") {
-            assert_eq!(pick_clipboard_tool(false, |_| false), Some(&["pbcopy"][..]));
+            assert_eq!(copies_with(false, &|_| false), Some(&["pbcopy"][..]));
             return;
         }
-        let all = |_: &str| true;
-        assert_eq!(pick_clipboard_tool(true, all), Some(&["wl-copy"][..]));
+        assert_eq!(copies_with(true, &|_| true), Some(&["wl-copy"][..]));
         assert_eq!(
-            pick_clipboard_tool(false, all),
+            copies_with(false, &|_| true),
             Some(&["xclip", "-in", "-selection", "clipboard"][..]),
             "Wayland's only under Wayland"
         );
         assert_eq!(
-            pick_clipboard_tool(false, |tool| tool == "xsel"),
+            copies_with(false, &|tool| tool == "xsel"),
             Some(&["xsel", "--input", "--clipboard"][..])
         );
-        assert_eq!(pick_clipboard_tool(false, |_| false), None);
+        assert_eq!(copies_with(false, &|_| false), None);
     }
 }

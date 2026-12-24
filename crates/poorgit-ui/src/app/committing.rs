@@ -455,12 +455,18 @@ impl App {
             return vec![self.load_message(hash, MessageFor::Reword)];
         }
         if self.config.gui.skip_reword_in_editor_warning {
-            return self.start_rebase(RebaseOp::RewordInEditor(hash));
+            return self.start_rebase(RebaseOp::RewordInEditor {
+                hash,
+                message: None,
+            });
         }
         self.confirm(
             "Reword in editor",
             "Are you sure you want to reword this commit in your editor?",
-            Confirmed::Do(Task::Rebase(RebaseOp::RewordInEditor(hash))),
+            Confirmed::Do(Task::Rebase(RebaseOp::RewordInEditor {
+                hash,
+                message: None,
+            })),
         );
         vec![]
     }
@@ -794,7 +800,10 @@ impl App {
             Commit::InEditor => {
                 // What is written in the editor can't be told apart from what was preserved.
                 self.preserved_message = (String::new(), String::new());
-                self.send_change(Change::Commit(CommitOp::InEditor))
+                self.send_change(Change::Commit(CommitOp::InEditor {
+                    message: None,
+                    skip_hooks: false,
+                }))
             }
             Commit::AmendTo(hash) => self.start_rebase(RebaseOp::AmendTo(hash)),
             Commit::Fixup(hash) => self.start_rebase(RebaseOp::CreateFixup(hash)),
@@ -1771,7 +1780,10 @@ mod tests {
         assert_eq!(
             key(&mut app, "C"),
             [Effect::Core(Command::Change(Change::Commit(
-                CommitOp::InEditor
+                CommitOp::InEditor {
+                    message: None,
+                    skip_hooks: false
+                }
             )))]
         );
     }
@@ -2796,7 +2808,10 @@ mod tests {
     #[test]
     fn changes_the_commit_asked_about_once_others_come_above_it() {
         let amend = RebaseOp::AmendTo("c1".into());
-        let reword = RebaseOp::RewordInEditor("c1".into());
+        let reword = RebaseOp::RewordInEditor {
+            hash: "c1".into(),
+            message: None,
+        };
         for (label, op) in [("A", amend), ("R", reword)] {
             let mut app = commits_panel(3);
             key(&mut app, "j");
@@ -2815,13 +2830,19 @@ mod tests {
         assert_eq!(confirm_title(&app), Some("Reword in editor"));
         assert_eq!(
             key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::RewordInEditor("c0".into()))
+            rebase_effect(RebaseOp::RewordInEditor {
+                hash: "c0".into(),
+                message: None
+            })
         );
         key(&mut app, "j");
         key(&mut app, "R");
         assert_eq!(
             key(&mut app, "<enter>"),
-            rebase_effect(RebaseOp::RewordInEditor("c1".into()))
+            rebase_effect(RebaseOp::RewordInEditor {
+                hash: "c1".into(),
+                message: None
+            })
         );
     }
 

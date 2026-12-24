@@ -25,6 +25,8 @@ pub struct Os {
     pub open_link: String,
     /// Copies `{{text}}` to the clipboard; the platform's clipboard tool if empty.
     pub copy_to_clipboard_cmd: String,
+    /// Prints the text on the clipboard; the platform's clipboard tool if empty.
+    pub read_from_clipboard_cmd: String,
 }
 
 /// A command to run in the user's shell.
@@ -89,6 +91,15 @@ impl Os {
         }
         let command = resolve(&self.copy_to_clipboard_cmd, &[("text", &quote(text))]);
         desktop::copy_with(shell_command(&command), "")
+    }
+
+    /// The text on the clipboard, as lazygit's `PasteFromClipboard`, which only runs the command
+    /// configured where there is one to copy with too.
+    pub fn read_clipboard(&self) -> anyhow::Result<String> {
+        if self.read_from_clipboard_cmd.is_empty() {
+            return desktop::paste();
+        }
+        desktop::paste_with(shell_command(&self.read_from_clipboard_cmd))
     }
 }
 
@@ -377,6 +388,18 @@ mod tests {
         };
         os.copy_to_clipboard("a \"patch\" of $HOME\n")?;
         assert_eq!(std::fs::read_to_string(copied)?, "a \"patch\" of $HOME\n");
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_clipboard_with_the_configured_command() -> anyhow::Result<()> {
+        let os = |command: &str| Os {
+            read_from_clipboard_cmd: command.into(),
+            ..Os::default()
+        };
+        assert_eq!(os("printf 'one\\r\\ntwo'").read_clipboard()?, "one\ntwo");
+        let error = os("echo gone >&2; false").read_clipboard().unwrap_err();
+        assert!(error.to_string().ends_with("gone"), "{error}");
         Ok(())
     }
 }
