@@ -76,6 +76,25 @@ To list all the commits again, press `<esc>`. The selected commit stays selected
 
 You can still drop, reword or copy the commits listed. To squash, fix up or move one, which depends on the commits next to it, poorgit asks you to stop filtering first.
 
+## Find the commit that broke something
+
+`git bisect` finds the commit that brought a bug by having you test a few of those in between.
+
+1. Select a commit that has the bug, press `b`, and choose **Mark as bad**.
+2. Select an older commit that doesn't have it, press `b`, and choose **Mark as good**. git checks out a commit halfway between the two, and poorgit selects it.
+3. Test it, press `b`, and mark it as good or bad. If you can't tell, such as when it doesn't build, choose **Skip**.
+4. Repeat until poorgit shows the commit that brought the bug, and offers to reset. That ends the bisect and checks out what you had before.
+
+You can also press `b` on a branch, a tag, a commit of a branch or an entry of the reflog to mark the first two.
+
+While you bisect, the commits panel marks each commit that you told git about, and the one to test as `current`. A `?` marks those that could still be the one. The others are ruled out.
+
+To look for something other than a bug, such as when a test became slow, start with **Choose bisect terms** and name the two kinds of commit yourself.
+
+If git can't check out the next commit because of your changes, commit or stash them. Then press `b` and choose **Check out current commit**.
+
+To stop early, press `<esc>` in the commits panel, or choose **Reset bisect**.
+
 ## Check out a commit
 
 Press `<space>` on a commit to check it out, or a branch that points at it. Press `n` to create a branch from it.

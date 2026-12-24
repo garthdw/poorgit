@@ -4,6 +4,7 @@
 mod agents;
 pub mod amended;
 mod background_fetch;
+mod bisect;
 mod branches;
 mod change_names;
 pub mod choices;
@@ -39,6 +40,7 @@ mod workflow;
 #[cfg(feature = "agents")]
 pub use agents::Agents;
 pub use background_fetch::FetchTimes;
+pub use bisect::BisectOp;
 pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
 };
@@ -75,8 +77,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::{
-    Branch, Commit, File, Head, LogFilter, LogOptions, Operation, ReflogEntry, Refs, Remote, Repo,
-    Stop, Submodule, Tag, Worktree,
+    Bisect, Branch, Commit, File, Head, LogFilter, LogOptions, Operation, ReflogEntry, Refs,
+    Remote, Repo, Stop, Submodule, Tag, Worktree,
 };
 use poorgit_graph::Graph;
 
@@ -93,7 +95,7 @@ pub struct Snapshot {
     pub head: Head,
     pub files: Vec<File>,
     pub commits: GraphedCommits,
-    /// The most commits a refresh reads, or `None` once it reads them all.
+    /// The most commits that were read, or `None` for all of them.
     pub commit_limit: Option<usize>,
     pub branches: Vec<Branch>,
     pub remotes: Vec<Remote>,
@@ -116,6 +118,8 @@ pub struct Snapshot {
     pub rebased_branch: Option<String>,
     /// The subject of a merge aborted in the rebase under way, which goes on without it.
     pub aborted_merge: Option<String>,
+    /// The bisect under way. The commits are then those it looks through, rather than `HEAD`'s.
+    pub bisect: Option<Bisect>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
 }
@@ -183,21 +187,27 @@ pub fn todo_count(commits: &[Commit]) -> usize {
         .unwrap_or(commits.len())
 }
 
-fn log_options<'a>(git: &config::Git, filter: Option<&'a LogFilter>) -> LogOptions<'a> {
+fn log_options<'a>(
+    git: &config::Git,
+    filter: Option<&'a LogFilter>,
+    from: Option<&'a str>,
+) -> LogOptions<'a> {
     LogOptions {
         order: git.log.order.flag(),
         whole_graph: git.log.show_whole_graph,
         filter,
+        from,
     }
 }
 
 /// Reads the todos of what is under way, then the first `limit` commits that `filter` leaves, or
-/// all of them without one.
+/// all of them without one: of the log `from` a branch or commit, or `HEAD`'s.
 fn read_log(
     repo: &Repo,
     refs: &Refs,
     git: &config::Git,
     filter: Option<&LogFilter>,
+    from: Option<&str>,
     limit: Option<usize>,
 ) -> Result<Vec<Commit>> {
     let mut commits = Vec::new();
@@ -208,7 +218,7 @@ fn read_log(
     }
     commits.extend(repo.log(
         refs,
-        log_options(git, filter),
+        log_options(git, filter, from),
         limit.unwrap_or(usize::MAX),
         &git.main_branches,
     )?);
@@ -223,11 +233,17 @@ fn read_filtered_commits(
     filter: &LogFilter,
     limit: Option<usize>,
 ) -> Result<GraphedCommits> {
-    let commits = read_log(repo, &repo.refs()?, git, Some(filter), limit)?;
+    let refs = repo.refs()?;
+    let bisect = repo.bisect(&refs)?;
+    let from = bisect
+        .as_ref()
+        .and_then(|bisect| bisect.log_from.as_deref());
+    let commits = read_log(repo, &refs, git, Some(filter), from, limit)?;
     Ok(GraphedCommits::without_graph(commits))
 }
 
-/// Reads what a refresh shows, the first `commit_limit` commits, or all of them without one.
+/// Reads what a refresh shows, the first `commit_limit` commits, or all of them without one. While
+/// bisecting, as many more as it takes to have the commit to look at.
 pub fn read_snapshot(
     repo: &Mutex<Repo>,
     git: &config::Git,
@@ -247,7 +263,17 @@ pub fn read_snapshot(
             Ok(files)
         });
         let refs = repo.refs()?;
-        let commits = read_log(&repo, &refs, git, None, commit_limit)?;
+        let bisect = repo.bisect(&refs)?;
+        let from = bisect
+            .as_ref()
+            .and_then(|bisect| bisect.log_from.as_deref());
+        let look_at = bisect.as_ref().and_then(Bisect::commit_to_look_at);
+        let above = match (from.zip(look_at), commit_limit) {
+            (Some((from, commit)), Some(_)) => repo.commits_above(&refs, from, commit)?,
+            _ => 0,
+        };
+        let commit_limit = commit_limit.map(|limit| limit + above);
+        let commits = read_log(&repo, &refs, git, None, from, commit_limit)?;
         let stop = repo.stop();
         let snapshot = Snapshot {
             head: refs.head().clone(),
@@ -265,6 +291,7 @@ pub fn read_snapshot(
             stop,
             rebased_branch: repo.rebased_branch(),
             aborted_merge: repo.aborted_merge()?,
+            bisect,
             worktrees: repo.worktrees()?,
             submodules: repo.submodules()?,
         };

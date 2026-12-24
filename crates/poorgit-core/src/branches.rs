@@ -314,7 +314,7 @@ pub fn read_commits(
     let refs = repo.refs()?;
     let read = |reference, hidden| {
         let limit = limit.unwrap_or(usize::MAX);
-        let options = log_options(git, of.filter.as_ref());
+        let options = log_options(git, of.filter.as_ref(), None);
         let commits =
             repo.ref_commits(&refs, reference, hidden, options, limit, &git.main_branches)?;
         anyhow::Ok(match of.filter {

@@ -60,6 +60,7 @@ pub fn empty_snapshot(files: Vec<File>) -> Snapshot {
         stop: None,
         rebased_branch: None,
         aborted_merge: None,
+        bisect: None,
         worktrees: Vec::new(),
         submodules: Vec::new(),
         commits: GraphedCommits::default(),

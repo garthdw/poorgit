@@ -1,3 +1,4 @@
+mod bisecting;
 mod branching;
 mod changes;
 mod committing;
@@ -30,8 +31,8 @@ use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Branch, Commit as GitCommit, Head, LineCounts, Operation, ReflogEntry, Remote, RemoteBranch,
-    StashKind, Stop, Submodule, Tag, Worktree,
+    Bisect, Branch, Commit as GitCommit, Head, LineCounts, Operation, ReflogEntry, Remote,
+    RemoteBranch, StashKind, Stop, Submodule, Tag, Worktree,
 };
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request::ReviewRequest;
@@ -243,6 +244,7 @@ pub enum Action {
     OpenCommitInBrowser,
     /// How the commits are listed.
     LogOptions,
+    BisectOptions,
     Fetch,
     Pull,
     Push,
@@ -493,6 +495,7 @@ impl Action {
             Action::OpenPullRequestAtLine => "Open pull request at selected line",
             Action::OpenCommitInBrowser => "Open commit in browser",
             Action::LogOptions => "View log options",
+            Action::BisectOptions => "View bisect options",
             Action::Fetch | Action::FetchRemote => "Fetch",
             Action::Pull => "Pull",
             Action::Push => "Push",
@@ -1006,6 +1009,9 @@ pub struct App {
     /// Where it has stopped.
     stop: Option<Stop>,
     pub rebased_branch: Option<String>,
+    pub bisect: Option<Bisect>,
+    /// The commit of the bisect that was last selected for the user to look at.
+    bisect_looked_at: Option<String>,
     /// The subject of a merge aborted in the rebase under way, which goes on without it.
     aborted_merge: Option<String>,
     /// The conflicts of the selected file, which the main pane shows in place of its diff.
@@ -1140,6 +1146,8 @@ impl App {
             operation: None,
             stop: None,
             rebased_branch: None,
+            bisect: None,
+            bisect_looked_at: None,
             aborted_merge: None,
             merge: None,
             unmarked: None,
@@ -1529,6 +1537,7 @@ impl App {
                 Ok(counts) => self.line_counts.counted(&diff, counts),
                 Err(error) => self.notice = Some(error),
             },
+            Message::Core(Event::Bisected { op, result }) => return self.bisected(&op, result),
             Message::Core(Event::Rebased { op, result }) => return self.rebased(op, result),
             Message::Core(Event::MarkedBaseChecked { hash, in_branch }) => match in_branch {
                 Ok(true) => {}
@@ -1633,6 +1642,7 @@ impl App {
         rebuild_tree(&mut self.files, &mut self.files_list, |files| {
             files.refresh(snapshot.files);
         });
+        self.bisect_refreshed(snapshot.bisect);
         let mut effects = self.show_selected_diff();
         let height = self.panel_height(Panel::Files);
         self.files_list.clamp(self.files.rows().len(), height);
@@ -1960,6 +1970,7 @@ impl App {
             Action::CopyCommitMenu => self.open_copy_commit_menu(),
             Action::OpenCommitInBrowser => return self.open_commit_in_browser(),
             Action::LogOptions => self.open_log_menu(),
+            Action::BisectOptions => return self.open_bisect_menu(),
             Action::CopyFileMenu => self.open_copy_file_menu(),
             Action::CopyDiffLines => return self.copy_diff_lines(),
             Action::SetAsUpstream => self.confirm_setting_upstream(),
@@ -2361,6 +2372,8 @@ pub enum Mode {
     Copied,
     /// git stopped partway through it.
     Stopped(Operation),
+    /// Git looks for the commit that brought a change.
+    Bisecting,
 }
 
 /// The commits copied to paste onto the checked-out branch, as lazygit's cherry-picking mode.

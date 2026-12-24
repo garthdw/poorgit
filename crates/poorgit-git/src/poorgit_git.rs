@@ -14,6 +14,7 @@ use gix::status::plumbing::index_as_worktree::{Change, Conflict as StageConflict
 /// Paths are bytes, as git has them, so a path that isn't UTF-8 can still be staged.
 pub use gix::bstr;
 
+mod bisect;
 pub mod command_log;
 mod commit_files;
 mod conflicts;
@@ -201,6 +202,7 @@ pub mod test_support {
     }
 }
 
+pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit};
 pub use conflicts::{
     Conflict, MARKER_SIZE, MergeStrategy, Resolution, find_conflicts, has_conflict_markers,
 };
@@ -3864,6 +3866,7 @@ mod tests {
                 order: None,
                 whole_graph,
                 filter: Some(filter),
+                from: None,
             }
         }
         let log = |filter: &LogFilter, whole_graph, limit| {
@@ -3939,6 +3942,7 @@ mod tests {
                 order,
                 whole_graph,
                 filter: None,
+                from: None,
             };
             let commits = repo.log(&repo.refs()?, options, limit, &main_branches())?;
             let listed = commits.into_iter().map(|commit| {

@@ -48,6 +48,7 @@ impl Lane {
             | Change::MergeFile { .. }
             | Change::ResolveConflict { .. }
             | Change::Stash { .. }
+            | Change::Bisect(_)
             | Change::Commit(_) => Self::Local,
             Change::Branch(op) => match op {
                 BranchOp::Checkout(_) | BranchOp::ForceCheckout(_) | BranchOp::CheckoutPrevious => {
@@ -140,6 +141,7 @@ impl Branches {
                 step: undo::Step::Checkout(to),
                 ..
             } => Self::only([to]),
+            Change::Bisect(_) => Self::Any,
             Change::Rebase {
                 op: RebaseOp::MoveCommits { name, .. },
                 ..
@@ -187,6 +189,7 @@ impl Touched {
             | Change::WriteFile { .. }
             | Change::MergeFile { .. }
             | Change::ResolveConflict { .. }
+            | Change::Bisect(_)
             // Even one that only drops an entry: applying it may be what failed.
             | Change::Stash { .. } => working_tree(),
             Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {

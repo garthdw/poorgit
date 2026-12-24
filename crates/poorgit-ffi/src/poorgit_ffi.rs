@@ -1873,6 +1873,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::HookFinished { .. }
         | Event::Synced { .. }
         | Event::StashDone { .. }
+        | Event::Bisected { .. }
         | Event::TagDone { .. }
         | Event::RemoteDone { .. }
         | Event::Undone { .. }
@@ -2669,6 +2670,7 @@ mod tests {
             operation: None,
             rebased_branch: None,
             aborted_merge: None,
+            bisect: None,
             stop: None,
             worktrees: Vec::new(),
             submodules: Vec::new(),

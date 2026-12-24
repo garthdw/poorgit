@@ -176,10 +176,7 @@ fn unique_name(path: &Path, paths: &[PathBuf]) -> String {
 /// The branch a rebase or bisect under way in the worktree of `git_dir` left, as lazygit's
 /// `rebasedBranch` and `bisectedBranch` read it.
 fn busy_branch(git_dir: &Path) -> Option<String> {
-    rebased_branch_in(git_dir).or_else(|| {
-        let start = std::fs::read_to_string(git_dir.join("BISECT_START")).ok()?;
-        Some(start.trim().to_owned())
-    })
+    rebased_branch_in(git_dir).or_else(|| crate::bisect::start_in(git_dir))
 }
 
 #[cfg(test)]

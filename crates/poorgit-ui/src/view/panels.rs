@@ -383,6 +383,12 @@ fn status_line(app: &App) -> Line<'static> {
             Style::new().fg(app.theme.palette.yellow),
         ));
     }
+    if app.bisect.is_some() {
+        spans.push(Span::styled(
+            "(bisecting) ",
+            Style::new().fg(app.theme.palette.green),
+        ));
+    }
     spans.extend([
         Span::raw(format!("{} → ", app.repo_name)),
         Span::styled(head, Style::new().fg(app.theme.palette.green)),
@@ -401,6 +407,7 @@ pub fn commit_lines(app: &App, panel: Panel, height: usize) -> Vec<Line<'static>
             commits::LineOptions {
                 marked_base: None,
                 local_from: branch_commits.local_from,
+                bisect: None,
                 ..app.commit_line_options()
             },
         ),

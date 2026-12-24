@@ -273,9 +273,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "viewBisectOptions": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu that starts a bisect, marks commits and ends it."
         },
         "viewResetOptions": {
           "$ref": "#/$defs/Keybinding",

@@ -385,10 +385,9 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
     }
     let keys = &app.config.keybinding;
     let palette = app.theme.palette;
-    let pastes = !app.main_focused
-        && !app.command_log.focused
-        && app.view(app.focused) == View::Commits
-        && !app.copied.shown().is_empty();
+    let in_commits =
+        !app.main_focused && !app.command_log.focused && app.view(app.focused) == View::Commits;
+    let pastes = in_commits && !app.copied.shown().is_empty();
     [
         app.patch.is_some().then_some((
             "View custom patch options",
@@ -403,6 +402,11 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
                 palette.yellow,
             )
         }),
+        (in_commits && app.bisect.is_some()).then_some((
+            "View bisect options",
+            &keys.commits.view_bisect_options,
+            palette.green,
+        )),
         pastes.then_some((
             "Paste (cherry-pick)",
             &keys.commits.paste_commits,
@@ -817,6 +821,7 @@ fn mode_status(app: &App) -> Option<Line<'static>> {
         (Mode::Copied, 1) => ("1 commit copied".to_owned(), cyan),
         (Mode::Copied, copied) => (format!("{copied} commits copied"), cyan),
         (Mode::Stopped(operation), _) => (wording::operation_status(operation).to_owned(), yellow),
+        (Mode::Bisecting, _) => ("Bisecting".to_owned(), Style::new().fg(palette.green)),
     };
     Some(Line::from(vec![
         Span::styled(format!("{status} "), style),

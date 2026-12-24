@@ -3,6 +3,7 @@
 
 use poorgit_git::{Reset, TodoTarget, short_hash, short_ref_name, undo};
 
+use crate::bisect::BisectOp;
 use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
 use crate::protocol::Change;
@@ -78,6 +79,12 @@ impl Change {
                 StashOp::Rename { message, .. } => quoted(message).map(|to| format!("to {to}")),
                 // The panel doesn't show the hash that says which.
                 StashOp::Apply(_) | StashOp::Pop(_) | StashOp::Drop(_) => None,
+            },
+            Self::Bisect(op) => match op {
+                BisectOp::Start { revision: to, .. }
+                | BisectOp::Mark { revision: to, .. }
+                | BisectOp::Skip(to) => Some(revision(to)),
+                BisectOp::StartWithTerms(_) | BisectOp::Reset => None,
             },
             Self::Tag(TagOp::Create { name, .. } | TagOp::Delete(name)) => Some(name.clone()),
             Self::Remote(
