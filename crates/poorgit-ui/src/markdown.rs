@@ -119,6 +119,19 @@ pub fn title_rows(title: &str, width: usize, theme: &Theme) -> Vec<TextRow> {
     text.rows(width)
 }
 
+/// The text of `spans` in rows of at most `width` columns.
+pub fn span_rows(spans: &[Span], width: usize) -> Vec<TextRow> {
+    let mut text = Text::default();
+    for span in spans {
+        let format = Format {
+            style: span.style,
+            ..Format::default()
+        };
+        text.push(&span.content, format);
+    }
+    text.rows(width)
+}
+
 #[derive(Debug, Clone, Default)]
 struct Format {
     style: Style,
