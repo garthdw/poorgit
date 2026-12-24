@@ -136,9 +136,14 @@ impl<'repo> Commits<'repo> {
         })
     }
 
+    /// Whether commit `hash` is `HEAD`, which can be amended without a rebase.
+    pub(crate) fn is_head(&self, hash: &str) -> Result<bool> {
+        Ok(self.repo.head_hash()? == hash)
+    }
+
     /// Where a rebase stops at commit `hash`, unless it is `HEAD`, which needs none.
     pub(crate) fn stop_below_head(&mut self, hash: &str) -> Result<Option<RebaseStop>> {
-        (self.repo.head_hash()? != hash)
+        (!self.is_head(hash)?)
             .then(|| self.stop_at(hash))
             .transpose()
     }
@@ -152,7 +157,7 @@ impl<'repo> Commits<'repo> {
     /// Where a rebase stops at each of `hashes`, oldest first, unless that is `HEAD` alone.
     pub(crate) fn stop_at_each(&mut self, hashes: &[String]) -> Result<Option<RebaseStop>> {
         if let [hash] = hashes
-            && self.repo.head_hash()? == *hash
+            && self.is_head(hash)?
         {
             return Ok(None);
         }

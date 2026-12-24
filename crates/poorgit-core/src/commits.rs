@@ -1,4 +1,4 @@
-//! Commits, amends, rewords in an editor and `git mergetool`.
+//! Commits, amends and `git mergetool`.
 
 use anyhow::Result;
 use poorgit_config as config;
@@ -6,7 +6,7 @@ use poorgit_git::{GitCommand, Repo};
 
 use crate::rebase::signs_in_terminal;
 
-/// A commit, amend, reword in an editor or merge tool invocation.
+/// A commit, amend or merge tool invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitOp {
     /// Commits the index with `summary` and `description`.
@@ -15,12 +15,11 @@ pub enum CommitOp {
         description: String,
         skip_hooks: bool,
     },
-    /// Adds the index to `HEAD`.
+    /// Adds the index to `HEAD`, whichever commit it is by then. `RebaseOp::AmendTo` is for one
+    /// chosen among the commits.
     Amend,
     /// Commits the index with a message written in git's editor.
     InEditor,
-    /// Rewords `HEAD` in git's editor.
-    RewordHeadInEditor,
     /// Runs `git mergetool` in the terminal.
     MergeTool,
 }
@@ -53,7 +52,6 @@ pub fn commit_command(repo: &Repo, git: &config::Git, op: &CommitOp) -> Result<(
         ),
         CommitOp::Amend => (repo.amend_command(), signs()?),
         CommitOp::InEditor => (repo.commit_in_editor_command(), true),
-        CommitOp::RewordHeadInEditor => (repo.reword_head_in_editor_command(), true),
         CommitOp::MergeTool => (repo.mergetool_command(), true),
     })
 }

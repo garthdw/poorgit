@@ -7034,21 +7034,14 @@ impl App {
             return vec![self.load_message(hash, MessageFor::Reword)];
         }
         if self.config.gui.skip_reword_in_editor_warning {
-            return self.reword_in_editor(hash);
+            return self.start_rebase(RebaseOp::RewordInEditor(hash));
         }
         self.confirm(
             "Reword in editor",
             "Are you sure you want to reword this commit in your editor?",
-            Confirmed::RewordInEditor(hash),
+            Confirmed::Rebase(RebaseOp::RewordInEditor(hash)),
         );
         vec![]
-    }
-
-    fn reword_in_editor(&mut self, hash: String) -> Vec<Effect> {
-        if self.head_commit().as_ref() == Some(&hash) {
-            return self.send_change(Change::Commit(CommitOp::RewordHeadInEditor));
-        }
-        self.start_rebase(RebaseOp::RewordInEditor(hash))
     }
 
     /// Moves the selected commits past the one below or above them, as lazygit's `moveDown` and
@@ -8024,12 +8017,7 @@ impl App {
                 self.preserved_message = (String::new(), String::new());
                 self.send_change(Change::Commit(CommitOp::InEditor))
             }
-            Commit::AmendTo(hash) => {
-                if self.head_commit().as_ref() == Some(&hash) {
-                    return self.start_commit(Commit::Amend);
-                }
-                self.start_rebase(RebaseOp::AmendTo(hash))
-            }
+            Commit::AmendTo(hash) => self.start_rebase(RebaseOp::AmendTo(hash)),
             Commit::Fixup(hash) => self.start_rebase(RebaseOp::CreateFixup(hash)),
             Commit::AmendOf(hash) => {
                 vec![self.load_message(hash, MessageFor::Amend { with_changes: true })]
@@ -8476,7 +8464,6 @@ impl App {
             })),
             Confirmed::Stash { op, accepted } => self.change_stash_losing(op, accepted),
             Confirmed::Rebase(op) => self.start_rebase(op),
-            Confirmed::RewordInEditor(hash) => self.reword_in_editor(hash),
             Confirmed::ContinueAfterConflicts(operation) => {
                 vec![Effect::Core(Command::FindUnstaged(operation))]
             }
@@ -23927,9 +23914,7 @@ diff --git a/file1 b/file1
         assert_eq!(confirm_title(&app), Some("Reword in editor"));
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Core(Command::Change(Change::Commit(
-                CommitOp::RewordHeadInEditor
-            )))]
+            rebase_effect(RebaseOp::RewordInEditor("c0".into()))
         );
         key(&mut app, "j");
         key(&mut app, "R");
@@ -24432,10 +24417,8 @@ diff --git a/file1 b/file1
         key(&mut app, "A");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Core(Command::Change(Change::Commit(
-                CommitOp::Amend
-            )))],
-            "head, by amending"
+            rebase_effect(RebaseOp::AmendTo("c0".into())),
+            "head, which the core amends in place"
         );
     }
 

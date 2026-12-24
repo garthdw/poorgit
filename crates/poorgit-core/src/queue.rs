@@ -210,10 +210,9 @@ impl Touched {
                 | SyncOp::DeleteRemoteBranches(_) => Self::default(),
             },
             Change::Commit(op) => match op {
-                CommitOp::Commit { .. }
-                | CommitOp::Amend
-                | CommitOp::InEditor
-                | CommitOp::RewordHeadInEditor => checked_out_branch(),
+                CommitOp::Commit { .. } | CommitOp::Amend | CommitOp::InEditor => {
+                    checked_out_branch()
+                }
                 CommitOp::MergeTool => working_tree(),
             },
             Change::Discard { op, .. } => match op {
