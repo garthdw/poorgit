@@ -10,9 +10,8 @@ use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewReq
 
 use super::branching::open_commits;
 use super::committing::without_merge_prompt;
-use super::{
-    App, DELETING, ELSEWHERE, Effect, FilesTab, Going, OpenOn, Opening, SENDING_COMMENT, agent_item,
-};
+use super::panes::{ELSEWHERE, agent_item};
+use super::{App, DELETING, Effect, FilesTab, Going, OpenOn, Opening, SENDING_COMMENT};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};
 use crate::list::List;
