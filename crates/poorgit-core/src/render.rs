@@ -42,7 +42,7 @@ pub enum Source {
         parent: Option<String>,
     },
     /// The commits from `first` to `last`, as one diff from `first`'s first parent, or nothing
-    /// for a root commit.
+    /// for a root commit. A pull request or branch is one too, from its merge base as `parent`.
     CommitRange {
         first: String,
         parent: Option<String>,
