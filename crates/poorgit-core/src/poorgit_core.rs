@@ -11,6 +11,7 @@ mod commits;
 mod conflict_picker;
 mod files;
 mod files_to_open;
+mod protocol;
 #[cfg(feature = "pull-requests")]
 pub mod pull_requests;
 mod queue;
@@ -23,11 +24,13 @@ mod review;
 pub mod reviews;
 pub mod rules;
 mod session;
+mod settings;
 mod shown_diff;
 mod staging;
 mod stash;
 mod sync;
 pub mod wording;
+mod workflow;
 
 #[cfg(feature = "agents")]
 pub use agents::{Agents, CommentOn};
@@ -41,6 +44,7 @@ pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
 pub use files_to_open::{FileVersion, OfDiff, edit_command, paths_to_open};
 pub use poorgit_filetree::{FileTree, Layout, Node, Options as TreeOptions};
 pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
+pub use protocol::{Cancelled, Change, Command, Event};
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use queue::{SentChange, Unfinished};
@@ -51,9 +55,8 @@ pub use render::{CountedDiff, CountedLines, DiffRequest, FileLineCounts, Source}
 #[cfg(feature = "reviews")]
 pub use review::Review;
 pub use rules::CommitRules;
-pub use session::{
-    Cancelled, Capabilities, Change, Command, Event, FetchTimes, Session, Settings, load_config,
-};
+pub use session::{FetchTimes, Session};
+pub use settings::{Capabilities, Settings, load_config};
 pub use shown_diff::{ShownDiff, diff_lines};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 pub use stash::{StashOp, stash_label};

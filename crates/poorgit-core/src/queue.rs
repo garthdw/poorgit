@@ -8,7 +8,7 @@ use poorgit_git::{Reset, Stopper, undo};
 
 use crate::branches::{BranchOp, Checkout};
 use crate::commits::CommitOp;
-use crate::session::{Cancelled, Change};
+use crate::protocol::{Cancelled, Change};
 use crate::staging::DiscardOp;
 use crate::sync::SyncOp;
 
