@@ -403,6 +403,7 @@ mod tests {
             tags: Vec::new(),
             status: CommitStatus::Pushed,
             action: None,
+            off_head: false,
         }
     }
 

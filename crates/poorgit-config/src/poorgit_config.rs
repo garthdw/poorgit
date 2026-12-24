@@ -410,6 +410,7 @@ pub struct Git {
     pub fetch_all: bool,
     /// Which local branches a fetch brings to their upstreams where they are only behind.
     pub auto_forward_branches: AutoForwardBranches,
+    pub log: Log,
     /// Whether to commit in the background even when git signs commits, which needs the
     /// terminal for a passphrase otherwise.
     pub override_gpg: bool,
@@ -424,6 +425,39 @@ pub enum AutoForwardBranches {
     #[default]
     OnlyMainBranches,
     AllBranches,
+}
+
+/// lazygit's `git.log`: how the commits panel lists commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Log {
+    pub order: LogOrder,
+    /// Whether to list the commits of every branch rather than those of the checked-out one.
+    pub show_whole_graph: bool,
+}
+
+/// The orders of `git log`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum LogOrder {
+    /// The newest first. Any other takes reading the whole history.
+    #[default]
+    Default,
+    TopoOrder,
+    DateOrder,
+    AuthorDateOrder,
+}
+
+impl LogOrder {
+    /// The flag of `git log` for it.
+    pub fn flag(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::TopoOrder => Some("--topo-order"),
+            Self::DateOrder => Some("--date-order"),
+            Self::AuthorDateOrder => Some("--author-date-order"),
+        }
+    }
 }
 
 /// lazygit's `git.merging`.
@@ -462,6 +496,7 @@ impl Default for Git {
             auto_stage_resolved_conflicts: true,
             fetch_all: true,
             auto_forward_branches: AutoForwardBranches::default(),
+            log: Log::default(),
             override_gpg: false,
             merging: Merging::default(),
         }

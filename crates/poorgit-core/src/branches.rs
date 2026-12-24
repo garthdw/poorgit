@@ -312,7 +312,8 @@ pub fn read_commits(
     let refs = repo.refs()?;
     let read = |reference, hidden| {
         let limit = limit.unwrap_or(usize::MAX);
-        repo.ref_commits(&refs, reference, hidden, limit, &git.main_branches)
+        let order = git.log.order.flag();
+        repo.ref_commits(&refs, reference, hidden, order, limit, &git.main_branches)
     };
     Ok(match &of.diverged_from {
         None => read(&of.reference, None)?.into(),

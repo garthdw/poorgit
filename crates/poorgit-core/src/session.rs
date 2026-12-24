@@ -402,6 +402,10 @@ impl Session {
                 git.diff_context_size = context;
                 git.ignore_whitespace_in_diff_view = ignore_whitespace;
             }
+            Command::SetLog(log) => {
+                Arc::make_mut(&mut lock(&self.shared.git)).log = log;
+                self.shared.refresh();
+            }
             Command::TerminalFinished(result) => answer(&self.terminal_answer, result),
             Command::LoadCommitMessage { id, hash } => self.shared.run(move |_, repo| {
                 let result = repo.commit_message(&hash).map_err(error_text);
@@ -1287,6 +1291,29 @@ mod tests {
         session.send(Command::Refresh);
         let still_all = refreshed(&mut events).await?;
         assert_eq!(still_all.commits.commits.len(), COMMIT_LIMIT + 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lists_the_commits_of_every_branch_once_asked() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        git(dir.path(), &["checkout", "-q", "--orphan", "other"])?;
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "other"],
+        )?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        session.send(Command::Refresh);
+        assert_eq!(refreshed(&mut events).await?.commits.commits.len(), 1);
+
+        session.send(Command::SetLog(config::Log {
+            show_whole_graph: true,
+            ..config::Log::default()
+        }));
+        let whole = refreshed(&mut events).await?.commits.commits;
+        let off_head: Vec<bool> = whole.iter().map(|commit| commit.off_head).collect();
+        assert_eq!(off_head.len(), 2);
+        assert!(off_head.contains(&true) && off_head.contains(&false));
         Ok(())
     }
 

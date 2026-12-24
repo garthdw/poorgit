@@ -587,9 +587,7 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "log": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Log"
         },
         "mainBranches": {
           "default": [
@@ -1044,6 +1042,44 @@
         }
       },
       "type": "object"
+    },
+    "Log": {
+      "additionalProperties": false,
+      "description": "lazygit's `git.log`: how the commits panel lists commits.",
+      "properties": {
+        "order": {
+          "$ref": "#/$defs/LogOrder"
+        },
+        "showGraph": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "showWholeGraph": {
+          "default": false,
+          "description": "Whether to list the commits of every branch rather than those of the checked-out one.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LogOrder": {
+      "description": "The orders of `git log`.",
+      "oneOf": [
+        {
+          "enum": [
+            "topo-order",
+            "date-order",
+            "author-date-order"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "default",
+          "description": "The newest first. Any other takes reading the whole history.",
+          "type": "string"
+        }
+      ]
     },
     "MainKeys": {
       "additionalProperties": false,

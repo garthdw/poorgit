@@ -71,8 +71,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::{
-    Branch, Commit, File, Head, Operation, ReflogEntry, Remote, Repo, Stop, Submodule, Tag,
-    Worktree,
+    Branch, Commit, File, Head, LogOptions, Operation, ReflogEntry, Remote, Repo, Stop, Submodule,
+    Tag, Worktree,
 };
 use poorgit_graph::Graph;
 
@@ -194,8 +194,12 @@ pub fn read_snapshot(
         let refs = repo.refs()?;
         let mut commits = repo.sequencer_commits()?;
         commits.extend(repo.rebasing_commits()?);
-        commits.extend(repo.commits(
+        commits.extend(repo.log(
             &refs,
+            LogOptions {
+                order: git.log.order.flag(),
+                whole_graph: git.log.show_whole_graph,
+            },
             commit_limit.unwrap_or(usize::MAX),
             &git.main_branches,
         )?);

@@ -282,11 +282,15 @@ impl PullRequests {
                 .iter()
                 .take(index + 1)
                 .rev()
-                .filter(|commit| commit.status != CommitStatus::Merged)
+                .filter(|commit| commit.status != CommitStatus::Merged && !commit.off_head)
                 .find_map(|commit| heads.get(commit.hash.as_str()).copied())
                 .unwrap_or(listed)
         };
+        // Another branch's, listed in the whole graph, are of none of these.
         let shown = commits.get(range.clone())?;
+        if shown.iter().any(|commit| commit.off_head) {
+            return None;
+        }
         let branch = branch_at(*range.start());
         let base = shown.last()?.parents.first().filter(|parent| {
             commits
@@ -533,6 +537,27 @@ mod tests {
         );
         assert_eq!(range(&commits, None).as_deref(), Some("BASE..newest"));
         assert_eq!(range(&[], None), None);
+    }
+
+    #[test]
+    fn leaves_out_the_other_branches_of_the_whole_graph() {
+        let commits = [
+            commit("own", Some("base"), CommitStatus::Pushed),
+            Commit {
+                off_head: true,
+                ..commit("other", Some("base"), CommitStatus::Pushed)
+            },
+            commit("base", None, CommitStatus::Pushed),
+        ];
+        let branches = [branch("topic", "own"), branch("elsewhere", "other")];
+        let pull_requests = PullRequests(
+            ["topic", "elsewhere"]
+                .map(|branch| (branch.to_owned(), pull_request(branch)))
+                .into(),
+        );
+        let diff = |index| pull_requests.diff(&commits, index..=index, "topic", &branches);
+        assert_eq!(diff(2).map(|diff| diff.branch), Some("topic"));
+        assert!(diff(1).is_none());
     }
 
     /// lazygit's `TestPullRequestDiff`.

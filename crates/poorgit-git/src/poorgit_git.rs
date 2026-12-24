@@ -90,6 +90,7 @@ pub mod test_support {
             tags: Vec::new(),
             status: CommitStatus::Unpushed,
             action: None,
+            off_head: false,
         }
     }
 
@@ -173,9 +174,9 @@ pub use conflicts::{
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
 pub use fixup_base::FixupBase;
 pub use history::{
-    Branch, Commit, CommitChanges, CommitStatus, LineCounts, MainComparison, ReflogEntry, Refs,
-    Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus, amended_versions,
-    short_ref_name, stack_branch_heads, update_ref_branches,
+    Branch, Commit, CommitChanges, CommitStatus, LineCounts, LogOptions, MainComparison,
+    ReflogEntry, Refs, Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus,
+    amended_versions, short_ref_name, stack_branch_heads, update_ref_branches,
 };
 pub use lock_errors::LockRecovery;
 pub use merge::{FastForwardPreference, MergeVariant};
@@ -3723,6 +3724,78 @@ mod tests {
                 "limited"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn lists_commits_in_another_order_and_those_of_every_branch() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        let path = scratch.path();
+        let commit = |subject: &str, hour: u32| -> Result<()> {
+            let date = format!("2026-01-01T{hour:02}:00:00Z");
+            let mut command = test_support::git_command(path);
+            command.args(["commit", "-q", "--allow-empty", "-m", subject]);
+            let status = command.env("GIT_COMMITTER_DATE", date).status()?;
+            anyhow::ensure!(status.success(), "couldn't commit {subject}");
+            Ok(())
+        };
+        commit("base", 1)?;
+        scratch.git(&["checkout", "-q", "-b", "side"])?;
+        commit("side 1", 2)?;
+        commit("side 2", 4)?;
+        scratch.git(&["checkout", "-q", "-b", "topic", "main"])?;
+        commit("topic 1", 3)?;
+        scratch.git(&["merge", "-q", "--no-ff", "-m", "merge", "side"])?;
+        scratch.git(&["checkout", "-q", "-b", "other", "main"])?;
+        commit("other", 5)?;
+        scratch.git(&["checkout", "-q", "topic"])?;
+
+        let repo = Repo::open(path)?;
+        let log = |order, whole_graph, limit| -> Result<Vec<String>> {
+            let options = LogOptions { order, whole_graph };
+            let commits = repo.log(&repo.refs()?, options, limit, &main_branches())?;
+            let listed = commits.into_iter().map(|commit| {
+                let off_head = if commit.off_head { " off HEAD" } else { "" };
+                format!("{} {:?}{off_head}", commit.subject, commit.status)
+            });
+            Ok(listed.collect())
+        };
+        assert_eq!(
+            log(None, false, 300)?,
+            [
+                "merge Pushed",
+                "side 2 Pushed",
+                "topic 1 Pushed",
+                "side 1 Pushed",
+                "base Merged"
+            ]
+        );
+        assert_eq!(
+            log(Some("--topo-order"), false, 4)?,
+            [
+                "merge Pushed",
+                "side 2 Pushed",
+                "side 1 Pushed",
+                "topic 1 Pushed"
+            ]
+        );
+        let whole = log(None, true, 300)?;
+        assert_eq!(whole.len(), 6);
+        assert!(
+            whole.contains(&"other Pushed off HEAD".to_owned()),
+            "{whole:?}"
+        );
+        assert!(whole.contains(&"side 2 Pushed".to_owned()), "{whole:?}");
+        assert_eq!(whole.last().map(String::as_str), Some("base Merged"));
+
+        // One with no commits yet has none of its own.
+        scratch.git(&["checkout", "-q", "--orphan", "unborn"])?;
+        assert!(log(None, false, 300)?.is_empty());
+        let whole = log(None, true, 300)?;
+        assert!(
+            whole.iter().all(|commit| commit.ends_with("off HEAD")),
+            "{whole:?}"
+        );
         Ok(())
     }
 

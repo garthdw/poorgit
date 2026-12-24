@@ -39,6 +39,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `OrderUncommittedFiles` | `UncommittedFilesOrdered`, as `OrderFiles` for the changes since `HEAD`. Only the desktop app asks for it |
 | `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |
 | `MarkViewed` | `MarkedViewed`, marking files as viewed or not, one request at a time |
+| `SetLog` | `Refreshed`; every refresh and `LoadBranchCommits` after it lists commits in this order, and a refresh those of the whole graph if asked to |
 | `SetDiffOptions` | Updates the diff context size for the patches built after it. Patches keep whitespace, as lazygit's do, or their context wouldn't match the file. A render takes its context and whitespace setting from its `DiffRequest` |
 | `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
 | `LoadCommitMessage`, `LoadCommitFiles` | `CommitMessageLoaded` and `CommitFilesLoaded`, reading a commit's message or changed files. The answer has the request's `id`, as requests run at the same time and one commit can be asked about for different reasons. The terminal app keeps the reason by that id; the desktop app goes by the hash |

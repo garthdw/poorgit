@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 #[cfg(feature = "agents")]
 use poorgit_agents::{Agent, Comment, Delivery};
+use poorgit_config as config;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     CommitChanges, Credential, DiscardLoss, File, FixupBase, GitCommand, IgnoreIn, LineCounts,
@@ -146,6 +147,8 @@ pub enum Command {
         context: u32,
         ignore_whitespace: bool,
     },
+    /// Lists commits as this says from now on, answered by `Event::Refreshed`.
+    SetLog(config::Log),
     /// Delivers the outcome of the latest `Event::TerminalRequested`.
     TerminalFinished(Result<(), String>),
     /// Reads commit `hash`'s message, answered by `Event::CommitMessageLoaded`.

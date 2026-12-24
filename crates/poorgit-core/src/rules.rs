@@ -22,6 +22,9 @@ pub(crate) const NO_COMMITS_YET: &str = "The checked-out branch has no commits y
 const NOT_LOCAL: &str = "Changes can only be discarded from local commits";
 const CANNOT_MOVE_FURTHER: &str = "Cannot move any further";
 
+/// Why another branch's commit can't be changed, which only the whole graph lists.
+const NOT_CHECKED_OUT: &str = "This commit isn't on the checked-out branch";
+
 /// The commits of `HEAD`, as a `Snapshot` lists them, and what is under way. Those acted on are by
 /// their places in the list.
 #[derive(Debug, Clone, Copy)]
@@ -31,9 +34,9 @@ pub struct CommitRules<'snapshot> {
 }
 
 impl<'snapshot> CommitRules<'snapshot> {
-    /// The commit that `HEAD` is at: the first that isn't a todo.
+    /// The commit that `HEAD` is at: the first of its own that isn't a todo.
     pub fn head(&self) -> Option<&'snapshot Commit> {
-        self.commits.iter().find(|commit| !commit.is_todo())
+        (self.commits.iter()).find(|commit| !commit.is_todo() && !commit.off_head)
     }
 
     fn is_head(&self, commit: &Commit) -> bool {
@@ -42,12 +45,18 @@ impl<'snapshot> CommitRules<'snapshot> {
 
     /// Whether the checked-out branch has commits of its own, for a rebase to start from the first.
     fn has_own_commits(&self) -> bool {
-        let first_off_branch = self.commits.iter().position(is_off_branch);
-        first_off_branch.is_some_and(|index| index > 0)
+        let mut own = self.commits.iter().filter(|commit| !commit.off_head);
+        own.position(is_off_branch).is_some_and(|index| index > 0)
     }
 
     fn selected(&self, range: &RangeInclusive<usize>) -> &'snapshot [Commit] {
         self.commits.get(range.clone()).unwrap_or_default()
+    }
+
+    /// Why the commits at `range` can't be changed, if any is another branch's.
+    fn not_checked_out(&self, range: &RangeInclusive<usize>) -> Option<&'static str> {
+        let mut selected = self.selected(range).iter();
+        (selected.any(|commit| commit.off_head)).then_some(NOT_CHECKED_OUT)
     }
 
     /// Why no rebase can start.
@@ -114,6 +123,7 @@ impl<'snapshot> CommitRules<'snapshot> {
     pub fn mark_base(&self, index: usize) -> Option<&'static str> {
         (self.commits.get(index)?.is_todo())
             .then_some("Cannot rebase from a todo: select a commit below them")
+            .or_else(|| self.not_checked_out(&(index..=index)))
     }
 
     /// Why the message that the todo at `index` leaves can't be chosen, which only a fixup's can.
@@ -136,6 +146,9 @@ impl<'snapshot> CommitRules<'snapshot> {
         command: TodoCommand,
     ) -> Option<&'static str> {
         let commits = self.selected(range);
+        if let Some(refused) = self.not_checked_out(range) {
+            return Some(refused);
+        }
         if self.operation.is_some() {
             return self.todos().or_else(|| {
                 commits
@@ -235,11 +248,13 @@ impl<'snapshot> CommitRules<'snapshot> {
     /// Why the commits at `range`, or mid-rebase their todos, can't be moved anywhere.
     pub fn move_commits(&self, range: &RangeInclusive<usize>) -> Option<&'static str> {
         let commits = self.selected(range);
-        if self.operation.is_some() {
-            commits.iter().find_map(|commit| self.todo(commit, true))
-        } else {
-            (commits.iter().any(Commit::is_merge)).then_some("Cannot move a merge commit")
-        }
+        self.not_checked_out(range).or_else(|| {
+            if self.operation.is_some() {
+                commits.iter().find_map(|commit| self.todo(commit, true))
+            } else {
+                (commits.iter().any(Commit::is_merge)).then_some("Cannot move a merge commit")
+            }
+        })
     }
 
     /// Why the commits at `range` can't be moved past the one below them, if `down`, or above.
@@ -253,6 +268,11 @@ impl<'snapshot> CommitRules<'snapshot> {
             return Some(CANNOT_MOVE_FURTHER);
         };
         self.move_commits(range).or_else(|| {
+            if next.off_head {
+                return Some(
+                    "Cannot move past another branch's commit: hide the whole graph first",
+                );
+            }
             (self.operation.is_some() && !is_movable_todo(next)).then_some(CANNOT_MOVE_FURTHER)
         })
     }
@@ -305,7 +325,8 @@ impl<'snapshot> CommitRules<'snapshot> {
     /// Why what is staged can't be amended into the commit at `index`.
     pub fn amend(&self, index: usize) -> Option<&'static str> {
         let commit = self.commits.get(index)?;
-        self.rebase().filter(|_| !self.is_head(commit))
+        self.not_checked_out(&(index..=index))
+            .or_else(|| self.rebase().filter(|_| !self.is_head(commit)))
     }
 
     /// Why the author of the commits at `range` can't be changed.
@@ -316,14 +337,16 @@ impl<'snapshot> CommitRules<'snapshot> {
         {
             return None;
         }
-        self.rebase().or_else(|| {
-            (commits.iter().any(Commit::is_merge))
-                .then_some("Cannot amend the attributes of a merge commit")
-        })
+        (self.not_checked_out(range))
+            .or_else(|| self.rebase())
+            .or_else(|| {
+                (commits.iter().any(Commit::is_merge))
+                    .then_some("Cannot amend the attributes of a merge commit")
+            })
     }
 
     fn position(&self, hash: &str) -> Option<usize> {
-        self.commits.iter().position(|commit| commit.hash == hash)
+        (self.commits.iter()).position(|commit| commit.hash == hash && !commit.off_head)
     }
 
     /// Why changes can't be taken out of commit `hash`, to discard them or, as a custom patch, to
@@ -534,6 +557,45 @@ mod tests {
         };
         assert!(from_merge.rebase_branch().is_some());
         assert!(from_merge.squash_branch().is_some());
+    }
+
+    #[test]
+    fn changes_no_commit_of_another_branch_in_the_whole_graph() {
+        let other = Commit {
+            off_head: true,
+            ..commit("other", &["base"])
+        };
+        let commits = [
+            other.clone(),
+            commit("head", &["own"]),
+            commit("own", &["base"]),
+            other,
+            Commit {
+                status: CommitStatus::Merged,
+                ..commit("base", &[])
+            },
+        ];
+        let rules = CommitRules {
+            commits: &commits,
+            operation: None,
+        };
+        assert_eq!(rules.head().map(|head| head.hash.as_str()), Some("head"));
+        assert_eq!(rules.rebase_branch(), None);
+        let refused = Some(NOT_CHECKED_OUT);
+        assert_eq!(rules.edit(&(0..=1), TodoCommand::Drop), refused);
+        assert_eq!(rules.edit(&(1..=2), TodoCommand::Drop), None);
+        assert_eq!(rules.move_commits(&(3..=3)), refused);
+        assert!(rules.move_past(&(2..=2), true).is_some());
+        assert_eq!(rules.move_past(&(2..=2), false), None);
+        assert_eq!(rules.reword(0), refused);
+        assert_eq!(rules.amend(0), refused);
+        assert_eq!(rules.amend_attribute(&(0..=0)), refused);
+        assert_eq!(rules.mark_base(0), refused);
+        assert_eq!(rules.take_from("other", true), Some(NOT_LOCAL));
+        // These take a commit from anywhere.
+        assert_eq!(rules.copy(&(0..=0)), None);
+        assert_eq!(rules.revert(&(0..=0)), None);
+        assert_eq!(rules.reset_to(0), None);
     }
 
     #[test]
