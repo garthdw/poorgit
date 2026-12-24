@@ -65,3 +65,15 @@ If that would lose something you didn't select, such as an ignored file in a new
 ## Worktrees and submodules
 
 Press `]` in the files panel to reach its other tabs. In Worktrees, press `<space>` to switch to one, `n` to add one and `d` to remove one. In Submodules, press `<enter>` to open one, and `<esc>` to come back.
+
+### Change submodules
+
+In the Submodules tab:
+
+- Press `n` to add a submodule. poorgit asks for its URL, name and path, then clones and stages it.
+- Press `u` to check out the commit that your repository has for the submodule. This clones the submodule first if you don't have it yet.
+- Press `e` to change its URL. Stage `.gitmodules` afterwards.
+- Press `d` to remove it. This deletes its history too, so poorgit asks first. git refuses while `.gitmodules` has unstaged changes.
+- Press `b` for a menu that acts on every submodule: initialise, update, or empty their folders. poorgit asks before it empties a folder with uncommitted changes.
+
+If you only want git to know where a submodule comes from, without cloning it, press `i`.

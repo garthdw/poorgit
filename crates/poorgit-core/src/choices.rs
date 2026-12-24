@@ -656,6 +656,8 @@ mod tests {
             submodules: &[Submodule {
                 name: "module".into(),
                 path: "/open/module".into(),
+                url: String::new(),
+                checked_out: true,
             }],
             worktrees: &[
                 Worktree {
@@ -745,6 +747,8 @@ mod tests {
             submodules: &[Submodule {
                 name: "module".into(),
                 path: "/open/module".into(),
+                url: String::new(),
+                checked_out: true,
             }],
             worktrees: &[Worktree {
                 current: true,
@@ -892,6 +896,8 @@ mod tests {
         let submodules = [Submodule {
             name: "sub".into(),
             path: "/repo/sub".into(),
+            url: String::new(),
+            checked_out: true,
         }];
         let worktrees = [Worktree {
             current: true,

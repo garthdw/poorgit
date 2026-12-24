@@ -43,6 +43,7 @@ use crate::reviews::{self, Reviews};
 use crate::settings::{Capabilities, Settings};
 use crate::staging;
 use crate::stash;
+use crate::submodules;
 use crate::sync::{self, SyncFailure};
 use crate::workflow::Workflow;
 use crate::{COMMIT_LIMIT, Snapshot, error_text, lock, read_snapshot};
@@ -988,6 +989,14 @@ impl Shared {
                 let result = sync::change_tag(repo, &self.git(), &op, in_terminal);
                 Event::TagDone { op, result }
             }
+            Change::Submodule(op) => {
+                let ask = |credential| self.ask_for_credential(credential);
+                let result = submodules::change_submodules(&self.repo, &op, ask);
+                Event::SubmoduleDone {
+                    op,
+                    result: result.map_err(error_text),
+                }
+            }
             Change::Remote(op) => {
                 let repo = &lock(&self.repo);
                 let result = sync::change_remote(repo, &op).map_err(error_text);
@@ -1218,7 +1227,7 @@ mod tests {
     use crate::{
         BisectOp, BranchFailure, BranchOp, Cancelled, CommitsOf, CountedDiff, DiffRequest,
         DiscardOp, PaneFile, RebaseFailure, RemoteOp, SelectedLines, SentChange, Snapshot, Source,
-        StashOp, SyncOp, TagOp, Unfinished,
+        StashOp, SubmoduleOp, SyncOp, TagOp, Unfinished,
     };
 
     /// Settings that neither refresh nor fetch on their own.
@@ -3381,6 +3390,30 @@ mod tests {
             Event::TagDone { op, result: Ok(()) } if op == delete
         ));
         assert_eq!(git(dir.path(), &["tag", "--list"])?, "");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adds_a_submodule() -> Result<()> {
+        let upstream = repo_with_commits(1)?;
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let add = SubmoduleOp::Add {
+            name: "lib".into(),
+            path: "deps/lib".into(),
+            url: upstream.path().to_string_lossy().into_owned(),
+        };
+        session.send(Command::Change(Change::Submodule(add.clone())));
+        assert!(matches!(
+            made(&mut events).await?,
+            Event::SubmoduleDone { op, result: Ok(()) } if op == add
+        ));
+        let snapshot = refreshed(&mut events).await?;
+        let [submodule] = &snapshot.submodules[..] else {
+            anyhow::bail!("{:?}", snapshot.submodules);
+        };
+        assert!(submodule.checked_out);
+        assert_eq!(submodule.name, "lib");
         Ok(())
     }
 

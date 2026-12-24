@@ -1034,9 +1034,7 @@
           "$ref": "#/$defs/StatusKeys"
         },
         "submodules": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/SubmodulesKeys"
         },
         "universal": {
           "$ref": "#/$defs/UniversalKeys"
@@ -1366,6 +1364,25 @@
         "recentRepos": {
           "$ref": "#/$defs/Keybinding",
           "description": "Lists the repositories opened before, to switch to one."
+        }
+      },
+      "type": "object"
+    },
+    "SubmodulesKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.submodules`.",
+      "properties": {
+        "bulkMenu": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Opens the menu that acts on every submodule."
+        },
+        "init": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Has git's config know where the submodule is cloned from."
+        },
+        "update": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Checks out the commit that the repository has of the submodule, cloning it if need be."
         }
       },
       "type": "object"

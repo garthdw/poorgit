@@ -557,6 +557,14 @@ pub enum Prompted {
     RenameStash { hash: String },
     /// Pushes `tag` to the remote it names.
     PushTag { tag: String },
+    /// Clones a new submodule from it, whose name is asked for next.
+    NewSubmoduleUrl,
+    /// Names the new submodule, whose path is asked for next.
+    NewSubmoduleName { url: String },
+    /// Adds the new submodule there.
+    NewSubmodulePath { url: String, name: String },
+    /// Has submodule `name` cloned from it.
+    SubmoduleUrl { name: String },
     /// Names a new remote, whose URL is asked for next.
     NewRemoteName,
     /// Adds remote `name` at it.
@@ -728,7 +736,8 @@ impl Confirmed {
                 "continue"
             }
             Self::Discard { op, .. } => match op {
-                DiscardOp::Worktree(_) => "remove",
+                DiscardOp::Worktree(_) | DiscardOp::RemoveSubmodule(_) => "remove",
+                DiscardOp::DeinitSubmodules => "deinitialise",
                 DiscardOp::Checkout { .. } => "checkout",
                 DiscardOp::Reset(Reset::To { .. }) => "reset",
                 DiscardOp::Files { .. }

@@ -209,6 +209,7 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 | `status` | `recentRepos` |
 | `files` | `toggleTreeView`, `collapseAll`, `expandAll`, `commitChanges`, `commitChangesWithoutHook`, `amendLastCommit`, `commitChangesWithEditor`, `fetch`, `stashAllChanges`, `viewStashOptions`, `viewResetOptions`, `openMergeOptions`, `toggleStagedAll`, `confirmDiscard` |
 | `branches` | `checkoutBranchByName`, `checkoutPreviousBranch`, `renameBranch`, `pushTag`, `fetchRemote`, `fastForward`, `rebaseBranch`, `mergeIntoCurrentBranch`, `setUpstream`, `createPullRequest`, `viewPullRequestOptions`, `copyPullRequestURL`, `openPullRequestInBrowser`, `submitReview`, `mergePullRequest`, `stackPullRequest`, `nextUnviewedFile` |
+| `submodules` | `init`, `update`, `bulkMenu` |
 | `commits` | `tagCommit`, `squashDown`, `markCommitAsFixup`, `pickCommit`, `renameCommit`, `renameCommitWithEditor`, `setFixupMessage`, `createFixupCommit`, `squashAboveCommits`, `moveDownCommit`, `moveUpCommit`, `amendToCommit`, `startInteractiveRebase`, `markCommitAsBaseForRebase`, `cherryPickCopy`, `pasteCommits`, `resetCherryPick`, `revertCommit`, `viewResetOptions`, `resetCommitAuthor`, `openPullRequestInBrowser`, `viewBisectOptions` |
 | `amendAttribute` | `resetAuthor`, `setAuthor`, `addCoAuthor` |
 | `commitFiles` | `checkoutCommitFile` |

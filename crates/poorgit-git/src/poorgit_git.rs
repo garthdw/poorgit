@@ -73,13 +73,10 @@ pub mod test_support {
         });
     }
 
-    /// git in `dir`, isolated, with local submodules allowed.
+    /// git in `dir`, isolated.
     pub fn git_command(dir: &Path) -> Command {
         let mut command = command(git_program());
-        command
-            .current_dir(dir)
-            .args(["-c", "protocol.file.allow=always"])
-            .envs(ISOLATED);
+        command.current_dir(dir).envs(ISOLATED);
         command
     }
 
@@ -6376,6 +6373,8 @@ mod tests {
             [Submodule {
                 name: "deps/lib".into(),
                 path: repo.workdir().join("deps/lib"),
+                url: upstream.path().to_string_lossy().into_owned(),
+                checked_out: true,
             }]
         );
         Ok(())

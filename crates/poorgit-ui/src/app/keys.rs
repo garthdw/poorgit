@@ -295,10 +295,7 @@ impl App {
             )],
             View::Files => self.files_keys(),
             View::Worktrees => self.worktrees_keys(),
-            View::Submodules => vec![
-                (&universal.go_into, Action::EnterSubmodule, Some("Enter")),
-                (&universal.copy_to_clipboard, Action::CopySelected, None),
-            ],
+            View::Submodules => self.submodules_keys(),
             View::LocalBranches => self.local_branches_keys(),
             View::Remotes => self.remotes_keys(),
             View::RemoteBranches => self.remote_branches_keys(),
@@ -594,7 +591,7 @@ mod tests {
                 vec![
                     (View::Files, vec!["Commit", "Stash", "Reset"]),
                     (View::Worktrees, vec!["New worktree"]),
-                    (View::Submodules, vec![]),
+                    (View::Submodules, vec!["New submodule"]),
                 ],
             ),
             (

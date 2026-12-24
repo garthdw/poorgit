@@ -20,6 +20,7 @@ pub struct Keybindings {
     pub commit_message: CommitMessageKeys,
     pub commit_files: CommitFilesKeys,
     pub stash: StashKeys,
+    pub submodules: SubmodulesKeys,
     pub main: MainKeys,
 }
 
@@ -38,6 +39,28 @@ impl Default for AmendAttributeKeys {
             reset_author: keys(&["a"]),
             set_author: keys(&["A"]),
             add_co_author: keys(&["c"]),
+        }
+    }
+}
+
+/// lazygit's `keybinding.submodules`.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SubmodulesKeys {
+    /// Has git's config know where the submodule is cloned from.
+    pub init: Keybinding,
+    /// Checks out the commit that the repository has of the submodule, cloning it if need be.
+    pub update: Keybinding,
+    /// Opens the menu that acts on every submodule.
+    pub bulk_menu: Keybinding,
+}
+
+impl Default for SubmodulesKeys {
+    fn default() -> Self {
+        Self {
+            init: keys(&["i"]),
+            update: keys(&["u"]),
+            bulk_menu: keys(&["b"]),
         }
     }
 }

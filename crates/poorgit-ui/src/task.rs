@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use poorgit_core::{BisectOp, BranchOp, PatchOp, RebaseOp, SyncOp};
+use poorgit_core::{BisectOp, BranchOp, PatchOp, RebaseOp, SubmoduleOp, SyncOp};
 use poorgit_git::{OperationStep, TodoCommand};
 
 /// What is done the same whether a menu item or a confirmation leads to it.
@@ -17,6 +17,7 @@ pub enum Task {
     /// Fetches, pulls or pushes.
     Sync(SyncOp),
     Bisect(BisectOp),
+    Submodule(SubmoduleOp),
 }
 
 impl Task {
@@ -44,6 +45,13 @@ impl Task {
                 SyncOp::Push { .. } | SyncOp::PushTag { .. } => "push",
                 SyncOp::DeleteRemoteBranches(_) | SyncOp::DeleteBranches(_) => "delete",
                 SyncOp::FastForward(_) => "fast-forward",
+            },
+            Self::Submodule(op) => match op {
+                SubmoduleOp::Add { .. } => "add",
+                SubmoduleOp::Init(_) => "initialise",
+                SubmoduleOp::Update(_)
+                | SubmoduleOp::UpdateAll { .. }
+                | SubmoduleOp::SetUrl { .. } => "update",
             },
             Self::Bisect(op) => match op {
                 BisectOp::Start { .. } | BisectOp::StartWithTerms(_) => "start",

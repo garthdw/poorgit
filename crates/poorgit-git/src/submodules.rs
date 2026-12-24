@@ -1,17 +1,21 @@
-//! The repository's submodules, as lazygit's panel for them lists them.
+//! The repository's submodules, as lazygit's panel for them lists and changes them.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context as _, Result};
-use gix::bstr::ByteSlice;
+use anyhow::{Context as _, Result, bail};
+use gix::bstr::{BStr, BString, ByteSlice};
 
-use crate::Repo;
+use crate::{DiscardLoss, GitCommand, Repo, loses_more};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submodule {
     pub name: String,
     /// Where it is checked out, in the working tree.
     pub path: PathBuf,
+    /// Where it is cloned from, as `.gitmodules` has it, or empty if it doesn't say.
+    pub url: String,
+    /// Whether there is a repository at `path`, rather than an empty directory or none.
+    pub checked_out: bool,
 }
 
 impl Repo {
@@ -32,17 +36,304 @@ impl Repo {
         let Some(submodules) = self.repo.submodules()? else {
             return Ok(Vec::new());
         };
+        // gix gives the URLs of git's config in their place, which has relative ones made absolute.
+        let modules = self.workdir.join(".gitmodules");
+        let modules = modules
+            .exists()
+            .then(|| gix::config::File::from_path_no_includes(modules, gix::config::Source::Local))
+            .transpose()?;
+        let url = |name: &BStr| {
+            let url = (modules.as_ref()?).string_by("submodule", Some(name), "url")?;
+            Some(url.to_str_lossy().into_owned())
+        };
         submodules
             .map(|submodule| {
                 let path = submodule.path()?;
+                let path = gix::path::from_bstr(path.as_bstr())
+                    .context("a submodule's path isn't a path here")?;
+                let path = self.workdir.join(path);
                 Ok(Submodule {
                     name: submodule.name().to_str_lossy().into_owned(),
-                    path: self.workdir.join(
-                        gix::path::from_bstr(path.as_bstr())
-                            .context("a submodule's path isn't a path here")?,
-                    ),
+                    url: url(submodule.name()).unwrap_or_default(),
+                    checked_out: path.join(".git").exists(),
+                    path,
                 })
             })
             .collect()
+    }
+
+    /// Clones `url` to `path` as submodule `name`, and stages it, as lazygit's `Add`.
+    pub fn add_submodule_command(&self, name: &str, path: &str, url: &str) -> GitCommand {
+        self.writing(&[
+            "submodule",
+            "add",
+            "--force",
+            "--name",
+            name,
+            "--",
+            url,
+            path,
+        ])
+    }
+
+    /// Has git's config know where submodule `name`, or each of them, is cloned from.
+    pub fn init_submodules(&self, name: Option<&str>) -> Result<()> {
+        let init = self.writing(&["submodule", "init", "--"]);
+        match name {
+            Some(name) => self.on_submodule(init, name)?.stdout()?,
+            None => init.stdout()?,
+        };
+        Ok(())
+    }
+
+    /// Checks out the commit that the index has of submodule `name`, cloning it if need be.
+    pub fn update_submodule_command(&self, name: &str) -> Result<GitCommand> {
+        self.on_submodule(self.writing(&["submodule", "update", "--init", "--"]), name)
+    }
+
+    /// As `update_submodule_command` of each submodule that is initialised, or `recursively` of
+    /// all, those inside others too.
+    pub fn update_submodules_command(&self, recursively: bool) -> GitCommand {
+        let update = ["submodule", "update", "--init", "--recursive"];
+        self.writing(if recursively {
+            &update[..]
+        } else {
+            &update[..2]
+        })
+    }
+
+    /// Has submodule `name` cloned and fetched from `url`.
+    pub fn set_submodule_url(&self, name: &str, url: &str) -> Result<()> {
+        let key = format!("submodule.{name}.url");
+        self.run_git(&["config", "--file", ".gitmodules", &key, url])?;
+        self.on_submodule(self.writing(&["submodule", "sync", "--"]), name)?
+            .stdout()?;
+        Ok(())
+    }
+
+    /// What `remove_submodule` would lose for good.
+    pub fn submodule_losses(&self, name: &str) -> Result<Vec<DiscardLoss>> {
+        let path = self.submodule(name)?.path;
+        let mut losses = Vec::new();
+        if self.submodule_git_dir(name)?.exists() {
+            losses.push(DiscardLoss::History(self.shown_path(&path)));
+        }
+        if path.exists() {
+            self.find_losses(&path, &mut losses)?;
+        }
+        Ok(losses)
+    }
+
+    /// Deletes submodule `name` with its history, and stages that, losing no more than is
+    /// `accepted`.
+    pub fn remove_submodule(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
+        if loses_more(&self.submodule_losses(name)?, accepted) {
+            bail!("{name} has changed since it was checked");
+        }
+        let path = self.submodule_path(name)?;
+        let section = format!("submodule.{name}");
+        // First, as git refuses while `.gitmodules` has changes that aren't staged.
+        if self.is_submodule(path.as_bstr())? {
+            self.git_on_paths(self.writing(&["rm", "--force", "--quiet", "--"]), &[path])?;
+        } else {
+            self.run_git(&[
+                "config",
+                "--file",
+                ".gitmodules",
+                "--remove-section",
+                &section,
+            ])?;
+        }
+        let config = self
+            .reading(&["config", "--local", "--name-only", "--list"])
+            .stdout()?;
+        let prefix = format!("{section}.");
+        if config.lines().any(|key| key.starts_with(prefix.as_bytes())) {
+            self.run_git(&["config", "--local", "--remove-section", &section])?;
+        }
+        let git_dir = self.submodule_git_dir(name)?;
+        if git_dir.exists() {
+            std::fs::remove_dir_all(&git_dir)
+                .with_context(|| format!("couldn't delete {}", git_dir.display()))?;
+        }
+        Ok(())
+    }
+
+    /// What `deinit_submodules` would lose for good.
+    pub fn deinit_losses(&self) -> Result<Vec<DiscardLoss>> {
+        let mut losses = Vec::new();
+        for submodule in self.submodules()? {
+            if submodule.checked_out {
+                self.find_worktree_losses(&submodule.path, &mut losses)?;
+            }
+        }
+        Ok(losses)
+    }
+
+    /// Empties the directory of each submodule, keeping its history, and has git's config forget
+    /// it, losing no more than is `accepted`.
+    pub fn deinit_submodules(&self, accepted: &[DiscardLoss]) -> Result<()> {
+        if loses_more(&self.deinit_losses()?, accepted) {
+            bail!("a submodule has changed since they were checked");
+        }
+        self.run_git(&["submodule", "deinit", "--all", "--force"])
+    }
+
+    fn submodule(&self, name: &str) -> Result<Submodule> {
+        (self.submodules()?.into_iter())
+            .find(|submodule| submodule.name == name)
+            .with_context(|| format!("there is no submodule {name} any more"))
+    }
+
+    /// Where submodule `name` is, from the root of the working tree.
+    fn submodule_path(&self, name: &str) -> Result<BString> {
+        let path = self.submodule(name)?.path;
+        let path = gix::path::into_bstr(path.strip_prefix(&self.workdir)?.to_owned())?;
+        Ok(gix::path::to_unix_separators_on_windows(path).into_owned())
+    }
+
+    /// `command`, whose last argument is `--`, on submodule `name` alone.
+    fn on_submodule(&self, mut command: GitCommand, name: &str) -> Result<GitCommand> {
+        let path = self.submodule_path(name)?;
+        command
+            .args
+            .push(gix::path::from_bstr(path.as_bstr())?.as_os_str().to_owned());
+        Ok(command.with_env(&[("GIT_LITERAL_PATHSPECS", "1")]))
+    }
+
+    /// Where git keeps the history of submodule `name`, for this worktree. Whoever wrote
+    /// `.gitmodules` chose the name, which mustn't lead elsewhere.
+    fn submodule_git_dir(&self, name: &str) -> Result<PathBuf> {
+        let is_inside = |part| matches!(part, Component::Normal(_));
+        if name.is_empty() || !Path::new(name).components().all(is_inside) {
+            bail!("'{name}' isn't a name git gives a submodule");
+        }
+        Ok(self.repo.git_dir().join("modules").join(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::{git, isolate, repo_with_commits};
+
+    /// A repository with submodule `lib`, checked out at `deps/lib`, and the one it is cloned from.
+    fn repo_with_a_submodule() -> Result<(tempfile::TempDir, tempfile::TempDir, Repo)> {
+        isolate();
+        let upstream = repo_with_commits(2)?;
+        let dir = repo_with_commits(1)?;
+        let url = upstream.path().to_string_lossy().into_owned();
+        let repo = Repo::open(dir.path())?;
+        repo.add_submodule_command("lib", "deps/lib", &url)
+            .run_with_credentials(|_| None)?;
+        git(dir.path(), &["commit", "-q", "-m", "lib"])?;
+        Ok((dir, upstream, repo))
+    }
+
+    fn status(dir: &tempfile::TempDir) -> Result<String> {
+        git(dir.path(), &["status", "--porcelain"])
+    }
+
+    fn submodule_config(dir: &tempfile::TempDir) -> Result<String> {
+        let config = git(dir.path(), &["config", "--local", "--name-only", "--list"])?;
+        let keys = config.lines().filter(|key| key.starts_with("submodule."));
+        Ok(keys.collect::<Vec<_>>().join(" "))
+    }
+
+    #[test]
+    fn adds_and_removes_a_submodule() -> Result<()> {
+        let (dir, upstream, repo) = repo_with_a_submodule()?;
+        assert_eq!(
+            repo.submodules()?,
+            [Submodule {
+                name: "lib".into(),
+                path: repo.workdir().join("deps/lib"),
+                url: upstream.path().to_string_lossy().into_owned(),
+                checked_out: true,
+            }]
+        );
+
+        let history = DiscardLoss::History("deps/lib".into());
+        assert_eq!(
+            repo.submodule_losses("lib")?,
+            std::slice::from_ref(&history)
+        );
+        std::fs::write(dir.path().join("deps/lib/new"), "new\n")?;
+        let losses = [history.clone(), DiscardLoss::Changes("deps/lib".into())];
+        assert_eq!(repo.submodule_losses("lib")?, losses);
+        assert!(repo.remove_submodule("lib", &[history]).is_err());
+        assert!(dir.path().join("deps/lib/new").exists());
+
+        repo.remove_submodule("lib", &losses)?;
+        assert_eq!(status(&dir)?, "M  .gitmodules\nD  deps/lib\n");
+        assert_eq!(submodule_config(&dir)?, "");
+        assert!(!dir.path().join(".git/modules/lib").exists());
+        assert_eq!(repo.submodules()?, []);
+        Ok(())
+    }
+
+    #[test]
+    fn removes_nothing_while_gitmodules_has_changes_not_staged() -> Result<()> {
+        let (dir, _upstream, repo) = repo_with_a_submodule()?;
+        repo.set_submodule_url("lib", "../elsewhere")?;
+        // Opened again for git's config as it is now, with the URL made absolute.
+        let repo = Repo::open(dir.path())?;
+        assert_eq!(repo.submodules()?[0].url, "../elsewhere");
+        let losses = repo.submodule_losses("lib")?;
+        assert!(repo.remove_submodule("lib", &losses).is_err());
+        assert_eq!(repo.submodule_losses("lib")?, losses);
+        assert_eq!(status(&dir)?, " M .gitmodules\n");
+        Ok(())
+    }
+
+    #[test]
+    fn checks_out_and_empties_submodules() -> Result<()> {
+        let (dir, _upstream, repo) = repo_with_a_submodule()?;
+        let file = dir.path().join("deps/lib/.git");
+        assert_eq!(repo.deinit_losses()?, []);
+        repo.deinit_submodules(&[])?;
+        assert!(!file.exists());
+        assert_eq!(submodule_config(&dir)?, "");
+
+        repo.update_submodules_command(false)
+            .run_with_credentials(|_| None)?;
+        assert!(!file.exists(), "it isn't initialised");
+        repo.init_submodules(None)?;
+        assert_eq!(
+            submodule_config(&dir)?,
+            "submodule.lib.active submodule.lib.url"
+        );
+        repo.update_submodules_command(false)
+            .run_with_credentials(|_| None)?;
+        assert!(file.exists());
+
+        repo.deinit_submodules(&[])?;
+        repo.update_submodule_command("lib")?
+            .run_with_credentials(|_| None)?;
+        assert!(file.exists());
+
+        std::fs::write(dir.path().join("deps/lib/new"), "new\n")?;
+        let losses = repo.deinit_losses()?;
+        assert_eq!(losses, [DiscardLoss::Changes("deps/lib".into())]);
+        assert!(repo.deinit_submodules(&[]).is_err());
+        repo.deinit_submodules(&losses)?;
+        assert!(!file.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn deletes_no_directory_that_a_submodules_name_leads_to() -> Result<()> {
+        let (dir, _upstream, repo) = repo_with_a_submodule()?;
+        for name in ["", "..", "../objects", "/tmp", "lib/../../refs"] {
+            assert!(repo.submodule_git_dir(name).is_err(), "{name}");
+        }
+        assert!(
+            repo.submodule_git_dir("deps/lib")?
+                .starts_with(repo.repo.git_dir())
+        );
+        drop(dir);
+        Ok(())
     }
 }

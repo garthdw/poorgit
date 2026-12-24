@@ -43,6 +43,7 @@ use crate::render::{CountedDiff, DiffRequest, FileLineCounts};
 use crate::reviews;
 use crate::staging::{DiscardOp, EntityStaging, SelectedLines};
 use crate::stash::StashOp;
+use crate::submodules::SubmoduleOp;
 use crate::sync::{RemoteOp, SyncFailure, SyncOp, TagOp};
 use crate::{GraphedCommits, Snapshot};
 
@@ -327,6 +328,9 @@ pub enum Change {
     Bisect(BisectOp),
     /// Creates or deletes a tag, answered by `Event::TagDone`.
     Tag(TagOp),
+    /// Adds, updates or edits submodules, asking for credentials with `Event::CredentialRequested`,
+    /// answered by `Event::SubmoduleDone`.
+    Submodule(SubmoduleOp),
     /// Adds, edits or removes a remote, answered by `Event::RemoteDone`.
     Remote(RemoteOp),
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`,
@@ -389,6 +393,7 @@ impl Change {
             },
             Self::Stash { op, .. } => op.action(),
             Self::Bisect(op) => op.action(),
+            Self::Submodule(op) => op.action(),
             Self::Tag(op) => match op {
                 TagOp::Create { message, .. } if message.trim().is_empty() => {
                     "Create lightweight tag"
@@ -600,6 +605,11 @@ pub enum Event {
         op: TagOp,
         result: Result<(), String>,
     },
+    /// A `Change::Submodule` finished, or why it failed.
+    SubmoduleDone {
+        op: SubmoduleOp,
+        result: Result<(), String>,
+    },
     /// A `Change::Remote` finished, or why it failed.
     RemoteDone {
         op: RemoteOp,
@@ -797,6 +807,7 @@ impl Event {
             | Self::Synced { .. }
             | Self::Bisected { .. }
             | Self::TagDone { .. }
+            | Self::SubmoduleDone { .. }
             | Self::RemoteDone { .. }
             | Self::Committed { .. }
             | Self::Undone { .. } => true,
@@ -837,6 +848,7 @@ impl Event {
             | Self::ConflictResolved(result)
             | Self::WorktreeAdded { result, .. }
             | Self::TagDone { result, .. }
+            | Self::SubmoduleDone { result, .. }
             | Self::RemoteDone { result, .. }
             | Self::Committed { result, .. }
             | Self::Undone { result, .. } => result.is_err(),

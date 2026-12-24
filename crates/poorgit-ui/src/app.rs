@@ -13,6 +13,7 @@ mod patching;
 mod popups;
 mod reviewing;
 mod searching;
+mod submodules;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -24,7 +25,7 @@ use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, RecentRepository, Snapshot, SyncOp, Unfinished,
+    Event, OfDiff, RecentRepository, Snapshot, SubmoduleOp, SyncOp, Unfinished,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -271,6 +272,12 @@ pub enum Action {
     NewWorktree,
     RemoveWorktree,
     EnterSubmodule,
+    NewSubmodule,
+    UpdateSubmodule,
+    InitSubmodule,
+    EditSubmoduleUrl,
+    RemoveSubmodule,
+    BulkSubmoduleOptions,
     SquashDown,
     Fixup,
     EditCommit,
@@ -341,6 +348,7 @@ impl Action {
                 | Action::StatusFilterOptions
                 | Action::ResetOptions
                 | Action::NewWorktree
+                | Action::NewSubmodule
                 | Action::NewRemote
                 | Action::NewTag
                 | Action::CloseRemote
@@ -519,6 +527,12 @@ impl Action {
             Action::NewWorktree => "New worktree",
             Action::RemoveWorktree => "Remove",
             Action::EnterSubmodule => "Enter",
+            Action::NewSubmodule => "New submodule",
+            Action::UpdateSubmodule => "Update",
+            Action::InitSubmodule => "Initialise",
+            Action::EditSubmoduleUrl => "Update submodule URL",
+            Action::RemoveSubmodule => "Remove",
+            Action::BulkSubmoduleOptions => "View bulk submodule options",
             Action::SquashDown => "Squash",
             Action::Fixup => "Fixup",
             Action::EditCommit => "Edit (start interactive rebase)",
@@ -696,6 +710,10 @@ const RESETTING: &str = "Resetting";
 
 const STASHING: &str = "Stashing";
 
+const ADDING_SUBMODULE: &str = "Adding submodule";
+const INITIALISING_SUBMODULES: &str = "Initialising submodules";
+const UPDATING_SUBMODULES: &str = "Updating submodules";
+const UPDATING_URL: &str = "Updating URL";
 const APPLYING_STASH: &str = "Applying stash";
 
 const POPPING_STASH: &str = "Popping stash";
@@ -1461,6 +1479,9 @@ impl App {
                 return self.credential_requested(credential);
             }
             Message::Core(Event::Synced { op, result }) => return self.synced(op, result),
+            Message::Core(Event::SubmoduleDone { op, result }) => {
+                self.submodule_changed(op, result);
+            }
             Message::Core(Event::RemoteDone { op, result }) => return self.remote_done(op, result),
             Message::Core(Event::WorktreeAdded { path, result }) => {
                 return self.worktree_added(path, result);
@@ -1879,6 +1900,14 @@ impl App {
             }
             Action::RemoveWorktree => return self.remove_worktree(),
             Action::EnterSubmodule => return self.enter_submodule(),
+            Action::NewSubmodule => self.ask("New submodule URL:", "", Prompted::NewSubmoduleUrl),
+            Action::UpdateSubmodule => return self.change_submodule(SubmoduleOp::Update),
+            Action::InitSubmodule => {
+                return self.change_submodule(|name| SubmoduleOp::Init(Some(name)));
+            }
+            Action::EditSubmoduleUrl => self.edit_submodule_url(),
+            Action::RemoveSubmodule => return self.remove_submodule(),
+            Action::BulkSubmoduleOptions => self.open_bulk_submodule_menu(),
             Action::TagCommit => {
                 if let Some(commit) = self.commits.listed.selected() {
                     self.open_tag_popup(Some(commit.hash.clone()));

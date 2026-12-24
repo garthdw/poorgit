@@ -4,7 +4,7 @@ use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
     BisectOp, BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp,
-    RecentRepository, RemoteOp, SentChange, StashOp, SyncOp, TagOp, wording,
+    RecentRepository, RemoteOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp, wording,
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
@@ -238,6 +238,36 @@ impl App {
                 kind,
                 message: text.to_owned(),
             }),
+            Prompted::NewSubmoduleUrl
+            | Prompted::NewSubmoduleName { .. }
+            | Prompted::NewSubmodulePath { .. }
+            | Prompted::SubmoduleUrl { .. }
+                if text.trim().is_empty() =>
+            {
+                vec![]
+            }
+            Prompted::NewSubmoduleUrl => {
+                self.ask_for_submodule_name(text.trim().to_owned());
+                vec![]
+            }
+            Prompted::NewSubmoduleName { url } => {
+                let name = text.trim().to_owned();
+                let path = name.clone();
+                self.ask(
+                    "New submodule path:",
+                    path,
+                    Prompted::NewSubmodulePath { url, name },
+                );
+                vec![]
+            }
+            Prompted::NewSubmodulePath { url, name } => {
+                let path = text.trim().to_owned();
+                self.send_change(Change::Submodule(SubmoduleOp::Add { name, path, url }))
+            }
+            Prompted::SubmoduleUrl { name } => {
+                let url = text.trim().to_owned();
+                self.send_change(Change::Submodule(SubmoduleOp::SetUrl { name, url }))
+            }
             Prompted::NewRemoteName => {
                 self.ask(
                     "New remote url:",
@@ -651,6 +681,7 @@ impl App {
             Task::Branch(op) => self.send_change(Change::Branch(op)),
             Task::Sync(op) => self.sync(op),
             Task::Bisect(op) => self.send_change(Change::Bisect(op)),
+            Task::Submodule(op) => self.send_change(Change::Submodule(op)),
         }
     }
 
@@ -1128,6 +1159,20 @@ fn losing_popup(then: Confirmed) -> Popup {
             op: op @ DiscardOp::Reset(_),
             ..
         } => (op.action(), "This discards the following for good."),
+        Confirmed::Discard {
+            op: op @ DiscardOp::RemoveSubmodule(_),
+            ..
+        } => (
+            op.action(),
+            "Removing this submodule deletes the following for good.",
+        ),
+        Confirmed::Discard {
+            op: DiscardOp::DeinitSubmodules,
+            ..
+        } => (
+            "Deinitialise all submodules",
+            "This discards the following for good.",
+        ),
         Confirmed::LosingRebase {
             op:
                 op @ (RebaseOp::Merge { .. }

@@ -2,16 +2,17 @@
 
 use poorgit_core::{
     BranchDeletion, BranchOp, Cancelled, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp,
-    RebaseOp, SentChange, StashOp, SyncOp, TagOp, Unfinished, wording,
+    RebaseOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp, Unfinished, wording,
 };
 use poorgit_git::TodoCommand;
 
 use super::popups::leaving_prompt;
 use super::{
-    AMENDING, APPLYING_STASH, App, BRANCH_GONE, CHECKING_OUT, CHERRY_PICKING, COMMIT_CHANGED,
-    COMMITTING, CREATING_FIXUP_COMMIT, DELETING, DROPPING, Effect, FAST_FORWARDING, FETCHING,
-    FIXING_UP, MERGING, MOVING, MOVING_COMMITS, POPPING_STASH, PULLING, PUSHING, REBASING, REDOING,
-    RESETTING, REVERTING, REWORDING, SQUASHING, STASHING, UNDOING, View,
+    ADDING_SUBMODULE, AMENDING, APPLYING_STASH, App, BRANCH_GONE, CHECKING_OUT, CHERRY_PICKING,
+    COMMIT_CHANGED, COMMITTING, CREATING_FIXUP_COMMIT, DELETING, DROPPING, Effect, FAST_FORWARDING,
+    FETCHING, FIXING_UP, INITIALISING_SUBMODULES, MERGING, MOVING, MOVING_COMMITS, POPPING_STASH,
+    PULLING, PUSHING, REBASING, REDOING, RESETTING, REVERTING, REWORDING, SQUASHING, STASHING,
+    UNDOING, UPDATING_SUBMODULES, UPDATING_URL, View,
 };
 use crate::layout::{self, Panel};
 use crate::popup::{Chosen, CommitMessage, Confirmed, MenuItem, Popup, Purpose};
@@ -47,6 +48,7 @@ impl App {
                 | Change::Rebase { .. }
                 | Change::Stash { .. }
                 | Change::Bisect(_)
+                | Change::Submodule(_)
                 | Change::Tag(_)
                 | Change::Commit(_)
                 | Change::Undo { .. }
@@ -248,6 +250,7 @@ fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
         Change::Discard { op, .. } => discard_status(op),
         Change::Sync(op) => Some(sync_status(op)),
         Change::Tag(op) => tag_status(op),
+        Change::Submodule(op) => submodule_status(op),
         Change::Rebase { op, .. } => rebase_status(op).map(in_footer),
         Change::Commit(op) => commit_status(op).map(in_footer),
         Change::Stash { op, .. } => Some(in_footer(stash_status(op))),
@@ -289,8 +292,18 @@ pub(super) fn discard_status(op: &DiscardOp) -> Option<(&'static str, Vec<Item>)
     match op {
         DiscardOp::Reset(_) => Some(in_footer(RESETTING)),
         DiscardOp::Worktree(path) => Some((DELETING, vec![Item::Worktree(path.clone())])),
+        DiscardOp::RemoveSubmodule(_) => Some(in_footer(DELETING)),
         _ => None,
     }
+}
+
+pub(super) fn submodule_status(op: &SubmoduleOp) -> Option<(&'static str, Vec<Item>)> {
+    Some(in_footer(match op {
+        SubmoduleOp::Add { .. } => ADDING_SUBMODULE,
+        SubmoduleOp::Init(_) => INITIALISING_SUBMODULES,
+        SubmoduleOp::Update(_) | SubmoduleOp::UpdateAll { .. } => UPDATING_SUBMODULES,
+        SubmoduleOp::SetUrl { .. } => UPDATING_URL,
+    }))
 }
 
 pub(super) fn tag_status(op: &TagOp) -> Option<(&'static str, Vec<Item>)> {

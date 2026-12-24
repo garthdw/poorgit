@@ -10,6 +10,7 @@ use crate::protocol::Change;
 use crate::rebase::RebaseOp;
 use crate::staging::DiscardOp;
 use crate::stash::StashOp;
+use crate::submodules::SubmoduleOp;
 use crate::sync::{RemoteOp, SyncOp, TagOp};
 
 impl Change {
@@ -37,7 +38,8 @@ impl Change {
                 DiscardOp::Lines { files, .. } => {
                     some_of(files.iter().map(|lines| lines.file.path.to_string()))
                 }
-                DiscardOp::Submodule(path) => Some(path.clone()),
+                DiscardOp::Submodule(name) | DiscardOp::RemoveSubmodule(name) => Some(name.clone()),
+                DiscardOp::DeinitSubmodules => None,
                 DiscardOp::Worktree(path) => Some(path.display().to_string()),
                 DiscardOp::Checkout { path, .. } => Some(path.to_string()),
                 DiscardOp::Reset(Reset::To { to, .. }) => Some(format!("to {}", revision(to))),
@@ -85,6 +87,13 @@ impl Change {
                 | BisectOp::Mark { revision: to, .. }
                 | BisectOp::Skip(to) => Some(revision(to)),
                 BisectOp::StartWithTerms(_) | BisectOp::Reset => None,
+            },
+            Self::Submodule(op) => match op {
+                SubmoduleOp::Add { name, .. }
+                | SubmoduleOp::Update(name)
+                | SubmoduleOp::SetUrl { name, .. } => Some(name.clone()),
+                SubmoduleOp::Init(name) => name.clone(),
+                SubmoduleOp::UpdateAll { .. } => None,
             },
             Self::Tag(TagOp::Create { name, .. } | TagOp::Delete(name)) => Some(name.clone()),
             Self::Remote(
