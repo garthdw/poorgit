@@ -1733,6 +1733,9 @@
           "deprecationMessage": "A lazygit setting that poorgit skips.",
           "description": "A lazygit setting that poorgit skips."
         },
+        "toggleGeneratedInDiffView": {
+          "$ref": "#/$defs/Keybinding"
+        },
         "togglePanel": {
           "$ref": "#/$defs/Keybinding"
         },

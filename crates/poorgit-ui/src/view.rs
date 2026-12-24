@@ -1437,7 +1437,11 @@ fn review_file_lines(app: &App, files: &reviews::Files, height: usize) -> Vec<Li
         .map(|row| {
             let review = app.reviews.review();
             let viewed = review.and_then(|review| review.viewed(row.node.files()));
-            let default = app.theme.default_text;
+            let default = if is_generated(row.node) {
+                grey
+            } else {
+                app.theme.default_text
+            };
             let (mark, style) = match viewed {
                 Some(ViewedState::Viewed) => (Span::styled("✓ ", grey), grey),
                 Some(ViewedState::ChangedSince) => {
@@ -1456,6 +1460,7 @@ fn review_file_lines(app: &App, files: &reviews::Files, height: usize) -> Vec<Li
             let mut spans = vec![mark, Span::raw("  ".repeat(row.depth)), status];
             spans.extend(file_icon(app, row, false, Style::new()));
             spans.push(Span::styled(row.name().to_string(), style));
+            spans.extend(generated_label(app, row.node));
             Line::from(spans)
         })
         .collect()
@@ -1723,6 +1728,7 @@ fn commit_file_lines(app: &App, commit_files: &CommitFiles, area: Rect) -> Vec<L
             let name_style = match in_patch {
                 FileInPatch::Whole => Style::new().fg(palette.green),
                 FileInPatch::Part => Style::new().fg(palette.yellow),
+                FileInPatch::None if is_generated(row.node) => app.theme.inactive_border,
                 FileInPatch::None => app.theme.default_text,
             };
             let mut spans = vec![Span::raw("  ".repeat(row.depth))];
@@ -1738,9 +1744,18 @@ fn commit_file_lines(app: &App, commit_files: &CommitFiles, area: Rect) -> Vec<L
             }
             spans.extend(file_icon(app, row, false, Style::new()));
             spans.push(Span::styled(row.name().to_string(), name_style));
+            spans.extend(generated_label(app, row.node));
             Line::from(spans)
         })
         .collect()
+}
+
+fn is_generated(node: &Node) -> bool {
+    node.file.as_ref().is_some_and(|file| file.is_generated)
+}
+
+fn generated_label(app: &App, node: &Node) -> Option<Span<'static>> {
+    is_generated(node).then(|| Span::styled(" generated", app.theme.inactive_border))
 }
 
 fn directory_arrow(tree: &FileTree, node: &Node, style: Style) -> Span<'static> {
@@ -3272,6 +3287,7 @@ mod tests {
                 previous_path: None,
                 short_status: *b"MM",
                 conflict_marker_size: poorgit_git::MARKER_SIZE,
+                is_generated: false,
             }]),
         )))));
         let diff = [
@@ -3326,6 +3342,7 @@ mod tests {
                 previous_path: None,
                 short_status: *b"M ",
                 conflict_marker_size: poorgit_git::MARKER_SIZE,
+                is_generated: false,
             }]),
         )))));
         app.update(Message::Key(Key::parse("w").ok_or("a key")?));
@@ -3560,7 +3577,10 @@ mod tests {
         app.update(Message::Core(Event::ReviewFilesLoaded {
             commits,
             files: Ok(["a/one", "b/two", "b/viewed"]
-                .map(|path| file(b"M ", path))
+                .map(|path| File {
+                    is_generated: path == "b/two",
+                    ..file(b"M ", path)
+                })
                 .to_vec()),
         }));
         app.update(Message::Core(Event::ViewedFilesLoaded {
@@ -3581,7 +3601,7 @@ mod tests {
                 "✓   ▼ a",
                 "✓     M one",
                 "●   ▼ b",
-                "●     M two",
+                "●     M two generated",
                 "✓     M viewed",
             ]
         );
@@ -4214,6 +4234,7 @@ mod tests {
                         previous_path: None,
                         short_status,
                         conflict_marker_size: poorgit_git::MARKER_SIZE,
+                        is_generated: false,
                     })
                     .collect(),
             ),
@@ -4937,6 +4958,7 @@ mod tests {
                 previous_path: None,
                 short_status: *b" M",
                 conflict_marker_size: poorgit_git::MARKER_SIZE,
+                is_generated: false,
             }])
         })))));
         let text = |lines: Vec<Line<'static>>| -> Vec<String> {

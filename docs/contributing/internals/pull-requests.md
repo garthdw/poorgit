@@ -72,7 +72,7 @@ GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DI
 - **Racing a load:** states asked for before a mark may come after it, without it. `Review::viewed_loaded` drops them, and they are asked for again once no mark is on its way. They are asked for one at a time, as a later answer could otherwise come first.
 - **New commits:** GitHub marks a file as it is at the head. A mark is refused if the head isn't the commit whose files are listed, or it would hide changes that the user hasn't seen.
 
-`branches.nextUnviewedFile` (`u`) goes through the files in the order they are shown, from the selected one and round again. The order doesn't change as files are viewed.
+`branches.nextUnviewedFile` (`u`) goes through the files in the order they are shown, from the selected one and round again, leaving [generated ones](commit-files.md) until no other is left. The order doesn't change as files are viewed.
 
 `universal.select` marks the files selected in the list, or the one that the diff has at the selection, and then goes to the next in the same way. If they are all viewed it takes the marks off, and stays. In the diff, it does nothing while another file's diff is rendering: pressing the key again before that shows neither marks a file unseen nor takes the last mark off.
 

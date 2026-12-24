@@ -68,6 +68,21 @@ Press `<enter>` on a commit to list its files. There you can:
 
 Press `T` to tag a commit.
 
+### Generated files
+
+The list marks generated files, such as lockfiles, with `generated`. poorgit leaves their changes out of the diff, and names them above it with how many lines changed. Press `<ctrl+g>` to show the changes, and again to hide them. They stay shown until you do so for another commit or pull request.
+
+This applies to the files of a commit, a range of commits and a [pull request](pull-requests.md#go-through-its-files). The diff of a single commit in the commits panel, and your uncommitted changes, show everything.
+
+A file is generated if it has the `linguist-generated` attribute, which GitHub reads too, or is a well-known lockfile, such as `Cargo.lock` or `package-lock.json`. Set the attribute in `.gitattributes`:
+
+```text
+api/generated/** linguist-generated
+Cargo.lock linguist-generated=false
+```
+
+poorgit reads the attributes from the commit you look at, so a pull request can mark its own files as generated.
+
 ## Work with stacked branches
 
 With git's `rebase.updateRefs` on, a rebase also moves the branches in the middle of your stack. A cyan `*` marks the newest commit of each one. When you move a commit past a mark, it joins the branch on the other side.

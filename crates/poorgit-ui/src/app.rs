@@ -228,6 +228,7 @@ pub enum Action {
     /// Adds `by` lines of context to the diff, or takes them away if negative.
     ChangeContext(i32),
     ToggleWhitespace,
+    ToggleGenerated,
     NextScreenMode,
     PrevScreenMode,
     CommitChanges,
@@ -462,6 +463,7 @@ impl Action {
             Action::ChangeContext(by) if by > 0 => "Increase diff context size",
             Action::ChangeContext(_) => "Decrease diff context size",
             Action::ToggleWhitespace => "Toggle whitespace",
+            Action::ToggleGenerated => "Show or hide generated files",
             Action::NextScreenMode => "Next screen mode (normal/half/fullscreen)",
             Action::PrevScreenMode => "Prev screen mode",
             Action::OpenCommitFiles => "View files",
@@ -1020,6 +1022,8 @@ pub struct App {
     pub theme: Theme,
     /// `gui.theme.branchColorPatterns`, compiled.
     pub branch_colors: BranchColors,
+    /// The commits between which the changes to generated files are shown too.
+    generated_shown: Option<DiffRange>,
     /// The hosting services whose pull requests and reviews are read.
     pub forges: Forges,
     pub capabilities: Capabilities,
@@ -1174,6 +1178,7 @@ impl App {
             command_log: CommandLog::new(&config),
             theme: Theme::new(&config.gui.theme, background),
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),
+            generated_shown: None,
             forges,
             capabilities,
             pictures: Pictures::default(),
@@ -2942,6 +2947,10 @@ impl App {
                 &universal.toggle_whitespace_in_diff_view,
                 Action::ToggleWhitespace,
             ),
+            (
+                &universal.toggle_generated_in_diff_view,
+                Action::ToggleGenerated,
+            ),
             (&universal.next_screen_mode, Action::NextScreenMode),
             (&universal.prev_screen_mode, Action::PrevScreenMode),
         ];
@@ -3865,6 +3874,7 @@ impl App {
                 effects.extend(self.show_selected_diff());
                 return effects;
             }
+            Action::ToggleGenerated => return self.toggle_generated(),
             Action::NextScreenMode | Action::PrevScreenMode => {
                 self.screen_mode = if action == Action::NextScreenMode {
                     self.screen_mode.next()
@@ -10826,6 +10836,7 @@ impl App {
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
             in_order: false,
+            hides_generated: None,
         };
         let requests = [
             request(unstaged, PaneId::Main),
@@ -10885,6 +10896,22 @@ impl App {
                 .map(|source| (BString::default(), Vec::new(), source)),
         };
         self.show_in_main(shown, renderer)
+    }
+
+    /// Shows the changes to generated files in the diff between commits that the main pane has, or
+    /// leaves them out again.
+    fn toggle_generated(&mut self) -> Vec<Effect> {
+        let shown = self.main.shown.as_ref().map(|shown| &shown.diff.request);
+        let request = self.main.pending_request().or(shown);
+        let Some(range) = request.and_then(|request| request.source.range()) else {
+            return self.refuse(
+                "Generated files are only left out of the diffs of pull requests, ranges of \
+                 commits and the files of a commit",
+            );
+        };
+        self.generated_shown =
+            Some(range).filter(|range| self.generated_shown.as_ref() != Some(range));
+        self.show_selected_diff()
     }
 
     fn selected_commit_range(&self) -> Option<Source> {
@@ -11064,6 +11091,18 @@ impl App {
         effects
     }
 
+    fn how_to_show_generated(&self) -> String {
+        let key = &self
+            .config
+            .keybinding
+            .universal
+            .toggle_generated_in_diff_view;
+        match key.first() {
+            Some(key) => format!("press {key} to show them"),
+            None => "set a key for toggleGeneratedInDiffView to show them".to_owned(),
+        }
+    }
+
     /// Renders `shown`, the path selected, the paths to limit the diff to, and what it is shown
     /// from, in the main pane alone, or nothing.
     fn show_in_main(
@@ -11082,6 +11121,9 @@ impl App {
             return effects;
         };
         let gutter = self.gutter_width(&source);
+        let hides_generated = (source.range())
+            .filter(|range| self.generated_shown.as_ref() != Some(range))
+            .map(|_| self.how_to_show_generated());
         // Not a commit's in its panel, where moving through them would ask for the order of each.
         let is_whole_review = paths.is_empty()
             && matches!(
@@ -11098,6 +11140,7 @@ impl App {
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
             in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
+            hides_generated,
         };
         let page = self.page(PaneId::Main);
         effects.extend(self.main.render(request, page));
@@ -11837,6 +11880,7 @@ pub mod tests {
             previous_path: None,
             short_status: *status,
             conflict_marker_size: poorgit_git::MARKER_SIZE,
+            is_generated: false,
         }
     }
 
@@ -18513,6 +18557,33 @@ diff --git a/file1 b/file1
             })
             .collect();
         rendered(app, &request, 0, text_rows(&diff), true);
+    }
+
+    #[test]
+    fn shows_the_generated_files_of_one_review_at_a_time() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        let hint = Some("press <ctrl+g> to show them".to_owned());
+        assert_eq!(pending_request(&app).hides_generated, hint);
+        key(&mut app, "<ctrl+g>");
+        assert_eq!(pending_request(&app).hides_generated, None);
+        key(&mut app, "j");
+        assert_eq!(pending_request(&app).hides_generated, None, "its next file");
+        key(&mut app, "<ctrl+g>");
+        assert_eq!(pending_request(&app).hides_generated, hint);
+    }
+
+    #[test]
+    fn hides_no_generated_files_of_the_working_tree() {
+        let (mut app, _) = app_with(vec![file(b" M", "Cargo.lock")]);
+        key(&mut app, "j");
+        assert_eq!(pending_request(&app).hides_generated, None);
+        let effects = key(&mut app, "<ctrl+g>");
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Render { .. })),
+            "{effects:?}"
+        );
     }
 
     #[test]

@@ -894,6 +894,7 @@ mod tests {
             previous_path: None,
             short_status: *status,
             conflict_marker_size: poorgit_git::MARKER_SIZE,
+            is_generated: false,
         }
     }
 

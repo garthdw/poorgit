@@ -1354,6 +1354,7 @@ impl CoreSession {
             context: self.diff_context,
             ignore_whitespace: self.ignore_whitespace,
             in_order,
+            hides_generated: None,
         };
         {
             let mut guard = lock(&self.state);
@@ -2460,6 +2461,7 @@ mod tests {
             previous_path: None,
             short_status: *status,
             conflict_marker_size: poorgit_git::MARKER_SIZE,
+            is_generated: false,
         }
     }
 

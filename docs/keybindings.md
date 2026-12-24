@@ -55,6 +55,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `}` | Increase diff context size |
 | `{` | Decrease diff context size |
 | `<ctrl+w>` | Toggle whitespace |
+| `<ctrl+g>` | Show or hide generated files |
 | `+` | Next screen mode (normal/half/fullscreen) |
 | `_` | Prev screen mode |
 

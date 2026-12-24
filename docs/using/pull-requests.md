@@ -90,7 +90,8 @@ A directory has the mark `✓` once you have viewed all its files, and `●` if 
 | Key | Action |
 |-----|--------|
 | `<space>` | Mark the selected files as viewed, and go to the next file to view. If you have viewed them all, take the marks off. |
-| `u` | Go to the next file to view, including those that changed since. |
+| `u` | Go to the next file to view, including those that changed since. Generated files come last. |
+| `<ctrl+g>` | Show the changes to [generated files](commits.md#generated-files), or hide them again. |
 | `<enter>` | Focus the file's diff, or collapse or expand the directory. |
 | `v` | Select a range of files. |
 | `` ` `` | Switch between a tree, a flat list and, with a `fileOrderCommand`, dependency order. |
