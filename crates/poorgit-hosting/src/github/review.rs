@@ -53,6 +53,8 @@ struct Node {
     body: String,
     base_ref_name: String,
     base_ref_oid: String,
+    /// None once the branch is deleted.
+    base_ref: Option<Ref>,
     head_ref_oid: String,
     mergeable: MergeableState,
     auto_merge_request: Option<AutoMergeRequest>,
@@ -61,6 +63,16 @@ struct Node {
     stack_entry: Option<Position>,
     author: Option<Login>,
     reviews: Nodes<PendingReview>,
+}
+
+#[derive(Deserialize)]
+struct Ref {
+    target: Target,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    oid: String,
 }
 
 #[derive(Deserialize)]
@@ -367,6 +379,7 @@ impl Gh {
     pullRequests(first: 50, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{
         {NODE_FIELDS} id body baseRefName baseRefOid headRefOid mergeable
+        baseRef {{ target {{ oid }} }}
         autoMergeRequest {{ pullRequest {{ number }} }} {stack_fields}
         author {{ login }}
         reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}
@@ -398,6 +411,9 @@ impl Gh {
                         position: own.position,
                         size: stack.size,
                     }),
+                base_tip: node
+                    .base_ref
+                    .map_or_else(|| node.base_ref_oid.clone(), |base| base.target.oid),
                 base: node.base_ref_oid,
                 head: node.head_ref_oid,
                 conflicts: match node.mergeable {
@@ -1343,6 +1359,7 @@ mod tests {
    "headRef": {"target": {"statusCheckRollup": {"state": "SUCCESS"}}},
    "headRepositoryOwner": {"login": "contributor"},
    "body": "Adds it.", "baseRefName": "main", "baseRefOid": "base", "headRefOid": "head",
+   "baseRef": {"target": {"oid": "tip"}},
    "author": {"login": "contributor"}, "mergeable": "CONFLICTING",
    "autoMergeRequest": null, "stackAutoMergeRequest": {"pullRequest": {"number": 3}},
    "reviews": {"nodes": [{"comments": {"totalCount": 3}}]}},
@@ -1350,6 +1367,7 @@ mod tests {
    "state": "OPEN", "isDraft": true, "url": "https://github.com/me/repo/pull/1",
    "headRef": null, "headRepositoryOwner": null,
    "body": "", "baseRefName": "feature", "baseRefOid": "base", "headRefOid": "other", "author": null,
+   "baseRef": null,
    "mergeable": "UNKNOWN", "autoMergeRequest": null, "reviews": {"nodes": []}}
 ]}}}}
 JSON"#,
@@ -1374,6 +1392,7 @@ JSON"#,
             based_on: None,
             stack: None,
             base: "base".into(),
+            base_tip: "tip".into(),
             head: "head".into(),
             conflicts: Some(true),
             auto_merge: true,
@@ -1396,6 +1415,7 @@ JSON"#,
             base_ref_name: "feature".into(),
             based_on: None,
             stack: None,
+            base_tip: "base".into(),
             head: "other".into(),
             conflicts: None,
             auto_merge: false,
@@ -1483,6 +1503,7 @@ JSON"#,
             based_on: None,
             stack: None,
             base: "base".into(),
+            base_tip: "tip".into(),
             head: "head".into(),
             conflicts: Some(false),
             auto_merge: false,

@@ -1320,6 +1320,7 @@ impl App {
             Message::Core(Event::BaseRemoteNeeded(remotes)) => {
                 self.ask_for_github_base_remote(remotes);
             }
+            Message::Core(Event::ReviewsCached(cached)) => return self.reviews_cached(cached),
             Message::Core(Event::ReviewsLoaded(result)) => return self.reviews_loaded(result),
             Message::Core(Event::ReviewThreadsLoaded { id, threads }) => {
                 return self.review_threads_loaded(&id, threads);
@@ -1336,6 +1337,9 @@ impl App {
                 if self.is_reviewing() {
                     return self.show_selected_diff();
                 }
+            }
+            Message::Core(Event::ReviewConflictsLoaded { tips, files }) => {
+                return self.review_conflicts_loaded(&tips, files);
             }
             Message::Core(Event::MergesLoaded {
                 pull_request,

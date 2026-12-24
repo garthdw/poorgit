@@ -53,7 +53,7 @@ poorgit formats descriptions and comments as GitHub does. Click a link to open i
 
 In the list, the main panel has tabs for the description, the whole diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them. The diff is the one that GitHub shows. The description and the top right of the diff count the lines that the pull request adds and deletes, such as `+12 -3`. The count leaves out [generated files](commits.md#generated-files) while they are hidden.
 
-The marks are those of [your branches' pull requests](#see-your-pull-requests). A pull request that has conflicts with the branch it goes into says `conflicts` in red before its title. After a push or a merge, GitHub needs a few seconds to find them. One set to [merge when it is ready](#merge-it-when-it-is-ready) says `auto-merge` before its title.
+The marks are those of [your branches' pull requests](#see-your-pull-requests). A pull request that has conflicts with the branch it goes into says `conflicts` in red before its title. After a push or a merge, GitHub needs a few seconds to find them. Select the pull request to see which files conflict: its description names them, and its list of files says `conflicts` after each one. One set to [merge when it is ready](#merge-it-when-it-is-ready) says `auto-merge` before its title.
 
 The list groups pull requests that build on each other:
 
@@ -71,7 +71,7 @@ The list groups pull requests that build on each other:
 
 Review either from its first row down. The list shows neither mark while you filter it.
 
-Press `R` to load the list again, or `/` to filter it by title, author or number.
+When you start poorgit again, the tab shows the list as you last saw it until GitHub answers. Press `R` to load the list again, or `/` to filter it by title, author or number.
 
 ### Go through its files
 

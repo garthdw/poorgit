@@ -758,7 +758,10 @@ impl BridgeState {
         }
         let review = self.open_review()?;
         let load = [
-            Command::FetchReviewCommits(review.commits.clone()),
+            Command::FetchReviewCommits {
+                commits: review.commits.clone(),
+                base_tip: None,
+            },
             Command::LoadReviewThreads(Box::new(pull_request)),
         ];
         Ok(load.into_iter().chain(review.load_viewed()).collect())

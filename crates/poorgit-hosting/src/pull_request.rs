@@ -3,10 +3,12 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use regex::Regex;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::{HostedRepo, OWNER_REPO_URLS, Provider};
@@ -64,7 +66,7 @@ fn github() -> Provider {
 }
 
 /// An open pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reviewable {
     pub repo: HostedRepo,
     /// What its hosting service knows it by.
@@ -80,8 +82,11 @@ pub struct Reviewable {
     /// together.
     pub based_on: Option<u64>,
     pub stack: Option<StackEntry>,
-    /// That branch's tip.
+    /// The commit of that branch which its hosting service compares it with. GitHub moves it only
+    /// with a push to the pull request, so it may be behind `base_tip`.
     pub base: String,
+    /// That branch's tip, which it would be merged into.
+    pub base_tip: String,
     pub head: String,
     /// Whether it can't be merged as both branches changed the same lines: none while its hosting
     /// service works that out, as after a push to either.
@@ -93,7 +98,7 @@ pub struct Reviewable {
 }
 
 /// The place of a pull request in the stack that its hosting service keeps it in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackEntry {
     /// The stack's own number in its repository.
     pub number: u64,
@@ -401,32 +406,35 @@ fn owner_of_url(url: &str) -> Result<Option<String>> {
 /// The pull requests last fetched for each repository, by its path, so that they show at
 /// startup before a fetch is back.
 #[derive(Debug, Clone)]
-pub struct Cache {
+pub struct Cache<T> {
     path: PathBuf,
+    of: PhantomData<fn() -> T>,
 }
 
-impl Cache {
-    /// `github_pull_requests.json` in poorgit's directory of the platform's cache directory.
-    pub fn new() -> Option<Self> {
-        let dir = poorgit_platform::cache_dir()?;
-        Some(Self::at(dir.join("github_pull_requests.json")))
+impl<T: Serialize + DeserializeOwned> Cache<T> {
+    /// The file `name` in poorgit's directory of the platform's cache directory.
+    pub fn named(name: &str) -> Option<Self> {
+        Some(Self::at(poorgit_platform::cache_dir()?.join(name)))
     }
 
     pub fn at(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            of: PhantomData,
+        }
     }
 
-    pub fn load(&self, repo: &Path) -> Result<Vec<PullRequest>> {
-        let mut by_repo = self.read()?;
-        Ok(by_repo.remove(&repo_key(repo)).unwrap_or_default())
+    /// What was saved last for the repository at `repo`, if anything.
+    pub fn load(&self, repo: &Path) -> Result<Option<T>> {
+        Ok(self.read()?.remove(&repo_key(repo)))
     }
 
-    pub fn save(&self, repo: &Path, pull_requests: &[PullRequest]) -> Result<()> {
+    pub fn save(&self, repo: &Path, value: T) -> Result<()> {
         // What can't be read is replaced, as it would never be read otherwise.
         let mut by_repo = self.read().unwrap_or_default();
-        // Otherwise the pull requests of every repository ever opened stay.
+        // Otherwise those of every repository ever opened stay.
         by_repo.retain(|repo, _| Path::new(repo).exists());
-        by_repo.insert(repo_key(repo), pull_requests.to_vec());
+        by_repo.insert(repo_key(repo), value);
         let mut json = serde_json::to_string_pretty(&by_repo)?;
         json.push('\n');
         match self.replace(&json) {
@@ -446,7 +454,7 @@ impl Cache {
         Ok(())
     }
 
-    fn read(&self) -> Result<BTreeMap<String, Vec<PullRequest>>> {
+    fn read(&self) -> Result<BTreeMap<String, T>> {
         match std::fs::read(&self.path) {
             Ok(json) if json.is_empty() => Ok(BTreeMap::new()),
             Ok(json) => serde_json::from_slice(&json)
@@ -539,15 +547,15 @@ mod tests {
         let (one, two) = (one.as_path(), two.as_path());
         std::fs::create_dir(one)?;
         std::fs::create_dir(two)?;
-        assert_eq!(cache.load(one)?, []);
-        cache.save(one, &[pull_request("a", "me", 1)])?;
-        cache.save(two, &[pull_request("b", "me", 2)])?;
-        assert_eq!(cache.load(one)?, [pull_request("a", "me", 1)]);
-        assert_eq!(cache.load(two)?, [pull_request("b", "me", 2)]);
+        assert_eq!(cache.load(one)?, None);
+        cache.save(one, vec![pull_request("a", "me", 1)])?;
+        cache.save(two, vec![pull_request("b", "me", 2)])?;
+        assert_eq!(cache.load(one)?, Some(vec![pull_request("a", "me", 1)]));
+        assert_eq!(cache.load(two)?, Some(vec![pull_request("b", "me", 2)]));
         std::fs::write(&cache.path, "{")?;
         assert!(cache.load(one).is_err());
-        cache.save(one, &[])?;
-        assert_eq!(cache.load(one)?, []);
+        cache.save(one, Vec::new())?;
+        assert_eq!(cache.load(one)?, Some(Vec::new()));
         Ok(())
     }
 
@@ -568,9 +576,9 @@ mod tests {
         let (kept, gone) = (dir.path().join("kept"), dir.path().join("gone"));
         std::fs::create_dir(&kept)?;
         std::fs::create_dir(&gone)?;
-        cache.save(&gone, &[pull_request("a", "me", 1)])?;
+        cache.save(&gone, vec![pull_request("a", "me", 1)])?;
         std::fs::remove_dir(&gone)?;
-        cache.save(&kept, &[pull_request("b", "me", 2)])?;
+        cache.save(&kept, vec![pull_request("b", "me", 2)])?;
         assert_eq!(
             cache.read()?.into_keys().collect::<Vec<_>>(),
             [repo_key(&kept)]

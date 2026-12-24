@@ -391,7 +391,8 @@ impl Runner {
             std::env::current_exe().context("couldn't find poorgit's executable for git to run")?;
         let settings = Settings {
             forges,
-            pull_request_cache: pull_request::Cache::new(),
+            pull_request_cache: pull_request::Cache::named("github_pull_requests.json"),
+            review_cache: pull_request::Cache::named("open_pull_requests.json"),
             background,
             sequence_editor: Some(sequence_editor),
             ..Settings::from_config(config)

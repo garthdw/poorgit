@@ -26,8 +26,12 @@ pub(crate) struct Fetch {
 }
 
 /// Reads the pull requests an earlier run cached for `workdir`, if `cache` is given.
-pub(crate) fn load_cached(workdir: &Path, cache: Option<&Cache>) -> Result<Vec<PullRequest>> {
-    cache.map_or(Ok(Vec::new()), |cache| cache.load(workdir))
+pub(crate) fn load_cached(
+    workdir: &Path,
+    cache: Option<&Cache<Vec<PullRequest>>>,
+) -> Result<Vec<PullRequest>> {
+    let cached = cache.map(|cache| cache.load(workdir)).transpose()?;
+    Ok(cached.flatten().unwrap_or_default())
 }
 
 /// Fetches the pull requests `fetch` asks for from the base remote's forge, saving them to
@@ -36,7 +40,7 @@ pub(crate) fn fetch(
     repo: &Mutex<Repo>,
     workdir: &Path,
     forges: &Forges,
-    cache: Option<&Cache>,
+    cache: Option<&Cache<Vec<PullRequest>>>,
     fetch: Fetch,
 ) -> Result<Fetched<Vec<PullRequest>>> {
     let fetched = forges.fetch_from_base(
@@ -46,12 +50,20 @@ pub(crate) fn fetch(
     )?;
     if let Fetched::Found(pull_requests) = &fetched
         && let Some(cache) = cache
-        && let Err(error) = cache.save(workdir, pull_requests)
     {
-        let error = format!("Error caching pull requests: {error:#}");
-        poorgit_git::command_log::log(Logged::Command(error));
+        log_cache_error(cache.save(workdir, pull_requests.clone()));
     }
     Ok(fetched)
+}
+
+/// Logs why a cache couldn't be read or written, which only makes for a slower start.
+pub(crate) fn log_cache_error<T>(result: Result<T>) -> Option<T> {
+    result
+        .map_err(|error| {
+            let error = format!("Error caching pull requests: {error:#}");
+            poorgit_git::command_log::log(Logged::Command(error));
+        })
+        .ok()
 }
 
 /// The branch a pull request goes into.

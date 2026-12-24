@@ -1,13 +1,14 @@
 //! Reviewing and merging pull requests.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use poorgit_core::{Command, Review, Source};
 use poorgit_diff::selection::{self, Selection};
 use poorgit_filetree::Node;
 use poorgit_git::File;
+use poorgit_git::bstr::BString;
 use poorgit_hosting::forge::Fetched;
 use poorgit_hosting::pull_request::{
     AutoMerge, Checks, Comment, Merge, MergeMethod, MergeOffer, MergedBase, ReviewChange,
@@ -178,6 +179,16 @@ impl App {
     fn load_review_threads(&mut self) -> Vec<Effect> {
         let load = self.reviews.load_threads();
         load.into_iter().map(Effect::Core).collect()
+    }
+
+    /// Shows the pull requests that an earlier run cached, while they are loaded.
+    pub(super) fn reviews_cached(&mut self, cached: reviews::Loaded) -> Vec<Effect> {
+        let height = self.panel_height(Panel::Branches);
+        self.reviews.list_again(cached, height);
+        if self.is_reviewing() {
+            return self.show_selected_diff();
+        }
+        vec![]
     }
 
     pub(super) fn reviews_loaded(
@@ -804,14 +815,27 @@ impl App {
             }
             self.main.loading |= review.wants_commits();
         }
-        effects.extend(
-            self.reviews
-                .start_fetching()
-                .map(|value| Effect::Core(Command::FetchReviewCommits(value))),
-        );
+        effects.extend(self.fetch_for_review());
         effects.extend(self.load_review_threads());
         effects.extend(self.load_review_files());
         effects
+    }
+
+    fn fetch_for_review(&mut self) -> Option<Effect> {
+        self.reviews.start_fetching().map(Effect::Core)
+    }
+
+    pub(super) fn review_conflicts_loaded(
+        &mut self,
+        tips: &reviews::Commits,
+        files: Result<BTreeSet<BString>, String>,
+    ) -> Vec<Effect> {
+        let files = files.map_err(|error| self.notice = Some(error)).ok();
+        self.reviews.conflicts_loaded(tips, files);
+        if self.is_reviewing() {
+            return Vec::from_iter(self.fetch_for_review());
+        }
+        vec![]
     }
 
     pub(super) fn step_through_review(&mut self, action: Action) {
@@ -1061,11 +1085,12 @@ mod tests {
     use crate::Config;
     use crate::app::tests::{
         UNVIEWED, app_loading_reviews, app_reviewing, app_with, app_with_commits,
-        app_with_review_files, changes, comment, diff_renderer, empty_snapshot, file, files_read,
-        forty_hunks, hint_names, hosted_remotes, key, load_reviews, marks, menu_labels, menu_title,
-        pending_request, plain_rows, render_into, rendered, review_commits, review_commits_fetched,
-        review_diff, review_files_loaded, review_source, reviewable, reviews_loaded, selected,
-        selected_review_path, sent, shown_status, text_box, text_rows, type_text, viewed_loaded,
+        app_with_review_files, changes, comment, diff_renderer, empty_snapshot,
+        fetch_review_commits, file, files_read, forty_hunks, hint_names, hosted_remotes, key,
+        load_reviews, marks, menu_labels, menu_title, pending_request, plain_rows, render_into,
+        rendered, review_commits, review_commits_fetched, review_diff, review_files_loaded,
+        review_source, reviewable, reviews_loaded, selected, selected_review_path, sent,
+        shown_status, text_box, text_rows, type_text, viewed_loaded,
     };
     use crate::app::{Action, Message};
     use crate::layout;
@@ -1100,7 +1125,7 @@ mod tests {
         assert!(
             matches!(
                 &load_reviews(&mut app, &[7, 6])[..],
-                [Effect::Core(Command::LoadReviews), Effect::Core(Command::FetchReviewCommits(commits))]
+                [Effect::Core(Command::LoadReviews), Effect::Core(Command::FetchReviewCommits { commits, .. })]
                     if *commits == review_commits(7)
             ),
             "they are loaded again, for the second time asked"
@@ -1122,6 +1147,63 @@ mod tests {
         )));
         assert_eq!(app.notice.as_deref(), Some("no network"));
         assert_eq!(selected(&app), Some(6), "the last ones loaded stay");
+    }
+
+    #[test]
+    fn shows_the_pull_requests_cached_while_they_are_loaded() {
+        let mut app = app_loading_reviews();
+        let cached = reviews::Loaded {
+            remote: "upstream".into(),
+            pull_requests: vec![reviewable(&app, 7), reviewable(&app, 6)],
+        };
+        let effects = app.update(Message::Core(Event::ReviewsCached(cached)));
+        assert_eq!(
+            effects,
+            [
+                fetch_review_commits(7),
+                Effect::Core(Command::LoadReviewThreads(Box::new(reviewable(&app, 7))))
+            ]
+        );
+        assert!(!app.reviews.awaits_list());
+        assert!(
+            app.reviews.list.items.len() == 2 && !app.reviews.start_listing(),
+            "still loading"
+        );
+        key(&mut app, "j");
+        load_reviews(&mut app, &[8, 7, 6]);
+        let selected = app.reviews.list.selected().map(|it| it.summary.number);
+        assert_eq!(selected, Some(6), "what is selected stays so");
+    }
+
+    #[test]
+    fn finds_the_files_that_conflict_once_the_commits_are_fetched() {
+        let mut app = app_loading_reviews();
+        let conflicting = |app: &App, number| Reviewable {
+            conflicts: Some(true),
+            ..reviewable(app, number)
+        };
+        let listed = vec![conflicting(&app, 7), conflicting(&app, 6)];
+        reviews_loaded(&mut app, listed);
+        let tips = |number| reviews::Commits {
+            base: "tip".into(),
+            ..review_commits(number)
+        };
+        let load = |number| Effect::Core(Command::LoadReviewConflicts(tips(number)));
+        let effects = review_commits_fetched(&mut app, 7, Ok("start"));
+        assert!(effects.contains(&load(7)), "{effects:?}");
+
+        let fetch = Effect::Core(Command::FetchReviewCommits {
+            commits: review_commits(6),
+            base_tip: Some("tip".into()),
+        });
+        let effects = key(&mut app, "j");
+        assert!(!effects.contains(&fetch), "one at a time: {effects:?}");
+        let effects = app.update(Message::Core(Event::ReviewConflictsLoaded {
+            tips: tips(7),
+            files: Err("offline".into()),
+        }));
+        assert_eq!(effects, [fetch]);
+        assert_eq!(app.notice.as_deref(), Some("offline"));
     }
 
     #[test]

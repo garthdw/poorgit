@@ -1176,6 +1176,7 @@ pub(super) fn reviewable(app: &App, number: u64) -> Reviewable {
         based_on: None,
         stack: None,
         base: "base".into(),
+        base_tip: "tip".into(),
         head: format!("head{number}"),
         conflicts: Some(false),
         auto_merge: false,
@@ -1203,6 +1204,13 @@ pub(super) fn review_commits(number: u64) -> reviews::Commits {
         base: "base".into(),
         head: format!("head{number}"),
     }
+}
+
+pub(super) fn fetch_review_commits(number: u64) -> Effect {
+    Effect::Core(Command::FetchReviewCommits {
+        commits: review_commits(number),
+        base_tip: None,
+    })
 }
 
 pub(super) fn review_commits_fetched(

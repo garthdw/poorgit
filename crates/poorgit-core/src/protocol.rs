@@ -1,6 +1,8 @@
 //! What a session and its frontend say to each other: commands one way, events the other.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "reviews")]
+use std::collections::BTreeSet;
 
 #[cfg(feature = "agents")]
 use poorgit_agents::{Agent, Comment, Delivery};
@@ -106,8 +108,17 @@ pub enum Command {
     LoadReviews,
     /// Fetches the commits of a pull request to find their merge base, asking for credentials
     /// with `Event::CredentialRequested` if needed, answered by `Event::ReviewCommitsFetched`.
+    /// If they aren't here yet, `base_tip` comes with them, which saves `LoadReviewConflicts` a
+    /// fetch of its own.
     #[cfg(feature = "reviews")]
-    FetchReviewCommits(reviews::Commits),
+    FetchReviewCommits {
+        commits: reviews::Commits,
+        base_tip: Option<String>,
+    },
+    /// Finds the files that conflict in merging a pull request, whose `Review::tips` these are,
+    /// fetching them as `FetchReviewCommits` does, answered by `Event::ReviewConflictsLoaded`.
+    #[cfg(feature = "reviews")]
+    LoadReviewConflicts(reviews::Commits),
     /// Reads the threads and remarks on a pull request, answered by `Event::ReviewThreadsLoaded`.
     #[cfg(feature = "reviews")]
     LoadReviewThreads(Box<Reviewable>),
@@ -577,6 +588,10 @@ pub enum Event {
     /// these remotes they go into. Told once a session.
     #[cfg(feature = "pull-requests")]
     BaseRemoteNeeded(Vec<HostedRemote>),
+    /// The open pull requests to review as an earlier run left them, to show until the
+    /// `ReviewsLoaded` that follows. Told at most once a session.
+    #[cfg(feature = "reviews")]
+    ReviewsCached(reviews::Loaded),
     /// The open pull requests to review, or why they couldn't be loaded.
     #[cfg(feature = "reviews")]
     ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
@@ -585,6 +600,13 @@ pub enum Event {
     ReviewCommitsFetched {
         commits: reviews::Commits,
         merge_base: Result<String, String>,
+    },
+    /// The files that conflict in merging a pull request between `tips`, or why they couldn't be
+    /// found.
+    #[cfg(feature = "reviews")]
+    ReviewConflictsLoaded {
+        tips: reviews::Commits,
+        files: Result<BTreeSet<BString>, String>,
     },
     /// The threads and remarks on pull request `id`, or why they couldn't be loaded.
     #[cfg(feature = "reviews")]

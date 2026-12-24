@@ -154,7 +154,7 @@ impl Provider {
 }
 
 /// A repository on a hosting service.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedRepo {
     pub provider: Provider,
     /// Where its web pages are served, such as `github.com` or an Enterprise host.

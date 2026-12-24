@@ -1,6 +1,7 @@
 //! Fetching, pulling and pushing, with git's and ssh's questions for credentials answered by
 //! the user, as lazygit's `runAndDetectCredentialRequest` does.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
@@ -8,14 +9,14 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gix::ObjectId;
-use gix::bstr::ByteSlice as _;
+use gix::bstr::{BString, ByteSlice as _};
 use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
 
 use crate::history::RefMap;
 use crate::{
-    Commands, DiscardLoss, ENGLISH, GitCommand, Head, Refs, Repo, command_log, git_program,
-    short_ref_name,
+    Commands, DiscardLoss, ENGLISH, GitCommand, Head, Refs, Repo, check_output, command_log,
+    git_program, short_ref_name,
 };
 
 /// What git, or ssh under it, asks for.
@@ -975,22 +976,66 @@ impl GitCommand {
 impl Commands {
     /// The commit that `base` and `head`, the commits of a pull request, both come from, which
     /// is where GitHub starts its diff. Either that is missing is fetched from `remote` first,
-    /// and kept by no ref.
+    /// and kept by no ref, along with `base_tip` for a `fetch_conflicts` to come.
     pub fn fetch_merge_base(
         &self,
         remote: &str,
         base: &str,
         head: &str,
+        base_tip: Option<&str>,
         ask: impl FnMut(Credential) -> Option<String>,
     ) -> Result<String> {
         if let Ok(found) = self.merge_base(base, head) {
             return Ok(found);
         }
-        let args = ["fetch", "--no-write-fetch-head", "--no-tags", remote];
-        GitCommand::new(self.workdir(), args.into_iter().chain([base, head]))
-            .run_with_credentials(ask)?;
+        self.fetch_commits(remote, [base, head].into_iter().chain(base_tip), ask)?;
         self.merge_base(base, head)
             .with_context(|| format!("found no commit that {base} and {head} both come from"))
+    }
+
+    /// The files that conflict in merging `head`, a pull request's, into `base`, the tip of the
+    /// branch it goes into, found without a working tree. Either that is missing is fetched, as
+    /// for `fetch_merge_base`. Needs git 2.38.
+    pub fn fetch_conflicts(
+        &self,
+        remote: &str,
+        base: &str,
+        head: &str,
+        ask: impl FnMut(Credential) -> Option<String>,
+    ) -> Result<BTreeSet<BString>> {
+        if let Ok(found) = self.conflicts(base, head) {
+            return Ok(found);
+        }
+        self.fetch_commits(remote, [base, head], ask)?;
+        self.conflicts(base, head)
+    }
+
+    fn fetch_commits<'a>(
+        &self,
+        remote: &'a str,
+        commits: impl IntoIterator<Item = &'a str>,
+        ask: impl FnMut(Credential) -> Option<String>,
+    ) -> Result<()> {
+        let args = ["fetch", "--no-write-fetch-head", "--no-tags", remote];
+        GitCommand::new(self.workdir(), args.into_iter().chain(commits))
+            .run_with_credentials(ask)?;
+        Ok(())
+    }
+
+    fn conflicts(&self, base: &str, head: &str) -> Result<BTreeSet<BString>> {
+        let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages"];
+        let command = GitCommand::new(self.workdir(), args.into_iter().chain(["-z", base, head]));
+        let output = command.std_command().output()?;
+        // git exits with 1 for conflicts, but for a commit it lacks too, then without a tree.
+        let has_merged = output.status.code() == Some(1) && !output.stdout.is_empty();
+        let merged = if has_merged {
+            output.stdout
+        } else {
+            check_output(&command.args, output)?
+        };
+        let paths = merged.split_str("\0").skip(1);
+        let paths = paths.filter(|path| !path.is_empty());
+        Ok(paths.map(BString::from).collect())
     }
 
     fn merge_base(&self, base: &str, head: &str) -> Result<String> {
