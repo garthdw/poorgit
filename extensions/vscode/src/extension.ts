@@ -14,7 +14,7 @@ const FILE_ORDER = "poorgit.fileOrder";
 
 type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
 
-type FilesNode = { kind: "files"; number: number; count: number };
+type FilesNode = { kind: "files"; number: number; files: ChangedFile[] };
 
 type Node =
   | PullRequestNode
@@ -26,7 +26,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel("poorgit", { log: true });
   const reviews = new Reviews(context.extensionPath, log);
   const tree = new PullRequestTree(reviews);
-  const view = vscode.window.createTreeView("poorgit.pullRequests", { treeDataProvider: tree });
+  const view = vscode.window.createTreeView("poorgit.pullRequests", {
+    treeDataProvider: tree,
+    // Marking the files of a section would mark ones the user hasn't seen.
+    manageCheckboxStateManually: true,
+  });
   tree.onProblem = (problem) => {
     view.message = problem;
   };
@@ -51,6 +55,53 @@ export function activate(context: vscode.ExtensionContext): void {
     descriptions.reload(number);
   };
   reviews.onOrderReady = (diff) => diffs.reload(diff);
+  const marksFailed = (message: string) => {
+    vscode.window.showErrorMessage(message);
+    // VS Code has already changed the checkbox.
+    tree.changed.fire();
+  };
+  reviews.onMarksFailed = marksFailed;
+  let saved: PromiseWithResolvers<void> | undefined;
+  reviews.onSaving = (isSaving) => {
+    if (!isSaving) {
+      saved?.resolve();
+      saved = undefined;
+    } else if (!saved) {
+      const { promise } = (saved = Promise.withResolvers<void>());
+      const options = { location: vscode.ProgressLocation.Window, title: "Saving viewed files" };
+      vscode.window.withProgress(options, () => promise);
+    }
+  };
+  let isGoingOn = false;
+  /** Goes to the next file to view. `toggles` marks the one that is read first, or takes its mark off and stays. */
+  const goOn = async (toggles: boolean) => {
+    const editor = vscode.window.activeTextEditor;
+    // Again before the next file shows, it would take the mark off that it just made.
+    if (isGoingOn || editor?.document.uri.scheme !== DIFF) {
+      return;
+    }
+    isGoingOn = true;
+    try {
+      const { number } = shownBy(editor.document.uri);
+      const file = diffs.fileAt(editor);
+      const { files } = await reviews.open(number);
+      if (toggles && file && files.find(({ displayPath }) => displayPath === file)?.viewed === "viewed") {
+        await reviews.mark(number, file, false);
+        return;
+      }
+      const next = await reviews.nextToView(number, file, toggles);
+      if (next === null) {
+        vscode.window.showInformationMessage("You have viewed every file");
+      } else if (!diffs.reveal(editor, next)) {
+        const { command, arguments: uri = [] } = showDiff(number, next);
+        await vscode.commands.executeCommand(command, ...uri);
+      }
+    } catch (error) {
+      vscode.window.showErrorMessage(messageOf(error));
+    } finally {
+      isGoingOn = false;
+    }
+  };
   const providers = {
     [DIFF]: diffs,
     [DESCRIPTION]: descriptions,
@@ -64,6 +115,16 @@ export function activate(context: vscode.ExtensionContext): void {
     ...Object.entries(providers).map(([scheme, provider]) =>
       vscode.workspace.registerTextDocumentContentProvider(scheme, provider),
     ),
+    view.onDidChangeCheckboxState(({ items }) => {
+      for (const [node, state] of items) {
+        if (node.kind === "file") {
+          const isViewed = state === vscode.TreeItemCheckboxState.Checked;
+          reviews.mark(node.number, node.file.displayPath, isViewed).catch((error) => marksFailed(messageOf(error)));
+        }
+      }
+    }),
+    vscode.commands.registerCommand("poorgit.toggleViewed", () => goOn(true)),
+    vscode.commands.registerCommand("poorgit.nextToView", () => goOn(false)),
     // VS Code expands an item that is clicked only if it has no command.
     vscode.commands.registerCommand("poorgit.showPullRequest", async (node: PullRequestNode) => {
       const { number } = node.pullRequest;
@@ -118,7 +179,7 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       const { files } = await this.reviews.open(number);
       return [
         { kind: "comments", number },
-        { kind: "files", number, count: files.length },
+        { kind: "files", number, files },
       ];
     }
     if (parent.kind !== "files") {
@@ -159,13 +220,13 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         // Keeps it as it was left when the list is drawn again.
         item.id = `${node.number}/files`;
         item.iconPath = new vscode.ThemeIcon("files");
-        item.description = String(node.count);
+        item.description = viewedCount(node.files);
         item.command = showDiff(node.number);
         return item;
       }
       case "file": {
         const { file, number, threads } = node;
-        const { displayPath, previousPath } = file;
+        const { displayPath, previousPath, viewed } = file;
         const item = new vscode.TreeItem(path.posix.basename(displayPath));
         // Not a file's URI, which would show the state of the one in the working tree.
         item.resourceUri = vscode.Uri.from({ scheme: DIFF, path: `/${displayPath}` });
@@ -174,16 +235,32 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         item.description = [
           directory !== "." && directory,
           file.status,
+          viewed === "changedSince" && "● changed since you viewed it",
           threads > 0 && `${threads} thread${threads === 1 ? "" : "s"}`,
         ]
           .filter(Boolean)
           .join(" · ");
+        if (viewed !== null) {
+          const { Checked, Unchecked } = vscode.TreeItemCheckboxState;
+          item.checkboxState = { state: viewed === "viewed" ? Checked : Unchecked, tooltip: "Viewed" };
+        }
         item.tooltip = previousPath ? `${previousPath} → ${displayPath}` : displayPath;
         item.command = showDiff(number, displayPath);
         return item;
       }
     }
   }
+}
+
+/** How many of `files` the user has viewed, of those that can be, or only how many there are until that is known. */
+function viewedCount(files: ChangedFile[]): string {
+  const marked = files.filter(({ viewed }) => viewed !== null);
+  const viewed = marked.filter(({ viewed }) => viewed === "viewed");
+  return marked.length > 0 ? `${viewed.length} of ${marked.length} viewed` : String(files.length);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** Shows the document of `scheme` for a pull request as Markdown, in a tab named `name`. */
@@ -251,6 +328,25 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
         this.changed.fire(uri);
       }
     }
+  }
+
+  /** The file that `editor` shows the diff of, or in the whole diff, that the cursor is in. */
+  fileAt({ document, selection }: vscode.TextEditor): string | undefined {
+    const rows = this.shown.get(document.uri.toString())?.diff.rows ?? [];
+    const above = rows.slice(0, selection.active.line + 1);
+    return shownBy(document.uri).file ?? above.findLast(({ path }) => path !== undefined)?.path;
+  }
+
+  /** Goes to `file` in `editor`, if that shows the whole diff and has it. */
+  reveal(editor: vscode.TextEditor, file: string): boolean {
+    const { uri } = editor.document;
+    const row = this.shown.get(uri.toString())?.diff.rows.findIndex(({ path }) => path === file) ?? -1;
+    if (shownBy(uri).file || row < 0) {
+      return false;
+    }
+    editor.selection = new vscode.Selection(row, 0, row, 0);
+    editor.revealRange(editor.selection, vscode.TextEditorRevealType.AtTop);
+    return true;
   }
 
   /** Has the diff with this ID read again, if it is still shown. */

@@ -7,9 +7,9 @@ weight: 165
 
 # The JSON CLI and the VS Code extension
 
-Both are a prototype for [the VS Code extension](https://github.com/garthdw/poorgit/milestone/4). They read pull requests, and write nothing: no comments, viewed marks or reviews yet.
+Both are a prototype for [the VS Code extension](https://github.com/garthdw/poorgit/milestone/4). They read pull requests and mark their files as viewed. They have no way to comment, review or merge yet.
 
-`apps/poorgit-json` is a process for each open repository. It takes the commands of [the bridge](desktop-app.md#the-bridge) over stdin, and sends its events over stdout. It keeps no state of its own. It stops when stdin closes. Logs go to stderr.
+`apps/poorgit-json` is a process for each open repository. It takes the commands of [the bridge](desktop-app.md#the-bridge) over stdin, and sends its events over stdout. It keeps no state of its own. It stops when stdin closes, once [the marks on viewed files](pull-requests.md#a-pull-requests-files) that it holds back are sent. Logs go to stderr.
 
 ## The protocol
 
@@ -27,8 +27,11 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 | `layOutCommitFiles`, `flat` or `ordered` | `commitFilesLoaded` for each pull request open, and again once a renderer gave the order |
 | `diffCommit` for a whole diff, `diffCommitFile` for a file's | `rendered`, with some of the rows each time, until `done` |
 | `stopDiff` | None |
+| `markViewed` | `commitFilesLoaded` with the mark, `viewedMarksChanged` as it is sent and once it is, and with `goesOn`, `nextToView` |
+| `findNextToView` | `nextToView`, with no path once the user has viewed every file |
 
-- `failed` says what couldn't be loaded, a pull request or a diff. It says nothing for what the frontend doesn't wait for, such as the marks on viewed files.
+- `failed` says what couldn't be loaded or done: a pull request, a diff, or marking a file and finding the next. It has no `of` for what the frontend doesn't wait for. A mark that GitHub refuses later is a `failure` in `viewedMarksChanged` instead.
+- A row of a diff has `path` where it isn't of the same file as the row before it in the message.
 - A whole diff is in the order that the files are laid out in. If that order takes long, it goes by path, and `diffOrderReady` says when to ask for it again.
 - A path that isn't UTF-8 is an array of its bytes. Send `path` back as it came, and show `displayPath`.
 - A JSON string can have U+2028 in it, so split stdout at `\n` only. Node's `readline` splits there too.
@@ -39,8 +42,12 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 
 `extensions/vscode` lists the pull requests in a view of its own, under a pull request icon in the activity bar. Its files are in a section that collapses, in dependency order where a renderer gives one, as in the TUI, and by path until it is known. A button switches between the two. A file opens its diff, and the section itself the whole diff, in the same order as the list. Either is a read-only document of its rows, with their colours as decorations and the threads as VS Code's comments. A pull request opens its description, laid out as in the TUI, and **Comments** its remarks and every thread, those no longer on the diff included. Both are Markdown documents in VS Code's own preview, which loads images from where they are, not through GitHub as the TUI does, and doesn't break lines where the source does.
 
+A file's checkbox marks it as viewed. In a diff, `<space>` and `u` do as in the TUI, and so do the buttons in the editor's title: in the whole diff they are for the file that the cursor is in, and go to the next one there. The files are a list without directories, so there are no marks for those.
+
 It serves the first folder of a workspace, and does nothing in one that isn't trusted, as a repository's configuration can run commands. An extension can't tell how wide an editor is, so `poorgit.diffColumns` sets how wide diffs are laid out.
 
 `reviews.ts` turns the events into promises for what is loaded, and `extension.ts` draws it. Diffs are rendered one at a time, as opening many ptys at once can fail on macOS. The renderer is the first in `config.yml`, or git's own diff without one. Each document has a slot of its own for its diff until it is closed.
+
+A refresh starts `poorgit-json` again. The new process waits for the old one to stop, or it would read the viewed files before the last marks on them are sent.
 
 `just run vscode <repository>` builds both and opens a VS Code window with the extension.

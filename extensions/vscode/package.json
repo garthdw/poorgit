@@ -67,9 +67,47 @@
         "category": "poorgit",
         "icon": "$(list-flat)",
         "enablement": "poorgit.fileOrder == dependency"
+      },
+      {
+        "command": "poorgit.toggleViewed",
+        "title": "Toggle File Viewed",
+        "category": "poorgit",
+        "icon": "$(check)",
+        "enablement": "resourceScheme == poorgit-diff"
+      },
+      {
+        "command": "poorgit.nextToView",
+        "title": "Go to Next Unviewed File",
+        "category": "poorgit",
+        "icon": "$(arrow-down)",
+        "enablement": "resourceScheme == poorgit-diff"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "poorgit.toggleViewed",
+        "key": "space",
+        "when": "editorTextFocus && editorReadonly && resourceScheme == poorgit-diff"
+      },
+      {
+        "command": "poorgit.nextToView",
+        "key": "u",
+        "when": "editorTextFocus && editorReadonly && resourceScheme == poorgit-diff"
       }
     ],
     "menus": {
+      "editor/title": [
+        {
+          "command": "poorgit.toggleViewed",
+          "when": "resourceScheme == poorgit-diff",
+          "group": "navigation@1"
+        },
+        {
+          "command": "poorgit.nextToView",
+          "when": "resourceScheme == poorgit-diff",
+          "group": "navigation@2"
+        }
+      ],
       "view/title": [
         {
           "command": "poorgit.refresh",

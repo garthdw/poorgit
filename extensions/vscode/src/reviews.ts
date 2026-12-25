@@ -2,6 +2,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 
 import {
+  type ChangedFile,
   type ChangedFiles,
   type ChangesOf,
   Client,
@@ -11,6 +12,7 @@ import {
   type DiffView,
   type Event,
   type Initialized,
+  type Path,
   type PullRequest,
   type Row,
   type ThreadRows,
@@ -19,10 +21,13 @@ import {
 /** How long the files wait for their order before they are listed by path. */
 const ORDER_WAIT_MS = 400;
 
+const REFRESHED = "poorgit was refreshed or closed";
+
 /** A pull request that is loaded. Its files are replaced as their order and lines are known. */
 export type Review = Commits & ChangedFiles & Conversation;
 
 interface Opening {
+  readonly id: string;
   readonly number: number;
   /** What is loaded so far. */
   readonly parts: Partial<Review>;
@@ -49,8 +54,11 @@ interface Rendering {
 /** The pull requests of the first folder open, each loaded once until `reset`. */
 export class Reviews implements vscode.Disposable {
   private client: Client | undefined;
-  /** Why there is no client to ask, once there was. */
+  /** Why the client stopped, if it did by itself. */
   private failure: Error | undefined;
+  /** Settled once the clients before this one have stopped. */
+  private exited = Promise.resolve();
+  private resets = 0;
   private started: Promise<Initialized> | undefined;
   private listed: PromiseWithResolvers<PullRequest[]> | undefined;
   /** By the pull request's ID. */
@@ -63,6 +71,10 @@ export class Reviews implements vscode.Disposable {
    */
   private lastRendered: Promise<unknown> = Promise.resolve();
   private nextDiffId = 1;
+  /** The answer to `nextToView`. */
+  private next: PromiseWithResolvers<string | null> | undefined;
+  /** The pull requests whose marks on viewed files are being sent, by ID. */
+  private readonly saving = new Set<string>();
   private canOrder = false;
   private wantsDependencyOrder = true;
   onCanOrder: (canOrder: boolean) => void = () => {};
@@ -70,6 +82,10 @@ export class Reviews implements vscode.Disposable {
   onFilesChanged: (number: number) => void = () => {};
   /** Told of a diff that was rendered by path, as the order of its files took long. */
   onOrderReady: (diff: number) => void = () => {};
+  /** Told whether marks on viewed files are being sent. */
+  onSaving: (isSaving: boolean) => void = () => {};
+  /** Told why files couldn't be marked, whose marks are then as they were. */
+  onMarksFailed: (message: string) => void = () => {};
 
   constructor(
     private readonly extensionPath: string,
@@ -123,7 +139,7 @@ export class Reviews implements vscode.Disposable {
     const { id } = pullRequest;
     let opening = this.opened.get(id);
     if (!opening) {
-      opening = { number, parts: {}, loaded: pending(), ordered: pending() };
+      opening = { id, number, parts: {}, loaded: pending(), ordered: pending() };
       this.opened.set(id, opening);
       this.send({ method: "openPullRequest", params: { id } });
     }
@@ -147,13 +163,10 @@ export class Reviews implements vscode.Disposable {
 
   /** The diff of `file`, or of all the files in the order they are listed in, to show in `slot`. */
   async diff(slot: number, number: number, file: string | undefined): Promise<Diff> {
-    const pullRequest = await this.find(number);
-    const { head, mergeBase, files } = await this.open(number);
-    const of: ChangesOf = { kind: "pullRequest", id: pullRequest?.id ?? "" };
-    const path = files.find(({ displayPath }) => displayPath === file)?.path;
-    if (file && path === undefined) {
-      throw new Error(`Pull request #${number} doesn't change ${file}`);
-    }
+    const { id, loaded } = await this.opening(number);
+    const { head, mergeBase, files } = await loaded.promise;
+    const of: ChangesOf = { kind: "pullRequest", id };
+    const path = file === undefined ? undefined : pathOf(files, file);
     const { renderers } = await this.start();
     const columns = vscode.workspace.getConfiguration("poorgit").get("diffColumns", 120);
     const ask = (id: number) => {
@@ -191,12 +204,41 @@ export class Reviews implements vscode.Disposable {
     }
   }
 
+  /** Marks `file` as viewed, or as not. `onFilesChanged` or `onMarksFailed` tells of it. */
+  async mark(number: number, file: string, viewed: boolean): Promise<void> {
+    const { id, loaded } = await this.opening(number);
+    const path = pathOf((await loaded.promise).files, file);
+    this.send({ method: "markViewed", params: { pullRequest: id, path, viewed, goesOn: false } });
+  }
+
+  /**
+   * The next file to view after `file`, or from the first without one, and null once the user has
+   * viewed them all. `marks` has it mark `file` as viewed first. Ask for one at a time.
+   */
+  async nextToView(number: number, file: string | undefined, marks: boolean): Promise<string | null> {
+    const { id: pullRequest, loaded } = await this.opening(number);
+    const { files } = await loaded.promise;
+    const after = file === undefined ? null : pathOf(files, file);
+    this.next = pending();
+    const { promise } = this.next;
+    this.send(
+      marks && after !== null
+        ? { method: "markViewed", params: { pullRequest, path: after, viewed: true, goesOn: true } }
+        : { method: "findNextToView", params: { pullRequest, after } },
+    );
+    return promise;
+  }
+
   /** Forgets everything, and has the next request start `poorgit-json` again. */
   reset(): void {
-    this.client?.dispose();
-    this.client = undefined;
+    this.resets++;
+    if (this.client) {
+      this.exited = this.client.dispose().then(() => this.saved());
+      this.client = undefined;
+    }
+    this.failure = undefined;
     this.started = undefined;
-    this.stopped(new Error("poorgit was refreshed or closed"));
+    this.fail(new Error(REFRESHED));
     this.listed = undefined;
     this.opened.clear();
   }
@@ -206,6 +248,10 @@ export class Reviews implements vscode.Disposable {
   }
 
   private render(rendering: Rendering): void {
+    if (!this.client) {
+      rendering.rendered.reject(new Error(REFRESHED));
+      return;
+    }
     const id = this.nextDiffId++;
     rendering.rows = [];
     this.renderings.set(id, rendering);
@@ -215,6 +261,12 @@ export class Reviews implements vscode.Disposable {
   private stopped(failure: Error): void {
     this.failure = failure;
     this.fail(failure);
+    this.saved();
+  }
+
+  private saved(): void {
+    this.saving.clear();
+    this.onSaving(false);
   }
 
   /** Rejects all that is waited for. What is loaded stays. */
@@ -227,6 +279,8 @@ export class Reviews implements vscode.Disposable {
       rendered.reject(failure);
     }
     this.renderings.clear();
+    this.next?.reject(failure);
+    this.next = undefined;
   }
 
   private send(command: Command): void {
@@ -251,6 +305,12 @@ export class Reviews implements vscode.Disposable {
     if (!folder) {
       throw new Error("Open a folder to see its pull requests");
     }
+    const { resets } = this;
+    // Or the marks it has yet to send would look lost.
+    await this.exited;
+    if (resets !== this.resets) {
+      throw new Error(REFRESHED);
+    }
     const program =
       vscode.workspace.getConfiguration("poorgit").get<string>("cliPath") ||
       path.join(this.extensionPath, "../../target/debug/poorgit-json");
@@ -270,7 +330,6 @@ export class Reviews implements vscode.Disposable {
       },
     );
     this.client = client;
-    this.failure = undefined;
     const theme = vscode.window.activeColorTheme.kind;
     const isDark = theme === vscode.ColorThemeKind.Dark || theme === vscode.ColorThemeKind.HighContrast;
     const initialized = await client.initialize(folder.uri.fsPath, isDark);
@@ -344,6 +403,23 @@ export class Reviews implements vscode.Disposable {
         }
         return;
       }
+      case "viewedMarksChanged": {
+        const { pullRequest, isSending, failure } = event.params;
+        if (isSending) {
+          this.saving.add(pullRequest);
+        } else {
+          this.saving.delete(pullRequest);
+        }
+        this.onSaving(this.saving.size > 0);
+        if (failure !== null) {
+          this.onMarksFailed(failure);
+        }
+        return;
+      }
+      case "nextToView":
+        this.next?.resolve(event.params.path);
+        this.next = undefined;
+        return;
       case "renderNotice":
         this.log.warn(event.params.message);
         return;
@@ -353,6 +429,13 @@ export class Reviews implements vscode.Disposable {
         if (of?.kind === "diff") {
           this.renderings.get(of.id)?.rendered.reject(new Error(message));
           this.renderings.delete(of.id);
+        } else if (of?.kind === "viewing") {
+          if (this.next) {
+            this.next.reject(new Error(message));
+            this.next = undefined;
+          } else {
+            this.onMarksFailed(message);
+          }
         } else if (of?.of.kind === "pullRequest") {
           this.opened.get(of.of.id)?.loaded.reject(new Error(message));
         }
@@ -384,6 +467,15 @@ export class Reviews implements vscode.Disposable {
     }
     this.onFilesChanged(opening.number);
   }
+}
+
+/** The path to ask for the file by that is shown as `file`. */
+function pathOf(files: ChangedFile[], file: string): Path {
+  const path = files.find(({ displayPath }) => displayPath === file)?.path;
+  if (path === undefined) {
+    throw new Error(`The pull request doesn't change ${file}`);
+  }
+  return path;
 }
 
 function isLoaded(parts: Partial<Review>): parts is Review {
