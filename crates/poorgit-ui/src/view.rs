@@ -804,6 +804,10 @@ fn mode_status(app: &App) -> Option<Line<'static>> {
     let cyan = Style::new().fg(palette.cyan);
     let yellow = Style::new().fg(palette.yellow);
     let (status, style) = match (app.mode()?, app.copied.shown().len()) {
+        (Mode::Comparing, _) => (
+            app.comparison.as_ref()?.status(),
+            Style::new().fg(palette.magenta),
+        ),
         (Mode::Patch, _) => ("Building patch".to_owned(), yellow.bold()),
         (Mode::MarkedBase, _) => ("Marked a base commit for rebase".to_owned(), cyan),
         (Mode::Copied, 1) => ("1 commit copied".to_owned(), cyan),
@@ -4144,6 +4148,7 @@ mod tests {
             hash: "r0".into(),
             parent: None,
             can_rebase: false,
+            compared: false,
             branch: None,
             becomes: None,
             files: poorgit_filetree::FileTree::new(Default::default()),

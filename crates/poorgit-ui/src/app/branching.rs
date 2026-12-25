@@ -1069,7 +1069,7 @@ impl App {
     }
 
     /// The selected branch of the remote the remotes tab shows, such as `origin/main`.
-    fn selected_remote_branch(&self) -> Option<String> {
+    pub(super) fn selected_remote_branch(&self) -> Option<String> {
         self.selected_as_upstream().map(|branch| branch.name())
     }
 
@@ -1123,6 +1123,7 @@ impl App {
         let log = self.selected_branch_log();
         let rendered = self.main.latest_request();
         if self.view(self.focused) == View::LocalBranches
+            && self.compared_range().is_none()
             && rendered.map(|request| &request.source) != log.as_ref()
         {
             self.show_selected_branch()
@@ -3253,7 +3254,8 @@ mod tests {
             key(&mut app, "<enter>"),
             [Effect::Core(Command::LoadCommitFiles {
                 id: 1,
-                hash: "f0".into()
+                hash: "f0".into(),
+                since: None,
             })]
         );
         files_read(

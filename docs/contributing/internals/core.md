@@ -191,6 +191,10 @@ A failure that a frontend can act on is an enum, such as `BranchFailure`, whose 
 
 Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`pull-requests`, `reviews`, `agents` and `consumers`, all on by default) and a runtime switch in `config.yml`'s `features` section. `Session::capabilities()` reports which are active, also turning `pull_requests` and `reviews` off when no forge is registered. The `reviews` Cargo feature turns on `pull-requests` too. Commands sent to a disabled subsystem answer with an error event rather than running, but for `FindAgents`, which finds none.
 
+## Comparing two commits
+
+A frontend compares two commits by their hashes, as a `Source::CommitRange` with one as its `parent`, so that a comparison has generated files, line counts and the rest as other ranges do. `Command::FindCommit` finds the hash of a name. The TUI asks for it again after each refresh, as a branch may have moved (`app/comparing.rs`). `Command::LoadCommitFiles` lists the files between the two when it has a `since`.
+
 ## Recent repositories
 
 `AppState` in `poorgit-config` keeps the working trees opened, under lazygit's `recentrepos`. `recent_repositories` reads what each has checked out, several at once, and leaves out the open one and those that are gone. A frontend records a repository with `AppState::repository_opened` when it opens one.

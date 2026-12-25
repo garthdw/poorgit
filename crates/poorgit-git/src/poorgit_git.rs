@@ -973,6 +973,12 @@ impl Repo {
 
     /// Whether `name` names a commit, as a branch, tag or hash does.
     pub fn resolves(&self, name: &str) -> bool {
+        self.commit_named(name).is_ok()
+    }
+
+    /// The hash of the commit that `name` names, as a branch, tag, hash or the like of `HEAD~2`
+    /// does.
+    pub fn commit_named(&self, name: &str) -> Result<String> {
         let commit = format!("{name}^{{commit}}");
         self.reading(&[
             "rev-parse",
@@ -981,8 +987,8 @@ impl Repo {
             "--end-of-options",
             &commit,
         ])
-        .stdout()
-        .is_ok()
+        .line()
+        .map_err(|_| anyhow::anyhow!("There is no commit called '{name}'"))
     }
 
     /// Checks out what was checked out before, as lazygit's `CheckoutPreviousRef`: by its name

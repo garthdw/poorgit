@@ -48,6 +48,19 @@ Select a folder to see the diff of everything in it. Press `n` and `N` in the di
 
 Press `e` to open the file at the selected line. In the diff of an old commit, poorgit finds where the line is now.
 
+## Compare two commits
+
+You can compare any two commits, branches, tags, stash entries or reflog entries:
+
+1. Select one of them, then press `W` and choose **Diff**. For a branch, the menu offers its upstream too. To compare with something that isn't in a list, such as `HEAD~3`, choose **Enter ref to diff**.
+2. Select the other in any panel. The diff shows what changes from the first to the second, and the bottom line names the first.
+3. To see the files between two commits, press `<enter>` on the second commit.
+4. To compare the other way round, press `W` and choose **Reverse diff direction**. To stop, press `<esc>`.
+
+If you compare with a branch, the diff follows the branch when it moves.
+
+You can't build a custom patch or discard changes from a comparison. The files panel goes on showing your uncommitted changes.
+
 ## Change how it looks
 
 | Key | Effect |

@@ -608,7 +608,9 @@ impl App {
 
     /// The mode under way, or the one to reset first, as lazygit's `GetActiveMode`.
     pub fn mode(&self) -> Option<Mode> {
-        if self.patch.is_some() {
+        if self.comparison.is_some() {
+            Some(Mode::Comparing)
+        } else if self.patch.is_some() {
             Some(Mode::Patch)
         } else if self.marked_base.is_some() {
             Some(Mode::MarkedBase)
@@ -630,6 +632,7 @@ impl App {
 
     pub(super) fn reset_mode(&mut self) -> Vec<Effect> {
         match self.mode() {
+            Some(Mode::Comparing) => return self.compare_with(None),
             Some(Mode::Patch) => return self.patch_action(PatchAction::Reset, false),
             Some(Mode::MarkedBase) => self.marked_base = None,
             Some(Mode::Copied) => self.copied = Copied::default(),
@@ -1187,10 +1190,7 @@ impl App {
                     (
                         row.node.path().to_owned(),
                         commit_files.files.diff_paths(row.node),
-                        Source::CommitFile {
-                            hash: commit_files.hash.clone(),
-                            parent: commit_files.parent.clone(),
-                        },
+                        commit_files.source(),
                     )
                 }),
             (View::BranchCommits, _) => self.branch_commits.as_ref().and_then(|branch_commits| {
@@ -2539,7 +2539,8 @@ mod tests {
             key(&mut app, "<enter>"),
             [Effect::Core(Command::LoadCommitFiles {
                 id: 1,
-                hash: "c1".into()
+                hash: "c1".into(),
+                since: None,
             })]
         );
         let effects = files_read(
@@ -4362,6 +4363,7 @@ mod tests {
         let reload = Effect::Core(Command::LoadCommitFiles {
             id: 2,
             hash: "new1".into(),
+            since: None,
         });
         assert!(effects.contains(&reload), "{effects:?}");
         let files = || Ok(changes("c2", vec![file(b"M ", "file2")]));

@@ -191,7 +191,11 @@ pub enum Command {
         /// Comes back in the event, as `LoadCommitMessage`'s does.
         id: u32,
         hash: String,
+        /// The commit they are changed from, or none for its first parent.
+        since: Option<String>,
     },
+    /// Finds the commit that this names, answered by `Event::CommitNamed`.
+    FindCommit(String),
     /// Counts the lines commit `hash` changes in each of its files, answered by
     /// `Event::CommitLineCountsLoaded`.
     LoadCommitLineCounts(String),
@@ -702,6 +706,11 @@ pub enum Event {
         id: u32,
         hash: String,
         result: Result<CommitChanges, String>,
+    },
+    /// The hash of the commit that `name` names, or why there is none.
+    CommitNamed {
+        name: String,
+        result: Result<String, String>,
     },
     /// How many lines commit `hash` changes in each of its files, by path, `None` for a binary
     /// one, or why they couldn't be counted.
