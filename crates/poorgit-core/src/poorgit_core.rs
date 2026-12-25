@@ -1,39 +1,27 @@
 //! What any of poorgit's frontends shows of a repository, read without a UI.
 
-#[cfg(feature = "agents")]
-mod agents;
-pub mod amended;
-mod background_fetch;
-mod bisect;
-mod branches;
-mod change_names;
-pub mod choices;
-mod commits;
-mod copying;
-mod diff_selection;
-mod files;
-mod files_to_open;
+mod diffs;
+mod frontend;
+mod integrations;
+mod ops;
 mod protocol;
-#[cfg(feature = "pull-requests")]
-pub mod pull_requests;
-mod queue;
-mod rebase;
-mod rebase_plan;
-mod render;
-#[cfg(feature = "reviews")]
-mod review;
-#[cfg(feature = "reviews")]
-pub mod reviews;
-pub mod rules;
 mod session;
 mod settings;
-mod shown_diff;
-mod staging;
-mod stash;
-mod submodules;
-mod sync;
-pub mod wording;
-mod workflow;
+
+use diffs::{diff_selection, files, files_to_open, render, shown_diff};
+pub use frontend::{amended, choices, rules, wording};
+#[cfg(feature = "agents")]
+use integrations::agents;
+#[cfg(feature = "pull-requests")]
+pub use integrations::pull_requests;
+#[cfg(feature = "reviews")]
+use integrations::review;
+#[cfg(feature = "reviews")]
+pub use integrations::reviews;
+use ops::{
+    bisect, branches, commits, copying, rebase, rebase_plan, staging, stash, submodules, sync,
+};
+use session::{background_fetch, queue, workflow};
 
 pub use background_fetch::FetchTimes;
 pub use bisect::BisectOp;

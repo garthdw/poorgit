@@ -1,5 +1,7 @@
 //! What a session and its frontend say to each other: commands one way, events the other.
 
+pub(crate) mod change_names;
+
 use std::collections::BTreeMap;
 #[cfg(feature = "reviews")]
 use std::collections::BTreeSet;

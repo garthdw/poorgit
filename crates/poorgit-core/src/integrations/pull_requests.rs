@@ -15,7 +15,86 @@ use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{self, Cache, DiffLine, PullRequest, State, Tracking};
 
-use crate::lock;
+use crate::protocol::{Event, OnEvent};
+use crate::{error_text, lock};
+
+/// Tracks the pull requests of the local branches across refreshes, reading the cache once and
+/// fetching from the forge when needed.
+pub(crate) struct Follower {
+    forges: Forges,
+    /// The hosting service of each domain that its name doesn't tell.
+    services: BTreeMap<String, String>,
+    cache: Option<Cache<Vec<PullRequest>>>,
+    /// Locked while the frontend is told of them, for it to learn of the latest last.
+    tracker: Mutex<Tracker>,
+    /// Whether to fetch them after the next refresh, whatever it reads. Apart from `tracker`,
+    /// as a frontend may send a command while it is told something.
+    wanted: AtomicBool,
+}
+
+impl Follower {
+    pub(crate) fn new(
+        forges: Forges,
+        services: BTreeMap<String, String>,
+        cache: Option<Cache<Vec<PullRequest>>>,
+    ) -> Self {
+        Self {
+            forges,
+            services,
+            cache,
+            tracker: Mutex::default(),
+            wanted: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn want(&self) {
+        self.wanted.store(true, Ordering::Relaxed);
+    }
+
+    /// Reads the cache the first time, tells the frontend of any news, and returns the fetch to
+    /// run in the background if one is needed.
+    pub(crate) fn prepare(
+        &self,
+        workdir: &Path,
+        basis: Basis,
+        on_event: &OnEvent,
+    ) -> Option<Fetch> {
+        let mut tracker = lock(&self.tracker);
+        if tracker.is_new() {
+            match load_cached(workdir, self.cache.as_ref()) {
+                Ok(cached) => tracker.cached(cached),
+                Err(error) => on_event(Event::PullRequestsFound(Err(error_text(error)))),
+            }
+        }
+        let fetch = tracker.refreshed(basis, &self.wanted, &self.forges, &self.services);
+        Self::tell(&mut tracker, on_event);
+        fetch
+    }
+
+    /// Runs `fetch` against the base remote's forge and tells the frontend what changed.
+    pub(crate) fn fetch_and_report(
+        &self,
+        repo: &Mutex<Repo>,
+        workdir: &Path,
+        fetch: Fetch,
+        on_event: &OnEvent,
+    ) {
+        let fetched = self::fetch(repo, workdir, &self.forges, self.cache.as_ref(), fetch);
+        let mut tracker = lock(&self.tracker);
+        match tracker.fetched(fetched) {
+            Ok(Some(remotes)) => on_event(Event::BaseRemoteNeeded(remotes)),
+            Ok(None) => {}
+            Err(error) => on_event(Event::PullRequestsFound(Err(error_text(error)))),
+        }
+        Self::tell(&mut tracker, on_event);
+    }
+
+    fn tell(tracker: &mut Tracker, on_event: &OnEvent) {
+        if let Some(found) = tracker.news().transpose() {
+            on_event(Event::PullRequestsFound(found.map_err(error_text)));
+        }
+    }
+}
 
 /// What a fetch asks for: the newest pull requests from each of `branches`, by their names on
 /// their remotes, into one of `remotes`.
