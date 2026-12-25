@@ -5,9 +5,9 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use super::Outcome;
-use super::frame::{draw_list_footer, draw_popup_frame, draw_scrollbar};
+use super::frame::{PopupFrame, draw_scrollbar};
 use super::scrolling_text::ScrollingText;
-use crate::keybindings::{Key, UniversalKeys};
+use crate::keybindings::{Key, KeyOption, UniversalKeys};
 use crate::layout::{popup_of_rows, popup_rows, popup_text_area, popup_text_width};
 use crate::scrolling::Scroll;
 use crate::text::wrap;
@@ -18,7 +18,6 @@ pub struct MessageBox<'a> {
     /// Rows over the text, which fit the popup's width.
     above: Vec<Line<'static>>,
     text: &'a str,
-    footer: String,
 }
 
 impl<'a> MessageBox<'a> {
@@ -27,17 +26,11 @@ impl<'a> MessageBox<'a> {
             title,
             above: Vec::new(),
             text,
-            footer: String::new(),
         }
     }
 
     pub fn with_rows_above(self, above: Vec<Line<'static>>) -> Self {
         Self { above, ..self }
-    }
-
-    /// Draws `footer`, such as the keys that answer it, on the bottom border.
-    pub fn with_footer(self, footer: String) -> Self {
-        Self { footer, ..self }
     }
 
     /// What `key` does, scrolling the popup over `area` from row `offset` of its text.
@@ -56,7 +49,14 @@ impl<'a> MessageBox<'a> {
         Outcome::Stays
     }
 
-    pub fn draw(&self, frame: &mut Frame, theme: &Theme, area: Rect, offset: usize) {
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        theme: &Theme,
+        options: &[KeyOption],
+        area: Rect,
+        offset: usize,
+    ) {
         let text = wrap(self.text, popup_text_width(area));
         let rows = self.above.len() + text.len();
         let popup = popup_of_rows(area, rows);
@@ -64,8 +64,7 @@ impl<'a> MessageBox<'a> {
             .chain(text.into_iter().map(Line::from))
             .map(|line| line.style(theme.default_text).into());
         let text = ScrollingText::new(popup_text_area(popup), lines.collect(), offset);
-        draw_popup_frame(frame, popup, self.title.to_owned(), theme.active_border);
-        draw_list_footer(frame, popup, &self.footer, theme.active_border);
+        PopupFrame::new(self.title.to_owned(), options, theme.active_border).draw(frame, popup);
         draw_scrollbar(frame, popup, rows, text.offset, theme.active_border);
         text.draw(frame);
     }

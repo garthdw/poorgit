@@ -7,7 +7,7 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
-use crate::keybindings::Key;
+use crate::keybindings::{Key, KeyOption, Keybinding, Keybindings};
 use poorgit_agents::{Agent, Comment as AgentComment};
 use poorgit_config::Log;
 use poorgit_git::bstr::BString;
@@ -29,7 +29,7 @@ use poorgit_hosting::pull_request::{
 };
 
 use crate::app::{Action, Comparison, PatchToggle};
-use crate::consumers::ConsumersPopup;
+use crate::consumers::{self, ConsumersPopup};
 use crate::layout;
 use crate::list::{List, Listed};
 use crate::pane;
@@ -151,15 +151,15 @@ impl Written {
         }
     }
 
-    /// What the options bar calls it.
-    pub fn label(&self) -> &'static str {
+    /// What it does, in a word or few.
+    fn verb(&self) -> &'static str {
         match self {
-            Written::AgentComment(_) => "Choose agent",
-            Written::ReviewComment { .. } => "Add comment",
-            Written::Reply(_) => "Add reply",
-            Written::Review { .. } => "Submit review",
-            Written::Merge { merge, .. } if merge.when_ready => "Merge when ready",
-            Written::Merge { .. } => "Merge",
+            Written::AgentComment(_) => "choose agent",
+            Written::ReviewComment { .. } => "add comment",
+            Written::Reply(_) => "add reply",
+            Written::Review { .. } => "submit review",
+            Written::Merge { merge, .. } if merge.when_ready => "merge when ready",
+            Written::Merge { .. } => "merge",
         }
     }
 
@@ -593,7 +593,108 @@ pub enum Prompted {
     CoAuthor,
 }
 
+impl Prompted {
+    /// What it does, in a word or few.
+    fn verb(&self) -> &'static str {
+        match self {
+            Self::CompareWith => "compare",
+            Self::FilterByPath | Self::FilterByAuthor => "filter",
+            Self::NewBisectTerm { .. } => "start",
+            Self::ShellCommand => "run",
+            Self::NewBranch { .. } | Self::NewWorktreePath(_) => "create",
+            Self::MoveCommits { .. } => "move",
+            Self::CheckoutByName => "checkout",
+            Self::RenameBranch { .. } | Self::RenameStash { .. } => "rename",
+            Self::PushUpstream { .. } | Self::PushTag { .. } => "push",
+            Self::PullUpstream { .. } => "pull",
+            Self::SetUpstream { .. } => "set upstream",
+            Self::Stash(_) => "stash",
+            Self::SubmoduleUrl { .. } | Self::EditRemoteUrl { .. } => "update",
+            Self::NewSubmodulePath { .. }
+            | Self::NewRemoteUrl { .. }
+            | Self::CoAuthor
+            | Self::Author {
+                co_author: true, ..
+            } => "add",
+            Self::Author { .. } => "set author",
+            // Another question follows.
+            Self::OldBisectTerm
+            | Self::NewSubmoduleUrl
+            | Self::NewSubmoduleName { .. }
+            | Self::NewRemoteName
+            | Self::EditRemoteName { .. }
+            | Self::NewWorktreeBranch => "continue",
+        }
+    }
+}
+
 impl Popup {
+    /// What its keys do, the main one first.
+    pub fn options(&self, keys: &Keybindings) -> Vec<KeyOption> {
+        let universal = &keys.universal;
+        let option = |does, keys: &Keybinding| KeyOption {
+            does,
+            keys: keys.clone(),
+        };
+        let confirm = |does| option(does, &universal.confirm);
+        let close = option("close", &universal.return_);
+        match self {
+            Self::Consumers(_) => vec![
+                confirm("open"),
+                KeyOption {
+                    does: "change depth",
+                    keys: Keybinding(vec![consumers::DEPTH_KEY]),
+                },
+                close,
+            ],
+            Self::Confirm { then, .. } => {
+                vec![confirm(then.verb()), option("cancel", &universal.return_)]
+            }
+            Self::Alert { .. } => vec![close],
+            Self::CommitMessage(message) => {
+                let confirm = if message.in_description {
+                    &universal.confirm_in_editor
+                } else {
+                    &universal.confirm
+                };
+                vec![
+                    option(message.purpose.verb(), confirm),
+                    option("toggle focus", &universal.toggle_panel),
+                    option("open menu", &keys.commit_message.commit_menu),
+                    close,
+                ]
+            }
+            Self::TextBox(text_box) => vec![
+                option(text_box.then.verb(), &universal.confirm_in_editor),
+                close,
+            ],
+            Self::Threads(reader) => {
+                let next = (reader.threads.len() > 1)
+                    .then(|| option("next comment", &universal.next_block));
+                [option("reply", &keys.main.comment)]
+                    .into_iter()
+                    .chain(next)
+                    .chain([close])
+                    .collect()
+            }
+            Self::Prompt { then, .. } => vec![confirm(then.verb()), close],
+            Self::Credential { .. } => vec![confirm("continue"), close],
+            Self::Menu(_) => vec![confirm("execute"), close],
+        }
+    }
+
+    /// Those of its `options` to show on its border: the main one, and how to refuse a question.
+    /// A menu has none, as its items show their own keys.
+    pub fn border_options(&self, keys: &Keybindings) -> Vec<KeyOption> {
+        let mut options = self.options(keys);
+        match self {
+            Self::Confirm { .. } => {}
+            Self::Menu(_) => options.clear(),
+            _ => options.truncate(1),
+        }
+        options
+    }
+
     /// A question whose yes goes on to `then`.
     pub fn confirm(title: impl Into<String>, prompt: impl Into<String>, then: Confirmed) -> Self {
         Self::Confirm {
@@ -704,8 +805,8 @@ impl Confirmed {
         }
     }
 
-    /// What it does, in a word or few, to say on the popup what the confirm key does.
-    pub fn verb(&self) -> &'static str {
+    /// What it does, in a word or few.
+    fn verb(&self) -> &'static str {
         match self {
             Self::Do(task) => task.verb(),
             Self::SendReview(request) => match &request.change {
@@ -801,6 +902,19 @@ pub enum Purpose {
     AmendCommit { hash: String, with_changes: bool },
     /// A commit of the custom patch, after the one it is taken out of, or `before` it.
     PatchCommit { before: bool },
+}
+
+impl Purpose {
+    /// What confirming the message does, in a word or few.
+    fn verb(&self) -> &'static str {
+        match self {
+            Purpose::Commit { .. } | Purpose::AmendCommit { .. } | Purpose::PatchCommit { .. } => {
+                "commit"
+            }
+            Purpose::Tag { .. } => "create tag",
+            Purpose::Reword { .. } => "reword",
+        }
+    }
 }
 
 impl CommitMessage {

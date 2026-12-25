@@ -6,8 +6,8 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 use super::Outcome;
-use super::frame::draw_popup_frame;
-use crate::keybindings::{Key, Keybinding};
+use super::frame::PopupFrame;
+use crate::keybindings::{Key, KeyOption, Keybinding};
 use crate::layout::{inner, popup_of_rows};
 use crate::scrolling::offset_showing;
 use crate::text_input::TextInput;
@@ -26,9 +26,16 @@ pub fn key(input: &mut TextInput, key: &Key, confirm: &Keybinding, close: &Keybi
 }
 
 /// A popup over `area` with a line of text to type.
-pub fn draw_prompt(frame: &mut Frame, theme: &Theme, title: &str, input: &TextInput, area: Rect) {
+pub fn draw_prompt(
+    frame: &mut Frame,
+    theme: &Theme,
+    title: &str,
+    options: &[KeyOption],
+    input: &TextInput,
+    area: Rect,
+) {
     let popup = popup_of_rows(area, 1);
-    draw_popup_frame(frame, popup, title.to_owned(), theme.active_border);
+    PopupFrame::new(title.to_owned(), options, theme.active_border).draw(frame, popup);
     draw_text_input(frame, theme, input, inner(popup), true);
 }
 
