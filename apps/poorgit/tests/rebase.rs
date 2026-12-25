@@ -50,7 +50,13 @@ fn four_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
 }
 
 fn subjects(dir: &Path) -> Result<String> {
-    git(dir, &["log", "--format=%s"])
+    let repo = Repo::open(dir)?;
+    let mut out = String::new();
+    for commit in repo.commits(&repo.refs()?, 100, &[])? {
+        out.push_str(&commit.subject);
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 #[test]
