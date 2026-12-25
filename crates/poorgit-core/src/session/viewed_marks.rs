@@ -10,7 +10,7 @@ use poorgit_hosting::pull_request::Reviewable;
 use crate::lock;
 
 /// How long marks wait for another after the last one.
-const DELAY: Duration = Duration::from_secs(1);
+const DELAY: Duration = Duration::from_secs(2);
 /// How many files are enough not to wait for more.
 const ENOUGH_FILES: usize = 5;
 /// How long `finish` waits, as the user may be waiting for it to quit.
