@@ -1036,7 +1036,11 @@ impl Gh {
     /// Merges `pull_request` and those below it in its stack, or adds them to a merge queue, which
     /// GitHub does in the background, and waits until it has.
     fn merge_stack(&self, pull_request: &Reviewable, merge: &Merge) -> Result<()> {
-        const PAUSE: Duration = Duration::from_secs(1);
+        const PAUSE: Duration = if cfg!(test) {
+            Duration::from_millis(1)
+        } else {
+            Duration::from_secs(1)
+        };
         #[derive(Deserialize)]
         struct Merging {
             status: Status,

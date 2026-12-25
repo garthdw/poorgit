@@ -13,7 +13,11 @@ use crate::rebase::{read_todos, was_rescheduled};
 /// retry: a bit over a second in all, which outlasts the moment another git process, such as a
 /// refresh's status, holds `index.lock`.
 const ATTEMPTS: u32 = 7;
-const FIRST_WAIT: Duration = Duration::from_millis(20);
+const FIRST_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(1)
+} else {
+    Duration::from_millis(20)
+};
 
 /// What to run once a lock stops a command, as lazygit's `RecoverFromLockErrorWith` sets it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
