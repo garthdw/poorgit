@@ -839,7 +839,7 @@ fn remove_empty_parents(path: &Path, within: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{check_each, git, more_paths_than_one_command_takes};
+    use crate::test_support::{check_each, git, more_paths_than_one_command_takes, seed_repo};
     use pretty_assertions::assert_eq;
 
     /// A repository with `kept`, `changed` and `staged` committed, then `changed` changed,
@@ -937,15 +937,18 @@ mod tests {
 
     /// A `repo_after` with its refs in `ref_format`, which decides what reads its status.
     fn repo_stored_in(ref_format: &str, script: &str) -> Result<(tempfile::TempDir, Repo)> {
-        let dir = tempfile::tempdir()?;
+        let key = format!("discard:{ref_format}");
+        let dir = seed_repo(&key, |path| {
+            let ref_format = format!("--ref-format={ref_format}");
+            git(path, &["init", "-q", "-b", "main", &ref_format])?;
+            for name in FILES {
+                std::fs::write(path.join(name), format!("{name}\none\ntwo\nthree\n"))?;
+            }
+            git(path, &["add", "."])?;
+            git(path, &["commit", "-q", "-m", "base"])?;
+            Ok(())
+        })?;
         let path = dir.path();
-        let ref_format = format!("--ref-format={ref_format}");
-        git(path, &["init", "-q", "-b", "main", &ref_format])?;
-        for name in FILES {
-            std::fs::write(path.join(name), format!("{name}\none\ntwo\nthree\n"))?;
-        }
-        git(path, &["add", "."])?;
-        git(path, &["commit", "-q", "-m", "base"])?;
         std::process::Command::new("sh")
             .args(["-c", script])
             .current_dir(path)

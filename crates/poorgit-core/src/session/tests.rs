@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use poorgit_diff::{ChangeLine, CustomPatch};
 use poorgit_git::bstr::BString;
-use poorgit_git::test_support::{git, isolate, repo_with_commits};
+use poorgit_git::test_support::{git, isolate, repo_with_commits, seed_repo};
 use poorgit_git::{
     DiffSide, DiscardLoss, File, Head, LineCounts, MergeStrategy, Reset, ResetMode, undo,
 };
@@ -138,10 +138,15 @@ async fn refreshed(events: &mut UnboundedReceiver<Event>) -> Result<Box<Snapshot
 }
 
 fn repo_with_file(before: &str, after: &str) -> Result<tempfile::TempDir> {
-    let dir = repo_with_commits(1)?;
-    std::fs::write(dir.path().join("file1"), before)?;
-    git(dir.path(), &["add", "file1"])?;
-    git(dir.path(), &["commit", "-q", "-m", "file1"])?;
+    let key = format!("session:repo_with_file:{before}");
+    let dir = seed_repo(&key, |path| {
+        git(path, &["init", "-q", "-b", "main"])?;
+        git(path, &["commit", "-q", "--allow-empty", "-m", "1"])?;
+        std::fs::write(path.join("file1"), before)?;
+        git(path, &["add", "file1"])?;
+        git(path, &["commit", "-q", "-m", "file1"])?;
+        Ok(())
+    })?;
     std::fs::write(dir.path().join("file1"), after)?;
     Ok(dir)
 }

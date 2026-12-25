@@ -43,8 +43,9 @@ mod worktrees;
 pub mod test_support {
     //! git for tests, with none of the user's config and a fixed author.
 
+    use std::collections::HashMap;
     use std::io::Write as _;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::{Mutex, Once, PoisonError};
 
@@ -125,13 +126,61 @@ pub mod test_support {
         Ok(String::from_utf8(output.stdout)?)
     }
 
+    fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let to = dst.join(entry.file_name());
+            if file_type.is_dir() {
+                copy_dir(&entry.path(), &to)?;
+            } else if file_type.is_symlink() {
+                let target = std::fs::read_link(entry.path())?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(target, to)?;
+                #[cfg(not(unix))]
+                anyhow::bail!("symlinks are not supported in seed_repo on this platform");
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A fresh repository copied from one built once with `build` under `key`.
+    pub fn seed_repo(
+        key: &str,
+        build: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<tempfile::TempDir> {
+        static SEEDS: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
+        let seed_path = {
+            let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);
+            let map = seeds.get_or_insert_with(HashMap::new);
+            if let Some(existing) = map.get(key) {
+                existing.clone()
+            } else {
+                let created = tempfile::tempdir()?;
+                build(created.path())?;
+                let kept = created.keep();
+                map.insert(key.to_owned(), kept.clone());
+                kept
+            }
+        };
+        let copy = tempfile::tempdir()?;
+        copy_dir(&seed_path, copy.path())?;
+        Ok(copy)
+    }
+
     /// A repository with `file1` committed as `before`, then changed to `after`.
     pub fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, crate::Repo)> {
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
-        std::fs::write(dir.path().join("file1"), before)?;
-        git(dir.path(), &["add", "file1"])?;
-        git(dir.path(), &["commit", "-q", "-m", "one"])?;
+        let key = format!("repo_with:{before}");
+        let dir = seed_repo(&key, |path| {
+            git(path, &["init", "-q", "-b", "main"])?;
+            std::fs::write(path.join("file1"), before)?;
+            git(path, &["add", "file1"])?;
+            git(path, &["commit", "-q", "-m", "one"])?;
+            Ok(())
+        })?;
         std::fs::write(dir.path().join("file1"), after)?;
         let repo = crate::Repo::open(dir.path())?;
         Ok((dir, repo))
@@ -139,27 +188,29 @@ pub mod test_support {
 
     /// A repository on `main` with `commits` commits.
     pub fn repo_with_commits(commits: usize) -> Result<tempfile::TempDir> {
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
-        let mut import = git_command(dir.path())
-            .args(["fast-import", "--quiet"])
-            .stdin(Stdio::piped())
-            .spawn()?;
-        let mut stream = String::new();
-        for commit in 1..=commits {
-            stream.push_str(&format!(
-                "commit refs/heads/main\ncommitter poorgit <poorgit@example.com> {commit} +0000\n\
-                 data <<END\n{commit}\nEND\n\n"
-            ));
-        }
-        import
-            .stdin
-            .take()
-            .context("no stdin for fast-import")?
-            .write_all(stream.as_bytes())?;
-        ensure!(import.wait()?.success(), "fast-import failed");
-        git(dir.path(), &["reset", "-q", "--hard"])?;
-        Ok(dir)
+        let key = format!("repo_with_commits:{commits}");
+        seed_repo(&key, |path| {
+            git(path, &["init", "-q", "-b", "main"])?;
+            let mut import = git_command(path)
+                .args(["fast-import", "--quiet"])
+                .stdin(Stdio::piped())
+                .spawn()?;
+            let mut stream = String::new();
+            for commit in 1..=commits {
+                stream.push_str(&format!(
+                    "commit refs/heads/main\ncommitter poorgit <poorgit@example.com> {commit} +0000\n\
+                     data <<END\n{commit}\nEND\n\n"
+                ));
+            }
+            import
+                .stdin
+                .take()
+                .context("no stdin for fast-import")?
+                .write_all(stream.as_bytes())?;
+            ensure!(import.wait()?.success(), "fast-import failed");
+            git(path, &["reset", "-q", "--hard"])?;
+            Ok(())
+        })
     }
 
     /// Runs `check` on several of `cases` at once, for a test that would otherwise take longer than
@@ -2476,11 +2527,12 @@ mod tests {
     impl Scratch {
         fn new(init_args: &[&str]) -> Result<Self> {
             test_support::isolate();
-            let scratch = Self {
-                dir: tempfile::tempdir()?,
-            };
-            scratch.git(&[&["init", "-q", "-b", "main"], init_args].concat())?;
-            Ok(scratch)
+            let key = format!("scratch:{}", init_args.join(" "));
+            let dir = test_support::seed_repo(&key, |path| {
+                git(path, &[&["init", "-q", "-b", "main"], init_args].concat())?;
+                Ok(())
+            })?;
+            Ok(Self { dir })
         }
 
         fn path(&self) -> &Path {

@@ -216,7 +216,7 @@ fn append_line(path: &PathBuf, line: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::commit_files::is_within;
-    use crate::test_support::{check_each, git};
+    use crate::test_support::{check_each, git, seed_repo};
     use pretty_assertions::assert_eq;
     use std::path::Path;
 
@@ -236,8 +236,10 @@ mod tests {
 
     /// A repository with `x`, `dir/y` and `moved` committed, after `script`.
     fn repo_after(script: &str) -> Result<(tempfile::TempDir, Repo)> {
-        let dir = tempfile::tempdir()?;
-        sh(dir.path(), SETUP)?;
+        let dir = seed_repo("staging:setup", |path| {
+            sh(path, SETUP)?;
+            Ok(())
+        })?;
         sh(dir.path(), script)?;
         let repo = Repo::open(dir.path())?;
         Ok((dir, repo))
