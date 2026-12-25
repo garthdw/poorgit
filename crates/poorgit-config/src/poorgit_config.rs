@@ -110,6 +110,8 @@ pub struct Gui {
     pub expanded_main_pane_weight: u16,
     /// The screen mode poorgit starts in.
     pub screen_mode: ScreenMode,
+    /// What the main pane shows while the status panel has focus.
+    pub status_panel_view: StatusPanelView,
     /// Where the focused side panel goes in the half screen mode.
     pub enlarged_side_view_location: EnlargedSideViewLocation,
     /// Whether titles start with the key that focuses them, such as `[1]`.
@@ -225,6 +227,7 @@ impl Default for Gui {
             expand_focused_main_pane: true,
             expanded_main_pane_weight: 2,
             screen_mode: ScreenMode::Normal,
+            status_panel_view: StatusPanelView::default(),
             enlarged_side_view_location: EnlargedSideViewLocation::Left,
             show_panel_jumps: true,
             switch_tabs_with_panel_jump_keys: false,
@@ -337,6 +340,16 @@ impl ScreenMode {
     }
 }
 
+/// What the main pane shows while the status panel has focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusPanelView {
+    /// The selected changes of the files panel, where lazygit has its own dashboard.
+    #[default]
+    Dashboard,
+    AllBranchesLog,
+}
+
 /// Where the half screen mode puts the focused side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -402,6 +415,9 @@ pub struct Git {
     pub parse_emoji: bool,
     /// The branches a commit on which counts as merged, by local name.
     pub main_branches: Vec<String>,
+    /// The git commands that show the log of all branches, which `a` in the status panel goes
+    /// through.
+    pub all_branches_log_cmds: Vec<String>,
     /// Whether to fetch as a repository opens, then every `refresher.fetchInterval` seconds.
     pub auto_fetch: bool,
     /// Whether a refresh stages the files whose conflicts have been resolved.
@@ -506,6 +522,11 @@ impl Default for Git {
             skip_hook_prefix: "WIP".into(),
             parse_emoji: false,
             main_branches: vec!["master".into(), "main".into()],
+            all_branches_log_cmds: vec![
+                "git log --graph --all --color=always --abbrev-commit --decorate --date=relative \
+                 --pretty=medium"
+                    .into(),
+            ],
             auto_fetch: true,
             auto_stage_resolved_conflicts: true,
             fetch_all: true,

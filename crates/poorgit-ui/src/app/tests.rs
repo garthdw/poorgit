@@ -33,7 +33,7 @@ use crate::layout::{self, Panel};
 use crate::pane::PaneId;
 use crate::popup::{CommitMessage, Popup, TextBox};
 use crate::status::Item;
-use crate::task::{Going, OpenOn, Opening};
+use crate::task::{EndIn, Going, OpenOn, Opening};
 use crate::{Config, reviews, view};
 
 pub fn file(status: &[u8; 2], path: &str) -> File {
@@ -144,6 +144,7 @@ pub(super) fn side_of(request: &DiffRequest) -> DiffSide {
         | Source::CommitFile { .. }
         | Source::CommitRange { .. }
         | Source::Log { .. }
+        | Source::AllBranchesLog(_)
         | Source::Stash(_) => {
             panic!("only the working tree's diff has sides")
         }
@@ -1786,6 +1787,42 @@ fn enters_a_submodule_and_escapes_back_to_its_parent() {
 }
 
 #[test]
+fn reads_the_files_shown_of_a_commit_again_once_renames_are_told_otherwise() {
+    let mut app = commit_files_app();
+    let effects = key(&mut app, "(");
+    let load = effects.iter().find_map(|effect| match effect {
+        Effect::Core(Command::LoadCommitFiles { hash, since, .. }) => Some((hash.clone(), since)),
+        _ => None,
+    });
+    assert_eq!(load, Some(("c1".to_owned(), &None)));
+    let renamed = Ok(changes(
+        "c2",
+        vec![file(b"D ", "old"), file(b"A ", "renamed")],
+    ));
+    files_read(&mut app, "c1", renamed);
+    let shown = app
+        .commit_files
+        .as_ref()
+        .map(|shown| shown.files.root().files().count());
+    assert_eq!(shown, Some(2));
+
+    app.patch = Some(CustomPatch::new("c1".into(), true));
+    assert_eq!(key(&mut app, "("), []);
+    assert!(app.notice.is_some());
+    assert_eq!(app.config.git.rename_similarity_threshold, 45);
+}
+
+#[test]
+fn edits_the_config_from_anywhere() {
+    let mut app = app_with_worktrees();
+    assert_eq!(key(&mut app, "<alt+shift+c>"), [Effect::EditConfig]);
+    assert!(app.notice.is_some_and(|notice| notice.contains("restart")));
+    app.notice = None;
+    key(&mut app, "1");
+    assert_eq!(key(&mut app, "e"), [Effect::EditConfig]);
+}
+
+#[test]
 fn switches_to_a_recent_repository_with_nothing_to_go_back_to() {
     let mut app = app_with_worktrees();
     app.parent_repos = vec!["/code/parent".into()];
@@ -1890,14 +1927,14 @@ fn asks_before_leaving_changes_that_wait() {
     queue(&mut app, vec![Change::StageAll]);
 
     assert_eq!(key(&mut app, "q"), []);
-    assert!(!app.quit);
+    assert_eq!(app.quit, None);
     assert!(prompt(&app).is_some_and(|prompt| prompt.ends_with("\n\n- Stage all files")));
     queue(&mut app, vec![]);
     assert!(prompt(&app).is_some_and(|prompt| prompt.starts_with("Nothing is queued")));
     queue(&mut app, vec![Change::StageAll]);
     key(&mut app, "<esc>");
     assert_eq!(app.popups.shown(), None);
-    assert!(!app.quit);
+    assert_eq!(app.quit, None);
 
     assert_eq!(key(&mut app, "<esc>"), []);
     assert_eq!(confirm_title(&app), Some("Leave repository"));
@@ -1915,12 +1952,12 @@ fn asks_before_leaving_changes_that_wait() {
         }]
     );
 
-    key(&mut app, "q");
+    key(&mut app, "Q");
     assert_eq!(
         key(&mut app, "<enter>"),
         [Effect::Core(Command::DropWaiting)]
     );
-    assert!(app.quit);
+    assert_eq!(app.quit, Some(EndIn::StartingDirectory));
 }
 
 #[test]

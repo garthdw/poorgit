@@ -19,13 +19,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use poorgit_agents::Comment as AgentComment;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, RecentRepository, Snapshot, SubmoduleOp, SyncOp, Unfinished,
+    Event, OfDiff, RecentRepository, Snapshot, Source, SubmoduleOp, SyncOp, Unfinished,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -62,13 +63,13 @@ use crate::reviews::{self, Reviews};
 use crate::scrolling::Scroll;
 use crate::search::{Match, SearchPrompt, Searched};
 use crate::status::{self, Statuses};
-use crate::task::{Commit, Leaving, MessageFor, OpenOn, Opening};
+use crate::task::{Commit, EndIn, Leaving, MessageFor, OpenOn, Opening};
 use crate::theme::Theme;
 use crate::{Config, view};
 use changes::{Syncing, tag_status, undo_status};
 use committing::CommitDrag;
 use mouse::PaneDrag;
-use panes::{CarryOn, RendererChoice, Sides};
+use panes::{AllBranchesLog, CarryOn, RendererChoice, Sides};
 use patching::FilesFor;
 
 pub use poorgit_core::DiffRequest;
@@ -137,12 +138,19 @@ impl View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Quit,
+    QuitInStartingDirectory,
     CompareOptions,
     /// Lists only the commits of a path or an author.
     FilterLogOptions,
     /// Offers the repositories opened before, to switch to one.
     RecentRepositories,
     ShellCommand,
+    EditConfig,
+    /// Opens the diff shown in the tool that git's config names.
+    OpenDiffTool,
+    ShowAllBranchesLog {
+        backward: bool,
+    },
     Suspend,
     PrevItem,
     NextItem,
@@ -189,6 +197,7 @@ pub enum Action {
     CycleDiffRenderersReverse,
     /// Adds `by` lines of context to the diff, or takes them away if negative.
     ChangeContext(i32),
+    ChangeRenameThreshold(i32),
     ToggleWhitespace,
     ToggleGenerated,
     NextScreenMode,
@@ -407,10 +416,15 @@ impl Action {
             Action::CommitInEditor => "Commit changes using git editor",
             Action::FindFixupBase => FIND_FIXUP_BASE,
             Action::Quit => "Quit",
+            Action::QuitInStartingDirectory => "Quit without changing directory",
             Action::CompareOptions => "View diffing options",
             Action::FilterLogOptions => "View filter options",
             Action::RecentRepositories => "Switch to a recent repo",
             Action::ShellCommand => "Execute shell command",
+            Action::EditConfig => "Edit config file",
+            Action::OpenDiffTool => "Open external diff tool (git difftool)",
+            Action::ShowAllBranchesLog { backward: false } => "Show/cycle all branch logs",
+            Action::ShowAllBranchesLog { backward: true } => "Show/cycle all branch logs (reverse)",
             Action::Suspend => "Suspend the application",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
@@ -460,6 +474,8 @@ impl Action {
             Action::CycleDiffRenderersReverse => "Cycle diff renderers (reverse)",
             Action::ChangeContext(by) if by > 0 => "Increase diff context size",
             Action::ChangeContext(_) => "Decrease diff context size",
+            Action::ChangeRenameThreshold(by) if by > 0 => "Increase rename similarity threshold",
+            Action::ChangeRenameThreshold(_) => "Decrease rename similarity threshold",
             Action::ToggleWhitespace => "Toggle whitespace",
             Action::ToggleGenerated => "Show or hide generated files",
             Action::NextScreenMode => "Next screen mode (normal/half/fullscreen)",
@@ -846,6 +862,12 @@ pub enum TerminalUser {
     Editor(String),
     /// This command, typed into the shell prompt.
     Shell(String),
+    /// git's difftool, with this diff.
+    DiffTool {
+        source: Source,
+        paths: Arc<[BString]>,
+        is_of_one_file: bool,
+    },
     /// The shell that poorgit was started from, until it continues poorgit.
     StartingShell,
 }
@@ -886,6 +908,8 @@ pub enum Effect {
         line: Option<u32>,
         diff: Option<OfDiff>,
     },
+    /// Opens `config.yml` in the editor.
+    EditConfig,
     /// Gives the terminal to it.
     GiveTerminal(TerminalUser),
     /// Opens a file or directory of the repository in its default program.
@@ -1078,6 +1102,7 @@ pub struct App {
     pub side_left: usize,
     /// The side panel and the row of its view that the pointer rests on.
     pub hovered: Option<(Panel, usize)>,
+    all_branches_log: AllBranchesLog,
     /// Which sides of the selected node have changes.
     sides: Sides,
     /// An error, shown in place of the key hints until the next key press.
@@ -1104,7 +1129,7 @@ pub struct App {
     /// The summary and description of a commit message popup closed without committing, to
     /// open with next time.
     preserved_message: (String, String),
-    pub quit: bool,
+    pub quit: Option<EndIn>,
     pub width: u16,
     pub height: u16,
 }
@@ -1142,6 +1167,7 @@ impl App {
             commits: CommitList::default(),
             commit_files: None,
             commit_layout: CommitLayout::default(),
+            all_branches_log: AllBranchesLog::default(),
             branches: Listed::default(),
             branches_tab: BranchesTab::Local,
             remotes: Listed::default(),
@@ -1207,7 +1233,7 @@ impl App {
             commit_once_staged: None,
             planned: None,
             preserved_message: (String::new(), String::new()),
-            quit: false,
+            quit: None,
             width: 0,
             height: 0,
         }
@@ -1753,11 +1779,21 @@ impl App {
             }
         }
         match action {
-            Action::Quit => return self.leave(Leaving::Quit),
+            Action::Quit => return self.leave(Leaving::Quit(EndIn::OpenRepository)),
+            Action::QuitInStartingDirectory => {
+                return self.leave(Leaving::Quit(EndIn::StartingDirectory));
+            }
             Action::CompareOptions => self.open_compare_menu(),
             Action::FilterLogOptions => self.open_filter_menu(),
             Action::RecentRepositories => return vec![Effect::FindRecentRepositories],
             Action::ShellCommand => self.ask("Shell command:", "", Prompted::ShellCommand),
+            Action::EditConfig => {
+                self.notice =
+                    Some("What you change in config.yml applies once you restart poorgit".into());
+                return vec![Effect::EditConfig];
+            }
+            Action::OpenDiffTool => return self.open_diff_tool(),
+            Action::ShowAllBranchesLog { backward } => return self.show_all_branches_log(backward),
             Action::Suspend => {
                 return vec![Effect::GiveTerminal(TerminalUser::StartingShell)];
             }
@@ -1846,6 +1882,7 @@ impl App {
             Action::Return => return self.leave_selection(),
             Action::CycleDiffRenderers => return self.cycle_renderers(1),
             Action::ChangeContext(by) => return self.change_context(by),
+            Action::ChangeRenameThreshold(by) => return self.change_rename_threshold(by),
             Action::ToggleWhitespace => return self.toggle_whitespace(),
             Action::ToggleGenerated => return self.toggle_generated(),
             Action::NextScreenMode | Action::PrevScreenMode => {
@@ -2121,17 +2158,22 @@ impl App {
         panel: Panel,
         change: impl FnOnce(&mut ListState, usize, usize),
     ) -> Vec<Effect> {
-        let diffed_files = self.diffs_files();
+        let (left, diffed_files) = (self.view(self.focused), self.diffs_files());
         let left_main = self.release_main();
         self.leave_command_log();
         self.focused = panel;
+        if panel != Panel::Status {
+            self.all_branches_log.leave();
+        }
         let (len, height) = (self.list_len(panel), self.panel_height(panel));
         let selected = self.list_mut(panel).is_some_and(|list| {
             let before = list.selected_range();
             change(list, len, height);
             list.selected_range() != before
         });
-        let mut effects = if left_main || selected || diffed_files != self.diffs_files() {
+        // The panels that show the files' changes show the same ones.
+        let shows_another = left != self.view(panel) && !(diffed_files && self.diffs_files());
+        let mut effects = if left_main || selected || shows_another {
             self.show_selected_diff()
         } else {
             vec![]

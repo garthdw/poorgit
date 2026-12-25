@@ -527,7 +527,11 @@ impl App {
     /// Whether the main pane shows the files panel's selected changes, rather than what the
     /// commits panel has selected.
     pub(super) fn diffs_files(&self) -> bool {
-        matches!(self.view(self.focused), View::Status | View::Files)
+        match self.view(self.focused) {
+            View::Files => true,
+            View::Status => !self.shows_all_branches_log(),
+            _ => false,
+        }
     }
 
     pub(super) fn commit_tree_options(&self) -> Options {
@@ -935,6 +939,7 @@ impl App {
             ),
             (&universal.open_file, Action::OpenFile, None),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.files.copy_file_info_to_clipboard,
                 Action::CopyFileMenu,

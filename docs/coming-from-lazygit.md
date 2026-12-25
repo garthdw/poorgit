@@ -15,6 +15,7 @@ poorgit is a separate project. Report its bugs to [poorgit](https://github.com/g
 
 - **Keys.** The defaults are the same, and `?` lists them.
 - **Settings.** poorgit reads its own `config.yml`, with lazygit's names and defaults, so you can copy sections from your lazygit file. [Settings](#settings) has the exceptions.
+- **Your shell function.** One that goes to the repository that you end in works with [`POORGIT_NEW_DIR_FILE`](using/repositories-and-shell.md#end-in-the-repository-that-you-opened) in place of `LAZYGIT_NEW_DIR_FILE`.
 - **Links.** Renderers set up to print `lazygit-edit://` links work as they are.
 
 ## Settings
@@ -38,8 +39,6 @@ poorgit doesn't have these features of lazygit:
 
 | Area | Missing |
 |------|---------|
-| Diff | The external diff tool |
-| Branches | The log of all branches |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
 | Everywhere | Custom commands, git-flow, translations, Windows |
 

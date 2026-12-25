@@ -79,7 +79,7 @@ impl App {
         let waiting = &self.unfinished.waiting;
         if !waiting.is_empty() {
             let title = match leaving {
-                Leaving::Quit => "Quit",
+                Leaving::Quit(_) => "Quit",
                 Leaving::Open(_) => "Leave repository",
             };
             self.open(Popup::confirm(
@@ -90,8 +90,8 @@ impl App {
             return vec![];
         }
         match leaving {
-            Leaving::Quit => {
-                self.quit = true;
+            Leaving::Quit(end_in) => {
+                self.quit = Some(end_in);
                 vec![]
             }
             Leaving::Open(opening) => vec![Effect::OpenRepo {
@@ -638,8 +638,8 @@ impl App {
             Confirmed::RemoveRemote(name) => {
                 self.send_change(Change::Remote(RemoteOp::Remove(name)))
             }
-            Confirmed::Leave(Leaving::Quit) => {
-                self.quit = true;
+            Confirmed::Leave(Leaving::Quit(end_in)) => {
+                self.quit = Some(end_in);
                 vec![Effect::Core(Command::DropWaiting)]
             }
             Confirmed::Leave(Leaving::Open(opening)) => vec![Effect::OpenRepo {

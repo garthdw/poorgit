@@ -68,3 +68,18 @@ Press `d` and choose to delete the local branch, the remote one or both. Select 
 ## See a branch's commits
 
 Press `<enter>` on a branch or tag to list its commits, and `<esc>` to go back.
+
+## See the log of all branches
+
+Press `1` to focus the status panel, then `a`. The log stays in the main pane until you focus another panel.
+
+To choose what the log shows, set [`git.allBranchesLogCmds`](../configuration.md#commits-and-branches). With several commands, `a` goes to the next and `A` to the previous one:
+
+```yaml
+git:
+  allBranchesLogCmds:
+    - git log --graph --all --color=always --oneline --decorate
+    - git log --all --color=always --since=1.week --stat
+```
+
+To see it whenever the status panel has focus, set [`gui.statusPanelView`](../configuration.md#panels-and-layout) to `allBranchesLog`.

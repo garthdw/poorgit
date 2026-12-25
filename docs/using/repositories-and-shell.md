@@ -27,6 +27,34 @@ poorgit doesn't remember a command that starts with a space.
 
 To use your aliases and functions, put them in a file of their own and name it in [`os.shellFunctionsFile`](../configuration.md#editor-and-programs).
 
+## End in the repository that you opened
+
+A program can't change the directory of the shell that started it. If you switch to another repository or worktree and want your shell to be there when you quit, start poorgit from a function that asks where it ended up.
+
+For fish, save this as `~/.config/fish/functions/pg.fish`:
+
+```fish
+function pg
+    set -l file (mktemp)
+    POORGIT_NEW_DIR_FILE=$file poorgit $argv
+    test -s $file; and cd (cat $file)
+    rm -f $file
+end
+```
+
+For bash or zsh, add this to `~/.bashrc` or `~/.zshrc`:
+
+```sh
+pg() {
+    local file="$(mktemp)"
+    POORGIT_NEW_DIR_FILE="$file" poorgit "$@"
+    if [ -s "$file" ]; then cd "$(cat "$file")"; fi
+    rm -f "$file"
+}
+```
+
+Start poorgit with `pg`. Press `q` to quit and go to the root of the repository that is open, or `Q` to quit and stay where you were.
+
 ## Suspend poorgit
 
 Press `<ctrl+z>` to go back to the shell that you started poorgit from. Type `fg` there to return to poorgit.

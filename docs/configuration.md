@@ -15,6 +15,8 @@ poorgit reads `config.yml` from the first of these folders that applies:
 2. `$XDG_CONFIG_HOME/poorgit/`, if you set that variable.
 3. `~/Library/Application Support/poorgit/` on macOS, or `~/.config/poorgit/` on Linux.
 
+To open the file from poorgit, press `<alt+shift+c>`, or press `1` to focus the status panel, then `e`. poorgit reads it when it starts, so restart poorgit once you have saved it.
+
 Without a file, every setting has its default. This one shows icons, uses delta and fetches every five minutes:
 
 ```yaml
@@ -47,6 +49,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | `gui.enlargedSideViewLocation` | `left` | Where the half screen mode puts the focused side panel. `top` puts it above the diff, a third of the height. |
 | `gui.showPanelJumps` | `true` | Shows each panel's number in its title. |
 | `gui.switchTabsWithPanelJumpKeys` | `false` | Makes a panel's number go to its next tab when the panel has focus. |
+| `gui.statusPanelView` | `dashboard` | What the main pane shows while the status panel has focus: `dashboard` for the selected changes, or `allBranchesLog`. |
 | `gui.showCommandLog` | `true` | Shows the [command log](using/command-log.md). |
 | `gui.commandLogSize` | `8` | Height of the log in rows. A terminal with fewer than 40 rows gives it one. |
 | `gui.showRandomTip` | `true` | Starts the log with a tip. |
@@ -78,7 +81,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | `git.focusedDiffRenderer` | none | The renderer to use in a focused diff when the current one can't stage. |
 | `git.diffContextSize` | `3` | Unchanged lines around each change. `{` and `}` change it. |
 | `git.ignoreWhitespaceInDiffView` | `false` | Ignores whitespace. `<ctrl+w>` changes it. |
-| `git.renameSimilarityThreshold` | `50` | How alike two files must be, in percent, to count as a rename. |
+| `git.renameSimilarityThreshold` | `50` | How alike two files must be, in percent, to count as a rename. `)` and `(` change it. |
 | `gui.useHunkModeInDiffView` | `true` | Selects hunks instead of lines when you focus a diff. |
 | `gui.wrapLinesInDiffView` | `true` | Wraps long lines. Without it, `H` and `L` scroll sideways. |
 | `gui.tabWidth` | `4` | Columns between tab stops, unless the renderer expands tabs itself. |
@@ -88,6 +91,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `git.mainBranches` | `[master, main]` | Branches whose commits count as merged, and that you rebase onto. |
+| `git.allBranchesLogCmds` | one `git log --graph --all` | The git commands that show the [log of all branches](using/branches.md#see-the-log-of-all-branches). Each starts with `git`, and runs without a shell. |
 | `git.skipHookPrefix` | `WIP` | A commit whose summary starts with this skips its hooks. |
 | `git.truncateCopiedCommitHashesTo` | `12` | How many characters of a commit's hash `<ctrl+o>` copies. `0` copies all of it. |
 | `git.overrideGpg` | `false` | Runs signed commits without the terminal. Set it if your signing never asks for a passphrase. |
@@ -205,8 +209,8 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 
 | Section | Names |
 |---------|-------|
-| `universal` | `quit`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `toggleWhitespaceInDiffView`, `toggleGeneratedInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `openRecentRepos`, `executeShellCommand`, `suspendApp`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `diffingMenu`, `filteringMenu`, `extrasMenu`, `queueMenu`, `startSearch`, `nextMatch`, `prevMatch` |
-| `status` | `recentRepos` |
+| `universal` | `quit`, `quitWithoutChangingDirectory`, `prevItem`, `nextItem`, `prevBlock`, `nextBlock`, `jumpToBlock`, `goInto`, `focusMainView`, `togglePanel`, `select`, `toggleRangeSelect`, `rangeSelectUp`, `rangeSelectDown`, `prevPage`, `nextPage`, `gotoTop`, `gotoBottom`, `return`, `confirm`, `confirmInEditor`, `cycleDiffRenderers`, `cycleDiffRenderersReverse`, `increaseContextInDiffView`, `decreaseContextInDiffView`, `increaseRenameSimilarityThreshold`, `decreaseRenameSimilarityThreshold`, `toggleWhitespaceInDiffView`, `toggleGeneratedInDiffView`, `nextScreenMode`, `prevScreenMode`, `scrollUpMain`, `scrollDownMain`, `scrollLeft`, `scrollRight`, `refresh`, `openRecentRepos`, `executeShellCommand`, `editConfig`, `openDiffTool`, `suspendApp`, `new`, `edit`, `openFile`, `remove`, `undo`, `redo`, `nextTab`, `prevTab`, `push`, `pull`, `createRebaseOptionsMenu`, `createPatchOptionsMenu`, `diffingMenu`, `filteringMenu`, `extrasMenu`, `queueMenu`, `startSearch`, `nextMatch`, `prevMatch` |
+| `status` | `recentRepos`, `allBranchesLogGraph`, `allBranchesLogGraphReverse` |
 | `files` | `toggleTreeView`, `collapseAll`, `expandAll`, `commitChanges`, `commitChangesWithoutHook`, `amendLastCommit`, `commitChangesWithEditor`, `fetch`, `stashAllChanges`, `viewStashOptions`, `viewResetOptions`, `openMergeOptions`, `toggleStagedAll`, `confirmDiscard` |
 | `branches` | `checkoutBranchByName`, `checkoutPreviousBranch`, `renameBranch`, `pushTag`, `fetchRemote`, `fastForward`, `rebaseBranch`, `mergeIntoCurrentBranch`, `setUpstream`, `createPullRequest`, `viewPullRequestOptions`, `copyPullRequestURL`, `openPullRequestInBrowser`, `submitReview`, `mergePullRequest`, `stackPullRequest`, `nextUnviewedFile` |
 | `submodules` | `init`, `update`, `bulkMenu` |

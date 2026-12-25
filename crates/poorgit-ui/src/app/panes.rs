@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
-use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff};
+use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff, StatusPanelView};
 use poorgit_core::{
     Agents, Change, Command, DiffRequest, DiffSelection, DiscardOp, EntityStaging, FileVersion,
     OfDiff, SelectedLines, Source,
@@ -22,7 +22,7 @@ use super::comparing::between;
 use super::keys::ViewKey;
 use super::{
     Action, App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY, SENDING_COMMENT,
-    STILL_READING, View,
+    STILL_READING, TerminalUser, View,
 };
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
@@ -56,6 +56,22 @@ pub(super) struct CarryOn {
 pub(super) struct Sides {
     unstaged: bool,
     staged: bool,
+}
+
+/// The log of all branches, which the status panel shows once asked to until another panel has
+/// focus.
+#[derive(Debug, Default)]
+pub(super) struct AllBranchesLog {
+    /// Which of the commands shows it.
+    index: usize,
+    is_asked_for: bool,
+}
+
+impl AllBranchesLog {
+    /// Goes back to what the status panel shows without being asked.
+    pub(super) fn leave(&mut self) {
+        self.is_asked_for = false;
+    }
 }
 
 /// The menu section of agents that may have nothing to do with the repository.
@@ -260,7 +276,12 @@ impl App {
                 short_hash(last)
             );
         }
+        let logs = self.all_branches_logs().len();
+        if self.focused == Panel::Status && self.shows_all_branches_log() && logs > 1 {
+            return format!("Log {} of {logs}", self.all_branches_log.index + 1);
+        }
         let title = match pane {
+            _ if self.focused == Panel::Status && self.shows_all_branches_log() => "Log",
             _ if self.focused == Panel::Branches
                 && !matches!(
                     self.view(Panel::Branches),
@@ -1119,6 +1140,26 @@ impl App {
         }]
     }
 
+    /// Opens the diff of what is selected in the user's diff tool, the unstaged changes of a file
+    /// that has staged ones too.
+    pub(super) fn open_diff_tool(&mut self) -> Vec<Effect> {
+        let pane = if self.sides.unstaged {
+            PaneId::Main
+        } else {
+            PaneId::Secondary
+        };
+        let Some(request) = self.pane(pane).latest_request() else {
+            return self.refuse("There is no diff to open");
+        };
+        let is_of_one_file = !request.paths.is_empty()
+            && self.focused_node().is_some_and(|node| node.file.is_some());
+        vec![Effect::GiveTerminal(TerminalUser::DiffTool {
+            source: request.source.clone(),
+            paths: request.paths.clone(),
+            is_of_one_file,
+        })]
+    }
+
     fn finish_jump(&mut self, pane: PaneId) -> Vec<Effect> {
         let Some(entry) = self.pane_mut(pane).jump_to.take() else {
             return vec![];
@@ -1174,6 +1215,15 @@ impl App {
             }
             // A worktree or submodule has no diff to show.
             View::Worktrees | View::Submodules => return self.show_in_main(None, None),
+            View::Status if self.shows_all_branches_log() => {
+                let commands = self.all_branches_logs();
+                let command = commands.get(self.all_branches_log.index).copied();
+                let shown = command.map(|command| {
+                    let source = Source::AllBranchesLog(command.to_owned());
+                    (BString::default(), Vec::new(), source)
+                });
+                return self.show_in_main(shown, None);
+            }
             View::Status | View::Files => {}
         }
         let renderer = self.rendering_renderer();
@@ -1232,6 +1282,7 @@ impl App {
             rows: section.height.max(1),
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
+            rename_threshold: self.config.git.rename_similarity_threshold,
             in_order: false,
             hides_generated: None,
         };
@@ -1252,6 +1303,36 @@ impl App {
         effects
     }
 
+    /// The commands that show the log of all branches, as lazygit's `allBranchesLogCandidates`.
+    fn all_branches_logs(&self) -> Vec<&str> {
+        let mut seen = HashSet::new();
+        let commands = self.config.git.all_branches_log_cmds.iter();
+        commands
+            .map(String::as_str)
+            .filter(|command| !command.is_empty() && seen.insert(*command))
+            .collect()
+    }
+
+    /// Whether the status panel shows the log of all branches while it has focus.
+    pub(super) fn shows_all_branches_log(&self) -> bool {
+        self.all_branches_log.is_asked_for
+            || self.config.gui.status_panel_view == StatusPanelView::AllBranchesLog
+    }
+
+    /// Shows the log of all branches, or if it is shown, the next or previous of them.
+    pub(super) fn show_all_branches_log(&mut self, backward: bool) -> Vec<Effect> {
+        let count = self.all_branches_logs().len();
+        if count == 0 {
+            return self.refuse("Set git.allBranchesLogCmds for a log of all branches to show");
+        }
+        if self.shows_all_branches_log() {
+            let step = if backward { count - 1 } else { 1 };
+            self.all_branches_log.index = (self.all_branches_log.index + step) % count;
+        }
+        self.all_branches_log.is_asked_for = true;
+        self.show_selected_diff()
+    }
+
     /// Shows the changes to generated files in the diff between commits that the main pane has, or
     /// leaves them out again.
     pub(super) fn toggle_generated(&mut self) -> Vec<Effect> {
@@ -1267,12 +1348,12 @@ impl App {
         self.show_selected_diff()
     }
 
-    /// The command that gives the session the diff's context and whitespace settings, for the
-    /// patches it builds.
+    /// The command that gives the session the settings of diffs, for what it reads itself.
     fn diff_options(&self) -> Effect {
         Effect::Core(Command::SetDiffOptions {
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
+            rename_threshold: self.config.git.rename_similarity_threshold,
         })
     }
 
@@ -1339,6 +1420,7 @@ impl App {
             rows: section.height.max(1),
             context: self.config.git.diff_context_size,
             ignore_whitespace: self.config.git.ignore_whitespace_in_diff_view,
+            rename_threshold: self.config.git.rename_similarity_threshold,
             in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
             hides_generated,
         };
@@ -1373,6 +1455,33 @@ impl App {
         git.diff_context_size = git.diff_context_size.saturating_add_signed(by);
         let toast = format!("Changed diff context size to {}", git.diff_context_size);
         let mut effects = vec![self.toast(toast, status::Kind::Toast), self.diff_options()];
+        effects.extend(self.show_selected_diff());
+        effects
+    }
+
+    /// As lazygit's `RenameSimilarityThresholdController`, but the files are read again wherever
+    /// focus is, for them to agree with the setting once they are shown.
+    pub(super) fn change_rename_threshold(&mut self, by: i32) -> Vec<Effect> {
+        if self.patch.is_some() {
+            return self.refuse(
+                "The rename similarity threshold can't change while you build a custom patch, as a \
+                 rename in it could become two files",
+            );
+        }
+        let git = &mut self.config.git;
+        let threshold = git.rename_similarity_threshold.saturating_add_signed(by);
+        git.rename_similarity_threshold = threshold.clamp(5, 100);
+        let toast = format!(
+            "Changed rename similarity threshold to {}%",
+            git.rename_similarity_threshold
+        );
+        let mut effects = vec![
+            self.toast(toast, status::Kind::Toast),
+            self.diff_options(),
+            Effect::Core(Command::Refresh),
+        ];
+        effects.extend(self.reload_commit_files());
+        effects.extend(self.reviews.list_files_again().map(Effect::Core));
         effects.extend(self.show_selected_diff());
         effects
     }
@@ -1661,15 +1770,15 @@ mod tests {
     use crate::Config;
     use crate::app::tests::{
         EARLY, FILE1_DIFF, HUNK, TWO_ADDITIONS_AND_A_CHANGE, UNIT, UNVIEWED, added_prose, app_with,
-        app_with_branches, app_with_renderers, app_with_review_files, branch, commit_effect,
-        commit_files_app, commit_popup, commits_panel, configured_app, confirm_title,
-        consumers_app, consumers_popup, consumers_title, diff_app, diff_renderer, diff_request,
-        edit, empty_app, empty_snapshot, entity_app, entity_app_showing, entity_rows, file,
-        find_consumers, focused_on, forty_hunks, into_commit_file, key, log_render, menu_labels,
-        mouse, pane_of, patch_status, pending_request, plain_rows, read, refresh, render_into,
-        render_request, rendered, rendered_both_sides, renders, review_commits, row_text, rows,
-        selected, selected_review_path, shown_status, side_of, snapshot, text_box, text_row,
-        text_rows, type_text, wrapped_rows,
+        app_with_branches, app_with_commits, app_with_renderers, app_with_review_files, branch,
+        commit_effect, commit_files_app, commit_popup, commits_panel, configured_app,
+        confirm_title, consumers_app, consumers_popup, consumers_title, diff_app, diff_renderer,
+        diff_request, edit, empty_app, empty_snapshot, entity_app, entity_app_showing, entity_rows,
+        file, find_consumers, focused_on, forty_hunks, into_commit_file, key, log_render,
+        menu_labels, mouse, pane_of, patch_status, pending_request, plain_rows, read, refresh,
+        render_into, render_request, rendered, rendered_both_sides, renders, review_commits,
+        row_text, rows, selected, selected_review_path, shown_status, side_of, snapshot, text_box,
+        text_row, text_rows, type_text, wrapped_rows,
     };
     use crate::app::{Action, Message, Mouse};
     use crate::popup::CommitMessage;
@@ -3638,6 +3747,7 @@ diff --git a/file1 b/file1
                 effects.contains(&Effect::Core(Command::SetDiffOptions {
                     context: u32::try_from(context).unwrap_or(u32::MAX),
                     ignore_whitespace: false,
+                    rename_threshold: 50,
                 })),
                 "{effects:?}"
             );
@@ -3665,6 +3775,130 @@ diff --git a/file1 b/file1
     }
 
     #[test]
+    fn shows_what_the_panel_that_takes_focus_has_selected() {
+        let mut app = commits_panel(3);
+        app.branches.items = vec![branch("main", true)];
+        let log = render_into(&key(&mut app, "3"), PaneId::Main).source;
+        assert!(matches!(log, Source::Log { .. }), "{log:?}");
+        let commit = render_into(&key(&mut app, "4"), PaneId::Main).source;
+        assert_eq!(commit, Source::Commit("c0".into()));
+        key(&mut app, "2");
+        assert_eq!(key(&mut app, "1"), [], "both show the files' changes");
+    }
+
+    #[test]
+    fn goes_through_the_logs_of_all_branches_until_another_panel_has_focus() {
+        let mut app = commits_panel(3);
+        let shown = |effects: &[Effect]| match render_into(effects, PaneId::Main).source {
+            Source::AllBranchesLog(command) => command,
+            source => panic!("{source:?}"),
+        };
+        app.config.git.all_branches_log_cmds = ["git one", "", "git two", "git one"]
+            .map(String::from)
+            .to_vec();
+        key(&mut app, "1");
+        assert!(app.diffs_files());
+        for (pressed, command, title) in [
+            ("a", "git one", "Log 1 of 2"),
+            ("a", "git two", "Log 2 of 2"),
+            ("a", "git one", "Log 1 of 2"),
+            ("A", "git two", "Log 2 of 2"),
+        ] {
+            let effects = key(&mut app, pressed);
+            assert_eq!(shown(&effects), command);
+            assert_eq!(app.pane_title(PaneId::Main), title);
+        }
+        app.show_selected_diff();
+        let refreshed = pending_request(&app).source;
+        assert_eq!(refreshed, Source::AllBranchesLog("git two".into()));
+
+        let effects = key(&mut app, "4");
+        assert_eq!(
+            render_into(&effects, PaneId::Main).source,
+            Source::Commit("c0".into())
+        );
+        key(&mut app, "1");
+        assert!(app.diffs_files(), "as before it was asked for");
+        assert_eq!(shown(&key(&mut app, "a")), "git two", "the last shown");
+
+        app.config.git.all_branches_log_cmds.clear();
+        key(&mut app, "2");
+        key(&mut app, "1");
+        assert_eq!(key(&mut app, "a"), []);
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn shows_the_log_of_all_branches_in_place_of_changes() {
+        let (mut app, _) = app_with(vec![file(b" M", "a")]);
+        app.config.gui.status_panel_view = StatusPanelView::AllBranchesLog;
+        let effects = key(&mut app, "1");
+        let source = render_into(&effects, PaneId::Main).source;
+        assert!(matches!(source, Source::AllBranchesLog(_)), "{source:?}");
+        assert_eq!(app.pane_title(PaneId::Main), "Log");
+        let effects = key(&mut app, "2");
+        let source = render_into(&effects, PaneId::Main).source;
+        assert_eq!(source, Source::Side(DiffSide::Unstaged));
+    }
+
+    #[test]
+    fn opens_the_diff_shown_in_the_diff_tool() {
+        let opened = |app: &mut App| match &key(app, "<c-t>")[..] {
+            [
+                Effect::GiveTerminal(TerminalUser::DiffTool {
+                    source,
+                    paths,
+                    is_of_one_file,
+                }),
+            ] => (source.clone(), paths.to_vec(), *is_of_one_file),
+            effects => panic!("{effects:?}"),
+        };
+        let (mut app, _) = app_with(vec![file(b"MM", "dir/both"), file(b"M ", "dir/staged")]);
+        let staged = Source::Side(DiffSide::Staged);
+        let unstaged = Source::Side(DiffSide::Unstaged);
+        assert_eq!(
+            opened(&mut app),
+            (unstaged.clone(), vec!["dir".into()], false)
+        );
+        key(&mut app, "j");
+        assert_eq!(opened(&mut app), (unstaged, vec!["dir/both".into()], true));
+        key(&mut app, "j");
+        assert_eq!(opened(&mut app), (staged, vec!["dir/staged".into()], true));
+
+        let mut app = app_with_commits(3, Some(300));
+        key(&mut app, "4");
+        let commit = Source::Commit("c0".into());
+        assert_eq!(opened(&mut app), (commit, vec![], false));
+
+        let (mut app, _) = app_with(vec![]);
+        assert_eq!(key(&mut app, "<c-t>"), []);
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn changes_how_alike_files_are_for_a_rename() {
+        let mut app = focused_on(text_rows(&changed_lines(3, &[5])), true);
+        let effects = key(&mut app, ")");
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("Changed rename similarity threshold to 55%")
+        );
+        assert!(effects.contains(&Effect::Core(Command::SetDiffOptions {
+            context: 3,
+            ignore_whitespace: false,
+            rename_threshold: 55,
+        })));
+        assert!(effects.contains(&Effect::Core(Command::Refresh)));
+        assert_eq!(render_into(&effects, PaneId::Main).rename_threshold, 55);
+        for (pressed, limit) in [(")", 100), ("(", 5)] {
+            for _ in 0..30 {
+                key(&mut app, pressed);
+            }
+            assert_eq!(app.config.git.rename_similarity_threshold, limit);
+        }
+    }
+
+    #[test]
     fn ignores_whitespace_and_shows_it_again() {
         let mut app = focused_on(text_rows(&changed_lines(3, &[5])), true);
         let effects = key(&mut app, "<c-w>");
@@ -3672,6 +3906,7 @@ diff --git a/file1 b/file1
         assert!(effects.contains(&Effect::Core(Command::SetDiffOptions {
             context: 3,
             ignore_whitespace: true,
+            rename_threshold: 50,
         })));
         assert!(render_into(&effects, PaneId::Main).ignore_whitespace);
         key(&mut app, "<c-w>");
@@ -3956,6 +4191,7 @@ diff --git a/file1 b/file1
         let counted_diff = |request: &DiffRequest| CountedDiff {
             range: ("start".to_owned().into(), review_commits(7).head),
             ignore_whitespace: request.ignore_whitespace,
+            rename_threshold: request.rename_threshold,
             hides_generated: request.hides_generated.is_some(),
         };
         let diff = counted_diff(&request);
@@ -4120,9 +4356,16 @@ diff --git a/file1 b/file1
 
     #[test]
     fn quits() {
-        let (mut app, _) = app_with(vec![]);
-        key(&mut app, "q");
-        assert!(app.quit);
+        use crate::task::EndIn;
+
+        for (pressed, end_in) in [
+            ("q", EndIn::OpenRepository),
+            ("Q", EndIn::StartingDirectory),
+        ] {
+            let (mut app, _) = app_with(vec![]);
+            key(&mut app, pressed);
+            assert_eq!(app.quit, Some(end_in));
+        }
     }
 
     const ENTITY: selection::Mode = selection::Mode::Hunk {
@@ -4789,7 +5032,7 @@ diff --git a/file1 b/file1
         let (mut app, _) = app_with(vec![file(b"A ", "myfile"), file(b"??", "other")]);
         assert_eq!(key(&mut app, "c"), []);
         type_text(&mut app, "my commit message q");
-        assert!(!app.quit, "q is typed, not quitting");
+        assert_eq!(app.quit, None, "q is typed, not quitting");
         assert_eq!(
             key(&mut app, "<enter>"),
             [commit_effect("my commit message q", "", false)]

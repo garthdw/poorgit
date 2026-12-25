@@ -26,8 +26,9 @@ pub(super) enum FilesFor {
         panel: Panel,
         compared: Option<DiffRange>,
     },
-    /// Show them in place of those of the commit that has become this one.
-    Reload,
+    /// Show them in place of the ones shown, of the commit that has become this one, or of the
+    /// same one, `since` the one it is compared with.
+    Reload { since: Option<String> },
 }
 
 impl App {
@@ -37,7 +38,8 @@ impl App {
                 compared: Some((since, _)),
                 ..
             } => since.clone(),
-            FilesFor::Open { compared: None, .. } | FilesFor::Reload => None,
+            FilesFor::Open { compared: None, .. } => None,
+            FilesFor::Reload { since } => since.clone(),
         };
         let id = self.asked_files.ask(then);
         Effect::Core(Command::LoadCommitFiles { id, hash, since })
@@ -51,7 +53,7 @@ impl App {
     ) -> Vec<Effect> {
         let (panel, compared) = match self.asked_files.answered(id) {
             Some(FilesFor::Open { panel, compared }) => (panel, compared),
-            Some(FilesFor::Reload) => return self.commit_files_reloaded(hash, result),
+            Some(FilesFor::Reload { .. }) => return self.commit_files_reloaded(hash, result),
             None => return vec![],
         };
         let view = self.view(panel);
@@ -121,8 +123,16 @@ impl App {
         self.toggle_patch(toggle)
     }
 
-    /// Shows the files of commit `hash`, which the one whose files are shown has become, unless
-    /// they were closed or it was rewritten again meanwhile. A patch of it is kept only if it is
+    /// Reads the files shown of a commit again.
+    pub(super) fn reload_commit_files(&mut self) -> Option<Effect> {
+        let shown = self.commit_files.as_ref()?;
+        let hash = shown.becomes.as_ref().unwrap_or(&shown.hash).clone();
+        let since = shown.parent.clone().filter(|_| shown.compared);
+        Some(self.load_files(hash, FilesFor::Reload { since }))
+    }
+
+    /// Shows the files of commit `hash`, which the one whose files are shown is or has become,
+    /// unless they were closed or it was rewritten again meanwhile. A patch of it is kept only if it is
     /// still of the same changes.
     fn commit_files_reloaded(
         &mut self,
@@ -132,7 +142,7 @@ impl App {
         let Some(shown) = self
             .commit_files
             .as_mut()
-            .filter(|shown| shown.becomes.as_ref() == Some(&hash))
+            .filter(|shown| *shown.becomes.as_ref().unwrap_or(&shown.hash) == hash)
         else {
             return vec![];
         };
@@ -598,6 +608,7 @@ impl App {
             ),
             (&universal.open_file, Action::OpenFile, None),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (&universal.open_diff_tool, Action::OpenDiffTool, None),
             (
                 &keys.files.copy_file_info_to_clipboard,
                 Action::CopyFileMenu,

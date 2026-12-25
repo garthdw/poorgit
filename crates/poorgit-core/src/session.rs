@@ -445,11 +445,13 @@ impl Session {
             Command::SetDiffOptions {
                 context,
                 ignore_whitespace,
+                rename_threshold,
             } => {
                 let mut git = lock(&self.shared.git);
                 let git = Arc::make_mut(&mut git);
                 git.diff_context_size = context;
                 git.ignore_whitespace_in_diff_view = ignore_whitespace;
+                git.rename_similarity_threshold = rename_threshold;
             }
             Command::SetLog(log) => {
                 Arc::make_mut(&mut lock(&self.shared.git)).log = log;
@@ -493,9 +495,7 @@ impl Session {
                 Event::CommitLineCountsLoaded { hash, result }
             }),
             Command::CountLines(diff) => self.shared.run(move |shared, repo| {
-                let result = (shared.diffs)
-                    .count_lines(repo, &shared.git(), &diff)
-                    .map_err(error_text);
+                let result = (shared.diffs).count_lines(repo, &diff).map_err(error_text);
                 Event::LinesCounted { diff, result }
             }),
             Command::CompareBranch(branch) => self.shared.run(move |shared, repo| {
@@ -4278,6 +4278,7 @@ mod tests {
             let diff = CountedDiff {
                 range: (from, head.clone()),
                 ignore_whitespace: false,
+                rename_threshold: 50,
                 hides_generated: false,
             };
             session.send(Command::CountLines(diff.clone()));
@@ -4338,6 +4339,7 @@ mod tests {
         session.send(Command::SetDiffOptions {
             context: 1,
             ignore_whitespace: false,
+            rename_threshold: 50,
         });
         let request = DiffRequest {
             path: "file1".into(),
@@ -4348,6 +4350,7 @@ mod tests {
             rows: 20,
             context: 1,
             ignore_whitespace: false,
+            rename_threshold: 50,
             in_order: false,
             hides_generated: None,
         };
@@ -4431,6 +4434,7 @@ mod tests {
             rows: 20,
             context: 3,
             ignore_whitespace: false,
+            rename_threshold: 50,
             in_order: false,
             hides_generated: None,
         }
@@ -4501,8 +4505,13 @@ mod tests {
             branch: "main".into(),
             header: None,
         };
+        let all_branches = Source::AllBranchesLog("git log --all --format='%s and more'".into());
         let unstaged = Source::Side(DiffSide::Unstaged);
-        for (source, path, wraps) in [(log, "", true), (unstaged, "file1", false)] {
+        for (source, path, wraps) in [
+            (log, "", true),
+            (all_branches, "", true),
+            (unstaged, "file1", false),
+        ] {
             let request = plain_diff(source, path);
             let rows = rendered(&session, &mut events, request).await?;
             let wrapped = rows.iter().any(|(_, height)| *height > 1);
@@ -4579,6 +4588,7 @@ mod tests {
                 rows: 20,
                 context: 3,
                 ignore_whitespace: false,
+                rename_threshold: 50,
                 in_order,
                 hides_generated: None,
             },
@@ -4659,6 +4669,7 @@ mod tests {
             session.send(Command::CountLines(CountedDiff {
                 range: (Some(parent.clone()), last.clone()),
                 ignore_whitespace: false,
+                rename_threshold: 50,
                 hides_generated,
             }));
             let Event::LinesCounted { result, .. } = next(&mut events).await? else {
@@ -4684,6 +4695,7 @@ mod tests {
                     rows: 20,
                     context: 3,
                     ignore_whitespace: false,
+                    rename_threshold: 50,
                     in_order: false,
                     hides_generated: hides.then(|| "press x".to_owned()),
                 },
@@ -4745,6 +4757,7 @@ mod tests {
                 rows: 20,
                 context: 3,
                 ignore_whitespace: false,
+                rename_threshold: 50,
                 in_order: false,
                 hides_generated: None,
             },

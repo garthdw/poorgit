@@ -1924,6 +1924,35 @@ impl Commands {
         self.command_on_paths(args, paths)
     }
 
+    /// Opens `diff`, limited to `paths` if there are any, in the tool that git's config names, as
+    /// lazygit's `OpenDiffToolCmdObj`. Unless it `is_of_one_file`, the tool gets directories to
+    /// compare rather than one file after another.
+    pub fn difftool_command(
+        &self,
+        diff: &ToolDiff,
+        paths: &[&BStr],
+        is_of_one_file: bool,
+    ) -> Result<GitCommand> {
+        let mut args: Vec<OsString> = vec!["difftool".into(), "--no-prompt".into()];
+        if !is_of_one_file {
+            args.push("--dir-diff".into());
+        }
+        match diff {
+            ToolDiff::Unstaged => {}
+            ToolDiff::Staged => args.push("--cached".into()),
+            ToolDiff::WorkingTreeSince(reference) => args.push(reference.into()),
+            ToolDiff::Commit(hash) => {
+                let parent = format!("{hash}^");
+                let find = ["rev-parse", "--verify", "--quiet", &parent];
+                let has_parent = GitCommand::reading(&self.workdir, find).stdout().is_ok();
+                args.extend(self.diff_ends(has_parent.then_some(&parent), hash));
+            }
+            ToolDiff::Between { from, to } => args.extend(self.diff_ends(from.as_deref(), to)),
+        }
+        args.push("--".into());
+        self.command_on_paths(args, paths)
+    }
+
     /// The `git diff` of `paths` in commit `hash`, against its first parent or nothing for a
     /// root commit, as lazygit's `ShowFileDiffCmdObj`.
     pub fn commit_diff_command(
@@ -2000,6 +2029,17 @@ impl Commands {
         )
     }
 
+    /// The log that `command` shows, a git command as the user's config has it. Without a shell, as
+    /// in lazygit.
+    pub fn configured_log_command(&self, command: &str) -> Result<GitCommand> {
+        let words = shell_words::split(command).with_context(|| format!("reading {command:?}"))?;
+        let Some(("git", args)) = words.split_first().map(|(git, args)| (git.as_str(), args))
+        else {
+            anyhow::bail!("{command:?} isn't a git command");
+        };
+        Ok(GitCommand::reading(&self.workdir, args))
+    }
+
     fn command_on_paths(&self, mut args: Vec<OsString>, paths: &[&BStr]) -> Result<GitCommand> {
         // As in `Repo::git_on_paths`.
         args.insert(0, "--literal-pathspecs".into());
@@ -2053,6 +2093,22 @@ pub(crate) fn only_files(command: &mut GitCommand, paths: &[&BStr]) -> Result<()
 
 /// How much of a command's arguments paths may take. macOS takes 1 MiB, the environment included.
 const PATHS_SIZE_LIMIT: usize = 256 * 1024;
+
+/// What `Commands::difftool_command` opens the changes of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolDiff {
+    Unstaged,
+    Staged,
+    /// From a branch or commit to the files as they are.
+    WorkingTreeSince(String),
+    /// A commit, against its first parent.
+    Commit(String),
+    /// Two commits, `from` nothing for a root commit.
+    Between {
+        from: Option<String>,
+        to: String,
+    },
+}
 
 /// How much of a command's arguments `path` takes, with the pointer to it.
 fn size_in_arguments(path: &OsStr) -> usize {
@@ -3093,6 +3149,63 @@ mod tests {
             .args(&command.args)
             .output()?;
         Ok(output.stdout.to_str_lossy().into_owned())
+    }
+
+    #[test]
+    fn opens_diffs_in_the_configured_tool() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        let path = scratch.path();
+        for file in ["a", "b"] {
+            std::fs::write(path.join(file), "one\n")?;
+        }
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-qm", "one"])?;
+        git(path, &["config", "diff.tool", "print"])?;
+        git(
+            path,
+            &[
+                "config",
+                "difftool.print.cmd",
+                "diff -r \"$LOCAL\" \"$REMOTE\" || true",
+            ],
+        )?;
+        let commands = Repo::open(path)?.commands();
+        let shown = |diff: &ToolDiff, paths: &[&str], is_of_one_file| -> Result<String> {
+            let paths: Vec<&BStr> = paths.iter().map(|path| path.as_bytes().as_bstr()).collect();
+            let command = commands.difftool_command(diff, &paths, is_of_one_file)?;
+            let printed = command.stdout()?;
+            Ok(printed
+                .to_str_lossy()
+                .lines()
+                .filter(|line| line.starts_with(['<', '>']))
+                .collect::<Vec<_>>()
+                .join(" "))
+        };
+        let head = || Ok::<_, anyhow::Error>(git(path, &["rev-parse", "HEAD"])?.trim().to_owned());
+        let root = head()?;
+        std::fs::write(path.join("a"), "two\n")?;
+        std::fs::write(path.join("b"), "two\n")?;
+        git(path, &["commit", "-qam", "two"])?;
+        std::fs::write(path.join("a"), "three\n")?;
+        git(path, &["add", "a"])?;
+        std::fs::write(path.join("a"), "four\n")?;
+
+        assert_eq!(shown(&ToolDiff::Unstaged, &["a"], true)?, "< three > four");
+        assert_eq!(shown(&ToolDiff::Staged, &["a"], true)?, "< two > three");
+        let since = ToolDiff::WorkingTreeSince(root.clone());
+        assert_eq!(shown(&since, &["a"], true)?, "< one > four");
+        let commit = ToolDiff::Commit(head()?);
+        assert_eq!(shown(&commit, &[], false)?, "< one > two < one > two");
+        let between = ToolDiff::Between {
+            from: Some(head()?),
+            to: root.clone(),
+        };
+        assert_eq!(shown(&between, &["b"], true)?, "< two > one");
+        let against_nothing =
+            commands.difftool_command(&ToolDiff::Commit(root.clone()), &[], false)?;
+        let ends = [commands.object_hash.empty_tree().to_string(), root].map(OsString::from);
+        assert!(against_nothing.args.windows(2).any(|args| args == ends));
+        Ok(())
     }
 
     #[test]

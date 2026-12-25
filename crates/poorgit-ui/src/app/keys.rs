@@ -46,6 +46,10 @@ impl App {
         let universal = &self.config.keybinding.universal;
         let universal = [
             (&universal.quit, Action::Quit),
+            (
+                &universal.quit_without_changing_directory,
+                Action::QuitInStartingDirectory,
+            ),
             (&universal.prev_item, Action::PrevItem),
             (&universal.next_item, Action::NextItem),
             (&universal.prev_page, Action::Select(Move::PrevPage)),
@@ -61,6 +65,7 @@ impl App {
             (&universal.refresh, Action::Refresh),
             (&universal.open_recent_repos, Action::RecentRepositories),
             (&universal.execute_shell_command, Action::ShellCommand),
+            (&universal.edit_config, Action::EditConfig),
             (&universal.suspend_app, Action::Suspend),
             (&universal.undo, Action::Undo),
             (&universal.redo, Action::Redo),
@@ -88,6 +93,14 @@ impl App {
             (
                 &universal.decrease_context_in_diff_view,
                 Action::ChangeContext(-1),
+            ),
+            (
+                &universal.increase_rename_similarity_threshold,
+                Action::ChangeRenameThreshold(5),
+            ),
+            (
+                &universal.decrease_rename_similarity_threshold,
+                Action::ChangeRenameThreshold(-5),
             ),
             (
                 &universal.toggle_whitespace_in_diff_view,
@@ -288,11 +301,28 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         let mut view_keys = match view {
-            View::Status => vec![(
-                &keys.status.recent_repos,
-                Action::RecentRepositories,
-                Some("Switch to a recent repo"),
-            )],
+            View::Status => vec![
+                (
+                    &universal.edit,
+                    Action::EditConfig,
+                    Some("Edit config file"),
+                ),
+                (
+                    &keys.status.recent_repos,
+                    Action::RecentRepositories,
+                    Some("Switch to a recent repo"),
+                ),
+                (
+                    &keys.status.all_branches_log_graph,
+                    Action::ShowAllBranchesLog { backward: false },
+                    None,
+                ),
+                (
+                    &keys.status.all_branches_log_graph_reverse,
+                    Action::ShowAllBranchesLog { backward: true },
+                    None,
+                ),
+            ],
             View::Files => self.files_keys(),
             View::Worktrees => self.worktrees_keys(),
             View::Submodules => self.submodules_keys(),

@@ -157,8 +157,17 @@ pub enum MessageFor {
 /// What to leave the repository for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Leaving {
-    Quit,
+    Quit(EndIn),
     Open(Opening),
+}
+
+/// The directory for the shell that poorgit was started from to go to once it quits, if it asked
+/// to be told with `POORGIT_NEW_DIR_FILE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndIn {
+    OpenRepository,
+    /// Where the shell is already.
+    StartingDirectory,
 }
 
 /// A repository to open in place of this one.

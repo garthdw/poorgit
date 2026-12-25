@@ -62,7 +62,9 @@ pub use rebase::{FixupsOf, MergePlan, PatchOp, RebaseFailure, RebaseOp};
 pub use recent_repositories::{RecentRepository, recent_repositories};
 #[cfg(feature = "consumers")]
 pub use render::ConsumersRequest;
-pub use render::{CountedDiff, CountedLines, DiffRequest, FileLineCounts, Source};
+pub use render::{
+    CountedDiff, CountedLines, DiffRequest, FileLineCounts, Source, diff_tool_command,
+};
 #[cfg(feature = "reviews")]
 pub use review::Review;
 pub use rules::CommitRules;

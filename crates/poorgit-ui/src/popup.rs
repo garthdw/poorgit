@@ -726,7 +726,7 @@ impl Confirmed {
             Self::Checkout(_) => "checkout",
             Self::NameBranchToMoveTo(_) => "continue",
             Self::RemoveRemote(_) => "remove",
-            Self::Leave(Leaving::Quit) => "quit",
+            Self::Leave(Leaving::Quit(_)) => "quit",
             Self::Leave(Leaving::Open(_)) => "leave",
             Self::SwitchWorktree(_) => "switch",
             Self::Undo { redo: false, .. } => "undo",

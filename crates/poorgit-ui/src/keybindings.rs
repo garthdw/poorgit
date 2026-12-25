@@ -71,12 +71,18 @@ impl Default for SubmodulesKeys {
 pub struct StatusKeys {
     /// Lists the repositories opened before, to switch to one.
     pub recent_repos: Keybinding,
+    /// Shows the log of all branches, or the next of them.
+    pub all_branches_log_graph: Keybinding,
+    /// Shows the log of all branches, or the previous of them.
+    pub all_branches_log_graph_reverse: Keybinding,
 }
 
 impl Default for StatusKeys {
     fn default() -> Self {
         Self {
             recent_repos: keys(&["<enter>"]),
+            all_branches_log_graph: keys(&["a"]),
+            all_branches_log_graph_reverse: keys(&["A"]),
         }
     }
 }
@@ -89,6 +95,8 @@ pub struct UniversalKeys {
     pub quit: Keybinding,
     #[serde(rename = "quit-alt1")]
     quit_alt1: Keybinding,
+    /// Quits, leaving the shell where it is.
+    pub quit_without_changing_directory: Keybinding,
     pub prev_item: Keybinding,
     pub next_item: Keybinding,
     #[serde(rename = "prevItem-alt")]
@@ -138,6 +146,8 @@ pub struct UniversalKeys {
     pub queue_menu: Keybinding,
     pub increase_context_in_diff_view: Keybinding,
     pub decrease_context_in_diff_view: Keybinding,
+    pub increase_rename_similarity_threshold: Keybinding,
+    pub decrease_rename_similarity_threshold: Keybinding,
     pub toggle_whitespace_in_diff_view: Keybinding,
     pub toggle_generated_in_diff_view: Keybinding,
     pub next_screen_mode: Keybinding,
@@ -159,6 +169,9 @@ pub struct UniversalKeys {
     pub open_recent_repos: Keybinding,
     /// Asks for a shell command to run.
     pub execute_shell_command: Keybinding,
+    /// Opens the diff of what is selected with `git difftool`.
+    pub open_diff_tool: Keybinding,
+    pub edit_config: Keybinding,
     /// Goes back to the shell poorgit was started from, until it is continued.
     pub suspend_app: Keybinding,
     pub new: Keybinding,
@@ -207,6 +220,7 @@ impl UniversalKeys {
         Self {
             quit: keys(&["q"]),
             quit_alt1: keys(&["<ctrl+c>"]),
+            quit_without_changing_directory: keys(&["Q"]),
             prev_item: keys(&["<up>"]),
             next_item: keys(&["<down>"]),
             prev_item_alt: keys(&["k"]),
@@ -245,6 +259,8 @@ impl UniversalKeys {
             queue_menu: keys(&["&"]),
             increase_context_in_diff_view: keys(&["}"]),
             decrease_context_in_diff_view: keys(&["{"]),
+            increase_rename_similarity_threshold: keys(&[")"]),
+            decrease_rename_similarity_threshold: keys(&["("]),
             toggle_whitespace_in_diff_view: keys(&["<ctrl+w>"]),
             toggle_generated_in_diff_view: keys(&["<ctrl+g>"]),
             next_screen_mode: keys(&["+"]),
@@ -260,6 +276,8 @@ impl UniversalKeys {
             refresh: keys(&["R"]),
             open_recent_repos: keys(&["<ctrl+r>"]),
             execute_shell_command: keys(&[":"]),
+            open_diff_tool: keys(&["<ctrl+t>"]),
+            edit_config: keys(&["<alt+shift+c>"]),
             suspend_app: keys(&["<ctrl+z>"]),
             new: keys(&["n"]),
             edit: keys(&["e"]),

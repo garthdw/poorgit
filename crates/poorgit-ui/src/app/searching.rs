@@ -530,7 +530,7 @@ mod tests {
         type_text(&mut app, "q");
         key(&mut app, "<esc>");
         assert!(matches!(app.popups.shown(), Some(Popup::Alert { .. })));
-        assert!(!app.quit);
+        assert_eq!(app.quit, None);
     }
 
     #[test]

@@ -8,11 +8,14 @@ use std::time::Duration;
 
 #[cfg(feature = "consumers")]
 use anyhow::Context as _;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use poorgit_config as config;
 use poorgit_filetree::parents;
 use poorgit_git::bstr::{BStr, BString};
-use poorgit_git::{Commands, DiffOptions, DiffSide, File, IndexCopy, LineCounts, OrderFile, Repo};
+use poorgit_git::{
+    Commands, DiffOptions, DiffSide, File, GitCommand, IndexCopy, LineCounts, OrderFile, Repo,
+    ToolDiff,
+};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::{
     Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
@@ -36,6 +39,8 @@ pub enum Source {
         branch: String,
         header: Option<String>,
     },
+    /// The log that this command shows, one of `git.allBranchesLogCmds`.
+    AllBranchesLog(String),
     /// A stash entry, by index.
     Stash(usize),
     /// A path of a commit, against its first parent or nothing for a root commit.
@@ -58,7 +63,11 @@ impl Source {
         match self {
             Self::CommitFile { hash, parent } => Some((parent.clone(), hash.clone())),
             Self::CommitRange { parent, last, .. } => Some((parent.clone(), last.clone())),
-            Self::Side(_) | Self::Commit(_) | Self::Log { .. } | Self::Stash(_) => None,
+            Self::Side(_)
+            | Self::Commit(_)
+            | Self::Log { .. }
+            | Self::AllBranchesLog(_)
+            | Self::Stash(_) => None,
         }
     }
 
@@ -71,11 +80,45 @@ impl Source {
     }
 }
 
+/// The command that opens a diff in the user's diff tool: that of `source`, limited to `paths` if
+/// there are any, which are those of one file or not. A log is no diff, so the tool compares its
+/// branch with the files as they are.
+pub fn diff_tool_command(
+    commands: &Commands,
+    source: &Source,
+    paths: &[BString],
+    is_of_one_file: bool,
+) -> Result<GitCommand> {
+    let diff = match source.clone() {
+        Source::Side(DiffSide::Unstaged) => ToolDiff::Unstaged,
+        Source::Side(DiffSide::Staged) => ToolDiff::Staged,
+        Source::Side(DiffSide::Untracked) => {
+            bail!("git has nothing to compare an untracked file with")
+        }
+        Source::Commit(hash) => ToolDiff::Commit(hash),
+        Source::Log { branch, .. } => ToolDiff::WorkingTreeSince(branch),
+        Source::AllBranchesLog(_) => bail!("git's diff tool can't show a log"),
+        Source::Stash(_) => bail!("git's diff tool can't show a stash entry"),
+        Source::CommitFile { hash, parent } => ToolDiff::Between {
+            from: parent,
+            to: hash,
+        },
+        Source::CommitRange { parent, last, .. } => ToolDiff::Between {
+            from: parent,
+            to: last,
+        },
+    };
+    let paths: Vec<&BStr> = paths.iter().map(AsRef::as_ref).collect();
+    commands.difftool_command(&diff, &paths, is_of_one_file)
+}
+
 /// What `Command::CountLines` counts the changed lines of, for every file of it at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CountedDiff {
     pub range: DiffRange,
     pub ignore_whitespace: bool,
+    /// How alike files have to be for a rename, in percent.
+    pub rename_threshold: u32,
     /// Whether generated files are left out.
     pub hides_generated: bool,
 }
@@ -149,10 +192,11 @@ pub struct DiffRequest {
     /// The pane's size, which the renderer lays its output out to.
     pub columns: u16,
     pub rows: u16,
-    /// The lines of context, and whether whitespace is ignored, so that changing either renders
-    /// the diff again.
+    /// These are here for the diff to render again when one is changed.
     pub context: u32,
     pub ignore_whitespace: bool,
+    /// How alike files have to be for a rename, in percent.
+    pub rename_threshold: u32,
     /// Whether its files are in the order that a renderer's `fileOrderCommand` gives, rather than
     /// by path.
     pub in_order: bool,
@@ -184,6 +228,7 @@ impl DiffRequest {
         Some(CountedDiff {
             range: self.source.range()?,
             ignore_whitespace: self.ignore_whitespace,
+            rename_threshold: self.rename_threshold,
             hides_generated: self.hides_generated.is_some(),
         })
     }
@@ -205,7 +250,7 @@ impl DiffRequest {
     /// Whether its long lines wrap, with `wrap_diffs` as `gui.wrapLinesInDiffView`. As in lazygit,
     /// the setting is for diffs, and a log always wraps.
     pub fn wraps(&self, wrap_diffs: bool) -> bool {
-        wrap_diffs || matches!(self.source, Source::Log { .. })
+        wrap_diffs || matches!(self.source, Source::Log { .. } | Source::AllBranchesLog(_))
     }
 }
 
@@ -396,6 +441,7 @@ fn start_render(
         let options = DiffOptions {
             context: request.context,
             ignore_whitespace: request.ignore_whitespace,
+            rename_threshold: request.rename_threshold,
             order: order.clone(),
             ..diff_options(renderer, git)
         };
@@ -423,6 +469,7 @@ fn start_render(
             }
             Source::Commit(hash) => commands.show_command(hash, &paths, &options)?,
             Source::Log { branch, .. } => commands.branch_log_command(branch),
+            Source::AllBranchesLog(command) => commands.configured_log_command(command)?,
             Source::Stash(index) => commands.stash_show_command(*index, &options),
             Source::CommitFile { hash, parent } => {
                 commands.commit_diff_command(hash, parent.as_deref(), &paths, &options)?
@@ -505,8 +552,9 @@ pub(crate) struct Diffs {
     look: DiffLook,
     renders: Mutex<Renders>,
     orders: Mutex<HashMap<DiffRange, Order>>,
-    /// The files of the range rendered last, for the renders of each that follow.
-    changed: Mutex<Option<(DiffRange, Arc<Changed>)>>,
+    /// The files of the range rendered last, by its rename threshold too, for the renders of each
+    /// that follow.
+    changed: Mutex<Option<(DiffRange, u32, Arc<Changed>)>>,
     /// The latest order of the uncommitted changes.
     uncommitted_order: Mutex<Option<Vec<String>>>,
     on_event: Arc<OnEvent>,
@@ -616,7 +664,7 @@ impl Diffs {
                 });
             }
         };
-        let hidden = self.hidden_in(git, request).unwrap_or_else(|error| {
+        let hidden = self.hidden_in(request).unwrap_or_else(|error| {
             (self.on_event)(Event::RenderNotice(error_text(error)));
             None
         });
@@ -639,41 +687,38 @@ impl Diffs {
     }
 
     /// The generated files to leave out of the diff `request` is for, if any.
-    fn hidden_in(&self, git: &config::Git, request: &DiffRequest) -> Result<Option<Hidden>> {
+    fn hidden_in(&self, request: &DiffRequest) -> Result<Option<Hidden>> {
         let Some((hint, range)) = (request.hides_generated.as_ref()).zip(request.source.range())
         else {
             return Ok(None);
         };
-        Ok(Hidden::of(request, hint, &*self.changed_in(git, range)?))
+        let changed = self.changed_in(range, request.rename_threshold)?;
+        Ok(Hidden::of(request, hint, &changed))
     }
 
     /// The files of `range`, read again only where the last ones were of another.
-    fn changed_in(&self, git: &config::Git, range: DiffRange) -> Result<Arc<Changed>> {
+    fn changed_in(&self, range: DiffRange, rename_threshold: u32) -> Result<Arc<Changed>> {
         let known = lock(&self.changed).clone();
-        Ok(match known.filter(|(of, _)| *of == range) {
-            Some((_, changed)) => changed,
+        let known = known.filter(|(of, by, _)| (of, *by) == (&range, rename_threshold));
+        Ok(match known {
+            Some((_, _, changed)) => changed,
             None => {
-                let changed = Arc::new(self.changed_between(git, &range)?);
-                *lock(&self.changed) = Some((range, changed.clone()));
+                let changed = Arc::new(self.changed_between(&range, rename_threshold)?);
+                *lock(&self.changed) = Some((range, rename_threshold, changed.clone()));
                 changed
             }
         })
     }
 
     /// How many lines `diff` changes in each file that it doesn't leave out.
-    pub(crate) fn count_lines(
-        &self,
-        repo: &Repo,
-        git: &config::Git,
-        diff: &CountedDiff,
-    ) -> Result<FileLineCounts> {
+    pub(crate) fn count_lines(&self, repo: &Repo, diff: &CountedDiff) -> Result<FileLineCounts> {
         let (from, to) = &diff.range;
         let from = from.clone().unwrap_or_else(|| repo.empty_tree());
-        let threshold = git.rename_similarity_threshold;
+        let threshold = diff.rename_threshold;
         let mut counts =
             repo.line_counts_between(&from, to, &[], threshold, diff.ignore_whitespace)?;
         if diff.hides_generated {
-            let changed = self.changed_in(git, diff.range.clone())?;
+            let changed = self.changed_in(diff.range.clone(), threshold)?;
             for file in changed.files.iter().filter(|file| file.is_generated) {
                 counts.remove(&file.path);
             }
@@ -681,8 +726,7 @@ impl Diffs {
         Ok(counts)
     }
 
-    fn changed_between(&self, git: &config::Git, (from, to): &DiffRange) -> Result<Changed> {
-        let threshold = git.rename_similarity_threshold;
+    fn changed_between(&self, (from, to): &DiffRange, threshold: u32) -> Result<Changed> {
         let repo = lock(&self.repo).clone();
         let changes = repo.changes_between(from.as_deref(), to, threshold)?;
         let files = repo.mark_generated(to, changes)?.files;
@@ -818,6 +862,7 @@ mod tests {
                 rows: 40,
                 context: 3,
                 ignore_whitespace: false,
+                rename_threshold: 50,
                 in_order: false,
                 hides_generated: None,
             };

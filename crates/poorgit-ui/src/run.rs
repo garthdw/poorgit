@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::io::stdout;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,8 +18,8 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_config::{self as config, AppState, Background, add_shell_command};
 use poorgit_core::{
-    Command, Event as CoreEvent, FetchTimes, Session, Settings, edit_command, full_path,
-    paths_to_open, recent_repositories,
+    Command, Event as CoreEvent, FetchTimes, Session, Settings, diff_tool_command, edit_command,
+    full_path, paths_to_open, recent_repositories,
 };
 use poorgit_git::{Commands, GitCommand, Repo};
 use poorgit_hosting::forge::Forges;
@@ -35,11 +35,16 @@ use crate::app::{App, Effect, Message, Mouse, TerminalUser};
 use crate::images::Images;
 use crate::pane::PaneId;
 use crate::pictures::Pixels;
-use crate::task::{Going, Opening};
+use crate::task::{EndIn, Going, Opening};
 use crate::view;
 
-/// Runs poorgit on `repo`, remembering what outlasts it in the `state.yml` at `state_path`.
-pub async fn run(repo: Repo, loaded: Loaded, state_path: Option<PathBuf>) -> Result<()> {
+/// Runs poorgit on `repo`, with `loaded` from `config_dir`, or without one from the default
+/// directory.
+pub async fn run(repo: Repo, loaded: Loaded, config_dir: Option<&Path>) -> Result<()> {
+    let files = Files {
+        config: config::config_path(config_dir),
+        state: AppState::path(config_dir),
+    };
     let repo_name = repo_name(&repo);
     // Asked before the UI starts reading stdin, or the two race for the terminal's answer.
     let background = crate::theme::detect_background();
@@ -51,8 +56,7 @@ pub async fn run(repo: Repo, loaded: Loaded, state_path: Option<PathBuf>) -> Res
             loaded.unknown_keys.join(", ")
         ));
     }
-    let state = state_path
-        .as_deref()
+    let state = (files.state.as_deref())
         .map_or(Ok(AppState::default()), AppState::load)
         .unwrap_or_else(|error| {
             notices.push(error_text(error));
@@ -64,10 +68,20 @@ pub async fn run(repo: Repo, loaded: Loaded, state_path: Option<PathBuf>) -> Res
     app.notice = (!notices.is_empty()).then(|| notices.join("; "));
     let mouse = app.config.gui.mouse_events;
     let mut terminal = enter_terminal(mouse)?;
-    let result = event_loop(&mut terminal, app, repo, state_path).await;
+    let result = event_loop(&mut terminal, app, repo, files).await;
     let left = leave_terminal(mouse);
-    result?;
-    left
+    result.and(left)
+}
+
+/// Writes `directory` to the file that a shell function names in `POORGIT_NEW_DIR_FILE`, to go
+/// there once poorgit has quit.
+fn tell_shell(directory: &Path) -> Result<()> {
+    let Some(file) = std::env::var_os("POORGIT_NEW_DIR_FILE").filter(|file| !file.is_empty())
+    else {
+        return Ok(());
+    };
+    std::fs::write(&file, directory.as_os_str().as_encoded_bytes())
+        .with_context(|| format!("couldn't write {}", Path::new(&file).display()))
 }
 
 /// The working tree's directory name, as the status panel shows it.
@@ -169,7 +183,7 @@ async fn event_loop(
     terminal: &mut DefaultTerminal,
     mut app: App,
     repo: Repo,
-    state_path: Option<PathBuf>,
+    files: Files,
 ) -> Result<()> {
     let (channel, mut receiver) = mpsc::unbounded_channel();
     let (terminal_channel, mut terminal_requests) = mpsc::unbounded_channel();
@@ -193,7 +207,7 @@ async fn event_loop(
         &app.config,
         app.forges.clone(),
         app.background,
-        state_path,
+        files,
     )?;
     runner.remember_opened();
     app.capabilities = runner.session.capabilities();
@@ -268,9 +282,12 @@ async fn event_loop(
             // It may have cleared the images too, so they are sent again.
             images.free_others(&mut stdout(), [])?;
         }
-        if app.quit {
+        if let Some(end_in) = app.quit {
             images.free_others(&mut stdout(), [])?;
-            return Ok(());
+            return match end_in {
+                EndIn::OpenRepository => tell_shell(runner.commands.workdir()),
+                EndIn::StartingDirectory => tell_shell(&std::env::current_dir()?),
+            };
         }
         if !following.is_empty() {
             effects = following;
@@ -359,6 +376,14 @@ const TIME_TO_RECHECK: Duration = Duration::from_secs(3);
 /// lazygit's wait before a render says it is loading.
 const LOADING_DELAY: Duration = Duration::from_millis(200);
 
+/// poorgit's own files, where there is a directory for them.
+#[derive(Debug, Clone, Default)]
+struct Files {
+    config: Option<PathBuf>,
+    /// Without it, nothing is remembered.
+    state: Option<PathBuf>,
+}
+
 /// What effects run against.
 struct Runner {
     session: Session,
@@ -371,8 +396,7 @@ struct Runner {
     commands: Commands,
     sender: Sender,
     os: Arc<config::Os>,
-    /// `state.yml`, or `None` to remember nothing.
-    state_path: Option<PathBuf>,
+    files: Files,
 }
 
 fn pane_slot(pane: PaneId) -> usize {
@@ -396,7 +420,7 @@ impl Runner {
         config: &Config,
         forges: Forges,
         background: Background,
-        state_path: Option<PathBuf>,
+        files: Files,
     ) -> Result<Self> {
         let sequence_editor =
             std::env::current_exe().context("couldn't find poorgit's executable for git to run")?;
@@ -417,7 +441,7 @@ impl Runner {
             fetched,
             sender,
             os,
-            state_path,
+            files,
         })
     }
 
@@ -457,7 +481,7 @@ impl Runner {
 
     /// Changes `state.yml` with `update`, if anything is remembered.
     fn remember(&self, update: impl FnOnce(&mut AppState) + Send + 'static) {
-        let Some(path) = self.state_path.clone() else {
+        let Some(path) = self.files.state.clone() else {
             return;
         };
         let sender = self.sender.clone();
@@ -475,6 +499,19 @@ impl Runner {
                 return tokio::task::spawn_blocking(move || shell::run(&command, None)).await?;
             }
             TerminalUser::StartingShell => return Ok(poorgit_platform::suspend()?),
+            TerminalUser::DiffTool {
+                source,
+                paths,
+                is_of_one_file,
+            } => {
+                let commands = self.commands.clone();
+                return tokio::task::spawn_blocking(move || {
+                    let command = diff_tool_command(&commands, &source, &paths, is_of_one_file)?;
+                    command.log();
+                    run_shown(&command.display(), command.std_command(), prompt_to_return)
+                })
+                .await?;
+            }
             TerminalUser::Shell(command) => command,
         };
         let os = self.os.clone();
@@ -490,6 +527,23 @@ impl Runner {
             run_shown(&command, shell, prompt_to_return)
         })
         .await?
+    }
+
+    /// Opens the editor with the command that `find` gives, once it has.
+    fn edit(
+        &self,
+        find: impl FnOnce(&Commands, &config::Os) -> Result<config::ShellCommand> + Send + 'static,
+    ) {
+        let commands = self.commands.clone();
+        let os = self.os.clone();
+        let sender = self.sender.clone();
+        tokio::task::spawn_blocking(move || match find(&commands, &os) {
+            Ok(command) if command.suspend => {
+                send(&sender, Message::EditorFound(command.command));
+            }
+            Ok(command) => run_in_background(&sender, command.command),
+            Err(error) => send(&sender, Message::Notice(error_text(error))),
+        });
     }
 
     fn remember_opened(&self) {
@@ -537,19 +591,11 @@ impl Runner {
             Effect::StopRender(pane) => {
                 self.session.send(Command::StopRender(pane_slot(pane)));
             }
-            Effect::Edit { paths, line, diff } => {
-                let commands = self.commands.clone();
-                let os = self.os.clone();
-                let sender = self.sender.clone();
-                tokio::task::spawn_blocking(move || {
-                    match edit_command(&commands, &os, &paths, line, diff.as_ref()) {
-                        Ok(command) if command.suspend => {
-                            send(&sender, Message::EditorFound(command.command));
-                        }
-                        Ok(command) => run_in_background(&sender, command.command),
-                        Err(error) => send(&sender, Message::Notice(error_text(error))),
-                    }
-                });
+            Effect::Edit { paths, line, diff } => self
+                .edit(move |commands, os| edit_command(commands, os, &paths, line, diff.as_ref())),
+            Effect::EditConfig => {
+                let path = self.files.config.clone();
+                self.edit(move |commands, os| edit_config_command(commands, os, path));
             }
             Effect::OpenFile { path, diff } => {
                 match paths_to_open(self.commands.workdir(), &[path], diff.as_ref()) {
@@ -585,7 +631,7 @@ impl Runner {
                 self.copy(path.display().to_string(), "File path".into());
             }
             Effect::FindRecentRepositories => {
-                let state_path = self.state_path.clone();
+                let state_path = self.files.state.clone();
                 let open = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
@@ -604,6 +650,22 @@ impl Runner {
             Effect::GiveTerminal(_) | Effect::OpenRepo { .. } => {}
         }
     }
+}
+
+/// The command that opens the config at `path`, in a directory made for it if there is none, which
+/// an editor couldn't save it in.
+fn edit_config_command(
+    commands: &Commands,
+    os: &config::Os,
+    path: Option<PathBuf>,
+) -> Result<config::ShellCommand> {
+    let path = path.context("There is no directory for config.yml")?;
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)
+            .with_context(|| format!("couldn't make {}", directory.display()))?;
+    }
+    let path = std::path::absolute(&path)?.display().to_string();
+    edit_command(commands, os, &[path], None, None)
 }
 
 /// Runs `command` in the terminal, as lazygit's `runSubprocess` does: shown first, and followed by
@@ -747,9 +809,16 @@ fn mouse(event: &MouseEvent) -> Option<Mouse> {
     }
 }
 
-/// The config's key for a terminal's key event. Shift is in a character's case already.
+/// The config's key for a terminal's key event. Shift is in a character's case already, but the
+/// config has it apart where a letter goes with another modifier, as in `<alt+shift+c>`.
 fn key(event: &KeyEvent) -> Option<Key> {
+    let modifiers = event.modifiers;
+    let is_shifted_letter = matches!(event.code, KeyCode::Char('A'..='Z'))
+        && modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::META);
     let code = match event.code {
+        KeyCode::Char(letter) if is_shifted_letter => {
+            keybindings::KeyCode::Char(letter.to_ascii_lowercase())
+        }
         KeyCode::Char(character) => keybindings::KeyCode::Char(character),
         KeyCode::F(number) => keybindings::KeyCode::F(number),
         KeyCode::Insert => keybindings::KeyCode::Insert,
@@ -769,16 +838,16 @@ fn key(event: &KeyEvent) -> Option<Key> {
         KeyCode::Backspace => keybindings::KeyCode::Backspace,
         _ => return None,
     };
-    let modifiers = event.modifiers;
     Some(Key {
         code,
         ctrl: modifiers.contains(KeyModifiers::CONTROL),
         alt: modifiers.contains(KeyModifiers::ALT),
-        shift: modifiers.contains(KeyModifiers::SHIFT)
-            && !matches!(
-                code,
-                keybindings::KeyCode::Char(_) | keybindings::KeyCode::BackTab
-            ),
+        shift: is_shifted_letter
+            || modifiers.contains(KeyModifiers::SHIFT)
+                && !matches!(
+                    code,
+                    keybindings::KeyCode::Char(_) | keybindings::KeyCode::BackTab
+                ),
         meta: modifiers.contains(KeyModifiers::META),
     })
 }
@@ -798,6 +867,23 @@ mod tests {
             channel,
             terminal: mpsc::unbounded_channel().0,
             repo: 0,
+        }
+    }
+
+    #[test]
+    fn reads_shift_from_a_capital_letter_pressed_with_another_modifier() {
+        for (character, modifiers, expected) in [
+            (
+                'C',
+                KeyModifiers::ALT | KeyModifiers::SHIFT,
+                "<alt+shift+c>",
+            ),
+            ('C', KeyModifiers::ALT, "<alt+shift+c>"),
+            ('c', KeyModifiers::ALT, "<alt+c>"),
+            ('C', KeyModifiers::SHIFT, "C"),
+        ] {
+            let pressed = KeyEvent::new(KeyCode::Char(character), modifiers);
+            assert_eq!(key(&pressed), Key::parse(expected));
         }
     }
 
@@ -843,7 +929,7 @@ mod tests {
             &config,
             Forges::default(),
             Background::Dark,
-            None,
+            Files::default(),
         )?;
         // Holds the session's repository lock until TerminalFinished arrives.
         runner.run(Effect::Core(Command::Change(Change::Commit(
@@ -920,7 +1006,7 @@ mod tests {
             fetched: FetchTimes::default(),
             sender,
             os,
-            state_path: None,
+            files: Files::default(),
         }
     }
 
@@ -929,7 +1015,10 @@ mod tests {
         let (dir, repo) = repo_with("one\n", "one")?;
         let (channel, mut messages) = mpsc::unbounded_channel();
         let mut runner = Runner {
-            state_path: Some(dir.path().join("file1").join("state.yml")),
+            files: Files {
+                state: Some(dir.path().join("file1").join("state.yml")),
+                ..Files::default()
+            },
             ..runner_sending(repo, channel)
         };
         runner.run(Effect::RememberCommandLog { hidden: true });
@@ -939,6 +1028,34 @@ mod tests {
             matches!(&message, Message::Notice(notice) if notice.contains("state.yml")),
             "{message:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edits_a_config_whose_directory_is_yet_to_be_made() -> Result<()> {
+        let (dir, repo) = repo_with("one\n", "one")?;
+        let config = dir.path().join("made").join("config.yml");
+        let (channel, mut messages) = mpsc::unbounded_channel();
+        let mut runner = Runner {
+            files: Files {
+                config: Some(config.clone()),
+                ..Files::default()
+            },
+            os: Arc::new(config::Os {
+                edit: "edit {{filename}}".into(),
+                edit_in_terminal: Some(true),
+                ..config::Os::default()
+            }),
+            ..runner_sending(repo, channel)
+        };
+        runner.run(Effect::EditConfig);
+        let message = tokio::time::timeout(Duration::from_secs(10), messages.recv());
+        let (_, message) = message.await?.context("the runner went away")?;
+        assert!(
+            matches!(&message, Message::EditorFound(command) if command.contains("config.yml")),
+            "{message:?}"
+        );
+        assert!(config.parent().is_some_and(Path::is_dir));
         Ok(())
     }
 
@@ -955,7 +1072,10 @@ mod tests {
         };
         AppState::update(&state_path, |state| state.repository_opened(&recent.path))?;
         let mut runner = Runner {
-            state_path: Some(state_path),
+            files: Files {
+                state: Some(state_path),
+                ..Files::default()
+            },
             ..runner_sending(repo, channel)
         };
         runner.remember_opened();
@@ -976,7 +1096,10 @@ mod tests {
         let state_path = state.path().join("state.yml");
         let (channel, _messages) = mpsc::unbounded_channel();
         let runner = Runner {
-            state_path: Some(state_path.clone()),
+            files: Files {
+                state: Some(state_path.clone()),
+                ..Files::default()
+            },
             ..runner_sending(repo, channel)
         };
         let command = "echo made > made-here";

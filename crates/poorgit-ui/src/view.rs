@@ -2229,6 +2229,7 @@ mod tests {
             diff: CountedDiff {
                 range: (Some("start".into()), "head".into()),
                 ignore_whitespace: false,
+                rename_threshold: 50,
                 hides_generated: true,
             },
             result: Ok([("a", 1, 2), ("b", 10, 20)]
@@ -3210,7 +3211,7 @@ mod tests {
         let rows = screen(&app);
         let menu_bottom = rows
             .iter()
-            .position(|row| row.contains("─1 of 1─┤"))
+            .position(|row| row.contains("─1 of 2─┤"))
             .ok_or("the menu's bottom border, joined to the filter row's")?;
         assert!(
             rows[..menu_bottom].iter().any(|row| row.contains("q Quit")),

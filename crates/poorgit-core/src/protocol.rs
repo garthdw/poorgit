@@ -172,10 +172,11 @@ pub enum Command {
         paths: Vec<String>,
         viewed: bool,
     },
-    /// Updates the diff context size and whitespace setting used for diffs and patches.
+    /// Updates the settings used for diffs and patches, and for which files count as renamed.
     SetDiffOptions {
         context: u32,
         ignore_whitespace: bool,
+        rename_threshold: u32,
     },
     /// Lists commits as this says from now on, answered by `Event::Refreshed`.
     SetLog(config::Log),

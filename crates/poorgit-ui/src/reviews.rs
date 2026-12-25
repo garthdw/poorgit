@@ -422,6 +422,15 @@ impl Reviews {
         Some(load)
     }
 
+    /// Has the files of every pull request listed again once it is open, and asks for those of the
+    /// one that is.
+    pub fn list_files_again(&mut self) -> Option<Command> {
+        for known in self.known.values_mut() {
+            known.review.listed = None;
+        }
+        self.list_files()
+    }
+
     /// Takes the files listed between `commits`, or closes them if they couldn't be, unless others
     /// are wanted by now.
     pub fn files_listed(&mut self, commits: Commits, listed: Option<Vec<File>>) {
