@@ -56,19 +56,19 @@ impl BackgroundFetch {
     }
 
     /// Runs the fetch started, which `stopper` stops, without asking for credentials, as lazygit's
-    /// background fetch does: one that would need them is stopped.
-    pub(crate) fn run(&self, command: GitCommand, stopper: &Stopper) {
+    /// background fetch does: one that would need them is stopped. Gives only whether it succeeded,
+    /// as lazygit says nothing of one that fails, offline say: the next one may succeed, and the
+    /// user can fetch to see why.
+    pub(crate) fn run(&self, command: GitCommand, stopper: &Stopper) -> bool {
         // As lazygit's `FetchBackgroundCmdObj`, which isn't logged.
         let command = GitCommand {
             logged: false,
             ..command
         };
-        if command.run_stoppable(stopper, |_| None).is_err() {
-            // As lazygit, a background fetch that fails, offline say, says nothing: the
-            // next one may succeed, and the user can fetch to see why.
-        }
+        let succeeded = command.run_stoppable(stopper, |_| None).is_ok();
         *lock(&self.under_way) = None;
         self.ended.notify_all();
+        succeeded
     }
 
     /// Stops the background fetch, if one is under way, so that what the user asked for has the

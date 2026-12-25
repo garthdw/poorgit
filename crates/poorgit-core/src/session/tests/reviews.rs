@@ -230,6 +230,50 @@ async fn fetches_and_caches_pull_requests_and_sets_the_base_remote() -> Result<(
     Ok(())
 }
 
+#[cfg(feature = "pull-requests")]
+#[tokio::test]
+async fn fetches_pull_requests_after_a_background_fetch_only_if_it_succeeds() -> Result<()> {
+    let remote = repo_with_commits(1)?;
+    let dir = repo_with_commits(1)?;
+    let config = |name: &str, value: &str| git(dir.path(), &["config", name, value]);
+    git(
+        dir.path(),
+        &["remote", "add", "origin", "git@github.com:me/repo.git"],
+    )?;
+    config("branch.main.remote", "origin")?;
+    config("branch.main.merge", "refs/heads/main")?;
+    config("ssh.variant", "simple")?;
+    config("core.sshCommand", "false")?;
+    let settings = Settings {
+        forges: Forges::new(vec![Arc::new(FakeForge::default())]),
+        ..quiet()
+    };
+    let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+    let is_offline = |event: &Event| match event {
+        Event::PullRequestsFound(Err(error)) => error.contains("offline"),
+        _ => false,
+    };
+    session.send(Command::Refresh);
+    refreshed(&mut events).await?;
+    let event = next(&mut events).await?;
+    assert!(is_offline(&event), "{event:?}");
+
+    session.shared.fetch_in_background();
+    refreshed(&mut events).await?;
+    let event = tokio::time::timeout(Duration::from_secs(1), events.recv()).await;
+    assert!(event.is_err(), "{event:?}");
+
+    // The comment sign drops the host and command that git adds.
+    let connect = format!("git-upload-pack '{}' #", remote.path().display());
+    config("core.sshCommand", &connect)?;
+    session.shared.fetch_in_background();
+    refreshed(&mut events).await?;
+    git(dir.path(), &["rev-parse", "origin/main"])?;
+    let event = next(&mut events).await?;
+    assert!(is_offline(&event), "{event:?}");
+    Ok(())
+}
+
 #[cfg(feature = "reviews")]
 pub(super) fn reviewable(repo: poorgit_hosting::HostedRepo) -> Reviewable {
     Reviewable {
