@@ -111,19 +111,17 @@ impl Repo {
                     })
         };
 
-        let entries =
-            self.git_on_paths(self.reading(&["ls-tree", "-r", "-z", hash, "--"]), &[path])?;
+        let entries = self.tree_entries_at(hash, path)?;
         if entries.is_empty() {
             let short = crate::short_hash(hash);
             bail!("{path} isn't in {short}, so there is nothing to check out");
         }
         let mut overwritten = Vec::new();
-        for (entry, path) in nul_separated(&entries).filter_map(|entry| entry.split_once_str("\t"))
-        {
+        for (path, is_submodule) in entries {
             let path = path.as_bstr();
             let full = self.full_path(path)?;
             // git leaves the directory of a submodule alone.
-            if entry.starts_with(b"160000") && is_directory(&full) {
+            if is_submodule && is_directory(&full) {
                 continue;
             }
             match self.occupant(&full, &in_git)? {
@@ -223,8 +221,18 @@ impl Repo {
         let log = ["log", "--format=%H", "--no-show-signature"];
         let mut log = [&log[..], &["--full-history", "HEAD"]].concat();
         if let Some(base) = base {
-            let in_base = self.git_on_paths(self.reading(&["ls-tree", base, "--"]), &[path])?;
-            if !in_base.is_empty() {
+            let in_base = match gix::ObjectId::from_hex(base.as_bytes()) {
+                Ok(id) => self
+                    .repo
+                    .find_commit(id)?
+                    .tree()?
+                    .lookup_entry_by_path(gix::path::from_bstr(path)?)?
+                    .is_some(),
+                Err(_) => !self
+                    .git_on_paths(self.reading(&["ls-tree", base, "--"]), &[path])?
+                    .is_empty(),
+            };
+            if in_base {
                 return Ok(false);
             }
             log.extend(["--not", base]);
@@ -235,6 +243,47 @@ impl Repo {
             .to_str()?
             .lines()
             .all(|commit| commits.contains(commit)))
+    }
+
+    /// All non-tree entries at or under `path` in commit `hash`, as `(path, is_submodule)`.
+    fn tree_entries_at(&self, hash: &str, path: &BStr) -> Result<Vec<(BString, bool)>> {
+        fn collect(
+            tree: gix::Tree<'_>,
+            prefix: &BStr,
+            out: &mut Vec<(BString, bool)>,
+        ) -> Result<()> {
+            for entry in tree.iter() {
+                let entry = entry?;
+                let mut full = prefix.to_owned();
+                if !full.is_empty() {
+                    full.push(b'/');
+                }
+                full.extend_from_slice(entry.filename());
+                if entry.mode().is_tree() {
+                    collect(entry.object()?.into_tree(), full.as_bstr(), out)?;
+                } else {
+                    out.push((full, entry.mode().is_commit()));
+                }
+            }
+            Ok(())
+        }
+
+        let id = gix::ObjectId::from_hex(hash.as_bytes())?;
+        let tree = self.repo.find_commit(id)?.tree()?;
+        let mut out = Vec::new();
+        if path == b".".as_bstr() {
+            collect(tree, b"".as_bstr(), &mut out)?;
+            return Ok(out);
+        }
+        let Some(entry) = tree.lookup_entry_by_path(gix::path::from_bstr(path)?)? else {
+            return Ok(Vec::new());
+        };
+        if entry.mode().is_tree() {
+            collect(entry.object()?.into_tree(), path, &mut out)?;
+        } else {
+            out.push((path.to_owned(), entry.mode().is_commit()));
+        }
+        Ok(out)
     }
 
     /// What amending a commit with what is staged, by a rebase onto `base` or from the root, would
@@ -601,10 +650,25 @@ impl Repo {
             entries.push_str(&format!("0 {}\t{path}\0", "0".repeat(head.len())));
         }
         if let Some(parent) = &parent {
-            let before =
-                self.git_on_paths(self.reading(&["ls-tree", "-z", parent, "--"]), paths)?;
-            for entry in nul_separated(&before).filter(|entry| !entry.starts_with(b"040000")) {
-                entries.push_str(&format!("{}\0", entry.to_str()?));
+            let tree = self
+                .repo
+                .find_commit(gix::ObjectId::from_hex(parent.as_bytes())?)?
+                .tree()?;
+            for path in paths {
+                let path = path
+                    .to_str()
+                    .context("can't discard a path that isn't UTF-8")?;
+                if let Some(entry) = tree.lookup_entry_by_path(path)?
+                    && !entry.mode().is_tree()
+                {
+                    let mode = entry.mode();
+                    let kind = if mode.is_commit() { "commit" } else { "blob" };
+                    entries.push_str(&format!(
+                        "{:06o} {kind} {}\t{path}\0",
+                        mode.value(),
+                        entry.id()
+                    ));
+                }
             }
         }
         let update = ["update-index", "-z", "--index-info"];

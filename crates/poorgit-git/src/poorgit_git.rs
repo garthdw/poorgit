@@ -1609,6 +1609,13 @@ impl Repo {
         Ok(id.map(gix::Id::detach))
     }
 
+    pub(crate) fn ref_id(&self, name: &str) -> Result<String> {
+        if self.uses_reftable() {
+            return self.reading(&["rev-parse", "--verify", name]).line();
+        }
+        Ok(self.repo.find_reference(name)?.peel_to_id()?.to_string())
+    }
+
     /// What `name`, a ref outside `refs/` such as `HEAD`, points at. Unlike `git rev-parse`,
     /// `git for-each-ref` tells a missing ref from a failure.
     fn cli_root_ref(&self, name: &str) -> Result<Option<gix::ObjectId>> {

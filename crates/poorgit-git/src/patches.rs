@@ -405,13 +405,10 @@ impl Repo {
             PatchStep::Stash(message) => {
                 if self.has_changes_to_tracked_files()? {
                     self.stash_tracked(message)?;
-                    let stashed = self
-                        .reading(&["rev-parse", "--verify", "refs/stash"])
-                        .stdout()?;
-                    let stashed = stashed.to_str()?.trim();
+                    let stashed = self.ref_id("refs/stash")?;
                     for step in later {
                         if let PatchStep::StashPop(entry) = step {
-                            *entry = Some(stashed.to_owned());
+                            *entry = Some(stashed.clone());
                         }
                     }
                 }
