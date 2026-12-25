@@ -640,8 +640,15 @@ impl Keybinding {
     }
 }
 
+/// What keys do in a popup, in a word or few, such as `cancel`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyOption {
+    pub does: &'static str,
+    pub keys: Keybinding,
+}
+
 /// The defaults are all valid labels, so none is lost.
-fn keys(labels: &[&str]) -> Keybinding {
+pub(crate) fn keys(labels: &[&str]) -> Keybinding {
     Keybinding(
         labels
             .iter()
@@ -756,7 +763,7 @@ const NAMED_KEYS: [(&str, KeyCode); 15] = [
 ];
 
 impl Key {
-    pub fn new(code: KeyCode) -> Self {
+    pub const fn new(code: KeyCode) -> Self {
         Self {
             code,
             ctrl: false,

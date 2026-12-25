@@ -682,7 +682,7 @@ impl App {
             consumers::Outcome::Stay
         } else if keys.confirm.contains(key) {
             popup.confirm()
-        } else if Key::parse("d").as_ref() == Some(key) {
+        } else if *key == consumers::DEPTH_KEY {
             consumers::Outcome::Find(popup.request.deeper())
         } else if keys.return_.contains(key) || keys.quit.contains(key) {
             consumers::Outcome::Close

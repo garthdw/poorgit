@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::keybindings::Keybinding;
+use crate::keybindings::{KeyOption, Keybinding};
 use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
@@ -42,8 +42,8 @@ use crate::status;
 use crate::text::{expand_tabs, scrolled, shorten, time_ago, wrap};
 use crate::text_input::TextInput;
 use crate::widgets::frame::{
-    draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title,
-    highlight_matches, highlight_row, panel_block,
+    PopupFrame, draw_scrollbar, draw_subtitle, draw_title, highlight_matches, highlight_row,
+    panel_block,
 };
 use crate::widgets::message_box::MessageBox;
 use crate::widgets::panel_list::{PanelList, Selection};
@@ -234,37 +234,34 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
-    match app.popups.shown() {
-        Some(Popup::Consumers(popup)) => draw_consumers(frame, app, popup, body),
-        Some(Popup::Confirm {
+    let Some(shown) = app.popups.shown() else {
+        return;
+    };
+    let options = &shown.border_options(&app.config.keybinding);
+    match shown {
+        Popup::Consumers(popup) => draw_consumers(frame, app, options, popup, body),
+        Popup::Confirm {
             title,
             prompt,
             offset,
             then,
-        }) => {
-            let keys = &app.config.keybinding.universal;
-            let answers = [
-                key_hint(&keys.return_, "cancel"),
-                key_hint(&keys.confirm, then.verb()),
-            ];
-            let footer = Vec::from_iter(answers.into_iter().flatten()).join("─");
+        } => {
             MessageBox::new(title, prompt)
                 .with_rows_above(then.rows_above(prompt, body))
-                .with_footer(footer)
-                .draw(frame, &app.theme, body, *offset);
+                .draw(frame, &app.theme, options, body, *offset);
         }
-        Some(Popup::Alert {
+        Popup::Alert {
             title,
             message,
             offset,
-        }) => MessageBox::new(title, message).draw(frame, &app.theme, body, *offset),
-        Some(Popup::CommitMessage(popup)) => draw_commit_message(frame, app, popup, body),
-        Some(Popup::TextBox(text_box)) => draw_text_box(frame, app, text_box, body),
-        Some(Popup::Threads(reader)) => draw_threads(frame, app, reader, body),
-        Some(Popup::Prompt { title, input, .. }) => {
-            draw_prompt(frame, &app.theme, title, input, body);
+        } => MessageBox::new(title, message).draw(frame, &app.theme, options, body, *offset),
+        Popup::CommitMessage(popup) => draw_commit_message(frame, app, options, popup, body),
+        Popup::TextBox(text_box) => draw_text_box(frame, app, options, text_box, body),
+        Popup::Threads(reader) => draw_threads(frame, app, options, reader, body),
+        Popup::Prompt { title, input, .. } => {
+            draw_prompt(frame, &app.theme, title, options, input, body);
         }
-        Some(Popup::Credential { credential, input }) => {
+        Popup::Credential { credential, input } => {
             let title = match credential {
                 Credential::Username => "Username",
                 Credential::Password => "Password",
@@ -274,10 +271,9 @@ fn draw_popup(frame: &mut Frame, app: &App, body: Rect) {
             };
             let masked = credential.is_secret().then(|| TextInput::masked(input));
             let input = masked.as_ref().unwrap_or(input);
-            draw_prompt(frame, &app.theme, title, input, body);
+            draw_prompt(frame, &app.theme, title, options, input, body);
         }
-        Some(Popup::Menu(menu)) => draw_menu(frame, app, menu, body),
-        None => {}
+        Popup::Menu(menu) => draw_menu(frame, app, options, menu, body),
     }
 }
 
@@ -312,67 +308,33 @@ fn first(binding: &Keybinding) -> Option<String> {
     binding.first().map(ToString::to_string)
 }
 
+fn capitalised(text: &str) -> String {
+    let mut characters = text.chars();
+    let first = characters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(characters).collect()
+}
+
 /// lazygit's options bar, naming each action's first key, cut after the last hint that fits in
 /// `width`.
 fn hints(app: &App, width: usize) -> Vec<Span<'static>> {
     let keys = &app.config.keybinding;
     let hints: Vec<(&str, Option<String>)> = match app.popups.shown() {
-        Some(Popup::Consumers(_)) => vec![
-            ("Open", first(&keys.universal.confirm)),
-            ("Change depth", Some("d".to_owned())),
-            ("Close", first(&keys.universal.return_)),
-        ],
-        Some(Popup::Confirm { .. }) => vec![
-            ("Confirm", first(&keys.universal.confirm)),
-            ("Cancel", first(&keys.universal.return_)),
-        ],
-        Some(Popup::Alert { .. }) => vec![("Close", first(&keys.universal.return_))],
-        Some(Popup::Menu(_)) => vec![
-            ("Execute", first(&keys.universal.confirm)),
-            ("Close", first(&keys.universal.return_)),
-        ],
-        Some(Popup::Prompt { .. } | Popup::Credential { .. }) => vec![
-            ("Confirm", first(&keys.universal.confirm)),
-            ("Close", first(&keys.universal.return_)),
-        ],
-        Some(Popup::Threads(reader)) => {
-            let others = reader.threads.len() > 1;
-            let next = others.then(|| ("Next comment", first(&keys.universal.next_block)));
-            [("Reply", first(&keys.main.comment))]
-                .into_iter()
-                .chain(next)
-                .chain([("Close", first(&keys.universal.return_))])
-                .collect()
-        }
-        Some(Popup::TextBox(text_box)) => vec![
-            (
-                text_box.then.label(),
-                first(&keys.universal.confirm_in_editor),
-            ),
-            ("Close", first(&keys.universal.return_)),
-        ],
-        Some(Popup::CommitMessage(popup)) => vec![
-            (
-                "Commit",
-                first(if popup.in_description {
-                    &keys.universal.confirm_in_editor
-                } else {
-                    &keys.universal.confirm
-                }),
-            ),
-            ("Toggle focus", first(&keys.universal.toggle_panel)),
-            ("Close", first(&keys.universal.return_)),
-        ],
+        Some(popup) => (popup.options(keys).iter())
+            .map(|option| (option.does, first(&option.keys)))
+            .collect(),
         None => (app.focused_hints().into_iter())
+            .chain([("Keybindings", &keys.universal.option_menu)])
             .map(|(hint, binding)| (hint, first(binding)))
-            .chain([("Keybindings", first(&keys.universal.option_menu))])
             .collect(),
     };
     let style = app.theme.options_text;
     let hints: Vec<Span> = mode_hints(app)
         .into_iter()
         .chain(hints.into_iter().map(|(action, key)| (action, key, style)))
-        .filter_map(|(action, key, style)| Some(Span::styled(format!("{action}: {}", key?), style)))
+        .filter_map(|(action, key, style)| {
+            let hint = format!("{}: {}", capitalised(action), key?);
+            Some(Span::styled(hint, style))
+        })
         .collect();
     fit_hints(hints, style, width)
 }
@@ -1079,7 +1041,13 @@ fn thread_style(app: &App, state: ThreadState) -> Style {
 
 /// The consumers popup, centred over everything but the options bar: what is said about the
 /// report, the consumers in columns of kind, name and place, and the selected one's detail.
-fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Rect) {
+fn draw_consumers(
+    frame: &mut Frame,
+    app: &App,
+    options: &[KeyOption],
+    popup: &ConsumersPopup,
+    area: Rect,
+) {
     let items = popup.items();
     let width = |text: &str| Line::raw(text).width();
     let column = |pick: fn(&Consumer) -> &str| {
@@ -1153,7 +1121,7 @@ fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Re
         Constraint::Length(content_width.saturating_add(4)),
         Constraint::Length(height),
     );
-    draw_popup_frame(frame, popup_area, title, app.theme.active_border);
+    PopupFrame::new(title, options, app.theme.active_border).draw(frame, popup_area);
     let selected = popup.prompt_rows() + popup.selected;
     let border = app.theme.active_border;
     draw_list(frame, &app.theme, popup_area, lines, selected, border);
@@ -1211,7 +1179,7 @@ fn recent_repository(
 
 /// lazygit's menu: each item's key, if it has one, in cyan before its label, and the selected
 /// one highlighted.
-fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
+fn draw_menu(frame: &mut Frame, app: &App, options: &[KeyOption], menu: &Menu, area: Rect) {
     let key_width = menu
         .items
         .items
@@ -1278,13 +1246,14 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         Layout::vertical([Constraint::Fill(1), Constraint::Length(filter_rows)])
             .areas(popup_of_rows(area, all_rows + usize::from(filter_rows)));
     let border = focused_border(app, Searched::Menu);
-    draw_popup_frame(frame, popup, menu.title.clone(), border);
     let len = menu.items.len();
     let selected = match len {
         0 => 0,
         _ => menu.items.list.selected + 1,
     };
-    draw_list_footer(frame, popup, &format!("{selected} of {len}"), border);
+    PopupFrame::new(menu.title.clone(), options, border)
+        .with_place(Some(format!("{selected} of {len}")))
+        .draw(frame, popup);
     draw_list(frame, &app.theme, popup, lines, selected_row, border);
     if let Some(prompt) = app.menu_filter() {
         let by_key = key_width.is_some();
@@ -1333,7 +1302,13 @@ fn draw_menu_filter(
 
 /// lazygit's commit message panel: the summary, with its length and whether the hooks are
 /// skipped on its border, and the description below it.
-fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area: Rect) {
+fn draw_commit_message(
+    frame: &mut Frame,
+    app: &App,
+    options: &[KeyOption],
+    popup: &CommitMessage,
+    area: Rect,
+) {
     const SUMMARY_HEIGHT: u16 = 3;
     const DESCRIPTION_ROWS: usize = 8;
     let [summary, description] =
@@ -1347,12 +1322,6 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
     if app.config.gui.commit_length.show {
         subtitle.push(format!(" {} ", popup.summary.text().chars().count()));
     }
-    let keys = &app.config.keybinding;
-    let hints = [
-        key_hint(&keys.universal.toggle_panel, "toggle focus"),
-        key_hint(&keys.commit_message.commit_menu, "open menu"),
-    ];
-    let hints = Vec::from_iter(hints.into_iter().flatten()).join("─");
     let (summary_title, description_title) = popup.titles();
     for (input, area, title, subtitle, focused) in [
         (
@@ -1366,16 +1335,16 @@ fn draw_commit_message(frame: &mut Frame, app: &App, popup: &CommitMessage, area
             &popup.description,
             description,
             description_title,
-            hints,
+            String::new(),
             popup.in_description,
         ),
     ] {
-        let border = if focused {
-            app.theme.active_border
+        let (border, options) = if focused {
+            (app.theme.active_border, options)
         } else {
-            app.theme.inactive_border
+            (app.theme.inactive_border, &[][..])
         };
-        draw_popup_frame(frame, area, title, border);
+        PopupFrame::new(title, options, border).draw(frame, area);
         draw_subtitle(frame, area, subtitle, border);
         draw_text_input(frame, &app.theme, input, inner(area), focused);
     }
@@ -1750,36 +1719,44 @@ fn threads_text(app: &App, reader: &ThreadReader) -> Option<ScrollingText> {
 }
 
 /// The thread being read, and which of how many it is where there are more.
-fn draw_threads(frame: &mut Frame, app: &App, reader: &ThreadReader, area: Rect) {
+fn draw_threads(
+    frame: &mut Frame,
+    app: &App,
+    options: &[KeyOption],
+    reader: &ThreadReader,
+    area: Rect,
+) {
     let Some(thread) = reader.thread() else {
         return;
     };
     let popup = threads_popup(app, thread, area);
-    draw_thread(frame, app, thread, reader.offset, popup);
     let place = (reader.threads.len() > 1)
         .then(|| format!("{} of {}", reader.shown + 1, reader.threads.len()));
-    let reply = key_hint(&app.config.keybinding.main.comment, "reply");
-    let footer: Vec<_> = [reply, place].into_iter().flatten().collect();
-    draw_list_footer(frame, popup, &footer.join("─"), thread_border(app, thread));
+    draw_thread(frame, app, thread, reader.offset, options, place, popup);
 }
 
-/// `thread` in `popup`, under where it is, from row `offset` or as near as fills the popup.
-fn draw_thread(frame: &mut Frame, app: &App, thread: &Thread, offset: usize, popup: Rect) {
+/// `thread` in `popup`, under where it is, from row `offset` or as near as fills the popup, over
+/// its options and its place among others.
+fn draw_thread(
+    frame: &mut Frame,
+    app: &App,
+    thread: &Thread,
+    offset: usize,
+    options: &[KeyOption],
+    place: Option<String>,
+    popup: Rect,
+) {
     let mut title = reviews::place_name(&thread.place);
     if thread.is_resolved {
         title.push_str(" · resolved");
     }
     let border = thread_border(app, thread);
     let text = thread_text(app, thread, offset, popup);
-    draw_popup_frame(frame, popup, title, border);
+    PopupFrame::new(title, options, border)
+        .with_place(place)
+        .draw(frame, popup);
     draw_scrollbar(frame, popup, text.rows.len(), text.offset, border);
     text.draw(frame);
-}
-
-/// The keys that do something and what it `does`, for a border, if it has any.
-fn key_hint(binding: &Keybinding, does: &str) -> Option<String> {
-    binding.first()?;
-    Some(format!("{} {does}", binding.all()))
 }
 
 /// Where `text_box` goes in `area`, with the thread it replies to above it, if there is one and
@@ -1816,19 +1793,19 @@ fn text_box_layout<'a>(
 
 /// A box of text to type, wrapped, over why it couldn't be sent if it was tried. A reply is under
 /// the thread it is to.
-fn draw_text_box(frame: &mut Frame, app: &App, text_box: &TextBox, area: Rect) {
+fn draw_text_box(
+    frame: &mut Frame,
+    app: &App,
+    options: &[KeyOption],
+    text_box: &TextBox,
+    area: Rect,
+) {
     let (replied_to, popup) = text_box_layout(app, text_box, area);
     if let Some((thread, above)) = replied_to {
         // Its end, as the latest comment is most likely the one being answered.
-        draw_thread(frame, app, thread, usize::MAX, above);
+        draw_thread(frame, app, thread, usize::MAX, &[], None, above);
     }
-    let border = app.theme.active_border;
-    draw_popup_frame(frame, popup, text_box.title.clone(), border);
-    if let Some(hint) = key_hint(&app.config.keybinding.universal.confirm_in_editor, "send") {
-        // The title may take up the top.
-        let bottom = Rect::new(popup.x, popup.bottom().saturating_sub(1), popup.width, 1);
-        draw_subtitle(frame, bottom, hint, border);
-    }
+    PopupFrame::new(text_box.title.clone(), options, app.theme.active_border).draw(frame, popup);
     let inside = inner(popup);
     let failed = text_box.failed.as_deref().unwrap_or_default();
     let failed = wrap(failed, inside.width.into());
@@ -1897,7 +1874,7 @@ mod tests {
     use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
     use crate::keybindings::Key;
     use crate::list::{RangeStart, StashEntry};
-    use crate::popup::{Confirmed, MenuItem, merge_order};
+    use crate::popup::{Confirmed, MenuItem, Purpose, merge_order};
     use crate::reviews::Loaded;
     use poorgit_config::ScreenMode;
     use poorgit_core::CommitsOf;
@@ -1907,7 +1884,7 @@ mod tests {
     use poorgit_git::{CommitSubject, File, Head, LineCounts};
     use poorgit_hosting::pull_request::{
         Checks, Comment, Merge, MergeMethod, MergeOffer, Place, PullRequest, Remark, Stack,
-        StackEntry, StackMember, State, Threads, ViewedState,
+        StackEntry, StackMember, State, Threads, Verdict, ViewedState,
     };
     use poorgit_renderer::Update;
     use ratatui::Terminal;
@@ -2046,7 +2023,8 @@ mod tests {
         );
         assert!(rows[summary + 1].contains("WIP!"));
         assert!(rows[summary + 3].contains("Commit description"));
-        assert!(rows[summary + 3].contains("<tab> toggle focus"));
+        let bottom = &rows[summary + 2];
+        assert!(bottom.contains("─<enter> commit─╯"), "{bottom}");
         terminal.backend_mut().assert_cursor_position((
             u16::try_from(
                 rows[summary + 1]
@@ -3336,7 +3314,7 @@ mod tests {
         let title: String = rows[top].chars().skip(x).take(width).collect();
         assert!(title.starts_with("╭─Pick one──"), "{title}");
         let footer = bottom_border(&rows, menu);
-        assert!(footer.ends_with("─1 of 30─╯"), "{footer}");
+        assert!(footer.ends_with("──1 of 30─╯"), "{footer}");
         let border = right_border(&rows, menu);
         assert!(border.starts_with('▐'), "{border}");
         assert!(border.ends_with('│'), "{border}");
@@ -4114,12 +4092,11 @@ mod tests {
             input: crate::text_input::TextInput::new("", false),
         });
         assert!(top_row(&app, "Username")?.starts_with("╭─Username──"));
-        app.popups
-            .show(Popup::CommitMessage(crate::popup::CommitMessage::new(
-                "fix",
-                "",
-                crate::popup::Purpose::Commit { skip_hooks: false },
-            )));
+        app.popups.show(Popup::CommitMessage(CommitMessage::new(
+            "fix",
+            "",
+            Purpose::Commit { skip_hooks: false },
+        )));
         let summary = top_row(&app, "Commit summary")?;
         assert!(summary.starts_with("╭─Commit summary──"), "{summary}");
         assert!(
@@ -4131,7 +4108,6 @@ mod tests {
             description.starts_with("╭─Commit description──"),
             "{description}"
         );
-        assert!(description.ends_with("menu─────╮"), "{description}");
         Ok(())
     }
 
@@ -4159,6 +4135,71 @@ mod tests {
         let bottom = bottom_row(&app)?;
         assert!(bottom.contains("─<esc> cancel─y delete─"), "{bottom}");
         Ok(())
+    }
+
+    #[test]
+    fn names_what_sending_a_text_box_does_on_its_border() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut app = app_with_file(*b" M", 120, 40);
+        let merge = |when_ready| -> Result<Written, Box<dyn std::error::Error>> {
+            Ok(Written::Merge {
+                pull_request: reviewable()?,
+                merge: Merge {
+                    method: MergeMethod::Squash,
+                    base: "main".into(),
+                    base_merged: None,
+                    message: None,
+                    stack: None,
+                    when_ready,
+                },
+            })
+        };
+        let review = Written::Review {
+            pull_request: reviewable()?,
+            verdict: Verdict::Approve,
+        };
+        for (then, does) in [
+            (merge(false)?, "merge"),
+            (merge(true)?, "merge when ready"),
+            (review, "submit review"),
+        ] {
+            app.popups.show(Popup::TextBox(TextBox {
+                title: "Title".into(),
+                input: TextInput::new("", true),
+                then,
+                failed: None,
+            }));
+            let shown = screen(&app);
+            let hint = format!("<ctrl+s> {does}─");
+            assert!(shown.iter().any(|row| row.contains(&hint)), "{shown:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn names_what_a_message_is_for_in_the_options_bar() {
+        let mut app = app_with_file(*b" M", 120, 40);
+        for (purpose, does) in [
+            (Purpose::Commit { skip_hooks: false }, "Commit"),
+            (Purpose::Tag { at: None }, "Create tag"),
+            (Purpose::Reword { hash: "c0".into() }, "Reword"),
+        ] {
+            app.popups
+                .show(Popup::CommitMessage(CommitMessage::new("", "", purpose)));
+            let shown = screen(&app);
+            let hint = format!("{does}: <enter> | Toggle focus: <tab> | Open menu: <ctrl+o> | ");
+            let footer = shown.last().map(String::as_str).unwrap_or_default();
+            assert!(footer.starts_with(&hint), "{footer}");
+            let on_border = |app: &App, key: &str| {
+                let hint = format!("──{key} {}─╯", does.to_lowercase());
+                screen(app).iter().any(|row| row.contains(&hint))
+            };
+            assert!(on_border(&app, "<enter>"), "{shown:?}");
+            app.update(Message::Key(Key::parse("<tab>").expect("a key")));
+            let in_description = app.config.keybinding.universal.confirm_in_editor.all();
+            assert!(on_border(&app, &in_description), "the other field's key");
+            assert!(!on_border(&app, "<enter>"), "only on the focused field");
+        }
     }
 
     #[test]

@@ -10,22 +10,67 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
+use crate::keybindings::KeyOption;
 use crate::layout::inner;
 use crate::theme::Palette;
 
-/// Clears `area` and draws a popup's border and title there.
-pub fn draw_popup_frame(
-    frame: &mut Frame,
-    area: Rect,
-    title: impl Into<Line<'static>>,
+/// The border of a popup, with its title, and on the bottom what its keys do.
+pub struct PopupFrame<'a> {
+    title: Line<'static>,
+    /// The most important first.
+    options: &'a [KeyOption],
+    place: Option<String>,
     border: Style,
-) {
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(border);
-    frame.render_widget(Clear, area);
-    frame.render_widget(block, area);
-    draw_title(frame, area, title.into(), border);
+}
+
+impl<'a> PopupFrame<'a> {
+    pub fn new(title: impl Into<Line<'static>>, options: &'a [KeyOption], border: Style) -> Self {
+        Self {
+            title: title.into(),
+            options,
+            place: None,
+            border,
+        }
+    }
+
+    /// Says how far through what it shows it is, such as `1 of 7`.
+    pub fn with_place(self, place: Option<String>) -> Self {
+        Self { place, ..self }
+    }
+
+    /// Clears `area` and draws it there.
+    pub fn draw(self, frame: &mut Frame, area: Rect) {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(self.border);
+        frame.render_widget(Clear, area);
+        frame.render_widget(block, area);
+        // Within the corners, and a column of the border by each.
+        let footer = self.footer(area.width.saturating_sub(4).into());
+        draw_list_footer(frame, area, &footer, self.border);
+        draw_title(frame, area, self.title, self.border);
+    }
+
+    /// The options that fit in `width`, the first of them nearest the corner, then the place.
+    fn footer(&self, width: usize) -> String {
+        let mut footer = self.place.clone().unwrap_or_default();
+        for option in self.options {
+            if option.keys.first().is_none() {
+                continue;
+            }
+            let hint = format!("{} {}", option.keys.all(), option.does);
+            let longer = if footer.is_empty() {
+                hint
+            } else {
+                format!("{hint}─{footer}")
+            };
+            if longer.width() > width {
+                break;
+            }
+            footer = longer;
+        }
+        footer
+    }
 }
 
 /// Draws `title` on `area`'s top border as gocui does: after a line, and cut a column short of
@@ -185,7 +230,30 @@ pub fn highlight_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keybindings::keys;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn leaves_out_the_last_options_of_a_narrow_popup() {
+        let option = |does, labels| KeyOption {
+            does,
+            keys: keys(labels),
+        };
+        let options = [
+            option("merge", &["y", "<ctrl+s>"]),
+            option("unbound", &[]),
+            option("close", &["<esc>"]),
+        ];
+        let footer = |width| {
+            PopupFrame::new("", &options, Style::new())
+                .with_place(Some("1 of 7".into()))
+                .footer(width)
+        };
+        let all = "<esc> close─y or <ctrl+s> merge─1 of 7";
+        assert_eq!(footer(all.width()), all);
+        assert_eq!(footer(all.width() - 1), "y or <ctrl+s> merge─1 of 7");
+        assert_eq!(footer(10), "1 of 7");
+    }
 
     #[test]
     fn places_the_scrollbar_as_gocui_does() {

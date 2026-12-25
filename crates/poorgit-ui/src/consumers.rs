@@ -3,7 +3,11 @@
 pub use poorgit_renderer::ConsumersRequest;
 use poorgit_renderer::{Consumer, Consumers, next_depth};
 
+use crate::keybindings::{Key, KeyCode};
 use crate::widgets::popup_list::PopupList;
+
+/// Asks again at the next depth.
+pub const DEPTH_KEY: Key = Key::new(KeyCode::Char('d'));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
