@@ -32,12 +32,7 @@ impl Repo {
     pub fn ignore(&self, path: &BStr, untrack: bool, ignore_in: IgnoreIn) -> Result<()> {
         let list = match ignore_in {
             IgnoreIn::Gitignore => self.workdir.join(".gitignore"),
-            IgnoreIn::Exclude => {
-                let list = self
-                    .reading(&["rev-parse", "--git-path", "info/exclude"])
-                    .line()?;
-                self.workdir.join(list)
-            }
+            IgnoreIn::Exclude => self.repo.common_dir().join("info/exclude"),
         };
         let pattern = ignore_pattern(path)?;
         if untrack {
