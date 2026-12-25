@@ -50,4 +50,6 @@ It serves the first folder of a workspace, and does nothing in one that isn't tr
 
 A refresh starts `poorgit-json` again. The new process waits for the old one to stop, or it would read the viewed files before the last marks on them are sent.
 
+If `poorgit-json` stops by itself, the extension refreshes, which loses only the marks that weren't sent. If it stops again within a minute, an error offers to restart it instead. One that can't start says so in the list, and starts on the next refresh.
+
 `just run vscode <repository>` builds both and opens a VS Code window with the extension.

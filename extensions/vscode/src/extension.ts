@@ -12,6 +12,9 @@ const COMMENTS = "poorgit-comments";
 /** Whether files are in dependency order: `dependency` or `path`, or unset where only by path. */
 const FILE_ORDER = "poorgit.fileOrder";
 
+/** `poorgit-json` restarts by itself no sooner than this, as what stopped it may stop it again. */
+const RESTART_AGAIN_MS = 60_000;
+
 type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
 
 type FilesNode = { kind: "files"; number: number; files: ChangedFile[] };
@@ -107,6 +110,23 @@ export function activate(context: vscode.ExtensionContext): void {
     [DESCRIPTION]: descriptions,
     [COMMENTS]: new PageDocuments((number) => comments(reviews, number)),
   };
+  const refresh = () => {
+    reviews.reset();
+    tree.changed.fire();
+    for (const { uri } of vscode.workspace.textDocuments) {
+      providers[uri.scheme as keyof typeof providers]?.changed.fire(uri);
+    }
+  };
+  let restartedAt = Number.NEGATIVE_INFINITY;
+  reviews.onStopped = async ({ message }) => {
+    log.error(message);
+    if (Date.now() - restartedAt > RESTART_AGAIN_MS) {
+      restartedAt = Date.now();
+      refresh();
+    } else if ((await vscode.window.showErrorMessage(message, "Restart")) === "Restart") {
+      refresh();
+    }
+  };
   context.subscriptions.push(
     log,
     reviews,
@@ -136,13 +156,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("poorgit.orderByDependency", () => orderFiles(true)),
     vscode.commands.registerCommand("poorgit.orderByPath", () => orderFiles(false)),
-    vscode.commands.registerCommand("poorgit.refresh", () => {
-      reviews.reset();
-      tree.changed.fire();
-      for (const { uri } of vscode.workspace.textDocuments) {
-        providers[uri.scheme as keyof typeof providers]?.changed.fire(uri);
-      }
-    }),
+    vscode.commands.registerCommand("poorgit.refresh", refresh),
   );
 }
 

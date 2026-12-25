@@ -82,6 +82,8 @@ export class Reviews implements vscode.Disposable {
   onFilesChanged: (number: number) => void = () => {};
   /** Told of a diff that was rendered by path, as the order of its files took long. */
   onOrderReady: (diff: number) => void = () => {};
+  /** Told why `poorgit-json` stopped by itself, once it had started. All fails until `reset`. */
+  onStopped: (failure: Error) => void = () => {};
   /** Told whether marks on viewed files are being sent. */
   onSaving: (isSaving: boolean) => void = () => {};
   /** Told why files couldn't be marked, whose marks are then as they were. */
@@ -314,6 +316,7 @@ export class Reviews implements vscode.Disposable {
     const program =
       vscode.workspace.getConfiguration("poorgit").get<string>("cliPath") ||
       path.join(this.extensionPath, "../../target/debug/poorgit-json");
+    let hasStarted = false;
     const client: Client = new Client(
       program,
       (text) => this.log.info(text.trimEnd()),
@@ -326,6 +329,9 @@ export class Reviews implements vscode.Disposable {
       (failure) => {
         if (this.client === client) {
           this.stopped(failure);
+          if (hasStarted) {
+            this.onStopped(failure);
+          }
         }
       },
     );
@@ -333,6 +339,7 @@ export class Reviews implements vscode.Disposable {
     const theme = vscode.window.activeColorTheme.kind;
     const isDark = theme === vscode.ColorThemeKind.Dark || theme === vscode.ColorThemeKind.HighContrast;
     const initialized = await client.initialize(folder.uri.fsPath, isDark);
+    hasStarted = true;
     this.canOrder = initialized.canOrderFiles;
     this.onCanOrder(this.canOrder);
     this.layOut();
