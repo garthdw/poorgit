@@ -1001,6 +1001,8 @@ impl<T> Asked<T> {
 }
 
 pub struct App {
+    /// poorgit's own, shown in the footer.
+    pub version: &'static str,
     pub config: Config,
     pub theme: Theme,
     /// `gui.theme.branchColorPatterns`, compiled.
@@ -1143,6 +1145,7 @@ impl App {
     /// The app for another repository, with what lasts as long as poorgit runs.
     pub fn switched_to(self, repo_name: String) -> Self {
         Self {
+            version: self.version,
             commit_layout: self.commit_layout,
             command_log: self.command_log.in_another_repository(),
             shell_commands: self.shell_commands,
@@ -1155,6 +1158,7 @@ impl App {
         let forges = Forges::default();
         let capabilities = Capabilities::resolve(config.features, !forges.is_empty());
         Self {
+            version: "",
             command_log: CommandLog::new(&config),
             theme: Theme::new(&config.gui.theme, background),
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),

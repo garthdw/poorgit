@@ -20,8 +20,11 @@ case $1 in
   rust)
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
-    # Without the tests, many of which need Unix.
-    cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
+    # Without the tests, many of which need Unix. Clippy links nothing, so naming a library that
+    # isn't there saves building Ghostty for Windows: Cargo then skips libghostty-vt-sys's build script.
+    cargo clippy --target x86_64-pc-windows-gnu \
+      --config 'target.x86_64-pc-windows-gnu.ghostty-vt.rustc-link-lib=["static=ghostty-vt"]' \
+      -- -D warnings
     cargo test --no-fail-fast
     ;;
   swift) apps/mac/build.sh test ;;

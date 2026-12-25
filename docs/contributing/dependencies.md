@@ -65,7 +65,7 @@ A dependency is added with `cargo add` at its latest version with the first code
 
 - **Records:** `effect::OnUnknownSequence` with `Terminal::set_unknown_max_bytes` hands over the OSC 1717 sequences that libghostty doesn't know. It does so synchronously during `vt_write`, so they can be tied to the cursor's cell.
 - **Reading rows:** `Terminal::grid_ref` reads the grid a cell at a time, OSC 8 links included. Rows are read once they are in the scrollback too, which `render::RowIterator` and `CellIterator` don't reach.
-- **Building:** the `vendored` feature builds libghostty with Zig from a release tarball it downloads into `target/`, so CI needs Zig. `scripts/libghostty.sh` builds that release once for every checkout, linked through a Cargo `links` override for `ghostty-vt` that skips `libghostty-vt-sys`'s build script.
+- **Building:** the `vendored` feature builds libghostty with Zig from a release tarball it downloads into `target/`, so CI needs Zig. `scripts/libghostty.sh` builds that release once for every checkout, linked through a Cargo `links` override for `ghostty-vt` that skips `libghostty-vt-sys`'s build script. `scripts/check` has an override of its own for the Clippy run for Windows, which links nothing and so needs no library.
 - **Git tags:** Ghostty's build asks git for its version. `.cargo/config.toml` sets `GIT_CEILING_DIRECTORIES` so that git doesn't find poorgit's repository and reject a poorgit tag on `HEAD` as Ghostty's.
 - **Speed:** `debug = false` for `libghostty-vt-sys` in the `dev` and `release` profiles keeps development and profiling builds from building it in Zig's slow Debug mode.
 
