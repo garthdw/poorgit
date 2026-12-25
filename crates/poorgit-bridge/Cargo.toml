@@ -1,0 +1,29 @@
+[package]
+name = "poorgit-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What frontends that aren't written in Rust share over poorgit-core: its state, as rows to draw"
+
+[lib]
+path = "src/poorgit_bridge.rs"
+
+[dependencies]
+anyhow.workspace = true
+libghostty-vt.workspace = true
+poorgit-agents.workspace = true
+poorgit-config.workspace = true
+poorgit-core = { workspace = true, default-features = false, features = ["agents", "reviews"] }
+poorgit-diff.workspace = true
+poorgit-filetree.workspace = true
+poorgit-git.workspace = true
+poorgit-graph.workspace = true
+poorgit-hosting.workspace = true
+poorgit-term.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+poorgit-git = { workspace = true, features = ["test-support"] }
+poorgit-renderer.workspace = true
+tempfile.workspace = true

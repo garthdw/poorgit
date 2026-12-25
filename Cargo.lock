@@ -3120,6 +3120,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "poorgit-bridge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libghostty-vt",
+ "poorgit-agents",
+ "poorgit-config",
+ "poorgit-core",
+ "poorgit-diff",
+ "poorgit-filetree",
+ "poorgit-git",
+ "poorgit-graph",
+ "poorgit-hosting",
+ "poorgit-renderer",
+ "poorgit-term",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "poorgit-claude"
 version = "0.1.0"
 dependencies = [
@@ -3183,17 +3203,12 @@ name = "poorgit-ffi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "libghostty-vt",
- "poorgit-agents",
- "poorgit-config",
+ "poorgit-bridge",
  "poorgit-core",
- "poorgit-diff",
  "poorgit-filetree",
  "poorgit-git",
  "poorgit-graph",
  "poorgit-hosting",
- "poorgit-renderer",
- "poorgit-term",
  "tempfile",
  "tokio",
  "uniffi",

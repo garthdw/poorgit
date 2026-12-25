@@ -42,7 +42,7 @@ cargo zigbuild --bin poorgit --target x86_64-pc-windows-gnu
 | What a command or change does in any UI | A test in `poorgit-core`, which sends it to a session and reads the events. Prefer this to a test of the same rule in a UI. |
 | The command line's flags | A test in `apps/poorgit/tests/cli.rs`. |
 | A rebase | A test in `apps/poorgit/tests/rebase.rs`, as git runs the built binary as its editor. |
-| A call from Swift into the core | A test in `apps/mac/Tests/PoorgitBindingsTests`, for what crosses the bridge. Test the bridge's logic in `poorgit-ffi`. |
+| A call from Swift into the core | A test in `apps/mac/Tests/PoorgitBindingsTests`, for what crosses the bridge. Test the bridge's logic in `poorgit-bridge`. |
 | A renderer's real output | A recorded fixture in `crates/poorgit-term/tests/fixtures`, with a snapshot. |
 
 For a bug, write the failing test first. For a lazygit feature, port the scenario of its [integration test](porting.md#where-to-look).

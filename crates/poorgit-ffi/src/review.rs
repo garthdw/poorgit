@@ -1,15 +1,4 @@
-//! Reviewing over the bridge: the diff shown and what its rows stand for, the pull request it is
-//! of, and the coding agents to give comments to.
-
-use std::borrow::Cow;
-use std::ops::Range;
-
-use poorgit_agents::{Agent, Agents, Via};
-use poorgit_core::reviews::Loaded;
-use poorgit_core::{AgentCommand, Command, Review, ShownDiff};
-use poorgit_diff::{FileLines, Kind};
-use poorgit_git::File;
-use poorgit_hosting::pull_request::{Item, State, Threads, code_of, items, place_name};
+//! What reviewing takes over the bridge, restated for UniFFI.
 
 pub type Checks = poorgit_hosting::pull_request::Checks;
 
@@ -60,54 +49,50 @@ pub enum Verdict {
     RequestChanges,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+pub type FfiPullRequest = poorgit_bridge::PullRequestRow;
+
+#[uniffi::remote(Record)]
 pub struct FfiPullRequest {
     pub id: String,
     pub number: u64,
     pub title: String,
-    /// Empty once the account is deleted.
     pub author: String,
-    /// Markdown.
     pub body: String,
     pub head_branch: String,
-    /// The commit its branch is at.
     pub head: String,
     pub url: String,
     pub is_draft: bool,
     pub checks: Option<Checks>,
-    /// How many comments the user's pending review of it has.
     pub pending: u32,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+pub type FfiThread = poorgit_bridge::ReviewThread;
+
+#[uniffi::remote(Record)]
 pub struct FfiThread {
     pub id: String,
     pub path: String,
-    /// Where it is, as GitHub names lines, such as `src/a.rs R9-R10`.
     pub place: String,
     pub state: ThreadState,
-    /// Whether commits since changed its lines, so that it is on none of the diff's rows.
     pub is_outdated: bool,
-    /// The last lines of the diff it was written on.
     pub code: Vec<String>,
-    /// The oldest first.
     pub comments: Vec<FfiComment>,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+pub type FfiComment = poorgit_bridge::ReviewComment;
+
+#[uniffi::remote(Record)]
 pub struct FfiComment {
     pub id: String,
-    /// Empty once the account is deleted.
     pub author: String,
-    /// In seconds since the Unix epoch.
     pub created: i64,
-    /// Markdown.
     pub body: String,
     pub is_pending: bool,
 }
 
-/// A comment on a pull request as a whole, or a review of it.
-#[derive(Debug, Clone, uniffi::Record)]
+pub type FfiRemark = poorgit_bridge::ReviewRemark;
+
+#[uniffi::remote(Record)]
 pub struct FfiRemark {
     pub author: String,
     pub created: i64,
@@ -115,691 +100,64 @@ pub struct FfiRemark {
     pub kind: RemarkKind,
 }
 
-/// The rows of the diff shown, from the first to the last, that a thread is on.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub type FfiThreadRows = poorgit_bridge::ThreadRows;
+
+#[uniffi::remote(Record)]
 pub struct FfiThreadRows {
     pub thread: String,
     pub first_row: u32,
     pub last_row: u32,
 }
 
-/// The coding agents found, by how likely they are to know about the repository's changes.
-#[derive(Debug, Clone, uniffi::Record)]
+pub type FfiAgents = poorgit_bridge::AgentRows;
+
+#[uniffi::remote(Record)]
 pub struct FfiAgents {
-    /// Those in the repository's worktrees.
     pub in_repository: Vec<FfiAgent>,
     pub nearby: Vec<FfiAgent>,
     pub elsewhere: Vec<FfiAgent>,
-    /// The id of the one to offer first, if any can be assumed.
     pub likeliest: Option<String>,
-    /// Why some may be missing.
     pub problems: Vec<String>,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+pub type FfiAgent = poorgit_bridge::AgentRow;
+
+#[uniffi::remote(Record)]
 pub struct FfiAgent {
-    /// What to send to it by, the same each time agents are looked for.
     pub id: String,
     pub name: String,
-    /// The name of the folder it works in, unless that is the worktree open.
     pub folder: Option<String>,
-    /// What it is doing, if it says, such as `busy`.
     pub status: Option<String>,
-    /// Whether a comment is only typed in its prompt, for the user to send.
     pub is_pasted_to: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub type FfiRowKind = poorgit_bridge::RowKind;
+
+#[uniffi::remote(Enum)]
 pub enum FfiRowKind {
     FileHeader,
     HunkHeader,
     Context,
     Added,
     Deleted,
-    /// Stands for several changed lines.
     Span,
     NoNewline,
 }
 
-/// What a row of a diff shows.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub type FfiRowPlace = poorgit_bridge::RowPlace;
+
+#[uniffi::remote(Record)]
 pub struct FfiRowPlace {
     pub path: String,
     pub kind: FfiRowKind,
-    /// A deleted line's number in the old file.
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
 }
 
-/// What a comment for an agent is on.
-#[derive(Debug, Clone, uniffi::Enum)]
+pub type FfiCommentTarget = poorgit_bridge::CommentTarget;
+
+#[uniffi::remote(Enum)]
 pub enum FfiCommentTarget {
-    /// The rows of the diff shown, from the first to the last.
     Rows { first: u32, last: u32 },
-    /// A thread of the pull request open, whose comments go before the user's own words.
     Thread { id: String },
-}
-
-/// The diff asked for last, as far as it has been read.
-pub(crate) struct Rendering {
-    /// The frontend's name for the request, which each update has.
-    pub id: u32,
-    pub diff: ShownDiff,
-}
-
-impl Rendering {
-    pub fn place_at(&self, row: usize) -> Option<FfiRowPlace> {
-        let lines = self.diff.lines().get(row)?;
-        let first = lines.first()?;
-        let numbers = lines.iter().map(|line| match &line.kind {
-            Kind::FileHeader | Kind::NoNewline => (None, None),
-            Kind::HunkHeader { new_line } | Kind::Added { new_line } => (None, Some(*new_line)),
-            Kind::Context { new_line } => (None, *new_line),
-            Kind::Deleted { old_line, .. } => (Some(*old_line), None),
-            Kind::Span {
-                new_lines,
-                old_lines,
-            } => (
-                old_lines.as_ref().map(|lines| *lines.start()),
-                new_lines.as_ref().map(|lines| *lines.start()),
-            ),
-        });
-        let (old_line, new_line) = numbers.fold((None, None), |(old, new), (other, another)| {
-            (old.or(other), new.or(another))
-        });
-        Some(FfiRowPlace {
-            path: first.path.clone(),
-            kind: match first.kind {
-                Kind::FileHeader => FfiRowKind::FileHeader,
-                Kind::HunkHeader { .. } => FfiRowKind::HunkHeader,
-                Kind::Context { .. } => FfiRowKind::Context,
-                Kind::Added { .. } => FfiRowKind::Added,
-                Kind::Deleted { .. } => FfiRowKind::Deleted,
-                Kind::Span { .. } => FfiRowKind::Span,
-                Kind::NoNewline => FfiRowKind::NoNewline,
-            },
-            old_line,
-            new_line,
-        })
-    }
-}
-
-pub(crate) fn project_thread_rows(rows: Vec<(&str, Range<usize>)>) -> Vec<FfiThreadRows> {
-    rows.into_iter()
-        .map(|(thread, rows)| FfiThreadRows {
-            thread: thread.to_owned(),
-            first_row: rows.start as u32,
-            last_row: rows.end as u32 - 1,
-        })
-        .collect()
-}
-
-/// The command that writes a comment for an agent on `target`, with the lines it is on.
-pub(crate) fn write_comment(
-    target: FfiCommentTarget,
-    text: String,
-    shown: &ShownDiff,
-    review: Option<&Review>,
-    files: &[File],
-) -> Result<Command, String> {
-    let (lines, text) = match target {
-        FfiCommentTarget::Rows { first, last } => {
-            let mut last = last as usize;
-            // A hunk's header is no line of the file, so its first line says which hunk it is.
-            if let Some([line, ..]) = shown.lines().get(last).map(Vec::as_slice)
-                && matches!(line.kind, Kind::HunkHeader { .. })
-            {
-                last += 1;
-            }
-            let rows = first as usize..=last;
-            (FileLines::of(shown.lines_of(rows)), text)
-        }
-        FfiCommentTarget::Thread { id } => {
-            let review = review.ok_or("No pull request is open")?;
-            review.thread_for_agent(&id, shown, &text)?
-        }
-    };
-    let on = shown.comment_on(lines, files)?;
-    Ok(Command::Agent(AgentCommand::WriteComment { on, text }))
-}
-
-pub(crate) fn project_pull_requests(loaded: &Loaded) -> Vec<FfiPullRequest> {
-    let pull_requests = loaded.pull_requests.iter();
-    pull_requests
-        .map(|it| FfiPullRequest {
-            id: it.id.clone(),
-            number: it.summary.number,
-            title: it.summary.title.clone(),
-            author: it.author.clone(),
-            body: it.body.clone(),
-            head_branch: it.summary.head_ref_name.clone(),
-            head: it.head.clone(),
-            url: it.summary.url.clone(),
-            is_draft: it.summary.state == State::Draft,
-            checks: it.summary.checks,
-            pending: it.pending as u32,
-        })
-        .collect()
-}
-
-pub(crate) fn project_threads(threads: &Threads) -> (Vec<FfiThread>, Vec<FfiRemark>) {
-    let mut projected = Vec::new();
-    let mut remarks = Vec::new();
-    for item in items(threads) {
-        match item {
-            Item::Remark(remark) => remarks.push(FfiRemark {
-                author: remark.author.clone(),
-                created: remark.created,
-                body: remark.body.clone(),
-                kind: remark.kind,
-            }),
-            Item::Thread(thread) => projected.push(FfiThread {
-                id: thread.id.clone(),
-                path: thread.place.path.clone(),
-                place: place_name(&thread.place),
-                state: thread.state(),
-                is_outdated: thread.is_outdated,
-                code: code_of(thread).into_iter().map(str::to_owned).collect(),
-                comments: thread
-                    .comments
-                    .iter()
-                    .map(|comment| FfiComment {
-                        id: comment.id.clone(),
-                        author: comment.author.clone(),
-                        created: comment.created,
-                        body: comment.body.clone(),
-                        is_pending: comment.is_pending,
-                    })
-                    .collect(),
-            }),
-        }
-    }
-    (projected, remarks)
-}
-
-pub(crate) fn agent_id(agent: &Agent) -> String {
-    match &agent.via {
-        Via::ClaudeInbox(process) => format!("claude {process}"),
-        Via::Tmux { pane } => format!("tmux {pane}"),
-        Via::OpenCode { session } => format!("opencode {session}"),
-        Via::Command(command) => format!("command {command}"),
-    }
-}
-
-pub(crate) fn project_agents(found: &Agents) -> FfiAgents {
-    let project = |agents: &[Agent]| agents.iter().map(project_agent).collect();
-    FfiAgents {
-        in_repository: project(&found.in_repository),
-        nearby: project(&found.nearby),
-        elsewhere: project(&found.elsewhere),
-        likeliest: found.likeliest().map(agent_id),
-        problems: found.problems.clone(),
-    }
-}
-
-fn project_agent(agent: &Agent) -> FfiAgent {
-    FfiAgent {
-        id: agent_id(agent),
-        name: agent.name.clone(),
-        folder: agent.folder().map(Cow::into_owned),
-        status: agent.status.clone(),
-        is_pasted_to: matches!(agent.via, Via::Tmux { .. }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use poorgit_core::{ReviewCommand, ReviewEvent};
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
-
-    use poorgit_core::{DiffRequest, DiffSelection, DiffSettings, Event, FetchedCommits, Source};
-    use poorgit_git::DiffSide;
-    use poorgit_git::bstr::BString;
-    use poorgit_hosting::forge::Forges;
-    use poorgit_hosting::pull_request::{self, Comment, Place, PullRequest, Reviewable, Thread};
-    use poorgit_hosting::{HostedRepo, Provider};
-    use poorgit_renderer::Update;
-
-    use super::*;
-    use crate::{Answer, BridgeState, FfiEvent, FilesWanted, answer_event, lock};
-    use poorgit_core::BranchComparison;
-    use poorgit_git::{CommitChanges, LineCounts, MainComparison};
-
-    const DIFF: [&str; 9] = [
-        "diff --git a/a.rs b/a.rs",
-        "index 1..2 100644",
-        "--- a/a.rs",
-        "+++ b/a.rs",
-        "@@ -1,3 +1,3 @@",
-        " one",
-        "-two",
-        "+2",
-        " three",
-    ];
-
-    fn file(path: &str) -> File {
-        File {
-            path: path.into(),
-            previous_path: None,
-            short_status: *b" M",
-            conflict_marker_size: poorgit_git::MARKER_SIZE,
-            is_generated: false,
-        }
-    }
-
-    fn rendering(source: Source, range_name: Option<&str>) -> Rendering {
-        let request = DiffRequest {
-            path: BString::default(),
-            paths: Arc::from([]),
-            source,
-            renderer: None,
-            columns: 80,
-            rows: 40,
-            settings: DiffSettings::default(),
-            in_order: false,
-            generated: poorgit_core::GeneratedFiles::Show,
-        };
-        let mut diff = ShownDiff::new(request, range_name.map(str::to_owned));
-        // As a renderer gives them, a part at a time.
-        let (first, rest) = DIFF.split_at(6);
-        for (from, rows) in [(0, first), (6, rest)] {
-            diff.update(&Update {
-                from,
-                rows: rows.iter().map(|&row| row.into()).collect(),
-                images: Vec::new(),
-                done: from > 0,
-            });
-        }
-        Rendering { id: 1, diff }
-    }
-
-    fn review_rendering() -> Rendering {
-        let source = Source::CommitRange {
-            first: "base".into(),
-            parent: Some("start".into()),
-            last: "head".into(),
-        };
-        rendering(source, Some("pull request #7 (topic)"))
-    }
-
-    fn review() -> Review {
-        let pull_request = Reviewable {
-            repo: HostedRepo {
-                provider: Provider::GitHub,
-                web_domain: "github.com".into(),
-                owner: "me".into(),
-                name: "repo".into(),
-                url: "https://github.com/me/repo".into(),
-            },
-            id: "PR".into(),
-            summary: PullRequest {
-                head_ref_name: "topic".into(),
-                head_owner: "me".into(),
-                number: 7,
-                title: "Topic".into(),
-                state: State::Open,
-                checks: None,
-                url: String::new(),
-                provider: Provider::GitHub,
-            },
-            author: "me".into(),
-            body: String::new(),
-            base_ref_name: "main".into(),
-            based_on: None,
-            stack: None,
-            base: "base".into(),
-            base_tip: "tip".into(),
-            conflicts: Some(false),
-            auto_merge: false,
-            head: "head".into(),
-            pending: 0,
-            reviewed: None,
-        };
-        let mut review = Review::new(pull_request, "origin".into());
-        let thread = |id: &str, line, is_outdated| Thread {
-            id: id.into(),
-            place: Place {
-                path: "a.rs".into(),
-                lines: Some((line, line)),
-            },
-            is_outdated,
-            code: String::new(),
-            is_resolved: false,
-            comments: vec![Comment {
-                id: String::new(),
-                author: "you".into(),
-                created: 0,
-                body: "Why?\nReally".into(),
-                is_pending: false,
-            }],
-        };
-        review.threads = Some(Threads {
-            head: "head".into(),
-            threads: vec![
-                thread("deleted", pull_request::DiffLine::Old(2), false),
-                thread("added", pull_request::DiffLine::New(2), false),
-                thread("outdated", pull_request::DiffLine::New(3), true),
-            ],
-            remarks: Vec::new(),
-        });
-        review
-    }
-
-    #[test]
-    fn says_what_each_row_shows() {
-        let rendering = review_rendering();
-        let shown = |row| {
-            let place = rendering.place_at(row)?;
-            Some((place.kind, place.old_line, place.new_line))
-        };
-        assert_eq!(shown(0), Some((FfiRowKind::FileHeader, None, None)));
-        assert_eq!(shown(4), Some((FfiRowKind::HunkHeader, None, Some(1))));
-        assert_eq!(shown(5), Some((FfiRowKind::Context, None, Some(1))));
-        assert_eq!(shown(6), Some((FfiRowKind::Deleted, Some(2), None)));
-        assert_eq!(shown(7), Some((FfiRowKind::Added, None, Some(2))));
-        assert_eq!(shown(9), None);
-    }
-
-    #[test]
-    fn writes_to_an_agent_what_the_comment_is_on() -> Result<(), String> {
-        let review = review();
-        let files = [file("a.rs")];
-        let write = |target, rendering: &Rendering, review: Option<&Review>| match write_comment(
-            target,
-            "Fix".into(),
-            &rendering.diff,
-            review,
-            &files,
-        )? {
-            Command::Agent(AgentCommand::WriteComment { on, text }) => Ok((on, text)),
-            _ => Err("not a comment".to_owned()),
-        };
-        let rows = FfiCommentTarget::Rows { first: 7, last: 7 };
-        let unstaged = rendering(Source::Side(DiffSide::Unstaged), None);
-        let (on, _) = write(rows.clone(), &unstaged, None)?;
-        let DiffSelection::Changes(files) = on else {
-            return Err("not on the working tree's changes".into());
-        };
-        assert_eq!(files[0].0.side, DiffSide::Unstaged);
-        assert_eq!(files[0].1.describe(), "line 2");
-
-        let hunk = FfiCommentTarget::Rows { first: 4, last: 4 };
-        let DiffSelection::Changes(files) = write(hunk, &unstaged, None)?.0 else {
-            return Err("not on the working tree's changes".into());
-        };
-        assert_eq!(files[0].1.describe(), "line 1", "the hunk's first");
-
-        let (on, _) = write(rows, &review_rendering(), Some(&review))?;
-        assert!(matches!(
-            on,
-            DiffSelection::Range { base, last, .. } if base.as_deref() == Some("start") && last == "head"
-        ));
-
-        let thread = FfiCommentTarget::Thread {
-            id: "outdated".into(),
-        };
-        let (on, text) = write(thread, &review_rendering(), Some(&review))?;
-        assert_eq!(
-            text,
-            "Fix\n\nThe review comment is on a.rs R3:\n\nyou wrote:\n> Why?\n> Really"
-        );
-        let DiffSelection::Range { files, .. } = on else {
-            return Err("not on the pull request".into());
-        };
-        assert_eq!(files[0].describe(), "", "its lines have changed since");
-        Ok(())
-    }
-
-    fn state_reviewing() -> Mutex<BridgeState> {
-        let mut state = BridgeState::new(Forges::none(), true);
-        state.files_wanted = Some(FilesWanted::PullRequest("PR".into()));
-        state.review = Some(review());
-        Mutex::new(state)
-    }
-
-    #[test]
-    fn lists_a_pull_requests_files_once_its_commits_are_fetched() -> Result<(), String> {
-        let state = state_reviewing();
-        let commits = review().commits;
-        let fetched = Event::Review(ReviewEvent::ReviewCommitsFetched {
-            commits: commits.clone(),
-            fetched: Ok(FetchedCommits {
-                merge_base: "start".into(),
-                history: Vec::new(),
-            }),
-        });
-        assert!(matches!(
-            &answer_event(fetched, &state).commands[..],
-            [
-                Command::Review(ReviewCommand::LoadReviewFiles { .. }),
-                Command::OrderFiles { from: Some(from), to }
-            ] if from == "start" && to == "head"
-        ));
-        let ordered = Event::FilesOrdered {
-            from: Some("start".into()),
-            to: "head".into(),
-            paths: Ok(vec!["b.rs".into(), "a.rs".into()]),
-        };
-        assert!(
-            answer_event(ordered, &state).event.is_none(),
-            "none are listed yet"
-        );
-        let loaded = Event::Review(ReviewEvent::ReviewFilesLoaded {
-            range: (Some("start".into()), commits.head.clone()),
-            files: Ok(vec![file("a.rs"), file("b.rs")]),
-        });
-        let Some(FfiEvent::CommitFilesLoaded { files }) = answer_event(loaded, &state).event else {
-            return Err("no files".into());
-        };
-        let names: Vec<_> = files.rows.iter().map(|row| row.name.as_str()).collect();
-        assert_eq!(names, ["b.rs", "a.rs"]);
-        assert!(files.is_ordered);
-        Ok(())
-    }
-
-    #[test]
-    fn lists_a_commits_files_by_path_until_their_order_comes() -> Result<(), String> {
-        let state = Mutex::new(BridgeState::new(Forges::none(), true));
-        lock(&state).files_wanted = Some(FilesWanted::Commit("b".into()));
-        let loaded = Event::CommitFilesLoaded {
-            id: 0,
-            hash: "b".into(),
-            result: Ok(CommitChanges {
-                parent: None,
-                files: vec![file("a.rs"), file("b.rs")],
-                versions: BTreeMap::new(),
-            }),
-        };
-        let listed = |answer: &Answer| match &answer.event {
-            Some(FfiEvent::CommitFilesLoaded { files }) => {
-                let names = files.rows.iter().map(|row| row.name.clone());
-                Ok((names.collect::<Vec<_>>(), files.is_ordered))
-            }
-            _ => Err("no files".to_owned()),
-        };
-        let answer = answer_event(loaded, &state);
-        assert_eq!(
-            listed(&answer)?,
-            (vec!["a.rs".into(), "b.rs".into()], false)
-        );
-        assert!(matches!(
-            &answer.commands[..],
-            [Command::OrderFiles { from: None, to }] if to == "b"
-        ));
-
-        let ordered = |to: &str| Event::FilesOrdered {
-            from: None,
-            to: to.into(),
-            paths: Ok(vec!["b.rs".into(), "a.rs".into()]),
-        };
-        assert!(answer_event(ordered("another"), &state).event.is_none());
-        let answer = answer_event(ordered("b"), &state);
-        assert_eq!(listed(&answer)?, (vec!["b.rs".into(), "a.rs".into()], true));
-        Ok(())
-    }
-
-    fn select(state: &Mutex<BridgeState>, wanted: FilesWanted) {
-        lock(state).want_files(wanted);
-    }
-
-    #[test]
-    fn diffs_a_branch_or_pull_request_as_a_range() {
-        let state = state_reviewing();
-        let source = || lock(&state).source("head".into(), Some("start".into()));
-        let range = |first: &str| Source::CommitRange {
-            first: first.into(),
-            parent: Some("start".into()),
-            last: "head".into(),
-        };
-        assert_eq!(source(), range("base"));
-        select(&state, FilesWanted::Branch("topic".into()));
-        assert_eq!(source(), range("start"));
-        select(&state, FilesWanted::Commit("head".into()));
-        assert_eq!(
-            source(),
-            Source::CommitFile {
-                hash: "head".into(),
-                parent: Some("start".into()),
-            }
-        );
-    }
-
-    fn compared(files: Vec<File>) -> Event {
-        Event::BranchCompared {
-            branch: "topic".into(),
-            result: Ok(Some(BranchComparison {
-                comparison: MainComparison {
-                    main: "refs/heads/main".into(),
-                    merge_base: "start".into(),
-                    tip: "head".into(),
-                    ahead: 1,
-                    behind: 0,
-                },
-                changes: CommitChanges {
-                    parent: Some("start".into()),
-                    files,
-                    versions: BTreeMap::new(),
-                },
-                line_counts: BTreeMap::new(),
-            })),
-        }
-    }
-
-    fn fetched() -> Event {
-        Event::Review(ReviewEvent::ReviewCommitsFetched {
-            commits: review().commits,
-            fetched: Ok(FetchedCommits {
-                merge_base: "start".into(),
-                history: Vec::new(),
-            }),
-        })
-    }
-
-    #[test]
-    fn lists_a_branchs_files_after_a_pull_request_of_it_that_had_none_yet() -> Result<(), String> {
-        let state = state_reviewing();
-        answer_event(fetched(), &state);
-        select(&state, FilesWanted::Branch("topic".into()));
-        let answer = answer_event(compared(vec![file("a.rs")]), &state);
-        let Some(FfiEvent::BranchCompared {
-            comparison: Some(comparison),
-            ..
-        }) = answer.event
-        else {
-            return Err("not compared".into());
-        };
-        assert_eq!(comparison.files.file_count, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn shows_a_commits_line_counts_only_with_its_own_files() -> Result<(), String> {
-        let state = Mutex::new(BridgeState::new(Forges::none(), false));
-        select(&state, FilesWanted::Commit("head".into()));
-        let counts = BTreeMap::from([(
-            "a.rs".into(),
-            Some(LineCounts {
-                added: 1,
-                deleted: 0,
-            }),
-        )]);
-        answer_event(
-            Event::CommitLineCountsLoaded {
-                hash: "head".into(),
-                result: Ok(counts),
-            },
-            &state,
-        );
-        let has_counts = |event| match answer_event(event, &state).event {
-            Some(FfiEvent::CommitFilesLoaded { files }) => {
-                Ok(files.rows.iter().any(|row| row.line_counts.is_some()))
-            }
-            _ => Err("no files".to_owned()),
-        };
-        assert!(has_counts(Event::CommitFilesLoaded {
-            id: 0,
-            hash: "head".into(),
-            result: Ok(CommitChanges {
-                parent: Some("start".into()),
-                files: vec![file("a.rs")],
-                versions: BTreeMap::new(),
-            }),
-        })?);
-
-        select(&state, FilesWanted::PullRequest("PR".into()));
-        lock(&state).review = Some(review());
-        answer_event(fetched(), &state);
-        assert!(!has_counts(Event::Review(
-            ReviewEvent::ReviewFilesLoaded {
-                range: (Some("start".into()), "head".into()),
-                files: Ok(vec![file("a.rs")]),
-            }
-        ))?);
-        Ok(())
-    }
-
-    #[test]
-    fn loads_the_threads_again_when_a_comment_couldnt_be_deleted() {
-        let state = state_reviewing();
-        answer_event(crate::tests::refreshed("main", Vec::new()), &state);
-        let answer = answer_event(
-            Event::Review(ReviewEvent::CommentDeleted(Err("it is gone".into()))),
-            &state,
-        );
-        assert!(matches!(
-            answer.commands[..],
-            [
-                Command::Review(ReviewCommand::LoadReviewThreads(_)),
-                Command::Review(ReviewCommand::LoadReviews)
-            ]
-        ));
-    }
-
-    #[test]
-    fn drops_what_is_left_of_an_earlier_render_of_the_same_diff() {
-        let state = state_reviewing();
-        let shown = review_rendering();
-        let request = shown.diff.request.clone();
-        lock(&state).rendering = Some(Rendering {
-            id: 2,
-            diff: ShownDiff::new(request.clone(), None),
-        });
-        let rendered = |id| Event::Rendered {
-            slot: 0,
-            id,
-            request: request.clone(),
-            update: Ok(Update {
-                from: 0,
-                rows: vec!["row".into()],
-                images: Vec::new(),
-                done: true,
-            }),
-        };
-        assert!(answer_event(rendered(1), &state).event.is_none());
-        assert!(matches!(
-            answer_event(rendered(2), &state).event,
-            Some(FfiEvent::Rendered { update }) if update.id == 2 && update.rows.len() == 1
-        ));
-    }
 }

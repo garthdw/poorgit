@@ -25,7 +25,8 @@ flowchart TD
   extension["extensions/vscode (TypeScript)"] --> json["poorgit-json (JSON-RPC)"]
   ui --> core[poorgit-core]
   json --> core
-  ffi --> core
+  ffi --> bridge[poorgit-bridge]
+  bridge --> core
   core --> git[poorgit-git]
   core --> renderer[poorgit-renderer]
   core --> hosting[poorgit-hosting]
@@ -53,7 +54,8 @@ Everything poorgit does lives in library crates under `crates/`, each owning one
 | --- | --- |
 | `poorgit` | The binary: argument parsing and wiring the crates together. It is also [git's sequence editor](internals/rebase.md#poorgit-as-the-sequence-editor) in a rebase. No logic. |
 | `poorgit-ui` | The ratatui app: state, `update(Message) -> Vec<Effect>`, the view, and the tokio/crossterm run loop. |
-| `poorgit-ffi` | The bridge to the desktop app: the core's commands and events restated for UniFFI, and the state that turns them into rows to draw. It also builds the desktop app's sequence editor ([notes](internals/desktop-app.md)). |
+| `poorgit-bridge` | What a frontend that isn't written in Rust needs over the core: its own commands and events, as plain types, and the state that turns the core's events into rows to draw. It knows neither UniFFI nor JSON ([notes](internals/desktop-app.md#the-bridge)). |
+| `poorgit-ffi` | The bindings of `poorgit-bridge` for the desktop app: its types restated for UniFFI. It also builds the desktop app's sequence editor ([notes](internals/desktop-app.md)). |
 | `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state, refreshes and fetches it on timers, makes changes to it in the order they are sent, renders diffs, and reads and writes pull requests and reviews ([notes](internals/core.md)). |
 | `poorgit-git` | Repository access: gix reads, git CLI writes. |
 | `poorgit-diff` | What a row of a diff stands for (from records, or by parsing a unified diff), selecting its lines, hunks, change units and entities, and building the patches that stage them. |
@@ -73,10 +75,10 @@ Library crates name their root after the crate (`[lib] path = "src/poorgit_term.
 
 ### Dependencies between crates
 
-- The frontends are at the top: only `poorgit` depends on `poorgit-ui`, and only the Swift package uses `poorgit-ffi`.
+- The frontends are at the top: only `poorgit` depends on `poorgit-ui`, and only the Swift package uses `poorgit-ffi`. `poorgit-bridge` is below the frontends that aren't written in Rust, and never depends on UniFFI. `poorgit-json` is to use it too ([#220](https://github.com/garthdw/poorgit/issues/220)).
 - `poorgit-core` never depends on ratatui or crossterm. `apps/poorgit/tests/dependencies.rs` fails if any crate but `poorgit` and `poorgit-ui` is built from either.
 - `poorgit-core` depends on `poorgit-hosting` and `poorgit-agents` only with the [features](internals/core.md#capabilities-and-optional-features) that need them.
-- Frontends (`poorgit-ui`, `poorgit-ffi`, `poorgit-json`) keep explicit dependencies on leaf crates rather than importing them through `poorgit-core` re-exports.
+- Frontends (`poorgit-ui`, `poorgit-ffi`, `poorgit-json`) and `poorgit-bridge` keep explicit dependencies on leaf crates rather than importing them through `poorgit-core` re-exports.
 - Leaf crates stay ignorant of `Session`, `Command`, and `Event`.
 - `poorgit-platform` depends on no other poorgit crate, so that any of them can use it.
 - Start other programs with `poorgit_platform::command`, or `pty::command` for a pty, never `Command::new`. They leave out `GIT_DIR` and the other variables of a repository that git started poorgit for, such as from an alias or a hook.
@@ -105,7 +107,7 @@ Quitting waits for work on tokio's blocking threads, so that a commit or push is
 
 ## The desktop app
 
-`apps/mac` is a SwiftUI app for macOS. It draws rows that `poorgit-ffi` has made ready, and keeps no git rules of its own. [The desktop app](internals/desktop-app.md) says what crosses the bridge and what the app can't do yet.
+`apps/mac` is a SwiftUI app for macOS. It draws rows that `poorgit-bridge` has made ready, and keeps no git rules of its own. [The desktop app](internals/desktop-app.md) says what crosses the bridge and what the app can't do yet.
 
 ## Diffs in a virtual terminal
 
