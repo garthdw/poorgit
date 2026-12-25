@@ -661,14 +661,24 @@ mod tests {
                 .collect();
             repo.stage_files(&shown)?;
             assert_eq!(surroundings(&repo)?, before, "{place}");
-            let staged = git(repo.workdir(), &["ls-files", "dir/y"])?;
-            assert_eq!(staged.is_empty(), is_taken, "{place}");
+            let index = repo.repo.open_index()?;
+            let is_staged = index
+                .entries()
+                .iter()
+                .any(|entry| entry.path(&index) == b"dir/y".as_bstr());
+            assert_eq!(!is_staged, is_taken, "{place}");
             repo.unstage_files(&shown)?;
             assert_eq!(surroundings(&repo)?, before, "{place}");
-            assert_eq!(
-                git(repo.workdir(), &["diff", "--cached", "--name-only"])?,
-                ""
-            );
+            let index = repo.repo.open_index()?;
+            let head_tree = repo.repo.head_commit()?.tree()?;
+            let head_entry = head_tree.lookup_entry_by_path("dir/y")?;
+            let index_entry = index.entry_by_path(b"dir/y".as_bstr());
+            let matches_head = match (head_entry, index_entry) {
+                (Some(head), Some(idx)) => head.oid() == idx.id && idx.stage_raw() == 0,
+                (None, None) => true,
+                _ => false,
+            };
+            assert!(matches_head, "{place}");
         }
         Ok(())
     }
@@ -704,8 +714,11 @@ mod tests {
                 let resolves = resolution == Delete || !is_taken;
                 assert_eq!(resolved.is_ok(), resolves, "{name}: {resolved:?}");
                 assert_eq!(surroundings(&repo)?, before, "{name}");
-                let unmerged = git(repo.workdir(), &["ls-files", "-u", "dir/y"])?;
-                assert_eq!(unmerged.is_empty(), resolves, "{name}");
+                let index = repo.repo.open_index()?;
+                let has_unmerged = index.entries().iter().any(|entry| {
+                    entry.path(&index) == b"dir/y".as_bstr() && entry.stage_raw() != 0
+                });
+                assert_eq!(!has_unmerged, resolves, "{name}");
             }
             Ok(())
         })
