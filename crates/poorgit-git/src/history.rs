@@ -1026,7 +1026,11 @@ impl Repo {
         // takes far longer than the walks for branches close to their upstreams.
         let mut graph = commit_graph
             .as_ref()
-            .map(|commit_graph| self.repo.revision_graph(Some(commit_graph)));
+            .map(|commit_graph| {
+                self.repo
+                    .revision_graph_with_commit_graph(Some(commit_graph))
+            })
+            .transpose()?;
         let mut ahead_and_behind = |tip: ObjectId, upstream: ObjectId| -> Result<_> {
             let Some(graph) = &mut graph else {
                 return Ok((
