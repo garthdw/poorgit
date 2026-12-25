@@ -130,6 +130,9 @@ files 171 ms. The times below are from when each was fixed; [Results](#results) 
   a diff quadratic: 6,500 rows took 5.5 s. It builds only the rows new since the last read (68 ms).
 - Decoding took 141 ms of the 148 ms that reading all 40k commits did. `Repo` keeps what it has
   decoded when it is reopened. A refresh with every commit loaded took 164 ms, now 35 ms.
+- With `git.log.showWholeGraph`, two of the three `git rev-list` runs only told which commits
+  `HEAD` and the main branches don't have. gix walks what those have instead (43 ms, now 14 ms;
+  without a commit-graph, 555 ms, now 249 ms).
 - Each frame read what every row of the focused diff stands for, to name the select toggle, and a
   render read to its end drew a frame per update. The rows read are kept until the rendering
   changes, and the event loop handles every message waiting before it draws.

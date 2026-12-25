@@ -570,7 +570,7 @@ impl Repo {
             main_branches,
         )?;
         if options.from.is_some() {
-            let off_head = self.reachable(tip, head.as_slice())?;
+            let off_head = self.reachable([tip], head.as_slice())?;
             let off_head: HashSet<String> = off_head.iter().map(ToString::to_string).collect();
             for commit in &mut commits {
                 commit.off_head = off_head.contains(&commit.hash);
@@ -583,7 +583,7 @@ impl Repo {
     /// at most.
     pub fn commits_above(&self, refs: &Refs, from: &str, commit: &str) -> Result<usize> {
         let commit = ObjectId::from_hex(commit.as_bytes())?;
-        let above = self.reachable(refs.branch_or_commit(from)?, &[commit])?;
+        let above = self.reachable([refs.branch_or_commit(from)?], &[commit])?;
         Ok(above.len())
     }
 
@@ -643,7 +643,7 @@ impl Repo {
     ) -> Result<Vec<Commit>> {
         let mains = self.main_branch_tips(refs, main_branches);
         let unmerged = (!mains.is_empty())
-            .then(|| self.reachable(head, &mains))
+            .then(|| self.reachable([head], &mains))
             .transpose()?;
         let listed = match (options.order, options.filter) {
             (None, None) => (self.repo.rev_walk([head]))
@@ -681,19 +681,20 @@ impl Repo {
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
         let mains = self.main_branch_tips(refs, main_branches);
-        let without = |hidden: &[ObjectId]| -> Result<HashSet<ObjectId>> {
-            let mut args = vec!["--all".to_owned()];
-            args.extend(hidden.iter().map(|hidden| format!("^{hidden}")));
-            Ok(self.rev_list(&args, usize::MAX)?.into_iter().collect())
-        };
         let options = LogOptions {
             order: options.order.or(Some("--date-order")),
             ..options
         };
         let listed = self.list(vec!["--all".to_owned()], options, limit)?;
+        // Walking what `tips` have takes less than walking what every ref has and they don't.
+        let not_of = |tips: &[ObjectId]| -> Result<HashSet<ObjectId>> {
+            let theirs = self.reachable(tips.iter().copied(), &[])?;
+            let ids = listed.iter().map(|(id, _)| *id);
+            Ok(ids.filter(|id| !theirs.contains(id)).collect())
+        };
         let statuses = Statuses {
-            unmerged: (!mains.is_empty()).then(|| without(&mains)).transpose()?,
-            off_head: without(head.as_slice())?,
+            unmerged: (!mains.is_empty()).then(|| not_of(&mains)).transpose()?,
+            off_head: not_of(head.as_slice())?,
             unpushed: match head {
                 Some(head) => self.unpushed_to(head, upstream, mains)?,
                 None => HashSet::new(),
@@ -799,7 +800,7 @@ impl Repo {
             return Ok(HashSet::new());
         };
         let hidden: Vec<ObjectId> = std::iter::once(upstream).chain(mains).collect();
-        self.reachable(head, &hidden)
+        self.reachable([head], &hidden)
     }
 
     fn read_commits(
@@ -1087,8 +1088,8 @@ impl Repo {
         let mut ahead_and_behind = |tip: ObjectId, upstream: ObjectId| -> Result<_> {
             let Some(graph) = &mut graph else {
                 return Ok((
-                    self.reachable(tip, &[upstream])?.len(),
-                    self.reachable(upstream, &[tip])?.len(),
+                    self.reachable([tip], &[upstream])?.len(),
+                    self.reachable([upstream], &[tip])?.len(),
                 ));
             };
             let counts = self
@@ -1112,7 +1113,7 @@ impl Repo {
                     Some(&tracked) => {
                         let (ahead, behind) = match id {
                             Some(id) => ahead_and_behind(id, tracked)?,
-                            None => (0, self.reachable(tracked, &[])?.len()),
+                            None => (0, self.reachable([tracked], &[])?.len()),
                         };
                         UpstreamStatus::Tracking { ahead, behind }
                     }
@@ -1238,7 +1239,7 @@ impl Repo {
                 .and_then(|up| refs.get(&up).copied())])
             .flatten()
             .collect();
-        Ok(self.reachable(tip, &targets)?.is_empty())
+        Ok(self.reachable([tip], &targets)?.is_empty())
     }
 
     /// Whether `HEAD` can fast-forward to `branch`, a local or remote branch by short name, being
@@ -1246,7 +1247,7 @@ impl Repo {
     pub fn can_fast_forward_to(&self, branch: &str) -> Result<bool> {
         let (_, tip) = self.find_branch(branch)?;
         match self.head_id()? {
-            Some(head) => Ok(self.reachable(head, &[tip])?.is_empty()),
+            Some(head) => Ok(self.reachable([head], &[tip])?.is_empty()),
             None => Ok(true),
         }
     }
@@ -1415,10 +1416,14 @@ impl Repo {
             .collect()
     }
 
-    /// The commits `git rev-list tip ^hidden...` lists.
-    fn reachable(&self, tip: ObjectId, hidden: &[ObjectId]) -> Result<HashSet<ObjectId>> {
+    /// The commits `git rev-list tips... ^hidden...` lists.
+    fn reachable(
+        &self,
+        tips: impl IntoIterator<Item = ObjectId>,
+        hidden: &[ObjectId],
+    ) -> Result<HashSet<ObjectId>> {
         self.repo
-            .rev_walk([tip])
+            .rev_walk(tips)
             .with_hidden(hidden.iter().copied())
             .all()?
             .map(|info| Ok(info?.id))
@@ -1502,8 +1507,8 @@ impl Repo {
             return Ok(None);
         };
         Ok(Some(MainComparison {
-            ahead: self.reachable(tip, &[main_tip])?.len(),
-            behind: self.reachable(main_tip, &[tip])?.len(),
+            ahead: self.reachable([tip], &[main_tip])?.len(),
+            behind: self.reachable([main_tip], &[tip])?.len(),
             main,
             merge_base: merge_base.to_string(),
             tip: tip.to_string(),

@@ -4217,6 +4217,21 @@ mod tests {
         assert!(whole.contains(&"side 2 Pushed".to_owned()), "{whole:?}");
         assert_eq!(whole.last().map(String::as_str), Some("base Merged"));
 
+        // git also lists what only another worktree has checked out.
+        let elsewhere = tempfile::tempdir()?;
+        let elsewhere = elsewhere.path().join("elsewhere");
+        let added = elsewhere.to_str().context("a path that isn't UTF-8")?;
+        scratch.git(&["worktree", "add", "-q", "--detach", added])?;
+        crate::test_support::git(
+            &elsewhere,
+            &["commit", "-q", "--allow-empty", "-m", "detached"],
+        )?;
+        let whole = log(None, true, 300)?;
+        assert!(
+            whole.contains(&"detached Pushed off HEAD".to_owned()),
+            "{whole:?}"
+        );
+
         // One with no commits yet has none of its own.
         scratch.git(&["checkout", "-q", "--orphan", "unborn"])?;
         assert!(log(None, false, 300)?.is_empty());
