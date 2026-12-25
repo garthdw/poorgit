@@ -349,6 +349,7 @@ fn project_agent(agent: &Agent) -> FfiAgent {
 
 #[cfg(test)]
 mod tests {
+    use poorgit_core::{ReviewCommand, ReviewEvent};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
@@ -561,17 +562,19 @@ mod tests {
     fn lists_a_pull_requests_files_once_its_commits_are_fetched() -> Result<(), String> {
         let state = state_reviewing();
         let commits = review().commits;
-        let fetched = Event::ReviewCommitsFetched {
+        let fetched = Event::Review(ReviewEvent::ReviewCommitsFetched {
             commits: commits.clone(),
             fetched: Ok(FetchedCommits {
                 merge_base: "start".into(),
                 history: Vec::new(),
             }),
-        };
+        });
         assert!(matches!(
             &answer_event(fetched, &state).commands[..],
-            [Command::LoadReviewFiles { .. }, Command::OrderFiles { from: Some(from), to }]
-                if from == "start" && to == "head"
+            [
+                Command::Review(ReviewCommand::LoadReviewFiles { .. }),
+                Command::OrderFiles { from: Some(from), to }
+            ] if from == "start" && to == "head"
         ));
         let ordered = Event::FilesOrdered {
             from: Some("start".into()),
@@ -582,10 +585,10 @@ mod tests {
             answer_event(ordered, &state).event.is_none(),
             "none are listed yet"
         );
-        let loaded = Event::ReviewFilesLoaded {
+        let loaded = Event::Review(ReviewEvent::ReviewFilesLoaded {
             range: (Some("start".into()), commits.head.clone()),
             files: Ok(vec![file("a.rs"), file("b.rs")]),
-        };
+        });
         let Some(FfiEvent::CommitFilesLoaded { files }) = answer_event(loaded, &state).event else {
             return Err("no files".into());
         };
@@ -684,13 +687,13 @@ mod tests {
     }
 
     fn fetched() -> Event {
-        Event::ReviewCommitsFetched {
+        Event::Review(ReviewEvent::ReviewCommitsFetched {
             commits: review().commits,
             fetched: Ok(FetchedCommits {
                 merge_base: "start".into(),
                 history: Vec::new(),
             }),
-        }
+        })
     }
 
     #[test]
@@ -747,10 +750,12 @@ mod tests {
         select(&state, FilesWanted::PullRequest("PR".into()));
         lock(&state).review = Some(review());
         answer_event(fetched(), &state);
-        assert!(!has_counts(Event::ReviewFilesLoaded {
-            range: (Some("start".into()), "head".into()),
-            files: Ok(vec![file("a.rs")]),
-        })?);
+        assert!(!has_counts(Event::Review(
+            ReviewEvent::ReviewFilesLoaded {
+                range: (Some("start".into()), "head".into()),
+                files: Ok(vec![file("a.rs")]),
+            }
+        ))?);
         Ok(())
     }
 
@@ -758,10 +763,16 @@ mod tests {
     fn loads_the_threads_again_when_a_comment_couldnt_be_deleted() {
         let state = state_reviewing();
         answer_event(crate::tests::refreshed("main", Vec::new()), &state);
-        let answer = answer_event(Event::CommentDeleted(Err("it is gone".into())), &state);
+        let answer = answer_event(
+            Event::Review(ReviewEvent::CommentDeleted(Err("it is gone".into()))),
+            &state,
+        );
         assert!(matches!(
             answer.commands[..],
-            [Command::LoadReviewThreads(_), Command::LoadReviews]
+            [
+                Command::Review(ReviewCommand::LoadReviewThreads(_)),
+                Command::Review(ReviewCommand::LoadReviews)
+            ]
         ));
     }
 

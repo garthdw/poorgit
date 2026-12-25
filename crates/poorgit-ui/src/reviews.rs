@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 pub use poorgit_core::reviews::{Commits, Loaded, Mark, rows_of};
-use poorgit_core::{Command, DiffRange, FetchedCommits, Review};
+use poorgit_core::{Command, DiffRange, FetchedCommits, Review, ReviewCommand};
 use poorgit_filetree::{FileTree, Options};
 use poorgit_git::File;
 use poorgit_git::bstr::BString;
@@ -276,11 +276,11 @@ impl Reviews {
         let review = &mut self.known.get_mut(&self.list.selected()?.id)?.review;
         let fetch = if review.wants_commits() {
             let pull_request = &review.pull_request;
-            Command::FetchReviewCommits {
+            Command::Review(ReviewCommand::FetchReviewCommits {
                 commits: review.commits.clone(),
                 base_tip: (pull_request.conflicts == Some(true))
                     .then(|| pull_request.base_tip.clone()),
-            }
+            })
         } else {
             review.load_conflicts()?
         };
@@ -302,7 +302,9 @@ impl Reviews {
         }
         let pull_request = known.review.pull_request.clone();
         self.loading_threads = Some(self.asked);
-        Some(Command::LoadReviewThreads(Box::new(pull_request)))
+        Some(Command::Review(ReviewCommand::LoadReviewThreads(Box::new(
+            pull_request,
+        ))))
     }
 
     /// Takes the threads of pull request `id`. The last ones stay if they couldn't be loaded.

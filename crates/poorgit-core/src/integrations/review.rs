@@ -253,12 +253,12 @@ impl Review {
         let since = (self.since.as_mut()).filter(|it| matches!(it.start, Start::Unknown))?;
         since.start = Start::Finding;
         let since = since.head.clone();
-        Some(Command::FindReviewStart {
+        Some(Command::Review(crate::ReviewCommand::FindReviewStart {
             id: self.pull_request.id.clone(),
             commits: self.commits.clone(),
             merge_base,
             since,
-        })
+        }))
     }
 
     /// Takes where the changes `since` start, unless others are wanted by now. All of them are
@@ -334,7 +334,9 @@ impl Review {
             return None;
         }
         self.conflicts = ConflictsState::Pending(tips.clone());
-        Some(Command::LoadReviewConflicts(tips))
+        Some(Command::Review(crate::ReviewCommand::LoadReviewConflicts(
+            tips,
+        )))
     }
 
     /// Takes the files that conflict in merging `tips`, or none if they couldn't be found, unless
@@ -379,9 +381,9 @@ impl Review {
 
     /// Lists the files that the changes shown are to, once where those start is known.
     pub fn load_files(&self) -> Option<Command> {
-        Some(Command::LoadReviewFiles {
+        Some(Command::Review(crate::ReviewCommand::LoadReviewFiles {
             range: self.range()?,
-        })
+        }))
     }
 
     pub fn name(&self) -> String {
@@ -473,11 +475,11 @@ impl Review {
         self.marking += 1;
         // What is being loaded may be from before the mark.
         self.viewed_load.want_if_loading();
-        Ok(Command::MarkViewed {
+        Ok(Command::Review(crate::ReviewCommand::MarkViewed {
             pull_request: Box::new(self.pull_request.clone()),
             paths,
             viewed: is_viewed,
-        })
+        }))
     }
 
     /// Takes that a mark was sent, or couldn't be, so that what is so has to be loaded.
@@ -506,8 +508,8 @@ impl Review {
             return None;
         }
         self.viewed_load = ViewedLoad::Loading;
-        Some(Command::LoadViewedFiles(Box::new(
-            self.pull_request.clone(),
+        Some(Command::Review(crate::ReviewCommand::LoadViewedFiles(
+            Box::new(self.pull_request.clone()),
         )))
     }
 
@@ -622,10 +624,10 @@ impl Review {
     }
 
     fn change(&self, change: ReviewChange) -> Command {
-        Command::Review(Box::new(ReviewRequest {
+        Command::Review(crate::ReviewCommand::Submit(Box::new(ReviewRequest {
             pull_request: self.pull_request.clone(),
             change,
-        }))
+        })))
     }
 
     /// Comments on `rows` of `shown` in the pending review.
@@ -842,7 +844,9 @@ mod tests {
             base: "tip".into(),
             head: "head".into(),
         };
-        let load = Some(Command::LoadReviewConflicts(tips.clone()));
+        let load = Some(Command::Review(crate::ReviewCommand::LoadReviewConflicts(
+            tips.clone(),
+        )));
         assert_eq!(review.load_conflicts(), None, "its commits come first");
         fetch(&mut review);
         assert_eq!(review.load_conflicts(), load);
@@ -939,12 +943,12 @@ mod tests {
         assert_eq!(review.since_label(), " since 01234567");
         assert_eq!(review.find_start(), None, "its commits come first");
         fetch(&mut review);
-        let find = Command::FindReviewStart {
+        let find = Command::Review(crate::ReviewCommand::FindReviewStart {
             id: review.pull_request.id.clone(),
             commits: commits.clone(),
             merge_base: "start".into(),
             since: since.into(),
-        };
+        });
         assert_eq!(review.find_start(), Some(find));
         assert_eq!(review.find_start(), None, "asked already");
         assert!(review.awaits_changes());
@@ -1049,7 +1053,7 @@ mod tests {
         let mut review = review();
         fetch(&mut review);
         let command = review.comment(&review_rendering(), 6..=7, "Why?".into())?;
-        let Command::Review(request) = command else {
+        let Command::Review(crate::ReviewCommand::Submit(request)) = command else {
             return Err("not a review".into());
         };
         let lines = (
@@ -1088,7 +1092,7 @@ mod tests {
         assert_eq!(review.viewed(&files), Some(ViewedState::Viewed));
         assert!(matches!(
             review.marked(true),
-            Some(Command::LoadViewedFiles(_))
+            Some(Command::Review(crate::ReviewCommand::LoadViewedFiles(_)))
         ));
 
         review.viewed_loaded(Some(unviewed()));
@@ -1096,7 +1100,7 @@ mod tests {
         assert!(review.load_viewed().is_none(), "a mark is on its way");
         assert!(matches!(
             review.marked(true),
-            Some(Command::LoadViewedFiles(_))
+            Some(Command::Review(crate::ReviewCommand::LoadViewedFiles(_)))
         ));
         Ok(())
     }

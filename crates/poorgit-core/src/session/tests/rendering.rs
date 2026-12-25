@@ -462,10 +462,10 @@ async fn reports_capabilities_and_enforces_runtime_switches() -> Result<()> {
 
     #[cfg(feature = "reviews")]
     {
-        session.send(Command::LoadReviews);
+        session.send(Command::Review(crate::ReviewCommand::LoadReviews));
         assert!(matches!(
             next(&mut events).await?,
-            Event::ReviewsLoaded(Err(error)) if error.contains("disabled")
+            Event::Review(crate::ReviewEvent::ReviewsLoaded(Err(error))) if error.contains("disabled")
         ));
     }
     #[cfg(feature = "consumers")]
@@ -520,84 +520,88 @@ async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
         base: "main".into(),
         head: head(&dir)?,
     };
+    use crate::{ReviewCommand as Rc, ReviewEvent as Re};
     let commands = [
-        Command::LoadReviews,
-        Command::FetchReviewCommits {
+        Rc::LoadReviews,
+        Rc::FetchReviewCommits {
             commits: commits.clone(),
             base_tip: None,
         },
-        Command::LoadReviewConflicts(commits.clone()),
-        Command::LoadReviewThreads(pull_request.clone()),
-        Command::DeleteComment {
+        Rc::LoadReviewConflicts(commits.clone()),
+        Rc::LoadReviewThreads(pull_request.clone()),
+        Rc::DeleteComment {
             pull_request: pull_request.clone(),
             id: "C_1".into(),
         },
-        Command::LoadMerges(pull_request.clone()),
-        Command::LoadStackLink(pull_request.clone()),
-        Command::Review(Box::new(ReviewRequest {
+        Rc::LoadMerges(pull_request.clone()),
+        Rc::LoadStackLink(pull_request.clone()),
+        Rc::Submit(Box::new(ReviewRequest {
             pull_request: (*pull_request).clone(),
             change: poorgit_hosting::pull_request::ReviewChange::ChangeBase("main".into()),
         })),
-        Command::LoadReviewFiles {
+        Rc::LoadReviewFiles {
             range: (Some(commits.base.clone()), commits.head.clone()),
         },
-        Command::FindReviewStart {
+        Rc::FindReviewStart {
             id: pull_request.id.clone(),
             merge_base: commits.head.clone(),
             commits: commits.clone(),
             since: commits.head.clone(),
         },
-        Command::LoadViewedFiles(pull_request.clone()),
-        Command::LoadImage {
+        Rc::LoadViewedFiles(pull_request.clone()),
+        Rc::LoadImage {
             repo,
             url: "https://a.dev/cat".into(),
         },
-        Command::MarkViewed {
+        Rc::MarkViewed {
             pull_request,
             paths: vec!["file1".into()],
             viewed: true,
         },
     ];
     for command in commands {
+        let command = Command::Review(command);
         session.send(command.clone());
         let refusal = match next(&mut events).await? {
-            Event::ReviewsLoaded(Err(error))
-            | Event::CommentDeleted(Err(error))
-            | Event::ReviewCommitsFetched {
-                fetched: Err(error),
-                ..
-            }
-            | Event::ReviewConflictsLoaded {
-                files: Err(error), ..
-            }
-            | Event::ReviewThreadsLoaded {
-                threads: Err(error),
-                ..
-            }
-            | Event::MergesLoaded {
-                merges: Err(error), ..
-            }
-            | Event::StackLinkLoaded {
-                link: Err(error), ..
-            }
-            | Event::Reviewed {
-                result: Err(error), ..
-            }
-            | Event::ReviewFilesLoaded {
-                files: Err(error), ..
-            }
-            | Event::ReviewStartFound {
-                start: Err(error), ..
-            }
-            | Event::ViewedFilesLoaded {
-                viewed: Err(error), ..
-            }
-            | Event::ImageLoaded {
-                image: Err(error), ..
-            }
-            | Event::MarkedViewed {
-                result: Err(error), ..
-            } => error,
+            Event::Review(
+                Re::ReviewsLoaded(Err(error))
+                | Re::CommentDeleted(Err(error))
+                | Re::ReviewCommitsFetched {
+                    fetched: Err(error),
+                    ..
+                }
+                | Re::ReviewConflictsLoaded {
+                    files: Err(error), ..
+                }
+                | Re::ReviewThreadsLoaded {
+                    threads: Err(error),
+                    ..
+                }
+                | Re::MergesLoaded {
+                    merges: Err(error), ..
+                }
+                | Re::StackLinkLoaded {
+                    link: Err(error), ..
+                }
+                | Re::Reviewed {
+                    result: Err(error), ..
+                }
+                | Re::ReviewFilesLoaded {
+                    files: Err(error), ..
+                }
+                | Re::ReviewStartFound {
+                    start: Err(error), ..
+                }
+                | Re::ViewedFilesLoaded {
+                    viewed: Err(error), ..
+                }
+                | Re::ImageLoaded {
+                    image: Err(error), ..
+                }
+                | Re::MarkedViewed {
+                    result: Err(error), ..
+                },
+            ) => error,
             event => anyhow::bail!("{event:?} answers {command:?}"),
         };
         assert_eq!(refusal, "Reviews are disabled", "{command:?}");

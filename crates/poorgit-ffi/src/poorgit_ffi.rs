@@ -15,8 +15,8 @@ use poorgit_agents::{Agent, Agents, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
     AgentCommand, AgentEvent, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest,
-    DiffSettings, Event, FetchTimes, FetchedCommits, Review, Session, Settings, ShownDiff,
-    Snapshot, Source, WantedOrder, WorkingTreeFiles, todo_count, wording,
+    DiffSettings, Event, FetchTimes, FetchedCommits, Review, ReviewCommand, ReviewEvent, Session,
+    Settings, ShownDiff, Snapshot, Source, WantedOrder, WorkingTreeFiles, todo_count, wording,
 };
 use poorgit_filetree::{FileTree, Options as TreeOptions, StatusFilter};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -760,11 +760,11 @@ impl BridgeState {
         }
         let review = self.open_review()?;
         let load = [
-            Command::FetchReviewCommits {
+            Command::Review(ReviewCommand::FetchReviewCommits {
                 commits: review.commits.clone(),
                 base_tip: None,
-            },
-            Command::LoadReviewThreads(Box::new(pull_request)),
+            }),
+            Command::Review(ReviewCommand::LoadReviewThreads(Box::new(pull_request))),
         ];
         Ok(load.into_iter().chain(review.load_viewed()).collect())
     }
@@ -780,8 +780,10 @@ impl BridgeState {
         // The list says how many comments are pending.
         let commands = match &self.review {
             Some(review) if may_have_changed => vec![
-                Command::LoadReviewThreads(Box::new(review.pull_request.clone())),
-                Command::LoadReviews,
+                Command::Review(ReviewCommand::LoadReviewThreads(Box::new(
+                    review.pull_request.clone(),
+                ))),
+                Command::Review(ReviewCommand::LoadReviews),
             ],
             _ => Vec::new(),
         };
@@ -1192,7 +1194,9 @@ impl CoreSession {
             FfiCommand::LayOutCommitFiles { layout } => self.lay_out_commit_files(layout),
             FfiCommand::ToggleDirectory { path } => self.toggle_directory(path),
             FfiCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
-            FfiCommand::LoadPullRequests => self.session.send(Command::LoadReviews),
+            FfiCommand::LoadPullRequests => self
+                .session
+                .send(Command::Review(ReviewCommand::LoadReviews)),
             FfiCommand::SetBaseRemote { name } => self
                 .session
                 .send(Command::Change(Change::SetGithubBaseRemote(name))),
@@ -1227,10 +1231,11 @@ impl CoreSession {
             }
             FfiCommand::DeleteReviewComment { id } => {
                 let pull_request = lock(&self.state).open_review()?.pull_request.clone();
-                self.session.send(Command::DeleteComment {
-                    pull_request: Box::new(pull_request),
-                    id,
-                });
+                self.session
+                    .send(Command::Review(ReviewCommand::DeleteComment {
+                        pull_request: Box::new(pull_request),
+                        id,
+                    }));
             }
             FfiCommand::SubmitReview { verdict, summary } => {
                 let submit = lock(&self.state).open_review()?.submit(verdict, summary);
@@ -1501,7 +1506,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         // There is nothing to ask the user with, and git waits for an answer. It fails without.
         Event::CredentialRequested(_) => Command::AnswerCredential(String::new()).into(),
         Event::TerminalRequested(_) => Command::TerminalFinished(Err(NO_TERMINAL.into())).into(),
-        Event::ReviewsLoaded(loaded) => match loaded {
+        Event::Review(ReviewEvent::ReviewsLoaded(loaded)) => match loaded {
             Ok(Fetched::Found(loaded)) => {
                 let pull_requests = project_pull_requests(&loaded);
                 guard.pull_requests = loaded.pull_requests;
@@ -1523,8 +1528,8 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 problem: Some(error),
             }),
         },
-        Event::GithubBaseRemoteSet(Ok(())) => Command::LoadReviews.into(),
-        Event::ReviewCommitsFetched { commits, fetched } => {
+        Event::GithubBaseRemoteSet(Ok(())) => Command::Review(ReviewCommand::LoadReviews).into(),
+        Event::Review(ReviewEvent::ReviewCommitsFetched { commits, fetched }) => {
             let Some(review) = &mut guard.review else {
                 return Answer::default();
             };
@@ -1558,7 +1563,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 Err(error) => failed(error),
             }
         }
-        Event::ReviewFilesLoaded { range, files } => {
+        Event::Review(ReviewEvent::ReviewFilesLoaded { range, files }) => {
             let state = &mut *guard;
             let review = (state.review.as_mut()).filter(|it| it.range().as_ref() == Some(&range));
             let (Some(review), Some(commit_files)) = (review, &mut state.commit_files) else {
@@ -1640,7 +1645,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             commands: Vec::new(),
         },
         Event::UncommittedFilesOrdered(paths) => guard.tree_ordered(paths),
-        Event::ReviewThreadsLoaded { id, threads } => {
+        Event::Review(ReviewEvent::ReviewThreadsLoaded { id, threads }) => {
             let state = &mut *guard;
             let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
             let Some(review) = review else {
@@ -1661,7 +1666,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 Err(error) => failed(error),
             }
         }
-        Event::ViewedFilesLoaded { id, viewed } => {
+        Event::Review(ReviewEvent::ViewedFilesLoaded { id, viewed }) => {
             let state = &mut *guard;
             let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
             let Some(review) = review else {
@@ -1689,7 +1694,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 },
             }
         }
-        Event::MarkedViewed { id, result } => {
+        Event::Review(ReviewEvent::MarkedViewed { id, result }) => {
             let review = guard.review.as_mut().filter(|it| it.pull_request.id == id);
             let reload = review.and_then(|review| review.marked(result.is_ok()));
             Answer {
@@ -1698,8 +1703,10 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             }
         }
         // It may be gone already, or submitted.
-        Event::CommentDeleted(result) => guard.review_changed(result.err(), true),
-        Event::Reviewed { result, .. } => {
+        Event::Review(ReviewEvent::CommentDeleted(result)) => {
+            guard.review_changed(result.err(), true)
+        }
+        Event::Review(ReviewEvent::Reviewed { result, .. }) => {
             let has_changed = result.is_ok();
             guard.review_changed(result.err(), has_changed)
         }

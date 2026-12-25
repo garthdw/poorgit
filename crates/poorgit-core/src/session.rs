@@ -320,155 +320,7 @@ impl Session {
             }),
             Command::AnswerCredential(credential) => answer(&self.credential_answer, credential),
             #[cfg(feature = "reviews")]
-            Command::LoadReviews => self.shared.spawn_detached(|shared| {
-                let loaded = (shared.reviews()).and_then(|reviews| {
-                    let show = |cached| (shared.on_event)(Event::ReviewsCached(cached));
-                    reviews.load(&shared.repo, &shared.head_repo, shared.workdir(), show)
-                });
-                Event::ReviewsLoaded(loaded.map_err(error_text))
-            }),
-            #[cfg(feature = "reviews")]
-            Command::FetchReviewCommits { commits, base_tip } => {
-                self.shared.spawn_detached(move |shared| {
-                    let reviews::Commits { remote, base, head } = &commits;
-                    let fetched = shared.reviews().and_then(|_| {
-                        let merge_base = (shared.commands).fetch_merge_base(
-                            remote,
-                            base,
-                            head,
-                            base_tip.as_deref(),
-                            |credential| shared.ask_for_credential(credential),
-                        )?;
-                        let history = shared.commands.commits_since(&merge_base, head)?;
-                        Ok(FetchedCommits {
-                            merge_base,
-                            history,
-                        })
-                    });
-                    Event::ReviewCommitsFetched {
-                        commits,
-                        fetched: fetched.map_err(error_text),
-                    }
-                });
-            }
-            #[cfg(feature = "reviews")]
-            Command::LoadReviewConflicts(tips) => self.shared.spawn_detached(move |shared| {
-                let reviews::Commits { remote, base, head } = &tips;
-                let files = shared.reviews().and_then(|_| {
-                    (shared.commands).fetch_conflicts(remote, base, head, |credential| {
-                        shared.ask_for_credential(credential)
-                    })
-                });
-                Event::ReviewConflictsLoaded {
-                    tips,
-                    files: files.map_err(error_text),
-                }
-            }),
-            #[cfg(feature = "reviews")]
-            Command::LoadReviewThreads(pull_request) => {
-                self.shared.spawn_detached(move |shared| {
-                    let threads = (shared.reviews())
-                        .and_then(|reviews| reviews.threads(&pull_request))
-                        .map_err(error_text);
-                    let id = pull_request.id;
-                    Event::ReviewThreadsLoaded { id, threads }
-                });
-            }
-            #[cfg(feature = "reviews")]
-            Command::DeleteComment { pull_request, id } => self.shared.spawn(move |shared| {
-                let result = (shared.reviews())
-                    .and_then(|reviews| reviews.delete_comment(&pull_request, &id))
-                    .map_err(error_text);
-                Event::CommentDeleted(result)
-            }),
-            #[cfg(feature = "reviews")]
-            Command::LoadMerges(pull_request) => self.shared.spawn_detached(move |shared| {
-                let merges = (shared.reviews())
-                    .and_then(|reviews| reviews.merges(&pull_request))
-                    .map_err(error_text);
-                Event::MergesLoaded {
-                    pull_request,
-                    merges,
-                }
-            }),
-            #[cfg(feature = "reviews")]
-            Command::LoadStackLink(pull_request) => self.shared.spawn_detached(move |shared| {
-                let link = (shared.reviews())
-                    .and_then(|reviews| reviews.stack_link(&pull_request))
-                    .map_err(error_text);
-                Event::StackLinkLoaded { pull_request, link }
-            }),
-            #[cfg(feature = "reviews")]
-            Command::Review(request) => self.shared.spawn(move |shared| {
-                let result = (shared.reviews())
-                    .and_then(|reviews| reviews.review(&request))
-                    .map_err(error_text);
-                Event::Reviewed { request, result }
-            }),
-            #[cfg(feature = "reviews")]
-            Command::LoadReviewFiles { range } => self.shared.run(move |shared, repo| {
-                let threshold = shared.git().rename_similarity_threshold;
-                let (from, to) = &range;
-                let files = (shared.reviews())
-                    .and_then(|_| repo.changes_between(from.as_deref(), to, threshold))
-                    .and_then(|changes| repo.mark_generated(to, changes))
-                    .map(|changes| changes.files)
-                    .map_err(error_text);
-                Event::ReviewFilesLoaded { range, files }
-            }),
-            #[cfg(feature = "reviews")]
-            Command::FindReviewStart {
-                id,
-                commits,
-                merge_base,
-                since,
-            } => self.shared.spawn_detached(move |shared| {
-                let find = || {
-                    shared.reviews()?;
-                    (shared.commands).fetch_since(&commits.remote, &since, |credential| {
-                        shared.ask_for_credential(credential)
-                    })?;
-                    let repo = lock(&shared.head_repo).clone();
-                    repo.diff_start(&commits.base, &merge_base, &since)
-                };
-                Event::ReviewStartFound {
-                    start: find().map_err(error_text),
-                    id,
-                    commits,
-                    since,
-                }
-            }),
-            #[cfg(feature = "reviews")]
-            Command::LoadViewedFiles(pull_request) => {
-                self.shared.spawn_detached(move |shared| {
-                    let viewed = (shared.reviews())
-                        .and_then(|reviews| reviews.viewed_files(&pull_request))
-                        .map_err(error_text);
-                    let id = pull_request.id;
-                    Event::ViewedFilesLoaded { id, viewed }
-                });
-            }
-            #[cfg(feature = "reviews")]
-            Command::LoadImage { repo, url } => {
-                self.shared.spawn_detached(move |shared| {
-                    let image = (shared.reviews())
-                        .and_then(|reviews| reviews.image(&repo, &url))
-                        .map_err(error_text);
-                    Event::ImageLoaded { url, image }
-                });
-            }
-            #[cfg(feature = "reviews")]
-            Command::MarkViewed {
-                pull_request,
-                paths,
-                viewed,
-            } => self.shared.spawn(move |shared| {
-                let result = (shared.reviews())
-                    .and_then(|reviews| reviews.mark_viewed(&pull_request, &paths, viewed))
-                    .map_err(error_text);
-                let id = pull_request.id;
-                Event::MarkedViewed { id, result }
-            }),
+            Command::Review(command) => self.send_review(command),
             Command::SetDiffSettings(DiffSettings {
                 context,
                 ignore_whitespace,
@@ -658,6 +510,150 @@ impl Session {
         checked
             .map_err(|refusal| (self.shared.on_event)(refusal))
             .ok()
+    }
+
+    #[cfg(feature = "reviews")]
+    fn send_review(&self, command: crate::ReviewCommand) {
+        use crate::{ReviewCommand as Rc, ReviewEvent as Re};
+        match command {
+            Rc::LoadReviews => self.shared.spawn_detached(|shared| {
+                let loaded = (shared.reviews()).and_then(|reviews| {
+                    let show = |cached| (shared.on_event)(Event::Review(Re::ReviewsCached(cached)));
+                    reviews.load(&shared.repo, &shared.head_repo, shared.workdir(), show)
+                });
+                Event::Review(Re::ReviewsLoaded(loaded.map_err(error_text)))
+            }),
+            Rc::FetchReviewCommits { commits, base_tip } => {
+                self.shared.spawn_detached(move |shared| {
+                    let reviews::Commits { remote, base, head } = &commits;
+                    let fetched = shared.reviews().and_then(|_| {
+                        let merge_base = (shared.commands).fetch_merge_base(
+                            remote,
+                            base,
+                            head,
+                            base_tip.as_deref(),
+                            |credential| shared.ask_for_credential(credential),
+                        )?;
+                        let history = shared.commands.commits_since(&merge_base, head)?;
+                        Ok(FetchedCommits {
+                            merge_base,
+                            history,
+                        })
+                    });
+                    Event::Review(Re::ReviewCommitsFetched {
+                        commits,
+                        fetched: fetched.map_err(error_text),
+                    })
+                });
+            }
+            Rc::LoadReviewConflicts(tips) => self.shared.spawn_detached(move |shared| {
+                let reviews::Commits { remote, base, head } = &tips;
+                let files = shared.reviews().and_then(|_| {
+                    (shared.commands).fetch_conflicts(remote, base, head, |credential| {
+                        shared.ask_for_credential(credential)
+                    })
+                });
+                Event::Review(Re::ReviewConflictsLoaded {
+                    tips,
+                    files: files.map_err(error_text),
+                })
+            }),
+            Rc::LoadReviewThreads(pull_request) => {
+                self.shared.spawn_detached(move |shared| {
+                    let threads = (shared.reviews())
+                        .and_then(|reviews| reviews.threads(&pull_request))
+                        .map_err(error_text);
+                    let id = pull_request.id;
+                    Event::Review(Re::ReviewThreadsLoaded { id, threads })
+                });
+            }
+            Rc::DeleteComment { pull_request, id } => self.shared.spawn(move |shared| {
+                let result = (shared.reviews())
+                    .and_then(|reviews| reviews.delete_comment(&pull_request, &id))
+                    .map_err(error_text);
+                Event::Review(Re::CommentDeleted(result))
+            }),
+            Rc::LoadMerges(pull_request) => self.shared.spawn_detached(move |shared| {
+                let merges = (shared.reviews())
+                    .and_then(|reviews| reviews.merges(&pull_request))
+                    .map_err(error_text);
+                Event::Review(Re::MergesLoaded {
+                    pull_request,
+                    merges,
+                })
+            }),
+            Rc::LoadStackLink(pull_request) => self.shared.spawn_detached(move |shared| {
+                let link = (shared.reviews())
+                    .and_then(|reviews| reviews.stack_link(&pull_request))
+                    .map_err(error_text);
+                Event::Review(Re::StackLinkLoaded { pull_request, link })
+            }),
+            Rc::Submit(request) => self.shared.spawn(move |shared| {
+                let result = (shared.reviews())
+                    .and_then(|reviews| reviews.review(&request))
+                    .map_err(error_text);
+                Event::Review(Re::Reviewed { request, result })
+            }),
+            Rc::LoadReviewFiles { range } => self.shared.run(move |shared, repo| {
+                let threshold = shared.git().rename_similarity_threshold;
+                let (from, to) = &range;
+                let files = (shared.reviews())
+                    .and_then(|_| repo.changes_between(from.as_deref(), to, threshold))
+                    .and_then(|changes| repo.mark_generated(to, changes))
+                    .map(|changes| changes.files)
+                    .map_err(error_text);
+                Event::Review(Re::ReviewFilesLoaded { range, files })
+            }),
+            Rc::FindReviewStart {
+                id,
+                commits,
+                merge_base,
+                since,
+            } => self.shared.spawn_detached(move |shared| {
+                let find = || {
+                    shared.reviews()?;
+                    (shared.commands).fetch_since(&commits.remote, &since, |credential| {
+                        shared.ask_for_credential(credential)
+                    })?;
+                    let repo = lock(&shared.head_repo).clone();
+                    repo.diff_start(&commits.base, &merge_base, &since)
+                };
+                Event::Review(Re::ReviewStartFound {
+                    start: find().map_err(error_text),
+                    id,
+                    commits,
+                    since,
+                })
+            }),
+            Rc::LoadViewedFiles(pull_request) => {
+                self.shared.spawn_detached(move |shared| {
+                    let viewed = (shared.reviews())
+                        .and_then(|reviews| reviews.viewed_files(&pull_request))
+                        .map_err(error_text);
+                    let id = pull_request.id;
+                    Event::Review(Re::ViewedFilesLoaded { id, viewed })
+                });
+            }
+            Rc::LoadImage { repo, url } => {
+                self.shared.spawn_detached(move |shared| {
+                    let image = (shared.reviews())
+                        .and_then(|reviews| reviews.image(&repo, &url))
+                        .map_err(error_text);
+                    Event::Review(Re::ImageLoaded { url, image })
+                });
+            }
+            Rc::MarkViewed {
+                pull_request,
+                paths,
+                viewed,
+            } => self.shared.spawn(move |shared| {
+                let result = (shared.reviews())
+                    .and_then(|reviews| reviews.mark_viewed(&pull_request, &paths, viewed))
+                    .map_err(error_text);
+                let id = pull_request.id;
+                Event::Review(Re::MarkedViewed { id, result })
+            }),
+        }
     }
 }
 

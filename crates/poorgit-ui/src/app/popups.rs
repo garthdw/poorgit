@@ -4,8 +4,8 @@ use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
     AgentCommand, AmendContent, BisectOp, BranchOp, Change, Checkout, Command, CommitOp,
-    CommitPlacement, DiscardOp, PatchOp, RebaseOp, RemoteOp, SentChange, StashOp, SubmoduleOp,
-    SyncOp, TagOp, UndoDirection, wording,
+    CommitPlacement, DiscardOp, PatchOp, RebaseOp, RemoteOp, ReviewCommand, SentChange, StashOp,
+    SubmoduleOp, SyncOp, TagOp, UndoDirection, wording,
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
@@ -620,7 +620,9 @@ impl App {
             }
             Confirmed::DeleteComment { pull_request, id } => {
                 self.statuses.start(DELETING);
-                vec![Effect::Core(Command::DeleteComment { pull_request, id })]
+                vec![Effect::Core(Command::Review(
+                    ReviewCommand::DeleteComment { pull_request, id },
+                ))]
             }
             Confirmed::SendReview(request) => self.send_review(*request),
             Confirmed::ReplaceMessage(message) => {

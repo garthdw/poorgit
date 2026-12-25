@@ -2949,7 +2949,9 @@ mod tests {
             load_reviews(&mut app, &[7, 6, 5]),
             [
                 fetch_review_commits(7),
-                Effect::Core(Command::LoadReviewThreads(Box::new(reviewable(&app, 7))))
+                Effect::Core(Command::Review(
+                    poorgit_core::ReviewCommand::LoadReviewThreads(Box::new(reviewable(&app, 7)),)
+                ))
             ]
         );
         assert_eq!(shown_status(&app), None);

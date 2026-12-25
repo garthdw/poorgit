@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use poorgit_core::{Changes, Command, DiffRange, Review, Source};
+use poorgit_core::{Changes, Command, DiffRange, Review, ReviewCommand, Source};
 use poorgit_diff::selection::{self, Selection};
 use poorgit_filetree::Node;
 use poorgit_git::bstr::BString;
@@ -63,7 +63,7 @@ impl App {
         let mut effects = Vec::new();
         if self.reviews.start_loading() {
             self.statuses.start(LOADING_REVIEWS);
-            effects.push(Effect::Core(Command::LoadReviews));
+            effects.push(Effect::Core(Command::Review(ReviewCommand::LoadReviews)));
         }
         effects.extend(self.load_review_threads());
         effects.extend(self.load_review_files());
@@ -73,7 +73,7 @@ impl App {
     /// Loads the open pull requests again without saying so, as the user didn't ask for it.
     pub(super) fn recheck_reviews(&mut self) -> Vec<Effect> {
         if self.reviews.start_listing() {
-            vec![Effect::Core(Command::LoadReviews)]
+            vec![Effect::Core(Command::Review(ReviewCommand::LoadReviews))]
         } else {
             vec![]
         }
@@ -623,7 +623,9 @@ impl App {
             return vec![];
         };
         self.statuses.start(LOADING_MERGES);
-        vec![Effect::Core(Command::LoadMerges(Box::new(selected)))]
+        vec![Effect::Core(Command::Review(ReviewCommand::LoadMerges(
+            Box::new(selected),
+        )))]
     }
 
     /// Asks which of `merges` to merge `pull_request` by, if there are several, or whether to have
@@ -751,7 +753,9 @@ impl App {
             return vec![];
         };
         self.statuses.start(LOADING_STACK_LINK);
-        vec![Effect::Core(Command::LoadStackLink(Box::new(selected)))]
+        vec![Effect::Core(Command::Review(ReviewCommand::LoadStackLink(
+            Box::new(selected),
+        )))]
     }
 
     /// Asks whether to put `pull_request` in a stack as `link` says.
@@ -907,7 +911,9 @@ impl App {
 
     pub(super) fn send_review(&mut self, request: ReviewRequest) -> Vec<Effect> {
         self.statuses.start(SENDING);
-        vec![Effect::Core(Command::Review(Box::new(request)))]
+        vec![Effect::Core(Command::Review(ReviewCommand::Submit(
+            Box::new(request),
+        )))]
     }
 
     /// Renders the selected pull request's diff in the main pane, as GitHub shows it, once its
@@ -1205,6 +1211,7 @@ fn merge_prompt(pull_request: &Reviewable, merge: &Merge) -> String {
 
 #[cfg(test)]
 mod tests {
+    use poorgit_core::ReviewEvent;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1249,7 +1256,7 @@ mod tests {
             &effects[..],
             [
                 Effect::Core(Command::RefreshAll),
-                Effect::Core(Command::LoadReviews)
+                Effect::Core(Command::Review(ReviewCommand::LoadReviews))
             ]
         ));
         assert_eq!(
@@ -1260,7 +1267,7 @@ mod tests {
         assert!(
             matches!(
                 &load_reviews(&mut app, &[7, 6])[..],
-                [Effect::Core(Command::LoadReviews), Effect::Core(Command::FetchReviewCommits { commits, .. })]
+                [Effect::Core(Command::Review(ReviewCommand::LoadReviews)), Effect::Core(Command::Review(ReviewCommand::FetchReviewCommits { commits, .. }))]
                     if *commits == review_commits(7)
             ),
             "they are loaded again, for the second time asked"
@@ -1277,9 +1284,9 @@ mod tests {
             selected.map(|it| it.summary.number)
         };
         assert_eq!(selected(&app), Some(6));
-        app.update(Message::Core(Event::ReviewsLoaded(
+        app.update(Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(
             Err("no network".into()),
-        )));
+        ))));
         assert_eq!(app.notice.as_deref(), Some("no network"));
         assert_eq!(selected(&app), Some(6), "the last ones loaded stay");
     }
@@ -1291,12 +1298,16 @@ mod tests {
             remote: "upstream".into(),
             pull_requests: vec![reviewable(&app, 7), reviewable(&app, 6)],
         };
-        let effects = app.update(Message::Core(Event::ReviewsCached(cached)));
+        let effects = app.update(Message::Core(Event::Review(ReviewEvent::ReviewsCached(
+            cached,
+        ))));
         assert_eq!(
             effects,
             [
                 fetch_review_commits(7),
-                Effect::Core(Command::LoadReviewThreads(Box::new(reviewable(&app, 7))))
+                Effect::Core(Command::Review(ReviewCommand::LoadReviewThreads(Box::new(
+                    reviewable(&app, 7)
+                ))))
             ]
         );
         assert!(!app.reviews.awaits_list());
@@ -1323,20 +1334,26 @@ mod tests {
             base: "tip".into(),
             ..review_commits(number)
         };
-        let load = |number| Effect::Core(Command::LoadReviewConflicts(tips(number)));
+        let load = |number| {
+            Effect::Core(Command::Review(ReviewCommand::LoadReviewConflicts(tips(
+                number,
+            ))))
+        };
         let effects = review_commits_fetched(&mut app, 7, Ok("start"));
         assert!(effects.contains(&load(7)), "{effects:?}");
 
-        let fetch = Effect::Core(Command::FetchReviewCommits {
+        let fetch = Effect::Core(Command::Review(ReviewCommand::FetchReviewCommits {
             commits: review_commits(6),
             base_tip: Some("tip".into()),
-        });
+        }));
         let effects = key(&mut app, "j");
         assert!(!effects.contains(&fetch), "one at a time: {effects:?}");
-        let effects = app.update(Message::Core(Event::ReviewConflictsLoaded {
-            tips: tips(7),
-            files: Err("offline".into()),
-        }));
+        let effects = app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewConflictsLoaded {
+                tips: tips(7),
+                files: Err("offline".into()),
+            },
+        )));
         assert_eq!(effects, [fetch]);
         assert_eq!(app.notice.as_deref(), Some("offline"));
     }
@@ -1353,7 +1370,10 @@ mod tests {
             let effects = reviews_loaded(&mut app, vec![unknown.clone()]);
             assert!(effects.contains(&Effect::WaitForService), "{effects:?}");
             let effects = app.update(Message::RecheckReviews);
-            assert!(matches!(&effects[..], [Effect::Core(Command::LoadReviews)]));
+            assert!(matches!(
+                &effects[..],
+                [Effect::Core(Command::Review(ReviewCommand::LoadReviews))]
+            ));
             assert_eq!(shown_status(&app), None, "nobody asked for it");
             assert_eq!(app.update(Message::RecheckReviews), [], "it is loading");
         }
@@ -1371,18 +1391,20 @@ mod tests {
     #[test]
     fn asks_which_remote_to_list_the_pull_requests_of() {
         let mut app = app_loading_reviews();
-        app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::NoRemotes))));
+        app.update(Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(
+            Ok(Fetched::NoRemotes),
+        ))));
         assert_eq!(
             app.notice.as_deref(),
             Some("No remote is on GitHub with gh logged in to its host")
         );
         assert_eq!(
             key(&mut app, "R").pop(),
-            Some(Effect::Core(Command::LoadReviews))
+            Some(Effect::Core(Command::Review(ReviewCommand::LoadReviews)))
         );
-        app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::AskBase(
-            hosted_remotes(&app),
-        )))));
+        app.update(Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(
+            Ok(Fetched::AskBase(hosted_remotes(&app))),
+        ))));
         assert!(matches!(
             app.popups.shown(),
             Some(Popup::Menu(menu)) if menu.title == "Select base repository for pull requests"
@@ -1390,7 +1412,7 @@ mod tests {
         key(&mut app, "<enter>");
         assert!(matches!(
             &app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(()))))[..],
-            [Effect::Core(Command::LoadReviews)]
+            [Effect::Core(Command::Review(ReviewCommand::LoadReviews))]
         ));
     }
 
@@ -1428,10 +1450,10 @@ mod tests {
     }
 
     fn marked_viewed(app: &mut App, result: Result<(), String>) -> Vec<Effect> {
-        app.update(Message::Core(Event::MarkedViewed {
+        app.update(Message::Core(Event::Review(ReviewEvent::MarkedViewed {
             id: "PR_7".into(),
             result,
-        }))
+        })))
     }
 
     fn assert_all_viewed(app: &App) {
@@ -1513,7 +1535,9 @@ mod tests {
         assert_eq!(selected_review_path(&app), "src/a.rs");
         assert_eq!(viewed_count(&app), Some((1, 4)));
         let refused = "#7 has new commits. Refresh to see them";
-        let load = Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7))));
+        let load = Effect::Core(Command::Review(ReviewCommand::LoadViewedFiles(Box::new(
+            reviewable(&app, 7),
+        ))));
         assert!(marked_viewed(&mut app, Err(refused.into())).contains(&load));
         assert!(app.popups.shown().is_some());
         viewed_loaded(&mut app, &UNVIEWED);
@@ -1576,7 +1600,9 @@ mod tests {
     #[test]
     fn keeps_a_mark_made_while_the_viewed_files_are_loading() {
         let mut app = app_with_review_files(&UNVIEWED);
-        let load = Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7))));
+        let load = Effect::Core(Command::Review(ReviewCommand::LoadViewedFiles(Box::new(
+            reviewable(&app, 7),
+        ))));
         assert!(key(&mut app, "R").contains(&load));
         key(&mut app, "<space>");
         assert_eq!(viewed_loaded(&mut app, &UNVIEWED), [], "from before it");
@@ -1708,13 +1734,16 @@ mod tests {
     fn loads_which_files_are_viewed_only_when_that_can_have_changed() {
         let mut app = app_with_review_files(&UNVIEWED);
         let loads = |effects: &[Effect]| {
-            effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::Core(Command::LoadViewedFiles(_))))
+            effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    Effect::Core(Command::Review(ReviewCommand::LoadViewedFiles(_)))
+                )
+            })
         };
-        assert!(!loads(
-            &app.update(Message::Core(Event::CommentDeleted(Ok(()))))
-        ));
+        assert!(!loads(&app.update(Message::Core(Event::Review(
+            ReviewEvent::CommentDeleted(Ok(()))
+        )))));
         assert!(loads(&key(&mut app, "R")));
         viewed_loaded(&mut app, &UNVIEWED);
 
@@ -1742,27 +1771,35 @@ mod tests {
             head: "newer".into(),
             ..review_commits(7)
         };
-        let effects = app.update(Message::Core(Event::ReviewCommitsFetched {
-            commits: commits.clone(),
-            fetched: from_start(Vec::new()),
-        }));
-        assert!(effects.contains(&Effect::Core(Command::LoadReviewFiles {
-            range: (Some("start".into()), commits.head.clone()),
-        })));
-        app.update(Message::Core(Event::ReviewFilesLoaded {
-            range: (Some("start".into()), commits.head.clone()),
-            files: Ok(vec![file(b"A ", "new.rs"), file(b"M ", "src/a.rs")]),
-        }));
+        let effects = app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewCommitsFetched {
+                commits: commits.clone(),
+                fetched: from_start(Vec::new()),
+            },
+        )));
+        assert!(effects.contains(&Effect::Core(Command::Review(
+            ReviewCommand::LoadReviewFiles {
+                range: (Some("start".into()), commits.head.clone()),
+            }
+        ))));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewFilesLoaded {
+                range: (Some("start".into()), commits.head.clone()),
+                files: Ok(vec![file(b"A ", "new.rs"), file(b"M ", "src/a.rs")]),
+            },
+        )));
         assert_eq!(selected_review_path(&app), "src/a.rs", "stays selected");
     }
 
     fn start_found(app: &mut App, since: &str, start: Result<&str, &str>) -> Vec<Effect> {
-        app.update(Message::Core(Event::ReviewStartFound {
-            id: "PR_7".into(),
-            commits: review_commits(7),
-            since: since.into(),
-            start: start.map(Into::into).map_err(Into::into),
-        }))
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewStartFound {
+                id: "PR_7".into(),
+                commits: review_commits(7),
+                since: since.into(),
+                start: start.map(Into::into).map_err(Into::into),
+            },
+        )))
     }
 
     /// The files of pull request 7, with the menu of which changes to show open.
@@ -1800,18 +1837,18 @@ mod tests {
     fn shows_only_the_changes_since_a_commit() {
         let mut app = app_offering_changes();
         let effects = key(&mut app, "1");
-        let find = Command::FindReviewStart {
+        let find = Command::Review(ReviewCommand::FindReviewStart {
             id: "PR_7".into(),
             commits: review_commits(7),
             merge_base: "start".into(),
             since: "second".into(),
-        };
+        });
         assert!(effects.contains(&Effect::Core(find)), "{effects:?}");
 
         let effects = start_found(&mut app, "second", Ok("seen"));
-        let list = Command::LoadReviewFiles {
+        let list = Command::Review(ReviewCommand::LoadReviewFiles {
             range: (Some("seen".into()), "head7".into()),
-        };
+        });
         assert!(effects.contains(&Effect::Core(list)), "{effects:?}");
         let source = Source::CommitRange {
             first: "base".into(),
@@ -1821,10 +1858,12 @@ mod tests {
         assert_eq!(pending_request(&app).source, source);
         assert_eq!(key(&mut app, "<space>"), [], "its files aren't listed yet");
 
-        app.update(Message::Core(Event::ReviewFilesLoaded {
-            range: (Some("seen".into()), "head7".into()),
-            files: Ok(vec![file(b"M ", "src/b.rs")]),
-        }));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewFilesLoaded {
+                range: (Some("seen".into()), "head7".into()),
+                files: Ok(vec![file(b"M ", "src/b.rs")]),
+            },
+        )));
         assert_eq!(viewed_count(&app), Some((0, 1)));
         assert!(
             app.pane_title(PaneId::Main)
@@ -1879,10 +1918,12 @@ mod tests {
         let mut app = app_offering_changes();
         key(&mut app, "1");
         start_found(&mut app, "second", Ok("seen"));
-        app.update(Message::Core(Event::ReviewFilesLoaded {
-            range: (Some("seen".into()), "head7".into()),
-            files: Ok(Vec::new()),
-        }));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewFilesLoaded {
+                range: (Some("seen".into()), "head7".into()),
+                files: Ok(Vec::new()),
+            },
+        )));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("No changes since second")
@@ -2072,10 +2113,10 @@ mod tests {
             pull_request: reviewable(&app, 7),
             change: ReviewChange::Merge(merge_commit()),
         });
-        app.update(Message::Core(Event::Reviewed {
+        app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request,
             result: Ok(()),
-        }));
+        })));
         assert_eq!(app.view(Panel::Branches), View::PullRequests);
         load_reviews(&mut app, &[6]);
         assert_eq!(app.notice, None);
@@ -2104,19 +2145,22 @@ mod tests {
         let request = sent(&mut app);
         assert_eq!(app.popups.shown(), None);
         assert_eq!(shown_status(&app).as_deref(), Some("Sending to GitHub"));
-        app.update(Message::Core(Event::Reviewed {
+        app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request,
             result: Err("no network".into()),
-        }));
+        })));
         assert_eq!(text_box(&app).failed.as_deref(), Some("no network"));
         assert_eq!(text_box(&app).input, written);
 
         let request = sent(&mut app);
-        let effects = app.update(Message::Core(Event::Reviewed {
+        let effects = app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request,
             result: Ok(()),
-        }));
-        assert!(matches!(effects[0], Effect::Core(Command::LoadReviews)));
+        })));
+        assert!(matches!(
+            effects[0],
+            Effect::Core(Command::Review(ReviewCommand::LoadReviews))
+        ));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("Added to your pending review of #7")
@@ -2141,14 +2185,16 @@ mod tests {
     }
 
     fn threads_loaded(app: &mut App, number: u64, head: &str, threads: Vec<Thread>) -> Vec<Effect> {
-        app.update(Message::Core(Event::ReviewThreadsLoaded {
-            id: format!("PR_{number}"),
-            threads: Ok(Threads {
-                head: head.into(),
-                threads,
-                remarks: Vec::new(),
-            }),
-        }))
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewThreadsLoaded {
+                id: format!("PR_{number}"),
+                threads: Ok(Threads {
+                    head: head.into(),
+                    threads,
+                    remarks: Vec::new(),
+                }),
+            },
+        )))
     }
 
     /// The rows of the main pane with a mark, and the marks.
@@ -2231,10 +2277,12 @@ mod tests {
                 kind: RemarkKind::Comment,
             }],
         };
-        app.update(Message::Core(Event::ReviewThreadsLoaded {
-            id: "PR_7".into(),
-            threads: Ok(threads),
-        }));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewThreadsLoaded {
+                id: "PR_7".into(),
+                threads: Ok(threads),
+            },
+        )));
         assert_eq!(marked_rows(&app), [(row, ThreadState::Pending)]);
         key(&mut app, "0");
         key(&mut app, "[");
@@ -2330,7 +2378,9 @@ mod tests {
 
         // They stay until they are loaded again, unless they are then on another commit.
         let effects = key(&mut app, "R");
-        let load = Effect::Core(Command::LoadReviewThreads(Box::new(reviewable(&app, 7))));
+        let load = Effect::Core(Command::Review(ReviewCommand::LoadReviewThreads(Box::new(
+            reviewable(&app, 7),
+        ))));
         assert_eq!(effects.last(), Some(&load));
         assert_eq!(marked_rows(&app), [(row, Pending)]);
         threads_loaded(&mut app, 7, "newer", threads(&[Open]));
@@ -2433,10 +2483,10 @@ mod tests {
             &request.change,
             ReviewChange::Reply { thread, .. } if thread == "thread of two"
         ));
-        app.update(Message::Core(Event::Reviewed {
+        app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request,
             result: Ok(()),
-        }));
+        })));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("Added to your pending review of #7")
@@ -2534,10 +2584,10 @@ mod tests {
         assert_eq!(app.notice.as_deref(), none);
 
         let delete = |app: &App, body: &str| {
-            Effect::Core(Command::DeleteComment {
+            Effect::Core(Command::Review(ReviewCommand::DeleteComment {
                 pull_request: Box::new(reviewable(app, 7)),
                 id: format!("id of {body}"),
-            })
+            }))
         };
         key(&mut app, "R");
         threads_loaded(&mut app, 7, "head7", vec![submitted, pending("one")]);
@@ -2549,7 +2599,9 @@ mod tests {
         let expected = delete(&app, "one");
         assert_eq!(key(&mut app, "<enter>"), [expected]);
         assert_eq!(shown_status(&app).as_deref(), Some("Deleting"));
-        app.update(Message::Core(Event::CommentDeleted(Ok(()))));
+        app.update(Message::Core(Event::Review(ReviewEvent::CommentDeleted(
+            Ok(()),
+        ))));
         let mut replied = thread(line, ThreadState::Open, "submitted");
         replied.comments.push(comment("two\nlines", true));
         threads_loaded(&mut app, 7, "head7", vec![pending("one"), replied]);
@@ -2595,10 +2647,10 @@ mod tests {
             let request = sent(&mut app);
             let summary = text.to_owned();
             assert_eq!(request.change, ReviewChange::Submit { verdict, summary });
-            app.update(Message::Core(Event::Reviewed {
+            app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
                 request,
                 result: Ok(()),
-            }));
+            })));
             assert_eq!(shown_status(&app).as_deref(), Some(toast));
             load_reviews(&mut app, &[7]);
         }
@@ -2609,10 +2661,10 @@ mod tests {
     }
 
     fn merge_offered(app: &mut App, merges: Result<MergeOffer, String>) {
-        app.update(Message::Core(Event::MergesLoaded {
+        app.update(Message::Core(Event::Review(ReviewEvent::MergesLoaded {
             pull_request: Box::new(reviewable(app, 7)),
             merges,
-        }));
+        })));
     }
 
     /// A stack into trunk, with `below` merging and #8 staying open.
@@ -2644,7 +2696,9 @@ mod tests {
     #[test]
     fn merges_a_pull_request_with_the_message_as_it_was_edited() {
         let mut app = app_reviewing(&[7]);
-        let load = Effect::Core(Command::LoadMerges(Box::new(reviewable(&app, 7))));
+        let load = Effect::Core(Command::Review(ReviewCommand::LoadMerges(Box::new(
+            reviewable(&app, 7),
+        ))));
         assert_eq!(key(&mut app, "m"), [load]);
         merges_loaded(&mut app, Ok(vec![merge_commit()]));
         assert!(text_box(&app).title.starts_with("Merge #7 into main"));
@@ -2663,21 +2717,22 @@ mod tests {
         };
         assert_eq!(request.change, ReviewChange::Merge(edited));
 
-        app.update(Message::Core(Event::Reviewed {
+        app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request: request.clone(),
             result: Err("GitHub is down".into()),
-        }));
+        })));
         assert_eq!(text_box(&app).failed.as_deref(), Some("GitHub is down"));
         let request = sent(&mut app);
-        let effects = app.update(Message::Core(Event::Reviewed {
+        let effects = app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request,
             result: Ok(()),
-        }));
+        })));
         assert_eq!(shown_status(&app).as_deref(), Some("Merged #7 into main"));
         assert!(
-            effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::Core(Command::LoadReviews))),
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Core(Command::Review(ReviewCommand::LoadReviews))
+            )),
             "for it to leave the list"
         );
     }
@@ -2690,12 +2745,15 @@ mod tests {
                 base: base.into(),
                 ..merge_commit()
             };
-            let effects = app.update(Message::Core(Event::MergesLoaded {
+            let effects = app.update(Message::Core(Event::Review(ReviewEvent::MergesLoaded {
                 pull_request: Box::new(reviewable(&app, 7)),
                 merges: Ok(MergeOffer::Ways(vec![merge])),
-            }));
+            })));
             assert_eq!(
-                (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews))),
+                (effects.iter()).any(|it| matches!(
+                    it,
+                    Effect::Core(Command::Review(ReviewCommand::LoadReviews))
+                )),
                 is_listed_again,
                 "{effects:?}"
             );
@@ -2735,13 +2793,13 @@ mod tests {
             };
             reviews_loaded(&mut app, vec![merged.clone(), above.clone()]);
             let merge = |app: &mut App| {
-                app.update(Message::Core(Event::Reviewed {
+                app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
                     request: Box::new(ReviewRequest {
                         pull_request: merged.clone(),
                         change: ReviewChange::Merge(merge_commit()),
                     }),
                     result: Ok(()),
-                }));
+                })));
             };
             let is_waiting = |effects: Vec<Effect>| effects.contains(&Effect::WaitForService);
 
@@ -2783,13 +2841,15 @@ mod tests {
         };
         assert!(shown.starts_with(title), "{shown}");
         assert_eq!(asked, prompt);
-        let [Effect::Core(Command::Review(request))] = &key(app, "<enter>")[..] else {
+        let [Effect::Core(Command::Review(ReviewCommand::Submit(request)))] =
+            &key(app, "<enter>")[..]
+        else {
             panic!("nothing was sent");
         };
-        app.update(Message::Core(Event::Reviewed {
+        app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request: request.clone(),
             result: Ok(()),
-        }));
+        })));
         request.change.clone()
     }
 
@@ -2810,10 +2870,10 @@ mod tests {
         );
         let request = sent(&mut app);
         assert_eq!(request.change, ReviewChange::Merge(merge));
-        app.update(Message::Core(Event::Reviewed {
+        app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request,
             result: Ok(()),
-        }));
+        })));
         assert_eq!(app.view(Panel::Branches), View::ReviewFiles);
         assert_eq!(
             shown_status(&app).as_deref(),
@@ -2911,17 +2971,22 @@ mod tests {
 
         merges_loaded(&mut app, Ok(vec![merge]));
         load_reviews(&mut app, &[7]);
-        let [Effect::Core(Command::Review(request))] = &key(&mut app, "b")[..] else {
+        let [Effect::Core(Command::Review(ReviewCommand::Submit(request)))] =
+            &key(&mut app, "b")[..]
+        else {
             panic!("nothing was sent");
         };
         assert_eq!(request.change, ReviewChange::ChangeBase("main".into()));
-        let effects = app.update(Message::Core(Event::Reviewed {
+        let effects = app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request: request.clone(),
             result: Ok(()),
-        }));
+        })));
         assert_eq!(shown_status(&app).as_deref(), Some("#7 goes into main now"));
         assert!(
-            (effects.iter()).any(|it| matches!(it, Effect::Core(Command::LoadReviews))),
+            (effects.iter()).any(|it| matches!(
+                it,
+                Effect::Core(Command::Review(ReviewCommand::LoadReviews))
+            )),
             "{effects:?}"
         );
     }
@@ -3032,14 +3097,16 @@ mod tests {
             "{title}"
         );
         assert_eq!(prompt, "Each merges by a commit of its own.");
-        let [Effect::Core(Command::Review(request))] = &key(&mut app, "<enter>")[..] else {
+        let [Effect::Core(Command::Review(ReviewCommand::Submit(request)))] =
+            &key(&mut app, "<enter>")[..]
+        else {
             panic!("nothing was sent");
         };
         assert_eq!(request.change, ReviewChange::Merge(merge));
-        app.update(Message::Core(Event::Reviewed {
+        app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request: request.clone(),
             result: Ok(()),
-        }));
+        })));
         assert_eq!(
             shown_status(&app).as_deref(),
             Some("Merged #5, #6 and #7 into trunk")
@@ -3055,12 +3122,12 @@ mod tests {
         };
         let loaded = |app: &mut App, link| {
             let selected = Box::new(reviewable(app, 5));
-            let load = Command::LoadStackLink(selected);
+            let load = Command::Review(ReviewCommand::LoadStackLink(selected));
             assert_eq!(key(app, "s"), [Effect::Core(load)]);
-            app.update(Message::Core(Event::StackLinkLoaded {
+            app.update(Message::Core(Event::Review(ReviewEvent::StackLinkLoaded {
                 pull_request: Box::new(reviewable(app, 5)),
                 link,
-            }));
+            })));
         };
         loaded(&mut app, Err("#5 is in a stack already".into()));
         assert_eq!(alert_message(&app), Some("#5 is in a stack already"));
@@ -3110,7 +3177,9 @@ mod tests {
         assert_eq!(menu_title(&app), Some("Merge #7 into main"));
         key(&mut app, "r");
         assert!(matches!(app.popups.shown(), Some(Popup::Confirm { .. })));
-        let [Effect::Core(Command::Review(request))] = &key(&mut app, "<enter>")[..] else {
+        let [Effect::Core(Command::Review(ReviewCommand::Submit(request)))] =
+            &key(&mut app, "<enter>")[..]
+        else {
             panic!("nothing was sent");
         };
         assert_eq!(request.change, ReviewChange::Merge(rebase));
