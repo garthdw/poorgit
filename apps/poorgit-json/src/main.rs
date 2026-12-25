@@ -115,6 +115,7 @@ fn open(options: &Initialize, sender: Sender<Received>) -> Result<Bridge> {
         is_dark: options.is_dark,
         // Nothing shows the state of the repository.
         follows_repository: false,
+        asks_for_credentials: true,
     };
     Bridge::open(
         Path::new(&options.repository),

@@ -866,8 +866,8 @@ final class PoorgitModel {
             if let failure {
                 errorMessage = failure
             }
-        case .nextToView:
-            break // The app doesn't ask for it yet.
+        case .nextToView, .credentialRequested:
+            break // The app doesn't ask for these yet.
         case .reviewChanged(let failure):
             sent(failure: failure)
         case .agentsFound(let agents):

@@ -52,6 +52,17 @@ uniffi::custom_type!(PathBuf, String, {
 // The types that cross as they are. Each is restated for UniFFI, which destructures the real type
 // with it, so a restatement that drifts from it fails to compile.
 
+pub type Credential = poorgit_git::Credential;
+
+#[uniffi::remote(Enum)]
+pub enum Credential {
+    Username,
+    Password,
+    Passphrase,
+    Pin,
+    Token,
+}
+
 #[uniffi::remote(Enum)]
 pub enum PipeKind {
     Terminates,
@@ -540,6 +551,9 @@ pub enum FfiCommand {
     SetBaseRemote {
         name: String,
     },
+    AnswerCredential {
+        answer: String,
+    },
     OpenPullRequest {
         id: String,
     },
@@ -650,6 +664,9 @@ pub enum FfiEvent {
     BaseRemoteNeeded {
         remotes: Vec<String>,
     },
+    CredentialRequested {
+        credential: Credential,
+    },
     PullRequestReady {
         id: String,
         head: String,
@@ -713,6 +730,7 @@ impl CoreSession {
             sequence_editor: sequence_editor.map(PathBuf::from),
             is_dark,
             follows_repository: true,
+            asks_for_credentials: false,
         };
         let on_event = move |event| listener.on_event(event);
         Bridge::open(Path::new(&repo_path), options, on_event)

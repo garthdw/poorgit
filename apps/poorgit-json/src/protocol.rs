@@ -4,8 +4,8 @@
 
 use poorgit_bridge::{BridgeCommand, BridgeEvent};
 use poorgit_filetree::Layout;
-use poorgit_git::LineCounts;
 use poorgit_git::bstr::{BString, ByteSlice as _};
+use poorgit_git::{Credential, LineCounts};
 use poorgit_hosting::pull_request::{Checks, RemarkKind, ThreadState, ViewedState};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,12 @@ pub struct Initialized {
 )]
 pub enum Command {
     LoadPullRequests,
+    SetBaseRemote {
+        name: String,
+    },
+    AnswerCredential {
+        answer: String,
+    },
     OpenPullRequest {
         id: String,
     },
@@ -86,6 +92,8 @@ impl From<Command> for BridgeCommand {
     fn from(command: Command) -> Self {
         match command {
             Command::LoadPullRequests => Self::LoadPullRequests,
+            Command::SetBaseRemote { name } => Self::SetBaseRemote { name },
+            Command::AnswerCredential { answer } => Self::AnswerCredential { answer },
             Command::OpenPullRequest { id } => Self::OpenPullRequest { id },
             Command::LoadPullRequestLineCounts { id } => Self::LoadPullRequestLineCounts { id },
             Command::LayOutCommitFiles { layout } => Self::LayOutCommitFiles {
@@ -248,6 +256,11 @@ pub enum Event {
     BaseRemoteNeeded {
         remotes: Vec<String>,
     },
+    CredentialRequested {
+        credential: &'static str,
+        /// Whether what is typed for it is to be hidden.
+        is_secret: bool,
+    },
     PullRequestReady {
         id: String,
         head: String,
@@ -311,6 +324,16 @@ impl Event {
                 problem,
             },
             BridgeEvent::BaseRemoteNeeded { remotes } => Self::BaseRemoteNeeded { remotes },
+            BridgeEvent::CredentialRequested { credential } => Self::CredentialRequested {
+                credential: match credential {
+                    Credential::Username => "username",
+                    Credential::Password => "password",
+                    Credential::Passphrase => "passphrase",
+                    Credential::Pin => "pin",
+                    Credential::Token => "token",
+                },
+                is_secret: credential.is_secret(),
+            },
             BridgeEvent::PullRequestReady {
                 id,
                 head,
