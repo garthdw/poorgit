@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 pub use poorgit_core::reviews::{
-    Commits, Item, Loaded, Mark, code_of, items, place_name, place_of, rows_of, stack_link,
+    Commits, Item, Loaded, Mark, can_stack, code_of, items, place_name, place_of, rows_of,
 };
 use poorgit_core::{Command, Review};
 use poorgit_filetree::{FileTree, Options};
