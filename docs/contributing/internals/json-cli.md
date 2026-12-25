@@ -27,10 +27,12 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 | `layOutCommitFiles`, `flat` or `ordered` | `commitFilesLoaded` for each pull request open, and again once a renderer gave the order |
 | `diffCommit` for a whole diff, `diffCommitFile` for a file's | `rendered`, with some of the rows each time, until `done` |
 | `stopDiff` | None |
+| `showChangesSince` a commit, or all changes | `pullRequestReady` and `commitFilesLoaded` again, for only those changes |
 | `markViewed` | `commitFilesLoaded` with the mark, `viewedMarksChanged` as it is sent and once it is, and with `goesOn`, `nextToView` |
 | `findNextToView` | `nextToView`, with no path once the user has viewed every file |
 
-- `failed` says what couldn't be loaded or done: a pull request, a diff, or marking a file and finding the next. It has no `of` for what the frontend doesn't wait for. A mark that GitHub refuses later is a `failure` in `viewedMarksChanged` instead.
+- `failed` says what couldn't be loaded or done: a pull request, a diff, or choosing changes, marking a file and finding the next. It has no `of` for what the frontend doesn't wait for. A mark that GitHub refuses later is a `failure` in `viewedMarksChanged` instead.
+- `pullRequestReady` has the `choices` that `showChangesSince` takes: all changes, those since the user's last review, and those of the last commits. If it can't be found [where the ones chosen start](pull-requests.md#changes-since), `failed` says why and all changes are shown.
 - A row of a diff has `path` where it isn't of the same file as the row before it in the message.
 - A whole diff is in the order that the files are laid out in. If that order takes long, it goes by path, and `diffOrderReady` says when to ask for it again.
 - A path that isn't UTF-8 is an array of its bytes. Send `path` back as it came, and show `displayPath`.
@@ -43,6 +45,8 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 `extensions/vscode` lists the pull requests in a view of its own, under a pull request icon in the activity bar. Its files are in a section that collapses, in dependency order where a renderer gives one, as in the TUI, and by path until it is known. A button switches between the two. A file opens its diff, and the section itself the whole diff, in the same order as the list. Either is a read-only document of its rows, with their colours as decorations and the threads as VS Code's comments. Diffs have a language of their own, `poorgit-diff`, so that VS Code doesn't mark brackets, indentation and whitespace in them. A pull request opens its description, laid out as in the TUI, and **Comments** its remarks and every thread, those no longer on the diff included. Both are Markdown documents in VS Code's own preview, which loads images from where they are, not through GitHub as the TUI does, and doesn't break lines where the source does.
 
 A file's checkbox marks it as viewed. In a diff, `<space>` and `u` do as in the TUI, and so do the buttons in the editor's title: in the whole diff they are for the file that the cursor is in, and go to the next one there. The files are a list without directories, so there are no marks for those.
+
+The clock beside **Files**, or `W` in a diff, chooses which changes to show, as in the TUI. A refresh loads new commits, and keeps that choice.
 
 It serves the first folder of a workspace, and does nothing in one that isn't trusted, as a repository's configuration can run commands. An extension can't tell how wide an editor is, so `poorgit.diffColumns` sets how wide diffs are laid out.
 

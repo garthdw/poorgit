@@ -81,6 +81,12 @@
         "category": "poorgit",
         "icon": "$(arrow-down)",
         "enablement": "resourceScheme == poorgit-diff"
+      },
+      {
+        "command": "poorgit.showChangesSince",
+        "title": "Show Changes Since...",
+        "category": "poorgit",
+        "icon": "$(history)"
       }
     ],
     "keybindings": [
@@ -92,6 +98,11 @@
       {
         "command": "poorgit.nextToView",
         "key": "u",
+        "when": "editorTextFocus && editorReadonly && resourceScheme == poorgit-diff"
+      },
+      {
+        "command": "poorgit.showChangesSince",
+        "key": "shift+w",
         "when": "editorTextFocus && editorReadonly && resourceScheme == poorgit-diff"
       }
     ],
@@ -106,6 +117,24 @@
           "command": "poorgit.nextToView",
           "when": "resourceScheme == poorgit-diff",
           "group": "navigation@2"
+        },
+        {
+          "command": "poorgit.showChangesSince",
+          "when": "resourceScheme == poorgit-diff",
+          "group": "1_poorgit"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "poorgit.showChangesSince",
+          "when": "resourceScheme == poorgit-diff"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "poorgit.showChangesSince",
+          "when": "view == poorgit.pullRequests && viewItem == files",
+          "group": "inline"
         }
       ],
       "view/title": [

@@ -20,6 +20,8 @@ export type Command =
   | { method: "diffCommit"; params: { of: ChangesOf; hash: string; parent: string | null; view: DiffView } }
   | { method: "diffCommitFile"; params: { of: ChangesOf; hash: string; path: Path; view: DiffView } }
   | { method: "stopDiff"; params: { slot: number } }
+  /** Asks for all changes, or only those since one of `Commits.choices`. */
+  | { method: "showChangesSince"; params: { pullRequest: string; since: string | null } }
   /** `goesOn` asks for the next file to view too, as `findNextToView` does. */
   | { method: "markViewed"; params: { pullRequest: string; path: Path; viewed: boolean; goesOn: boolean } }
   | { method: "findNextToView"; params: { pullRequest: string; after: Path | null } };
@@ -46,7 +48,7 @@ export type ChangesOf =
 export type FailureOf =
   | { kind: "changes"; of: ChangesOf }
   | { kind: "diff"; id: number }
-  /** `markViewed` or `findNextToView`. */
+  /** `showChangesSince`, `markViewed` or `findNextToView`. */
   | { kind: "viewing" };
 
 /** To give back as it came: one that isn't UTF-8 is its bytes. `displayPath` is for the user. */
@@ -84,8 +86,19 @@ export interface PullRequest {
 /** What the diff of a pull request is between. */
 export interface Commits {
   head: string;
-  mergeBase: string;
+  /** The merge base, unless only some changes are shown. */
+  start: string;
+  /** The commit that the changes shown are since, or null for all of them. */
+  since: string | null;
+  /** Which changes the user can choose to show, all of them first. */
+  choices: ChangesChoice[];
 }
+
+export type ChangesChoice = { since: string | null } & (
+  | { kind: "all" | "sinceReview" }
+  /** `subject` is that of the first of the commits. */
+  | { kind: "lastCommits"; count: number; subject: string }
+);
 
 export interface ChangedFiles {
   files: ChangedFile[];
