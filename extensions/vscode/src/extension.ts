@@ -247,10 +247,11 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         item.iconPath = vscode.ThemeIcon.File;
         const directory = path.posix.dirname(displayPath);
         item.description = [
-          directory !== "." && directory,
-          file.status,
           viewed === "changedSince" && "● changed since you viewed it",
+          file.status,
           threads > 0 && `${threads} thread${threads === 1 ? "" : "s"}`,
+          // Last, as VS Code cuts off the end of a long line.
+          directory !== "." && directory,
         ]
           .filter(Boolean)
           .join(" · ");
