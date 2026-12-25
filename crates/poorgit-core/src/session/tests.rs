@@ -171,8 +171,11 @@ fn index(dir: &tempfile::TempDir) -> Result<String> {
 }
 
 fn head(dir: &tempfile::TempDir) -> Result<String> {
-    Ok(git(dir.path(), &["branch", "--show-current"])?
+    let contents = std::fs::read_to_string(dir.path().join(".git/HEAD"))?;
+    Ok(contents
         .trim()
+        .strip_prefix("ref: refs/heads/")
+        .unwrap_or_default()
         .to_owned())
 }
 

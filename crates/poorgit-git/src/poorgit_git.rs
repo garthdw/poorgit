@@ -6130,12 +6130,15 @@ mod tests {
     }
 
     fn subjects(dir: &Path, rev: &str) -> Result<Vec<String>> {
-        let log = Repo::open(dir)?
-            .reading(&["log", "--format=%s", rev])
-            .stdout()?;
-        Ok(log
-            .lines()
-            .map(|line| line.to_str_lossy().into_owned())
+        let repo = Repo::open(dir)?;
+        let options = LogOptions {
+            from: (rev != "HEAD").then_some(rev),
+            ..LogOptions::default()
+        };
+        Ok(repo
+            .log(&repo.refs()?, options, 100, &[])?
+            .into_iter()
+            .map(|commit| commit.subject)
             .collect())
     }
 

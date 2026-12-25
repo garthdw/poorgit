@@ -580,11 +580,74 @@ mod tests {
 
     /// What is on disk, and in the index, but for `dir/y` itself.
     fn surroundings(repo: &Repo) -> Result<String> {
-        sh(
-            repo.workdir(),
-            "{ find . -path ./.git -prune -o ! -type d -print -type f -exec cksum {} +; \
-             git ls-files -s; } | sed '/dir.y$/d'",
-        )
+        fn collect_worktree(
+            root: &Path,
+            dir: &Path,
+            out: &mut Vec<(String, Vec<u8>)>,
+        ) -> Result<()> {
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                let rel = path
+                    .strip_prefix(root)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if rel == ".git" {
+                    continue;
+                }
+                let file_type = entry.file_type()?;
+                if file_type.is_dir() {
+                    collect_worktree(root, &path, out)?;
+                } else if rel == "dir/y" {
+                    continue;
+                } else if file_type.is_symlink() {
+                    let target = std::fs::read_link(&path)?;
+                    out.push((
+                        format!("link:{rel}"),
+                        target
+                            .as_os_str()
+                            .to_string_lossy()
+                            .into_owned()
+                            .into_bytes(),
+                    ));
+                } else {
+                    out.push((format!("file:{rel}"), std::fs::read(&path)?));
+                }
+            }
+            Ok(())
+        }
+
+        let mut files = Vec::new();
+        collect_worktree(repo.workdir(), repo.workdir(), &mut files)?;
+        files.sort();
+        let mut out = String::new();
+        for (label, bytes) in files {
+            out.push_str(&format!("{label}:{bytes:?}\n"));
+        }
+        let index = repo.repo.open_index()?;
+        let mut entries: Vec<String> = index
+            .entries()
+            .iter()
+            .filter_map(|entry| {
+                let path = entry.path(&index);
+                if path == b"dir/y".as_bstr() {
+                    return None;
+                }
+                Some(format!(
+                    "idx:{:?}:{}:{}:{}",
+                    entry.mode,
+                    entry.stage_raw(),
+                    entry.id,
+                    path
+                ))
+            })
+            .collect();
+        entries.sort();
+        for line in entries {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        Ok(out)
     }
 
     #[test]
