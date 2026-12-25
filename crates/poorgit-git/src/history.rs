@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use gix::ObjectId;
 use gix::bstr::{BStr, BString, ByteSlice};
 
+use crate::commit_files::is_within;
 use crate::discard::nul_separated;
 use crate::{File, Head, RemoteTip, Repo, TodoCommand, Worktree};
 
@@ -26,6 +27,9 @@ pub struct Commit {
     pub action: Option<TodoAction>,
     /// Whether it isn't one of `HEAD`'s, but listed with them as the whole graph is.
     pub off_head: bool,
+    /// The paths of its changes to the file that the log is filtered by, where that had another
+    /// name.
+    pub renamed_paths: Vec<BString>,
 }
 
 /// Which commits to list, and in what order.
@@ -36,7 +40,21 @@ pub struct LogOptions<'a> {
     pub order: Option<&'a str>,
     /// Whether to list the commits of every ref rather than those of `HEAD`.
     pub whole_graph: bool,
+    pub filter: Option<&'a LogFilter>,
 }
+
+/// Which commits a log leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogFilter {
+    /// Those that don't change the file or directory at this path, relative to the worktree. A
+    /// file is followed to the names it had before.
+    Path(BString),
+    /// Those whose author, as `Name <email>`, doesn't contain this, in any case.
+    Author(String),
+}
+
+/// A commit to list, with its `renamed_paths`.
+type Listing = (ObjectId, Vec<BString>);
 
 /// Where a commit stands against the upstream and the main branches, or in the rebase,
 /// cherry-pick or revert under way.
@@ -478,14 +496,7 @@ impl Repo {
         let upstream = self.head_branch_upstream(&refs.head, &refs.map);
         let head = refs.map.get(b"HEAD".as_bstr()).copied();
         if options.whole_graph {
-            return self.whole_graph(
-                &refs.map,
-                head,
-                upstream,
-                options.order,
-                limit,
-                main_branches,
-            );
+            return self.whole_graph(&refs.map, head, upstream, options, limit, main_branches);
         }
         let Some(head) = head else {
             return Ok(Vec::new());
@@ -495,7 +506,7 @@ impl Repo {
             head,
             None,
             upstream,
-            options.order,
+            options,
             limit,
             main_branches,
         )
@@ -504,13 +515,13 @@ impl Repo {
     /// The commits of `reference`, a full ref name such as `refs/heads/topic`, that aren't of
     /// `hidden`, another, as `commits` has `HEAD`'s, for lazygit's sub-commits view: against a local
     /// branch's upstream, and a remote branch or tag counting them all pushed, as it has none.
-    /// `order` is as `LogOptions` has it.
+    /// The whole graph that `options` may ask for doesn't apply to it.
     pub fn ref_commits(
         &self,
         refs: &Refs,
         reference: &str,
         hidden: Option<&str>,
-        order: Option<&str>,
+        options: LogOptions,
         limit: usize,
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
@@ -535,14 +546,14 @@ impl Repo {
             tip,
             hidden,
             upstream,
-            order,
+            options,
             limit,
             main_branches,
         )
     }
 
-    /// The commits from `head` that aren't of `hidden`, in `order`, at most `limit`, each with its
-    /// status against `upstream`, the upstream of the branch they are of, if it has one, and
+    /// The commits from `head` that aren't of `hidden`, as `options` has them, at most `limit`,
+    /// each with its status against `upstream`, the upstream of the branch they are of, if it has one, and
     /// `main_branches`.
     #[expect(clippy::too_many_arguments)]
     fn commits_from(
@@ -551,7 +562,7 @@ impl Repo {
         head: ObjectId,
         hidden: Option<&ObjectId>,
         upstream: Option<ObjectId>,
-        order: Option<&str>,
+        options: LogOptions,
         limit: usize,
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
@@ -559,38 +570,38 @@ impl Repo {
         let unmerged = (!mains.is_empty())
             .then(|| self.reachable(head, &mains))
             .transpose()?;
-        let listed = match order {
-            Some(order) => {
-                let mut args = vec![order.to_owned(), head.to_string()];
-                args.extend(hidden.map(|hidden| format!("^{hidden}")));
-                self.rev_list(&args, limit)?
-            }
-            None => (self.repo.rev_walk([head]))
+        let listed = match (options.order, options.filter) {
+            (None, None) => (self.repo.rev_walk([head]))
                 .with_hidden(hidden.copied())
                 .sorting(gix::revision::walk::Sorting::ByCommitTime(
                     gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
                 ))
                 .all()?
                 .take(limit)
-                .map(|info| Ok(info?.id))
+                .map(|info| Ok((info?.id, Vec::new())))
                 .collect::<Result<_>>()?,
+            _ => {
+                let mut revisions = vec![head.to_string()];
+                revisions.extend(hidden.map(|hidden| format!("^{hidden}")));
+                self.list(revisions, options, limit)?
+            }
         };
         let statuses = Statuses {
             unmerged,
             unpushed: self.unpushed_to(head, upstream, mains)?,
             off_head: HashSet::new(),
         };
-        self.read_commits(refs, &listed, &statuses)
+        self.read_commits(refs, listed, &statuses)
     }
 
     /// The commits of every ref and of `head`, at most `limit`, as `git log --all` lists them. By
-    /// date where `order` doesn't say, as `HEAD` has to come before the rest of its commits.
+    /// date where `options` don't say, as `HEAD` has to come before the rest of its commits.
     fn whole_graph(
         &self,
         refs: &RefMap,
         head: Option<ObjectId>,
         upstream: Option<ObjectId>,
-        order: Option<&str>,
+        options: LogOptions,
         limit: usize,
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
@@ -600,8 +611,11 @@ impl Repo {
             args.extend(hidden.iter().map(|hidden| format!("^{hidden}")));
             Ok(self.rev_list(&args, usize::MAX)?.into_iter().collect())
         };
-        let order = order.unwrap_or("--date-order");
-        let listed = self.rev_list(&[order.to_owned(), "--all".to_owned()], limit)?;
+        let options = LogOptions {
+            order: options.order.or(Some("--date-order")),
+            ..options
+        };
+        let listed = self.list(vec!["--all".to_owned()], options, limit)?;
         let statuses = Statuses {
             unmerged: (!mains.is_empty()).then(|| without(&mains)).transpose()?,
             off_head: without(head.as_slice())?,
@@ -610,7 +624,73 @@ impl Repo {
                 None => HashSet::new(),
             },
         };
-        self.read_commits(refs, &listed, &statuses)
+        self.read_commits(refs, listed, &statuses)
+    }
+
+    /// The first `limit` commits of `revisions` that `options` ask for.
+    fn list(
+        &self,
+        revisions: Vec<String>,
+        options: LogOptions,
+        limit: usize,
+    ) -> Result<Vec<Listing>> {
+        let mut args: Vec<String> = options.order.map(str::to_owned).into_iter().collect();
+        match options.filter {
+            Some(LogFilter::Path(path)) => {
+                args.extend(revisions);
+                return self.follow(&args, path, limit);
+            }
+            Some(LogFilter::Author(author)) => args.extend([
+                "--fixed-strings".to_owned(),
+                "--regexp-ignore-case".to_owned(),
+                format!("--author={author}"),
+            ]),
+            None => {}
+        }
+        args.extend(revisions);
+        let listed = self.rev_list(&args, limit)?;
+        Ok(listed.into_iter().map(|id| (id, Vec::new())).collect())
+    }
+
+    /// The first `limit` commits that `git log` lists for `args` that change `path`, also under
+    /// the names it had before.
+    fn follow(&self, args: &[String], path: &BString, limit: usize) -> Result<Vec<Listing>> {
+        let limit = (limit != usize::MAX).then(|| format!("--max-count={limit}"));
+        let options = [
+            "log",
+            "--follow",
+            "--name-status",
+            "-z",
+            "--format=%H",
+            "--no-show-signature",
+        ];
+        let options: Vec<&str> = (options.into_iter())
+            .chain(limit.as_deref())
+            .chain(args.iter().map(String::as_str))
+            .chain(["--"])
+            .collect();
+        let log = self.git_on_paths(self.reading(&options), &[path])?;
+        let mut listed: Vec<Listing> = Vec::new();
+        let mut fields = nul_separated(&log);
+        while let Some(field) = fields.next() {
+            // A newline comes between a commit and its first status.
+            let field = field.trim_start();
+            if let Ok(id) = ObjectId::from_hex(field) {
+                listed.push((id, Vec::new()));
+                continue;
+            }
+            let (_, paths) = (listed.last_mut()).context("couldn't read what git log printed")?;
+            let is_rename_or_copy = matches!(field.first(), Some(b'R' | b'C'));
+            let count = if is_rename_or_copy { 2 } else { 1 };
+            paths.extend(fields.by_ref().take(count).map(BString::from));
+        }
+        let path = path.strip_suffix(b"/").unwrap_or(path).as_bstr();
+        for (_, paths) in &mut listed {
+            if (paths.iter()).all(|changed| is_within(changed.as_bstr(), path)) {
+                paths.clear();
+            }
+        }
+        Ok(listed)
     }
 
     /// The commits that `git rev-list` lists for `args`, the first `limit` of them.
@@ -650,7 +730,7 @@ impl Repo {
     fn read_commits(
         &self,
         refs: &RefMap,
-        listed: &[ObjectId],
+        listed: Vec<Listing>,
         statuses: &Statuses,
     ) -> Result<Vec<Commit>> {
         let mut tags: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -665,8 +745,8 @@ impl Repo {
             names.sort();
         }
         let mut commits = Vec::with_capacity(listed.len());
-        for id in listed {
-            let commit = self.repo.find_commit(*id)?;
+        for (id, renamed_paths) in listed {
+            let commit = self.repo.find_commit(id)?;
             let author = commit.author()?;
             commits.push(Commit {
                 hash: id.to_string(),
@@ -675,10 +755,11 @@ impl Repo {
                 author_email: author.email.to_str_lossy().into_owned(),
                 timestamp: author.time()?.seconds,
                 subject: commit.message()?.summary().to_str_lossy().into_owned(),
-                tags: tags.get(id).cloned().unwrap_or_default(),
-                status: statuses.of(id),
+                tags: tags.get(&id).cloned().unwrap_or_default(),
+                status: statuses.of(&id),
                 action: None,
-                off_head: statuses.off_head.contains(id),
+                off_head: statuses.off_head.contains(&id),
+                renamed_paths,
             });
         }
         Ok(commits)
@@ -1481,6 +1562,7 @@ mod tests {
             status,
             action: None,
             off_head: false,
+            renamed_paths: Vec::new(),
         }
     }
 
@@ -1526,7 +1608,14 @@ mod tests {
         let refs = repo.refs()?;
         let subjects = |reference: &str| -> Result<Vec<String>> {
             Ok(repo
-                .ref_commits(&refs, reference, None, None, 300, &["main".to_owned()])?
+                .ref_commits(
+                    &refs,
+                    reference,
+                    None,
+                    LogOptions::default(),
+                    300,
+                    &["main".to_owned()],
+                )?
                 .into_iter()
                 .map(|commit| format!("{} {:?}", commit.subject, commit.status))
                 .collect())
@@ -1540,7 +1629,14 @@ mod tests {
 
         let unmerged = |reference, hidden| -> Result<Vec<String>> {
             Ok(repo
-                .ref_commits(&refs, reference, Some(hidden), None, 300, &[])?
+                .ref_commits(
+                    &refs,
+                    reference,
+                    Some(hidden),
+                    LogOptions::default(),
+                    300,
+                    &[],
+                )?
                 .into_iter()
                 .map(|commit| commit.subject)
                 .collect())
@@ -1582,7 +1678,14 @@ mod tests {
                 "{init_args:?}"
             );
             assert_eq!(
-                repo.ref_commits(&refs, "refs/heads/main", None, None, 300, &[])?,
+                repo.ref_commits(
+                    &refs,
+                    "refs/heads/main",
+                    None,
+                    LogOptions::default(),
+                    300,
+                    &[]
+                )?,
                 []
             );
         }

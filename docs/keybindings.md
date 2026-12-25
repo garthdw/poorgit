@@ -51,6 +51,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `&` | Cancel a running or queued change |
 | `/` | Search the current view by text |
 | `<ctrl+p>` | View custom patch options |
+| `<ctrl+s>` | View filter options |
 | `W`, `<ctrl+e>` | View diffing options |
 | `<esc>` | Cancel |
 | `?` | Open keybindings menu |

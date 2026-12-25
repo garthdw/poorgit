@@ -195,6 +195,12 @@ Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`p
 
 A frontend compares two commits by their hashes, as a `Source::CommitRange` with one as its `parent`, so that a comparison has generated files, line counts and the rest as other ranges do. `Command::FindCommit` finds the hash of a name. The TUI asks for it again after each refresh, as a branch may have moved (`app/comparing.rs`). `Command::LoadCommitFiles` lists the files between the two when it has a `since`.
 
+## Filtering the log
+
+`Command::LoadFilteredCommits` reads what a `LogFilter` leaves of the log, on a repository of its own, as following a file through a long history can take seconds. A `Snapshot` always has all the commits, because `HEAD`, undo and the rules of what can be rebased depend on them. The TUI keeps those aside while it lists the filtered ones, and reads the filtered ones again after each refresh, one read at a time (`app/filtering.rs`). `CommitRules::filtered_from` tells the rules about both lists.
+
+By path, `git log --follow` lists the commits. A commit that changed the file under another name has it in `renamed_paths`, for its diff to show.
+
 ## Recent repositories
 
 `AppState` in `poorgit-config` keeps the working trees opened, under lazygit's `recentrepos`. `recent_repositories` reads what each has checked out, several at once, and leaves out the open one and those that are gone. A frontend records a repository with `AppState::repository_opened` when it opens one.

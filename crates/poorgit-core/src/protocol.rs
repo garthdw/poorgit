@@ -10,7 +10,7 @@ use poorgit_config as config;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     CommitChanges, Credential, DiscardLoss, File, FixupBase, GitCommand, IgnoreIn, LineCounts,
-    MergeStrategy, Resolution, Stop, undo,
+    LogFilter, MergeStrategy, Resolution, Stop, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::HostedRepo;
@@ -80,6 +80,12 @@ pub enum Command {
         of: CommitsOf,
         limit: Option<usize>,
         reload: bool,
+    },
+    /// Reads the first `limit` commits that `filter` leaves of those a refresh reads, answered by
+    /// `Event::FilteredCommitsLoaded`. A refresh goes on reading them all.
+    LoadFilteredCommits {
+        filter: LogFilter,
+        limit: Option<usize>,
     },
     /// Finds the main branch that the local branch named here is based on, answered by
     /// `Event::BaseBranchFound`.
@@ -506,6 +512,12 @@ pub enum Event {
     WorktreeAdded {
         path: String,
         result: Result<(), String>,
+    },
+    /// The commits a `Command::LoadFilteredCommits` asked for, or why they couldn't be read.
+    FilteredCommitsLoaded {
+        filter: LogFilter,
+        limit: Option<usize>,
+        result: Result<GraphedCommits, String>,
     },
     /// The commits a `Command::LoadBranchCommits` asked for, or why they couldn't be read.
     BranchCommitsLoaded {

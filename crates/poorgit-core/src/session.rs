@@ -247,8 +247,9 @@ impl Session {
             Command::Cancel(id) => self.shared.cancel(id),
             Command::DropWaiting => self.shared.update_queue(Queue::drop_waiting),
             Command::LoadBranchCommits { of, limit, reload } => {
-                self.shared.run(move |shared, repo| {
-                    let result = branches::read_commits(repo, &shared.git(), &of, limit);
+                self.shared.spawn(move |shared| {
+                    let result = shared
+                        .read_apart(|repo| branches::read_commits(repo, &shared.git(), &of, limit));
                     Event::BranchCommitsLoaded {
                         result: result.map_err(error_text),
                         of,
@@ -257,6 +258,16 @@ impl Session {
                     }
                 });
             }
+            Command::LoadFilteredCommits { filter, limit } => self.shared.spawn(move |shared| {
+                let result = shared.read_apart(|repo| {
+                    crate::read_filtered_commits(repo, &shared.git(), &filter, limit)
+                });
+                Event::FilteredCommitsLoaded {
+                    result: result.map_err(error_text),
+                    filter,
+                    limit,
+                }
+            }),
             Command::FindBaseBranch(branch) => self.shared.run(move |shared, repo| {
                 let reference = format!("refs/heads/{branch}");
                 let result = repo.base_branch(&reference, &shared.git().main_branches);
@@ -647,6 +658,12 @@ impl Shared {
     /// gives.
     fn run(self: &Arc<Self>, job: impl FnOnce(&Self, &Repo) -> Event + Send + 'static) {
         self.spawn(move |shared| job(shared, &lock(&shared.repo)));
+    }
+
+    /// Does `read` on a repository of its own, not to hold up others: following a file through a
+    /// long history can take seconds.
+    fn read_apart<T>(&self, read: impl FnOnce(&Repo) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        read(&Repo::open(self.workdir())?)
     }
 
     /// Runs `job` off the runtime's threads, and tells the frontend what it gives.
@@ -1857,6 +1874,50 @@ mod tests {
                 let names: Vec<_> = commits.iter().map(|c| c.subject.as_str()).collect();
                 assert_eq!(names, ["2"]);
             }
+            event => anyhow::bail!("{event:?} rather than commits"),
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_the_commits_a_filter_leaves() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        std::fs::write(dir.path().join("only"), "text\n")?;
+        git(dir.path(), &["add", "only"])?;
+        git(dir.path(), &["commit", "-q", "-m", "only"])?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let filter = poorgit_git::LogFilter::Path("only".into());
+        let subjects = |result: Result<crate::GraphedCommits, String>| -> Result<Vec<String>> {
+            let commits = result.map_err(anyhow::Error::msg)?.commits.into_iter();
+            Ok(commits.map(|commit| commit.subject).collect())
+        };
+
+        session.send(Command::LoadFilteredCommits {
+            filter: filter.clone(),
+            limit: Some(2),
+        });
+        match next(&mut events).await? {
+            Event::FilteredCommitsLoaded {
+                filter: read,
+                limit,
+                result,
+            } => {
+                assert_eq!((&read, limit), (&filter, Some(2)));
+                assert_eq!(subjects(result)?, ["only"]);
+            }
+            event => anyhow::bail!("{event:?} rather than commits"),
+        }
+
+        session.send(Command::LoadBranchCommits {
+            of: CommitsOf {
+                filter: Some(filter),
+                ..CommitsOf::new("refs/heads/main")
+            },
+            limit: None,
+            reload: false,
+        });
+        match next(&mut events).await? {
+            Event::BranchCommitsLoaded { result, .. } => assert_eq!(subjects(result)?, ["only"]),
             event => anyhow::bail!("{event:?} rather than commits"),
         }
         Ok(())

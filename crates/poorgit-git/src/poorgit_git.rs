@@ -94,6 +94,7 @@ pub mod test_support {
             status: CommitStatus::Unpushed,
             action: None,
             off_head: false,
+            renamed_paths: Vec::new(),
         }
     }
 
@@ -206,7 +207,7 @@ pub use conflicts::{
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
 pub use fixup_base::FixupBase;
 pub use history::{
-    Branch, Commit, CommitChanges, CommitStatus, LineCounts, LogOptions, MainComparison,
+    Branch, Commit, CommitChanges, CommitStatus, LineCounts, LogFilter, LogOptions, MainComparison,
     ReflogEntry, Refs, Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus,
     amended_versions, short_ref_name, stack_branch_heads, update_ref_branches,
 };
@@ -3826,6 +3827,118 @@ mod tests {
     }
 
     #[test]
+    fn follows_a_file_to_an_old_name_that_starts_with_its_new_one() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        std::fs::write(scratch.path().join("README.md"), "a\nb\nc\n")?;
+        scratch.git(&["add", "."])?;
+        scratch.git(&["commit", "-q", "-m", "add"])?;
+        scratch.git(&["mv", "README.md", "README"])?;
+        scratch.git(&["commit", "-q", "-m", "rename"])?;
+        let repo = Repo::open(scratch.path())?;
+        let filter = LogFilter::Path("README".into());
+        let options = LogOptions {
+            filter: Some(&filter),
+            ..LogOptions::default()
+        };
+        let commits = repo.log(&repo.refs()?, options, 300, &main_branches())?;
+        let paths: Vec<_> = (commits.into_iter())
+            .map(|commit| commit.renamed_paths)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                vec![BString::from("README.md"), "README".into()],
+                vec!["README.md".into()]
+            ]
+        );
+        Ok(())
+    }
+
+    /// The history of lazygit's `show_diffs_for_renamed_file`, by two authors.
+    #[test]
+    fn filters_the_log_by_path_or_author() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        let path = scratch.path();
+        let write = |name: &str, text: &str| std::fs::write(path.join(name), text);
+        let commit = |subject: &str, author: &str| -> Result<()> {
+            scratch.git(&["add", "."])?;
+            let author = format!("--author={author}");
+            scratch.git(&["commit", "-q", "-m", subject, &author])?;
+            Ok(())
+        };
+        let (ada, bot) = ("Ada <ada@example.com>", "Robot <1+robot[bot]@example.com>");
+        write("[old].txt", "a\nb\nc\n")?;
+        commit("add old", ada)?;
+        write("[old].txt", "x\nb\nc\n")?;
+        commit("update old", bot)?;
+        write("other.txt", "other\n")?;
+        commit("add other", ada)?;
+        std::fs::create_dir(path.join("new"))?;
+        scratch.git(&["mv", "[old].txt", "new/name.txt"])?;
+        commit("rename", bot)?;
+        scratch.git(&["checkout", "-q", "-b", "side"])?;
+        write("new/name.txt", "y\nb\nc\n")?;
+        write("other.txt", "changed\n")?;
+        commit("update both", ada)?;
+        scratch.git(&["checkout", "-q", "main"])?;
+
+        let repo = Repo::open(path)?;
+        let refs = repo.refs()?;
+        let subjects = |commits: Vec<Commit>| -> Vec<String> {
+            commits.into_iter().map(|commit| commit.subject).collect()
+        };
+        fn options(filter: &LogFilter, whole_graph: bool) -> LogOptions<'_> {
+            LogOptions {
+                order: None,
+                whole_graph,
+                filter: Some(filter),
+            }
+        }
+        let log = |filter: &LogFilter, whole_graph, limit| {
+            repo.log(&refs, options(filter, whole_graph), limit, &main_branches())
+        };
+
+        let renamed = LogFilter::Path("new/name.txt".into());
+        let followed = log(&renamed, false, 300)?;
+        let paths: Vec<_> = followed
+            .iter()
+            .map(|commit| &commit.renamed_paths)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                &vec!["[old].txt".into(), "new/name.txt".into()],
+                &vec![BString::from("[old].txt")],
+                &vec![BString::from("[old].txt")],
+            ]
+        );
+        assert_eq!(subjects(followed), ["rename", "update old", "add old"]);
+        assert_eq!(subjects(log(&renamed, false, 1)?), ["rename"]);
+        let everywhere = log(&renamed, true, 300)?;
+        assert!(everywhere[0].off_head && everywhere[0].renamed_paths.is_empty());
+        assert_eq!(subjects(everywhere)[..2], ["update both", "rename"]);
+        let directory = LogFilter::Path("new".into());
+        assert_eq!(subjects(log(&directory, false, 300)?), ["rename"]);
+        assert_eq!(log(&LogFilter::Path("gone".into()), false, 300)?, []);
+
+        let ada = LogFilter::Author("ada".into());
+        assert_eq!(subjects(log(&ada, false, 300)?), ["add other", "add old"]);
+        let bot = LogFilter::Author(bot.into());
+        let by_bot = subjects(log(&bot, false, 300)?);
+        assert_eq!(by_bot, ["rename", "update old"], "not as a pattern");
+        let side = repo.ref_commits(
+            &refs,
+            "refs/heads/side",
+            Some("refs/heads/main"),
+            options(&ada, false),
+            300,
+            &[],
+        )?;
+        assert_eq!(subjects(side), ["update both"]);
+        Ok(())
+    }
+
+    #[test]
     fn lists_commits_in_another_order_and_those_of_every_branch() -> Result<()> {
         let scratch = Scratch::new(&[])?;
         let path = scratch.path();
@@ -3850,7 +3963,11 @@ mod tests {
 
         let repo = Repo::open(path)?;
         let log = |order, whole_graph, limit| -> Result<Vec<String>> {
-            let options = LogOptions { order, whole_graph };
+            let options = LogOptions {
+                order,
+                whole_graph,
+                filter: None,
+            };
             let commits = repo.log(&repo.refs()?, options, limit, &main_branches())?;
             let listed = commits.into_iter().map(|commit| {
                 let off_head = if commit.off_head { " off HEAD" } else { "" };

@@ -156,6 +156,8 @@ pub struct UniversalKeys {
     pub diffing_menu: Keybinding,
     #[serde(rename = "diffingMenu-alt")]
     diffing_menu_alt: Keybinding,
+    /// Lists only the commits of a path or an author.
+    pub filtering_menu: Keybinding,
     /// Filters or searches the focused list or diff.
     pub start_search: Keybinding,
     pub next_match: Keybinding,
@@ -250,6 +252,7 @@ impl UniversalKeys {
             create_patch_options_menu: keys(&["<ctrl+p>"]),
             diffing_menu: keys(&["W"]),
             diffing_menu_alt: keys(&["<ctrl+e>"]),
+            filtering_menu: keys(&["<ctrl+s>"]),
             start_search: keys(&["/"]),
             next_match: keys(&["n"]),
             prev_match: keys(&["N"]),

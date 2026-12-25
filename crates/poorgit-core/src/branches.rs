@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use poorgit_config as config;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    ChangesInTheWay, CommitChanges, DiscardLoss, LineCounts, MainComparison, NewUpstream, Repo,
-    WouldLose, loses_more, short_ref_name,
+    ChangesInTheWay, CommitChanges, DiscardLoss, LineCounts, LogFilter, MainComparison,
+    NewUpstream, Repo, WouldLose, loses_more, short_ref_name,
 };
 
-use crate::{GraphedCommits, error_text, wording};
+use crate::{GraphedCommits, error_text, log_options, wording};
 
 /// A change to the branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +250,7 @@ pub struct CommitsOf {
     pub reference: String,
     /// The branch to show only what is on one of the two, by its full ref name.
     pub diverged_from: Option<String>,
+    pub filter: Option<LogFilter>,
 }
 
 impl CommitsOf {
@@ -257,6 +258,7 @@ impl CommitsOf {
         Self {
             reference: reference.into(),
             diverged_from: None,
+            filter: None,
         }
     }
 
@@ -312,11 +314,16 @@ pub fn read_commits(
     let refs = repo.refs()?;
     let read = |reference, hidden| {
         let limit = limit.unwrap_or(usize::MAX);
-        let order = git.log.order.flag();
-        repo.ref_commits(&refs, reference, hidden, order, limit, &git.main_branches)
+        let options = log_options(git, of.filter.as_ref());
+        let commits =
+            repo.ref_commits(&refs, reference, hidden, options, limit, &git.main_branches)?;
+        anyhow::Ok(match of.filter {
+            Some(_) => GraphedCommits::without_graph(commits),
+            None => commits.into(),
+        })
     };
     Ok(match &of.diverged_from {
-        None => read(&of.reference, None)?.into(),
+        None => read(&of.reference, None)?,
         // Read apart, for neither side to crowd out the other.
         Some(other) => GraphedCommits::diverged(
             read(other, Some(&of.reference))?,

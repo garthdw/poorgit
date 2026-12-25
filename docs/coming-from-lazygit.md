@@ -39,7 +39,7 @@ poorgit doesn't have these features of lazygit:
 | Area | Missing |
 |------|---------|
 | Diff | The external diff tool |
-| Commits | Bisect, filtering the log by path or author |
+| Commits | Bisect |
 | Branches | The log of all branches |
 | Submodules | Adding, updating and removing them |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
@@ -62,6 +62,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 ## Other differences
 
 - **Comparing refs.** While you compare with a ref, the files panel shows your changes as usual, so that you can stage them. lazygit compares your files with the ref there.
+- **Filtering the log.** The filter leaves the reflog and the stash as they are, and typing a path or an author doesn't suggest any. An author is text to find in any case, not a pattern, so that `name[bot]` works. While you filter, you can still rebase, merge, paste and create fixup commits, as those don't depend on the commits listed. There is no `--filter` flag.
 - **Earlier shell commands.** In the `:` prompt, `<up>` and `<down>` go through them, as in a shell. lazygit lists those that match what you type.
 - **Git.** On macOS, poorgit prefers Homebrew's git to Apple's. The [`git.path`](configuration.md#editor-and-programs) setting chooses another.
 - **Staging.** One nested repository doesn't stop you staging the other files. Unstaging a rename unstages both of its paths.

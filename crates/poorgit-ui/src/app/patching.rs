@@ -68,6 +68,9 @@ impl App {
             }) => {
                 let mut tree = FileTree::new(self.commit_tree_options());
                 tree.set_files(files);
+                let selected = (self.filtered_path())
+                    .and_then(|path| tree.reveal(path.as_ref()))
+                    .unwrap_or_default();
                 self.commit_files = Some(CommitFiles {
                     panel,
                     parent,
@@ -78,8 +81,12 @@ impl App {
                     becomes: None,
                     files: tree,
                     versions,
-                    list: ListState::default(),
+                    list: ListState {
+                        selected,
+                        ..ListState::default()
+                    },
                 });
+                self.clamp_list(panel);
                 return self.show_in_order(View::CommitFiles);
             }
             Err(error) => self.notice = Some(error),

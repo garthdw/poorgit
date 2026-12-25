@@ -8,11 +8,11 @@ use poorgit_core::{
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    AuthorChange, Credential, NewUpstream, OperationStep, PushTarget, short_ref_name,
+    AuthorChange, Credential, LogFilter, NewUpstream, OperationStep, PushTarget, short_ref_name,
 };
 use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
 
-use super::branching::{new_branch_prompt, open_commits};
+use super::branching::new_branch_prompt;
 use super::committing::{split_message, without_merge_prompt};
 use super::panes::{ELSEWHERE, agent_item};
 use super::{App, Comparison, DELETING, Effect, FilesTab, SENDING_COMMENT, TerminalUser};
@@ -125,6 +125,11 @@ impl App {
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
         match then {
             Prompted::CompareWith => self.compare_with(Some(Comparison::with(text.trim()))),
+            Prompted::FilterByPath | Prompted::FilterByAuthor if text.trim().is_empty() => vec![],
+            Prompted::FilterByPath => self.filter_log(Some(LogFilter::Path(text.trim().into()))),
+            Prompted::FilterByAuthor => {
+                self.filter_log(Some(LogFilter::Author(text.trim().into())))
+            }
             Prompted::ShellCommand if text.trim().is_empty() => vec![],
             Prompted::ShellCommand => {
                 add_shell_command(&mut self.shell_commands, text);
@@ -553,6 +558,7 @@ impl App {
         match then {
             Confirmed::Do(task) => self.carry_out(task),
             Confirmed::StageAllThen(commit) => self.stage_all_then(commit),
+            Confirmed::StopFiltering => self.stop_filtering(),
             Confirmed::DeleteBranches(deletion) => self.delete(deletion),
             Confirmed::Checkout(checkout) => {
                 self.show_local_branches_and_send(Change::Checkout(checkout))
@@ -642,6 +648,7 @@ impl App {
             Chosen::EditMessage { hash, then } => vec![self.load_message(hash, then)],
             Chosen::Refused(why) => self.refuse(why),
             Chosen::CompareWith(comparison) => self.compare_with(comparison),
+            Chosen::FilterLog(filter) => self.filter_log(filter),
             Chosen::OpenRepository(repository) => self.leave(Leaving::Open(Opening {
                 path: repository.path,
                 going: Going::Elsewhere,
@@ -694,7 +701,7 @@ impl App {
                 vec![]
             }
             Chosen::MergeTool => self.send_change(Change::Commit(CommitOp::MergeTool)),
-            Chosen::ViewCommits(of) => vec![open_commits(of)],
+            Chosen::ViewCommits(of) => vec![self.open_commits(of)],
             Chosen::DeleteBranches(upstreams) => self.delete_branches(upstreams),
             Chosen::DeleteRemoteBranches(branches) => {
                 self.confirm_remote_deletion(branches);
@@ -1600,6 +1607,7 @@ mod tests {
                 of: CommitsOf {
                     reference: "refs/heads/feature".into(),
                     diverged_from: Some(from.into()),
+                    filter: None,
                 },
                 limit: Some(300),
                 reload: false,

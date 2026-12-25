@@ -1153,7 +1153,8 @@ impl App {
         if let Some((from, to)) = self.compared_range() {
             let source = between(from, to);
             let renderer = self.rendering_renderer();
-            return self.show_in_main(Some((BString::default(), Vec::new(), source)), renderer);
+            let paths = self.filtered_path().cloned().into_iter().collect();
+            return self.show_in_main(Some((BString::default(), paths, source)), renderer);
         }
         match self.view(self.focused) {
             View::Commits | View::CommitFiles | View::Reflog | View::BranchCommits => {

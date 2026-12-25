@@ -415,7 +415,7 @@ impl App {
     pub(super) fn follow_marked_base(&mut self) -> Option<Effect> {
         let marked = self.marked_base.as_ref()?;
         match amended::marked_base(
-            &self.commits.listed.items,
+            &self.all_commits().listed.items,
             &self.reflog.items,
             self.operation,
             marked,
@@ -436,9 +436,12 @@ impl App {
         let shown = self.commit_files.as_ref()?;
         let branch = self.branch_worked_on();
         let is_followed = shown.can_rebase && branch.is_some() && branch == shown.branch.as_deref();
-        let becomes =
-            amended::version_among(&self.commits.listed.items, &self.reflog.items, &shown.hash)
-                .filter(|hash| is_followed && *hash != shown.hash);
+        let becomes = amended::version_among(
+            &self.all_commits().listed.items,
+            &self.reflog.items,
+            &shown.hash,
+        )
+        .filter(|hash| is_followed && *hash != shown.hash);
         let shown = self.commit_files.as_mut()?;
         shown.becomes.clone_from(&becomes);
         Some(self.load_files(becomes?, FilesFor::Reload))
@@ -581,10 +584,8 @@ impl App {
     }
 
     pub(super) fn commit_rules(&self) -> CommitRules<'_> {
-        CommitRules {
-            commits: &self.commits.listed.items,
-            operation: self.operation,
-        }
+        CommitRules::new(&self.commits.listed.items, self.operation)
+            .filtered_from(&self.all_commits().listed.items)
     }
 
     pub(super) fn head_commit(&self) -> Option<String> {
@@ -612,6 +613,8 @@ impl App {
             Some(Mode::Comparing)
         } else if self.patch.is_some() {
             Some(Mode::Patch)
+        } else if self.filtering.is_some() {
+            Some(Mode::Filtering)
         } else if self.marked_base.is_some() {
             Some(Mode::MarkedBase)
         } else if !self.copied.shown().is_empty() {
@@ -634,6 +637,7 @@ impl App {
         match self.mode() {
             Some(Mode::Comparing) => return self.compare_with(None),
             Some(Mode::Patch) => return self.patch_action(PatchAction::Reset, false),
+            Some(Mode::Filtering) => return self.stop_filtering(),
             Some(Mode::MarkedBase) => self.marked_base = None,
             Some(Mode::Copied) => self.copied = Copied::default(),
             Some(Mode::Stopped(operation)) => return self.abort(operation, true),
@@ -879,6 +883,7 @@ impl App {
         commits.limit.take_if(near_end)?;
         commits.listed.start_reading();
         match view {
+            View::Commits if self.filtering.is_some() => self.load_all_filtered(),
             View::Commits => Some(Effect::Core(Command::LoadAllCommits)),
             _ => self.branch_commits.as_ref().map(BranchCommits::reload),
         }
@@ -915,6 +920,7 @@ impl App {
         };
         if self.focused != Panel::Commits
             || self.main_focused
+            || self.filtering.is_some()
             || self.view(Panel::Commits) != View::Commits
             || !range.contains(&row)
             || !movable
@@ -1200,7 +1206,10 @@ impl App {
                         let commit = branch_commits.commits.listed.selected()?;
                         Some(Source::Commit(commit.hash.clone()))
                     })
-                    .map(|source| (BString::default(), Vec::new(), source))
+                    .map(|source| {
+                        let paths = self.filtered_paths(&branch_commits.commits);
+                        (BString::default(), paths, source)
+                    })
             }),
             _ => self
                 .selected_commit_range()
@@ -1208,7 +1217,10 @@ impl App {
                     self.selected_commit()
                         .map(|commit| Source::Commit(commit.hash.clone()))
                 })
-                .map(|source| (BString::default(), Vec::new(), source)),
+                .map(|source| {
+                    let paths = self.filtered_paths(&self.commits);
+                    (BString::default(), paths, source)
+                }),
         };
         self.show_in_main(shown, renderer)
     }
@@ -1232,6 +1244,7 @@ impl App {
             hash_length: self.config.gui.commit_hash_length,
             icons: self.icons(),
             shows_graph: match self.config.git.log.show_graph {
+                _ if self.filtering.is_some() => false,
                 ShowGraph::Always => true,
                 ShowGraph::Never => false,
                 ShowGraph::WhenMaximised => self.screen_mode != ScreenMode::Normal,
@@ -1240,7 +1253,7 @@ impl App {
     }
 
     /// The selected commit, unless it is an update-ref or exec todo, which has none.
-    fn selected_commit(&self) -> Option<&GitCommit> {
+    pub(super) fn selected_commit(&self) -> Option<&GitCommit> {
         self.commits
             .listed
             .selected()
@@ -1352,7 +1365,10 @@ impl App {
 
     /// Shows the branch's commits in their panel and focuses it, changing the selection as
     /// `focus_side_panel_at` does.
-    fn focus_commits(&mut self, change: impl FnOnce(&mut ListState, usize, usize)) -> Vec<Effect> {
+    pub(super) fn focus_commits(
+        &mut self,
+        change: impl FnOnce(&mut ListState, usize, usize),
+    ) -> Vec<Effect> {
         self.commits_tab = CommitsTab::Commits;
         if self.commit_files_in(Panel::Commits) {
             self.commit_files = None;
@@ -1373,7 +1389,7 @@ impl App {
                 return vec![];
             }
         };
-        if self.position_of(&hash).is_none() {
+        if !self.is_known_commit(&hash) {
             self.alert(NOT_LISTED.into());
             return vec![];
         }
@@ -1391,14 +1407,19 @@ impl App {
     }
 
     pub(super) fn select_fixup_base(&mut self, hash: &str, stage_all: bool) -> Vec<Effect> {
-        let Some(position) = self.position_of(hash) else {
+        if !self.is_known_commit(hash) {
             return self.refuse(NOT_LISTED);
+        }
+        let mut effects = Vec::new();
+        if self.position_of(hash).is_none() {
+            effects.extend(self.stop_filtering());
+        }
+        let Some(position) = self.position_of(hash) else {
+            return effects;
         };
-        let mut effects = if stage_all {
-            self.send_change(Change::StageAll)
-        } else {
-            vec![]
-        };
+        if stage_all {
+            effects.extend(self.send_change(Change::StageAll));
+        }
         effects.extend(self.focus_commits(|list, len, height| {
             list.range = None;
             list.select(position, len, height);
@@ -1477,8 +1498,9 @@ impl App {
         }
         let mut effects = vec![Effect::Core(Command::SetLog(log))];
         // As lazygit, or the newest commits of other branches could leave out the branch's own.
-        if log.show_whole_graph && self.commits.limit.take().is_some() {
-            self.commits.listed.start_reading();
+        let commits = self.all_commits_mut();
+        if log.show_whole_graph && commits.limit.take().is_some() {
+            commits.listed.start_reading();
             effects.push(Effect::Core(Command::LoadAllCommits));
         }
         effects

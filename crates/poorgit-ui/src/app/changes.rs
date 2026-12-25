@@ -164,7 +164,7 @@ impl App {
                     purpose: Purpose::Reword { hash } | Purpose::AmendCommit { hash, .. },
                     ..
                 },
-            ) => (self.position_of(hash).is_none() && popup.message() == popup.initial)
+            ) => (!self.is_known_commit(hash) && popup.message() == popup.initial)
                 .then_some(COMMIT_CHANGED),
             _ => None,
         }

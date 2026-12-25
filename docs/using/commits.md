@@ -62,6 +62,20 @@ Press `o` to open the commit's page on GitHub, or wherever `origin` is hosted.
 
 Press `<ctrl+l>` in the commits panel to list the commits of every branch, change their order, or hide the graph. This lasts until you quit. To keep it, set [`git.log`](../configuration.md#commits-and-branches).
 
+## List only the commits of a file or an author
+
+Press `<ctrl+s>` to filter the log:
+
+- In the files panel or in the files of a commit, choose **Filter by** and the path of the selected file or folder.
+- In the commits panel, choose **Filter by** and the author of the selected commit.
+- To type a path or part of an author's name or email address, choose **Enter path to filter by** or **Enter author to filter by**. Write the path relative to the top of the repository.
+
+The filter follows a file to the names it had before it was renamed, and the diffs show only that file. It also applies to the commits of a branch that you open. The bottom line shows what you filter by.
+
+To list all the commits again, press `<esc>`. The selected commit stays selected.
+
+You can still drop, reword or copy the commits listed. To squash, fix up or move one, which depends on the commits next to it, poorgit asks you to stop filtering first.
+
 ## Check out a commit
 
 Press `<space>` on a commit to check it out, or a branch that points at it. Press `n` to create a branch from it.

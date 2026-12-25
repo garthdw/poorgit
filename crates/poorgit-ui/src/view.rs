@@ -808,6 +808,10 @@ fn mode_status(app: &App) -> Option<Line<'static>> {
             app.comparison.as_ref()?.status(),
             Style::new().fg(palette.magenta),
         ),
+        (Mode::Filtering, _) => (
+            app.filtering.as_ref()?.status(),
+            Style::new().fg(palette.red),
+        ),
         (Mode::Patch, _) => ("Building patch".to_owned(), yellow.bold()),
         (Mode::MarkedBase, _) => ("Marked a base commit for rebase".to_owned(), cyan),
         (Mode::Copied, 1) => ("1 commit copied".to_owned(), cyan),
@@ -3772,6 +3776,7 @@ mod tests {
                 status: poorgit_git::CommitStatus::Pushed,
                 action: None,
                 off_head: false,
+                renamed_paths: Vec::new(),
             })
             .collect();
         commits.into()
@@ -3880,12 +3885,10 @@ mod tests {
                     of: CommitsOf {
                         reference: "refs/heads/topic".into(),
                         diverged_from: Some("refs/remotes/origin/topic".into()),
+                        filter: None,
                     },
                     reload: false,
-                    result: Ok(GraphedCommits::diverged(
-                        history(remote).commits,
-                        history(local).commits,
-                    )),
+                    result: Ok(GraphedCommits::diverged(history(remote), history(local))),
                 }));
                 let area = app.areas().panel(Panel::Branches);
                 Ok(screen(app)[usize::from(area.y)..][..6]
@@ -3956,6 +3959,7 @@ mod tests {
             status: poorgit_git::CommitStatus::Pushed,
             action: None,
             off_head: false,
+            renamed_paths: Vec::new(),
         };
         let branch = |name: &str, hash: &str, head: bool| poorgit_git::Branch {
             name: name.into(),
