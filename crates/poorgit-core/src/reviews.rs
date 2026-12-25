@@ -1,13 +1,14 @@
 //! Reading and writing reviews of open pull requests on their forge, and mapping their
 //! comments to and from diff rows.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
+use anyhow::{Result, bail, ensure};
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_git::Repo;
 use poorgit_hosting::HostedRepo;
@@ -139,66 +140,74 @@ pub fn place_in_list(pull_requests: &[Reviewable], pull_request: &Reviewable) ->
     }
 }
 
-/// How to put `pull_request` in a stack with those of `pull_requests` that it builds on, down to
-/// the lowest, or to the stack that they build on. Fails with why its hosting service wouldn't.
-pub fn stack_link(
-    pull_requests: &[Reviewable],
-    pull_request: &Reviewable,
-) -> Result<StackLink, String> {
-    let number = pull_request.summary.number;
-    if pull_request.stack.is_some() {
-        return Err(format!("#{number} is in a stack already"));
-    }
-    let mut linked = vec![pull_request];
+/// Whether `pull_request` looks from `listed` as if it can be put in a stack. Its hosting service
+/// may know better by now, or of others that aren't listed.
+pub fn can_stack(listed: &[Reviewable], pull_request: &Reviewable) -> bool {
+    let below = |it: &Reviewable| {
+        let on = it.based_on;
+        Ok(on.and_then(|on| listed.iter().find(|it| it.summary.number == on)))
+    };
+    stack_link(pull_request, below).is_ok()
+}
+
+/// How to put `pull_request` in a stack with those that it builds on, down to the lowest, or to the
+/// stack that they build on. `below` gives the open one that another builds on. Fails with why its
+/// hosting service wouldn't.
+fn stack_link<T: Borrow<Reviewable>>(
+    pull_request: T,
+    mut below: impl FnMut(&Reviewable) -> Result<Option<T>>,
+) -> Result<StackLink> {
+    let number = pull_request.borrow().summary.number;
+    ensure!(
+        pull_request.borrow().stack.is_none(),
+        "#{number} is in a stack already"
+    );
     let mut lowest = pull_request;
+    let mut above: Vec<T> = Vec::new();
     let mut top = None;
-    while let Some(on) = lowest.based_on
-        && let Some(below) = pull_requests.iter().find(|it| it.summary.number == on)
-    {
-        if let Some(entry) = &below.stack {
-            if entry.position < entry.size {
-                return Err(format!(
-                    "#{} builds on #{on}, and only the highest of a stack can be built on",
-                    lowest.summary.number
-                ));
-            }
-            top = Some((on, entry));
+    while let Some(found) = below(lowest.borrow())? {
+        let on = found.borrow().summary.number;
+        if let Some(entry) = &found.borrow().stack {
+            ensure!(
+                entry.position == entry.size,
+                "#{} builds on #{on}, and only the highest of a stack can be built on",
+                lowest.borrow().summary.number
+            );
+            top = Some((on, entry.clone()));
             break;
         }
-        if linked.contains(&below) {
-            return Err(format!("#{on} builds on itself"));
-        }
-        linked.push(below);
-        lowest = below;
+        above.push(std::mem::replace(&mut lowest, found));
+        ensure!(
+            above.iter().all(|it| it.borrow().summary.number != on),
+            "#{on} builds on itself"
+        );
     }
-    if linked.len() == 1 && top.is_none() {
-        return Err(format!(
-            "#{number} doesn't build on another open pull request. Select the highest one to stack"
-        ));
-    }
-    for it in &linked {
+    ensure!(
+        !above.is_empty() || top.is_some(),
+        "#{number} doesn't build on another open pull request. Select the highest one to stack"
+    );
+    let linked = || (above.iter().chain([&lowest])).map(Borrow::borrow);
+    for it in linked() {
         let number = it.summary.number;
-        if it.is_from_fork() {
-            return Err(format!(
-                "#{number} is from a fork, which can't be in a stack"
-            ));
-        }
-        if it.auto_merge {
-            return Err(format!(
-                "#{number} is set to merge when it is ready. Turn that off to stack it"
-            ));
-        }
+        ensure!(
+            !it.is_from_fork(),
+            "#{number} is from a fork, which can't be in a stack"
+        );
+        ensure!(
+            !it.auto_merge,
+            "#{number} is set to merge when it is ready. Turn that off to stack it"
+        );
     }
     Ok(StackLink {
-        base: top
-            .map_or(&lowest.base_ref_name, |(_, entry)| &entry.base)
+        base: (top.as_ref())
+            .map_or(&lowest.borrow().base_ref_name, |(_, entry)| &entry.base)
             .clone(),
         on: top.map(|(pull_request, entry)| StackTop {
             stack: entry.number,
             pull_request,
             position: entry.position,
         }),
-        pull_requests: (linked.iter().rev())
+        pull_requests: (linked().rev())
             .map(|it| StackMember {
                 number: it.summary.number,
                 title: it.summary.title.clone(),
@@ -313,6 +322,39 @@ impl Reviews {
     /// What can be done about merging `pull_request`, or why it can't be merged as it is.
     pub(crate) fn merges(&self, pull_request: &Reviewable) -> Result<MergeOffer> {
         (self.forges.for_repo(&pull_request.repo)?).merges(pull_request)
+    }
+
+    /// How to put `pull_request` in a stack, as the pull requests are now, or why it can't be.
+    pub(crate) fn stack_link(&self, pull_request: &Reviewable) -> Result<StackLink> {
+        let forge = self.forges.for_repo(&pull_request.repo)?;
+        let first = forge.builds_on(pull_request)?;
+        let selected = first.pull_request.clone();
+        let mut first = Some(first);
+        stack_link(selected, |it| {
+            let found = match first.take() {
+                Some(first) => first,
+                None => forge.builds_on(it)?,
+            };
+            let number = it.summary.number;
+            let base = &found.pull_request.base_ref_name;
+            if let [one, other, ..] = &found.open[..] {
+                bail!(
+                    "#{number} goes into {base}, the branch of both #{} and #{}, so it isn't clear \
+                     which one to stack it on",
+                    one.summary.number,
+                    other.summary.number
+                );
+            }
+            if let (true, Some(merged)) = (found.open.is_empty(), found.merged) {
+                bail!(
+                    "#{number} goes into {base}, the branch of #{}, which is merged already. Change \
+                     its base to {} first",
+                    merged.number,
+                    merged.into
+                );
+            }
+            Ok(found.open.into_iter().next())
+        })
     }
 
     /// Which files of `pull_request` the user has viewed, by path.
@@ -687,10 +729,15 @@ mod tests {
         let link = |pull_requests: &[Reviewable], number| {
             let selected = pull_requests.iter().find(|it| it.summary.number == number);
             let selected = selected.ok_or("not listed")?;
-            stack_link(pull_requests, selected).map(|link| {
-                let numbers = link.pull_requests.iter().map(|it| it.number);
-                let on = link.on.map(|top| (top.stack, top.pull_request));
-                (numbers.collect::<Vec<_>>(), on)
+            let below = |it: &Reviewable| {
+                let on = it.based_on;
+                Ok(on.and_then(|on| pull_requests.iter().find(|it| it.summary.number == on)))
+            };
+            let link = stack_link(selected, below).map_err(|error| error.to_string());
+            assert_eq!(can_stack(pull_requests, selected), link.is_ok());
+            link.map(|link| {
+                let on = link.on.as_ref().map(|top| (top.stack, top.pull_request));
+                (link.numbers(), on)
             })
         };
         assert_eq!(link(&pull_requests, 3), Ok((vec![1, 2, 3], None)));

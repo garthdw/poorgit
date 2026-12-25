@@ -385,6 +385,13 @@ impl Session {
                 }
             }),
             #[cfg(feature = "reviews")]
+            Command::LoadStackLink(pull_request) => self.shared.spawn_detached(move |shared| {
+                let link = (shared.reviews())
+                    .and_then(|reviews| reviews.stack_link(&pull_request))
+                    .map_err(error_text);
+                Event::StackLinkLoaded { pull_request, link }
+            }),
+            #[cfg(feature = "reviews")]
             Command::Review(request) => self.shared.spawn(move |shared| {
                 let result = (shared.reviews())
                     .and_then(|reviews| reviews.review(&request))
@@ -3469,6 +3476,8 @@ mod tests {
         /// None while offline.
         pull_requests: Option<Vec<poorgit_hosting::pull_request::PullRequest>>,
         reviewable: Vec<poorgit_hosting::pull_request::Reviewable>,
+        /// The merged pull request of each branch.
+        merged: BTreeMap<String, u64>,
         threads: poorgit_hosting::pull_request::Threads,
         reviewed: Mutex<Vec<poorgit_hosting::pull_request::ReviewRequest>>,
         viewed: Mutex<BTreeMap<String, poorgit_hosting::pull_request::ViewedState>>,
@@ -3530,6 +3539,28 @@ mod tests {
             _pull_request: &poorgit_hosting::pull_request::Reviewable,
         ) -> Result<poorgit_hosting::pull_request::MergeOffer> {
             Ok(poorgit_hosting::pull_request::MergeOffer::Ways(Vec::new()))
+        }
+
+        fn builds_on(
+            &self,
+            pull_request: &poorgit_hosting::pull_request::Reviewable,
+        ) -> Result<poorgit_hosting::pull_request::BuildsOn> {
+            let id = &pull_request.id;
+            let now = self.reviewable.iter().find(|it| it.id == *id);
+            let now = now.context("no such pull request")?.clone();
+            let of_base = |it: &&poorgit_hosting::pull_request::Reviewable| {
+                it.summary.head_ref_name == now.base_ref_name
+            };
+            Ok(poorgit_hosting::pull_request::BuildsOn {
+                open: self.reviewable.iter().filter(of_base).cloned().collect(),
+                merged: (self.merged.get(&now.base_ref_name)).map(|number| {
+                    poorgit_hosting::pull_request::MergedBase {
+                        number: *number,
+                        into: "main".into(),
+                    }
+                }),
+                pull_request: now,
+            })
         }
 
         fn viewed_files(
@@ -3691,6 +3722,69 @@ mod tests {
             auto_merge: false,
             pending: 1,
         }
+    }
+
+    #[cfg(feature = "reviews")]
+    #[tokio::test]
+    async fn links_a_stack_as_its_pull_requests_are_now() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let origin = hosted_remote("origin", "git@github.com:me/repo.git")?;
+        let pull_request = |number: u64, head: &str, base: &str| {
+            let mut it = reviewable(origin.repo.clone());
+            it.id = format!("PR_{number}");
+            it.summary.number = number;
+            it.summary.head_ref_name = head.into();
+            it.summary.head_owner = "me".into();
+            it.base_ref_name = base.into();
+            it
+        };
+        let forge = FakeForge {
+            reviewable: vec![
+                pull_request(1, "one", "release"),
+                pull_request(2, "two", "one"),
+                pull_request(3, "three", "two"),
+                pull_request(4, "four", "done"),
+                pull_request(5, "five", "four"),
+                pull_request(6, "both", "main"),
+                pull_request(7, "both", "release"),
+                pull_request(8, "eight", "both"),
+            ],
+            merged: BTreeMap::from([("done".into(), 9)]),
+            ..FakeForge::default()
+        };
+        let settings = Settings {
+            forges: Forges::new(vec![Arc::new(forge)]),
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        for (number, expected) in [
+            (3, Ok(("release", vec![1, 2, 3]))),
+            (
+                5,
+                Err(
+                    "#4 goes into done, the branch of #9, which is merged already. Change its \
+                     base to main first",
+                ),
+            ),
+            (
+                8,
+                Err(
+                    "#8 goes into both, the branch of both #6 and #7, so it isn't clear which one \
+                     to stack it on",
+                ),
+            ),
+        ] {
+            // As it was when it was listed, before it went into another branch.
+            let listed = pull_request(number, "old", "main");
+            session.send(Command::LoadStackLink(Box::new(listed)));
+            let Event::StackLinkLoaded { link, .. } = next(&mut events).await? else {
+                anyhow::bail!("no link of #{number}");
+            };
+            let link = link.map(|link| (link.base.clone(), link.numbers()));
+            let expected = expected.map(|(base, numbers)| (base.to_owned(), numbers));
+            assert_eq!(link, expected.map_err(ToOwned::to_owned));
+        }
+        Ok(())
     }
 
     #[cfg(feature = "reviews")]
@@ -4766,6 +4860,7 @@ mod tests {
                 id: "C_1".into(),
             },
             Command::LoadMerges(pull_request.clone()),
+            Command::LoadStackLink(pull_request.clone()),
             Command::Review(Box::new(ReviewRequest {
                 pull_request: (*pull_request).clone(),
                 change: poorgit_hosting::pull_request::ReviewChange::ChangeBase("main".into()),
@@ -4803,6 +4898,9 @@ mod tests {
                 }
                 | Event::MergesLoaded {
                     merges: Err(error), ..
+                }
+                | Event::StackLinkLoaded {
+                    link: Err(error), ..
                 }
                 | Event::Reviewed {
                     result: Err(error), ..
