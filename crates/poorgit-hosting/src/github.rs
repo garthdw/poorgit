@@ -329,7 +329,12 @@ fn output_within(mut command: Command, timeout: Duration) -> Result<Vec<u8>> {
             child.wait()?;
             bail!("gh gave no answer within {timeout:?}");
         }
-        std::thread::sleep(Duration::from_millis(20));
+        const POLL: Duration = if cfg!(test) {
+            Duration::from_millis(1)
+        } else {
+            Duration::from_millis(20)
+        };
+        std::thread::sleep(POLL);
     };
     let joined = |reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
         reader
