@@ -403,6 +403,8 @@ pub enum Chosen {
     CompareWith(Option<Comparison>),
     /// Lists only the commits that this leaves, or all of them again.
     FilterLog(Option<LogFilter>),
+    /// Asks before ending the bisect.
+    ResetBisect,
     /// Cancels the change with this `SentChange::id`, called `name`.
     CancelChange {
         id: u64,
@@ -529,6 +531,10 @@ pub enum Prompted {
     FilterByPath,
     /// Lists only the commits of that author.
     FilterByAuthor,
+    /// Makes it what a bisect calls the commits without the change, and asks for the other term.
+    OldBisectTerm,
+    /// Starts a bisect that calls the commits with the change this, and those without it `old`.
+    NewBisectTerm { old: String },
     /// Runs it in the shell.
     ShellCommand,
     /// Creates a branch of that name at `base`, or at `HEAD`.

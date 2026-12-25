@@ -88,6 +88,7 @@ Every change starts with `Started`. `ToggleStaged`, `Discard`, `Rebase` and `Sta
 | `Branch` | `BranchDone`; a checkout this way goes ahead only if it loses nothing |
 | `Checkout` | `BranchDone`, stashing around the checkout if the user chose to |
 | `AddWorktree` | `WorktreeAdded` |
+| `Bisect` | `Bisected`, with [the bisect](#bisecting) under way after it, if any |
 | `Rebase` | `Rebased`, after `Started` if it went ahead, or with what it would lose or the conflicts it stopped for; continuing or skipping a rebase that a custom patch's move stopped takes the steps it has left (see [Workflows](#workflows)) |
 | `WriteFile` | `FileWritten`, writing a conflicted file in the working tree |
 | `MergeFile`, `ResolveConflict` | `ConflictResolved`, resolving a conflicted file as a whole |
@@ -194,6 +195,12 @@ Four optional subsystems are gated by both a Cargo feature on `poorgit-core` (`p
 ## Comparing two commits
 
 A frontend compares two commits by their hashes, as a `Source::CommitRange` with one as its `parent`, so that a comparison has generated files, line counts and the rest as other ranges do. `Command::FindCommit` finds the hash of a name. The TUI asks for it again after each refresh, as a branch may have moved (`app/comparing.rs`). `Command::LoadCommitFiles` lists the files between the two when it has a `since`.
+
+## Bisecting
+
+`Repo::bisect` works out what a bisect knows from git's files and `refs/bisect/`: its `BisectState`, and a `BisectMark` for each commit it hasn't ruled out. Whether the commit is found comes from `git rev-list <bad> --not <good>...`: it is once each of those is marked. A frontend offers what the state allows, and sends a `Change::Bisect`, which `Bisected` answers with the state after it.
+
+git detaches `HEAD` at the commit to test, so its log would lack the newer half of the commits bisected. `Snapshot::commits` then comes from what was checked out before, or from the bad commit if that doesn't have it (`Bisect::log_from`), with those that aren't `HEAD`'s `off_head`, so that no rule takes them for ones to rebase. A refresh reads past `COMMIT_LIMIT` to the commit to look at.
 
 ## Filtering the log
 

@@ -453,6 +453,8 @@ pub struct CommitsKeys {
     pub open_in_browser: Keybinding,
     /// Opens the menu of how the commits are listed.
     pub open_log_menu: Keybinding,
+    /// Opens the menu that starts a bisect, marks commits and ends it.
+    pub view_bisect_options: Keybinding,
 }
 
 impl Default for CommitsKeys {
@@ -483,6 +485,7 @@ impl Default for CommitsKeys {
             open_pull_request_in_browser: keys(&["G"]),
             open_in_browser: keys(&["o"]),
             open_log_menu: keys(&["<ctrl+l>"]),
+            view_bisect_options: keys(&["b"]),
         }
     }
 }

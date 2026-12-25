@@ -623,6 +623,7 @@ impl App {
             self.operation
                 .filter(|_| !self.is_rebasing())
                 .map(Mode::Stopped)
+                .or(self.bisect.as_ref().map(|_| Mode::Bisecting))
         }
     }
 
@@ -641,6 +642,9 @@ impl App {
             Some(Mode::MarkedBase) => self.marked_base = None,
             Some(Mode::Copied) => self.copied = Copied::default(),
             Some(Mode::Stopped(operation)) => return self.abort(operation, true),
+            Some(Mode::Bisecting) => {
+                self.confirm_bisect_reset("Are you sure you want to reset 'git bisect'?");
+            }
             None => {}
         }
         vec![]
@@ -1243,6 +1247,7 @@ impl App {
             parse_emoji: self.config.git.parse_emoji,
             hash_length: self.config.gui.commit_hash_length,
             icons: self.icons(),
+            bisect: self.bisect.as_ref(),
             shows_graph: match self.config.git.log.show_graph {
                 _ if self.filtering.is_some() => false,
                 ShowGraph::Always => true,
@@ -1755,6 +1760,11 @@ impl App {
                 None,
             ),
             (&keys.commits.open_log_menu, Action::LogOptions, None),
+            (
+                &keys.commits.view_bisect_options,
+                Action::BisectOptions,
+                None,
+            ),
         ];
         // As lazygit, the key picks a todo while rebasing, and pulls otherwise.
         if self.operation.is_some() {
@@ -1798,6 +1808,11 @@ impl App {
             (
                 &keys.commits.open_in_browser,
                 Action::OpenCommitInBrowser,
+                None,
+            ),
+            (
+                &keys.commits.view_bisect_options,
+                Action::BisectOptions,
                 None,
             ),
         ]

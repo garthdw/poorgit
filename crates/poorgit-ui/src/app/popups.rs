@@ -3,12 +3,13 @@
 use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
-    BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp, RecentRepository,
-    RemoteOp, SentChange, StashOp, SyncOp, TagOp, wording,
+    BisectOp, BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp,
+    RecentRepository, RemoteOp, SentChange, StashOp, SyncOp, TagOp, wording,
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    AuthorChange, Credential, LogFilter, NewUpstream, OperationStep, PushTarget, short_ref_name,
+    AuthorChange, BisectTerms, Credential, LogFilter, NewUpstream, OperationStep, PushTarget,
+    short_ref_name,
 };
 use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
 
@@ -129,6 +130,18 @@ impl App {
             Prompted::FilterByPath => self.filter_log(Some(LogFilter::Path(text.trim().into()))),
             Prompted::FilterByAuthor => {
                 self.filter_log(Some(LogFilter::Author(text.trim().into())))
+            }
+            Prompted::OldBisectTerm | Prompted::NewBisectTerm { .. } if text.trim().is_empty() => {
+                vec![]
+            }
+            Prompted::OldBisectTerm => {
+                self.ask_for_new_bisect_term(text.trim().to_owned());
+                vec![]
+            }
+            Prompted::NewBisectTerm { old } => {
+                let new = text.trim().to_owned();
+                let start = BisectOp::StartWithTerms(BisectTerms { old, new });
+                self.send_change(Change::Bisect(start))
             }
             Prompted::ShellCommand if text.trim().is_empty() => vec![],
             Prompted::ShellCommand => {
@@ -637,6 +650,7 @@ impl App {
             }
             Task::Branch(op) => self.send_change(Change::Branch(op)),
             Task::Sync(op) => self.sync(op),
+            Task::Bisect(op) => self.send_change(Change::Bisect(op)),
         }
     }
 
@@ -649,6 +663,10 @@ impl App {
             Chosen::Refused(why) => self.refuse(why),
             Chosen::CompareWith(comparison) => self.compare_with(comparison),
             Chosen::FilterLog(filter) => self.filter_log(filter),
+            Chosen::ResetBisect => {
+                self.confirm_bisect_reset("Are you sure you want to reset 'git bisect'?");
+                vec![]
+            }
             Chosen::OpenRepository(repository) => self.leave(Leaving::Open(Opening {
                 path: repository.path,
                 going: Going::Elsewhere,

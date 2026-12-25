@@ -146,6 +146,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
 | `G` | Open pull request in browser |
 | `<enter>` | View commits |
+| `b` | View bisect options |
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
 | `<shift+down>` | Range select down |
@@ -177,6 +178,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<esc>` | Cancel |
 | `<enter>` | View commits |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `b` | View bisect options |
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
 | `<shift+down>` | Range select down |
@@ -194,6 +196,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `g` | Reset |
 | `<enter>` | View commits |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `b` | View bisect options |
 | `]` | Next tab |
 | `[` | Previous tab |
 
@@ -263,6 +266,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `y` | Copy commit attribute to clipboard |
 | `o` | Open commit in browser |
 | `<ctrl+l>` | View log options |
+| `b` | View bisect options |
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
 | `<shift+down>` | Range select down |
@@ -283,6 +287,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `y` | Copy commit attribute to clipboard |
 | `o` | Open commit in browser |
 | `<esc>` | Cancel |
+| `b` | View bisect options |
 | `v` | Toggle range select |
 | `<shift+up>` | Range select up |
 | `<shift+down>` | Range select down |
@@ -323,6 +328,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
 | `y` | Copy commit attribute to clipboard |
 | `o` | Open commit in browser |
+| `b` | View bisect options |
 | `]` | Next tab |
 | `[` | Previous tab |
 

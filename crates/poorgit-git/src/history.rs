@@ -41,6 +41,8 @@ pub struct LogOptions<'a> {
     /// Whether to list the commits of every ref rather than those of `HEAD`.
     pub whole_graph: bool,
     pub filter: Option<&'a LogFilter>,
+    /// The local branch, or hash of the commit, whose log to list in place of `HEAD`'s.
+    pub from: Option<&'a str>,
 }
 
 /// Which commits a log leaves out.
@@ -433,6 +435,21 @@ impl Refs {
         self.map.get(reference.as_bytes().as_bstr()).copied()
     }
 
+    /// The tip of local branch `name`, or the commit whose hash that is.
+    pub(crate) fn branch_or_commit(&self, name: &str) -> Result<ObjectId> {
+        match self.commit(&format!("refs/heads/{name}")) {
+            Some(tip) => Ok(tip),
+            None => Ok(ObjectId::from_hex(name.as_bytes())?),
+        }
+    }
+
+    /// The refs whose full names start with `prefix`, by the rest of it.
+    pub(crate) fn under(&self, prefix: &str) -> impl Iterator<Item = (&[u8], ObjectId)> {
+        self.map.iter().filter_map(move |(name, &commit)| {
+            Some((name.strip_prefix(prefix.as_bytes())?, commit))
+        })
+    }
+
     /// The short names of the local branches.
     pub(crate) fn local_branches(&self) -> impl Iterator<Item = &str> {
         self.map
@@ -485,7 +502,8 @@ impl Repo {
     }
 
     /// As `commits`, but those that `options` say. The commits of the whole graph that aren't
-    /// `HEAD`'s count as pushed, or merged where a main branch has them.
+    /// `HEAD`'s count as pushed, or merged where a main branch has them. Those of another branch
+    /// stand against its upstream.
     pub fn log(
         &self,
         refs: &Refs,
@@ -498,18 +516,41 @@ impl Repo {
         if options.whole_graph {
             return self.whole_graph(&refs.map, head, upstream, options, limit, main_branches);
         }
-        let Some(head) = head else {
+        let (tip, upstream) = match options.from {
+            None => (head, upstream),
+            Some(from) => (
+                Some(refs.branch_or_commit(from)?),
+                self.head_branch_upstream(&Head::Branch(from.to_owned()), &refs.map),
+            ),
+        };
+        let Some(tip) = tip else {
             return Ok(Vec::new());
         };
-        self.commits_from(
+        let mut commits = self.commits_from(
             &refs.map,
-            head,
+            tip,
             None,
             upstream,
             options,
             limit,
             main_branches,
-        )
+        )?;
+        if options.from.is_some() {
+            let off_head = self.reachable(tip, head.as_slice())?;
+            let off_head: HashSet<String> = off_head.iter().map(ToString::to_string).collect();
+            for commit in &mut commits {
+                commit.off_head = off_head.contains(&commit.hash);
+            }
+        }
+        Ok(commits)
+    }
+
+    /// How many commits of `from`, as `LogOptions::from` has it, come before `commit` in its log,
+    /// at most.
+    pub fn commits_above(&self, refs: &Refs, from: &str, commit: &str) -> Result<usize> {
+        let commit = ObjectId::from_hex(commit.as_bytes())?;
+        let above = self.reachable(refs.branch_or_commit(from)?, &[commit])?;
+        Ok(above.len())
     }
 
     /// The commits of `reference`, a full ref name such as `refs/heads/topic`, that aren't of
@@ -694,7 +735,7 @@ impl Repo {
     }
 
     /// The commits that `git rev-list` lists for `args`, the first `limit` of them.
-    fn rev_list(&self, args: &[String], limit: usize) -> Result<Vec<ObjectId>> {
+    pub(crate) fn rev_list(&self, args: &[String], limit: usize) -> Result<Vec<ObjectId>> {
         let limit = (limit != usize::MAX).then(|| format!("--max-count={limit}"));
         let command = ["rev-list".to_owned()].into_iter().chain(limit);
         let args: Vec<String> = command.chain(args.iter().cloned()).collect();

@@ -10,7 +10,7 @@ use crate::theme::{Palette, Theme};
 use md5::{Digest as _, Md5};
 use poorgit_config::Background;
 use poorgit_core::{GraphedCommits, todo_count};
-use poorgit_git::{Commit, CommitStatus, TodoCommand};
+use poorgit_git::{Bisect, BisectMark, Commit, CommitStatus, TodoCommand};
 use poorgit_graph::Graph;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -83,11 +83,14 @@ pub struct LineOptions<'a> {
     pub hash_length: i32,
     /// The Nerd Font icons to show, if any.
     pub icons: Option<Icons>,
+    /// The bisect under way, whose marks to show.
+    pub bisect: Option<&'a Bisect>,
     pub shows_graph: bool,
 }
 
-/// Each commit's line: an arrow for the side it is on if its branches diverged, its abbreviated hash in the colour of its status, or as `copied` if it
-/// is, a rebase todo's action, its author's initials, the graph with `selected`'s lines
+/// Each commit's line: an arrow for the side it is on if its branches diverged, its abbreviated
+/// hash in the colour of its status, or as `copied` if it is, or of its mark while bisecting, that
+/// mark, a rebase todo's action, its author's initials, the graph with `selected`'s lines
 /// highlighted, a mark if the next rebase is from it or takes it along, another if it is one of
 /// `branch_heads`, its tags and its subject. Todos come first.
 pub fn lines<'a>(
@@ -107,6 +110,7 @@ pub fn lines<'a>(
         parse_emoji,
         hash_length,
         icons,
+        bisect,
         shows_graph,
     } = *options;
     let author_styles = RefCell::new(HashMap::new());
@@ -118,6 +122,7 @@ pub fn lines<'a>(
     };
     let todos = todo_count(commits);
     let hash_width = hash_width(commits, options);
+    let bisect_width = bisect_width(bisect);
     let action_width = action_width(commits);
     let highlight = Style::new()
         .fg(theme.palette.fg)
@@ -146,7 +151,13 @@ pub fn lines<'a>(
         .zip(graph)
         .map(|((index, commit), graph)| {
             let remote = local_from.map(|local_from| index < local_from);
-            let hash_style = if copied.contains(&commit.hash) {
+            let mark = bisect.and_then(|bisect| bisect.marks.get(&commit.hash));
+            let hash_style = if bisect.is_some() {
+                match mark {
+                    Some(mark) => Style::new().fg(bisect_color(*mark, &palette)),
+                    None => theme.default_text.add_modifier(Modifier::DIM),
+                }
+            } else if copied.contains(&commit.hash) {
                 theme.cherry_picked_commit
             } else if remote == Some(true) && commit.status != CommitStatus::Merged {
                 Style::new().fg(palette.blue)
@@ -172,6 +183,13 @@ pub fn lines<'a>(
                     Span::styled(format!("{hash:<hash_width$}"), hash_style),
                     Span::raw(" "),
                 ]);
+            }
+            if bisect_width > 0 {
+                let text = bisect.zip(mark).map(|(it, mark)| bisect_text(*mark, it));
+                spans.push(Span::styled(
+                    format!("{:<bisect_width$} ", text.unwrap_or_default()),
+                    hash_style,
+                ));
             }
             if action_width > 0 {
                 let text = action_text(commit).unwrap_or_default();
@@ -259,8 +277,42 @@ fn action_width(commits: &[Commit]) -> usize {
         .unwrap_or(0)
 }
 
+/// As wide as the widest of all marks, shown or not, for the column not to change as the commits
+/// scroll.
+fn bisect_width(bisect: Option<&Bisect>) -> usize {
+    let Some(bisect) = bisect else {
+        return 0;
+    };
+    (bisect.marks.values())
+        .map(|mark| Span::raw(bisect_text(*mark, bisect)).width())
+        .max()
+        .unwrap_or(0)
+}
+
+/// lazygit's `getBisectStatusText`.
+fn bisect_text(mark: BisectMark, bisect: &Bisect) -> String {
+    match mark {
+        BisectMark::New => format!("<-- {}", bisect.terms.new),
+        BisectMark::Old => format!("<-- {}", bisect.terms.old),
+        BisectMark::Current => "<-- current".into(),
+        BisectMark::Skipped => "<-- skipped".into(),
+        BisectMark::Candidate => "?".into(),
+    }
+}
+
+/// lazygit's `getBisectStatusColor`.
+fn bisect_color(mark: BisectMark, palette: &Palette) -> Color {
+    match mark {
+        BisectMark::New => palette.red,
+        BisectMark::Old => palette.green,
+        BisectMark::Skipped => palette.yellow,
+        BisectMark::Current => palette.magenta,
+        BisectMark::Candidate => palette.blue,
+    }
+}
+
 /// The column the graph starts at in the lines of the commits from `from` on, after the icon,
-/// hash, action and author columns, which the lazygit fork lines up the rows that aren't
+/// hash, bisect, action and author columns, which the lazygit fork lines up the rows that aren't
 /// commits' with.
 pub fn graph_column(commits: &[Commit], from: usize, options: &LineOptions) -> usize {
     let column = |width: usize| if width > 0 { width + 1 } else { 0 };
@@ -272,6 +324,7 @@ pub fn graph_column(commits: &[Commit], from: usize, options: &LineOptions) -> u
         .unwrap_or(0);
     column(usize::from(options.icons.is_some()))
         + column(hash_width(commits, options))
+        + column(bisect_width(options.bisect))
         + column(action_width(commits))
         + column(initials)
 }
@@ -385,6 +438,7 @@ mod tests {
             parse_emoji: false,
             hash_length: 8,
             icons: None,
+            bisect: None,
             shows_graph: true,
         }
     }
@@ -423,6 +477,45 @@ mod tests {
             }),
             ..commit(hash, &["parent"], subject)
         }
+    }
+
+    #[test]
+    fn marks_what_a_bisect_knows_of_each_commit() {
+        let marks = [
+            ("c1", BisectMark::New),
+            ("c2", BisectMark::Candidate),
+            ("c3", BisectMark::Current),
+            ("c4", BisectMark::Skipped),
+            ("c5", BisectMark::Old),
+        ];
+        let bisect = Bisect {
+            terms: poorgit_git::BisectTerms::default(),
+            state: poorgit_git::BisectState::Started,
+            marks: marks.map(|(hash, mark)| (hash.to_owned(), mark)).into(),
+            log_from: None,
+        };
+        let theme = Theme::new(&Default::default(), Background::Dark);
+        let options = LineOptions {
+            bisect: Some(&bisect),
+            shows_graph: false,
+            ..options(&theme)
+        };
+        let commits: Vec<Commit> = (0..6)
+            .map(|index| commit(&format!("c{index}"), &[], "subject"))
+            .collect();
+        let shown = graphed_lines(&commits, &HashSet::new(), &options);
+        let shown: Vec<String> = shown.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            shown,
+            [
+                "c0             subject",
+                "c1 <-- bad     subject",
+                "c2 ?           subject",
+                "c3 <-- current subject",
+                "c4 <-- skipped subject",
+                "c5 <-- good    subject",
+            ]
+        );
     }
 
     /// Where `section_end` stops on its way down `commits`.

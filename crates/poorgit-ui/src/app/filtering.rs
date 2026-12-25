@@ -269,24 +269,27 @@ impl App {
         }
     }
 
-    /// Offers to stop filtering before `action`, if it is about the commits next to those
+    /// Offers to stop filtering before `action`, if it is about other commits than those
     /// selected, which the filter may hide, as lazygit's `OutsideFilterMode`.
     pub(super) fn needs_every_commit(&mut self, action: Action) -> bool {
-        let needs = self.filtering.is_some()
-            && self.view(self.focused) == View::Commits
-            && matches!(
-                action,
-                Action::SquashDown | Action::Fixup | Action::MoveCommitDown | Action::MoveCommitUp
-            );
-        if needs {
-            self.confirm(
-                "Command not available",
-                "This is about the commit next to the selected one, which the filter may hide. \
-                 Stop filtering?",
-                Confirmed::StopFiltering,
-            );
+        if self.filtering.is_none() {
+            return false;
         }
-        needs
+        let why = match action {
+            Action::SquashDown | Action::Fixup | Action::MoveCommitDown | Action::MoveCommitUp
+                if self.view(self.focused) == View::Commits =>
+            {
+                "This is about the commit next to the selected one"
+            }
+            Action::BisectOptions => "A bisect goes from commit to commit",
+            _ => return false,
+        };
+        self.confirm(
+            "Command not available",
+            format!("{why}, which the filter may hide. Stop filtering?"),
+            Confirmed::StopFiltering,
+        );
+        true
     }
 }
 

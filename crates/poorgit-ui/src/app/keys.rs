@@ -263,6 +263,7 @@ impl App {
                 Some(Mode::MarkedBase) => Some("Cancel marked base commit"),
                 Some(Mode::Copied) => Some("Reset copied commits"),
                 Some(Mode::Stopped(operation)) => Some(abort_title(operation)),
+                Some(Mode::Bisecting) => Some("Reset bisect"),
                 None => (!self.parent_repos.is_empty()).then_some("Back to parent repo"),
             },
         }

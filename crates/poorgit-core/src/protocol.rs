@@ -9,8 +9,8 @@ use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_config as config;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    CommitChanges, Credential, DiscardLoss, File, FixupBase, GitCommand, IgnoreIn, LineCounts,
-    LogFilter, MergeStrategy, Resolution, Stop, undo,
+    Bisect, CommitChanges, Credential, DiscardLoss, File, FixupBase, GitCommand, IgnoreIn,
+    LineCounts, LogFilter, MergeStrategy, Resolution, Stop, undo,
 };
 #[cfg(feature = "reviews")]
 use poorgit_hosting::HostedRepo;
@@ -28,6 +28,7 @@ use poorgit_renderer::Update;
 
 #[cfg(feature = "agents")]
 use crate::agents::Agents;
+use crate::bisect::BisectOp;
 use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::CommitOp;
 use crate::copying::TextToCopy;
@@ -328,6 +329,8 @@ pub enum Change {
         op: StashOp,
         accepted: Vec<DiscardLoss>,
     },
+    /// Takes a step of a bisect, answered by `Event::Bisected`.
+    Bisect(BisectOp),
     /// Creates or deletes a tag, answered by `Event::TagDone`.
     Tag(TagOp),
     /// Adds, edits or removes a remote, answered by `Event::RemoteDone`.
@@ -391,6 +394,7 @@ impl Change {
                 SyncOp::DeleteBranches(_) => "Delete local and remote branch",
             },
             Self::Stash { op, .. } => op.action(),
+            Self::Bisect(op) => op.action(),
             Self::Tag(op) => match op {
                 TagOp::Create { message, .. } if message.trim().is_empty() => {
                     "Create lightweight tag"
@@ -591,6 +595,11 @@ pub enum Event {
     StashDone {
         op: StashOp,
         result: Result<Vec<DiscardLoss>, String>,
+    },
+    /// A `Change::Bisect` finished, leaving this bisect under way if any, or why it failed.
+    Bisected {
+        op: BisectOp,
+        result: Result<Option<Bisect>, String>,
     },
     /// A `Change::Tag` finished, or why it failed.
     TagDone {
@@ -798,6 +807,7 @@ impl Event {
             | Self::FileWritten(_)
             | Self::ConflictResolved(_)
             | Self::Synced { .. }
+            | Self::Bisected { .. }
             | Self::TagDone { .. }
             | Self::RemoteDone { .. }
             | Self::Committed { .. }
@@ -845,6 +855,7 @@ impl Event {
             Self::BranchDone { result, .. } => result.is_err(),
             Self::Synced { result, .. } => result.is_err(),
             Self::Rebased { result, .. } => result.is_err(),
+            Self::Bisected { result, .. } => result.is_err(),
             Self::Discarded { result, .. } | Self::StashDone { result, .. } => {
                 !matches!(result, Ok(losses) if losses.is_empty())
             }

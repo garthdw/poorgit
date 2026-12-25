@@ -27,6 +27,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 #[cfg(feature = "agents")]
 use crate::agents::{self, Agents};
 use crate::background_fetch::{BackgroundFetch, FetchTimes};
+use crate::bisect;
 use crate::branches::{self, Checkout};
 use crate::commits::{self, CommitOp};
 use crate::protocol::{Change, Command, Event, OnEvent};
@@ -983,6 +984,11 @@ impl Shared {
                 let result = stash::change_stash(repo, &op, &accepted, started).map_err(error_text);
                 Event::StashDone { op, result }
             }
+            Change::Bisect(op) => {
+                let repo = &lock(&self.repo);
+                let result = bisect::bisect(repo, &op).map_err(error_text);
+                Event::Bisected { op, result }
+            }
             Change::Tag(op) => {
                 let repo = &lock(&self.repo);
                 let in_terminal = |command| self.run_in_terminal(command);
@@ -1217,9 +1223,9 @@ mod tests {
     #[cfg(feature = "pull-requests")]
     use crate::PullRequests;
     use crate::{
-        BranchFailure, BranchOp, Cancelled, CommitsOf, CountedDiff, DiffRequest, DiscardOp,
-        PaneFile, RebaseFailure, RemoteOp, SelectedLines, SentChange, Snapshot, Source, StashOp,
-        SyncOp, TagOp, Unfinished,
+        BisectOp, BranchFailure, BranchOp, Cancelled, CommitsOf, CountedDiff, DiffRequest,
+        DiscardOp, PaneFile, RebaseFailure, RemoteOp, SelectedLines, SentChange, Snapshot, Source,
+        StashOp, SyncOp, TagOp, Unfinished,
     };
 
     /// Settings that neither refresh nor fetch on their own.
@@ -1330,6 +1336,48 @@ mod tests {
         let files: Vec<_> = snapshot.files.iter().map(|f| f.path.to_string()).collect();
         assert_eq!(files, ["new"]);
         assert_eq!(snapshot.commits.commits.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bisects_down_to_a_commit_past_those_read_otherwise() -> Result<()> {
+        let dir = repo_with_commits(1000)?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let mut take = async |op: BisectOp| -> Result<Box<Snapshot>> {
+            session.send(Command::Change(Change::Bisect(op.clone())));
+            match made(&mut events).await? {
+                Event::Bisected {
+                    op: done,
+                    result: Ok(_),
+                } if done == op => {}
+                event => anyhow::bail!("{event:?}"),
+            }
+            refreshed(&mut events).await
+        };
+        let start = BisectOp::Start {
+            revision: "refs/heads/main".into(),
+            term: "bad".into(),
+        };
+        let started = take(start).await?;
+        assert_eq!(started.commit_limit, Some(COMMIT_LIMIT));
+
+        let old = Repo::open(dir.path())?.commit_named("main~999")?;
+        let mark = BisectOp::Mark {
+            revision: old,
+            term: "good".into(),
+        };
+        let searching = take(mark).await?;
+        let bisect = searching.bisect.context("no bisect")?;
+        let current = bisect.commit_to_look_at().context("none to test")?;
+        let commits = &searching.commits.commits;
+        let place = commits.iter().position(|commit| commit.hash == current);
+        assert!(place.is_some_and(|place| place > COMMIT_LIMIT), "{place:?}");
+        assert!(commits[0].off_head && commits.len() < 1000);
+
+        let reset = take(BisectOp::Reset).await?;
+        assert_eq!(reset.bisect, None);
+        assert_eq!(reset.commits.commits.len(), COMMIT_LIMIT);
+        assert_eq!(reset.head, Head::Branch("main".into()));
         Ok(())
     }
 

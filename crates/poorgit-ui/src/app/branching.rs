@@ -1540,6 +1540,11 @@ impl App {
                 None,
             ),
             (&universal.go_into, Action::OpenBranchCommits, None),
+            (
+                &keys.commits.view_bisect_options,
+                Action::BisectOptions,
+                None,
+            ),
         ]
     }
 
@@ -1596,6 +1601,11 @@ impl App {
             (&universal.return_, Action::CloseRemote, None),
             (&universal.go_into, Action::OpenBranchCommits, None),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &keys.commits.view_bisect_options,
+                Action::BisectOptions,
+                None,
+            ),
         ]
     }
 
@@ -1637,6 +1647,11 @@ impl App {
                 None,
             ),
             (&universal.return_, Action::CloseBranchCommits, None),
+            (
+                &keys.commits.view_bisect_options,
+                Action::BisectOptions,
+                None,
+            ),
         ]
     }
 
@@ -1655,6 +1670,11 @@ impl App {
             ),
             (&universal.go_into, Action::OpenBranchCommits, None),
             (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &keys.commits.view_bisect_options,
+                Action::BisectOptions,
+                None,
+            ),
         ]
     }
 }

@@ -46,6 +46,7 @@ impl App {
                 | Change::Checkout(_)
                 | Change::Rebase { .. }
                 | Change::Stash { .. }
+                | Change::Bisect(_)
                 | Change::Tag(_)
                 | Change::Commit(_)
                 | Change::Undo { .. }
@@ -261,6 +262,7 @@ fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
         | Change::MergeFile { .. }
         | Change::ResolveConflict { .. }
         | Change::Remote(_)
+        | Change::Bisect(_)
         | Change::SetGithubBaseRemote(_) => None,
     }
 }

@@ -14,6 +14,7 @@ use gix::status::plumbing::index_as_worktree::{Change, Conflict as StageConflict
 /// Paths are bytes, as git has them, so a path that isn't UTF-8 can still be staged.
 pub use gix::bstr;
 
+mod bisect;
 pub mod command_log;
 mod commit_files;
 mod conflicts;
@@ -201,6 +202,7 @@ pub mod test_support {
     }
 }
 
+pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit};
 pub use conflicts::{
     Conflict, MARKER_SIZE, MergeStrategy, Resolution, find_conflicts, has_conflict_markers,
 };
@@ -3892,6 +3894,7 @@ mod tests {
                 order: None,
                 whole_graph,
                 filter: Some(filter),
+                from: None,
             }
         }
         let log = |filter: &LogFilter, whole_graph, limit| {
@@ -3967,6 +3970,7 @@ mod tests {
                 order,
                 whole_graph,
                 filter: None,
+                from: None,
             };
             let commits = repo.log(&repo.refs()?, options, limit, &main_branches())?;
             let listed = commits.into_iter().map(|commit| {
@@ -6367,6 +6371,14 @@ mod tests {
             ]
         );
         assert!(!repo.worktrees()?[0].rebasing_or_bisecting);
+
+        // Started with no branch checked out, there is none to go back to.
+        git(&bisecting, &["bisect", "reset"])?;
+        git(&bisecting, &["checkout", "-q", "--detach"])?;
+        git(&bisecting, &["bisect", "start", "HEAD", "HEAD~3"])?;
+        let detached = &repo.worktrees()?[1];
+        assert_eq!(detached.name, "bisecting");
+        assert_eq!(detached.branch, None);
         Ok(())
     }
 

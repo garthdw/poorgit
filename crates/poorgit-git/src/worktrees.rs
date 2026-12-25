@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use gix::ObjectId;
 use gix::bstr::ByteSlice;
 
 use crate::rebase::rebased_branch_in;
@@ -177,8 +178,8 @@ fn unique_name(path: &Path, paths: &[PathBuf]) -> String {
 /// `rebasedBranch` and `bisectedBranch` read it.
 fn busy_branch(git_dir: &Path) -> Option<String> {
     rebased_branch_in(git_dir).or_else(|| {
-        let start = std::fs::read_to_string(git_dir.join("BISECT_START")).ok()?;
-        Some(start.trim().to_owned())
+        crate::bisect::start_in(git_dir)
+            .filter(|start| ObjectId::from_hex(start.as_bytes()).is_err())
     })
 }
 
