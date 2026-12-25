@@ -14,7 +14,7 @@ use crate::rebase::{read_todos, was_rescheduled};
 /// refresh's status, holds `index.lock`.
 const ATTEMPTS: u32 = 7;
 const FIRST_WAIT: Duration = if cfg!(test) {
-    Duration::from_millis(1)
+    Duration::from_millis(2)
 } else {
     Duration::from_millis(20)
 };
@@ -200,14 +200,14 @@ mod tests {
     fn runs_a_command_again_once_the_lock_is_released() -> Result<()> {
         let (dir, repo) = repo()?;
         std::fs::write(dir.path().join("file"), "file\n")?;
-        let holding = hold_the_index(dir.path(), Duration::from_millis(100))?;
+        let holding = hold_the_index(dir.path(), Duration::from_millis(20))?;
         repo.stage_file(b"file".into())?;
         released(holding)?;
         let mut commit = repo.commit_command("file", "", false);
         commit
             .env
             .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
-        let holding = hold_the_index(dir.path(), Duration::from_millis(100))?;
+        let holding = hold_the_index(dir.path(), Duration::from_millis(20))?;
         commit.run()?;
         released(holding)?;
         assert_eq!(git(dir.path(), &["log", "--format=%s", "-1"])?, "file\n");
