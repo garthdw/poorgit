@@ -247,7 +247,7 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         item.iconPath = vscode.ThemeIcon.File;
         const directory = path.posix.dirname(displayPath);
         item.description = [
-          viewed === "changedSince" && "● changed since you viewed it",
+          viewed === "changedSince" && "● changed",
           file.status,
           threads > 0 && `${threads} thread${threads === 1 ? "" : "s"}`,
           // Last, as VS Code cuts off the end of a long line.
@@ -259,7 +259,10 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
           const { Checked, Unchecked } = vscode.TreeItemCheckboxState;
           item.checkboxState = { state: viewed === "viewed" ? Checked : Unchecked, tooltip: "Viewed" };
         }
-        item.tooltip = previousPath ? `${previousPath} → ${displayPath}` : displayPath;
+        item.tooltip = [
+          previousPath ? `${previousPath} → ${displayPath}` : displayPath,
+          ...(viewed === "changedSince" ? ["Changed since you viewed it"] : []),
+        ].join("\n");
         item.command = showDiff(number, displayPath);
         return item;
       }
