@@ -350,7 +350,7 @@ async fn event_loop(
                 message
             }
             // Only to draw the spinner's next frame.
-            _ = spinner.tick(), if app.has_spinner() => {
+            _ = spinner.tick(), if app.statuses.waiting() => {
                 redraw = true;
                 continue;
             }

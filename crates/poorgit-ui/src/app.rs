@@ -702,6 +702,7 @@ const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected
 const FETCHING: &str = "Fetching";
 
 const LOADING_REVIEWS: &str = "Loading pull requests";
+const SAVING_VIEWED: &str = "Saving viewed files";
 
 const LOADING_MERGES: &str = "Checking whether it can be merged";
 const LOADING_STACK_LINK: &str = "Checking what it builds on";

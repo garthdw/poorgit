@@ -463,11 +463,6 @@ impl Reviews {
         true
     }
 
-    /// Whether marks on the files open are yet to be made on the hosting service.
-    pub fn is_marking(&self) -> bool {
-        self.files().is_some() && self.review().is_some_and(Review::is_marking)
-    }
-
     /// Asks which of the files open are viewed, if that may have changed.
     pub fn load_viewed(&mut self) -> Option<Command> {
         let (_, review) = self.files_in_review()?;

@@ -18,7 +18,7 @@ use poorgit_hosting::pull_request::{
 use super::keys::ViewKey;
 use super::{
     Action, App, DELETING, Effect, LOADING_MERGES, LOADING_REVIEWS, LOADING_STACK_LINK, Move,
-    NO_COMMENTS, SENDING, STILL_READING, View,
+    NO_COMMENTS, SAVING_VIEWED, SENDING, STILL_READING, View,
 };
 use crate::keybindings::Key;
 use crate::layout::Panel;
@@ -32,11 +32,6 @@ impl App {
     /// Whether what has focus is over a pull request to review.
     pub(super) fn is_reviewing(&self) -> bool {
         self.view(self.focused).is_of_reviews()
-    }
-
-    /// Whether a spinner may show, for it to turn.
-    pub fn has_spinner(&self) -> bool {
-        self.statuses.waiting() || self.reviews.is_marking()
     }
 
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
@@ -188,6 +183,7 @@ impl App {
             Ok(marked) => marked,
             Err(refused) => return self.refuse(refused),
         };
+        self.statuses.start(SAVING_VIEWED);
         let mut effects = vec![Effect::Core(mark)];
         if is_viewed {
             effects.extend(self.select_next_unviewed());
@@ -225,6 +221,7 @@ impl App {
             Err(refused) => return self.refuse(refused),
         };
         let next = is_viewed.then(|| files.select_unviewed_after(review, &path, height));
+        self.statuses.start(SAVING_VIEWED);
         let mut effects = vec![Effect::Core(mark)];
         if let Some(next) = next {
             effects.extend(self.show_unviewed(next));
@@ -1059,6 +1056,9 @@ impl App {
         marks: usize,
         result: Result<(), String>,
     ) -> Vec<Effect> {
+        for _ in 0..marks {
+            self.statuses.stop(SAVING_VIEWED);
+        }
         let review = self.reviews.review_mut(id);
         let load = review.and_then(|review| review.marked(marks, result.is_ok()));
         if let Err(error) = result {
@@ -1536,7 +1536,12 @@ mod tests {
         let sent = key(&mut app, "<space>");
         assert!(sent.contains(&marks(&["src/a.rs"], true)(&app)), "{sent:?}");
         assert_eq!(viewed_count(&app), Some((2, 4)), "at once");
+        assert_eq!(
+            app.statuses.shown(std::time::Instant::now()),
+            Some((SAVING_VIEWED.into(), status::Kind::Waiting))
+        );
         assert_eq!(marked_viewed(&mut app, Ok(())), []);
+        assert_eq!(app.statuses.shown(std::time::Instant::now()), None);
 
         key(&mut app, "k");
         assert_eq!(
