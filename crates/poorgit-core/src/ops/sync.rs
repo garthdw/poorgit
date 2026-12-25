@@ -270,6 +270,7 @@ mod tests {
 
     #[test]
     fn signs_only_tags_with_a_message_in_the_terminal() -> Result<()> {
+        poorgit_git::test_support::isolate();
         let dir = repo_with_commits(1)?;
         let repo = Repo::open(dir.path())?;
         let created_in_terminal = |git: &config::Git, message: &str| {
