@@ -34,7 +34,7 @@ use tokio::runtime::Runtime;
 
 pub use review::{
     AgentRow, AgentRows, CommentTarget, PullRequestRow, ReviewComment, ReviewRemark, ReviewThread,
-    RowKind, RowPlace, ThreadRows,
+    RowKind, RowPlace, StackPlace, ThreadRows,
 };
 use review::{
     Rendering, agent_id, project_agents, project_pull_requests, project_thread_rows,
@@ -250,6 +250,18 @@ pub struct DiffRow {
     pub place: Option<RowPlace>,
 }
 
+/// What couldn't be loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailureOf {
+    Changes {
+        of: ChangesOf,
+    },
+    /// The diff with this id.
+    Diff {
+        id: u32,
+    },
+}
+
 /// How a diff is to be drawn.
 #[derive(Debug, Clone)]
 pub struct DiffView {
@@ -316,6 +328,11 @@ pub enum BridgeCommand {
     /// Counts the lines that each file of a commit that is open adds and deletes.
     LoadCommitLineCounts {
         hash: String,
+    },
+    /// Counts the lines that each file of a pull request adds and deletes, once `PullRequestReady`
+    /// has said which commits it is between.
+    LoadPullRequestLineCounts {
+        id: String,
     },
     /// Forgets the files and the review of what was open.
     CloseChanges {
@@ -538,8 +555,19 @@ pub enum BridgeEvent {
         failure: Option<String>,
     },
     Failed {
+        /// `None` for what the frontend doesn't wait for.
+        of: Option<FailureOf>,
         message: String,
     },
+}
+
+impl BridgeEvent {
+    fn failed_to_load(of: ChangesOf, message: String) -> Self {
+        Self::Failed {
+            of: Some(FailureOf::Changes { of }),
+            message,
+        }
+    }
 }
 
 struct BridgeState {
@@ -565,7 +593,8 @@ struct BridgeState {
 #[derive(Default)]
 struct OpenChanges {
     files: Option<CommitFiles>,
-    /// They may be loaded before or after the files.
+    /// They may be loaded before or after the files. A pull request's are only here once asked for,
+    /// and empty until they are counted.
     line_counts: Option<CommitLineCounts>,
     /// Those of the diffs of them.
     counted_lines: CountedLines,
@@ -717,18 +746,62 @@ impl BridgeState {
         })
     }
 
-    fn lines_counted(&mut self, diff: &CountedDiff, counts: &FileLineCounts) -> Answer {
-        for open in self.open.values_mut() {
-            open.counted_lines.counted(diff, counts.clone());
+    /// Has the lines of `diff` counted, which is all of pull request `id`.
+    fn count_pull_request(&mut self, of: &ChangesOf, diff: CountedDiff) -> Answer {
+        let Some(open) = self.open.get_mut(of) else {
+            return Answer::default();
+        };
+        let known = open.counted_lines.all_of(&diff).cloned();
+        open.line_counts = Some(CommitLineCounts {
+            hash: diff.range.1.clone(),
+            counts: known.unwrap_or_default(),
+        });
+        let count = open.counted_lines.want_all_of(diff);
+        // Its lines were counted already, for a diff of it.
+        let files = if count.is_none() {
+            self.commit_files_loaded(of)
+        } else {
+            None
+        };
+        Answer::new(files, count)
+    }
+
+    fn lines_counted(
+        &mut self,
+        diff: &CountedDiff,
+        counts: Result<FileLineCounts, String>,
+    ) -> Answer {
+        let mut events = Vec::new();
+        for (of, open) in &mut self.open {
+            let range = open.review.as_ref().and_then(Review::range);
+            let is_all_of = range.as_ref() == Some(&diff.range) && !diff.hides_generated;
+            match &counts {
+                Ok(counts) => {
+                    open.counted_lines.counted(diff, counts.clone());
+                    if is_all_of && let Some(line_counts) = &mut open.line_counts {
+                        line_counts.counts.clone_from(counts);
+                        let files = project_commit_files(of, open);
+                        events.extend(files.map(|files| BridgeEvent::CommitFilesLoaded { files }));
+                    }
+                }
+                Err(error) if is_all_of && open.line_counts.is_some() => {
+                    events.push(BridgeEvent::failed_to_load(of.clone(), error.clone()));
+                }
+                Err(_) => {}
+            }
+        }
+        if let Err(message) = counts {
+            if events.is_empty() {
+                events.push(BridgeEvent::Failed { of: None, message });
+            }
+            return Answer::new(events, None);
         }
         let shown = self
             .diffs
             .values()
             .filter(|shown| shown.diff.request.source.range().as_ref() == Some(&diff.range));
-        Answer::new(
-            shown.filter_map(|shown| self.diff_lines_counted(shown)),
-            None,
-        )
+        events.extend(shown.filter_map(|shown| self.diff_lines_counted(shown)));
+        Answer::new(events, None)
     }
 
     fn refreshed(&mut self, mut snapshot: Snapshot) -> Answer {
@@ -847,11 +920,8 @@ impl BridgeState {
                 continue;
             };
             files.tree.set_order(paths.clone());
-            // A pull request's may not be listed yet, and come in this order once they are.
-            if !files.tree.files().is_empty() {
-                let files = project_commit_files(of, open);
-                (answer.events).extend(files.map(|files| BridgeEvent::CommitFilesLoaded { files }));
-            }
+            let files = project_commit_files(of, open);
+            (answer.events).extend(files.map(|files| BridgeEvent::CommitFilesLoaded { files }));
         }
         answer
     }
@@ -876,18 +946,20 @@ impl BridgeState {
         }
         let merge_base = match fetched {
             Ok(fetched) => &fetched.merge_base,
-            Err(_) if ready.is_empty() => return Answer::default(),
             Err(error) => {
-                return BridgeEvent::Failed {
-                    message: error.clone(),
-                }
-                .into();
+                let failed = ready
+                    .into_iter()
+                    .map(|(of, ..)| BridgeEvent::failed_to_load(of, error.clone()));
+                return Answer::new(failed, None);
             }
         };
         let mut answer = Answer::default();
         for (of, id, load) in ready {
             answer.commands.extend(load);
             if !self.has_files_between(&of, merge_base, &commits.head) {
+                if let Some(open) = self.open.get_mut(&of) {
+                    open.line_counts = None;
+                }
                 // Kept for the files, which come without it.
                 let files = CommitChanges {
                     parent: Some(merge_base.clone()),
@@ -927,10 +999,7 @@ impl BridgeState {
                         .extend(files.map(|files| BridgeEvent::CommitFilesLoaded { files }));
                 }
                 Err(error) => {
-                    return BridgeEvent::Failed {
-                        message: error.clone(),
-                    }
-                    .into();
+                    (answer.events).push(BridgeEvent::failed_to_load(of.clone(), error.clone()));
                 }
             }
         }
@@ -958,6 +1027,18 @@ struct CommitLineCounts {
 
 type Listener = Arc<dyn Fn(BridgeEvent) + Send + Sync>;
 
+/// What a frontend chooses when it opens a repository.
+pub struct Options {
+    /// What git runs for a rebase, which has to edit the todo file as
+    /// `poorgit_git::edit_todo_file` does; without it, a rebase fails.
+    pub sequence_editor: Option<PathBuf>,
+    /// Whether diffs are drawn for a dark background.
+    pub is_dark: bool,
+    /// Whether to refresh and fetch by itself, as the user's config says, for a frontend that
+    /// shows the state of the repository.
+    pub follows_repository: bool,
+}
+
 /// A repository open for a frontend, which sends it commands and is told of events.
 pub struct Bridge {
     /// The session runs its timers and commands on it. Only `drop` takes it.
@@ -980,17 +1061,14 @@ impl Drop for Bridge {
 }
 
 impl Bridge {
-    /// Opens the repository at `path` with the user's `config.yml`, drawing diffs for a dark or
-    /// light background. Git runs `sequence_editor` for a rebase, which has to edit the todo file
-    /// as `poorgit_git::edit_todo_file` does; without it, a rebase fails.
+    /// Opens the repository at `path` with the user's `config.yml`.
     pub fn open(
         path: &Path,
-        sequence_editor: Option<PathBuf>,
-        is_dark: bool,
+        options: Options,
         listener: impl Fn(BridgeEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
         let config = poorgit_core::load_config(None)?.config;
-        Self::open_with(config, path, sequence_editor, is_dark, listener)
+        Self::open_with(config, path, options, listener)
     }
 
     /// The names of the diff renderers in the user's config, which `DiffView` picks from.
@@ -1016,13 +1094,14 @@ impl Bridge {
                 | BridgeCommand::DeleteReviewComment { .. }
                 | BridgeCommand::SubmitReview { .. }
         );
+        let of = waited_for(&command);
         if let Err(message) = self.dispatch(command) {
             (self.listener)(if changes_review {
                 BridgeEvent::ReviewChanged {
                     failure: Some(message),
                 }
             } else {
-                BridgeEvent::Failed { message }
+                BridgeEvent::Failed { of, message }
             });
         }
     }
@@ -1030,8 +1109,11 @@ impl Bridge {
     fn open_with(
         config: config::Config,
         path: &Path,
-        sequence_editor: Option<PathBuf>,
-        is_dark: bool,
+        Options {
+            sequence_editor,
+            is_dark,
+            follows_repository,
+        }: Options,
         listener: impl Fn(BridgeEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
         // One worker drives the session's timers; its git work runs on the blocking pool.
@@ -1054,6 +1136,8 @@ impl Bridge {
         };
         // There is no terminal for gpg to ask in, so an agent has to have the passphrase.
         settings.git.override_gpg = true;
+        settings.git.auto_refresh &= follows_repository;
+        settings.git.auto_fetch &= follows_repository;
         settings.features.pull_requests = false;
         settings.features.consumers = false;
 
@@ -1131,6 +1215,20 @@ impl Bridge {
             }
             BridgeCommand::LoadCommitLineCounts { hash } => {
                 self.session.send(Command::LoadCommitLineCounts(hash))
+            }
+            BridgeCommand::LoadPullRequestLineCounts { id } => {
+                let answer = {
+                    let mut guard = lock(&self.state);
+                    let range = guard.review(id.clone())?.range();
+                    let diff = CountedDiff {
+                        range: range.ok_or("Its commits aren't fetched yet")?,
+                        ignore_whitespace: self.diff_settings.ignore_whitespace,
+                        rename_threshold: self.diff_settings.rename_threshold,
+                        hides_generated: false,
+                    };
+                    guard.count_pull_request(&ChangesOf::PullRequest { id }, diff)
+                };
+                self.tell(answer);
             }
             BridgeCommand::CloseChanges { of } => {
                 lock(&self.state).open.remove(&of);
@@ -1417,6 +1515,22 @@ impl Bridge {
     }
 }
 
+/// What the frontend waits for that `command` loads.
+fn waited_for(command: &BridgeCommand) -> Option<FailureOf> {
+    match command {
+        BridgeCommand::DiffFile { view, .. }
+        | BridgeCommand::DiffFiles { view, .. }
+        | BridgeCommand::DiffCommit { view, .. }
+        | BridgeCommand::DiffCommitFile { view, .. } => Some(FailureOf::Diff { id: view.id }),
+        BridgeCommand::OpenPullRequest { id } | BridgeCommand::LoadPullRequestLineCounts { id } => {
+            Some(FailureOf::Changes {
+                of: ChangesOf::PullRequest { id: id.clone() },
+            })
+        }
+        _ => None,
+    }
+}
+
 /// What an event of the session's, or a command, leads to.
 #[derive(Default)]
 struct Answer {
@@ -1451,7 +1565,6 @@ impl From<Command> for Answer {
 /// What to tell the frontend of `event`, and what to do next for it, so that no frontend has to
 /// take a review or a comment for an agent through its steps itself.
 fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
-    let failed = |message| Answer::from(BridgeEvent::Failed { message });
     // No change can start while this is told, so it doesn't wait for `state`.
     if matches!(event, Event::QueueChanged(_)) {
         return Answer::default();
@@ -1553,10 +1666,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             Answer::new(event, order)
         }
         Event::FilesOrdered { from, to, paths } => guard.files_ordered((from, to), paths),
-        Event::LinesCounted {
-            diff,
-            result: Ok(counts),
-        } => guard.lines_counted(&diff, &counts),
+        Event::LinesCounted { diff, result } => guard.lines_counted(&diff, result),
         Event::UncommittedFilesOrdered(paths) => guard.tree_ordered(paths),
         Event::Review(ReviewEvent::ReviewThreadsLoaded { id, threads }) => {
             let of = ChangesOf::PullRequest { id: id.clone() };
@@ -1583,7 +1693,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                     }
                     .into()
                 }
-                Err(error) => failed(error),
+                Err(error) => BridgeEvent::failed_to_load(of, error).into(),
             }
         }
         Event::Review(ReviewEvent::ViewedFilesLoaded { id, viewed }) => {
@@ -1597,11 +1707,8 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             };
             let again = review.viewed_loaded(viewed);
             let event = match error {
-                None => guard
-                    .projected_commit_files(&of)
-                    .filter(|files| files.file_count > 0)
-                    .map(|files| BridgeEvent::CommitFilesLoaded { files }),
-                Some(message) => Some(BridgeEvent::Failed { message }),
+                None => guard.commit_files_loaded(&of),
+                Some(message) => Some(BridgeEvent::Failed { of: None, message }),
             };
             Answer::new(event, again)
         }
@@ -1648,7 +1755,9 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             failure: result.err(),
         }
         .into(),
-        Event::GithubBaseRemoteSet(Err(error)) => failed(error),
+        Event::GithubBaseRemoteSet(Err(message)) => {
+            BridgeEvent::Failed { of: None, message }.into()
+        }
         Event::Refreshed(Ok(snapshot)) => guard.refreshed(*snapshot),
         event => {
             drop(guard);
@@ -1705,7 +1814,12 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<BridgeEvent
             let shown = guard.diffs.get_mut(&slot).filter(|shown| shown.id == id)?;
             let update = match update {
                 Ok(update) => update,
-                Err(message) => return Some(BridgeEvent::Failed { message }),
+                Err(message) => {
+                    return Some(BridgeEvent::Failed {
+                        of: Some(FailureOf::Diff { id }),
+                        message,
+                    });
+                }
             };
             let from = shown.diff.update(&update);
             let shown = guard.diffs.get(&slot)?;
@@ -1738,19 +1852,29 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<BridgeEvent
         | Event::Staged(Err(error))
         | Event::CommitMessageLoaded {
             result: Err(error), ..
-        }
-        | Event::CommitFilesLoaded {
-            result: Err(error), ..
+        } => Some(BridgeEvent::Failed {
+            of: None,
+            message: error,
+        }),
+        Event::CommitFilesLoaded {
+            hash,
+            result: Err(error),
+            ..
         }
         | Event::CommitLineCountsLoaded {
-            result: Err(error), ..
-        }
-        | Event::LinesCounted {
-            result: Err(error), ..
-        }
-        | Event::BranchCompared {
-            result: Err(error), ..
-        } => Some(BridgeEvent::Failed { message: error }),
+            hash,
+            result: Err(error),
+        } => Some(BridgeEvent::failed_to_load(
+            ChangesOf::Commit { hash },
+            error,
+        )),
+        Event::BranchCompared {
+            branch,
+            result: Err(error),
+        } => Some(BridgeEvent::failed_to_load(
+            ChangesOf::Branch { name: branch },
+            error,
+        )),
         Event::ConflictsResolved(_)
         | Event::LeftStashed(_)
         | Event::QueueChanged(_)
@@ -1965,10 +2089,14 @@ fn project_files(tree: &FileTree) -> FileRows {
 
 fn project_commit_files(of: &ChangesOf, open: &OpenChanges) -> Option<CommitFileRows> {
     let commit_files = open.files.as_ref()?;
+    let review = open.review.as_ref();
+    // A pull request's are empty until those between its commits are listed.
+    if review.is_some_and(|review| review.listed != Some(commit_files.range())) {
+        return None;
+    }
     let line_counts = (open.line_counts.as_ref())
         .filter(|line_counts| line_counts.hash == commit_files.hash)
         .map(|line_counts| &line_counts.counts);
-    let review = open.review.as_ref();
     let tree = &commit_files.tree;
     let rows = tree
         .rows()
@@ -2119,7 +2247,12 @@ mod tests {
         isolate();
         let (sender, events) = channel();
         let sender = Mutex::new(sender);
-        let session = Bridge::open_with(config, dir, sequence_editor, true, move |event| {
+        let options = Options {
+            sequence_editor,
+            is_dark: true,
+            follows_repository: true,
+        };
+        let session = Bridge::open_with(config, dir, options, move |event| {
             if lock(&sender).send(event).is_err() {
                 // The test has what it waited for.
             }
@@ -2512,7 +2645,7 @@ mod tests {
         }
         let answer = wait_for(&events, |event| match event {
             BridgeEvent::Rendered { update } => Some(Ok(update.id)),
-            BridgeEvent::Failed { message } => Some(Err(message)),
+            BridgeEvent::Failed { message, .. } => Some(Err(message)),
             _ => None,
         })?;
         assert_eq!(answer, Ok(2));

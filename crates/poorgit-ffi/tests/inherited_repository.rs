@@ -50,7 +50,7 @@ fn stages_in_the_repository_opened() -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(FfiEvent::Failed { message }) => bail!(message),
+            Ok(FfiEvent::Failed { message, .. }) => bail!(message),
             Ok(_) if staged(&opened)? == "file\n" => break,
             Ok(_) => {}
             Err(error) => bail!("the file was never staged: {error}"),

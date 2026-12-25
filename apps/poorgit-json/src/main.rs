@@ -1,112 +1,141 @@
 //! Serves one repository to a frontend that isn't written in Rust, such as the VS Code extension:
-//! JSON-RPC 2.0, with a message on each line, over stdin and stdout.
+//! the bridge's commands and events as JSON-RPC 2.0, with a message on each line, over stdin and
+//! stdout.
 
 mod protocol;
-mod server;
 
 use std::io::{BufRead as _, Write as _};
+use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 
-use anyhow::Result;
-use poorgit_core::Event;
+use anyhow::{Context as _, Result, ensure};
+use poorgit_bridge::{Bridge, BridgeEvent, Options};
 use serde_json::{Value, json};
 
-use protocol::{Call, Method};
-use server::{Reply, Server};
+use protocol::{Command, Event, Initialize, Initialized, VERSION};
 
-enum Message {
+enum Received {
     Line(String),
-    Core(Box<Event>),
+    Event(BridgeEvent),
     /// The frontend has gone.
     Closed,
 }
 
 fn main() -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_time()
-        .build()?;
-    let _entered = runtime.enter();
-    let (sender, messages) = channel();
+    let (sender, received) = channel();
     std::thread::spawn({
         let sender = sender.clone();
         move || read_lines(&sender)
     });
-    let mut server = None;
-    for message in messages {
-        let replies = match message {
-            Message::Line(line) => answer(&line, &mut server, &sender).into_iter().collect(),
-            Message::Core(event) => server
-                .as_mut()
-                .map(|server| server.event(*event))
-                .unwrap_or_default(),
-            Message::Closed => break,
+    let mut bridge = None;
+    for received in received {
+        let message = match received {
+            Received::Line(line) => receive(&line, &mut bridge, &sender),
+            Received::Event(event) => Event::from_bridge(event).map(|event| json!(event)),
+            Received::Closed => break,
         };
-        for reply in replies {
-            write(reply)?;
+        if let Some(message) = message {
+            write(message)?;
         }
     }
     // It only reads the repository, so what is still running can be left.
     std::process::exit(0);
 }
 
-fn read_lines(sender: &Sender<Message>) {
+fn read_lines(sender: &Sender<Received>) {
     for line in std::io::stdin().lock().lines() {
-        let message = match line {
+        let received = match line {
             Ok(line) if line.trim().is_empty() => continue,
-            Ok(line) => Message::Line(line),
+            Ok(line) => Received::Line(line),
             Err(error) => {
                 eprintln!("reading stdin: {error}");
                 break;
             }
         };
-        if sender.send(message).is_err() {
+        if sender.send(received).is_err() {
             return;
         }
     }
-    if sender.send(Message::Closed).is_err() {
+    if sender.send(Received::Closed).is_err() {
         // It is already on its way out.
     }
 }
 
-fn answer(line: &str, server: &mut Option<Server>, sender: &Sender<Message>) -> Option<Reply> {
-    let failed = |id, error: String| Some(Reply::new(id, Err::<(), _>(error)));
+/// Does what `line` says, and gives the answer if it is to have one.
+fn receive(line: &str, bridge: &mut Option<Bridge>, sender: &Sender<Received>) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
         Ok(message) => message,
-        Err(error) => return failed(Value::Null, format!("not JSON: {error}")),
+        Err(error) => return Some(refusal(Some(Value::Null), format!("not JSON: {error}"))),
     };
-    let id = message.get("id").cloned().unwrap_or_default();
-    let Call { id, method } = match serde_json::from_value(message) {
-        Ok(call) => call,
-        Err(error) => return failed(id, format!("not a request: {error}")),
+    let id = message.get("id").cloned();
+    let answered = if message["method"] == "initialize" {
+        initialize(message, bridge, sender).map(Some)
+    } else {
+        command(message, bridge.as_ref()).map(|()| None)
     };
-    match (server.as_mut(), method) {
-        (Some(server), method) => server.call(id, method),
-        (None, Method::Initialize(options)) => {
-            let sender = sender.clone();
-            let opened = Server::open(&options, move |event| {
-                if sender.send(Message::Core(Box::new(event))).is_err() {
-                    // It is on its way out.
-                }
-            });
-            let result = opened.map(|opened| {
-                let initialized = opened.initialized();
-                *server = Some(opened);
-                initialized
-            });
-            Some(Reply::new(id, result.map_err(|error| format!("{error:#}"))))
-        }
-        (None, _) => failed(id, "Send `initialize` first".into()),
+    match answered {
+        Ok(result) => result.map(|result| json!({ "id": id, "result": result })),
+        Err(error) => Some(refusal(id, format!("{error:#}"))),
     }
 }
 
-fn write(Reply { id, result }: Reply) -> Result<()> {
-    let mut message = json!({ "jsonrpc": "2.0", "id": id });
-    match result {
-        Ok(result) => message["result"] = result,
+fn initialize(
+    mut message: Value,
+    bridge: &mut Option<Bridge>,
+    sender: &Sender<Received>,
+) -> Result<Initialized> {
+    ensure!(bridge.is_none(), "It is already initialized");
+    let options = serde_json::from_value(message["params"].take())?;
+    let opened = bridge.insert(open(&options, sender.clone())?);
+    Ok(Initialized {
+        protocol_version: VERSION,
+        renderers: opened.renderers().to_vec(),
+        can_order_files: opened.can_order_files(),
+    })
+}
+
+fn command(message: Value, bridge: Option<&Bridge>) -> Result<()> {
+    let command: Command = serde_json::from_value(message)?;
+    let bridge = bridge.context("Send `initialize` first")?;
+    bridge.send(command.into());
+    Ok(())
+}
+
+fn open(options: &Initialize, sender: Sender<Received>) -> Result<Bridge> {
+    ensure!(
+        options.protocol_version == VERSION,
+        "this poorgit-json speaks version {VERSION} of the protocol, not {}",
+        options.protocol_version
+    );
+    let bridge_options = Options {
+        sequence_editor: None,
+        is_dark: options.is_dark,
+        // Nothing shows the state of the repository.
+        follows_repository: false,
+    };
+    Bridge::open(
+        Path::new(&options.repository),
+        bridge_options,
+        move |event| {
+            if sender.send(Received::Event(event)).is_err() {
+                // It is on its way out.
+            }
+        },
+    )
+}
+
+/// The answer to a message that had `id`, or an event if it had none, as JSON-RPC answers only
+/// those that do.
+fn refusal(id: Option<Value>, message: String) -> Value {
+    match id {
         // JSON-RPC leaves the codes from -32000 to -32099 to servers.
-        Err(error) => message["error"] = json!({ "code": -32000, "message": error }),
+        Some(id) => json!({ "id": id, "error": { "code": -32000, "message": message } }),
+        None => json!(Event::Failed { of: None, message }),
     }
+}
+
+fn write(mut message: Value) -> Result<()> {
+    message["jsonrpc"] = "2.0".into();
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(&mut stdout, &message)?;
     stdout.write_all(b"\n")?;

@@ -4,20 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Serves poorgit-core as JSON over stdin and stdout, to frontends that aren't written in Rust"
+description = "Serves poorgit-bridge as JSON over stdin and stdout, to frontends that aren't written in Rust"
 
 [dependencies]
 anyhow.workspace = true
-libghostty-vt.workspace = true
-poorgit-config.workspace = true
-poorgit-core = { workspace = true, default-features = false, features = ["reviews"] }
+poorgit-bridge.workspace = true
 poorgit-filetree.workspace = true
 poorgit-git.workspace = true
 poorgit-hosting.workspace = true
-poorgit-term.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
 
 [dev-dependencies]
 poorgit-git = { workspace = true, features = ["test-support"] }

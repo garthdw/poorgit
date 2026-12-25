@@ -25,13 +25,32 @@ pub struct PullRequestRow {
     /// Markdown.
     pub body: String,
     pub head_branch: String,
+    pub base_branch: String,
     /// The commit its branch is at.
     pub head: String,
     pub url: String,
     pub is_draft: bool,
     pub checks: Option<Checks>,
+    /// Whether it can't be merged as both branches changed the same lines, as far as is known.
+    pub has_conflicts: bool,
+    /// Whether its hosting service will merge it by itself once it is ready.
+    pub auto_merge: bool,
+    /// The number of the open pull request whose branch it goes into, unless they are in a stack
+    /// together.
+    pub based_on: Option<u64>,
+    pub stack: Option<StackPlace>,
     /// How many comments the user's pending review of it has.
     pub pending: u32,
+}
+
+/// The place of a pull request in a stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackPlace {
+    /// The branch that the stack goes into.
+    pub base: String,
+    /// From 1, the lowest.
+    pub position: u32,
+    pub size: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -230,10 +249,19 @@ pub(crate) fn project_pull_requests(loaded: &Loaded) -> Vec<PullRequestRow> {
             author: it.author.clone(),
             body: it.body.clone(),
             head_branch: it.summary.head_ref_name.clone(),
+            base_branch: it.base_ref_name.clone(),
             head: it.head.clone(),
             url: it.summary.url.clone(),
             is_draft: it.summary.state == State::Draft,
             checks: it.summary.checks,
+            has_conflicts: it.conflicts == Some(true),
+            auto_merge: it.auto_merge,
+            based_on: it.based_on,
+            stack: it.stack.as_ref().map(|stack| StackPlace {
+                base: stack.base.clone(),
+                position: stack.position as u32,
+                size: stack.size as u32,
+            }),
             pending: it.pending as u32,
         })
         .collect()
@@ -319,8 +347,8 @@ mod tests {
     use poorgit_renderer::Update;
 
     use super::*;
-    use crate::{Answer, BridgeEvent, BridgeState, OpenChanges, answer_event, lock};
-    use poorgit_core::BranchComparison;
+    use crate::{Answer, BridgeEvent, BridgeState, FailureOf, OpenChanges, answer_event, lock};
+    use poorgit_core::{BranchComparison, CountedDiff};
     use poorgit_git::{CommitChanges, LineCounts, MainComparison};
 
     const DIFF: [&str; 9] = [
@@ -696,6 +724,78 @@ mod tests {
         };
         assert_eq!(comparison.files.file_count, 1);
         Ok(())
+    }
+
+    fn files_listed(files: Result<Vec<File>, String>) -> Event {
+        Event::Review(ReviewEvent::ReviewFilesLoaded {
+            range: (Some("start".into()), "head".into()),
+            files,
+        })
+    }
+
+    #[test]
+    fn counts_a_pull_requests_lines_only_once_asked_to() -> Result<(), String> {
+        let state = state_reviewing();
+        answer_event(fetched(), &state);
+        answer_event(files_listed(Ok(vec![file("a.rs")])), &state);
+        let one_line = LineCounts {
+            added: 1,
+            deleted: 0,
+        };
+        let diff = CountedDiff {
+            range: (Some("start".into()), "head".into()),
+            ignore_whitespace: false,
+            rename_threshold: 50,
+            hides_generated: false,
+        };
+        let counted = || Event::LinesCounted {
+            diff: diff.clone(),
+            result: Ok(BTreeMap::from([("a.rs".into(), Some(one_line))])),
+        };
+        let counts = |answer: &Answer| match &answer.events[..] {
+            [BridgeEvent::CommitFilesLoaded { files }] => Ok(files.rows[0].line_counts),
+            _ => Err("no files".to_owned()),
+        };
+        assert!(answer_event(counted(), &state).events.is_empty());
+
+        let ask = || lock(&state).count_pull_request(&pull_request(), diff.clone());
+        assert!(matches!(ask().commands[..], [Command::CountLines(_)]));
+        assert_eq!(counts(&answer_event(counted(), &state))?, Some(one_line));
+        let again = ask();
+        assert!(again.commands.is_empty(), "they are known");
+        assert_eq!(counts(&again)?, Some(one_line));
+        Ok(())
+    }
+
+    #[test]
+    fn says_which_changes_could_not_be_loaded() {
+        let state = state_reviewing();
+        select(&state, branch());
+        let failed = |event| match answer_event(event, &state).events.pop() {
+            Some(BridgeEvent::Failed { of, .. }) => of,
+            _ => None,
+        };
+        let of = |of| Some(FailureOf::Changes { of });
+        let fetched_none = Event::Review(ReviewEvent::ReviewCommitsFetched {
+            commits: review().commits,
+            fetched: Err("offline".into()),
+        });
+        assert_eq!(failed(fetched_none), of(pull_request()));
+        answer_event(fetched(), &state);
+        assert_eq!(
+            failed(files_listed(Err("no such commit".into()))),
+            of(pull_request())
+        );
+        let threads = Event::Review(ReviewEvent::ReviewThreadsLoaded {
+            id: "PR".into(),
+            threads: Err("offline".into()),
+        });
+        assert_eq!(failed(threads), of(pull_request()));
+        let compared = Event::BranchCompared {
+            branch: "topic".into(),
+            result: Err("no such branch".into()),
+        };
+        assert_eq!(failed(compared), of(branch()));
     }
 
     #[test]

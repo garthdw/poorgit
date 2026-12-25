@@ -47,6 +47,9 @@ pub struct Options {
     pub sort_order: SortOrder,
     /// `gui.fileTreeSortCaseSensitive`.
     pub sort_case_sensitive: bool,
+    /// Whether a flat list has files with conflicts first and untracked ones last, as is of use
+    /// only for uncommitted changes: a commit's added files would be last.
+    pub groups_by_state: bool,
 }
 
 impl Default for Options {
@@ -56,6 +59,7 @@ impl Default for Options {
             show_root_item: true,
             sort_order: SortOrder::Mixed,
             sort_case_sensitive: true,
+            groups_by_state: true,
         }
     }
 }
@@ -643,17 +647,19 @@ fn build_tree(files: &[&File], options: &Options) -> Node {
     root
 }
 
-/// The tree's files without their directories, conflicts first and untracked files last.
+/// The tree's files without their directories.
 fn build_flat_tree(files: &[&File], options: &Options) -> Node {
     let mut leaves = Vec::new();
     build_tree(files, options).into_leaves(&mut leaves);
-    leaves.sort_by_key(|leaf| {
-        let file = leaf.file.as_ref();
-        (
-            !file.is_some_and(File::has_merge_conflicts),
-            !file.is_some_and(File::is_tracked),
-        )
-    });
+    if options.groups_by_state {
+        leaves.sort_by_key(|leaf| {
+            let file = leaf.file.as_ref();
+            (
+                !file.is_some_and(File::has_merge_conflicts),
+                !file.is_some_and(File::is_tracked),
+            )
+        });
+    }
     Node {
         children: leaves,
         ..Node::directory(BString::default())
@@ -1118,6 +1124,17 @@ mod tests {
             render(&tree),
             ["./c1", "./c2", "./b1", "./dir/b2", "./a1", "./a2"]
         );
+    }
+
+    #[test]
+    fn lists_a_commits_added_files_among_the_others_when_flat() {
+        let mut tree = FileTree::new(Options {
+            layout: Layout::Flat,
+            groups_by_state: false,
+            ..without_root_item()
+        });
+        tree.set_files(vec![file(b"A ", "a"), file(b"M ", "b")]);
+        assert_eq!(render(&tree), ["a", "b"]);
     }
 
     #[test]

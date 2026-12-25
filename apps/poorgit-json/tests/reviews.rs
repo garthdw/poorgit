@@ -2,7 +2,7 @@ use std::io::{BufRead as _, BufReader, Lines, Write as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use poorgit_git::test_support::{ISOLATED, git, write_executable};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -43,6 +43,72 @@ impl Server {
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.send(&json!({ "id": 1, "method": method, "params": params }).to_string())?;
         self.receive()
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+        self.send(&json!({ "method": method, "params": params }).to_string())
+    }
+
+    /// The first event that `find` takes something from, or why something failed.
+    fn wait_for<T>(&mut self, find: impl Fn(&str, &Value) -> Option<T>) -> Result<T> {
+        loop {
+            let event = self.receive()?;
+            let method = event["method"].as_str().context("not an event")?;
+            if let Some(found) = find(method, &event["params"]) {
+                return Ok(found);
+            }
+            ensure!(
+                method != "failed" || event["params"]["of"].is_null(),
+                "{event}"
+            );
+        }
+    }
+
+    fn event(&mut self, name: &str) -> Result<Value> {
+        self.wait_for(|method, params| (method == name).then(|| params.clone()))
+    }
+
+    /// Opens the pull request, and gives its files once they are listed.
+    fn open_pull_request(&mut self) -> Result<Value> {
+        self.notify("loadPullRequests", Value::Null)?;
+        self.event("pullRequestsLoaded")?;
+        self.notify("openPullRequest", json!({ "id": "PR" }))?;
+        self.event("commitFilesLoaded")
+    }
+
+    /// The whole diff of the pull request in `repository`, or that of `path`.
+    fn diff(&mut self, repository: &Path, path: Option<&str>, id: u32) -> Result<Value> {
+        let view = json!({
+            "slot": 0, "id": id, "renderer": null, "columns": 80, "rows": 40, "rowsWanted": 1000
+        });
+        let head = git(repository, &["rev-parse", "HEAD"])?;
+        let parent = git(repository, &["rev-parse", "HEAD~1"])?;
+        let of = json!({ "kind": "pullRequest", "id": "PR" });
+        let mut params = json!({ "of": of, "hash": head.trim(), "view": view });
+        let method = match path {
+            Some(path) => {
+                params["path"] = path.into();
+                "diffCommitFile"
+            }
+            None => {
+                params["parent"] = parent.trim().into();
+                "diffCommit"
+            }
+        };
+        self.notify(method, params)?;
+        let mut rows = Vec::new();
+        loop {
+            let mut update = self.wait_for(|method, params| {
+                (method == "rendered" && params["id"] == id).then(|| params.clone())
+            })?;
+            let from = update["from"].as_u64().context("no start")?;
+            rows.truncate(usize::try_from(from)?);
+            rows.extend(update["rows"].as_array().cloned().unwrap_or_default());
+            if update["done"] == true {
+                update["rows"] = rows.into();
+                return Ok(update);
+            }
+        }
     }
 
     fn initialize(&mut self, repository: &Path) -> Result<Value> {
@@ -129,27 +195,64 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
     let repository = dir.path().join("repository");
     assert_eq!(
         server.initialize(&repository)?,
-        json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1, "canOrderFiles": false } })
+        json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "renderers": [], "canOrderFiles": false }
+        })
     );
+    server.notify("loadPullRequests", Value::Null)?;
     assert_eq!(
-        server.call("pullRequests", Value::Null)?["result"],
-        json!([{
-            "number": 7, "title": "Count", "author": "me", "body": "Uses digits.",
-            "headBranch": "topic", "baseBranch": "main",
-            "url": "https://github.com/me/repo/pull/7", "isDraft": true, "checks": null,
-            "hasConflicts": false, "autoMerge": false, "basedOn": null, "stack": null
-        }])
+        server.receive()?,
+        json!({
+            "jsonrpc": "2.0", "method": "pullRequestsLoaded",
+            "params": { "problem": null, "pullRequests": [{
+                "id": "PR", "number": 7, "title": "Count", "author": "me", "body": "Uses digits.",
+                "headBranch": "topic", "baseBranch": "main",
+                "url": "https://github.com/me/repo/pull/7", "isDraft": true, "checks": null,
+                "hasConflicts": false, "autoMerge": false, "basedOn": null, "stack": null
+            }] }
+        })
     );
 
-    let opened = server.call("openPullRequest", json!({ "number": 7 }))?;
+    server.notify("openPullRequest", json!({ "id": "PR" }))?;
+    let (mut ready, mut listed, mut threads) = (None, None, None);
+    while ready.is_none() || listed.is_none() || threads.is_none() {
+        let (method, params) =
+            server.wait_for(|method, params| Some((method.to_owned(), params.clone())))?;
+        match method.as_str() {
+            "pullRequestReady" => ready = Some(params),
+            "commitFilesLoaded" => listed = Some(params),
+            "threadsLoaded" => threads = Some(params),
+            _ => {}
+        }
+    }
+    let (head, base) = (
+        git(&repository, &["rev-parse", "HEAD"])?,
+        git(&repository, &["rev-parse", "HEAD~1"])?,
+    );
+    assert_eq!(
+        ready,
+        Some(json!({ "id": "PR", "head": head.trim(), "mergeBase": base.trim() }))
+    );
+    let of = json!({ "kind": "pullRequest", "id": "PR" });
+    let files = |of_a: Value, of_file: Value| {
+        json!({ "of": of, "isOrdered": false, "files": [
+            {
+                "path": "a", "displayPath": "a", "previousPath": null, "status": "A",
+                "lineCounts": of_a
+            },
+            {
+                "path": "file", "displayPath": "file", "previousPath": null, "status": "M",
+                "lineCounts": of_file
+            }
+        ] })
+    };
+    assert_eq!(listed, Some(files(Value::Null, Value::Null)));
     let comment = json!({ "author": "you", "created": 60, "body": "Why?" });
     assert_eq!(
-        opened["result"],
-        json!({
-            "files": [
-                { "path": "a", "previousPath": null, "status": "A" },
-                { "path": "file", "previousPath": null, "status": "M" }
-            ],
+        threads,
+        Some(json!({
+            "pullRequest": "PR",
             "threads": [
                 {
                     "id": "on", "path": "file", "place": "file R2", "state": "open",
@@ -160,37 +263,48 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
                     "isOutdated": true, "comments": [comment]
                 }
             ],
-            "remarks": [{ "author": "", "created": 120, "body": "Good", "kind": "approved" }],
-            "added": 2, "deleted": 1
-        })
+            "remarks": [{ "author": "", "created": 120, "body": "Good", "kind": "approved" }]
+        }))
     );
 
-    let params = json!({ "pullRequest": 7, "path": "file", "inOrder": false, "columns": 80 });
-    let diff = server.call("diff", params)?;
-    let rows = diff["result"]["rows"].as_array().context("no rows")?;
+    server.notify("loadPullRequestLineCounts", json!({ "id": "PR" }))?;
+    let counted = server.wait_for(|method, params| {
+        let has_counts =
+            method == "commitFilesLoaded" && !params["files"][0]["lineCounts"].is_null();
+        has_counts.then(|| params.clone())
+    })?;
+    assert_eq!(
+        counted,
+        files(
+            json!({ "added": 1, "deleted": 0 }),
+            json!({ "added": 1, "deleted": 1 })
+        )
+    );
+
+    let diff = server.diff(&repository, Some("file"), 1)?;
+    let rows = diff["rows"].as_array().context("no rows")?;
     let added = rows.iter().position(|row| text(row) == "+2");
     let added = added.context("the added line isn't shown")?;
     assert_eq!(rows[added]["spans"][0]["foreground"], json!(2), "green");
     assert_eq!(
-        diff["result"]["threads"],
+        diff["threads"],
         json!([{ "thread": "on", "firstRow": added, "lastRow": added }])
     );
-    assert_eq!(headings(&diff["result"]), ["diff --git a/file b/file"]);
+    assert_eq!(headings(&diff), ["diff --git a/file b/file"]);
 
-    let params = json!({ "pullRequest": 7, "inOrder": false, "columns": 80 });
-    let diff = server.call("diff", params)?;
+    let diff = server.diff(&repository, None, 2)?;
     assert_eq!(
-        headings(&diff["result"]),
+        headings(&diff),
         ["diff --git a/a b/a", "diff --git a/file b/file"]
     );
-    let row = diff["result"]["threads"][0]["firstRow"].as_u64();
+    let row = diff["threads"][0]["firstRow"].as_u64();
     let row = usize::try_from(row.context("the thread isn't shown")?)?;
-    assert_eq!(text(&diff["result"]["rows"][row]), "+2");
+    assert_eq!(text(&diff["rows"][row]), "+2");
     Ok(())
 }
 
 #[test]
-fn answers_what_it_cant_do_with_an_error() -> Result<()> {
+fn answers_what_it_cant_take_with_an_error() -> Result<()> {
     let dir = reviewed()?;
     let mut server = Server::start(dir.path())?;
     let error = |reply: Value| reply["error"]["message"].as_str().map(str::to_owned);
@@ -202,26 +316,31 @@ fn answers_what_it_cant_do_with_an_error() -> Result<()> {
     let reply = server.call("merge", Value::Null)?;
     assert_eq!(reply["id"], 1);
     assert!(error(reply).is_some_and(|error| error.contains("unknown variant `merge`")));
-    let reply = server.call("pullRequests", Value::Null)?;
-    assert_eq!(error(reply).as_deref(), Some("Send `initialize` first"));
+    server.notify("loadPullRequests", Value::Null)?;
+    assert_eq!(
+        server.receive()?["params"],
+        json!({ "of": null, "message": "Send `initialize` first" })
+    );
     let options = json!({ "protocolVersion": 0, "repository": dir.path(), "isDark": true });
     let reply = server.call("initialize", options)?;
     assert!(error(reply).is_some_and(|error| error.contains("version 1 of the protocol, not 0")));
+    Ok(())
+}
 
-    server.initialize(&dir.path().join("repository"))?;
-    let reply = server.call("openPullRequest", json!({ "number": 7 }))?;
-    assert_eq!(
-        error(reply).as_deref(),
-        Some("The pull requests haven't been listed yet")
-    );
-    server.call("pullRequests", Value::Null)?;
-    let reply = server.call("openPullRequest", json!({ "number": 8 }))?;
-    assert_eq!(error(reply).as_deref(), Some("Pull request #8 isn't open"));
-    let params = json!({ "pullRequest": 7, "inOrder": false, "columns": 80 });
-    let reply = server.call("diff", params)?;
-    assert_eq!(
-        error(reply).as_deref(),
-        Some("Pull request #7 hasn't been opened")
+#[test]
+fn says_what_a_failure_is_of() -> Result<()> {
+    let dir = reviewed()?;
+    let repository = dir.path().join("repository");
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&repository)?;
+    let of = json!({ "kind": "changes", "of": { "kind": "pullRequest", "id": "PR" } });
+    server.notify("openPullRequest", json!({ "id": "PR" }))?;
+    assert_eq!(server.receive()?["params"]["of"], of, "it isn't listed yet");
+    let of_diff = server.diff(&repository, None, 3).err();
+    let of_diff = of_diff.context("it isn't open yet")?.to_string();
+    assert!(
+        of_diff.contains(r#""of":{"id":3,"kind":"diff"}"#),
+        "{of_diff}"
     );
     Ok(())
 }
@@ -238,27 +357,26 @@ fn orders_the_files_as_a_renderer_says() -> Result<()> {
         echo '{"files": [{"path": "file"}]}'
 "#,
     )?;
+    let repository = dir.path().join("repository");
     let mut server = Server::start(dir.path())?;
-    let initialized = server.initialize(&dir.path().join("repository"))?;
+    let initialized = server.initialize(&repository)?;
     assert_eq!(initialized["result"]["canOrderFiles"], true);
-    server.call("pullRequests", Value::Null)?;
     let paths = |files: &Value| -> Vec<String> {
-        let files = files.as_array().into_iter().flatten();
+        let files = files["files"].as_array().into_iter().flatten();
         let paths = files.filter_map(|file| file["path"].as_str());
         paths.map(str::to_owned).collect()
     };
-    let opened = server.call("openPullRequest", json!({ "number": 7 }))?;
-    assert_eq!(paths(&opened["result"]["files"]), ["a", "file"]);
-    let ordered = server.call("orderFiles", json!({ "pullRequest": 7 }))?;
+    server.notify("layOutCommitFiles", json!({ "layout": "flat" }))?;
+    let opened = server.open_pull_request()?;
+    assert_eq!(paths(&opened), ["a", "file"]);
+    server.notify("layOutCommitFiles", json!({ "layout": "ordered" }))?;
+    let ordered = server.wait_for(|method, params| {
+        (method == "commitFilesLoaded" && params["isOrdered"] == true).then(|| paths(params))
+    })?;
+    assert_eq!(ordered, ["file", "a"], "those it leaves out last");
+    let diff = server.diff(&repository, None, 1)?;
     assert_eq!(
-        paths(&ordered["result"]),
-        ["file", "a"],
-        "those it leaves out last"
-    );
-    let params = json!({ "pullRequest": 7, "inOrder": true, "columns": 80 });
-    let diff = server.call("diff", params)?;
-    assert_eq!(
-        headings(&diff["result"]),
+        headings(&diff),
         ["diff --git a/file b/file", "diff --git a/a b/a"]
     );
     Ok(())

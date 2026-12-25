@@ -24,8 +24,8 @@ flowchart TD
   app["apps/mac (SwiftUI)"] --> ffi["poorgit-ffi (UniFFI)"]
   extension["extensions/vscode (TypeScript)"] --> json["poorgit-json (JSON-RPC)"]
   ui --> core[poorgit-core]
-  json --> core
-  ffi --> bridge[poorgit-bridge]
+  json --> bridge[poorgit-bridge]
+  ffi --> bridge
   bridge --> core
   core --> git[poorgit-git]
   core --> renderer[poorgit-renderer]
@@ -46,7 +46,7 @@ The diagram leaves out the smaller crates. Each layer uses the tool that fits it
 
 ## Crates
 
-What a user runs is in `apps/`: the terminal app's binary, `apps/poorgit`, the macOS app, `apps/mac`, and `apps/poorgit-json`, which serves the core as JSON ([notes](internals/json-cli.md)). What plugs into another program goes in `extensions/`, such as `extensions/vscode`.
+What a user runs is in `apps/`: the terminal app's binary, `apps/poorgit`, the macOS app, `apps/mac`, and `apps/poorgit-json`, which serves `poorgit-bridge` as JSON ([notes](internals/json-cli.md)). What plugs into another program goes in `extensions/`, such as `extensions/vscode`.
 
 Everything poorgit does lives in library crates under `crates/`, each owning one area, so that an area can be tested without a terminal and without the layers above it. Add a crate with the first code that needs it, not ahead of it.
 
@@ -75,7 +75,7 @@ Library crates name their root after the crate (`[lib] path = "src/poorgit_term.
 
 ### Dependencies between crates
 
-- The frontends are at the top: only `poorgit` depends on `poorgit-ui`, and only the Swift package uses `poorgit-ffi`. `poorgit-bridge` is below the frontends that aren't written in Rust, and never depends on UniFFI. `poorgit-json` is to use it too ([#220](https://github.com/garthdw/poorgit/issues/220)).
+- The frontends are at the top: only `poorgit` depends on `poorgit-ui`, and only the Swift package uses `poorgit-ffi`. `poorgit-bridge` is below the frontends that aren't written in Rust, and never depends on UniFFI. `poorgit-json` only translates its commands and events.
 - `poorgit-core` never depends on ratatui or crossterm. `apps/poorgit/tests/dependencies.rs` fails if any crate but `poorgit` and `poorgit-ui` is built from either.
 - `poorgit-core` depends on `poorgit-hosting` and `poorgit-agents` only with the [features](internals/core.md#capabilities-and-optional-features) that need them.
 - Frontends (`poorgit-ui`, `poorgit-ffi`, `poorgit-json`) and `poorgit-bridge` keep explicit dependencies on leaf crates rather than importing them through `poorgit-core` re-exports.

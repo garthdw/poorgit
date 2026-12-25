@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use poorgit_bridge::Bridge;
+use poorgit_bridge::{Bridge, Options};
 use poorgit_core::wording;
 use poorgit_git::bstr::BString;
 use poorgit_graph::PipeKind;
@@ -309,6 +309,14 @@ pub struct FfiLineCounts {
     pub deleted: u64,
 }
 
+pub type FailureOf = poorgit_bridge::FailureOf;
+
+#[uniffi::remote(Enum)]
+pub enum FailureOf {
+    Changes { of: ChangesOf },
+    Diff { id: u32 },
+}
+
 pub type ChangesOf = poorgit_bridge::ChangesOf;
 
 #[uniffi::remote(Enum)]
@@ -476,6 +484,9 @@ pub enum FfiCommand {
     },
     LoadCommitLineCounts {
         hash: String,
+    },
+    LoadPullRequestLineCounts {
+        id: String,
     },
     CloseChanges {
         of: ChangesOf,
@@ -657,6 +668,7 @@ pub enum FfiEvent {
         failure: Option<String>,
     },
     Failed {
+        of: Option<FailureOf>,
         message: String,
     },
 }
@@ -681,9 +693,13 @@ impl CoreSession {
         is_dark: bool,
         listener: Box<dyn SessionListener>,
     ) -> Result<Arc<Self>, FfiError> {
-        let sequence_editor = sequence_editor.map(PathBuf::from);
+        let options = Options {
+            sequence_editor: sequence_editor.map(PathBuf::from),
+            is_dark,
+            follows_repository: true,
+        };
         let on_event = move |event| listener.on_event(event);
-        Bridge::open(Path::new(&repo_path), sequence_editor, is_dark, on_event)
+        Bridge::open(Path::new(&repo_path), options, on_event)
             .map(|bridge| Arc::new(Self(bridge)))
             .map_err(|error| FfiError::Message(format!("{error:#}")))
     }

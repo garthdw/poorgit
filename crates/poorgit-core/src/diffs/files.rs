@@ -39,6 +39,7 @@ impl CommitLayout {
         };
         Options {
             layout: self.chosen.unwrap_or(by_default),
+            groups_by_state: false,
             ..options
         }
     }

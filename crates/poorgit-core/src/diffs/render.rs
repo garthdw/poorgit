@@ -163,12 +163,22 @@ impl CountedLines {
     /// Counts the lines of the diff between commits that `request` shows some or all of, unless
     /// they were the last counted.
     pub fn want(&mut self, request: &DiffRequest) -> Option<Command> {
-        let diff = request.counted()?;
+        self.want_all_of(request.counted()?)
+    }
+
+    /// Counts the lines of `diff`, unless they were the last counted.
+    pub fn want_all_of(&mut self, diff: CountedDiff) -> Option<Command> {
         if (self.last.as_ref()).is_some_and(|(last, _)| *last == diff) {
             return None;
         }
         self.last = Some((diff.clone(), BTreeMap::new()));
         Some(Command::CountLines(diff))
+    }
+
+    /// How many lines each file of `diff` changes, once they are counted.
+    pub fn all_of(&self, diff: &CountedDiff) -> Option<&FileLineCounts> {
+        let (last, counts) = self.last.as_ref()?;
+        (last == diff).then_some(counts)
     }
 
     /// Takes what `Event::LinesCounted` gives, unless others are wanted by now.
@@ -192,8 +202,7 @@ impl CountedLines {
     }
 
     fn files_of(&self, request: &DiffRequest) -> Option<&FileLineCounts> {
-        let (last, counts) = self.last.as_ref()?;
-        (request.counted().as_ref() == Some(last)).then_some(counts)
+        self.all_of(&request.counted()?)
     }
 }
 
