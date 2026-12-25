@@ -13,6 +13,8 @@ pub(super) struct FakeForge {
     threads: poorgit_hosting::pull_request::Threads,
     reviewed: Mutex<Vec<poorgit_hosting::pull_request::ReviewRequest>>,
     viewed: Mutex<BTreeMap<String, poorgit_hosting::pull_request::ViewedState>>,
+    /// The files of each request to mark some, and whether as viewed.
+    marked: Mutex<Vec<(Vec<String>, bool)>>,
     deleted: Mutex<Vec<String>>,
 }
 
@@ -114,6 +116,7 @@ impl poorgit_hosting::forge::Forge for FakeForge {
         } else {
             ViewedState::Unviewed
         };
+        lock(&self.marked).push((paths.to_vec(), viewed));
         lock(&self.viewed).extend(paths.iter().map(|path| (path.clone(), state)));
         Ok(())
     }
@@ -325,6 +328,87 @@ async fn links_a_stack_as_its_pull_requests_are_now() -> Result<()> {
 }
 
 #[cfg(feature = "reviews")]
+fn open_with_forge(
+    dir: &Path,
+    forge: &Arc<FakeForge>,
+) -> Result<(Session, UnboundedReceiver<Event>)> {
+    let settings = Settings {
+        forges: Forges::new(vec![forge.clone()]),
+        ..quiet()
+    };
+    open(dir, settings, FetchTimes::default())
+}
+
+#[cfg(feature = "reviews")]
+fn mark(path: &str, viewed: bool) -> Result<Command> {
+    let repo = hosted_remote("origin", "git@github.com:me/repo.git")?.repo;
+    Ok(Command::Review(crate::ReviewCommand::MarkViewed {
+        pull_request: Box::new(reviewable(repo)),
+        paths: vec![path.into()],
+        viewed,
+    }))
+}
+
+#[cfg(feature = "reviews")]
+#[tokio::test]
+async fn sends_marks_on_viewed_files_together() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let forge = Arc::default();
+    let (session, mut events) = open_with_forge(dir.path(), &forge)?;
+    session.send(mark("a", true)?);
+    session.send(mark("a", false)?);
+    for path in ["b", "c", "d", "e"] {
+        session.send(mark(path, true)?);
+    }
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::Review(crate::ReviewEvent::MarkedViewed {
+            marks: 6,
+            result: Ok(()),
+            ..
+        })
+    ));
+    let viewed = ["b", "c", "d", "e"].map(String::from).into();
+    assert_eq!(
+        *lock(&forge.marked),
+        [(viewed, true), (vec!["a".into()], false)]
+    );
+
+    session.send(mark("f", true)?);
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::Review(crate::ReviewEvent::MarkedViewed {
+            marks: 1,
+            result: Ok(()),
+            ..
+        })
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "reviews")]
+#[test]
+fn sends_the_marks_that_wait_before_quitting() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    let forge = Arc::default();
+    let (session, _events) = runtime.block_on(async { open_with_forge(dir.path(), &forge) })?;
+    session.send(mark("a", true)?);
+    session.send(mark("b", true)?);
+    session.finish_viewed_marks();
+    let both = (vec!["a".into(), "b".into()], true);
+    assert_eq!(lock(&forge.marked).as_slice(), std::slice::from_ref(&both));
+
+    session.send(mark("c", true)?);
+    // For its thread to have started, as quitting starts no more.
+    std::thread::sleep(Duration::from_millis(100));
+    drop(session);
+    drop(runtime);
+    assert_eq!(*lock(&forge.marked), [both, (vec!["c".into()], true)]);
+    Ok(())
+}
+
+#[cfg(feature = "reviews")]
 #[tokio::test]
 async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
     let dir = repo_with_commits(1)?;
@@ -396,11 +480,12 @@ async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result
         paths: vec!["file1".into()],
         viewed: true,
     }));
+    // Sends the mark first, not to lack it.
+    session.send(Command::Review(Rc::LoadViewedFiles(Box::new(pr.clone()))));
     assert!(matches!(
         next(&mut events).await?,
-        Event::Review(Re::MarkedViewed { id, result: Ok(()) }) if id == "PR_1"
+        Event::Review(Re::MarkedViewed { id, marks: 1, result: Ok(()) }) if id == "PR_1"
     ));
-    session.send(Command::Review(Rc::LoadViewedFiles(Box::new(pr.clone()))));
     assert!(matches!(
         next(&mut events).await?,
         Event::Review(Re::ViewedFilesLoaded { id, viewed: Ok(viewed) })

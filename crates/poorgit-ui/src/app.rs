@@ -702,6 +702,7 @@ const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected
 const FETCHING: &str = "Fetching";
 
 const LOADING_REVIEWS: &str = "Loading pull requests";
+const SAVING_VIEWED: &str = "Saving viewed files";
 
 const LOADING_MERGES: &str = "Checking whether it can be merged";
 const LOADING_STACK_LINK: &str = "Checking what it builds on";
@@ -1501,8 +1502,8 @@ impl App {
                 self.pictures.loaded(url, image)
             }
             Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
-            Message::Core(Event::Review(ReviewEvent::MarkedViewed { id, result })) => {
-                return self.marked_viewed(&id, result);
+            Message::Core(Event::Review(ReviewEvent::MarkedViewed { id, marks, result })) => {
+                return self.marked_viewed(&id, marks, result);
             }
             Message::Core(Event::GithubBaseRemoteSet(result)) => {
                 if let Err(error) = result {

@@ -482,9 +482,15 @@ impl Review {
         }))
     }
 
-    /// Takes that a mark was sent, or couldn't be, so that what is so has to be loaded.
-    pub fn marked(&mut self, succeeded: bool) -> Option<Command> {
-        self.marking = self.marking.saturating_sub(1);
+    /// Whether marks are yet to be made on the hosting service.
+    pub fn is_marking(&self) -> bool {
+        self.marking > 0
+    }
+
+    /// Takes that as many marks as `marks` were sent, or couldn't be, so that what is so has to be
+    /// loaded.
+    pub fn marked(&mut self, marks: usize, succeeded: bool) -> Option<Command> {
+        self.marking = self.marking.saturating_sub(marks);
         if !succeeded {
             self.viewed_load.want();
         }
@@ -504,7 +510,7 @@ impl Review {
     }
 
     pub fn load_viewed_if_wanted(&mut self) -> Option<Command> {
-        if self.viewed_load != ViewedLoad::Wanted || self.marking > 0 {
+        if self.viewed_load != ViewedLoad::Wanted || self.is_marking() {
             return None;
         }
         self.viewed_load = ViewedLoad::Loading;
@@ -1091,15 +1097,19 @@ mod tests {
         assert!(review.viewed_loaded(Some(unviewed())).is_none());
         assert_eq!(review.viewed(&files), Some(ViewedState::Viewed));
         assert!(matches!(
-            review.marked(true),
+            review.marked(1, true),
             Some(Command::Review(crate::ReviewCommand::LoadViewedFiles(_)))
         ));
 
         review.viewed_loaded(Some(unviewed()));
         review.mark(&files, true)?;
-        assert!(review.load_viewed().is_none(), "a mark is on its way");
+        review.mark(&files, false)?;
+        assert!(review.load_viewed().is_none(), "marks are on their way");
+        assert!(review.marked(1, true).is_none(), "one still is");
+        assert!(review.is_marking());
+        review.mark(&files, true)?;
         assert!(matches!(
-            review.marked(true),
+            review.marked(2, true),
             Some(Command::Review(crate::ReviewCommand::LoadViewedFiles(_)))
         ));
         Ok(())

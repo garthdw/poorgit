@@ -150,6 +150,12 @@ struct CommitFilesView: View {
                     Text(allChangesTitle)
                         .lineLimit(1)
                 } accessory: {
+                    if model.isSendingViewedMarks {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .help("Saving which files you have viewed")
+                            .accessibilityLabel("Saving which files you have viewed")
+                    }
                     if let files = model.changedFiles {
                         layoutPicker(files)
                     }

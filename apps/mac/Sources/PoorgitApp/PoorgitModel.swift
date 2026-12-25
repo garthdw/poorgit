@@ -88,6 +88,8 @@ final class PoorgitModel {
     var branchDetail: BranchDetail?
     /// The files that the commit, branch or pull request shown changes, once loaded.
     private(set) var changedFiles: FfiCommitFiles?
+    /// Whether viewed marks are still being sent.
+    private(set) var isSendingViewedMarks = false
     /// The one whose diff is shown, or `nil` for all of them.
     private(set) var selectedChange: Data?
     /// Whether the diffs of the commit, branch or pull request shown have its generated files too.
@@ -162,6 +164,12 @@ final class PoorgitModel {
             listener: ListenerBridge(model: self)
         )
         self.session = session
+        // The process ends without waiting for the marks that are held back to be sent.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak session] _ in
+            session?.finishViewedMarks()
+        }
         renderers = session.renderers()
         if session.canOrderFiles() {
             layouts.append(.ordered)
@@ -398,6 +406,7 @@ final class PoorgitModel {
         branchDetail = nil
         pullRequestDetail = nil
         changedFiles = nil
+        isSendingViewedMarks = false
         selectedChange = nil
         showsGenerated = false
         replies = [:]
@@ -825,6 +834,11 @@ final class PoorgitModel {
             pullRequestDetail?.threads = threads
             pullRequestDetail?.remarks = remarks
             placeThreads(rows)
+        case .viewedMarksChanged(let isSending, let failure):
+            isSendingViewedMarks = isSending
+            if let failure {
+                errorMessage = failure
+            }
         case .reviewChanged(let failure):
             sent(failure: failure)
         case .agentsFound(let agents):

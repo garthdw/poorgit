@@ -18,7 +18,7 @@ use poorgit_hosting::pull_request::{
 use super::keys::ViewKey;
 use super::{
     Action, App, DELETING, Effect, LOADING_MERGES, LOADING_REVIEWS, LOADING_STACK_LINK, Move,
-    NO_COMMENTS, SENDING, STILL_READING, View,
+    NO_COMMENTS, SAVING_VIEWED, SENDING, STILL_READING, View,
 };
 use crate::keybindings::Key;
 use crate::layout::Panel;
@@ -183,6 +183,7 @@ impl App {
             Ok(marked) => marked,
             Err(refused) => return self.refuse(refused),
         };
+        self.statuses.start(SAVING_VIEWED);
         let mut effects = vec![Effect::Core(mark)];
         if is_viewed {
             effects.extend(self.select_next_unviewed());
@@ -220,6 +221,7 @@ impl App {
             Err(refused) => return self.refuse(refused),
         };
         let next = is_viewed.then(|| files.select_unviewed_after(review, &path, height));
+        self.statuses.start(SAVING_VIEWED);
         let mut effects = vec![Effect::Core(mark)];
         if let Some(next) = next {
             effects.extend(self.show_unviewed(next));
@@ -1048,9 +1050,17 @@ impl App {
         effects
     }
 
-    pub(super) fn marked_viewed(&mut self, id: &str, result: Result<(), String>) -> Vec<Effect> {
+    pub(super) fn marked_viewed(
+        &mut self,
+        id: &str,
+        marks: usize,
+        result: Result<(), String>,
+    ) -> Vec<Effect> {
+        for _ in 0..marks {
+            self.statuses.stop(SAVING_VIEWED);
+        }
         let review = self.reviews.review_mut(id);
-        let load = review.and_then(|review| review.marked(result.is_ok()));
+        let load = review.and_then(|review| review.marked(marks, result.is_ok()));
         if let Err(error) = result {
             self.alert(error);
         }
@@ -1452,6 +1462,7 @@ mod tests {
     fn marked_viewed(app: &mut App, result: Result<(), String>) -> Vec<Effect> {
         app.update(Message::Core(Event::Review(ReviewEvent::MarkedViewed {
             id: "PR_7".into(),
+            marks: 1,
             result,
         })))
     }
@@ -1525,7 +1536,12 @@ mod tests {
         let sent = key(&mut app, "<space>");
         assert!(sent.contains(&marks(&["src/a.rs"], true)(&app)), "{sent:?}");
         assert_eq!(viewed_count(&app), Some((2, 4)), "at once");
+        assert_eq!(
+            app.statuses.shown(std::time::Instant::now()),
+            Some((SAVING_VIEWED.into(), status::Kind::Waiting))
+        );
         assert_eq!(marked_viewed(&mut app, Ok(())), []);
+        assert_eq!(app.statuses.shown(std::time::Instant::now()), None);
 
         key(&mut app, "k");
         assert_eq!(

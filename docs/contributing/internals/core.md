@@ -13,7 +13,7 @@ weight: 5
 
 `crates/poorgit-core/src/` keeps `poorgit_core.rs`, `session.rs`, `protocol.rs`, and `settings.rs` at the top level and nests the rest using the repository's `foo.rs` + `foo/*.rs` convention (no `mod.rs`):
 
-- `session/`: `queue.rs`, `workflow.rs`, `background_fetch.rs`, and `tests.rs` + `tests/*.rs` split by area.
+- `session/`: `queue.rs`, `workflow.rs`, `background_fetch.rs`, `viewed_marks.rs`, and `tests.rs` + `tests/*.rs` split by area.
 - `protocol/`: `change_names.rs`.
 - `ops/`: `staging.rs`, `branches.rs`, `commits.rs`, `sync.rs`, `stash.rs`, `bisect.rs`, `submodules.rs`, `rebase.rs`, `rebase_plan.rs`, `copying.rs`.
 - `diffs/`: `render.rs`, `shown_diff.rs`, `diff_selection.rs`, `files.rs`, `files_to_open.rs`.
@@ -53,7 +53,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `OrderFiles` | `FilesOrdered`, with the order to read the files that change between two commits in, from the first renderer with a `fileOrderCommand` |
 | `OrderUncommittedFiles` | `UncommittedFilesOrdered`, as `OrderFiles` for the changes since `HEAD`. Only the desktop app asks for it |
 | `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |
-| `MarkViewed` | `MarkedViewed`, marking files as viewed or not, one request at a time |
+| `MarkViewed` | `MarkedViewed`, marking files as viewed or not. [Several are sent together](pull-requests.md#a-pull-requests-files), and one event answers them all |
 | `SetLog` | `Refreshed`; every refresh and `LoadBranchCommits` after it lists commits in this order, and a refresh those of the whole graph if asked to |
 | `SetDiffSettings` | Updates the diff context size for the patches built after it, and how alike files have to be for a rename, refreshing if that changes. Patches keep whitespace, as lazygit's do, or their context wouldn't match the file. A render takes its settings from its `DiffRequest` |
 | `TerminalFinished` | Delivers the outcome of the latest `TerminalRequested` |
