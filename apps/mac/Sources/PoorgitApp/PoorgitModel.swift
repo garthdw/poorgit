@@ -126,7 +126,13 @@ final class PoorgitModel {
     /// doesn't fill the memory or keep the app busy: each update goes through all the rows read.
     private static let readAheadRows = 100_000
 
+    /// The only slot of the bridge's diffs, as one is shown at a time.
+    private static let diffSlot: UInt32 = 0
+
     private var diffRowsWanted = 0
+    /// What the bridge keeps the files and review of: what was shown last, while uncommitted changes
+    /// are shown too, for its directories to be as they were left.
+    private var openChanges: ChangesOf?
     /// The commit to select once every commit is loaded, as it wasn't among those loaded.
     private var pendingCommitHash: String?
     private var session: CoreSession?
@@ -299,6 +305,7 @@ final class PoorgitModel {
         closeDetails()
         commitDetail = CommitDetail(commit: commit)
         session?.send(command: .loadCommitMessage(hash: commit.hash))
+        open(.commit(hash: commit.hash))
         session?.send(command: .loadCommitFiles(hash: commit.hash))
         session?.send(command: .loadCommitLineCounts(hash: commit.hash))
         showChanges(path: nil)
@@ -315,7 +322,16 @@ final class PoorgitModel {
     }
 
     func toggleCommitDirectory(path: Data) {
-        session?.send(command: .toggleCommitDirectory(path: path))
+        guard let openChanges else { return }
+        session?.send(command: .toggleCommitDirectory(of: openChanges, path: path))
+    }
+
+    /// Has the bridge forget the changes shown before those of `changes`, which are to be loaded.
+    private func open(_ changes: ChangesOf) {
+        if let openChanges, openChanges != changes {
+            session?.send(command: .closeChanges(of: openChanges))
+        }
+        openChanges = changes
     }
 
     /// Shows local branch `name`'s changes since it split from its main branch, once compared.
@@ -325,6 +341,7 @@ final class PoorgitModel {
         branchDetail = BranchDetail(name: name)
         clearDiff()
         diffDone = false
+        open(.branch(name: name))
         session?.send(command: .compareBranch(name: name))
     }
 
@@ -346,13 +363,13 @@ final class PoorgitModel {
     }
 
     private func showChanges(path: Data?) {
-        guard let (parent, hash) = changes else { return }
+        guard let openChanges, let (parent, hash) = changes else { return }
         selectedChange = path
         if let path {
             let title = changedFiles?.rows.first { $0.path == path }?.displayPath ?? ""
-            showDiff(title: title) { .diffCommitFile(hash: hash, path: path, view: $0) }
+            showDiff(title: title) { .diffCommitFile(of: openChanges, hash: hash, path: path, view: $0) }
         } else {
-            showDiff(title: "All changes") { .diffCommit(hash: hash, parent: parent, view: $0) }
+            showDiff(title: "All changes") { .diffCommit(of: openChanges, hash: hash, parent: parent, view: $0) }
         }
     }
 
@@ -398,7 +415,7 @@ final class PoorgitModel {
     }
 
     private func sendReadDiff() {
-        session?.send(command: .readDiff(rows: UInt32(diffRowsWanted)))
+        session?.send(command: .readDiff(slot: Self.diffSlot, rows: UInt32(diffRowsWanted)))
     }
 
     private func closeDetails() {
@@ -427,6 +444,7 @@ final class PoorgitModel {
         guard let diffCommand else { return }
         diffID += 1
         let view = FfiDiffView(
+            slot: Self.diffSlot,
             id: diffID,
             renderer: renderer.map(UInt32.init),
             columns: diffColumns,
@@ -465,7 +483,7 @@ final class PoorgitModel {
         diffDone = true
         diffLineCounts = nil
         diffTitle = ""
-        session?.send(command: .stopDiff)
+        session?.send(command: .stopDiff(slot: Self.diffSlot))
     }
 
     private func applyRendered(_ update: FfiDiffUpdate) {
@@ -542,12 +560,14 @@ final class PoorgitModel {
         pullRequestDetail = PullRequestDetail(pullRequest: pullRequest)
         clearDiff()
         diffDone = false
+        open(.pullRequest(id: id))
         session?.send(command: .openPullRequest(id: id))
         findAgents()
     }
 
     func markViewed(path: Data, viewed: Bool) {
-        session?.send(command: .markViewed(path: path, viewed: viewed))
+        guard let id = pullRequestDetail?.pullRequest.id else { return }
+        session?.send(command: .markViewed(pullRequest: id, path: path, viewed: viewed))
     }
 
     /// Shows the lines that `thread` is on, in the whole diff.
@@ -604,6 +624,7 @@ final class PoorgitModel {
     func addToReview() {
         guard let commentRows, sending == nil, !commentText.isBlank else { return }
         send(.comment, .commentInReview(
+            slot: Self.diffSlot,
             firstRow: UInt32(commentRows.lowerBound),
             lastRow: UInt32(commentRows.upperBound),
             body: commentText
@@ -621,18 +642,19 @@ final class PoorgitModel {
     }
 
     func reply(to thread: String) {
-        guard let text = replies[thread], sending == nil, !text.isBlank else { return }
-        send(.reply(thread: thread), .replyToThread(thread: thread, body: text))
+        guard let id = pullRequestDetail?.pullRequest.id, let text = replies[thread], sending == nil, !text.isBlank
+        else { return }
+        send(.reply(thread: thread), .replyToThread(pullRequest: id, thread: thread, body: text))
     }
 
     func deleteComment(id: String) {
-        guard sending == nil else { return }
-        send(.deletion(comment: id), .deleteReviewComment(id: id))
+        guard let pullRequest = pullRequestDetail?.pullRequest.id, sending == nil else { return }
+        send(.deletion(comment: id), .deleteReviewComment(pullRequest: pullRequest, id: id))
     }
 
     func submitReview(verdict: Verdict, summary: String) {
-        guard sending == nil else { return }
-        send(.submission, .submitReview(verdict: verdict, summary: summary))
+        guard let id = pullRequestDetail?.pullRequest.id, sending == nil else { return }
+        send(.submission, .submitReview(pullRequest: id, verdict: verdict, summary: summary))
     }
 
     /// Why `what` couldn't be sent, if it was the last to be.
@@ -683,6 +705,7 @@ final class PoorgitModel {
         guard let commentRows, let agent, sending == nil, !commentText.isBlank else { return }
         send(.comment, .sendToAgent(
             agent: agent.id,
+            slot: Self.diffSlot,
             target: .rows(first: UInt32(commentRows.lowerBound), last: UInt32(commentRows.upperBound)),
             text: commentText
         ))
@@ -693,6 +716,7 @@ final class PoorgitModel {
         guard let agent, sending == nil else { return }
         send(.reply(thread: thread), .sendToAgent(
             agent: agent.id,
+            slot: Self.diffSlot,
             target: .thread(id: thread),
             text: replies[thread] ?? ""
         ))
@@ -815,7 +839,7 @@ final class PoorgitModel {
             guard commitDetail?.commit.hash == hash else { return }
             commitDetail?.message = message
         case .commitFilesLoaded(let files):
-            if changes?.hash == files.hash {
+            if files.of == openChanges, changes?.hash == files.hash {
                 changedFiles = files
             }
         case .branchCompared(let branch, let comparison):
@@ -833,9 +857,11 @@ final class PoorgitModel {
             guard pullRequestDetail?.pullRequest.id == id else { return }
             pullRequestDetail?.threads = threads
             pullRequestDetail?.remarks = remarks
-            placeThreads(rows)
-        case .viewedMarksChanged(let isSending, let failure):
-            isSendingViewedMarks = isSending
+            placeThreads(rows.first { $0.diff == diffID }?.rows ?? [])
+        case .viewedMarksChanged(let id, let isSending, let failure):
+            if pullRequestDetail?.pullRequest.id == id {
+                isSendingViewedMarks = isSending
+            }
             if let failure {
                 errorMessage = failure
             }

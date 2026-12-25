@@ -309,10 +309,20 @@ pub struct FfiLineCounts {
     pub deleted: u64,
 }
 
+pub type ChangesOf = poorgit_bridge::ChangesOf;
+
+#[uniffi::remote(Enum)]
+pub enum ChangesOf {
+    Commit { hash: String },
+    Branch { name: String },
+    PullRequest { id: String },
+}
+
 pub type FfiCommitFiles = poorgit_bridge::CommitFileRows;
 
 #[uniffi::remote(Record)]
 pub struct FfiCommitFiles {
+    pub of: ChangesOf,
     pub hash: String,
     pub layout: Layout,
     pub is_ordered: bool,
@@ -414,6 +424,7 @@ pub type FfiDiffView = poorgit_bridge::DiffView;
 
 #[uniffi::remote(Record)]
 pub struct FfiDiffView {
+    pub slot: u32,
     pub id: u32,
     pub renderer: Option<u32>,
     pub columns: u16,
@@ -431,6 +442,14 @@ pub struct FfiDiffUpdate {
     pub rows: Vec<FfiDiffRow>,
     pub done: bool,
     pub threads: Vec<FfiThreadRows>,
+}
+
+pub type FfiDiffThreads = poorgit_bridge::DiffThreads;
+
+#[uniffi::remote(Record)]
+pub struct FfiDiffThreads {
+    pub diff: u32,
+    pub rows: Vec<FfiThreadRows>,
 }
 
 pub type FfiCommand = poorgit_bridge::BridgeCommand;
@@ -458,6 +477,9 @@ pub enum FfiCommand {
     LoadCommitLineCounts {
         hash: String,
     },
+    CloseChanges {
+        of: ChangesOf,
+    },
     CompareBranch {
         name: String,
     },
@@ -471,19 +493,24 @@ pub enum FfiCommand {
         view: FfiDiffView,
     },
     DiffCommit {
+        of: ChangesOf,
         hash: String,
         parent: Option<String>,
         view: FfiDiffView,
     },
     DiffCommitFile {
+        of: ChangesOf,
         hash: String,
         path: BString,
         view: FfiDiffView,
     },
     ReadDiff {
+        slot: u32,
         rows: u32,
     },
-    StopDiff,
+    StopDiff {
+        slot: u32,
+    },
     LayOutFiles {
         layout: Layout,
     },
@@ -494,6 +521,7 @@ pub enum FfiCommand {
         path: BString,
     },
     ToggleCommitDirectory {
+        of: ChangesOf,
         path: BString,
     },
     LoadPullRequests,
@@ -504,28 +532,34 @@ pub enum FfiCommand {
         id: String,
     },
     MarkViewed {
+        pull_request: String,
         path: BString,
         viewed: bool,
     },
     CommentInReview {
+        slot: u32,
         first_row: u32,
         last_row: u32,
         body: String,
     },
     ReplyToThread {
+        pull_request: String,
         thread: String,
         body: String,
     },
     DeleteReviewComment {
+        pull_request: String,
         id: String,
     },
     SubmitReview {
+        pull_request: String,
         verdict: Verdict,
         summary: String,
     },
     FindAgents,
     SendToAgent {
         agent: String,
+        slot: u32,
         target: FfiCommentTarget,
         text: String,
     },
@@ -604,9 +638,10 @@ pub enum FfiEvent {
         pull_request: String,
         threads: Vec<FfiThread>,
         remarks: Vec<FfiRemark>,
-        rows: Vec<FfiThreadRows>,
+        rows: Vec<FfiDiffThreads>,
     },
     ViewedMarksChanged {
+        pull_request: String,
         is_sending: bool,
         failure: Option<String>,
     },

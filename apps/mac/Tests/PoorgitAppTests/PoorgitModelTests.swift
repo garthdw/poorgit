@@ -6,6 +6,7 @@ import Testing
 struct PoorgitModelTests {
     @Test func aFailureShowsOnlyWhereItBelongs() throws {
         let model = try PoorgitModel(repoPath: repository())
+        model.pullRequestDetail = PullRequestDetail(pullRequest: pullRequest(id: "PR"))
         model.startReply(to: "first")
         model.startReply(to: "second")
         model.replies["first"] = "Agreed"
@@ -24,6 +25,7 @@ struct PoorgitModelTests {
 
     @Test func aFailedDeletionIsOfItsComment() throws {
         let model = try PoorgitModel(repoPath: repository())
+        model.pullRequestDetail = PullRequestDetail(pullRequest: pullRequest(id: "PR"))
         model.deleteComment(id: "comment")
         model.apply(.reviewChanged(failure: "Refused"))
         #expect(model.failure(of: .deletion(comment: "comment")) == "Refused")
@@ -33,9 +35,12 @@ struct PoorgitModelTests {
 
     @Test func viewedMarksAreBeingSentUntilTheyAreMadeOrFail() throws {
         let model = try PoorgitModel(repoPath: repository())
-        model.apply(.viewedMarksChanged(isSending: true, failure: nil))
+        model.pullRequestDetail = PullRequestDetail(pullRequest: pullRequest(id: "PR"))
+        model.apply(.viewedMarksChanged(pullRequest: "PR", isSending: true, failure: nil))
         #expect(model.isSendingViewedMarks)
-        model.apply(.viewedMarksChanged(isSending: false, failure: "Refused"))
+        model.apply(.viewedMarksChanged(pullRequest: "another", isSending: false, failure: nil))
+        #expect(model.isSendingViewedMarks)
+        model.apply(.viewedMarksChanged(pullRequest: "PR", isSending: false, failure: "Refused"))
         #expect(!model.isSendingViewedMarks)
         #expect(model.errorMessage == "Refused")
     }
@@ -301,6 +306,13 @@ private extension PoorgitModel {
 
 private extension DiffRow {
     var text: String { lines.map { String($0.text.characters) }.joined() }
+}
+
+private func pullRequest(id: String) -> FfiPullRequest {
+    FfiPullRequest(
+        id: id, number: 1, title: "", author: "", body: "", headBranch: "", head: "", url: "", isDraft: false,
+        checks: nil, pending: 0
+    )
 }
 
 private func thread(on path: String) -> FfiThread {
