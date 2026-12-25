@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-pub use poorgit_core::reviews::{Commits, Loaded, Mark, rows_of};
+pub use poorgit_core::reviews::{Commits, Loaded, Mark, Rechecks, rows_of};
 use poorgit_core::{Command, DiffRange, FetchedCommits, Review, ReviewCommand};
 use poorgit_filetree::{FileTree, Options};
 use poorgit_git::File;
@@ -135,12 +135,7 @@ pub struct Reviews {
     is_fetching: bool,
     /// Counts the times everything was asked for.
     asked: u64,
-    /// How many more times to load the list by itself for what the hosting service is still
-    /// working out.
-    rechecks: u8,
-    /// The number of each pull request that went into the branch of one merged since, and that
-    /// branch, until the hosting service has it go into another.
-    retargeting: Vec<(u64, String)>,
+    rechecks: Rechecks,
     /// What `asked` was as the threads being loaded were asked for, one pull request's at a time.
     loading_threads: Option<u64>,
 }
@@ -150,7 +145,7 @@ impl Reviews {
     /// do so again.
     pub fn start_loading(&mut self) -> bool {
         self.asked += 1;
-        self.rechecks = 3;
+        self.rechecks.renew();
         self.start_listing()
     }
 
@@ -166,34 +161,12 @@ impl Reviews {
     /// Waits for those that go into the branches of the pull requests `merged` with
     /// `pull_request` to go into another, which the hosting service sees to after the merge.
     pub fn await_retargeting(&mut self, pull_request: &Reviewable, merged: &[u64]) {
-        let is_next_in_stack = |it: &Reviewable| {
-            (pull_request.stack.as_ref().zip(it.stack.as_ref()))
-                .is_some_and(|(own, on)| on.number == own.number && on.position == own.position + 1)
-        };
-        let waiting = self.list.items.iter().filter(|it| {
-            it.based_on.is_some_and(|number| merged.contains(&number)) || is_next_in_stack(it)
-        });
-        let waiting = waiting.map(|it| (it.summary.number, it.base_ref_name.clone()));
-        self.retargeting.extend(waiting);
+        (self.rechecks).await_retargeting(&self.list.items, pull_request, merged);
     }
 
-    /// Whether to load the list again in a while, as the hosting service has yet to say which pull
-    /// requests conflict, or to have one go into another branch than that of a merged one. That is
-    /// done a few times at most, in case it never does, as where the merged branch is kept.
+    /// Whether to load the list again in a while, for what the hosting service is still working out.
     pub fn wait_for_service(&mut self) -> bool {
-        let items = &self.list.items;
-        self.retargeting.retain(|(number, base)| {
-            (items.iter()).any(|it| it.summary.number == *number && it.base_ref_name == *base)
-        });
-        if self.rechecks == 0 {
-            self.retargeting.clear();
-            return false;
-        }
-        let waits = !self.retargeting.is_empty() || items.iter().any(|it| it.conflicts.is_none());
-        if waits {
-            self.rechecks -= 1;
-        }
-        waits
+        self.rechecks.start(&self.list.items)
     }
 
     /// Whether the list has nothing to show yet, rather than nothing to review.
@@ -275,12 +248,7 @@ impl Reviews {
         }
         let review = &mut self.known.get_mut(&self.list.selected()?.id)?.review;
         let fetch = if review.wants_commits() {
-            let pull_request = &review.pull_request;
-            Command::Review(ReviewCommand::FetchReviewCommits {
-                commits: review.commits.clone(),
-                base_tip: (pull_request.conflicts == Some(true))
-                    .then(|| pull_request.base_tip.clone()),
-            })
+            review.fetch_commits()
         } else {
             review.load_conflicts()?
         };

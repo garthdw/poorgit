@@ -194,6 +194,15 @@ impl Review {
         matches!(self.fetched, FetchedState::Pending)
     }
 
+    /// Asks for the commits, and with them the tip that finding the conflicts would need.
+    pub fn fetch_commits(&self) -> Command {
+        let pull_request = &self.pull_request;
+        Command::Review(crate::ReviewCommand::FetchReviewCommits {
+            commits: self.commits.clone(),
+            base_tip: (pull_request.conflicts == Some(true)).then(|| pull_request.base_tip.clone()),
+        })
+    }
+
     /// Why where the diff starts can't be found.
     pub fn merge_base_error(&self) -> Option<&str> {
         match &self.fetched {
