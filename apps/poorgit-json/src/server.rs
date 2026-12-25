@@ -10,7 +10,7 @@ use poorgit_config::{Background, Config};
 use poorgit_core::reviews::Loaded;
 use poorgit_core::{
     Command, CountedDiff, DiffRange, DiffRequest, DiffSettings, Event, FetchTimes, FileLineCounts,
-    Review, Session, Settings, ShownDiff,
+    Review, ReviewCommand, ReviewEvent, Session, Settings, ShownDiff,
 };
 use poorgit_filetree::{FileTree, Layout, Options as TreeOptions};
 use poorgit_git::bstr::{BString, ByteSlice as _};
@@ -123,7 +123,8 @@ impl Server {
             Method::Initialize(_) => Err("It is already initialized".into()),
             Method::PullRequests => {
                 self.listing.push(id.clone());
-                self.session.send(Command::LoadReviews);
+                self.session
+                    .send(Command::Review(ReviewCommand::LoadReviews));
                 Ok(())
             }
             Method::OpenPullRequest { number } => self.open_pull_request(id.clone(), number),
@@ -153,12 +154,15 @@ impl Server {
             .unwrap_or_default();
         opening.push(call);
         let review = Review::new(pull_request.clone(), loaded.remote.clone());
-        self.session.send(Command::FetchReviewCommits {
-            commits: review.commits.clone(),
-            base_tip: None,
-        });
         self.session
-            .send(Command::LoadReviewThreads(Box::new(pull_request.clone())));
+            .send(Command::Review(ReviewCommand::FetchReviewCommits {
+                commits: review.commits.clone(),
+                base_tip: None,
+            }));
+        self.session
+            .send(Command::Review(ReviewCommand::LoadReviewThreads(Box::new(
+                pull_request.clone(),
+            ))));
         self.reviews.insert(
             number,
             OpenReview {
@@ -241,13 +245,13 @@ impl Server {
     /// Takes what a command found, and gives the answers to the calls that waited for it.
     pub fn event(&mut self, event: Event) -> Vec<Reply> {
         match event {
-            Event::ReviewsLoaded(loaded) => self.listed(loaded),
+            Event::Review(ReviewEvent::ReviewsLoaded(loaded)) => self.listed(loaded),
             // There is nothing to ask the user with, and git waits for an answer. It fails without.
             Event::CredentialRequested(_) => {
                 self.session.send(Command::AnswerCredential(String::new()));
                 Vec::new()
             }
-            Event::ReviewCommitsFetched { commits, fetched } => {
+            Event::Review(ReviewEvent::ReviewCommitsFetched { commits, fetched }) => {
                 let mut replies = Vec::new();
                 for open in self.reviews.values_mut() {
                     if !open.review.fetched(&commits, &fetched) {
@@ -270,7 +274,7 @@ impl Server {
                 }
                 replies
             }
-            Event::ReviewFilesLoaded { range, files } => {
+            Event::Review(ReviewEvent::ReviewFilesLoaded { range, files }) => {
                 let opened = self.reviews.values_mut();
                 opened
                     .filter(|open| open.review.range().as_ref() == Some(&range))
@@ -311,7 +315,7 @@ impl Server {
                     })
                     .collect()
             }
-            Event::ReviewThreadsLoaded { id, threads } => {
+            Event::Review(ReviewEvent::ReviewThreadsLoaded { id, threads }) => {
                 let mut opened = self.reviews.values_mut();
                 match (
                     opened.find(|open| open.review.pull_request.id == id),

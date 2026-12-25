@@ -34,7 +34,11 @@ pub use copying::TextToCopy;
 pub use diff_selection::DiffSelection;
 pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
 pub use files_to_open::{FileVersion, OfDiff, edit_command, full_path, paths_to_open};
+#[cfg(feature = "agents")]
+pub use protocol::{AgentCommand, AgentEvent};
 pub use protocol::{CancelReason, Cancelled, Change, Command, Event, UndoDirection};
+#[cfg(feature = "reviews")]
+pub use protocol::{ReviewCommand, ReviewEvent};
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use queue::{SentChange, Unfinished};

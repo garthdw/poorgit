@@ -309,8 +309,12 @@ async fn links_a_stack_as_its_pull_requests_are_now() -> Result<()> {
     ] {
         // As it was when it was listed, before it went into another branch.
         let listed = pull_request(number, "old", "main");
-        session.send(Command::LoadStackLink(Box::new(listed)));
-        let Event::StackLinkLoaded { link, .. } = next(&mut events).await? else {
+        session.send(Command::Review(crate::ReviewCommand::LoadStackLink(
+            Box::new(listed),
+        )));
+        let Event::Review(crate::ReviewEvent::StackLinkLoaded { link, .. }) =
+            next(&mut events).await?
+        else {
             anyhow::bail!("no link of #{number}");
         };
         let link = link.map(|link| (link.base.clone(), link.numbers()));
@@ -344,24 +348,25 @@ async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result
     };
     let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
 
-    session.send(Command::LoadReviews);
+    use crate::{ReviewCommand as Rc, ReviewEvent as Re};
+    session.send(Command::Review(Rc::LoadReviews));
     assert!(matches!(
         next(&mut events).await?,
-        Event::ReviewsLoaded(Ok(Fetched::NoRemotes))
+        Event::Review(Re::ReviewsLoaded(Ok(Fetched::NoRemotes)))
     ));
 
     git(dir.path(), &["remote", "add", "origin", url])?;
-    session.send(Command::LoadReviews);
+    session.send(Command::Review(Rc::LoadReviews));
     assert!(matches!(
         next(&mut events).await?,
-        Event::ReviewsLoaded(Ok(Fetched::Found(loaded)))
+        Event::Review(Re::ReviewsLoaded(Ok(Fetched::Found(loaded))))
             if loaded.remote == "origin" && loaded.pull_requests == [pr.clone()]
     ));
 
-    session.send(Command::LoadReviewThreads(Box::new(pr.clone())));
+    session.send(Command::Review(Rc::LoadReviewThreads(Box::new(pr.clone()))));
     assert!(matches!(
         next(&mut events).await?,
-        Event::ReviewThreadsLoaded { id, threads: Ok(loaded) }
+        Event::Review(Re::ReviewThreadsLoaded { id, threads: Ok(loaded) })
             if id == "PR_1" && loaded == threads
     ));
 
@@ -372,53 +377,53 @@ async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result
             summary: "LGTM".into(),
         },
     };
-    session.send(Command::Review(Box::new(request.clone())));
+    session.send(Command::Review(Rc::Submit(Box::new(request.clone()))));
     assert!(matches!(
         next(&mut events).await?,
-        Event::Reviewed { request: sent, result: Ok(()) } if *sent == request
+        Event::Review(Re::Reviewed { request: sent, result: Ok(()) }) if *sent == request
     ));
     assert_eq!(*lock(&forge.reviewed), [request]);
 
-    session.send(Command::LoadMerges(Box::new(pr.clone())));
+    session.send(Command::Review(Rc::LoadMerges(Box::new(pr.clone()))));
     assert!(matches!(
         next(&mut events).await?,
-        Event::MergesLoaded { pull_request, merges: Ok(MergeOffer::Ways(_)) }
+        Event::Review(Re::MergesLoaded { pull_request, merges: Ok(MergeOffer::Ways(_)) })
             if *pull_request == pr
     ));
 
-    session.send(Command::MarkViewed {
+    session.send(Command::Review(Rc::MarkViewed {
         pull_request: Box::new(pr.clone()),
         paths: vec!["file1".into()],
         viewed: true,
-    });
+    }));
     assert!(matches!(
         next(&mut events).await?,
-        Event::MarkedViewed { id, result: Ok(()) } if id == "PR_1"
+        Event::Review(Re::MarkedViewed { id, result: Ok(()) }) if id == "PR_1"
     ));
-    session.send(Command::LoadViewedFiles(Box::new(pr.clone())));
+    session.send(Command::Review(Rc::LoadViewedFiles(Box::new(pr.clone()))));
     assert!(matches!(
         next(&mut events).await?,
-        Event::ViewedFilesLoaded { id, viewed: Ok(viewed) }
+        Event::Review(Re::ViewedFilesLoaded { id, viewed: Ok(viewed) })
             if id == "PR_1" && viewed == BTreeMap::from([("file1".into(), ViewedState::Viewed)])
     ));
 
-    session.send(Command::LoadImage {
+    session.send(Command::Review(Rc::LoadImage {
         repo: pr.repo.clone(),
         url: "https://a.dev/cat".into(),
-    });
+    }));
     assert!(matches!(
         next(&mut events).await?,
-        Event::ImageLoaded { url, image: Ok(image) }
+        Event::Review(Re::ImageLoaded { url, image: Ok(image) })
             if url == "https://a.dev/cat" && image == url.as_bytes()
     ));
 
-    session.send(Command::DeleteComment {
+    session.send(Command::Review(Rc::DeleteComment {
         pull_request: Box::new(pr),
         id: "C_1".into(),
-    });
+    }));
     assert!(matches!(
         next(&mut events).await?,
-        Event::CommentDeleted(Ok(()))
+        Event::Review(Re::CommentDeleted(Ok(())))
     ));
     assert_eq!(*lock(&forge.deleted), ["C_1"]);
     Ok(())
@@ -513,11 +518,15 @@ async fn shows_the_pull_requests_cached_until_they_are_loaded() -> Result<()> {
         }
         let (session, mut events) = open(dir.path(), settings(now)?, FetchTimes::default())?;
         for _ in 0..loads {
-            session.send(Command::LoadReviews);
+            session.send(Command::Review(crate::ReviewCommand::LoadReviews));
             loop {
                 match next(&mut events).await? {
-                    Event::ReviewsCached(cached) => told.push(("cached", title(&cached))),
-                    Event::ReviewsLoaded(Ok(Fetched::Found(loaded))) => {
+                    Event::Review(crate::ReviewEvent::ReviewsCached(cached)) => {
+                        told.push(("cached", title(&cached)))
+                    }
+                    Event::Review(crate::ReviewEvent::ReviewsLoaded(Ok(Fetched::Found(
+                        loaded,
+                    )))) => {
                         told.push(("loaded", title(&loaded)));
                         break;
                     }
@@ -582,26 +591,26 @@ async fn fetches_a_pull_requests_commits_to_find_their_merge_base() -> Result<()
         base: new_base,
         head,
     };
-    session.send(Command::FetchReviewCommits {
+    session.send(Command::Review(crate::ReviewCommand::FetchReviewCommits {
         commits: commits.clone(),
         base_tip: None,
-    });
+    }));
     assert!(matches!(
         next(&mut events).await?,
-        Event::ReviewCommitsFetched {
+        Event::Review(crate::ReviewEvent::ReviewCommitsFetched {
             commits: of,
             fetched: Ok(fetched),
-        } if of == commits
+        }) if of == commits
             && fetched.merge_base == base
             && fetched.history.iter().map(|it| it.hash.as_str()).eq([commits.head.as_str()])
     ));
     let range = (Some(base), commits.head);
-    session.send(Command::LoadReviewFiles {
+    session.send(Command::Review(crate::ReviewCommand::LoadReviewFiles {
         range: range.clone(),
-    });
+    }));
     assert!(matches!(
         next(&mut events).await?,
-        Event::ReviewFilesLoaded { range: listed, files: Ok(files) }
+        Event::Review(crate::ReviewEvent::ReviewFilesLoaded { range: listed, files: Ok(files) })
             if listed == range && matches!(&files[..], [file] if file.path == "added" && file.short_status == *b"A ")
     ));
     Ok(())
@@ -632,26 +641,26 @@ async fn finds_what_changed_in_a_pull_request_since_a_commit() -> Result<()> {
         base: base.clone(),
         head: head.clone(),
     };
-    session.send(Command::FindReviewStart {
+    session.send(Command::Review(crate::ReviewCommand::FindReviewStart {
         id: "PR_1".into(),
         commits,
         merge_base: base,
         since: first.clone(),
-    });
+    }));
     let start = match next(&mut events).await? {
-        Event::ReviewStartFound {
+        Event::Review(crate::ReviewEvent::ReviewStartFound {
             since,
             start: Ok(start),
             ..
-        } if since == first => start,
+        }) if since == first => start,
         event => anyhow::bail!("{event:?}"),
     };
-    session.send(Command::LoadReviewFiles {
+    session.send(Command::Review(crate::ReviewCommand::LoadReviewFiles {
         range: (Some(start), head),
-    });
+    }));
     assert!(matches!(
         next(&mut events).await?,
-        Event::ReviewFilesLoaded { files: Ok(files), .. }
+        Event::Review(crate::ReviewEvent::ReviewFilesLoaded { files: Ok(files), .. })
             if matches!(&files[..], [file] if file.path == "changed")
     ));
     Ok(())

@@ -3,9 +3,9 @@
 use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
-    AmendContent, BisectOp, BranchOp, Change, Checkout, Command, CommitOp, CommitPlacement,
-    DiscardOp, PatchOp, RebaseOp, RemoteOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp,
-    UndoDirection, wording,
+    AgentCommand, AmendContent, BisectOp, BranchOp, Change, Checkout, Command, CommitOp,
+    CommitPlacement, DiscardOp, PatchOp, RebaseOp, RemoteOp, ReviewCommand, SentChange, StashOp,
+    SubmoduleOp, SyncOp, TagOp, UndoDirection, wording,
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
@@ -620,7 +620,9 @@ impl App {
             }
             Confirmed::DeleteComment { pull_request, id } => {
                 self.statuses.start(DELETING);
-                vec![Effect::Core(Command::DeleteComment { pull_request, id })]
+                vec![Effect::Core(Command::Review(
+                    ReviewCommand::DeleteComment { pull_request, id },
+                ))]
             }
             Confirmed::SendReview(request) => self.send_review(*request),
             Confirmed::ReplaceMessage(message) => {
@@ -745,7 +747,10 @@ impl App {
             }
             Chosen::SendComment { agent, comment } => {
                 self.statuses.start(SENDING_COMMENT);
-                vec![Effect::Core(Command::SendComment { agent, comment })]
+                vec![Effect::Core(Command::Agent(AgentCommand::SendComment {
+                    agent,
+                    comment,
+                }))]
             }
             Chosen::CopyComment(comment) => {
                 self.forget_draft(&comment);
@@ -988,7 +993,10 @@ impl App {
             Written::AgentComment(on) => {
                 let on = on.clone();
                 self.unsent = Some(text_box);
-                return vec![Effect::Core(Command::WriteComment { on, text })];
+                return vec![Effect::Core(Command::Agent(AgentCommand::WriteComment {
+                    on,
+                    text,
+                }))];
             }
             Written::ReviewComment {
                 pull_request,

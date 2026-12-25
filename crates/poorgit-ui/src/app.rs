@@ -25,8 +25,9 @@ use poorgit_agents::Comment as AgentComment;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
-    BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, Snapshot, Source, SubmoduleOp, SyncOp, Unfinished,
+    AgentEvent, BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines,
+    DiffRange, Event, OfDiff, ReviewCommand, ReviewEvent, Snapshot, Source, SubmoduleOp, SyncOp,
+    Unfinished,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -961,8 +962,9 @@ impl Effect {
                         | Command::FindBaseBranch(_)
                         | Command::Change(Change::StageAll)
                         | Command::FindConsumers(_)
-                        | Command::LoadMerges(_)
-                        | Command::LoadStackLink(_)
+                        | Command::Review(
+                            ReviewCommand::LoadMerges(_) | ReviewCommand::LoadStackLink(_),
+                        )
                         | Command::LoadCommitMessage { .. }
                 )
         )
@@ -1404,16 +1406,18 @@ impl App {
             Message::Core(Event::ConsumersFound { request, report }) => {
                 self.consumers_found(request, report)
             }
-            Message::Core(Event::CommentWritten(Ok(comment))) => {
+            Message::Core(Event::Agent(AgentEvent::CommentWritten(Ok(comment)))) => {
                 return vec![self.find_agents(comment)];
             }
-            Message::Core(Event::CommentWritten(Err(error))) => self.comment_not_written(error),
-            Message::Core(Event::AgentsFound(found)) => self.agents_found(found),
-            Message::Core(Event::CommentSent {
+            Message::Core(Event::Agent(AgentEvent::CommentWritten(Err(error)))) => {
+                self.comment_not_written(error)
+            }
+            Message::Core(Event::Agent(AgentEvent::AgentsFound(found))) => self.agents_found(found),
+            Message::Core(Event::Agent(AgentEvent::CommentSent {
                 comment,
                 to,
                 result,
-            }) => return self.comment_sent(comment, &to, result),
+            })) => return self.comment_sent(comment, &to, result),
             Message::Notice(notice) => self.notice = Some(notice),
             Message::RecentRepositoriesFound(Ok(found)) => {
                 self.open_recent_repositories_menu(found);
@@ -1440,52 +1444,60 @@ impl App {
             Message::Core(Event::BaseRemoteNeeded(remotes)) => {
                 self.ask_for_github_base_remote(remotes);
             }
-            Message::Core(Event::ReviewsCached(cached)) => return self.reviews_cached(cached),
-            Message::Core(Event::ReviewsLoaded(result)) => return self.reviews_loaded(result),
-            Message::Core(Event::ReviewThreadsLoaded { id, threads }) => {
+            Message::Core(Event::Review(ReviewEvent::ReviewsCached(cached))) => {
+                return self.reviews_cached(cached);
+            }
+            Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(result))) => {
+                return self.reviews_loaded(result);
+            }
+            Message::Core(Event::Review(ReviewEvent::ReviewThreadsLoaded { id, threads })) => {
                 return self.review_threads_loaded(&id, threads);
             }
-            Message::Core(Event::CommentDeleted(result)) => return self.comment_deleted(result),
-            Message::Core(Event::Reviewed { request, result }) => {
+            Message::Core(Event::Review(ReviewEvent::CommentDeleted(result))) => {
+                return self.comment_deleted(result);
+            }
+            Message::Core(Event::Review(ReviewEvent::Reviewed { request, result })) => {
                 return self.reviewed(&request, result);
             }
-            Message::Core(Event::ReviewCommitsFetched {
+            Message::Core(Event::Review(ReviewEvent::ReviewCommitsFetched {
                 commits,
                 fetched,
-            }) => {
+            })) => {
                 self.reviews.fetched(&commits, &fetched);
                 if self.is_reviewing() {
                     return self.show_selected_diff();
                 }
             }
-            Message::Core(Event::ReviewConflictsLoaded { tips, files }) => {
+            Message::Core(Event::Review(ReviewEvent::ReviewConflictsLoaded { tips, files })) => {
                 return self.review_conflicts_loaded(&tips, files);
             }
-            Message::Core(Event::MergesLoaded {
+            Message::Core(Event::Review(ReviewEvent::MergesLoaded {
                 pull_request,
                 merges,
-            }) => return self.merges_loaded(*pull_request, merges),
-            Message::Core(Event::StackLinkLoaded { pull_request, link }) => {
+            })) => return self.merges_loaded(*pull_request, merges),
+            Message::Core(Event::Review(ReviewEvent::StackLinkLoaded { pull_request, link })) => {
                 self.stack_link_loaded(*pull_request, link);
             }
-            Message::Core(Event::ReviewFilesLoaded { range, files }) => {
+            Message::Core(Event::Review(ReviewEvent::ReviewFilesLoaded { range, files })) => {
                 return self.review_files_loaded(range, files);
             }
-            Message::Core(Event::ReviewStartFound {
+            Message::Core(Event::Review(ReviewEvent::ReviewStartFound {
                 id,
                 commits,
                 since,
                 start,
-            }) => return self.review_start_found(&id, &commits, &since, start),
+            })) => return self.review_start_found(&id, &commits, &since, start),
             Message::Core(Event::FilesOrdered { from, to, paths }) => {
                 return self.files_ordered((from, to), paths);
             }
-            Message::Core(Event::ViewedFilesLoaded { id, viewed }) => {
+            Message::Core(Event::Review(ReviewEvent::ViewedFilesLoaded { id, viewed })) => {
                 return self.viewed_files_loaded(&id, viewed);
             }
-            Message::Core(Event::ImageLoaded { url, image }) => self.pictures.loaded(url, image),
+            Message::Core(Event::Review(ReviewEvent::ImageLoaded { url, image })) => {
+                self.pictures.loaded(url, image)
+            }
             Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
-            Message::Core(Event::MarkedViewed { id, result }) => {
+            Message::Core(Event::Review(ReviewEvent::MarkedViewed { id, result })) => {
                 return self.marked_viewed(&id, result);
             }
             Message::Core(Event::GithubBaseRemoteSet(result)) => {
@@ -1766,10 +1778,10 @@ impl App {
         let fitting = self.pictures.start_fitting(&in_view);
         let loading = self.pictures.start_loading(described);
         let load = |url| {
-            Effect::Core(Command::LoadImage {
+            Effect::Core(Command::Review(ReviewCommand::LoadImage {
                 repo: repo.clone(),
                 url,
-            })
+            }))
         };
         let fit = fitting.into_iter().map(Effect::FitPicture);
         loading.into_iter().map(load).chain(fit).collect()

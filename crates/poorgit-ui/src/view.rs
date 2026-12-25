@@ -1899,6 +1899,7 @@ mod tests {
     use poorgit_config::ScreenMode;
     use poorgit_core::CommitsOf;
     use poorgit_core::{Command, CountedDiff, Event, GraphedCommits, Snapshot};
+    use poorgit_core::{ReviewCommand, ReviewEvent};
     use poorgit_git::command_log::Logged;
     use poorgit_git::{CommitSubject, File, Head, LineCounts};
     use poorgit_hosting::pull_request::{
@@ -2239,10 +2240,12 @@ mod tests {
             base: "base".into(),
             head: "head".into(),
         };
-        app.update(Message::Core(Event::ReviewCommitsFetched {
-            commits,
-            fetched: from_start(Vec::new()),
-        }));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewCommitsFetched {
+                commits,
+                fetched: from_start(Vec::new()),
+            },
+        )));
         app.update(Message::Core(Event::LinesCounted {
             diff: CountedDiff {
                 range: (Some("start".into()), "head".into()),
@@ -2292,14 +2295,18 @@ mod tests {
         };
         app.reviews.fetched(&commits, &from_start(Vec::new()));
         app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
-        app.update(Message::Core(Event::ReviewFilesLoaded {
-            range: (Some("start".into()), commits.head.clone()),
-            files: Ok(["a/one", "b/two"].map(|path| file(b"M ", path)).to_vec()),
-        }));
-        app.update(Message::Core(Event::ReviewConflictsLoaded {
-            tips: conflicting_tips(),
-            files: Ok(["b/two".into()].into()),
-        }));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewFilesLoaded {
+                range: (Some("start".into()), commits.head.clone()),
+                files: Ok(["a/one", "b/two"].map(|path| file(b"M ", path)).to_vec()),
+            },
+        )));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewConflictsLoaded {
+                tips: conflicting_tips(),
+                files: Ok(["b/two".into()].into()),
+            },
+        )));
         let marked = |app: &App| -> Vec<String> {
             let width = app.areas().panel(Panel::Branches).width;
             let rows = screen(app).into_iter();
@@ -2342,25 +2349,29 @@ mod tests {
                 .collect())
         };
         assert_eq!(panel(&app)?[..2], ["╭─[3]─Files of #7", "loading..."]);
-        app.update(Message::Core(Event::ReviewFilesLoaded {
-            range: (Some("start".into()), commits.head.clone()),
-            files: Ok(["a/one", "b/two", "b/viewed"]
-                .map(|path| File {
-                    is_generated: path == "b/two",
-                    ..file(b"M ", path)
-                })
-                .to_vec()),
-        }));
-        app.update(Message::Core(Event::ViewedFilesLoaded {
-            id: "PR_7".into(),
-            viewed: Ok([
-                ("a/one", ViewedState::Viewed),
-                ("b/two", ViewedState::ChangedSince),
-                ("b/viewed", ViewedState::Viewed),
-            ]
-            .map(|(path, state)| (path.to_owned(), state))
-            .into()),
-        }));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ReviewFilesLoaded {
+                range: (Some("start".into()), commits.head.clone()),
+                files: Ok(["a/one", "b/two", "b/viewed"]
+                    .map(|path| File {
+                        is_generated: path == "b/two",
+                        ..file(b"M ", path)
+                    })
+                    .to_vec()),
+            },
+        )));
+        app.update(Message::Core(Event::Review(
+            ReviewEvent::ViewedFilesLoaded {
+                id: "PR_7".into(),
+                viewed: Ok([
+                    ("a/one", ViewedState::Viewed),
+                    ("b/two", ViewedState::ChangedSince),
+                    ("b/viewed", ViewedState::Viewed),
+                ]
+                .map(|(path, state)| (path.to_owned(), state))
+                .into()),
+            },
+        )));
         assert_eq!(
             panel(&app)?,
             [
@@ -2546,10 +2557,10 @@ mod tests {
                 let mut app = app_reviewing()?;
                 app.update(Message::Resize { width: 120, height });
                 let merges = vec![stack_merge(10..30, 40..50); ways];
-                app.update(Message::Core(Event::MergesLoaded {
+                app.update(Message::Core(Event::Review(ReviewEvent::MergesLoaded {
                     pull_request: Box::new(reviewable()?),
                     merges: Ok(MergeOffer::Ways(merges)),
-                }));
+                })));
                 let rows = screen(&app).join("\n");
                 let last = match ways {
                     1 => "Each merges by a commit of its own.",
@@ -2724,7 +2735,8 @@ mod tests {
             let of_pictures = |effect: &Effect| {
                 matches!(
                     effect,
-                    Effect::FitPicture(_) | Effect::Core(Command::LoadImage { .. })
+                    Effect::FitPicture(_)
+                        | Effect::Core(Command::Review(ReviewCommand::LoadImage { .. }))
                 )
             };
             effects.into_iter().filter(of_pictures).collect()
@@ -2735,18 +2747,18 @@ mod tests {
         app.pictures.cell = Some((10, 20));
         assert_eq!(
             pictures(app.update(nothing())),
-            [Effect::Core(Command::LoadImage {
+            [Effect::Core(Command::Review(ReviewCommand::LoadImage {
                 repo: pull_request.repo.clone(),
                 url: url.into(),
-            })]
+            }))]
         );
         assert_eq!(pictures(app.update(nothing())), []);
         assert!(screen(&app)[7].contains("[image: A cat]"));
 
-        let effects = app.update(Message::Core(Event::ImageLoaded {
+        let effects = app.update(Message::Core(Event::Review(ReviewEvent::ImageLoaded {
             url: url.into(),
             image: Ok(crate::pictures::tests::png(100, 40)?),
-        }));
+        })));
         let [Effect::FitPicture(fitting)] = &pictures(effects)[..] else {
             panic!("expected the image to be fitted");
         };

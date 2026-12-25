@@ -114,73 +114,9 @@ pub enum Command {
     LoadConflicts(String),
     /// Delivers the answer to the latest `Event::CredentialRequested`.
     AnswerCredential(String),
-    /// Lists the open pull requests into the base remote's repository, answered by
-    /// `Event::ReviewsLoaded`.
+    /// Asks the pull-request reviews subsystem to load, fetch, or update a review.
     #[cfg(feature = "reviews")]
-    LoadReviews,
-    /// Fetches the commits of a pull request to find their merge base and list them, asking for credentials
-    /// with `Event::CredentialRequested` if needed, answered by `Event::ReviewCommitsFetched`.
-    /// If they aren't here yet, `base_tip` comes with them, which saves `LoadReviewConflicts` a
-    /// fetch of its own.
-    #[cfg(feature = "reviews")]
-    FetchReviewCommits {
-        commits: reviews::Commits,
-        base_tip: Option<String>,
-    },
-    /// Finds the files that conflict in merging a pull request, whose `Review::tips` these are,
-    /// fetching them as `FetchReviewCommits` does, answered by `Event::ReviewConflictsLoaded`.
-    #[cfg(feature = "reviews")]
-    LoadReviewConflicts(reviews::Commits),
-    /// Reads the threads and remarks on a pull request, answered by `Event::ReviewThreadsLoaded`.
-    #[cfg(feature = "reviews")]
-    LoadReviewThreads(Box<Reviewable>),
-    /// Deletes comment `id` of the pending review of `pull_request`, answered by
-    /// `Event::CommentDeleted`.
-    #[cfg(feature = "reviews")]
-    DeleteComment {
-        pull_request: Box<Reviewable>,
-        id: String,
-    },
-    /// Reads what can be done about merging a pull request, answered by `Event::MergesLoaded`.
-    #[cfg(feature = "reviews")]
-    LoadMerges(Box<Reviewable>),
-    /// Reads how to put a pull request in a stack with those that it builds on, answered by
-    /// `Event::StackLinkLoaded`.
-    #[cfg(feature = "reviews")]
-    LoadStackLink(Box<Reviewable>),
-    /// Sends a comment, reply, review or merge to its forge, answered by `Event::Reviewed`.
-    #[cfg(feature = "reviews")]
-    Review(Box<ReviewRequest>),
-    /// Lists the files that a pull request changes in `range`, from its merge base or what
-    /// `FindReviewStart` found to its head, once `FetchReviewCommits` has fetched its commits,
-    /// answered by `Event::ReviewFilesLoaded`.
-    #[cfg(feature = "reviews")]
-    LoadReviewFiles { range: DiffRange },
-    /// Finds where the diff of pull request `id` starts for it to show only the changes since its
-    /// head was the commit `since`, once `FetchReviewCommits` has fetched `commits`, answered by `Event::ReviewStartFound`.
-    #[cfg(feature = "reviews")]
-    FindReviewStart {
-        id: String,
-        commits: reviews::Commits,
-        merge_base: String,
-        since: String,
-    },
-    /// Reads which files of a pull request the user has viewed, answered by
-    /// `Event::ViewedFilesLoaded`.
-    #[cfg(feature = "reviews")]
-    LoadViewedFiles(Box<Reviewable>),
-    /// Loads the image at `url` in the text of a pull request into `repo`, answered by
-    /// `Event::ImageLoaded`.
-    #[cfg(feature = "reviews")]
-    LoadImage { repo: HostedRepo, url: String },
-    /// Marks files of a pull request as viewed, or as not `viewed`, answered by
-    /// `Event::MarkedViewed`.
-    #[cfg(feature = "reviews")]
-    MarkViewed {
-        pull_request: Box<Reviewable>,
-        paths: Vec<String>,
-        viewed: bool,
-    },
+    Review(ReviewCommand),
     /// Updates the settings used for diffs and patches, and for which files count as renamed. If
     /// that changes, it is answered by `Event::Refreshed`.
     SetDiffSettings(DiffSettings),
@@ -250,15 +186,81 @@ pub enum Command {
     /// `Event::ConsumersFound`.
     #[cfg(feature = "consumers")]
     FindConsumers(ConsumersRequest),
+    /// Asks the coding-agents subsystem to build, find, or send a comment.
+    #[cfg(feature = "agents")]
+    Agent(AgentCommand),
+}
+
+/// Commands for the pull-request reviews subsystem.
+#[cfg(feature = "reviews")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewCommand {
+    /// Lists the open pull requests into the base remote's repository, answered by
+    /// `ReviewEvent::ReviewsLoaded`.
+    LoadReviews,
+    /// Fetches the commits of a pull request to find their merge base and list them, asking for credentials
+    /// with `Event::CredentialRequested` if needed, answered by `ReviewEvent::ReviewCommitsFetched`.
+    /// If they aren't here yet, `base_tip` comes with them, which saves `LoadReviewConflicts` a
+    /// fetch of its own.
+    FetchReviewCommits {
+        commits: reviews::Commits,
+        base_tip: Option<String>,
+    },
+    /// Finds the files that conflict in merging a pull request, whose `Review::tips` these are,
+    /// fetching them as `FetchReviewCommits` does, answered by `ReviewEvent::ReviewConflictsLoaded`.
+    LoadReviewConflicts(reviews::Commits),
+    /// Reads the threads and remarks on a pull request, answered by `ReviewEvent::ReviewThreadsLoaded`.
+    LoadReviewThreads(Box<Reviewable>),
+    /// Deletes comment `id` of the pending review of `pull_request`, answered by
+    /// `ReviewEvent::CommentDeleted`.
+    DeleteComment {
+        pull_request: Box<Reviewable>,
+        id: String,
+    },
+    /// Reads what can be done about merging a pull request, answered by `ReviewEvent::MergesLoaded`.
+    LoadMerges(Box<Reviewable>),
+    /// Reads how to put a pull request in a stack with those that it builds on, answered by
+    /// `ReviewEvent::StackLinkLoaded`.
+    LoadStackLink(Box<Reviewable>),
+    /// Sends a comment, reply, review or merge to its forge, answered by `ReviewEvent::Reviewed`.
+    Submit(Box<ReviewRequest>),
+    /// Lists the files that a pull request changes in `range`, from its merge base or what
+    /// `FindReviewStart` found to its head, once `FetchReviewCommits` has fetched its commits,
+    /// answered by `ReviewEvent::ReviewFilesLoaded`.
+    LoadReviewFiles { range: DiffRange },
+    /// Finds where the diff of pull request `id` starts for it to show only the changes since its
+    /// head was the commit `since`, once `FetchReviewCommits` has fetched `commits`, answered by `ReviewEvent::ReviewStartFound`.
+    FindReviewStart {
+        id: String,
+        commits: reviews::Commits,
+        merge_base: String,
+        since: String,
+    },
+    /// Reads which files of a pull request the user has viewed, answered by
+    /// `ReviewEvent::ViewedFilesLoaded`.
+    LoadViewedFiles(Box<Reviewable>),
+    /// Loads the image at `url` in the text of a pull request into `repo`, answered by
+    /// `ReviewEvent::ImageLoaded`.
+    LoadImage { repo: HostedRepo, url: String },
+    /// Marks files of a pull request as viewed, or as not `viewed`, answered by
+    /// `ReviewEvent::MarkedViewed`.
+    MarkViewed {
+        pull_request: Box<Reviewable>,
+        paths: Vec<String>,
+        viewed: bool,
+    },
+}
+
+/// Commands for the coding-agents subsystem.
+#[cfg(feature = "agents")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentCommand {
     /// Builds a comment with the excerpted diff lines it is on, answered by
-    /// `Event::CommentWritten`.
-    #[cfg(feature = "agents")]
+    /// `AgentEvent::CommentWritten`.
     WriteComment { on: DiffSelection, text: String },
-    /// Finds the coding agents that could be sent a comment, answered by `Event::AgentsFound`.
-    #[cfg(feature = "agents")]
+    /// Finds the coding agents that could be sent a comment, answered by `AgentEvent::AgentsFound`.
     FindAgents,
-    /// Sends `comment` to `agent`, answered by `Event::CommentSent`.
-    #[cfg(feature = "agents")]
+    /// Sends `comment` to `agent`, answered by `AgentEvent::CommentSent`.
     SendComment { agent: Agent, comment: Comment },
 }
 
@@ -670,87 +672,9 @@ pub enum Event {
     /// these remotes they go into. Told once a session.
     #[cfg(feature = "pull-requests")]
     BaseRemoteNeeded(Vec<HostedRemote>),
-    /// The open pull requests to review as an earlier run left them, to show until the
-    /// `ReviewsLoaded` that follows. Told at most once a session.
+    /// An answer from the pull-request reviews subsystem.
     #[cfg(feature = "reviews")]
-    ReviewsCached(reviews::Loaded),
-    /// The open pull requests to review, or why they couldn't be loaded.
-    #[cfg(feature = "reviews")]
-    ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
-    /// What was found in fetching a pull request's commits, or why they couldn't be.
-    #[cfg(feature = "reviews")]
-    ReviewCommitsFetched {
-        commits: reviews::Commits,
-        fetched: Result<FetchedCommits, String>,
-    },
-    /// The files that conflict in merging a pull request between `tips`, or why they couldn't be
-    /// found.
-    #[cfg(feature = "reviews")]
-    ReviewConflictsLoaded {
-        tips: reviews::Commits,
-        files: Result<BTreeSet<BString>, String>,
-    },
-    /// The threads and remarks on pull request `id`, or why they couldn't be loaded.
-    #[cfg(feature = "reviews")]
-    ReviewThreadsLoaded {
-        id: String,
-        threads: Result<Threads, String>,
-    },
-    /// The files that a pull request changes in `range`, or why they couldn't be listed.
-    #[cfg(feature = "reviews")]
-    ReviewFilesLoaded {
-        range: DiffRange,
-        files: Result<Vec<File>, String>,
-    },
-    /// The commit that the diff of pull request `id` starts from for it to show only the changes
-    /// since the commit `since`, or why that couldn't be found.
-    #[cfg(feature = "reviews")]
-    ReviewStartFound {
-        id: String,
-        commits: reviews::Commits,
-        since: String,
-        start: Result<String, String>,
-    },
-    /// Which files of pull request `id` the user has viewed, by path, or why that couldn't be
-    /// read.
-    #[cfg(feature = "reviews")]
-    ViewedFilesLoaded {
-        id: String,
-        viewed: Result<BTreeMap<String, ViewedState>, String>,
-    },
-    /// The file of the image at `url`, or why it couldn't be loaded.
-    #[cfg(feature = "reviews")]
-    ImageLoaded {
-        url: String,
-        image: Result<Vec<u8>, String>,
-    },
-    /// Files of pull request `id` were marked, or why they couldn't be.
-    #[cfg(feature = "reviews")]
-    MarkedViewed {
-        id: String,
-        result: Result<(), String>,
-    },
-    /// A comment of the pending review was deleted, or why it couldn't be.
-    #[cfg(feature = "reviews")]
-    CommentDeleted(Result<(), String>),
-    /// What can be done about merging `pull_request`, or why it can't be merged as it is.
-    #[cfg(feature = "reviews")]
-    MergesLoaded {
-        pull_request: Box<Reviewable>,
-        merges: Result<MergeOffer, String>,
-    },
-    /// How to put `pull_request` in a stack, or why it can't be in one.
-    #[cfg(feature = "reviews")]
-    StackLinkLoaded {
-        pull_request: Box<Reviewable>,
-        link: Result<StackLink, String>,
-    },
-    /// `request` was sent to its forge, or why it couldn't be.
-    #[cfg(feature = "reviews")]
-    Reviewed {
-        request: Box<ReviewRequest>,
-        result: Result<(), String>,
-    },
+    Review(ReviewEvent),
     /// The remote pull requests go into was chosen, or why it couldn't be.
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     GithubBaseRemoteSet(Result<(), String>),
@@ -840,13 +764,92 @@ pub enum Event {
         request: ConsumersRequest,
         report: Result<Consumers, String>,
     },
+    /// An answer from the coding-agents subsystem.
+    #[cfg(feature = "agents")]
+    Agent(AgentEvent),
+}
+
+/// Events from the pull-request reviews subsystem.
+#[cfg(feature = "reviews")]
+#[derive(Debug)]
+pub enum ReviewEvent {
+    /// The open pull requests to review as an earlier run left them, to show until the
+    /// `ReviewsLoaded` that follows. Told at most once a session.
+    ReviewsCached(reviews::Loaded),
+    /// The open pull requests to review, or why they couldn't be loaded.
+    ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
+    /// What was found in fetching a pull request's commits, or why they couldn't be.
+    ReviewCommitsFetched {
+        commits: reviews::Commits,
+        fetched: Result<FetchedCommits, String>,
+    },
+    /// The files that conflict in merging a pull request between `tips`, or why they couldn't be
+    /// found.
+    ReviewConflictsLoaded {
+        tips: reviews::Commits,
+        files: Result<BTreeSet<BString>, String>,
+    },
+    /// The threads and remarks on pull request `id`, or why they couldn't be loaded.
+    ReviewThreadsLoaded {
+        id: String,
+        threads: Result<Threads, String>,
+    },
+    /// The files that a pull request changes in `range`, or why they couldn't be listed.
+    ReviewFilesLoaded {
+        range: DiffRange,
+        files: Result<Vec<File>, String>,
+    },
+    /// The commit that the diff of pull request `id` starts from for it to show only the changes
+    /// since the commit `since`, or why that couldn't be found.
+    ReviewStartFound {
+        id: String,
+        commits: reviews::Commits,
+        since: String,
+        start: Result<String, String>,
+    },
+    /// Which files of pull request `id` the user has viewed, by path, or why that couldn't be
+    /// read.
+    ViewedFilesLoaded {
+        id: String,
+        viewed: Result<BTreeMap<String, ViewedState>, String>,
+    },
+    /// The file of the image at `url`, or why it couldn't be loaded.
+    ImageLoaded {
+        url: String,
+        image: Result<Vec<u8>, String>,
+    },
+    /// Files of pull request `id` were marked, or why they couldn't be.
+    MarkedViewed {
+        id: String,
+        result: Result<(), String>,
+    },
+    /// A comment of the pending review was deleted, or why it couldn't be.
+    CommentDeleted(Result<(), String>),
+    /// What can be done about merging `pull_request`, or why it can't be merged as it is.
+    MergesLoaded {
+        pull_request: Box<Reviewable>,
+        merges: Result<MergeOffer, String>,
+    },
+    /// How to put `pull_request` in a stack, or why it can't be in one.
+    StackLinkLoaded {
+        pull_request: Box<Reviewable>,
+        link: Result<StackLink, String>,
+    },
+    /// `request` was sent to its forge, or why it couldn't be.
+    Reviewed {
+        request: Box<ReviewRequest>,
+        result: Result<(), String>,
+    },
+}
+
+/// Events from the coding-agents subsystem.
+#[cfg(feature = "agents")]
+#[derive(Debug)]
+pub enum AgentEvent {
     /// A diff comment was built, or why it couldn't be.
-    #[cfg(feature = "agents")]
     CommentWritten(Result<Comment, String>),
-    #[cfg(feature = "agents")]
     AgentsFound(Agents),
     /// `comment` was sent to agent `to`, or why it couldn't be.
-    #[cfg(feature = "agents")]
     CommentSent {
         comment: Comment,
         to: String,

@@ -7,7 +7,7 @@ use poorgit_config::{
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, Change, Command, CommitOp, DiffRequest, DiscardOp,
     Event, FetchedCommits, GraphedCommits, LeftWorktrees, MergePlan, RebaseFailure, RebaseOp,
-    SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
+    ReviewCommand, ReviewEvent, SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
 };
 use poorgit_diff::selection::{self, Blocks};
 use poorgit_diff::{CustomPatch, FileInPatch};
@@ -1196,12 +1196,12 @@ pub(super) fn load_reviews(app: &mut App, numbers: &[u64]) -> Vec<Effect> {
 }
 
 pub(super) fn reviews_loaded(app: &mut App, pull_requests: Vec<Reviewable>) -> Vec<Effect> {
-    app.update(Message::Core(Event::ReviewsLoaded(Ok(Fetched::Found(
-        reviews::Loaded {
+    app.update(Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(
+        Ok(Fetched::Found(reviews::Loaded {
             remote: "upstream".into(),
             pull_requests,
-        },
-    )))))
+        })),
+    ))))
 }
 
 pub(super) fn review_commits(number: u64) -> reviews::Commits {
@@ -1213,10 +1213,10 @@ pub(super) fn review_commits(number: u64) -> reviews::Commits {
 }
 
 pub(super) fn fetch_review_commits(number: u64) -> Effect {
-    Effect::Core(Command::FetchReviewCommits {
+    Effect::Core(Command::Review(ReviewCommand::FetchReviewCommits {
         commits: review_commits(number),
         base_tip: None,
-    })
+    }))
 }
 
 /// Commits of a pull request whose diff starts at the commit `start`.
@@ -1232,18 +1232,20 @@ pub(super) fn review_commits_fetched(
     number: u64,
     merge_base: Result<&str, &str>,
 ) -> Vec<Effect> {
-    app.update(Message::Core(Event::ReviewCommitsFetched {
-        commits: review_commits(number),
-        fetched: (merge_base.map_err(Into::into)).map(|merge_base| FetchedCommits {
-            merge_base: merge_base.into(),
-            history: [format!("head{number}"), "second".into(), "first".into()]
-                .map(|hash| CommitSubject {
-                    subject: format!("Commit {hash}"),
-                    hash,
-                })
-                .to_vec(),
-        }),
-    }))
+    app.update(Message::Core(Event::Review(
+        ReviewEvent::ReviewCommitsFetched {
+            commits: review_commits(number),
+            fetched: (merge_base.map_err(Into::into)).map(|merge_base| FetchedCommits {
+                merge_base: merge_base.into(),
+                history: [format!("head{number}"), "second".into(), "first".into()]
+                    .map(|hash| CommitSubject {
+                        subject: format!("Commit {hash}"),
+                        hash,
+                    })
+                    .to_vec(),
+            }),
+        },
+    )))
 }
 
 pub(super) fn review_source(number: u64) -> Source {
@@ -1259,7 +1261,10 @@ pub(super) fn app_loading_reviews() -> App {
     let mut app = app_with_pull_requests();
     let effects = key(&mut app, "[");
     assert_eq!(app.view(Panel::Branches), View::PullRequests);
-    assert_eq!(effects.last(), Some(&Effect::Core(Command::LoadReviews)));
+    assert_eq!(
+        effects.last(),
+        Some(&Effect::Core(Command::Review(ReviewCommand::LoadReviews)))
+    );
     app
 }
 
@@ -1293,10 +1298,12 @@ pub(super) fn app_with_review_files(viewed: &[(&str, ViewedState)]) -> App {
     assert_eq!(
         key(&mut app, "<enter>"),
         [
-            Effect::Core(Command::LoadReviewFiles {
+            Effect::Core(Command::Review(ReviewCommand::LoadReviewFiles {
                 range: (Some("start".into()), "head7".into()),
-            }),
-            Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7)))),
+            })),
+            Effect::Core(Command::Review(ReviewCommand::LoadViewedFiles(Box::new(
+                reviewable(&app, 7),
+            )))),
         ],
         "the whole diff goes on showing"
     );
@@ -1312,18 +1319,22 @@ pub(super) fn app_with_review_files(viewed: &[(&str, ViewedState)]) -> App {
 
 pub(super) fn review_files_loaded(app: &mut App, number: u64) -> Vec<Effect> {
     let files = ["README.md", "src/a.rs", "src/b.rs", "test.rs"];
-    app.update(Message::Core(Event::ReviewFilesLoaded {
-        range: (Some("start".into()), format!("head{number}")),
-        files: Ok(files.map(|path| file(b"M ", path)).to_vec()),
-    }))
+    app.update(Message::Core(Event::Review(
+        ReviewEvent::ReviewFilesLoaded {
+            range: (Some("start".into()), format!("head{number}")),
+            files: Ok(files.map(|path| file(b"M ", path)).to_vec()),
+        },
+    )))
 }
 
 pub(super) fn viewed_loaded(app: &mut App, viewed: &[(&str, ViewedState)]) -> Vec<Effect> {
     let viewed = viewed.iter().map(|(path, state)| ((*path).into(), *state));
-    app.update(Message::Core(Event::ViewedFilesLoaded {
-        id: "PR_7".into(),
-        viewed: Ok(viewed.collect()),
-    }))
+    app.update(Message::Core(Event::Review(
+        ReviewEvent::ViewedFilesLoaded {
+            id: "PR_7".into(),
+            viewed: Ok(viewed.collect()),
+        },
+    )))
 }
 
 pub(super) fn selected_review_path(app: &App) -> String {
@@ -1335,11 +1346,11 @@ pub(super) fn selected_review_path(app: &App) -> String {
 pub(super) fn marks(paths: &[&str], viewed: bool) -> impl Fn(&App) -> Effect {
     let paths: Vec<_> = paths.iter().map(ToString::to_string).collect();
     move |app| {
-        Effect::Core(Command::MarkViewed {
+        Effect::Core(Command::Review(ReviewCommand::MarkViewed {
             pull_request: Box::new(reviewable(app, 7)),
             paths: paths.clone(),
             viewed,
-        })
+        }))
     }
 }
 
@@ -1360,7 +1371,7 @@ pub(super) fn text_box(app: &App) -> &TextBox {
 /// What the key that sends the box sends.
 pub(super) fn sent(app: &mut App) -> Box<ReviewRequest> {
     match &key(app, "<ctrl+s>")[..] {
-        [Effect::Core(Command::Review(request))] => request.clone(),
+        [Effect::Core(Command::Review(ReviewCommand::Submit(request)))] => request.clone(),
         effects => panic!("{effects:?}"),
     }
 }
