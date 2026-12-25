@@ -238,15 +238,17 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::test_support::{git, isolate};
+    use crate::test_support::{git, isolate, seed_repo};
     use crate::{Commit, Head, LogOptions};
 
     /// A repository on `main` whose commits `c1` to `c8` each change `file`.
     fn scratch(init: &[&str]) -> Result<(tempfile::TempDir, Repo)> {
         isolate();
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &[&["init", "-q", "-b", "main"], init].concat())?;
-        commit(dir.path(), 1..=8)?;
+        let key = format!("bisect:{}", init.join(" "));
+        let dir = seed_repo(&key, |path| {
+            git(path, &[&["init", "-q", "-b", "main"], init].concat())?;
+            commit(path, 1..=8)
+        })?;
         let repo = Repo::open(dir.path())?;
         Ok((dir, repo))
     }
