@@ -2630,6 +2630,7 @@ fn tree_options(config: &Config) -> Options {
             FileTreeSortOrder::FoldersFirst => SortOrder::FoldersFirst,
         },
         sort_case_sensitive: gui.file_tree_sort_case_sensitive,
+        ..Options::default()
     }
 }
 
