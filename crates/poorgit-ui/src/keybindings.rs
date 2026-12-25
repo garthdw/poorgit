@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer};
 pub struct Keybindings {
     #[serde(deserialize_with = "UniversalKeys::merged")]
     pub universal: UniversalKeys,
+    pub status: StatusKeys,
     pub files: FilesKeys,
     pub branches: BranchesKeys,
     pub commits: CommitsKeys,
@@ -37,6 +38,22 @@ impl Default for AmendAttributeKeys {
             reset_author: keys(&["a"]),
             set_author: keys(&["A"]),
             add_co_author: keys(&["c"]),
+        }
+    }
+}
+
+/// lazygit's `keybinding.status`.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusKeys {
+    /// Lists the repositories opened before, to switch to one.
+    pub recent_repos: Keybinding,
+}
+
+impl Default for StatusKeys {
+    fn default() -> Self {
+        Self {
+            recent_repos: keys(&["<enter>"]),
         }
     }
 }
@@ -115,6 +132,12 @@ pub struct UniversalKeys {
     pub scroll_left: Keybinding,
     pub scroll_right: Keybinding,
     pub refresh: Keybinding,
+    /// Lists the repositories opened before, to switch to one.
+    pub open_recent_repos: Keybinding,
+    /// Asks for a shell command to run.
+    pub execute_shell_command: Keybinding,
+    /// Goes back to the shell poorgit was started from, until it is continued.
+    pub suspend_app: Keybinding,
     pub new: Keybinding,
     pub edit: Keybinding,
     pub open_file: Keybinding,
@@ -206,6 +229,9 @@ impl UniversalKeys {
             scroll_left: keys(&["H"]),
             scroll_right: keys(&["L"]),
             refresh: keys(&["R"]),
+            open_recent_repos: keys(&["<ctrl+r>"]),
+            execute_shell_command: keys(&[":"]),
+            suspend_app: keys(&["<ctrl+z>"]),
             new: keys(&["n"]),
             edit: keys(&["e"]),
             open_file: keys(&["o"]),

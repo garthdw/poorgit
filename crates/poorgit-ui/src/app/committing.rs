@@ -35,7 +35,6 @@ use crate::popup::{
     Chosen, CommitMessage, Confirmed, Menu, MessageAction, Popup, Prompted, Purpose, radio_label,
 };
 use crate::task::{Commit, MessageFor, PatchAction, Task};
-use crate::text_input::TextInput;
 
 const ADD_CO_AUTHOR: &str = "Add co-author (must look like 'Name <Email>')";
 
@@ -1528,11 +1527,10 @@ impl App {
         };
         match action {
             MessageAction::OpenInEditor => return self.open_message_in_editor(),
-            MessageAction::AddCoAuthor => self.popups.show_over(Popup::Prompt {
-                title: ADD_CO_AUTHOR.into(),
-                input: TextInput::new("", false),
-                then: Prompted::CoAuthor,
-            }),
+            MessageAction::AddCoAuthor => {
+                self.popups
+                    .show_over(Popup::prompt(ADD_CO_AUTHOR, "", Prompted::CoAuthor))
+            }
             MessageAction::Copy => {
                 return vec![Effect::Copy {
                     text: popup.whole_message(),

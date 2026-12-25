@@ -20,6 +20,7 @@ pub mod pull_requests;
 mod queue;
 mod rebase;
 mod rebase_plan;
+mod recent_repositories;
 mod render;
 #[cfg(feature = "reviews")]
 mod review;
@@ -55,6 +56,7 @@ pub use protocol::{Cancelled, Change, Command, Event};
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use queue::{SentChange, Unfinished};
 pub use rebase::{FixupsOf, MergePlan, PatchOp, RebaseFailure, RebaseOp};
+pub use recent_repositories::{RecentRepository, recent_repositories};
 #[cfg(feature = "consumers")]
 pub use render::ConsumersRequest;
 pub use render::{CountedDiff, CountedLines, DiffRequest, FileLineCounts, Source};

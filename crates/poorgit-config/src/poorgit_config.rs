@@ -13,7 +13,7 @@ mod app_state;
 mod os;
 mod theme;
 
-pub use app_state::AppState;
+pub use app_state::{AppState, add_shell_command};
 pub use os::{Os, ShellCommand, guess_default_editor};
 pub use theme::{Background, ColorPatterns, ThemeConfig};
 

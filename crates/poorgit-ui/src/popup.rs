@@ -20,7 +20,7 @@ use poorgit_core::choices::WorktreeBranch;
 use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
     BranchDeletion, Checkout, CommitsOf, DiffSelection, DiscardOp, LeftWorktrees, RebaseOp,
-    StashOp, TextToCopy,
+    RecentRepository, StashOp, TextToCopy,
 };
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
@@ -35,7 +35,7 @@ use crate::list::{List, Listed};
 use crate::pane;
 use crate::task::{Commit, Leaving, MessageFor, PatchAction, Task, rebase_verb};
 use crate::text::{shorten, wrap};
-use crate::text_input::TextInput;
+use crate::text_input::{Recalled, TextInput};
 use crate::widgets::popup_list::PopupList;
 use poorgit_git::undo;
 
@@ -66,6 +66,8 @@ pub enum Popup {
     Prompt {
         title: String,
         input: TextInput,
+        /// Which earlier answer to the same prompt is in the input.
+        recalled: Recalled,
         then: Prompted,
     },
     /// What git, or ssh under it, asks for as it fetches, pulls or pushes.
@@ -395,6 +397,8 @@ pub enum Chosen {
     },
     /// Says why it can't be done.
     Refused(String),
+    /// Switches to it.
+    OpenRepository(RecentRepository),
     /// Cancels the change with this `SentChange::id`, called `name`.
     CancelChange {
         id: u64,
@@ -515,6 +519,8 @@ pub enum MessageAction {
 /// What confirming a `Popup::Prompt` does with the text typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompted {
+    /// Runs it in the shell.
+    ShellCommand,
     /// Creates a branch of that name at `base`, or at `HEAD`.
     NewBranch { base: Option<String> },
     /// Moves the commits not yet pushed to a new branch of that name, off `base` or where they are.
@@ -565,6 +571,16 @@ impl Popup {
             title: title.into(),
             prompt: prompt.into(),
             offset: 0,
+            then,
+        }
+    }
+
+    /// Asks for a line of text for `then`, starting as `initial`.
+    pub fn prompt(title: impl Into<String>, initial: &str, then: Prompted) -> Self {
+        Self::Prompt {
+            title: title.into(),
+            input: TextInput::new(initial, false),
+            recalled: Recalled::default(),
             then,
         }
     }

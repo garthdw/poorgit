@@ -43,7 +43,7 @@ poorgit doesn't have these features of lazygit:
 | Branches | The log of all branches |
 | Submodules | Adding, updating and removing them |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
-| Everywhere | Custom commands, running a shell command, recent repositories, suspending with `ctrl+z`, git-flow, translations, Windows |
+| Everywhere | Custom commands, git-flow, translations, Windows |
 
 [The issues](https://github.com/garthdw/poorgit/issues) track the planned ones.
 
@@ -61,6 +61,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 
 ## Other differences
 
+- **Earlier shell commands.** In the `:` prompt, `<up>` and `<down>` go through them, as in a shell. lazygit lists those that match what you type.
 - **Git.** On macOS, poorgit prefers Homebrew's git to Apple's. The [`git.path`](configuration.md#editor-and-programs) setting chooses another.
 - **Staging.** One nested repository doesn't stop you staging the other files. Unstaging a rename unstages both of its paths.
 - **A directory's diff.** It shows the untracked files in the directory as new files, beside the changes to tracked ones. lazygit leaves them out.

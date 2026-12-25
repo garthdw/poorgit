@@ -18,5 +18,6 @@ weight: 50
 - [Undo and reset](undo-and-reset.md): take back what you did.
 - [Search and filter](search.md): find a file, branch or commit.
 - [The command log](command-log.md): see the git commands that poorgit runs.
+- [Repositories and the shell](repositories-and-shell.md): switch to another repository, or run a shell command.
 
 These pages name the default keys. [Keybindings](../keybindings.md) lists them all.

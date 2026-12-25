@@ -21,7 +21,7 @@ use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, Snapshot, SyncOp, Unfinished,
+    Event, OfDiff, RecentRepository, Snapshot, SyncOp, Unfinished,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -95,7 +95,10 @@ impl View {
     /// Whether the tab keys switch tabs in it: a commit's or pull request's files show in place of
     /// the tabs, and the stash has none.
     fn switches_tabs(self) -> bool {
-        !matches!(self, View::CommitFiles | View::ReviewFiles | View::Stash)
+        !matches!(
+            self,
+            View::Status | View::CommitFiles | View::ReviewFiles | View::Stash
+        )
     }
 
     /// Whether it is opened from another view, in its place.
@@ -127,6 +130,10 @@ impl View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Quit,
+    /// Offers the repositories opened before, to switch to one.
+    RecentRepositories,
+    ShellCommand,
+    Suspend,
     PrevItem,
     NextItem,
     PrevBlock,
@@ -382,6 +389,9 @@ impl Action {
             Action::CommitInEditor => "Commit changes using git editor",
             Action::FindFixupBase => FIND_FIXUP_BASE,
             Action::Quit => "Quit",
+            Action::RecentRepositories => "Switch to a recent repo",
+            Action::ShellCommand => "Execute shell command",
+            Action::Suspend => "Suspend the application",
             Action::TogglePanel => "Switch diff pane",
             Action::Stage | Action::ToggleStaged => "Stage",
             Action::ToggleStagedAll => "Stage all",
@@ -598,6 +608,8 @@ pub enum Message {
     /// The order of the files of the diff in this pane, which went ahead without it, is known.
     OrderReady(PaneId),
     Notice(String),
+    /// The repositories opened before, but for this one, the latest first.
+    RecentRepositoriesFound(Result<Vec<RecentRepository>, String>),
     /// The command of an editor that needs the terminal.
     EditorFound(String),
     /// A git command that changed something, or what it printed, for the command log.
@@ -792,6 +804,17 @@ pub struct CommitFiles {
     pub list: ListState,
 }
 
+/// What takes the terminal over from poorgit for a while.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalUser {
+    /// The editor that runs with this command.
+    Editor(String),
+    /// This command, typed into the shell prompt.
+    Shell(String),
+    /// The shell that poorgit was started from, until it continues poorgit.
+    StartingShell,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Asks the repository's session.
@@ -801,6 +824,8 @@ pub enum Effect {
         /// Whether to drop the changes waiting in this one, once the other has opened.
         drop_waiting: bool,
     },
+    /// Answered by `Message::RecentRepositoriesFound`.
+    FindRecentRepositories,
     /// Takes toast `id` away after a while.
     ExpireStatus {
         id: u64,
@@ -826,8 +851,8 @@ pub enum Effect {
         line: Option<u32>,
         diff: Option<OfDiff>,
     },
-    /// Gives the terminal to the editor that runs with this command.
-    RunEditor(String),
+    /// Gives the terminal to it.
+    GiveTerminal(TerminalUser),
     /// Opens a file or directory of the repository in its default program.
     OpenFile {
         path: String,
@@ -864,19 +889,20 @@ impl Effect {
     fn answers_with_popup(&self) -> bool {
         matches!(
             self,
-            Self::Core(
-                Command::Change(Change::Sync(_))
-                    | Command::AnswerCredential(_)
-                    | Command::PlanMerge(_)
-                    | Command::PlanRebase { .. }
-                    | Command::PlanMoveCommits(_)
-                    | Command::FindBaseBranch(_)
-                    | Command::Change(Change::StageAll)
-                    | Command::FindConsumers(_)
-                    | Command::LoadMerges(_)
-                    | Command::LoadStackLink(_)
-                    | Command::LoadCommitMessage { .. }
-            )
+            Self::FindRecentRepositories
+                | Self::Core(
+                    Command::Change(Change::Sync(_))
+                        | Command::AnswerCredential(_)
+                        | Command::PlanMerge(_)
+                        | Command::PlanRebase { .. }
+                        | Command::PlanMoveCommits(_)
+                        | Command::FindBaseBranch(_)
+                        | Command::Change(Change::StageAll)
+                        | Command::FindConsumers(_)
+                        | Command::LoadMerges(_)
+                        | Command::LoadStackLink(_)
+                        | Command::LoadCommitMessage { .. }
+                )
         )
     }
 }
@@ -1023,6 +1049,8 @@ pub struct App {
     awaited_match: Option<(View, Match)>,
     /// What each was filtered or searched for before, the latest last.
     search_history: HashMap<Searched, Vec<String>>,
+    /// The commands run from the shell prompt, the latest first.
+    pub shell_commands: Vec<String>,
     /// The commit to start once everything has been staged for it.
     commit_once_staged: Option<Commit>,
     /// What worked out the menu in use.
@@ -1041,6 +1069,7 @@ impl App {
         Self {
             commit_layout: self.commit_layout,
             command_log: self.command_log.in_another_repository(),
+            shell_commands: self.shell_commands,
             ..Self::new(repo_name, self.config, self.background)
         }
     }
@@ -1122,6 +1151,7 @@ impl App {
             prompt: None,
             awaited_match: None,
             search_history: HashMap::new(),
+            shell_commands: Vec::new(),
             commit_once_staged: None,
             planned: None,
             preserved_message: (String::new(), String::new()),
@@ -1304,7 +1334,11 @@ impl App {
                 result,
             }) => return self.comment_sent(comment, &to, result),
             Message::Notice(notice) => self.notice = Some(notice),
-            Message::EditorFound(command) => return vec![Effect::RunEditor(command)],
+            Message::RecentRepositoriesFound(Ok(found)) => {
+                self.open_recent_repositories_menu(found);
+            }
+            Message::RecentRepositoriesFound(Err(error)) => self.notice = Some(error),
+            Message::EditorFound(command) => return vec![Effect::GiveTerminal(TerminalUser::Editor(command))],
             Message::CommandLogged(logged) => self.command_log.log(logged),
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
@@ -1647,6 +1681,11 @@ impl App {
         }
         match action {
             Action::Quit => return self.leave(Leaving::Quit),
+            Action::RecentRepositories => return vec![Effect::FindRecentRepositories],
+            Action::ShellCommand => self.ask("Shell command:", "", Prompted::ShellCommand),
+            Action::Suspend => {
+                return vec![Effect::GiveTerminal(TerminalUser::StartingShell)];
+            }
             Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
                 if self.main_focused && self.review_page() == Some(reviews::Tab::Comments) =>
             {

@@ -27,6 +27,8 @@ pub struct Os {
     pub copy_to_clipboard_cmd: String,
     /// Prints the text on the clipboard; the platform's clipboard tool if empty.
     pub read_from_clipboard_cmd: String,
+    /// Sourced before a command from the shell prompt, for its aliases and functions.
+    pub shell_functions_file: String,
 }
 
 /// A command to run in the user's shell.
@@ -38,6 +40,23 @@ pub struct ShellCommand {
 }
 
 impl Os {
+    /// `command`, typed into the shell prompt, with what `shell` runs before it.
+    pub fn with_shell_functions(&self, shell: &str, command: &str) -> String {
+        if self.shell_functions_file.is_empty() {
+            return command.to_owned();
+        }
+        // Which bash only does by itself when it is interactive.
+        let expand_aliases = if shell.ends_with("bash") {
+            "shopt -s expand_aliases\n"
+        } else {
+            ""
+        };
+        format!(
+            "{expand_aliases}source {}\n{command}",
+            self.shell_functions_file
+        )
+    }
+
     /// The command that opens `paths` in the editor, at `line` if given. `default_editor` is
     /// what [`guess_default_editor`] found.
     pub fn edit(
@@ -401,5 +420,20 @@ mod tests {
         let error = os("echo gone >&2; false").read_clipboard().unwrap_err();
         assert!(error.to_string().ends_with("gone"), "{error}");
         Ok(())
+    }
+
+    #[test]
+    fn sources_the_shell_functions_before_a_command() {
+        let mut os = Os::default();
+        assert_eq!(os.with_shell_functions("/bin/zsh", "gs"), "gs");
+        os.shell_functions_file = "~/.aliases".into();
+        assert_eq!(
+            os.with_shell_functions("/bin/zsh", "gs"),
+            "source ~/.aliases\ngs"
+        );
+        assert_eq!(
+            os.with_shell_functions("/bin/bash", "gs"),
+            "shopt -s expand_aliases\nsource ~/.aliases\ngs"
+        );
     }
 }

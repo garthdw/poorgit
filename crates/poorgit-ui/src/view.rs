@@ -5,9 +5,9 @@ use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
-use poorgit_core::{Review, wording};
+use poorgit_core::{RecentRepository, Review, wording};
 use poorgit_filetree::{FileTree, StatusFilter};
-use poorgit_git::Credential;
+use poorgit_git::{Credential, Head};
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
@@ -39,7 +39,7 @@ use crate::popup::{
 use crate::reviews::{self, Mark, Tab};
 use crate::search::{SearchPrompt, Searched};
 use crate::status;
-use crate::text::{expand_tabs, scrolled, time_ago, wrap};
+use crate::text::{expand_tabs, scrolled, shorten, time_ago, wrap};
 use crate::text_input::TextInput;
 use crate::widgets::frame::{
     draw_list_footer, draw_popup_frame, draw_scrollbar, draw_subtitle, draw_title,
@@ -1143,6 +1143,56 @@ fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Re
 
 /// lazygit's menu: each item's key, if it has one, in cyan before its label, and the selected
 /// one highlighted.
+/// The name of a recent repository, and what it has checked out.
+fn recent_repository_texts(repository: &RecentRepository) -> [String; 2] {
+    let name = repository.path.file_name().unwrap_or_default();
+    let head = match &repository.head {
+        Some(Head::Branch(branch)) => branch.clone(),
+        Some(Head::Detached(hash)) => format!("HEAD detached at {hash}"),
+        None => "Branch unknown".to_owned(),
+    };
+    // As lazygit, so that a long one leaves room for what follows.
+    const MAX_WIDTH: usize = 30;
+    [name.to_string_lossy().into_owned(), head].map(|text| shorten(&text, MAX_WIDTH))
+}
+
+/// The widths of the first two columns of a menu of recent repositories, whatever it is filtered
+/// by, so that they stay put.
+fn recent_repository_columns(menu: &Menu) -> [usize; 2] {
+    let mut widths = [0; 2];
+    for item in &menu.items.items {
+        if let Chosen::OpenRepository(repository) = &item.then {
+            for (width, text) in widths.iter_mut().zip(recent_repository_texts(repository)) {
+                *width = text.width().max(*width);
+            }
+        }
+    }
+    widths
+}
+
+/// The name of a recent repository, what it has checked out, and the directory it is in.
+fn recent_repository(
+    app: &App,
+    repository: &RecentRepository,
+    widths: [usize; 2],
+) -> [Span<'static>; 3] {
+    let [name, head] = recent_repository_texts(repository);
+    let padded = |text: String, width: usize| {
+        let padding = " ".repeat(width.saturating_sub(text.width()) + 1);
+        text + &padding
+    };
+    let directory = repository.path.parent().unwrap_or(&repository.path);
+    let palette = &app.theme.palette;
+    [
+        Span::raw(padded(name, widths[0])),
+        Span::styled(padded(head, widths[1]), Style::new().fg(palette.cyan)),
+        Span::styled(
+            poorgit_platform::with_tilde(directory),
+            Style::new().fg(palette.magenta),
+        ),
+    ]
+}
+
 fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
     let key_width = menu
         .items
@@ -1151,6 +1201,7 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
         .filter_map(|item| Some(Span::raw(item.keys.first()?.to_string()).width()))
         .max();
     let key_column = key_width.map_or(0, |width| width + 1);
+    let recent_columns = recent_repository_columns(menu);
     let rows = menu.rows(area);
     let selected_row = menu_list(&rows)
         .row(menu.items.list.selected)
@@ -1183,14 +1234,17 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
                             Style::new().fg(app.theme.palette.cyan),
                         ));
                     }
-                    // As lazygit's disabled items.
-                    spans.push(match item.then {
-                        Chosen::Refused(_) => Span::styled(
+                    match &item.then {
+                        // As lazygit's disabled items.
+                        Chosen::Refused(_) => spans.push(Span::styled(
                             item.label.clone(),
                             Style::new().add_modifier(Modifier::CROSSED_OUT),
-                        ),
-                        _ => Span::raw(item.label.clone()),
-                    });
+                        )),
+                        Chosen::OpenRepository(repository) => {
+                            spans.extend(recent_repository(app, repository, recent_columns));
+                        }
+                        _ => spans.push(Span::raw(item.label.clone())),
+                    }
                     Line::from(spans)
                 }
             };
@@ -1215,7 +1269,8 @@ fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
     draw_list_footer(frame, popup, &format!("{selected} of {len}"), border);
     draw_list(frame, &app.theme, popup, lines, selected_row, border);
     if let Some(prompt) = app.menu_filter() {
-        draw_menu_filter(frame, app, prompt, popup, filter_row, border);
+        let by_key = key_width.is_some();
+        draw_menu_filter(frame, app, prompt, by_key, popup, filter_row, border);
     }
 }
 
@@ -1224,6 +1279,7 @@ fn draw_menu_filter(
     frame: &mut Frame,
     app: &App,
     prompt: &SearchPrompt,
+    by_key: bool,
     menu: Rect,
     area: Rect,
     border: Style,
@@ -1246,6 +1302,7 @@ fn draw_menu_filter(
     const ROOM_TO_TYPE: usize = 4;
     let label = ["Filter ('@' for keybindings): ", "Filter: "]
         .into_iter()
+        .skip(usize::from(!by_key))
         .find(|label| label.width() + ROOM_TO_TYPE <= usize::from(row.width))
         .unwrap_or_default();
     let label_width = u16::try_from(label.width()).unwrap_or(u16::MAX);
@@ -3028,6 +3085,48 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn lines_up_the_recent_repositories_and_filters_them_by_path() {
+        let mut app = app_with_file(*b" M", 100, 30);
+        let recent = |path: &str, head| RecentRepository {
+            path: path.into(),
+            head,
+        };
+        app.update(Message::RecentRepositoriesFound(Ok(vec![
+            recent("/code/repo", Some(Head::Branch("main".into()))),
+            recent(
+                "/code/forks/a-longer-name",
+                Some(Head::Detached("abc1234".into())),
+            ),
+            recent("/work/repo", None),
+        ])));
+        let listed = |app: &App| -> Vec<String> {
+            screen(app)
+                .iter()
+                .filter(|row| row.contains(" /code") || row.contains(" /work"))
+                .map(|row| {
+                    let row = row.split('│').find(|cell| cell.contains(" /"));
+                    row.unwrap_or_default().trim().to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(
+            listed(&app),
+            [
+                "repo          main                     /code",
+                "a-longer-name HEAD detached at abc1234 /code/forks",
+                "repo          Branch unknown           /work",
+            ]
+        );
+        app.popups.read_all();
+        app.update(Message::Paste("work/repo".into()));
+        assert_eq!(
+            listed(&app),
+            ["repo          Branch unknown           /work"]
+        );
+        assert!(screen(&app).iter().any(|row| row.contains("Filter: work")));
     }
 
     #[test]

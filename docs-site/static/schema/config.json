@@ -1032,9 +1032,7 @@
           "$ref": "#/$defs/StashKeys"
         },
         "status": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/StatusKeys"
         },
         "submodules": {
           "deprecated": true,
@@ -1228,9 +1226,9 @@
           "type": "string"
         },
         "shellFunctionsFile": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "default": "",
+          "description": "Sourced before a command from the shell prompt, for its aliases and functions.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -1343,6 +1341,32 @@
         },
         "renameStash": {
           "$ref": "#/$defs/Keybinding"
+        }
+      },
+      "type": "object"
+    },
+    "StatusKeys": {
+      "additionalProperties": false,
+      "description": "lazygit's `keybinding.status`.",
+      "properties": {
+        "allBranchesLogGraph": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "allBranchesLogGraphReverse": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "checkForUpdate": {
+          "deprecated": true,
+          "deprecationMessage": "A lazygit setting that poorgit skips.",
+          "description": "A lazygit setting that poorgit skips."
+        },
+        "recentRepos": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Lists the repositories opened before, to switch to one."
         }
       },
       "type": "object"
@@ -1566,9 +1590,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "executeShellCommand": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Asks for a shell command to run."
         },
         "extrasMenu": {
           "$ref": "#/$defs/Keybinding",
@@ -1676,9 +1699,8 @@
           "$ref": "#/$defs/Keybinding"
         },
         "openRecentRepos": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Lists the repositories opened before, to switch to one."
         },
         "optionMenu": {
           "$ref": "#/$defs/Keybinding",
@@ -1798,9 +1820,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "suspendApp": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/Keybinding",
+          "description": "Goes back to the shell poorgit was started from, until it is continued."
         },
         "toggleGeneratedInDiffView": {
           "$ref": "#/$defs/Keybinding"

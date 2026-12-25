@@ -6,6 +6,33 @@ use crate::keybindings::{Key, KeyCode};
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthChar as _;
 
+/// Which of the texts typed before is in an input, the latest first, if one is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Recalled(Option<usize>);
+
+impl Recalled {
+    /// Puts the next older text of `history`, whose first is the latest, in `input`, or the next
+    /// newer. Past the latest, the input is empty.
+    pub fn step<'a>(
+        &mut self,
+        older: bool,
+        mut history: impl Iterator<Item = &'a String>,
+        input: &mut TextInput,
+    ) {
+        if older {
+            let index = self.0.map_or(0, |index| index + 1);
+            if let Some(text) = history.nth(index) {
+                self.0 = Some(index);
+                *input = TextInput::new(text, false);
+            }
+        } else if let Some(index) = self.0 {
+            self.0 = index.checked_sub(1);
+            let text = self.0.and_then(|index| history.nth(index));
+            *input = TextInput::new(text.map_or("", String::as_str), false);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextInput {
     text: String,

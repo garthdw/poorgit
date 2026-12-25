@@ -7,7 +7,7 @@ use poorgit_search::Needle;
 
 use crate::app::View;
 use crate::pane::PaneId;
-use crate::text_input::TextInput;
+use crate::text_input::{Recalled, TextInput};
 
 /// What is filtered or searched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -154,8 +154,7 @@ impl Search {
 pub struct SearchPrompt {
     pub searched: Searched,
     pub input: TextInput,
-    /// Which of the texts searched for before is in the input, the latest first.
-    earlier: Option<usize>,
+    recalled: Recalled,
 }
 
 /// What a key did to the prompt.
@@ -171,7 +170,7 @@ impl SearchPrompt {
         Self {
             searched,
             input: TextInput::default(),
-            earlier: None,
+            recalled: Recalled::default(),
         }
     }
 
@@ -184,18 +183,10 @@ impl SearchPrompt {
             return Answer::Confirm;
         } else if keys.return_.contains(key) {
             return Answer::Cancel;
-        } else if keys.prev_item.contains(key) {
-            let earlier = self.earlier.map_or(0, |earlier| earlier + 1);
-            if let Some(text) = history.iter().rev().nth(earlier) {
-                self.earlier = Some(earlier);
-                self.input = TextInput::new(text, false);
-            }
-        } else if keys.next_item.contains(key) {
-            if let Some(earlier) = self.earlier {
-                self.earlier = earlier.checked_sub(1);
-                let text = self.earlier.and_then(|at| history.iter().rev().nth(at));
-                self.input = TextInput::new(text.map_or("", String::as_str), false);
-            }
+        } else if keys.prev_item.contains(key) || keys.next_item.contains(key) {
+            let older = keys.prev_item.contains(key);
+            let history = history.iter().rev();
+            self.recalled.step(older, history, &mut self.input);
         } else {
             self.input.key(key);
         }

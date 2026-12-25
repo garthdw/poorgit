@@ -6,8 +6,8 @@ use poorgit_config::{
 };
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, Change, Command, CommitOp, DiffRequest, DiscardOp,
-    Event, GraphedCommits, LeftWorktrees, MergePlan, MoveTo, RebaseFailure, RebaseOp, SentChange,
-    Snapshot, Source, StashOp, SyncOp, Unfinished,
+    Event, GraphedCommits, LeftWorktrees, MergePlan, MoveTo, RebaseFailure, RebaseOp,
+    RecentRepository, SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
 };
 use poorgit_diff::selection::{self, Blocks};
 use poorgit_diff::{CustomPatch, FileInPatch};
@@ -25,6 +25,8 @@ use poorgit_term::Row;
 use ratatui::layout::Rect;
 
 use super::{App, BranchesTab, Effect, FilesTab, Message, Mouse, View};
+use crate::app::TerminalUser;
+use crate::command_log::Entry;
 use crate::consumers::{ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode, Keybinding};
 use crate::layout::{self, Panel};
@@ -1777,6 +1779,72 @@ fn enters_a_submodule_and_escapes_back_to_its_parent() {
         }]
     );
     assert_eq!(key(&mut app, "<esc>"), [], "nowhere to go back to");
+}
+
+#[test]
+fn switches_to_a_recent_repository_with_nothing_to_go_back_to() {
+    let mut app = app_with_worktrees();
+    app.parent_repos = vec!["/code/parent".into()];
+    assert_eq!(key(&mut app, "<c-r>"), [Effect::FindRecentRepositories]);
+    key(&mut app, "1");
+    assert_eq!(key(&mut app, "<enter>"), [Effect::FindRecentRepositories]);
+
+    assert_eq!(app.update(Message::RecentRepositoriesFound(Ok(vec![]))), []);
+    assert_eq!(app.popups.shown(), None);
+    assert!(app.notice.is_some());
+
+    key(&mut app, "<enter>");
+    app.update(Message::RecentRepositoriesFound(Ok(vec![
+        RecentRepository {
+            path: "/code/other".into(),
+            head: None,
+        },
+    ])));
+    assert_eq!(
+        key_at_once(&mut app, "<enter>"),
+        [Effect::OpenRepo {
+            opening: Opening {
+                path: "/code/other".into(),
+                going: Going::Elsewhere,
+                open_on: None
+            },
+            drop_waiting: false,
+        }]
+    );
+}
+
+#[test]
+fn runs_a_shell_command_and_recalls_the_ones_before() {
+    let mut app = app_with_worktrees();
+    let run = |app: &mut App, command: &str| {
+        assert_eq!(key(app, ":"), []);
+        app.update(Message::Paste(command.into()));
+        key(app, "<enter>")
+    };
+    let ran = |command: &str| [Effect::GiveTerminal(TerminalUser::Shell(command.into()))];
+    assert_eq!(run(&mut app, "make"), ran("make"));
+    assert_eq!(run(&mut app, "jk test"), ran("jk test"));
+    assert_eq!(run(&mut app, " "), [], "nothing to run");
+    assert!(
+        app.command_log
+            .entries
+            .ends_with(&[Entry::Command("jk test".into())])
+    );
+
+    let mut app = app.switched_to("other".into());
+    key(&mut app, ":");
+    let recalled = ["<up>", "<up>", "<up>", "<down>", "<down>"].map(|label| {
+        key(&mut app, label);
+        match app.popups.shown() {
+            Some(Popup::Prompt { input, .. }) => input.text().to_owned(),
+            _ => String::new(),
+        }
+    });
+    assert_eq!(recalled, ["jk test", "make", "make", "jk test", ""]);
+    key(&mut app, "<up>");
+    key(&mut app, "<up>");
+    key(&mut app, "k");
+    assert_eq!(key(&mut app, "<enter>"), ran("makek"));
 }
 
 #[test]
