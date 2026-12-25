@@ -1256,7 +1256,6 @@ impl Shared {
         });
     }
 
-    /// Fetches in the background, then refreshes. Does nothing if the last is still under way.
     /// Brings the branches that `git.autoForwardBranches` says to their upstreams, just fetched.
     fn auto_forward(&self) -> anyhow::Result<()> {
         let git = self.git();
@@ -1270,6 +1269,7 @@ impl Shared {
         })
     }
 
+    /// Fetches in the background, then refreshes. Does nothing if the last is still under way.
     fn fetch_in_background(self: &Arc<Self>) {
         let Some(stopper) = self.background_fetch.start() else {
             return;
