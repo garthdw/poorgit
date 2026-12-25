@@ -2475,6 +2475,7 @@ mod tests {
 
     impl Scratch {
         fn new(init_args: &[&str]) -> Result<Self> {
+            test_support::isolate();
             let scratch = Self {
                 dir: tempfile::tempdir()?,
             };
@@ -3662,13 +3663,9 @@ mod tests {
         Ok(output.stdout.to_str_lossy().into_owned())
     }
 
-    /// Runs `command`, which reads the user's own git config, with the scratch repository
-    /// naming the committer and leaving commits unsigned.
+    /// Runs `command` with the test git config so commits have an author and stay unsigned.
     fn run_as_poorgit(command: &GitCommand) -> Result<()> {
-        let repo = &command.workdir;
-        git(repo, &["config", "user.name", "poorgit"])?;
-        git(repo, &["config", "user.email", "poorgit@example.com"])?;
-        git(repo, &["config", "commit.gpgSign", "false"])?;
+        test_support::isolate();
         command.run()
     }
 
@@ -5267,8 +5264,6 @@ mod tests {
     fn stashes_lists_renames_applies_pops_and_drops() -> Result<()> {
         for init_args in [&[][..], &["--ref-format=reftable"]] {
             let scratch = Scratch::new(init_args)?;
-            scratch.git(&["config", "user.name", "poorgit"])?;
-            scratch.git(&["config", "user.email", "poorgit@example.com"])?;
             scratch.write("a", "one\n")?;
             scratch.commit_all("one")?;
             let repo = Repo::open(scratch.path())?;
@@ -5334,8 +5329,6 @@ mod tests {
             (StashKind::IncludeUntracked, ""),
         ] {
             let scratch = Scratch::new(&[])?;
-            scratch.git(&["config", "user.name", "poorgit"])?;
-            scratch.git(&["config", "user.email", "poorgit@example.com"])?;
             scratch.write("staged", "one\n")?;
             scratch.write("unstaged", "one\n")?;
             scratch.commit_all("one")?;
@@ -5364,8 +5357,6 @@ mod tests {
     /// lines, giving the repository and its state before.
     fn stashed_after(changes: &str, kind: StashKind) -> Result<(Scratch, String, Result<()>)> {
         let scratch = Scratch::new(&[])?;
-        scratch.git(&["config", "user.name", "poorgit"])?;
-        scratch.git(&["config", "user.email", "poorgit@example.com"])?;
         for name in ["a", "b"] {
             scratch.write(name, "1\n2\n3\n4\n5\n6\n7\n8\n9\n")?;
         }
@@ -5549,8 +5540,6 @@ mod tests {
             ),
         ] {
             let scratch = Scratch::new(&[])?;
-            scratch.git(&["config", "user.name", "poorgit"])?;
-            scratch.git(&["config", "user.email", "poorgit@example.com"])?;
             scratch.write("staged", "1\n")?;
             scratch.write("gone", "1\n")?;
             scratch.write(".gitignore", "*.log\n")?;
@@ -5586,8 +5575,6 @@ mod tests {
     fn creates_lists_pushes_and_deletes_tags() -> Result<()> {
         for init_args in [&[][..], &["--ref-format=reftable"]] {
             let (upstream, clone) = cloned_with_a_feature_branch(init_args)?;
-            clone.git(&["config", "user.name", "poorgit"])?;
-            clone.git(&["config", "user.email", "poorgit@example.com"])?;
             clone.git(&["config", "tag.gpgSign", "true"])?;
             let repo = Repo::open(clone.path())?;
             repo.create_tag_command("light", Some("main"), "").run()?;
@@ -5882,8 +5869,6 @@ mod tests {
     #[test]
     fn resets_and_checks_out_marked_in_the_reflog_keeping_changes() -> Result<()> {
         let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
-        clone.git(&["config", "user.name", "poorgit"])?;
-        clone.git(&["config", "user.email", "poorgit@example.com"])?;
         let repo = Repo::open(clone.path())?;
         assert_eq!(repo.operation(), None);
         let commits = repo.commits(&repo.refs()?, 3, &[])?;

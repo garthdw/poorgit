@@ -1,4 +1,13 @@
 # The only git config that tests read.
+[user]
+	name = poorgit
+	email = poorgit@example.com
+[commit]
+	gpgSign = false
+[tag]
+	gpgSign = false
+[gc]
+	auto = 0
 [maintenance]
 	# A process less for each commit.
 	auto = false

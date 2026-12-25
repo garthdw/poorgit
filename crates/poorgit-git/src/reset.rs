@@ -415,17 +415,16 @@ fn repository_within(path: &Path) -> Result<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ISOLATED, git};
+    use crate::test_support::{ISOLATED, git, isolate};
     use pretty_assertions::assert_eq;
 
     /// A repository with `file` and `dir/file` in its first commit, tagged `old`, neither in its
     /// second, and `kept` in both, changed by `script`, a shell script.
     fn repo_after(script: &str) -> Result<(tempfile::TempDir, Repo)> {
+        isolate();
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         git(path, &["init", "-q", "-b", "main"])?;
-        git(path, &["config", "user.name", "poorgit"])?;
-        git(path, &["config", "user.email", "poorgit@example.com"])?;
         std::fs::create_dir(path.join("dir"))?;
         for name in ["file", "dir/file", "kept"] {
             std::fs::write(path.join(name), "old\n")?;

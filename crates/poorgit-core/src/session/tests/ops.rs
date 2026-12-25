@@ -424,7 +424,6 @@ async fn stashes_and_applies_once_what_it_loses_is_accepted() -> Result<()> {
 #[tokio::test]
 async fn creates_and_deletes_tags() -> Result<()> {
     let dir = repo_with_commits(1)?;
-    git(dir.path(), &["config", "tag.gpgSign", "false"])?;
     let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
     let create = TagOp::Create {
@@ -523,9 +522,6 @@ async fn adds_edits_and_removes_remotes() -> Result<()> {
 #[tokio::test]
 async fn commits_and_requests_terminal_when_needed() -> Result<()> {
     let dir = repo_with_file("one\n", "two\n")?;
-    git(dir.path(), &["config", "user.name", "poorgit"])?;
-    git(dir.path(), &["config", "user.email", "poorgit@example.com"])?;
-    git(dir.path(), &["config", "commit.gpgSign", "false"])?;
     git(dir.path(), &["add", "file1"])?;
     let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
