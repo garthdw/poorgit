@@ -13,6 +13,8 @@ use poorgit_hosting::pull_request::{
     Checks, Item, RemarkKind, State, ThreadState, Threads, code_of, items, place_name,
 };
 
+use crate::ChangesOf;
+
 #[derive(Debug, Clone)]
 pub struct PullRequestRow {
     pub id: String,
@@ -133,10 +135,12 @@ pub enum CommentTarget {
     Thread { id: String },
 }
 
-/// The diff asked for last, as far as it has been read.
+/// A diff asked for, as far as it has been read.
 pub(crate) struct Rendering {
     /// The frontend's name for the request, which each update has.
     pub id: u32,
+    /// Whose changes it is of, unless they are uncommitted.
+    pub of: Option<ChangesOf>,
     pub diff: ShownDiff,
 }
 
@@ -208,7 +212,7 @@ pub(crate) fn write_comment(
             (FileLines::of(shown.lines_of(rows)), text)
         }
         CommentTarget::Thread { id } => {
-            let review = review.ok_or("No pull request is open")?;
+            let review = review.ok_or("The pull request isn't open")?;
             review.thread_for_agent(&id, shown, &text)?
         }
     };
@@ -315,7 +319,7 @@ mod tests {
     use poorgit_renderer::Update;
 
     use super::*;
-    use crate::{Answer, BridgeEvent, BridgeState, FilesWanted, answer_event, lock};
+    use crate::{Answer, BridgeEvent, BridgeState, OpenChanges, answer_event, lock};
     use poorgit_core::BranchComparison;
     use poorgit_git::{CommitChanges, LineCounts, MainComparison};
 
@@ -364,7 +368,11 @@ mod tests {
                 done: from > 0,
             });
         }
-        Rendering { id: 1, diff }
+        Rendering {
+            id: 1,
+            of: None,
+            diff,
+        }
     }
 
     fn review_rendering() -> Rendering {
@@ -504,10 +512,30 @@ mod tests {
         Ok(())
     }
 
+    fn pull_request() -> ChangesOf {
+        ChangesOf::PullRequest { id: "PR".into() }
+    }
+
+    fn branch() -> ChangesOf {
+        ChangesOf::Branch {
+            name: "topic".into(),
+        }
+    }
+
+    fn commit(hash: &str) -> ChangesOf {
+        ChangesOf::Commit { hash: hash.into() }
+    }
+
+    fn reviewing() -> OpenChanges {
+        OpenChanges {
+            review: Some(review()),
+            ..OpenChanges::default()
+        }
+    }
+
     fn state_reviewing() -> Mutex<BridgeState> {
         let mut state = BridgeState::new(Forges::none(), true);
-        state.files_wanted = Some(FilesWanted::PullRequest("PR".into()));
-        state.review = Some(review());
+        state.open.insert(pull_request(), reviewing());
         Mutex::new(state)
     }
 
@@ -535,14 +563,14 @@ mod tests {
             paths: Ok(vec!["b.rs".into(), "a.rs".into()]),
         };
         assert!(
-            answer_event(ordered, &state).event.is_none(),
+            answer_event(ordered, &state).events.is_empty(),
             "none are listed yet"
         );
         let loaded = Event::Review(ReviewEvent::ReviewFilesLoaded {
             range: (Some("start".into()), commits.head.clone()),
             files: Ok(vec![file("a.rs"), file("b.rs")]),
         });
-        let Some(BridgeEvent::CommitFilesLoaded { files }) = answer_event(loaded, &state).event
+        let [BridgeEvent::CommitFilesLoaded { files }] = &answer_event(loaded, &state).events[..]
         else {
             return Err("no files".into());
         };
@@ -555,7 +583,7 @@ mod tests {
     #[test]
     fn lists_a_commits_files_by_path_until_their_order_comes() -> Result<(), String> {
         let state = Mutex::new(BridgeState::new(Forges::none(), true));
-        lock(&state).files_wanted = Some(FilesWanted::Commit("b".into()));
+        select(&state, commit("b"));
         let loaded = Event::CommitFilesLoaded {
             id: 0,
             hash: "b".into(),
@@ -565,8 +593,8 @@ mod tests {
                 versions: BTreeMap::new(),
             }),
         };
-        let listed = |answer: &Answer| match &answer.event {
-            Some(BridgeEvent::CommitFilesLoaded { files }) => {
+        let listed = |answer: &Answer| match &answer.events[..] {
+            [BridgeEvent::CommitFilesLoaded { files }] => {
                 let names = files.rows.iter().map(|row| row.name.clone());
                 Ok((names.collect::<Vec<_>>(), files.is_ordered))
             }
@@ -587,35 +615,36 @@ mod tests {
             to: to.into(),
             paths: Ok(vec!["b.rs".into(), "a.rs".into()]),
         };
-        assert!(answer_event(ordered("another"), &state).event.is_none());
+        assert!(answer_event(ordered("another"), &state).events.is_empty());
         let answer = answer_event(ordered("b"), &state);
         assert_eq!(listed(&answer)?, (vec!["b.rs".into(), "a.rs".into()], true));
         Ok(())
     }
 
-    fn select(state: &Mutex<BridgeState>, wanted: FilesWanted) {
-        lock(state).want_files(wanted);
+    fn select(state: &Mutex<BridgeState>, of: ChangesOf) {
+        lock(state).open.entry(of).or_default();
     }
 
     #[test]
     fn diffs_a_branch_or_pull_request_as_a_range() {
         let state = state_reviewing();
-        let source = || lock(&state).source("head".into(), Some("start".into()));
+        let source = |of| lock(&state).source(&of, "head".into(), Some("start".into()));
         let range = |first: &str| Source::CommitRange {
             first: first.into(),
             parent: Some("start".into()),
             last: "head".into(),
         };
-        assert_eq!(source(), range("base"));
-        select(&state, FilesWanted::Branch("topic".into()));
-        assert_eq!(source(), range("start"));
-        select(&state, FilesWanted::Commit("head".into()));
+        assert!(source(branch()).is_err(), "not open yet");
+        select(&state, branch());
+        select(&state, commit("head"));
+        assert_eq!(source(pull_request()), Ok(range("base")));
+        assert_eq!(source(branch()), Ok(range("start")));
         assert_eq!(
-            source(),
-            Source::CommitFile {
+            source(commit("head")),
+            Ok(Source::CommitFile {
                 hash: "head".into(),
                 parent: Some("start".into()),
-            }
+            })
         );
     }
 
@@ -654,12 +683,14 @@ mod tests {
     fn lists_a_branchs_files_after_a_pull_request_of_it_that_had_none_yet() -> Result<(), String> {
         let state = state_reviewing();
         answer_event(fetched(), &state);
-        select(&state, FilesWanted::Branch("topic".into()));
+        select(&state, branch());
         let answer = answer_event(compared(vec![file("a.rs")]), &state);
-        let Some(BridgeEvent::BranchCompared {
-            comparison: Some(comparison),
-            ..
-        }) = answer.event
+        let [
+            BridgeEvent::BranchCompared {
+                comparison: Some(comparison),
+                ..
+            },
+        ] = &answer.events[..]
         else {
             return Err("not compared".into());
         };
@@ -670,7 +701,7 @@ mod tests {
     #[test]
     fn shows_a_commits_line_counts_only_with_its_own_files() -> Result<(), String> {
         let state = Mutex::new(BridgeState::new(Forges::none(), false));
-        select(&state, FilesWanted::Commit("head".into()));
+        select(&state, commit("head"));
         let counts = BTreeMap::from([(
             "a.rs".into(),
             Some(LineCounts {
@@ -685,8 +716,8 @@ mod tests {
             },
             &state,
         );
-        let has_counts = |event| match answer_event(event, &state).event {
-            Some(BridgeEvent::CommitFilesLoaded { files }) => {
+        let has_counts = |event| match &answer_event(event, &state).events[..] {
+            [BridgeEvent::CommitFilesLoaded { files }] => {
                 Ok(files.rows.iter().any(|row| row.line_counts.is_some()))
             }
             _ => Err("no files".to_owned()),
@@ -701,8 +732,7 @@ mod tests {
             }),
         })?);
 
-        select(&state, FilesWanted::PullRequest("PR".into()));
-        lock(&state).review = Some(review());
+        lock(&state).open.insert(pull_request(), reviewing());
         answer_event(fetched(), &state);
         assert!(!has_counts(Event::Review(
             ReviewEvent::ReviewFilesLoaded {
@@ -718,7 +748,10 @@ mod tests {
         let state = state_reviewing();
         answer_event(crate::tests::refreshed("main", Vec::new()), &state);
         let answer = answer_event(
-            Event::Review(ReviewEvent::CommentDeleted(Err("it is gone".into()))),
+            Event::Review(ReviewEvent::CommentDeleted {
+                id: "PR".into(),
+                result: Err("it is gone".into()),
+            }),
             &state,
         );
         assert!(matches!(
@@ -735,10 +768,12 @@ mod tests {
         let state = state_reviewing();
         let shown = review_rendering();
         let request = shown.diff.request.clone();
-        lock(&state).rendering = Some(Rendering {
+        let rendering = Rendering {
             id: 2,
+            of: Some(pull_request()),
             diff: ShownDiff::new(request.clone(), None),
-        });
+        };
+        lock(&state).diffs.insert(0, rendering);
         let rendered = |id| Event::Rendered {
             slot: 0,
             id,
@@ -750,10 +785,54 @@ mod tests {
                 done: true,
             }),
         };
-        assert!(answer_event(rendered(1), &state).event.is_none());
+        assert!(answer_event(rendered(1), &state).events.is_empty());
         assert!(matches!(
-            answer_event(rendered(2), &state).event,
-            Some(BridgeEvent::Rendered { update }) if update.id == 2 && update.rows.len() == 1
+            &answer_event(rendered(2), &state).events[..],
+            [BridgeEvent::Rendered { update }] if update.id == 2 && update.rows.len() == 1
         ));
+    }
+
+    #[test]
+    fn keeps_several_pull_requests_and_diffs_apart() -> Result<(), String> {
+        let state = state_reviewing();
+        let another = ChangesOf::PullRequest {
+            id: "another".into(),
+        };
+        let mut other = review();
+        other.pull_request.id = "another".into();
+        other.pull_request.head = "elsewhere".into();
+        other.commits.head = "elsewhere".into();
+        let other = OpenChanges {
+            review: Some(other),
+            ..OpenChanges::default()
+        };
+        lock(&state).open.insert(another.clone(), other);
+
+        let answer = answer_event(fetched(), &state);
+        assert!(matches!(
+            &answer.events[..],
+            [BridgeEvent::PullRequestReady { id, .. }] if id == "PR"
+        ));
+        for (slot, of) in [(0, pull_request()), (1, another), (2, pull_request())] {
+            let rendering = Rendering {
+                id: slot + 10,
+                of: Some(of),
+                ..review_rendering()
+            };
+            lock(&state).diffs.insert(slot, rendering);
+        }
+        let threads = review().threads.ok_or("no threads")?;
+        let loaded = Event::Review(ReviewEvent::ReviewThreadsLoaded {
+            id: "PR".into(),
+            threads: Ok(threads),
+        });
+        let [BridgeEvent::ThreadsLoaded { rows, .. }] = &answer_event(loaded, &state).events[..]
+        else {
+            return Err("no threads".into());
+        };
+        let diffs: Vec<_> = rows.iter().map(|rows| rows.diff).collect();
+        assert_eq!(diffs, [10, 12]);
+        assert!(rows.iter().all(|rows| rows.rows.len() == 2));
+        Ok(())
     }
 }

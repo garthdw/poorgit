@@ -13,11 +13,12 @@ use anyhow::{Context as _, Result};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Agents, Delivery};
 use poorgit_config as config;
+use poorgit_core::reviews::Commits;
 use poorgit_core::{
     AgentCommand, AgentEvent, BranchFailure, BranchOp, Change, Command, CommitLayout, CommitOp,
-    CountedLines, DiffRange, DiffRequest, DiffSettings, Event, FetchTimes, FetchedCommits, Review,
-    ReviewCommand, ReviewEvent, Session, Settings, ShownDiff, Snapshot, Source, WantedOrder,
-    WorkingTreeFiles, todo_count,
+    CountedDiff, CountedLines, DiffRange, DiffRequest, DiffSettings, Event, FetchTimes,
+    FetchedCommits, FileLineCounts, Review, ReviewCommand, ReviewEvent, Session, Settings,
+    ShownDiff, Snapshot, Source, WantedOrder, WorkingTreeFiles, todo_count,
 };
 use poorgit_filetree::{FileTree, Layout, Options as TreeOptions, StatusFilter};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -40,8 +41,9 @@ use review::{
     project_threads, write_comment,
 };
 
-const DIFF_SLOT: usize = 0;
 const NOT_LOADED: &str = "repository has not loaded yet";
+const NO_DIFF: &str = "No diff is shown";
+const NOT_A_PULL_REQUEST: &str = "The diff shown isn't of a pull request that is open";
 const NO_TERMINAL: &str = "This needs a terminal, which the app doesn't have";
 
 #[derive(Debug, Clone)]
@@ -146,8 +148,17 @@ pub struct CommitFileRow {
     pub is_generated: bool,
 }
 
+/// Whose changes a frontend has open. It can have several, each until `BridgeCommand::CloseChanges`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChangesOf {
+    Commit { hash: String },
+    Branch { name: String },
+    PullRequest { id: String },
+}
+
 #[derive(Debug, Clone)]
 pub struct CommitFileRows {
+    pub of: ChangesOf,
     pub hash: String,
     pub layout: Layout,
     /// Whether they are in the order of a renderer, rather than waiting for it.
@@ -242,6 +253,9 @@ pub struct DiffRow {
 /// How a diff is to be drawn.
 #[derive(Debug, Clone)]
 pub struct DiffView {
+    /// Where the frontend shows it, in place of the diff that was there. One that shows a single
+    /// diff at a time needs one slot.
+    pub slot: u32,
     /// The frontend's name for the diff, which its updates have, to tell them from those of one
     /// asked for before.
     pub id: u32,
@@ -267,6 +281,14 @@ pub struct DiffUpdate {
     pub threads: Vec<ThreadRows>,
 }
 
+/// Where the threads of a pull request are in a diff of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffThreads {
+    /// The diff's id.
+    pub diff: u32,
+    pub rows: Vec<ThreadRows>,
+}
+
 /// What the frontend asks: the core's commands, and the bridge's own for the file trees, which each
 /// frontend keeps for itself.
 #[derive(Debug)]
@@ -287,14 +309,20 @@ pub enum BridgeCommand {
     LoadCommitMessage {
         hash: String,
     },
+    /// Opens the changes of commit `hash`, and loads their files.
     LoadCommitFiles {
         hash: String,
     },
+    /// Counts the lines that each file of a commit that is open adds and deletes.
     LoadCommitLineCounts {
         hash: String,
     },
-    /// Compares local branch `name` with the main branch it came from, whose files
-    /// `DiffCommit` and `DiffCommitFile` then diff, from the merge base to the branch.
+    /// Forgets the files and the review of what was open.
+    CloseChanges {
+        of: ChangesOf,
+    },
+    /// Opens the changes of local branch `name`, comparing it with the main branch it came from.
+    /// `DiffCommit` and `DiffCommitFile` diff them from the merge base to the branch.
     CompareBranch {
         name: String,
     },
@@ -308,24 +336,31 @@ pub enum BridgeCommand {
         staged: bool,
         view: DiffView,
     },
-    /// Diffs every file of commit `hash` against its first parent, `None` for a root commit,
+    /// Diffs every file of the changes open that end at commit `hash`, against `parent`: its first
+    /// parent, `None` for a root commit, or the merge base of a branch or pull request. It is
     /// without `git show`'s header, which the frontend shows itself.
     DiffCommit {
+        of: ChangesOf,
         hash: String,
         parent: Option<String>,
         view: DiffView,
     },
-    /// Diffs the file or directory at `path` of the commit whose files were loaded last.
+    /// Diffs the file or directory at `path` of the changes open, whose files were loaded.
     DiffCommitFile {
+        of: ChangesOf,
         hash: String,
         path: BString,
         view: DiffView,
     },
-    /// Reads the diff being shown through row `rows`, for a frontend scrolled near its end.
+    /// Reads the diff in `slot` through row `rows`, for a frontend scrolled near its end.
     ReadDiff {
+        slot: u32,
         rows: u32,
     },
-    StopDiff,
+    /// Stops reading the diff in `slot`, and forgets it.
+    StopDiff {
+        slot: u32,
+    },
     /// Lays out the files with uncommitted changes. `Layout::Ordered`, here and in
     /// `LayOutCommitFiles`, is only for where `Bridge::can_order_files`.
     LayOutFiles {
@@ -339,6 +374,7 @@ pub enum BridgeCommand {
         path: BString,
     },
     ToggleCommitDirectory {
+        of: ChangesOf,
         path: BString,
     },
     /// Lists the open pull requests, once a refresh has read the remotes.
@@ -347,37 +383,43 @@ pub enum BridgeCommand {
     SetBaseRemote {
         name: String,
     },
-    /// Loads the files, the threads and the viewed marks of a pull request listed, or again of
-    /// the one open. Its files come as a commit's, from the merge base to its head.
+    /// Opens a pull request listed, loading its files, threads and viewed marks, or loads them again
+    /// if it is open. Its files come as a commit's, from the merge base to its head.
     OpenPullRequest {
         id: String,
     },
-    /// Marks the file or directory at `path` of the pull request open.
+    /// Marks the file or directory at `path` of a pull request that is open.
     MarkViewed {
+        pull_request: String,
         path: BString,
         viewed: bool,
     },
-    /// Adds a comment on rows of the diff shown to the pending review of its pull request.
+    /// Adds a comment on rows of the diff in `slot` to the pending review of its pull request.
     CommentInReview {
+        slot: u32,
         first_row: u32,
         last_row: u32,
         body: String,
     },
     ReplyToThread {
+        pull_request: String,
         thread: String,
         body: String,
     },
     DeleteReviewComment {
+        pull_request: String,
         id: String,
     },
     SubmitReview {
+        pull_request: String,
         verdict: Verdict,
         summary: String,
     },
     FindAgents,
-    /// Gives a comment to the agent that `AgentsFound` listed by this id.
+    /// Gives a comment on the diff in `slot` to the agent that `AgentsFound` listed by this id.
     SendToAgent {
         agent: String,
+        slot: u32,
         target: CommentTarget,
         text: String,
     },
@@ -471,16 +513,17 @@ pub enum BridgeEvent {
         pull_request: String,
         threads: Vec<ReviewThread>,
         remarks: Vec<ReviewRemark>,
-        /// Where they are in the diff shown, if it is the pull request's.
-        rows: Vec<ThreadRows>,
+        /// Where they are in the diffs shown of the pull request.
+        rows: Vec<DiffThreads>,
     },
-    /// Whether marks on the viewed files of the pull request open are yet to be made on its hosting
-    /// service, and why the last ones couldn't be.
+    /// Whether marks on the viewed files of a pull request are yet to be made on its hosting service,
+    /// and why the last ones couldn't be.
     ViewedMarksChanged {
+        pull_request: String,
         is_sending: bool,
         failure: Option<String>,
     },
-    /// The pending review was changed or submitted.
+    /// The pending review of a pull request was changed or submitted.
     ReviewChanged {
         failure: Option<String>,
     },
@@ -503,33 +546,31 @@ struct BridgeState {
     /// The latest refresh's, but for its files, which `working_tree` holds.
     snapshot: Option<Snapshot>,
     working_tree: WorkingTreeFiles,
-    /// The latest commit whose files were loaded.
-    commit_files: Option<CommitFiles>,
-    /// The latest commit whose line counts were loaded, which may come before or after its files.
-    commit_line_counts: Option<CommitLineCounts>,
     commit_layout: CommitLayout,
     can_order_files: bool,
-    /// Whose files the frontend asked for last, as commands run at once and can answer out of
-    /// order: an older answer would replace the files that `DiffCommitFile` diffs.
-    files_wanted: Option<FilesWanted>,
-    rendering: Option<Rendering>,
-    counted_lines: CountedLines,
+    /// What the frontend has opened and not closed. Commands run at once and can answer late, so an
+    /// answer for any other is dropped.
+    open: BTreeMap<ChangesOf, OpenChanges>,
+    /// By their slots.
+    diffs: BTreeMap<u32, Rendering>,
     forges: Forges,
     /// The open pull requests listed last, and the remote they go into.
     pull_requests: Vec<Reviewable>,
     pull_requests_remote: String,
-    /// The pull request open, which `files_wanted` is then of.
-    review: Option<Review>,
     agents: Agents,
     /// Who the comment being written is for.
     writing_to: Option<Agent>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FilesWanted {
-    Commit(String),
-    Branch(String),
-    PullRequest(String),
+#[derive(Default)]
+struct OpenChanges {
+    files: Option<CommitFiles>,
+    /// They may be loaded before or after the files.
+    line_counts: Option<CommitLineCounts>,
+    /// Those of the diffs of them.
+    counted_lines: CountedLines,
+    /// Only a pull request has one.
+    review: Option<Review>,
 }
 
 impl BridgeState {
@@ -537,41 +578,29 @@ impl BridgeState {
         Self {
             snapshot: None,
             working_tree: WorkingTreeFiles::new(tree_options()),
-            commit_files: None,
-            commit_line_counts: None,
             commit_layout: CommitLayout::default(),
             can_order_files,
-            files_wanted: None,
-            rendering: None,
-            counted_lines: CountedLines::default(),
+            open: BTreeMap::new(),
+            diffs: BTreeMap::new(),
             forges,
             pull_requests: Vec::new(),
             pull_requests_remote: String::new(),
-            review: None,
             agents: Agents::default(),
             writing_to: None,
         }
     }
 
-    fn want_files(&mut self, wanted: FilesWanted) {
-        if !matches!(wanted, FilesWanted::PullRequest(_)) {
-            self.review = None;
-        }
-        self.files_wanted = Some(wanted);
-    }
-
-    fn open_pull_request(&mut self, id: &str) -> Result<Vec<Command>, String> {
+    fn open_pull_request(&mut self, id: String) -> Result<Vec<Command>, String> {
         let pull_request = self.pull_requests.iter().find(|it| it.id == id);
         let pull_request = pull_request
             .ok_or("The pull request is no longer among the open ones")?
             .clone();
         let remote = self.pull_requests_remote.clone();
-        self.want_files(FilesWanted::PullRequest(id.to_owned()));
-        match self.review.as_mut().filter(|it| it.pull_request.id == id) {
-            Some(review) => review.reopen(pull_request.clone(), remote),
-            None => self.review = Some(Review::new(pull_request.clone(), remote)),
+        let open = self.open.entry(ChangesOf::PullRequest { id }).or_default();
+        if let Some(review) = &mut open.review {
+            review.reopen(pull_request.clone(), remote.clone());
         }
-        let review = self.open_review()?;
+        let review = (open.review).get_or_insert_with(|| Review::new(pull_request.clone(), remote));
         let load = [
             Command::Review(ReviewCommand::FetchReviewCommits {
                 commits: review.commits.clone(),
@@ -582,17 +611,33 @@ impl BridgeState {
         Ok(load.into_iter().chain(review.load_viewed()).collect())
     }
 
-    fn open_review(&mut self) -> Result<&mut Review, String> {
-        self.review
-            .as_mut()
-            .ok_or_else(|| "No pull request is open".into())
+    fn review(&self, id: String) -> Result<&Review, String> {
+        self.open
+            .get(&ChangesOf::PullRequest { id })
+            .and_then(|open| open.review.as_ref())
+            .ok_or_else(|| "The pull request isn't open".into())
     }
 
-    /// Tells of a change to the review, and loads its threads again if it may have changed.
-    fn review_changed(&self, failure: Option<String>, may_have_changed: bool) -> Answer {
+    fn review_mut(&mut self, of: &ChangesOf) -> Option<&mut Review> {
+        self.open.get_mut(of)?.review.as_mut()
+    }
+
+    /// The review of the pull request that `shown` is of.
+    fn review_of(&self, shown: &Rendering) -> Option<&Review> {
+        self.open.get(shown.of.as_ref()?)?.review.as_ref()
+    }
+
+    /// Tells of a change to the review of pull request `id`, and loads its threads again if it may
+    /// have changed.
+    fn review_changed(
+        &self,
+        id: String,
+        failure: Option<String>,
+        may_have_changed: bool,
+    ) -> Answer {
         // The list says how many comments are pending.
-        let commands = match &self.review {
-            Some(review) if may_have_changed => vec![
+        let commands = match self.review(id) {
+            Ok(review) if may_have_changed => vec![
                 Command::Review(ReviewCommand::LoadReviewThreads(Box::new(
                     review.pull_request.clone(),
                 ))),
@@ -600,60 +645,90 @@ impl BridgeState {
             ],
             _ => Vec::new(),
         };
-        Answer {
-            event: Some(BridgeEvent::ReviewChanged { failure }),
-            commands,
-        }
+        Answer::new([BridgeEvent::ReviewChanged { failure }], commands)
     }
 
-    /// The diff from `parent` to `hash` of the commit, branch or pull request whose files are
-    /// shown.
-    fn source(&self, hash: String, parent: Option<String>) -> Source {
-        let first = match &self.files_wanted {
-            Some(FilesWanted::Branch(_)) => parent.clone(),
-            Some(FilesWanted::PullRequest(_)) => self
-                .review
-                .as_ref()
-                .map(|review| review.commits.base.clone()),
-            Some(FilesWanted::Commit(_)) | None => None,
+    fn mark_viewed(&mut self, id: String, path: &BStr, viewed: bool) -> Result<Answer, String> {
+        let of = ChangesOf::PullRequest { id: id.clone() };
+        let open = self.open.get_mut(&of);
+        let open = open.ok_or("The pull request isn't open")?;
+        let node = (open.files.as_ref())
+            .and_then(|files| files.tree.node_at(path))
+            .ok_or("file not found in pull request")?;
+        let review = open.review.as_mut().ok_or("The pull request isn't open")?;
+        let mark = review.mark(node.files(), viewed)?;
+        let sending = BridgeEvent::ViewedMarksChanged {
+            pull_request: id,
+            is_sending: true,
+            failure: None,
         };
-        match first {
+        let files = self.commit_files_loaded(&of);
+        Ok(Answer::new(files.into_iter().chain([sending]), [mark]))
+    }
+
+    /// The diff of the changes of `of`, from `parent` to `hash`.
+    fn source(
+        &self,
+        of: &ChangesOf,
+        hash: String,
+        parent: Option<String>,
+    ) -> Result<Source, String> {
+        let open = self.open.get(of).ok_or("Those changes aren't open")?;
+        let first = match of {
+            ChangesOf::Commit { .. } => None,
+            ChangesOf::Branch { .. } => parent.clone(),
+            ChangesOf::PullRequest { .. } => {
+                (open.review.as_ref()).map(|review| review.commits.base.clone())
+            }
+        };
+        Ok(match first {
             Some(first) => Source::CommitRange {
                 first,
                 parent,
                 last: hash,
             },
             None => Source::CommitFile { hash, parent },
-        }
-    }
-
-    /// What to call the diff between the commits whose files are shown, unless it is one commit's.
-    fn range_name(&self) -> Option<String> {
-        match self.files_wanted.as_ref()? {
-            FilesWanted::Commit(_) => None,
-            FilesWanted::Branch(name) => Some(format!("branch {name}")),
-            FilesWanted::PullRequest(_) => self.review.as_ref().map(Review::name),
-        }
-    }
-
-    fn thread_rows(&self) -> Vec<ThreadRows> {
-        match (&self.review, &self.rendering) {
-            (Some(review), Some(rendering)) => {
-                project_thread_rows(review.thread_rows(&rendering.diff))
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// How many lines the diff shown changes, once they are counted.
-    fn diff_lines_counted(&self) -> Option<BridgeEvent> {
-        let rendering = self.rendering.as_ref()?;
-        let request = &rendering.diff.request;
-        Some(BridgeEvent::DiffLinesCounted {
-            id: rendering.id,
-            counts: self.counted_lines.of(request),
-            whole: self.counted_lines.of_whole(request)?,
         })
+    }
+
+    /// What to call the diff of the changes of `of`, unless it is one commit's.
+    fn range_name(&self, of: &ChangesOf) -> Option<String> {
+        match of {
+            ChangesOf::Commit { .. } => None,
+            ChangesOf::Branch { name } => Some(format!("branch {name}")),
+            ChangesOf::PullRequest { .. } => self.open.get(of)?.review.as_ref().map(Review::name),
+        }
+    }
+
+    fn thread_rows(&self, shown: &Rendering) -> Vec<ThreadRows> {
+        self.review_of(shown)
+            .map(|review| project_thread_rows(review.thread_rows(&shown.diff)))
+            .unwrap_or_default()
+    }
+
+    /// How many lines the diff `shown` changes, once they are counted.
+    fn diff_lines_counted(&self, shown: &Rendering) -> Option<BridgeEvent> {
+        let counted_lines = &self.open.get(shown.of.as_ref()?)?.counted_lines;
+        let request = &shown.diff.request;
+        Some(BridgeEvent::DiffLinesCounted {
+            id: shown.id,
+            counts: counted_lines.of(request),
+            whole: counted_lines.of_whole(request)?,
+        })
+    }
+
+    fn lines_counted(&mut self, diff: &CountedDiff, counts: &FileLineCounts) -> Answer {
+        for open in self.open.values_mut() {
+            open.counted_lines.counted(diff, counts.clone());
+        }
+        let shown = self
+            .diffs
+            .values()
+            .filter(|shown| shown.diff.request.source.range().as_ref() == Some(&diff.range));
+        Answer::new(
+            shown.filter_map(|shown| self.diff_lines_counted(shown)),
+            None,
+        )
     }
 
     fn refreshed(&mut self, mut snapshot: Snapshot) -> Answer {
@@ -673,10 +748,7 @@ impl BridgeState {
             }
         };
         self.snapshot = Some(snapshot);
-        Answer {
-            event: Some(event),
-            commands: order.into_iter().collect(),
-        }
+        Answer::new([event], order)
     }
 
     fn files_changed(&self) -> Option<BridgeEvent> {
@@ -691,39 +763,42 @@ impl BridgeState {
             Ok(changed) => self.files_changed().filter(|_| changed),
             Err(message) => Some(BridgeEvent::RenderNotice { message }),
         };
-        Answer {
-            event,
-            commands: again.into_iter().collect(),
-        }
+        Answer::new(event, again)
     }
 
-    fn commit_files_loaded(&self) -> Option<BridgeEvent> {
-        let files = self.projected_commit_files()?;
+    fn lay_out_files(&mut self, layout: Layout) -> Answer {
+        let order = self.working_tree.lay_out(layout);
+        Answer::new(self.files_changed(), order)
+    }
+
+    fn lay_out_commit_files(&mut self, layout: Layout) -> Answer {
+        self.commit_layout.choose(layout);
+        let mut answer = Answer::default();
+        for of in self.open.keys().cloned().collect::<Vec<_>>() {
+            let open = self.open.get_mut(&of);
+            if let Some(files) = open.and_then(|open| open.files.as_mut()) {
+                files.tree.set_layout(layout);
+            }
+            answer.commands.extend(self.order_commit_files(&of));
+            answer.events.extend(self.commit_files_loaded(&of));
+        }
+        answer
+    }
+
+    fn commit_files_loaded(&self, of: &ChangesOf) -> Option<BridgeEvent> {
+        let files = self.projected_commit_files(of)?;
         Some(BridgeEvent::CommitFilesLoaded { files })
     }
 
-    fn projected_commit_files(&self) -> Option<CommitFileRows> {
-        let commit_files = self.commit_files.as_ref()?;
-        let line_counts = self
-            .commit_line_counts
-            .as_ref()
-            .filter(|counts| counts.of == commit_files.of && counts.hash == commit_files.hash)
-            .map(|line_counts| &line_counts.counts);
-        Some(project_commit_files(
-            commit_files,
-            line_counts,
-            self.review.as_ref(),
-        ))
+    fn projected_commit_files(&self, of: &ChangesOf) -> Option<CommitFileRows> {
+        project_commit_files(of, self.open.get(of)?)
     }
 
-    /// Whether the files shown are already those wanted, from `parent` to `hash`. Setting them again
+    /// Whether the files of `of` are already those from `parent` to `hash`. Setting them again
     /// would expand the directories collapsed.
-    fn shows_files_between(&self, parent: &str, hash: &str) -> bool {
-        self.commit_files.as_ref().is_some_and(|commit_files| {
-            commit_files.of == self.files_wanted
-                && commit_files.hash == hash
-                && commit_files.parent.as_deref() == Some(parent)
-        })
+    fn has_files_between(&self, of: &ChangesOf, parent: &str, hash: &str) -> bool {
+        let files = self.open.get(of).and_then(|open| open.files.as_ref());
+        files.is_some_and(|files| files.hash == hash && files.parent.as_deref() == Some(parent))
     }
 
     fn commit_tree_options(&self) -> TreeOptions {
@@ -732,53 +807,138 @@ impl BridgeState {
     }
 
     /// Gives the command for their order, if they are laid out by one that isn't known.
-    fn set_commit_files(&mut self, hash: String, changes: CommitChanges) -> Option<Command> {
+    fn set_commit_files(
+        &mut self,
+        of: &ChangesOf,
+        hash: String,
+        changes: CommitChanges,
+    ) -> Option<Command> {
         let mut tree = FileTree::new(self.commit_tree_options());
         tree.set_files(changes.files);
-        self.commit_files = Some(CommitFiles {
-            of: self.files_wanted.clone(),
+        self.open.get_mut(of)?.files = Some(CommitFiles {
             hash,
             parent: changes.parent,
             tree,
         });
-        self.order_commit_files()
+        self.order_commit_files(of)
     }
 
-    fn order_commit_files(&mut self) -> Option<Command> {
-        let shown = self.commit_files.as_mut()?;
-        let range = shown.range();
-        match self.commit_layout.want_order(shown.tree.layout(), &range)? {
+    fn order_commit_files(&mut self, of: &ChangesOf) -> Option<Command> {
+        let files = self.open.get_mut(of)?.files.as_mut()?;
+        let range = files.range();
+        match self.commit_layout.want_order(files.tree.layout(), &range)? {
             WantedOrder::Known(paths) => {
-                shown.tree.set_order(paths);
+                files.tree.set_order(paths);
                 None
             }
             WantedOrder::Ask(command) => Some(*command),
         }
     }
 
-    fn files_ordered(
-        &mut self,
-        range: DiffRange,
-        paths: Result<Vec<String>, String>,
-    ) -> Option<BridgeEvent> {
+    fn files_ordered(&mut self, range: DiffRange, paths: Result<Vec<String>, String>) -> Answer {
         let paths = match self.commit_layout.ordered(range.clone(), paths) {
             Ok(paths) => paths,
-            Err(message) => return Some(BridgeEvent::RenderNotice { message }),
+            Err(message) => return BridgeEvent::RenderNotice { message }.into(),
         };
-        let shown = self.commit_files.as_mut();
-        let shown = shown.filter(|shown| shown.range() == range)?;
-        shown.tree.set_order(paths);
-        // A pull request's may not be listed yet, and come in this order once they are.
-        if shown.tree.files().is_empty() {
-            return None;
+        let mut answer = Answer::default();
+        for (of, open) in &mut self.open {
+            let files = open.files.as_mut().filter(|files| files.range() == range);
+            let Some(files) = files else {
+                continue;
+            };
+            files.tree.set_order(paths.clone());
+            // A pull request's may not be listed yet, and come in this order once they are.
+            if !files.tree.files().is_empty() {
+                let files = project_commit_files(of, open);
+                (answer.events).extend(files.map(|files| BridgeEvent::CommitFilesLoaded { files }));
+            }
         }
-        self.commit_files_loaded()
+        answer
+    }
+
+    /// Takes the commits of each pull request open that `fetched` is of, and loads its files.
+    fn review_commits_fetched(
+        &mut self,
+        commits: &Commits,
+        fetched: &Result<FetchedCommits, String>,
+    ) -> Answer {
+        let mut ready = Vec::new();
+        for (of, open) in &mut self.open {
+            if let Some(review) = &mut open.review
+                && review.fetched(commits, fetched)
+            {
+                ready.push((
+                    of.clone(),
+                    review.pull_request.id.clone(),
+                    review.load_files(),
+                ));
+            }
+        }
+        let merge_base = match fetched {
+            Ok(fetched) => &fetched.merge_base,
+            Err(_) if ready.is_empty() => return Answer::default(),
+            Err(error) => {
+                return BridgeEvent::Failed {
+                    message: error.clone(),
+                }
+                .into();
+            }
+        };
+        let mut answer = Answer::default();
+        for (of, id, load) in ready {
+            answer.commands.extend(load);
+            if !self.has_files_between(&of, merge_base, &commits.head) {
+                // Kept for the files, which come without it.
+                let files = CommitChanges {
+                    parent: Some(merge_base.clone()),
+                    files: Vec::new(),
+                    versions: BTreeMap::new(),
+                };
+                let order = self.set_commit_files(&of, commits.head.clone(), files);
+                answer.commands.extend(order);
+            }
+            answer.events.push(BridgeEvent::PullRequestReady {
+                id,
+                head: commits.head.clone(),
+                merge_base: merge_base.clone(),
+            });
+        }
+        answer
+    }
+
+    fn review_files_loaded(
+        &mut self,
+        range: &DiffRange,
+        files: &Result<Vec<File>, String>,
+    ) -> Answer {
+        let mut answer = Answer::default();
+        for (of, open) in &mut self.open {
+            let review = open.review.as_mut();
+            let review = review.filter(|review| review.range().as_ref() == Some(range));
+            let (Some(review), Some(shown)) = (review, &mut open.files) else {
+                continue;
+            };
+            match files {
+                Ok(files) => {
+                    shown.tree.set_files(files.clone());
+                    review.listed = Some(range.clone());
+                    let files = project_commit_files(of, open);
+                    (answer.events)
+                        .extend(files.map(|files| BridgeEvent::CommitFilesLoaded { files }));
+                }
+                Err(error) => {
+                    return BridgeEvent::Failed {
+                        message: error.clone(),
+                    }
+                    .into();
+                }
+            }
+        }
+        answer
     }
 }
 
 struct CommitFiles {
-    /// Whose they are, as a commit, a branch and a pull request can all end at the same commit.
-    of: Option<FilesWanted>,
     hash: String,
     /// What the files' diffs are against: the first parent, or nothing for a root commit.
     parent: Option<String>,
@@ -792,7 +952,6 @@ impl CommitFiles {
 }
 
 struct CommitLineCounts {
-    of: Option<FilesWanted>,
     hash: String,
     counts: BTreeMap<BString, Option<LineCounts>>,
 }
@@ -918,8 +1077,8 @@ impl Bridge {
             let _guard = runtime.enter();
             let answering = Arc::clone(&answering);
             Session::open(repo, settings, FetchTimes::default(), move |event| {
-                let Answer { event, commands } = answer_event(event, &event_state);
-                if let Some(event) = event {
+                let Answer { events, commands } = answer_event(event, &event_state);
+                for event in events {
                     event_listener(event);
                 }
                 if let Some(session) = answering.get().and_then(Weak::upgrade) {
@@ -957,7 +1116,8 @@ impl Bridge {
                     .send(Command::LoadCommitMessage { id: 0, hash });
             }
             BridgeCommand::LoadCommitFiles { hash } => {
-                lock(&self.state).want_files(FilesWanted::Commit(hash.clone()));
+                let of = ChangesOf::Commit { hash: hash.clone() };
+                lock(&self.state).open.entry(of).or_default();
                 self.session.send(Command::LoadCommitFiles {
                     id: 0,
                     hash,
@@ -965,11 +1125,15 @@ impl Bridge {
                 })
             }
             BridgeCommand::CompareBranch { name } => {
-                lock(&self.state).want_files(FilesWanted::Branch(name.clone()));
+                let of = ChangesOf::Branch { name: name.clone() };
+                lock(&self.state).open.entry(of).or_default();
                 self.session.send(Command::CompareBranch(name))
             }
             BridgeCommand::LoadCommitLineCounts { hash } => {
                 self.session.send(Command::LoadCommitLineCounts(hash))
+            }
+            BridgeCommand::CloseChanges { of } => {
+                lock(&self.state).open.remove(&of);
             }
             BridgeCommand::DiffFile { path, staged, view } => self.diff_file(path, staged, view),
             BridgeCommand::DiffFiles { staged, view } => {
@@ -982,30 +1146,64 @@ impl Bridge {
                 let root = BString::from(".");
                 let in_order = lock(&self.state).working_tree.tree.layout() == Layout::Ordered;
                 let paths = Arc::from([root.clone()]);
-                self.render(root, paths, Source::Side(side), in_order, view)
+                self.render(None, root, paths, Source::Side(side), in_order, view)
             }
-            BridgeCommand::DiffCommit { hash, parent, view } => {
+            BridgeCommand::DiffCommit {
+                of,
+                hash,
+                parent,
+                view,
+            } => {
                 let (in_order, source) = {
                     let guard = lock(&self.state);
                     let in_order = guard.commit_tree_options().layout == Layout::Ordered;
-                    (in_order, guard.source(hash, parent))
+                    (in_order, guard.source(&of, hash, parent)?)
                 };
                 // With no paths, that of a range opens with a stat, which the app shows itself.
                 let paths = Arc::from([BString::from(".")]);
-                self.render(BString::default(), paths, source, in_order, view)
+                self.render(Some(of), BString::default(), paths, source, in_order, view)
             }
-            BridgeCommand::DiffCommitFile { hash, path, view } => {
-                self.diff_commit_file(hash, path, view)?
-            }
-            BridgeCommand::ReadDiff { rows } => self.session.send(Command::ReadRender {
-                slot: DIFF_SLOT,
+            BridgeCommand::DiffCommitFile {
+                of,
+                hash,
+                path,
+                view,
+            } => self.diff_commit_file(of, hash, path, view)?,
+            BridgeCommand::ReadDiff { slot, rows } => self.session.send(Command::ReadRender {
+                slot: slot as usize,
                 rows: rows as usize,
             }),
-            BridgeCommand::StopDiff => self.session.send(Command::StopRender(DIFF_SLOT)),
-            BridgeCommand::LayOutFiles { layout } => self.lay_out_files(layout),
-            BridgeCommand::LayOutCommitFiles { layout } => self.lay_out_commit_files(layout),
-            BridgeCommand::ToggleDirectory { path } => self.toggle_directory(path),
-            BridgeCommand::ToggleCommitDirectory { path } => self.toggle_commit_directory(path),
+            BridgeCommand::StopDiff { slot } => {
+                lock(&self.state).diffs.remove(&slot);
+                self.session.send(Command::StopRender(slot as usize));
+            }
+            BridgeCommand::LayOutFiles { layout } => {
+                let answer = lock(&self.state).lay_out_files(layout);
+                self.tell(answer);
+            }
+            BridgeCommand::LayOutCommitFiles { layout } => {
+                let answer = lock(&self.state).lay_out_commit_files(layout);
+                self.tell(answer);
+            }
+            BridgeCommand::ToggleDirectory { path } => {
+                let files = {
+                    let mut guard = lock(&self.state);
+                    guard.working_tree.tree.toggle_collapsed_at(path.as_bstr());
+                    guard.files_changed()
+                };
+                self.tell(Answer::new(files, None));
+            }
+            BridgeCommand::ToggleCommitDirectory { of, path } => {
+                let files = {
+                    let mut guard = lock(&self.state);
+                    let open = guard.open.get_mut(&of);
+                    if let Some(files) = open.and_then(|open| open.files.as_mut()) {
+                        files.tree.toggle_collapsed_at(path.as_bstr());
+                    }
+                    guard.commit_files_loaded(&of)
+                };
+                self.tell(Answer::new(files, None));
+            }
             BridgeCommand::LoadPullRequests => self
                 .session
                 .send(Command::Review(ReviewCommand::LoadReviews)),
@@ -1013,44 +1211,55 @@ impl Bridge {
                 .session
                 .send(Command::Change(Change::SetGithubBaseRemote(name))),
             BridgeCommand::OpenPullRequest { id } => {
-                let commands = lock(&self.state).open_pull_request(&id)?;
-                for command in commands {
-                    self.session.send(command);
-                }
+                let commands = lock(&self.state).open_pull_request(id)?;
+                self.tell(Answer::new(None, commands));
             }
-            BridgeCommand::MarkViewed { path, viewed } => self.mark_viewed(path, viewed)?,
+            BridgeCommand::MarkViewed {
+                pull_request,
+                path,
+                viewed,
+            } => {
+                let answer = lock(&self.state).mark_viewed(pull_request, path.as_bstr(), viewed)?;
+                self.tell(answer);
+            }
             BridgeCommand::CommentInReview {
+                slot,
                 first_row,
                 last_row,
                 body,
             } => {
                 let comment = {
-                    let mut guard = lock(&self.state);
-                    let state = &mut *guard;
-                    let review = state.review.as_ref().ok_or("No pull request is open")?;
-                    let rendering = state.rendering.as_ref().ok_or("No diff is shown")?;
-                    review.comment(
-                        &rendering.diff,
-                        first_row as usize..=last_row as usize,
-                        body,
-                    )?
+                    let guard = lock(&self.state);
+                    let shown = guard.diffs.get(&slot).ok_or(NO_DIFF)?;
+                    let review = guard.review_of(shown).ok_or(NOT_A_PULL_REQUEST)?;
+                    review.comment(&shown.diff, first_row as usize..=last_row as usize, body)?
                 };
                 self.session.send(comment);
             }
-            BridgeCommand::ReplyToThread { thread, body } => {
-                let reply = lock(&self.state).open_review()?.reply(thread, body);
+            BridgeCommand::ReplyToThread {
+                pull_request,
+                thread,
+                body,
+            } => {
+                let reply = lock(&self.state).review(pull_request)?.reply(thread, body);
                 self.session.send(reply);
             }
-            BridgeCommand::DeleteReviewComment { id } => {
-                let pull_request = lock(&self.state).open_review()?.pull_request.clone();
+            BridgeCommand::DeleteReviewComment { pull_request, id } => {
+                let pull_request = lock(&self.state).review(pull_request)?.pull_request.clone();
                 self.session
                     .send(Command::Review(ReviewCommand::DeleteComment {
                         pull_request: Box::new(pull_request),
                         id,
                     }));
             }
-            BridgeCommand::SubmitReview { verdict, summary } => {
-                let submit = lock(&self.state).open_review()?.submit(verdict, summary);
+            BridgeCommand::SubmitReview {
+                pull_request,
+                verdict,
+                summary,
+            } => {
+                let submit = lock(&self.state)
+                    .review(pull_request)?
+                    .submit(verdict, summary);
                 self.session.send(submit);
             }
             BridgeCommand::FindAgents => {
@@ -1058,10 +1267,11 @@ impl Bridge {
             }
             BridgeCommand::SendToAgent {
                 agent,
+                slot,
                 target,
                 text,
             } => {
-                let write = self.write_to_agent(&agent, target, text);
+                let write = self.write_to_agent(&agent, slot, target, text);
                 match write {
                     Ok(write) => self.session.send(write),
                     Err(failure) => (self.listener)(BridgeEvent::SentToAgent {
@@ -1078,6 +1288,7 @@ impl Bridge {
     fn write_to_agent(
         &self,
         agent: &str,
+        slot: u32,
         target: CommentTarget,
         text: String,
     ) -> Result<Command, String> {
@@ -1088,41 +1299,25 @@ impl Bridge {
         }
         let agent = state.agents.iter().find(|it| agent_id(it) == agent);
         let agent = agent.ok_or("The agent is no longer running")?.clone();
-        let rendering = state.rendering.as_ref().ok_or("No diff is shown")?;
+        let shown = state.diffs.get(&slot).ok_or(NO_DIFF)?;
         let write = write_comment(
             target,
             text,
-            &rendering.diff,
-            state.review.as_ref(),
+            &shown.diff,
+            state.review_of(shown),
             state.working_tree.tree.files(),
         )?;
         state.writing_to = Some(agent);
         Ok(write)
     }
 
-    fn mark_viewed(&self, path: BString, viewed: bool) -> Result<(), String> {
-        let (mark, files) = {
-            let mut guard = lock(&self.state);
-            let state = &mut *guard;
-            let commit_files = state.commit_files.as_ref();
-            let node = commit_files
-                .and_then(|commit_files| commit_files.tree.node_at(path.as_bstr()))
-                .ok_or("file not found in pull request")?;
-            let review = state.review.as_mut().ok_or("No pull request is open")?;
-            (
-                review.mark(node.files(), viewed)?,
-                state.commit_files_loaded(),
-            )
-        };
-        if let Some(files) = files {
-            (self.listener)(files);
+    fn tell(&self, answer: Answer) {
+        for event in answer.events {
+            (self.listener)(event);
         }
-        (self.listener)(BridgeEvent::ViewedMarksChanged {
-            is_sending: true,
-            failure: None,
-        });
-        self.session.send(mark);
-        Ok(())
+        for command in answer.commands {
+            self.session.send(command);
+        }
     }
 
     fn toggle_staged(&self, target: BString) -> Result<(), String> {
@@ -1141,95 +1336,40 @@ impl Bridge {
         Ok(())
     }
 
-    fn lay_out_files(&self, layout: Layout) {
-        let (event, command) = {
-            let mut guard = lock(&self.state);
-            let command = guard.working_tree.lay_out(layout);
-            (guard.files_changed(), command)
-        };
-        if let Some(event) = event {
-            (self.listener)(event);
-        }
-        if let Some(command) = command {
-            self.session.send(command);
-        }
-    }
-
-    fn lay_out_commit_files(&self, layout: Layout) {
-        let (event, command) = {
-            let mut guard = lock(&self.state);
-            guard.commit_layout.choose(layout);
-            if let Some(shown) = &mut guard.commit_files {
-                shown.tree.set_layout(layout);
-            }
-            let command = guard.order_commit_files();
-            (guard.commit_files_loaded(), command)
-        };
-        if let Some(event) = event {
-            (self.listener)(event);
-        }
-        if let Some(command) = command {
-            self.session.send(command);
-        }
-    }
-
-    fn toggle_directory(&self, path: BString) {
-        let event = {
-            let mut guard = lock(&self.state);
-            guard.working_tree.tree.toggle_collapsed_at(path.as_bstr());
-            guard.files_changed()
-        };
-        if let Some(event) = event {
-            (self.listener)(event);
-        }
-    }
-
-    fn toggle_commit_directory(&self, path: BString) {
-        let event = {
-            let mut guard = lock(&self.state);
-            if let Some(commit_files) = &mut guard.commit_files {
-                commit_files.tree.toggle_collapsed_at(path.as_bstr());
-            }
-            guard.commit_files_loaded()
-        };
-        if let Some(event) = event {
-            (self.listener)(event);
-        }
-    }
-
     fn diff_file(&self, target: BString, staged: bool, view: DiffView) {
         let diff = working_tree_diff(&lock(&self.state).working_tree.tree, target.as_bstr());
         // The frontend is about to hear that one that isn't there has gone.
         if let Some((paths, unstaged)) = diff {
             let side = if staged { DiffSide::Staged } else { unstaged };
-            self.render(target, paths, Source::Side(side), false, view);
+            self.render(None, target, paths, Source::Side(side), false, view);
         }
     }
 
     fn diff_commit_file(
         &self,
+        of: ChangesOf,
         hash: String,
         target: BString,
         view: DiffView,
     ) -> Result<(), String> {
         let (source, paths) = {
             let guard = lock(&self.state);
-            let commit_files = guard
-                .commit_files
-                .as_ref()
-                .filter(|commit_files| commit_files.hash == hash)
+            let files = guard.open.get(&of).and_then(|open| open.files.as_ref());
+            let files = files
+                .filter(|files| files.hash == hash)
                 .ok_or("commit files have not loaded yet")?;
-            let node = commit_files.tree.node_at(target.as_bstr());
+            let node = files.tree.node_at(target.as_bstr());
             let node = node.ok_or("file not found in commit")?;
-            let paths: Arc<[BString]> = commit_files.tree.diff_paths(node).into();
-            (guard.source(hash, commit_files.parent.clone()), paths)
+            let paths: Arc<[BString]> = files.tree.diff_paths(node).into();
+            (guard.source(&of, hash, files.parent.clone())?, paths)
         };
-        self.render(target, paths, source, false, view);
+        self.render(Some(of), target, paths, source, false, view);
         Ok(())
     }
 
     fn render(
         &self,
+        of: Option<ChangesOf>,
         path: BString,
         paths: Arc<[BString]>,
         source: Source,
@@ -1252,24 +1392,24 @@ impl Bridge {
                     poorgit_core::GeneratedFiles::Hide { hint }
                 }),
         };
-        let (event, count) = {
+        let answer = {
             let mut guard = lock(&self.state);
-            let range_name = guard.range_name();
-            guard.rendering = Some(Rendering {
+            let state = &mut *guard;
+            let open = of.as_ref().and_then(|of| state.open.get_mut(of));
+            let count = open.and_then(|open| open.counted_lines.want(&request));
+            let name = of.as_ref().and_then(|of| state.range_name(of));
+            let rendering = Rendering {
                 id: view.id,
-                diff: ShownDiff::new(request.clone(), range_name),
-            });
-            let count = guard.counted_lines.want(&request);
-            (guard.diff_lines_counted(), count)
+                of,
+                diff: ShownDiff::new(request.clone(), name),
+            };
+            let counted = state.diff_lines_counted(&rendering);
+            state.diffs.insert(view.slot, rendering);
+            Answer::new(counted, count)
         };
-        if let Some(event) = event {
-            (self.listener)(event);
-        }
-        if let Some(count) = count {
-            self.session.send(count);
-        }
+        self.tell(answer);
         self.session.send(Command::Render {
-            slot: DIFF_SLOT,
+            slot: view.slot as usize,
             id: view.id,
             request,
             rows_wanted: view.rows_wanted as usize,
@@ -1277,28 +1417,34 @@ impl Bridge {
     }
 }
 
-/// What an event of the session's leads to.
+/// What an event of the session's, or a command, leads to.
 #[derive(Default)]
 struct Answer {
-    event: Option<BridgeEvent>,
+    events: Vec<BridgeEvent>,
     commands: Vec<Command>,
+}
+
+impl Answer {
+    fn new(
+        events: impl IntoIterator<Item = BridgeEvent>,
+        commands: impl IntoIterator<Item = Command>,
+    ) -> Self {
+        Self {
+            events: events.into_iter().collect(),
+            commands: commands.into_iter().collect(),
+        }
+    }
 }
 
 impl From<BridgeEvent> for Answer {
     fn from(event: BridgeEvent) -> Self {
-        Self {
-            event: Some(event),
-            commands: Vec::new(),
-        }
+        Self::new([event], None)
     }
 }
 
 impl From<Command> for Answer {
     fn from(command: Command) -> Self {
-        Self {
-            event: None,
-            commands: vec![command],
-        }
+        Self::new(None, [command])
     }
 }
 
@@ -1348,136 +1494,92 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         },
         Event::GithubBaseRemoteSet(Ok(())) => Command::Review(ReviewCommand::LoadReviews).into(),
         Event::Review(ReviewEvent::ReviewCommitsFetched { commits, fetched }) => {
-            let Some(review) = &mut guard.review else {
-                return Answer::default();
-            };
-            if !review.fetched(&commits, &fetched) {
-                return Answer::default();
-            }
-            match fetched {
-                Ok(FetchedCommits { merge_base, .. }) => {
-                    let id = review.pull_request.id.clone();
-                    let load = review.load_files();
-                    // Kept for the files, which come without it.
-                    let files = CommitChanges {
-                        parent: Some(merge_base.clone()),
-                        files: Vec::new(),
-                        versions: BTreeMap::new(),
-                    };
-                    let order = if guard.shows_files_between(&merge_base, &commits.head) {
-                        None
-                    } else {
-                        guard.set_commit_files(commits.head.clone(), files)
-                    };
-                    Answer {
-                        event: Some(BridgeEvent::PullRequestReady {
-                            id,
-                            head: commits.head,
-                            merge_base,
-                        }),
-                        commands: [load, order].into_iter().flatten().collect(),
-                    }
-                }
-                Err(error) => failed(error),
-            }
+            guard.review_commits_fetched(&commits, &fetched)
         }
         Event::Review(ReviewEvent::ReviewFilesLoaded { range, files }) => {
-            let state = &mut *guard;
-            let review = (state.review.as_mut()).filter(|it| it.range().as_ref() == Some(&range));
-            let (Some(review), Some(commit_files)) = (review, &mut state.commit_files) else {
-                return Answer::default();
-            };
-            match files {
-                Ok(files) => {
-                    commit_files.tree.set_files(files);
-                    review.listed = Some(range);
-                    Answer {
-                        event: guard.commit_files_loaded(),
-                        ..Answer::default()
-                    }
-                }
-                Err(error) => failed(error),
-            }
+            guard.review_files_loaded(&range, &files)
         }
         Event::CommitFilesLoaded {
             hash,
             result: Ok(changes),
             ..
         } => {
-            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
-                return Answer::default();
-            }
-            let order = guard.set_commit_files(hash, changes);
-            Answer {
-                event: guard.commit_files_loaded(),
-                commands: order.into_iter().collect(),
-            }
+            let of = ChangesOf::Commit { hash: hash.clone() };
+            let order = guard.set_commit_files(&of, hash, changes);
+            Answer::new(guard.commit_files_loaded(&of), order)
         }
         Event::BranchCompared {
             branch,
             result: Ok(compared),
         } => {
-            if guard.files_wanted != Some(FilesWanted::Branch(branch.clone())) {
+            let of = ChangesOf::Branch {
+                name: branch.clone(),
+            };
+            let Some(open) = guard.open.get_mut(&of) else {
                 return Answer::default();
-            }
+            };
             let Some(compared) = compared else {
-                guard.commit_files = None;
+                open.files = None;
                 return Answer::from(BridgeEvent::BranchCompared {
                     branch,
                     comparison: None,
                 });
             };
             let comparison = compared.comparison;
-            // A refresh compares again, and keeps the directories collapsed unless an end moved.
-            let is_shown = guard.shows_files_between(&comparison.merge_base, &comparison.tip);
-            let order = if is_shown {
-                None
-            } else {
-                guard.set_commit_files(comparison.tip.clone(), compared.changes)
-            };
-            guard.commit_line_counts = Some(CommitLineCounts {
-                of: guard.files_wanted.clone(),
+            open.line_counts = Some(CommitLineCounts {
                 hash: comparison.tip.clone(),
                 counts: compared.line_counts,
             });
-            let event = guard
-                .projected_commit_files()
-                .map(|files| BridgeEvent::BranchCompared {
-                    branch,
-                    comparison: Some(ComparisonRows {
-                        main: short_ref_name(&comparison.main).to_owned(),
-                        merge_base: comparison.merge_base,
-                        tip: comparison.tip,
-                        ahead: comparison.ahead as u32,
-                        behind: comparison.behind as u32,
-                        files,
-                    }),
-                });
-            Answer {
-                event,
-                commands: order.into_iter().collect(),
-            }
+            // A refresh compares again, and keeps the directories collapsed unless an end moved.
+            let order = if guard.has_files_between(&of, &comparison.merge_base, &comparison.tip) {
+                None
+            } else {
+                guard.set_commit_files(&of, comparison.tip.clone(), compared.changes)
+            };
+            let event =
+                guard
+                    .projected_commit_files(&of)
+                    .map(|files| BridgeEvent::BranchCompared {
+                        branch,
+                        comparison: Some(ComparisonRows {
+                            main: short_ref_name(&comparison.main).to_owned(),
+                            merge_base: comparison.merge_base,
+                            tip: comparison.tip,
+                            ahead: comparison.ahead as u32,
+                            behind: comparison.behind as u32,
+                            files,
+                        }),
+                    });
+            Answer::new(event, order)
         }
-        Event::FilesOrdered { from, to, paths } => Answer {
-            event: guard.files_ordered((from, to), paths),
-            commands: Vec::new(),
-        },
+        Event::FilesOrdered { from, to, paths } => guard.files_ordered((from, to), paths),
+        Event::LinesCounted {
+            diff,
+            result: Ok(counts),
+        } => guard.lines_counted(&diff, &counts),
         Event::UncommittedFilesOrdered(paths) => guard.tree_ordered(paths),
         Event::Review(ReviewEvent::ReviewThreadsLoaded { id, threads }) => {
-            let state = &mut *guard;
-            let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
-            let Some(review) = review else {
+            let of = ChangesOf::PullRequest { id: id.clone() };
+            let Some(review) = guard.review_mut(&of) else {
                 return Answer::default();
             };
             match threads {
                 Ok(loaded) => {
                     let (threads, remarks) = project_threads(&loaded);
                     review.threads = Some(loaded);
+                    let shown = guard.diffs.values();
+                    let shown = shown.filter(|shown| shown.of.as_ref() == Some(&of));
+                    let rows = shown
+                        .map(|shown| DiffThreads {
+                            diff: shown.id,
+                            rows: guard.thread_rows(shown),
+                        })
+                        .collect();
                     BridgeEvent::ThreadsLoaded {
                         pull_request: id,
                         threads,
                         remarks,
-                        rows: guard.thread_rows(),
+                        rows,
                     }
                     .into()
                 }
@@ -1485,51 +1587,41 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             }
         }
         Event::Review(ReviewEvent::ViewedFilesLoaded { id, viewed }) => {
-            let state = &mut *guard;
-            let review = state.review.as_mut().filter(|it| it.pull_request.id == id);
-            let Some(review) = review else {
+            let of = ChangesOf::PullRequest { id };
+            let Some(review) = guard.review_mut(&of) else {
                 return Answer::default();
             };
             let (viewed, error) = match viewed {
                 Ok(viewed) => (Some(viewed), None),
                 Err(error) => (None, Some(error)),
             };
-            let commands = review.viewed_loaded(viewed).into_iter().collect();
-            match error {
-                None => {
-                    let is_listed = guard
-                        .commit_files
-                        .as_ref()
-                        .is_some_and(|it| !it.tree.files().is_empty());
-                    Answer {
-                        event: is_listed.then(|| guard.commit_files_loaded()).flatten(),
-                        commands,
-                    }
-                }
-                Some(message) => Answer {
-                    event: Some(BridgeEvent::Failed { message }),
-                    commands,
-                },
-            }
+            let again = review.viewed_loaded(viewed);
+            let event = match error {
+                None => guard
+                    .projected_commit_files(&of)
+                    .filter(|files| files.file_count > 0)
+                    .map(|files| BridgeEvent::CommitFilesLoaded { files }),
+                Some(message) => Some(BridgeEvent::Failed { message }),
+            };
+            Answer::new(event, again)
         }
         Event::Review(ReviewEvent::MarkedViewed { id, marks, result }) => {
-            let review = guard.review.as_mut().filter(|it| it.pull_request.id == id);
-            let reload = review.and_then(|review| review.marked(marks, result.is_ok()));
-            Answer {
-                event: Some(BridgeEvent::ViewedMarksChanged {
-                    is_sending: guard.review.as_ref().is_some_and(Review::is_marking),
-                    failure: result.err(),
-                }),
-                commands: reload.into_iter().collect(),
-            }
+            let mut review = guard.review_mut(&ChangesOf::PullRequest { id: id.clone() });
+            let reload = (review.as_mut()).and_then(|review| review.marked(marks, result.is_ok()));
+            let marked = BridgeEvent::ViewedMarksChanged {
+                pull_request: id,
+                is_sending: review.is_some_and(|review| review.is_marking()),
+                failure: result.err(),
+            };
+            Answer::new([marked], reload)
         }
         // It may be gone already, or submitted.
-        Event::Review(ReviewEvent::CommentDeleted(result)) => {
-            guard.review_changed(result.err(), true)
+        Event::Review(ReviewEvent::CommentDeleted { id, result }) => {
+            guard.review_changed(id, result.err(), true)
         }
-        Event::Review(ReviewEvent::Reviewed { result, .. }) => {
+        Event::Review(ReviewEvent::Reviewed { request, result }) => {
             let has_changed = result.is_ok();
-            guard.review_changed(result.err(), has_changed)
+            guard.review_changed(request.pull_request.id, result.err(), has_changed)
         }
         Event::Agent(AgentEvent::AgentsFound(found)) => {
             let agents = project_agents(&found);
@@ -1560,10 +1652,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::Refreshed(Ok(snapshot)) => guard.refreshed(*snapshot),
         event => {
             drop(guard);
-            Answer {
-                event: convert_event(event, state),
-                commands: Vec::new(),
-            }
+            Answer::new(convert_event(event, state), None)
         }
     }
 }
@@ -1608,28 +1697,21 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<BridgeEvent
             op,
             failure: result.err(),
         }),
-        Event::Rendered { id, update, .. } => {
+        Event::Rendered {
+            slot, id, update, ..
+        } => {
             let mut guard = lock(state);
-            let rendering = guard.rendering.as_mut();
-            let rendering = rendering.filter(|rendering| rendering.id == id)?;
+            let slot = u32::try_from(slot).ok()?;
+            let shown = guard.diffs.get_mut(&slot).filter(|shown| shown.id == id)?;
             let update = match update {
                 Ok(update) => update,
                 Err(message) => return Some(BridgeEvent::Failed { message }),
             };
-            let from = rendering.diff.update(&update);
-            let threads = guard.thread_rows();
-            let rendering = guard.rendering.as_ref()?;
+            let from = shown.diff.update(&update);
+            let shown = guard.diffs.get(&slot)?;
             Some(BridgeEvent::Rendered {
-                update: convert_update(rendering, from, update.done, threads),
+                update: convert_update(shown, from, update.done, guard.thread_rows(shown)),
             })
-        }
-        Event::LinesCounted {
-            diff,
-            result: Ok(counts),
-        } => {
-            let mut guard = lock(state);
-            guard.counted_lines.counted(&diff, counts);
-            guard.diff_lines_counted()
         }
         Event::Cancelled(cancelled) => Some(BridgeEvent::Cancelled {
             message: cancelled.message()?,
@@ -1648,23 +1730,9 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<BridgeEvent
             result: Ok(counts),
         } => {
             let mut guard = lock(state);
-            if guard.files_wanted != Some(FilesWanted::Commit(hash.clone())) {
-                return None;
-            }
-            let shown = guard
-                .commit_files
-                .as_ref()
-                .is_some_and(|commit_files| commit_files.hash == hash);
-            guard.commit_line_counts = Some(CommitLineCounts {
-                of: guard.files_wanted.clone(),
-                hash,
-                counts,
-            });
-            if shown {
-                guard.commit_files_loaded()
-            } else {
-                None
-            }
+            let of = ChangesOf::Commit { hash: hash.clone() };
+            guard.open.get_mut(&of)?.line_counts = Some(CommitLineCounts { hash, counts });
+            guard.commit_files_loaded(&of)
         }
         Event::Refreshed(Err(error))
         | Event::Staged(Err(error))
@@ -1895,11 +1963,12 @@ fn project_files(tree: &FileTree) -> FileRows {
     }
 }
 
-fn project_commit_files(
-    commit_files: &CommitFiles,
-    line_counts: Option<&BTreeMap<BString, Option<LineCounts>>>,
-    review: Option<&Review>,
-) -> CommitFileRows {
+fn project_commit_files(of: &ChangesOf, open: &OpenChanges) -> Option<CommitFileRows> {
+    let commit_files = open.files.as_ref()?;
+    let line_counts = (open.line_counts.as_ref())
+        .filter(|line_counts| line_counts.hash == commit_files.hash)
+        .map(|line_counts| &line_counts.counts);
+    let review = open.review.as_ref();
     let tree = &commit_files.tree;
     let rows = tree
         .rows()
@@ -1929,7 +1998,8 @@ fn project_commit_files(
             }
         })
         .collect();
-    CommitFileRows {
+    Some(CommitFileRows {
+        of: of.clone(),
         hash: commit_files.hash.clone(),
         layout: tree.layout(),
         is_ordered: tree.is_ordered(),
@@ -1939,7 +2009,7 @@ fn project_commit_files(
             .map(|file| file.path.to_str_lossy().into_owned())
             .collect(),
         rows,
-    }
+    })
 }
 
 fn convert_update(
@@ -2023,6 +2093,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
 
@@ -2160,8 +2231,10 @@ mod tests {
             ..config::DiffRenderer::default()
         }];
         let (session, events) = open_with(config, dir.path(), None)?;
+        session.send(BridgeCommand::LoadCommitFiles { hash: hash.clone() });
         let diffed = |id, command: fn(DiffView, String) -> BridgeCommand| {
             let view = DiffView {
+                slot: 0,
                 id,
                 renderer: None,
                 columns: 80,
@@ -2174,7 +2247,8 @@ mod tests {
             let names = rows.iter().filter_map(|row| row.strip_prefix("+++ b/"));
             anyhow::Ok(names.map(str::to_owned).collect::<Vec<_>>())
         };
-        let of_commit = |view, hash| BridgeCommand::DiffCommit {
+        let of_commit = |view, hash: String| BridgeCommand::DiffCommit {
+            of: ChangesOf::Commit { hash: hash.clone() },
             hash,
             parent: None,
             view,
@@ -2232,9 +2306,11 @@ mod tests {
 
         let diffed = |id, hides_generated| {
             session.send(BridgeCommand::DiffCommit {
+                of: ChangesOf::Commit { hash: hash.clone() },
                 hash: hash.clone(),
                 parent: None,
                 view: DiffView {
+                    slot: 0,
                     id,
                     renderer: None,
                     columns: 80,
@@ -2309,30 +2385,48 @@ mod tests {
     fn answers_a_review_it_refuses_as_one_that_failed() -> Result<()> {
         let dir = repository()?;
         let (session, events) = open(dir.path())?;
-        for command in [
-            BridgeCommand::CommentInReview {
-                first_row: 0,
-                last_row: 0,
-                body: "Why?".into(),
-            },
-            BridgeCommand::ReplyToThread {
-                thread: "thread".into(),
-                body: "Because".into(),
-            },
-            BridgeCommand::DeleteReviewComment {
-                id: "comment".into(),
-            },
-            BridgeCommand::SubmitReview {
-                verdict: Verdict::Comment,
-                summary: String::new(),
-            },
+        let not_open = "The pull request isn't open";
+        let pull_request = || "PR".to_owned();
+        for (command, refusal) in [
+            (
+                BridgeCommand::CommentInReview {
+                    slot: 0,
+                    first_row: 0,
+                    last_row: 0,
+                    body: "Why?".into(),
+                },
+                NO_DIFF,
+            ),
+            (
+                BridgeCommand::ReplyToThread {
+                    pull_request: pull_request(),
+                    thread: "thread".into(),
+                    body: "Because".into(),
+                },
+                not_open,
+            ),
+            (
+                BridgeCommand::DeleteReviewComment {
+                    pull_request: pull_request(),
+                    id: "comment".into(),
+                },
+                not_open,
+            ),
+            (
+                BridgeCommand::SubmitReview {
+                    pull_request: pull_request(),
+                    verdict: Verdict::Comment,
+                    summary: String::new(),
+                },
+                not_open,
+            ),
         ] {
             session.send(command);
             let failure = wait_for(&events, |event| match event {
                 BridgeEvent::ReviewChanged { failure } => Some(failure),
                 _ => None,
             })?;
-            assert_eq!(failure.as_deref(), Some("No pull request is open"));
+            assert_eq!(failure.as_deref(), Some(refusal));
         }
         Ok(())
     }
@@ -2345,6 +2439,7 @@ mod tests {
         session.send(BridgeCommand::DiffFiles {
             staged: false,
             view: DiffView {
+                slot: 0,
                 id: 1,
                 renderer: None,
                 columns: 80,
@@ -2405,6 +2500,7 @@ mod tests {
                 path: path.into(),
                 staged: false,
                 view: DiffView {
+                    slot: 0,
                     id,
                     renderer: None,
                     columns: 80,
@@ -2466,7 +2562,10 @@ mod tests {
             }),
         };
         let answer = answer_event(asked, &state());
-        assert!(matches!(answer.event, Some(BridgeEvent::BranchDone { .. })));
+        assert!(matches!(
+            answer.events[..],
+            [BridgeEvent::BranchDone { .. }]
+        ));
         assert!(matches!(
             answer.commands[..],
             [Command::Answer {
@@ -2502,8 +2601,8 @@ mod tests {
     fn sends_a_snapshot_only_when_what_it_shows_changed() {
         let state = state();
         let sent = |event| {
-            let event = answer_event(event, &state).event;
-            matches!(event, Some(BridgeEvent::Refreshed { .. }))
+            let events = answer_event(event, &state).events;
+            matches!(events[..], [BridgeEvent::Refreshed { .. }])
         };
         assert!(sent(refreshed("main", vec![file(b" M", "a")])));
         assert!(!sent(refreshed("main", vec![file(b" M", "a")])));
@@ -2523,7 +2622,8 @@ mod tests {
             [Command::OrderUncommittedFiles]
         ));
         let ordered = Event::UncommittedFilesOrdered(Ok(vec!["b".into(), "a".into()]));
-        let Some(BridgeEvent::FilesChanged { files }) = answer_event(ordered, &state).event else {
+        let [BridgeEvent::FilesChanged { files }] = &answer_event(ordered, &state).events[..]
+        else {
             return Err("no files".into());
         };
         let names: Vec<_> = files.rows.iter().map(|row| row.name.as_str()).collect();
@@ -2542,26 +2642,129 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_files_asked_for_last_when_an_earlier_ask_answers_after_it() {
+    fn drops_the_files_of_a_commit_that_was_closed_as_they_loaded() {
         let state = state();
-        let loaded = |hash: &str, path: &str| Event::CommitFilesLoaded {
-            id: 0,
-            hash: hash.into(),
-            result: Ok(CommitChanges {
-                parent: None,
-                files: vec![file(b"M ", path)],
-                versions: BTreeMap::new(),
-            }),
+        let of = |hash: &str| ChangesOf::Commit { hash: hash.into() };
+        let loaded = |hash: &str| {
+            let event = Event::CommitFilesLoaded {
+                id: 0,
+                hash: hash.into(),
+                result: Ok(CommitChanges {
+                    parent: None,
+                    files: vec![file(b"M ", "a")],
+                    versions: BTreeMap::new(),
+                }),
+            };
+            let events = answer_event(event, &state).events;
+            events.into_iter().find_map(|event| match event {
+                BridgeEvent::CommitFilesLoaded { files } => Some(files.of),
+                _ => None,
+            })
         };
-        lock(&state).files_wanted = Some(FilesWanted::Commit("second".into()));
-        assert!(answer_event(loaded("second", "b"), &state).event.is_some());
-        assert!(answer_event(loaded("first", "a"), &state).event.is_none());
-        let guard = lock(&state);
-        let commit_files = guard.commit_files.as_ref();
-        assert_eq!(
-            commit_files.map(|files| files.hash.as_str()),
-            Some("second")
+        for hash in ["first", "second"] {
+            lock(&state).open.entry(of(hash)).or_default();
+        }
+        assert_eq!(loaded("first"), Some(of("first")));
+        lock(&state).open.remove(&of("first"));
+        assert_eq!(loaded("first"), None);
+        assert_eq!(loaded("second"), Some(of("second")));
+    }
+
+    #[test]
+    fn reads_several_diffs_at_once_until_each_is_stopped() -> Result<()> {
+        let dir = repository()?;
+        for name in ["a", "b"] {
+            std::fs::write(dir.path().join(name), format!("{name}\n"))?;
+        }
+        let (session, events) = open(dir.path())?;
+        session.send(BridgeCommand::Refresh);
+        wait_for(&events, |event| {
+            matches!(event, BridgeEvent::Refreshed { .. }).then_some(())
+        })?;
+        for (slot, path) in [(0, "a"), (1, "b")] {
+            session.send(BridgeCommand::DiffFile {
+                path: path.into(),
+                staged: false,
+                view: DiffView {
+                    slot,
+                    id: slot + 10,
+                    renderer: None,
+                    columns: 80,
+                    rows: 40,
+                    rows_wanted: 400,
+                    hides_generated: None,
+                },
+            });
+        }
+        let mut done = BTreeSet::new();
+        while done.len() < 2 {
+            done.insert(wait_for(&events, |event| match event {
+                BridgeEvent::Rendered { update } => update.done.then_some(update.id),
+                _ => None,
+            })?);
+        }
+        let text = |slot| -> Option<String> {
+            let guard = lock(&session.state);
+            let rows = guard.diffs.get(&slot)?.diff.rows();
+            Some(rows.iter().map(|row| row.text.as_str()).collect())
+        };
+        assert!(text(0).is_some_and(|text| text.contains("+a") && !text.contains("+b")));
+        assert!(text(1).is_some_and(|text| text.contains("+b")));
+        session.send(BridgeCommand::StopDiff { slot: 0 });
+        assert_eq!(text(0), None);
+        assert!(text(1).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_line_counts_that_come_once_their_diff_is_stopped() -> Result<()> {
+        let dir = repository()?;
+        std::fs::write(dir.path().join("a"), "a\n")?;
+        git(dir.path(), &["add", "a"])?;
+        git(dir.path(), &["commit", "-qm", "files"])?;
+        let hash = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+        let of = ChangesOf::Commit { hash: hash.clone() };
+        let (session, _events) = open(dir.path())?;
+        session.send(BridgeCommand::LoadCommitFiles { hash: hash.clone() });
+        session.send(BridgeCommand::DiffCommit {
+            of: of.clone(),
+            hash,
+            parent: None,
+            view: DiffView {
+                slot: 0,
+                id: 1,
+                renderer: None,
+                columns: 80,
+                rows: 40,
+                rows_wanted: 400,
+                hides_generated: None,
+            },
+        });
+        let request = {
+            let guard = lock(&session.state);
+            guard.diffs.get(&0).context("no diff")?.diff.request.clone()
+        };
+        session.send(BridgeCommand::StopDiff { slot: 0 });
+        let one_line = LineCounts {
+            added: 1,
+            deleted: 0,
+        };
+        answer_event(
+            Event::LinesCounted {
+                diff: CountedDiff {
+                    range: request.source.range().context("not between commits")?,
+                    ignore_whitespace: request.settings.ignore_whitespace,
+                    rename_threshold: request.settings.rename_threshold,
+                    hides_generated: false,
+                },
+                result: Ok(BTreeMap::from([("a".into(), Some(one_line))])),
+            },
+            &session.state,
         );
+        let guard = lock(&session.state);
+        let open = guard.open.get(&of).context("not open")?;
+        assert_eq!(open.counted_lines.of_whole(&request), Some(one_line));
+        Ok(())
     }
 
     #[test]

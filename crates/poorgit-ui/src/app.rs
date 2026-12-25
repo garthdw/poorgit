@@ -1458,7 +1458,7 @@ impl App {
             Message::Core(Event::Review(ReviewEvent::ReviewThreadsLoaded { id, threads })) => {
                 return self.review_threads_loaded(&id, threads);
             }
-            Message::Core(Event::Review(ReviewEvent::CommentDeleted(result))) => {
+            Message::Core(Event::Review(ReviewEvent::CommentDeleted { result, .. })) => {
                 return self.comment_deleted(result);
             }
             Message::Core(Event::Review(ReviewEvent::Reviewed { request, result })) => {

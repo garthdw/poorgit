@@ -22,12 +22,13 @@ The macOS app in `apps/mac` is a SwiftUI frontend of [the core](core.md). `poorg
 
 ## The bridge
 
-The bridge owns the tokio runtime that the session runs on. `BridgeState` keeps what the core leaves to a frontend: the latest `Snapshot`, the trees of files, the open `Review` and the diff shown. It gives the app rows that are ready to draw, so that Swift decides nothing about git.
+The bridge owns the tokio runtime that the session runs on. `BridgeState` keeps what the core leaves to a frontend: the latest `Snapshot`, the trees of files, and the reviews and diffs open. It gives the app rows that are ready to draw, so that Swift decides nothing about git.
 
 - **Types.** `poorgit-ffi` restates each type that crosses for UniFFI, one of the bridge's own, such as `BridgeCommand`, or of the core's, such as `BranchOp`. UniFFI takes the real type apart with the restatement, so one that drifts from it doesn't compile. What a type is for is documented where it is defined.
 - **Paths.** Git's paths cross as bytes, with a `String` beside them to show. A commit can hold a path that isn't UTF-8. Swift also compares strings by canonical equivalence, so it would take two paths that git keeps apart for one.
 - **Refreshes.** Most refreshes find nothing new. `RefreshedUnchanged` then stands in for a whole snapshot, and only the diff may need drawing again.
-- **Diffs.** There is one at a time. Each has an ID, which its updates carry, so that the app can drop what is left of an earlier one.
+- **Changes.** A frontend can have the changes of several commits, branches and pull requests open, as an editor does in its tabs. Each stays until `CloseChanges`, and an answer for one that is closed is dropped. The app has one open at a time.
+- **Diffs.** Each is in a slot, in place of the one that was there before. The app shows one at a time, so it uses one slot. Each also has an ID, which its updates carry, so that the app can drop what is left of an earlier one.
 - **Rows.** A row has the styles that the renderer gave it, and its place: the file, the kind of row and its lines. So the app draws a renderer's output as it is and styles git's own diff itself, and takes comments on either.
 
 ## What it can't do yet

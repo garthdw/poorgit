@@ -1758,7 +1758,10 @@ mod tests {
             })
         };
         assert!(!loads(&app.update(Message::Core(Event::Review(
-            ReviewEvent::CommentDeleted(Ok(()))
+            ReviewEvent::CommentDeleted {
+                id: String::new(),
+                result: Ok(())
+            }
         )))));
         assert!(loads(&key(&mut app, "R")));
         viewed_loaded(&mut app, &UNVIEWED);
@@ -2599,9 +2602,10 @@ mod tests {
         let expected = delete(&app, "one");
         assert_eq!(key(&mut app, "<enter>"), [expected]);
         assert_eq!(shown_status(&app).as_deref(), Some("Deleting"));
-        app.update(Message::Core(Event::Review(ReviewEvent::CommentDeleted(
-            Ok(()),
-        ))));
+        app.update(Message::Core(Event::Review(ReviewEvent::CommentDeleted {
+            id: String::new(),
+            result: Ok(()),
+        })));
         let mut replied = thread(line, ThreadState::Open, "submitted");
         replied.comments.push(comment("two\nlines", true));
         threads_loaded(&mut app, 7, "head7", vec![pending("one"), replied]);

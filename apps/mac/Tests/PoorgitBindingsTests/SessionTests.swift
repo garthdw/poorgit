@@ -43,7 +43,7 @@ struct SessionTests {
         #expect(!staged.hasUnstagedChanges)
 
         let view = FfiDiffView(
-            id: 7, renderer: nil, columns: 80, rows: 40, rowsWanted: 40, hidesGenerated: nil
+            slot: 0, id: 7, renderer: nil, columns: 80, rows: 40, rowsWanted: 40, hidesGenerated: nil
         )
         session.send(command: .diffFile(path: staged.path, staged: true, view: view))
         _ = try await iterator.first { event in

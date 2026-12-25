@@ -584,7 +584,10 @@ impl Session {
                 let result = (shared.reviews())
                     .and_then(|reviews| reviews.delete_comment(&pull_request, &id))
                     .map_err(error_text);
-                Event::Review(Re::CommentDeleted(result))
+                Event::Review(Re::CommentDeleted {
+                    id: pull_request.id,
+                    result,
+                })
             }),
             Rc::LoadMerges(pull_request) => self.shared.spawn_detached(move |shared| {
                 let merges = (shared.reviews())
