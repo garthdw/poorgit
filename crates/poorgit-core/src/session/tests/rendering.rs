@@ -82,20 +82,20 @@ async fn renders_diffs_probes_renderers_and_finds_agents() -> Result<()> {
                 context: Vec::new(),
             },
         )]);
-        session.send(Command::WriteComment {
+        session.send(Command::Agent(crate::AgentCommand::WriteComment {
             on,
             text: "note".into(),
-        });
+        }));
         let comment = match next(&mut events).await? {
-            Event::CommentWritten(Ok(comment)) => comment,
+            Event::Agent(crate::AgentEvent::CommentWritten(Ok(comment))) => comment,
             event => anyhow::bail!("expected CommentWritten, got {event:?}"),
         };
         assert_eq!(comment.text, "note");
 
-        session.send(Command::FindAgents);
+        session.send(Command::Agent(crate::AgentCommand::FindAgents));
         assert!(matches!(
             next(&mut events).await?,
-            Event::AgentsFound(found)
+            Event::Agent(crate::AgentEvent::AgentsFound(found))
                 if found.in_repository.iter().any(|agent| agent.name == "custom")
         ));
     }
@@ -487,13 +487,13 @@ async fn reports_capabilities_and_enforces_runtime_switches() -> Result<()> {
     }
     #[cfg(feature = "agents")]
     {
-        session.send(Command::WriteComment {
+        session.send(Command::Agent(crate::AgentCommand::WriteComment {
             on: DiffSelection::Changes(Vec::new()),
             text: "hi".into(),
-        });
+        }));
         assert!(matches!(
             next(&mut events).await?,
-            Event::CommentWritten(Err(error)) if error.contains("disabled")
+            Event::Agent(crate::AgentEvent::CommentWritten(Err(error))) if error.contains("disabled")
         ));
     }
     let _ = &mut events;

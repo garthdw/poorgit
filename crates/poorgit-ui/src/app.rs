@@ -25,8 +25,8 @@ use poorgit_agents::Comment as AgentComment;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
-    BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, Snapshot, Source, SubmoduleOp, SyncOp, Unfinished,
+    AgentEvent, BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines,
+    DiffRange, Event, OfDiff, Snapshot, Source, SubmoduleOp, SyncOp, Unfinished,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -1404,16 +1404,18 @@ impl App {
             Message::Core(Event::ConsumersFound { request, report }) => {
                 self.consumers_found(request, report)
             }
-            Message::Core(Event::CommentWritten(Ok(comment))) => {
+            Message::Core(Event::Agent(AgentEvent::CommentWritten(Ok(comment)))) => {
                 return vec![self.find_agents(comment)];
             }
-            Message::Core(Event::CommentWritten(Err(error))) => self.comment_not_written(error),
-            Message::Core(Event::AgentsFound(found)) => self.agents_found(found),
-            Message::Core(Event::CommentSent {
+            Message::Core(Event::Agent(AgentEvent::CommentWritten(Err(error)))) => {
+                self.comment_not_written(error)
+            }
+            Message::Core(Event::Agent(AgentEvent::AgentsFound(found))) => self.agents_found(found),
+            Message::Core(Event::Agent(AgentEvent::CommentSent {
                 comment,
                 to,
                 result,
-            }) => return self.comment_sent(comment, &to, result),
+            })) => return self.comment_sent(comment, &to, result),
             Message::Notice(notice) => self.notice = Some(notice),
             Message::RecentRepositoriesFound(Ok(found)) => {
                 self.open_recent_repositories_menu(found);

@@ -573,40 +573,44 @@ impl Session {
                 Event::ConsumersFound { request, report }
             }),
             #[cfg(feature = "agents")]
-            Command::WriteComment { on, text } => self.shared.run(move |shared, repo| {
-                let result =
-                    agents::write_comment(repo, &shared.git(), &on, text).map_err(error_text);
-                Event::CommentWritten(result)
-            }),
-            #[cfg(feature = "agents")]
-            Command::FindAgents => self.shared.spawn_detached(|shared| {
-                let worktrees = lock(&shared.head_repo).worktrees();
-                let (worktrees, problem) = match worktrees {
-                    Ok(worktrees) => (worktrees, None),
-                    Err(error) => (Vec::new(), Some(error_text(error))),
-                };
-                let worktrees: Vec<PathBuf> = worktrees
-                    .into_iter()
-                    .map(|worktree| worktree.path)
-                    .collect();
-                let configured = shared
-                    .agents
-                    .iter()
-                    .map(|agent| (agent.name.as_str(), agent.command.as_str()));
-                let mut found =
-                    poorgit_agents::find_agents(shared.workdir(), &worktrees, configured);
-                found.problems.extend(problem);
-                Event::AgentsFound(found)
-            }),
-            #[cfg(feature = "agents")]
-            Command::SendComment { agent, comment } => self.shared.spawn(move |_| {
-                let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
-                Event::CommentSent {
-                    comment,
-                    to: agent.name,
-                    result,
+            Command::Agent(command) => match command {
+                crate::AgentCommand::WriteComment { on, text } => {
+                    self.shared.run(move |shared, repo| {
+                        let result = agents::write_comment(repo, &shared.git(), &on, text)
+                            .map_err(error_text);
+                        Event::Agent(crate::AgentEvent::CommentWritten(result))
+                    })
                 }
-            }),
+                crate::AgentCommand::FindAgents => self.shared.spawn_detached(|shared| {
+                    let worktrees = lock(&shared.head_repo).worktrees();
+                    let (worktrees, problem) = match worktrees {
+                        Ok(worktrees) => (worktrees, None),
+                        Err(error) => (Vec::new(), Some(error_text(error))),
+                    };
+                    let worktrees: Vec<PathBuf> = worktrees
+                        .into_iter()
+                        .map(|worktree| worktree.path)
+                        .collect();
+                    let configured = shared
+                        .agents
+                        .iter()
+                        .map(|agent| (agent.name.as_str(), agent.command.as_str()));
+                    let mut found =
+                        poorgit_agents::find_agents(shared.workdir(), &worktrees, configured);
+                    found.problems.extend(problem);
+                    Event::Agent(crate::AgentEvent::AgentsFound(found))
+                }),
+                crate::AgentCommand::SendComment { agent, comment } => {
+                    self.shared.spawn(move |_| {
+                        let result = poorgit_agents::send(&agent, &comment).map_err(error_text);
+                        Event::Agent(crate::AgentEvent::CommentSent {
+                            comment,
+                            to: agent.name,
+                            result,
+                        })
+                    })
+                }
+            },
         }
     }
 
@@ -631,20 +635,23 @@ impl Session {
                 })
             }
             #[cfg(feature = "agents")]
-            Command::WriteComment { .. } if !self.shared.capabilities.agents => {
-                Err(Event::CommentWritten(Err("Agents are disabled".into())))
-            }
-            #[cfg(feature = "agents")]
-            Command::FindAgents if !self.shared.capabilities.agents => {
-                Err(Event::AgentsFound(Agents::default()))
-            }
-            #[cfg(feature = "agents")]
-            Command::SendComment { agent, comment } if !self.shared.capabilities.agents => {
-                Err(Event::CommentSent {
-                    comment,
-                    to: agent.name,
-                    result: Err("Agents are disabled".into()),
-                })
+            Command::Agent(command) if !self.shared.capabilities.agents => {
+                let refusal = match command {
+                    crate::AgentCommand::WriteComment { .. } => {
+                        crate::AgentEvent::CommentWritten(Err("Agents are disabled".into()))
+                    }
+                    crate::AgentCommand::FindAgents => {
+                        crate::AgentEvent::AgentsFound(Agents::default())
+                    }
+                    crate::AgentCommand::SendComment { agent, comment } => {
+                        crate::AgentEvent::CommentSent {
+                            comment,
+                            to: agent.name,
+                            result: Err("Agents are disabled".into()),
+                        }
+                    }
+                };
+                Err(Event::Agent(refusal))
             }
             command => Ok(command),
         };

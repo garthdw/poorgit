@@ -250,15 +250,21 @@ pub enum Command {
     /// `Event::ConsumersFound`.
     #[cfg(feature = "consumers")]
     FindConsumers(ConsumersRequest),
+    /// Asks the coding-agents subsystem to build, find, or send a comment.
+    #[cfg(feature = "agents")]
+    Agent(AgentCommand),
+}
+
+/// Commands for the coding-agents subsystem.
+#[cfg(feature = "agents")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentCommand {
     /// Builds a comment with the excerpted diff lines it is on, answered by
-    /// `Event::CommentWritten`.
-    #[cfg(feature = "agents")]
+    /// `AgentEvent::CommentWritten`.
     WriteComment { on: DiffSelection, text: String },
-    /// Finds the coding agents that could be sent a comment, answered by `Event::AgentsFound`.
-    #[cfg(feature = "agents")]
+    /// Finds the coding agents that could be sent a comment, answered by `AgentEvent::AgentsFound`.
     FindAgents,
-    /// Sends `comment` to `agent`, answered by `Event::CommentSent`.
-    #[cfg(feature = "agents")]
+    /// Sends `comment` to `agent`, answered by `AgentEvent::CommentSent`.
     SendComment { agent: Agent, comment: Comment },
 }
 
@@ -840,13 +846,19 @@ pub enum Event {
         request: ConsumersRequest,
         report: Result<Consumers, String>,
     },
+    /// An answer from the coding-agents subsystem.
+    #[cfg(feature = "agents")]
+    Agent(AgentEvent),
+}
+
+/// Events from the coding-agents subsystem.
+#[cfg(feature = "agents")]
+#[derive(Debug)]
+pub enum AgentEvent {
     /// A diff comment was built, or why it couldn't be.
-    #[cfg(feature = "agents")]
     CommentWritten(Result<Comment, String>),
-    #[cfg(feature = "agents")]
     AgentsFound(Agents),
     /// `comment` was sent to agent `to`, or why it couldn't be.
-    #[cfg(feature = "agents")]
     CommentSent {
         comment: Comment,
         to: String,

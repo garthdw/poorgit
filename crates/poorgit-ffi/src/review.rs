@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use poorgit_agents::{Agent, Agents, Via};
 use poorgit_core::reviews::Loaded;
-use poorgit_core::{Command, Review, ShownDiff};
+use poorgit_core::{AgentCommand, Command, Review, ShownDiff};
 use poorgit_diff::{FileLines, Kind};
 use poorgit_git::File;
 use poorgit_hosting::pull_request::{Item, State, Threads, code_of, items, place_name};
@@ -260,7 +260,7 @@ pub(crate) fn write_comment(
         }
     };
     let on = shown.comment_on(lines, files)?;
-    Ok(Command::WriteComment { on, text })
+    Ok(Command::Agent(AgentCommand::WriteComment { on, text }))
 }
 
 pub(crate) fn project_pull_requests(loaded: &Loaded) -> Vec<FfiPullRequest> {
@@ -511,7 +511,7 @@ mod tests {
             review,
             &files,
         )? {
-            Command::WriteComment { on, text } => Ok((on, text)),
+            Command::Agent(AgentCommand::WriteComment { on, text }) => Ok((on, text)),
             _ => Err("not a comment".to_owned()),
         };
         let rows = FfiCommentTarget::Rows { first: 7, last: 7 };

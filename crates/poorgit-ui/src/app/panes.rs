@@ -6,8 +6,8 @@ use std::sync::Arc;
 use poorgit_agents::{Agent, Agents, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff, StatusPanelView};
 use poorgit_core::{
-    Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp, EntityStaging,
-    FileVersion, OfDiff, SelectedLines, Source,
+    AgentCommand, Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp,
+    EntityStaging, FileVersion, OfDiff, SelectedLines, Source,
 };
 use poorgit_diff::FileLines;
 use poorgit_diff::selection::{self, Blocks, Row as SelectRow, Selection};
@@ -605,7 +605,7 @@ impl App {
     pub(super) fn find_agents(&mut self, comment: AgentComment) -> Effect {
         self.statuses.start(FINDING_AGENTS);
         self.unaddressed = Some(comment);
-        Effect::Core(Command::FindAgents)
+        Effect::Core(Command::Agent(AgentCommand::FindAgents))
     }
 
     /// Offers the `agents`, with none selected that may have nothing to do with the repository:
@@ -1762,6 +1762,7 @@ pub(super) fn agent_item(agent: Agent, section: &'static str, comment: AgentComm
 
 #[cfg(test)]
 mod tests {
+    use poorgit_core::AgentEvent;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -4870,10 +4871,10 @@ diff --git a/file1 b/file1
         type_text(&mut app, "really?");
         let effects = key(&mut app, "<ctrl+s>");
         let [
-            Effect::Core(Command::WriteComment {
+            Effect::Core(Command::Agent(AgentCommand::WriteComment {
                 on: DiffSelection::Changes(files),
                 text,
-            }),
+            })),
         ] = effects.as_slice()
         else {
             panic!("{effects:?}");
@@ -4891,8 +4892,10 @@ diff --git a/file1 b/file1
             files: Vec::new(),
         };
         assert_eq!(
-            app.update(Message::Core(Event::CommentWritten(Ok(comment.clone())))),
-            [Effect::Core(Command::FindAgents)]
+            app.update(Message::Core(Event::Agent(AgentEvent::CommentWritten(Ok(
+                comment.clone()
+            ))))),
+            [Effect::Core(Command::Agent(AgentCommand::FindAgents))]
         );
         let agent = Agent {
             name: "fix the bug".into(),
@@ -4901,25 +4904,27 @@ diff --git a/file1 b/file1
             status: Some("busy".into()),
             via: Via::ClaudeInbox(7),
         };
-        app.update(Message::Core(Event::AgentsFound(Agents {
-            in_repository: vec![agent.clone()],
-            ..Agents::default()
-        })));
+        app.update(Message::Core(Event::Agent(AgentEvent::AgentsFound(
+            Agents {
+                in_repository: vec![agent.clone()],
+                ..Agents::default()
+            },
+        ))));
         let send = key(&mut app, "<enter>");
         assert_eq!(
             send,
-            [Effect::Core(Command::SendComment {
+            [Effect::Core(Command::Agent(AgentCommand::SendComment {
                 agent,
                 comment: comment.clone()
-            })]
+            }))]
         );
-        let failed = app.update(Message::Core(Event::CommentSent {
+        let failed = app.update(Message::Core(Event::Agent(AgentEvent::CommentSent {
             comment: comment.clone(),
             to: "fix the bug".into(),
             result: Err("gone".into()),
-        }));
+        })));
         assert!(
-            failed.contains(&Effect::Core(Command::FindAgents)),
+            failed.contains(&Effect::Core(Command::Agent(AgentCommand::FindAgents))),
             "offered again, not lost"
         );
         assert!(
@@ -4958,7 +4963,9 @@ diff --git a/file1 b/file1
             ..Agents::default()
         };
         app.find_agents(comment_why());
-        app.update(Message::Core(Event::AgentsFound(found.clone())));
+        app.update(Message::Core(Event::Agent(AgentEvent::AgentsFound(
+            found.clone(),
+        ))));
         assert_eq!(
             menu_labels(&app),
             [
@@ -4974,15 +4981,15 @@ diff --git a/file1 b/file1
         ));
 
         app.find_agents(comment_why());
-        app.update(Message::Core(Event::AgentsFound(found)));
+        app.update(Message::Core(Event::Agent(AgentEvent::AgentsFound(found))));
         assert_eq!(key(&mut app, "o"), []);
         assert_eq!(menu_labels(&app), [(None, "other in other".into())]);
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Core(Command::SendComment {
+            [Effect::Core(Command::Agent(AgentCommand::SendComment {
                 agent: other,
                 comment: comment_why()
-            })]
+            }))]
         );
     }
 
@@ -5018,8 +5025,8 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(typed(&app), "why?", "kept when the box is closed");
         key(&mut app, "<ctrl+s>");
-        app.update(Message::Core(Event::CommentWritten(Err(
-            "changed since".into()
+        app.update(Message::Core(Event::Agent(AgentEvent::CommentWritten(
+            Err("changed since".into()),
         ))));
         assert_eq!(text_box(&app).failed.as_deref(), Some("changed since"));
         assert_eq!(typed(&app), "why?", "kept when it can't be written");
@@ -5028,11 +5035,11 @@ diff --git a/file1 b/file1
         key(&mut app, "t");
         assert_eq!(typed(&app), "why?", "kept for other lines");
         key(&mut app, "<ctrl+s>");
-        app.update(Message::Core(Event::CommentSent {
+        app.update(Message::Core(Event::Agent(AgentEvent::CommentSent {
             comment: comment_why(),
             to: "other".into(),
             result: Ok(Delivery::Sent),
-        }));
+        })));
         key(&mut app, "t");
         assert_eq!(typed(&app), "", "not once it is sent");
     }

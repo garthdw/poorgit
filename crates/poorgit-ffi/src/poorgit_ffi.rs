@@ -14,9 +14,9 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Agents, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, DiffSettings, Event,
-    FetchTimes, FetchedCommits, Review, Session, Settings, ShownDiff, Snapshot, Source,
-    WantedOrder, WorkingTreeFiles, todo_count, wording,
+    AgentCommand, AgentEvent, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest,
+    DiffSettings, Event, FetchTimes, FetchedCommits, Review, Session, Settings, ShownDiff,
+    Snapshot, Source, WantedOrder, WorkingTreeFiles, todo_count, wording,
 };
 use poorgit_filetree::{FileTree, Options as TreeOptions, StatusFilter};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -1236,7 +1236,7 @@ impl CoreSession {
                 let submit = lock(&self.state).open_review()?.submit(verdict, summary);
                 self.session.send(submit);
             }
-            FfiCommand::FindAgents => self.session.send(Command::FindAgents),
+            FfiCommand::FindAgents => self.session.send(Command::Agent(AgentCommand::FindAgents)),
             FfiCommand::SendToAgent {
                 agent,
                 target,
@@ -1703,22 +1703,26 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             let has_changed = result.is_ok();
             guard.review_changed(result.err(), has_changed)
         }
-        Event::AgentsFound(found) => {
+        Event::Agent(AgentEvent::AgentsFound(found)) => {
             let agents = project_agents(&found);
             guard.agents = found;
             FfiEvent::AgentsFound { agents }.into()
         }
-        Event::CommentWritten(written) => match (guard.writing_to.take(), written) {
-            (Some(agent), Ok(comment)) => Command::SendComment { agent, comment }.into(),
-            (agent, Err(failure)) => FfiEvent::SentToAgent {
-                to: agent.map(|agent| agent.name).unwrap_or_default(),
-                is_pasted: false,
-                failure: Some(failure),
+        Event::Agent(AgentEvent::CommentWritten(written)) => {
+            match (guard.writing_to.take(), written) {
+                (Some(agent), Ok(comment)) => {
+                    Command::Agent(AgentCommand::SendComment { agent, comment }).into()
+                }
+                (agent, Err(failure)) => FfiEvent::SentToAgent {
+                    to: agent.map(|agent| agent.name).unwrap_or_default(),
+                    is_pasted: false,
+                    failure: Some(failure),
+                }
+                .into(),
+                (None, Ok(_)) => Answer::default(),
             }
-            .into(),
-            (None, Ok(_)) => Answer::default(),
-        },
-        Event::CommentSent { to, result, .. } => FfiEvent::SentToAgent {
+        }
+        Event::Agent(AgentEvent::CommentSent { to, result, .. }) => FfiEvent::SentToAgent {
             to,
             is_pasted: result == Ok(Delivery::Pasted),
             failure: result.err(),
