@@ -34,6 +34,11 @@ impl App {
         self.view(self.focused).is_of_reviews()
     }
 
+    /// Whether a spinner may show, for it to turn.
+    pub fn has_spinner(&self) -> bool {
+        self.statuses.waiting() || self.reviews.is_marking()
+    }
+
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
     pub fn review_tab(&self) -> Option<reviews::Tab> {
         (self.view(self.focused) == View::PullRequests && self.reviews.list.selected().is_some())

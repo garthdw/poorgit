@@ -662,6 +662,12 @@ pub enum FfiEvent {
         /// Where they are in the diff shown, if it is the pull request's.
         rows: Vec<FfiThreadRows>,
     },
+    /// Whether marks on the viewed files of the pull request open are yet to be made on its hosting
+    /// service, and why the last ones couldn't be.
+    ViewedMarksChanged {
+        is_sending: bool,
+        failure: Option<String>,
+    },
     /// The pending review was changed or submitted.
     ReviewChanged {
         failure: Option<String>,
@@ -1308,6 +1314,10 @@ impl CoreSession {
         if let Some(files) = files {
             self.listener.on_event(files);
         }
+        self.listener.on_event(FfiEvent::ViewedMarksChanged {
+            is_sending: true,
+            failure: None,
+        });
         self.session.send(mark);
         Ok(())
     }
@@ -1703,7 +1713,10 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             let review = guard.review.as_mut().filter(|it| it.pull_request.id == id);
             let reload = review.and_then(|review| review.marked(marks, result.is_ok()));
             Answer {
-                event: result.err().map(|message| FfiEvent::Failed { message }),
+                event: Some(FfiEvent::ViewedMarksChanged {
+                    is_sending: guard.review.as_ref().is_some_and(Review::is_marking),
+                    failure: result.err(),
+                }),
                 commands: reload.into_iter().collect(),
             }
         }

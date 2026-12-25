@@ -31,6 +31,15 @@ struct PoorgitModelTests {
         #expect(model.sending == nil)
     }
 
+    @Test func viewedMarksAreBeingSentUntilTheyAreMadeOrFail() throws {
+        let model = try PoorgitModel(repoPath: repository())
+        model.apply(.viewedMarksChanged(isSending: true, failure: nil))
+        #expect(model.isSendingViewedMarks)
+        model.apply(.viewedMarksChanged(isSending: false, failure: "Refused"))
+        #expect(!model.isSendingViewedMarks)
+        #expect(model.errorMessage == "Refused")
+    }
+
     @Test func aFailedCommitKeepsItsSummary() throws {
         let model = try PoorgitModel(repoPath: repository())
         model.commitSummary = "Add a"

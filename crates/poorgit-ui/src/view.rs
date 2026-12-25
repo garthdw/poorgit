@@ -786,9 +786,14 @@ fn review_files_title(app: &App) -> String {
     };
     let viewed = (files.zip(app.reviews.review()))
         .and_then(|(files, review)| review.viewed_count(files.tree.files()));
-    match viewed {
-        Some((viewed, files)) => format!("{title} · {viewed} of {files} viewed"),
-        None => title,
+    let Some((viewed, files)) = viewed else {
+        return title;
+    };
+    let title = format!("{title} · {viewed} of {files} viewed");
+    if app.reviews.is_marking() {
+        format!("{title} {}", spinner())
+    } else {
+        title
     }
 }
 
@@ -2390,6 +2395,23 @@ mod tests {
                 "✓     M viewed",
             ]
         );
+
+        assert!(!app.has_spinner());
+        app.update(Message::Key(Key::parse("<space>").ok_or("a key")?));
+        let title = panel(&app)?.swap_remove(0);
+        let spinner = title.strip_prefix("╭─[3]─Files of #7 · 3 of 3 viewed ");
+        assert!(
+            spinner.is_some_and(|it| it.starts_with(['|', '/', '-', '\\'])),
+            "{title}"
+        );
+        assert!(app.has_spinner(), "for it to turn");
+        app.update(Message::Core(Event::Review(ReviewEvent::MarkedViewed {
+            id: "PR_7".into(),
+            marks: 1,
+            result: Ok(()),
+        })));
+        assert_eq!(panel(&app)?[0], "╭─[3]─Files of #7 · 3 of 3 viewed");
+        assert!(!app.has_spinner());
         Ok(())
     }
 
