@@ -93,8 +93,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (next === null) {
         vscode.window.showInformationMessage("You have viewed every file");
       } else if (!diffs.reveal(editor, next)) {
-        const { command, arguments: uri = [] } = showDiff(number, next);
-        await vscode.commands.executeCommand(command, ...uri);
+        await openDiff(number, next);
       }
     } catch (error) {
       vscode.window.showErrorMessage(messageOf(error));
@@ -123,6 +122,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
     }),
+    vscode.commands.registerCommand("poorgit.showDiff", openDiff),
     vscode.commands.registerCommand("poorgit.toggleViewed", () => goOn(true)),
     vscode.commands.registerCommand("poorgit.nextToView", () => goOn(false)),
     // VS Code expands an item that is clicked only if it has no command.
@@ -270,18 +270,23 @@ function showPage(scheme: string, name: string, number: number): vscode.Command 
   return { command: "markdown.showPreview", title: "Show", arguments: [uri] };
 }
 
-/** Shows the diff of `file`, or of the whole pull request. */
 function showDiff(number: number, file?: string): vscode.Command {
+  // `vscode.open` would leave the focus in the list, and its keys are for the diff.
+  return { command: "poorgit.showDiff", title: "Show Diff", arguments: [number, file] };
+}
+
+/** Shows the diff of `file`, or of the whole pull request. */
+async function openDiff(number: number, file?: string): Promise<void> {
   const uri = vscode.Uri.from({
     scheme: DIFF,
     // It names the tab. The number after a file keeps VS Code from colouring it as its language.
     path: file ? `/${file} (#${number})` : `/Files of #${number}`,
     query: file ? `${number}/${file}` : String(number),
   });
-  return { command: "vscode.open", title: "Show Diff", arguments: [uri] };
+  await vscode.commands.executeCommand("vscode.open", uri, { preserveFocus: false });
 }
 
-/** The pull request, and the file unless it is the whole diff, that `showDiff` gives a URI for. */
+/** The pull request, and the file unless it is the whole diff, that `openDiff` gives a URI for. */
 function shownBy({ query }: vscode.Uri): { number: number; file: string | undefined } {
   const [number, ...file] = query.split("/");
   return { number: Number(number), file: file.join("/") || undefined };
