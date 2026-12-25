@@ -21,6 +21,7 @@ use poorgit_git::{
 };
 use poorgit_renderer::speaks_osc1717;
 use tokio::runtime::Handle;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
@@ -46,7 +47,7 @@ use crate::stash;
 use crate::submodules;
 use crate::sync::{self, SyncFailure};
 use crate::workflow::Workflow;
-use crate::{COMMIT_LIMIT, Snapshot, error_text, lock, read_snapshot};
+use crate::{COMMIT_LIMIT, Locks, Snapshot, error_text, lock, read_snapshot};
 
 type Answer<T> = Mutex<Option<Sender<T>>>;
 
@@ -85,9 +86,11 @@ struct Shared {
     runtime: Handle,
     /// Whether a refresh reads only the first commits.
     limit_commits: AtomicBool,
-    /// Whether a refresh is waiting to start, which any refresh asked for meanwhile can join:
+    /// The refresh that is waiting to start, if any, which any refresh asked for meanwhile can join:
     /// timer ticks pile up while a command in the terminal holds the repository.
-    refresh_queued: AtomicBool,
+    queued_refresh: Mutex<Option<Locks>>,
+    /// Told after each refresh.
+    refreshed: Notify,
     /// Never locked while waiting for `repo`, which is held across commands.
     workflow: Mutex<Workflow>,
     /// The session's, weak for dropping it to drop the senders of answers that will never come.
@@ -106,6 +109,7 @@ impl Session {
         let Settings {
             git,
             refresher,
+            watches,
             features,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges,
@@ -127,6 +131,7 @@ impl Session {
         #[cfg(not(any(feature = "pull-requests", feature = "reviews")))]
         let has_forges = false;
         let capabilities = Capabilities::resolve(features, has_forges);
+        let watches = watches && git.auto_refresh;
         let refresh_every = (git.auto_refresh && refresher.refresh_interval > 0)
             .then(|| Duration::from_secs(refresher.refresh_interval));
         let fetch_every = (git.auto_fetch && refresher.fetch_interval > 0)
@@ -171,7 +176,8 @@ impl Session {
             on_event,
             runtime: Handle::current(),
             limit_commits: AtomicBool::new(true),
-            refresh_queued: AtomicBool::new(false),
+            queued_refresh: Mutex::default(),
+            refreshed: Notify::new(),
             workflow: Mutex::default(),
             credential_answer: Arc::downgrade(&credential_answer),
             terminal_answer: Arc::downgrade(&terminal_answer),
@@ -184,6 +190,17 @@ impl Session {
                 loop {
                     ticks.tick().await;
                     shared.refresh();
+                }
+            }));
+        }
+        if watches {
+            let shared = shared.clone();
+            timers.push(tokio::spawn(async move {
+                // Setting up the watch would compete with the first refresh, which the user awaits.
+                shared.refreshed.notified().await;
+                if let Err(error) = shared.refresh_on_changes().await {
+                    let error = format!("Error watching the repository: {error:#}");
+                    poorgit_git::command_log::log(Logged::Command(error));
                 }
             }));
         }
@@ -1085,8 +1102,28 @@ impl Shared {
         result
     }
 
+    /// Refreshes whenever the repository changes, until it can't be watched.
+    async fn refresh_on_changes(self: &Arc<Self>) -> anyhow::Result<()> {
+        let mut watch = lock(&self.head_repo).watch()?;
+        loop {
+            watch = watch.changed().await?;
+            self.refresh_with(Locks::Avoided);
+        }
+    }
+
     fn refresh(self: &Arc<Self>) {
-        if self.refresh_queued.swap(true, Ordering::Relaxed) {
+        self.refresh_with(Locks::Allowed);
+    }
+
+    fn refresh_with(self: &Arc<Self>, locks: Locks) {
+        // One that joins another still gets the locks it asked for.
+        let queued = {
+            let mut waiting = lock(&self.queued_refresh);
+            let queued = *waiting;
+            *waiting = queued.max(Some(locks));
+            queued
+        };
+        if queued.is_some() {
             return;
         }
         let shared = self.clone();
@@ -1094,12 +1131,13 @@ impl Shared {
     }
 
     fn refresh_now(self: &Arc<Self>) {
-        self.refresh_queued.store(false, Ordering::Relaxed);
+        // With none queued, this is the one that follows a fetch in the background.
+        let locks = lock(&self.queued_refresh).take().unwrap_or(Locks::Avoided);
         let commit_limit = self
             .limit_commits
             .load(Ordering::Relaxed)
             .then_some(COMMIT_LIMIT);
-        let snapshot = read_snapshot(&self.repo, &self.git(), commit_limit)
+        let snapshot = read_snapshot(&self.repo, &self.git(), commit_limit, locks)
             .map(Box::new)
             .map_err(error_text);
         let after = snapshot.as_ref().ok().map(|snapshot| {
@@ -1115,6 +1153,7 @@ impl Shared {
             .filter(|_| self.capabilities.pull_requests)
             .map(|snapshot| pull_requests::Basis::of(&snapshot.branches, &snapshot.remotes));
         (self.on_event)(Event::Refreshed(snapshot));
+        self.refreshed.notify_one();
         #[cfg(feature = "pull-requests")]
         if let Some(basis) = basis {
             self.follow_pull_requests(basis);

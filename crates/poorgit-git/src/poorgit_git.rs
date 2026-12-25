@@ -36,6 +36,7 @@ mod staging;
 mod submodules;
 mod sync;
 pub mod undo;
+mod watch;
 mod worktrees;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -234,6 +235,7 @@ pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
     Stopper, Unpushed,
 };
+pub use watch::Watch;
 pub use worktrees::Worktree;
 
 #[derive(Clone)]
@@ -686,13 +688,8 @@ impl File {
 
 impl Repo {
     pub fn open(path: &Path) -> Result<Self> {
-        // These options leave out `GIT_INDEX_FILE` and the like, which name the repository that git
-        // may have started poorgit for. The trust is still what gix found, as none is set.
-        let options = |options: gix::open::Options, _| options.clone_without_trust();
-        let repo: gix::Repository =
-            gix::ThreadSafeRepository::discover_opts(path, Default::default(), options)
-                .with_context(|| format!("{} is not in a git repository", path.display()))?
-                .into();
+        let repo = discover(path)
+            .with_context(|| format!("{} is not in a git repository", path.display()))?;
         let Some(workdir) = repo.workdir() else {
             bail!(
                 "{} is a bare repository, which has no files to show",
@@ -720,10 +717,19 @@ impl Repo {
     /// The changed paths, with a staged file counting as a rename of a deleted one when at least
     /// `rename_threshold` percent alike, as lazygit asks `git status --find-renames` for.
     pub fn status(&self, rename_threshold: u32) -> Result<Vec<File>> {
+        self.read_status(rename_threshold, true)
+    }
+
+    /// As `status`, but never locking the index, for a git command under way elsewhere to have it.
+    pub fn status_without_locks(&self, rename_threshold: u32) -> Result<Vec<File>> {
+        self.read_status(rename_threshold, false)
+    }
+
+    fn read_status(&self, rename_threshold: u32, may_write_index: bool) -> Result<Vec<File>> {
         let mut files = if self.uses_reftable() {
-            self.cli_status(rename_threshold)
+            self.cli_status(rename_threshold, may_write_index)
         } else {
-            self.gix_status(rename_threshold)
+            self.gix_status(rename_threshold, may_write_index)
         }?;
         if files
             .iter()
@@ -1377,7 +1383,7 @@ impl Repo {
             .string("status.showUntrackedFiles")
     }
 
-    fn gix_status(&self, rename_threshold: u32) -> Result<Vec<File>> {
+    fn gix_status(&self, rename_threshold: u32, may_write_index: bool) -> Result<Vec<File>> {
         // Like `--find-renames`, this finds renames whatever `status.renames` says.
         let renames = gix::status::tree_index::TrackRenames::Given(gix::diff::Rewrites {
             percentage: Some(rename_threshold as f32 / 100.0),
@@ -1446,7 +1452,7 @@ impl Repo {
         // Saving refreshed stat data spares the next status from re-hashing those files.
         if let Some(Err(_)) = items
             .outcome_mut()
-            .filter(|outcome| gix_writes_all_of(&outcome.worktree_index))
+            .filter(|outcome| may_write_index && gix_writes_all_of(&outcome.worktree_index))
             .and_then(|outcome| outcome.write_changes())
         {
             // Like git status, go without when another git command holds the index lock or the
@@ -1463,11 +1469,12 @@ impl Repo {
         Ok(tracked.into_values().chain(untracked).collect())
     }
 
-    fn cli_status(&self, rename_threshold: u32) -> Result<Vec<File>> {
+    fn cli_status(&self, rename_threshold: u32, may_write_index: bool) -> Result<Vec<File>> {
         let untracked_files = self.configured_untracked_files().map_or_else(
             || "all".to_owned(),
             |value| value.to_str_lossy().into_owned(),
         );
+        let optional_locks = if may_write_index { "1" } else { "0" };
         let output = self
             .reading(&[
                 "status",
@@ -1476,6 +1483,7 @@ impl Repo {
                 format!("--untracked-files={untracked_files}").as_str(),
                 format!("--find-renames={rename_threshold}%").as_str(),
             ])
+            .with_env(&[("GIT_OPTIONAL_LOCKS", optional_locks)])
             .stdout()?;
         parse_porcelain(&output)
     }
@@ -1719,6 +1727,13 @@ impl Repo {
         self.writing(args).stdout()?;
         Ok(())
     }
+}
+
+fn discover(path: &Path) -> gix::Result<gix::Repository> {
+    // These options leave out `GIT_INDEX_FILE` and the like, which name the repository that git
+    // may have started poorgit for. The trust is still what gix found, as none is set.
+    let options = |options: gix::open::Options, _| options.clone_without_trust();
+    Ok(gix::ThreadSafeRepository::discover_opts(path, Default::default(), options)?.into())
 }
 
 /// Whether gix would keep everything git put in `index` when writing it. It writes no version 4,
@@ -2511,8 +2526,12 @@ mod tests {
                     None => file(status, path),
                 })
                 .collect();
-            assert_eq!(repo.cli_status(rename_threshold)?, expected, "git status");
-            assert_eq!(repo.gix_status(rename_threshold)?, expected, "gix");
+            assert_eq!(
+                repo.cli_status(rename_threshold, true)?,
+                expected,
+                "git status"
+            );
+            assert_eq!(repo.gix_status(rename_threshold, true)?, expected, "gix");
             Ok(())
         }
     }
@@ -2830,7 +2849,7 @@ mod tests {
         scratch.write("a", "b\n")?;
         let repo = Repo::open(scratch.path())?;
         assert!(
-            repo.gix_status(RENAME_THRESHOLD).is_err(),
+            repo.gix_status(RENAME_THRESHOLD, true).is_err(),
             "gix has learned reftable; drop the fallback"
         );
         assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![file(b" M", "a")]);
@@ -2848,10 +2867,10 @@ mod tests {
             .write(true)
             .open(scratch.path().join("a"))?
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))?;
-        assert_eq!(
-            Repo::open(scratch.path())?.status(RENAME_THRESHOLD)?,
-            vec![]
-        );
+        let repo = Repo::open(scratch.path())?;
+        assert_eq!(repo.status_without_locks(RENAME_THRESHOLD)?, vec![]);
+        assert_eq!(std::fs::read(&index_path)?, index_before);
+        assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![]);
         assert_ne!(
             std::fs::read(&index_path)?,
             index_before,
@@ -6310,8 +6329,11 @@ mod tests {
         fast_forward(&Repo::open(local.path())?, &["feature"])?;
         assert_eq!(subjects(&linked, "HEAD")?, ["three", "two", "one"]);
         // Both worktrees' files are where their branches are.
-        assert_eq!(Repo::open(&linked)?.cli_status(RENAME_THRESHOLD)?, []);
-        assert_eq!(Repo::open(local.path())?.cli_status(RENAME_THRESHOLD)?, []);
+        assert_eq!(Repo::open(&linked)?.cli_status(RENAME_THRESHOLD, true)?, []);
+        assert_eq!(
+            Repo::open(local.path())?.cli_status(RENAME_THRESHOLD, true)?,
+            []
+        );
         Ok(())
     }
 

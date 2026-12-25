@@ -43,6 +43,7 @@ mod reviews;
 mod sync;
 mod timers;
 
+/// Settings that neither refresh nor fetch on their own, nor watch once either is on.
 fn quiet() -> Settings {
     Settings {
         git: config::Git {
@@ -50,6 +51,7 @@ fn quiet() -> Settings {
             auto_fetch: false,
             ..config::Git::default()
         },
+        watches: false,
         #[cfg(any(feature = "pull-requests", feature = "reviews"))]
         forges: Forges::none(),
         ..Settings::default()

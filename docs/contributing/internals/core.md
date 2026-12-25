@@ -159,7 +159,7 @@ The `Rebased` that answers a frontend's command names the op it sent, even where
 
 A session works on the tokio runtime it was opened on, as its settings say:
 
-- With `git.autoRefresh`, it refreshes every `refresher.refreshInterval` seconds.
+- With `git.autoRefresh`, it refreshes when [something changes](#watching), and every `refresher.refreshInterval` seconds.
 - With `git.autoFetch`, it fetches every `refresher.fetchInterval` seconds, without asking for credentials, as lazygit's background fetch does. It then brings the branches of `git.autoForwardBranches` to their upstreams (`Repo::forward_behind`), refreshes, and fetches the branches' pull requests again, as after a fetch asked for. If a branch can't be brought there, only the command log says so.
 
 The first fetch is at once, unless `FetchTimes` says that the working tree was fetched within the interval, in which case it comes an interval after that fetch. The TUI shares one `FetchTimes` between the sessions it opens, so that going into a submodule and back doesn't fetch the repository again. The fetch runs on a thread of its own, which quitting doesn't wait for.
@@ -167,6 +167,20 @@ The first fetch is at once, unless `FetchTimes` says that the working tree was f
 A `Sync` stops a fetch that is under way (`Stopper`), so that it doesn't wait for the network or fail on a ref that the fetch has locked. It then waits up to a second for git to let go of its locks. A fetch that was stopped says nothing, as the `Sync` refreshes, and the next comes at the usual time. An interval that comes while the last fetch is still under way is passed over.
 
 Dropping a session stops its timers and renders, even one waiting to read more rows. Opening another repository drops the old session and opens a new one. The TUI gives it the git config as the app has it then, including diff options changed since startup.
+
+## Watching
+
+`Repo::watch` has gix watch the git dir and the files of the working tree that aren't ignored. `Watch::changed` returns once something has changed, and the session then refreshes as at any other time.
+
+- **What it reads:** everything, not only what changed. gix can also keep a status up to date from what it watches, but it hears of a change a few milliseconds late. A refresh right after a command would then miss what the command did.
+- **Locks:** the change may be one of many by a git command still under way, which would fail if it found the index locked. A refresh for it (`Locks::Avoided`) therefore neither stages resolved conflicts nor saves the index with what it learned of the files. The next refresh at the interval does both.
+- **Pace:** a program that keeps writing files is heard of twice a second at most.
+- **What it misses:** changes inside submodules, and what a filesystem doesn't report, such as some network ones. The interval is for those.
+- **Failures:** the command log has the first. gix keeps trying.
+
+The watch starts after the first refresh, so as not to slow it, and has one more follow for what changed in between. poorgit's own commands are heard of too, for one more refresh after theirs.
+
+Nothing that a refresh leads to, such as drawing the diff again, may change what is watched: each refresh would bring on another. A diff with untracked files copies the index, which macOS reports as a change to it, so `Watch` ignores one that leaves the index's time and size as they were.
 
 ## What can't be done
 

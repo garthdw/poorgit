@@ -119,6 +119,103 @@ async fn refreshes_at_the_interval() -> Result<()> {
     Ok(())
 }
 
+/// The files of the first refresh whose files are as `is_expected` says.
+async fn files_once(
+    events: &mut UnboundedReceiver<Event>,
+    is_expected: impl Fn(&[File]) -> bool,
+) -> Result<Vec<File>> {
+    loop {
+        let files = refreshed(events).await?.files;
+        if is_expected(&files) {
+            return Ok(files);
+        }
+    }
+}
+
+/// Settings that refresh on their own only when something changes.
+fn watching() -> Settings {
+    Settings {
+        refresher: config::Refresher {
+            refresh_interval: 0,
+            ..config::Refresher::default()
+        },
+        watches: true,
+        ..auto_refreshing()
+    }
+}
+
+#[tokio::test]
+async fn refreshes_as_soon_as_something_changes() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let (session, mut events) = open(dir.path(), watching(), FetchTimes::default())?;
+    session.send(Command::Refresh);
+    refreshed(&mut events).await?;
+    // The one that comes once the watch is in place.
+    refreshed(&mut events).await?;
+
+    std::fs::write(dir.path().join("new"), "new")?;
+    files_once(&mut events, |files| files.iter().any(File::is_untracked)).await?;
+    git(dir.path(), &["add", "new"])?;
+    files_once(&mut events, |files| files.iter().any(|f| !f.is_untracked())).await?;
+    git(dir.path(), &["branch", "topic"])?;
+    while refreshed(&mut events).await?.branches.len() < 2 {}
+    Ok(())
+}
+
+/// A diff with untracked files reads a copy of the index, so a refresh for that would draw the
+/// diff again, and so on for good.
+#[tokio::test]
+async fn refreshes_for_no_copy_of_the_index() -> Result<()> {
+    let dir = repo_with_file("one\n", "two\n")?;
+    let (session, mut events) = open(dir.path(), watching(), FetchTimes::default())?;
+    session.send(Command::Refresh);
+    refreshed(&mut events).await?;
+    refreshed(&mut events).await?;
+    let quiet = Duration::from_secs(1);
+    while tokio::time::timeout(quiet, events.recv()).await.is_ok() {}
+
+    let elsewhere = tempfile::tempdir()?;
+    std::fs::copy(
+        dir.path().join(".git/index"),
+        elsewhere.path().join("index"),
+    )?;
+
+    let event = tokio::time::timeout(quiet, events.recv()).await;
+    assert!(event.is_err(), "{event:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn stages_resolved_conflicts_only_when_a_refresh_may_lock_the_index() -> Result<()> {
+    let dir = repo_with_file("one\n", "one\n")?;
+    let commit = |text: &str| -> Result<()> {
+        std::fs::write(dir.path().join("file1"), text)?;
+        git(dir.path(), &["commit", "-qam", text])?;
+        Ok(())
+    };
+    git(dir.path(), &["switch", "-qc", "topic"])?;
+    commit("topic\n")?;
+    git(dir.path(), &["switch", "-q", "main"])?;
+    commit("main\n")?;
+    assert!(git(dir.path(), &["merge", "topic"]).is_err());
+    std::fs::write(dir.path().join("file1"), "resolved\n")?;
+    let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+
+    session.shared.refresh_with(Locks::Avoided);
+    let files = refreshed(&mut events).await?.files;
+    assert!(files[0].has_merge_conflicts(), "{files:?}");
+
+    // The last joins the second, or the first if that hasn't started.
+    {
+        let _held = lock(&session.shared.repo);
+        session.shared.refresh_with(Locks::Avoided);
+        session.shared.refresh_with(Locks::Avoided);
+        session.shared.refresh();
+    }
+    files_once(&mut events, |files| !files[0].has_merge_conflicts()).await?;
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn refreshes_only_when_asked_without_auto_refresh() -> Result<()> {
     let dir = repo_with_commits(1)?;
