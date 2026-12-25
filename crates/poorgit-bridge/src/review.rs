@@ -10,7 +10,8 @@ use poorgit_core::{AgentCommand, Changes, Command, Review, ShownDiff};
 use poorgit_diff::{FileLines, Kind};
 use poorgit_git::File;
 use poorgit_hosting::pull_request::{
-    Checks, Item, RemarkKind, State, ThreadState, Threads, code_of, items, place_name,
+    Checks, Item, Rail, RemarkKind, State, ThreadState, Threads, code_of, items, place_in_list,
+    place_name,
 };
 
 use crate::ChangesOf;
@@ -39,6 +40,7 @@ pub struct PullRequestRow {
     /// together.
     pub based_on: Option<u64>,
     pub stack: Option<StackPlace>,
+    pub place: ListPlace,
     /// How many comments the user's pending review of it has.
     pub pending: u32,
 }
@@ -51,6 +53,20 @@ pub struct StackPlace {
     /// From 1, the lowest.
     pub position: u32,
     pub size: u32,
+}
+
+/// How a pull request is drawn in the list, next to those it goes with, which it is given in order
+/// with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPlace {
+    /// How many columns are empty before it.
+    pub indent: u32,
+    /// Whether it is under the one whose branch it goes into, without being in a stack with it.
+    pub is_based: bool,
+    /// The number of that one, where others of its stack are between them.
+    pub on: Option<u64>,
+    /// The part of the line that joins its stack, or `None` where no other of that is listed.
+    pub rail: Option<Rail>,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +278,15 @@ pub(crate) fn project_pull_requests(loaded: &Loaded) -> Vec<PullRequestRow> {
                 position: stack.position as u32,
                 size: stack.size as u32,
             }),
+            place: {
+                let place = place_in_list(&loaded.pull_requests, it);
+                ListPlace {
+                    indent: place.indent as u32,
+                    is_based: place.is_based,
+                    on: place.on,
+                    rail: place.rail,
+                }
+            },
             pending: it.pending as u32,
         })
         .collect()

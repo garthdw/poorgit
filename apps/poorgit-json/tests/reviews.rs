@@ -222,7 +222,8 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
                 "id": "PR", "number": 7, "title": "Count", "author": "me", "body": "Uses digits.",
                 "headBranch": "topic", "baseBranch": "main",
                 "url": "https://github.com/me/repo/pull/7", "isDraft": true, "checks": null,
-                "hasConflicts": false, "autoMerge": false, "basedOn": null, "stack": null
+                "hasConflicts": false, "autoMerge": false, "basedOn": null, "stack": null,
+                "place": { "indent": 0, "isBased": false, "on": null, "rail": null }
             }] }
         })
     );
@@ -325,6 +326,58 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
     let row = diff["threads"][0]["firstRow"].as_u64();
     let row = usize::try_from(row.context("the thread isn't shown")?)?;
     assert_eq!(text(&diff["rows"][row]), "+2");
+    Ok(())
+}
+
+#[test]
+fn places_the_pull_requests_that_go_together() -> Result<()> {
+    let dir = reviewed()?;
+    let gh = std::fs::read_to_string(dir.path().join("gh"))?;
+    let (start, node) = gh
+        .split_once(r#""pullRequests":{"nodes":["#)
+        .context("no pull requests")?;
+    let (node, end) = node.split_once("]}}}}'").context("no end")?;
+    let node: Value = serde_json::from_str(node)?;
+    let pull_request = |number: u32, base: &str, position: Option<u32>| {
+        let mut node = node.clone();
+        node["number"] = number.into();
+        node["id"] = format!("PR{number}").into();
+        node["headRefName"] = format!("topic{number}").into();
+        node["baseRefName"] = base.into();
+        if let Some(position) = position {
+            node["stack"] = json!({ "number": 1, "baseRefName": "main", "size": 2 });
+            node["stackEntry"] = json!({ "position": position });
+        }
+        node.to_string()
+    };
+    let nodes = [
+        pull_request(9, "topic7", None),
+        pull_request(8, "topic7", Some(2)),
+        pull_request(7, "main", Some(1)),
+    ];
+    let gh = format!(
+        r#"{start}"pullRequests":{{"nodes":[{}]}}}}}}}}'{end}"#,
+        nodes.join(",")
+    );
+    write_executable(&dir.path().join("gh"), &gh)?;
+
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&dir.path().join("repository"))?;
+    server.notify("loadPullRequests", Value::Null)?;
+    let loaded = server.event("pullRequestsLoaded")?;
+    let listed = loaded["pullRequests"].as_array().context("no list")?;
+    let places: Vec<_> = (listed.iter())
+        .map(|it| (it["number"].clone(), it["place"].clone()))
+        .collect();
+    let place = |indent: u32, is_based: bool, on: Value, rail: Value| json!({ "indent": indent, "isBased": is_based, "on": on, "rail": rail });
+    assert_eq!(
+        places,
+        [
+            (json!(7), place(0, false, Value::Null, "lowest".into())),
+            (json!(8), place(0, false, Value::Null, "highest".into())),
+            (json!(9), place(1, true, 7.into(), Value::Null)),
+        ]
+    );
     Ok(())
 }
 

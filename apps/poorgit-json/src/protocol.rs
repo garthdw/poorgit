@@ -6,7 +6,7 @@ use poorgit_bridge::{BridgeCommand, BridgeEvent};
 use poorgit_filetree::Layout;
 use poorgit_git::bstr::{BString, ByteSlice as _};
 use poorgit_git::{Credential, LineCounts};
-use poorgit_hosting::pull_request::{Checks, RemarkKind, ThreadState, ViewedState};
+use poorgit_hosting::pull_request::{Checks, Rail, RemarkKind, ThreadState, ViewedState};
 use serde::{Deserialize, Serialize};
 
 /// Raised by a change that an older frontend would misread.
@@ -476,6 +476,21 @@ pub struct PullRequest {
     /// together.
     pub based_on: Option<u64>,
     pub stack: Option<StackPlace>,
+    pub place: ListPlace,
+}
+
+/// How a pull request is drawn in the list, next to those it goes with.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListPlace {
+    /// How many columns are empty before it.
+    pub indent: u32,
+    /// Whether it is under the one whose branch it goes into, without being in a stack with it.
+    pub is_based: bool,
+    /// The number of that one, where others of its stack are between them.
+    pub on: Option<u64>,
+    /// The part of the line that joins its stack.
+    pub rail: Option<&'static str>,
 }
 
 /// The place of a pull request in a stack.
@@ -509,6 +524,16 @@ impl From<poorgit_bridge::PullRequestRow> for PullRequest {
                 position: stack.position,
                 size: stack.size,
             }),
+            place: ListPlace {
+                indent: pull_request.place.indent,
+                is_based: pull_request.place.is_based,
+                on: pull_request.place.on,
+                rail: pull_request.place.rail.map(|rail| match rail {
+                    Rail::Lowest => "lowest",
+                    Rail::Middle => "middle",
+                    Rail::Highest => "highest",
+                }),
+            },
         }
     }
 }

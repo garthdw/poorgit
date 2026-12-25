@@ -68,6 +68,7 @@ pub struct FfiPullRequest {
     pub auto_merge: bool,
     pub based_on: Option<u64>,
     pub stack: Option<FfiStackPlace>,
+    pub place: FfiListPlace,
     pub pending: u32,
 }
 
@@ -86,6 +87,25 @@ pub enum FfiChangesKind {
     All,
     SinceReview,
     LastCommits { count: u32, subject: String },
+}
+
+pub type FfiListPlace = poorgit_bridge::ListPlace;
+
+#[uniffi::remote(Record)]
+pub struct FfiListPlace {
+    pub indent: u32,
+    pub is_based: bool,
+    pub on: Option<u64>,
+    pub rail: Option<Rail>,
+}
+
+pub type Rail = poorgit_hosting::pull_request::Rail;
+
+#[uniffi::remote(Enum)]
+pub enum Rail {
+    Lowest,
+    Middle,
+    Highest,
 }
 
 pub type FfiStackPlace = poorgit_bridge::StackPlace;
