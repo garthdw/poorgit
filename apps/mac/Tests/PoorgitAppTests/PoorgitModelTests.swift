@@ -60,7 +60,7 @@ struct PoorgitModelTests {
     @Test func whatStartedIsNoLongerSaidOnceItEnds() throws {
         let model = try PoorgitModel(repoPath: repository())
         let ends: [FfiEvent] = [
-            .failed(message: "Refused"),
+            .failed(of: nil, message: "Refused"),
             .pullRequestsLoaded(pullRequests: [], problem: nil),
             .baseRemoteNeeded(remotes: ["origin"]),
         ]
@@ -310,8 +310,8 @@ private extension DiffRow {
 
 private func pullRequest(id: String) -> FfiPullRequest {
     FfiPullRequest(
-        id: id, number: 1, title: "", author: "", body: "", headBranch: "", head: "", url: "", isDraft: false,
-        checks: nil, pending: 0
+        id: id, number: 1, title: "", author: "", body: "", headBranch: "", baseBranch: "", head: "", url: "",
+        isDraft: false, checks: nil, hasConflicts: false, autoMerge: false, basedOn: nil, stack: nil, pending: 0
     )
 }
 

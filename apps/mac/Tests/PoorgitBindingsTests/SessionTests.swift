@@ -62,7 +62,7 @@ struct SessionTests {
 
         session.send(command: .toggleStaged(path: Data("missing".utf8)))
         let message = try await iterator.first { event in
-            if case .failed(let message) = event { message } else { nil }
+            if case .failed(_, let message) = event { message } else { nil }
         }
         #expect(!message.isEmpty)
     }

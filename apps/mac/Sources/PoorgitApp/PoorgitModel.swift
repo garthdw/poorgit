@@ -877,7 +877,7 @@ final class PoorgitModel {
             if failure == nil {
                 statusMessage = isPasted ? "Typed into \(to). Press Return there to send it." : "Sent to \(to)"
             }
-        case .failed(let message):
+        case .failed(_, let message):
             statusMessage = nil
             errorMessage = message
         }

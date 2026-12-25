@@ -59,11 +59,25 @@ pub struct FfiPullRequest {
     pub author: String,
     pub body: String,
     pub head_branch: String,
+    pub base_branch: String,
     pub head: String,
     pub url: String,
     pub is_draft: bool,
     pub checks: Option<Checks>,
+    pub has_conflicts: bool,
+    pub auto_merge: bool,
+    pub based_on: Option<u64>,
+    pub stack: Option<FfiStackPlace>,
     pub pending: u32,
+}
+
+pub type FfiStackPlace = poorgit_bridge::StackPlace;
+
+#[uniffi::remote(Record)]
+pub struct FfiStackPlace {
+    pub base: String,
+    pub position: u32,
+    pub size: u32,
 }
 
 pub type FfiThread = poorgit_bridge::ReviewThread;
