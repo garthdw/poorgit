@@ -141,12 +141,17 @@
     "configurationDefaults": {
       "[poorgit-diff]": {
         "editor.bracketPairColorization.enabled": false,
+        "editor.folding": false,
         "editor.guides.bracketPairs": false,
         "editor.guides.indentation": false,
         "editor.matchBrackets": "never",
         "editor.renderWhitespace": "none",
         "editor.unicodeHighlight.allowedCharacters": {
-          "–": true
+          "–": true,
+          "−": true,
+          "×": true,
+          "‹": true,
+          "›": true
         }
       }
     },
