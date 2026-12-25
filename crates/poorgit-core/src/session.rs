@@ -1526,7 +1526,7 @@ mod tests {
         Ok(())
     }
 
-    /// The paths and statuses of the first refresh to have any that `is_expected`.
+    /// The files of the first refresh whose files are as `is_expected` says.
     async fn files_once(
         events: &mut UnboundedReceiver<Event>,
         is_expected: impl Fn(&[File]) -> bool,
@@ -1539,18 +1539,22 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn refreshes_as_soon_as_something_changes() -> Result<()> {
-        let dir = repo_with_commits(1)?;
-        let settings = Settings {
+    /// Settings that refresh on their own only when something changes.
+    fn watching() -> Settings {
+        Settings {
             refresher: config::Refresher {
                 refresh_interval: 0,
                 ..config::Refresher::default()
             },
             watches: true,
             ..auto_refreshing()
-        };
-        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        }
+    }
+
+    #[tokio::test]
+    async fn refreshes_as_soon_as_something_changes() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let (session, mut events) = open(dir.path(), watching(), FetchTimes::default())?;
         session.send(Command::Refresh);
         refreshed(&mut events).await?;
         // The one that comes once the watch is in place.
@@ -1562,6 +1566,29 @@ mod tests {
         files_once(&mut events, |files| files.iter().any(|f| !f.is_untracked())).await?;
         git(dir.path(), &["branch", "topic"])?;
         while refreshed(&mut events).await?.branches.len() < 2 {}
+        Ok(())
+    }
+
+    /// A diff with untracked files reads a copy of the index, so a refresh for that would draw the
+    /// diff again, and so on for good.
+    #[tokio::test]
+    async fn refreshes_for_no_copy_of_the_index() -> Result<()> {
+        let dir = repo_with_file("one\n", "two\n")?;
+        let (session, mut events) = open(dir.path(), watching(), FetchTimes::default())?;
+        session.send(Command::Refresh);
+        refreshed(&mut events).await?;
+        refreshed(&mut events).await?;
+        let quiet = Duration::from_secs(1);
+        while tokio::time::timeout(quiet, events.recv()).await.is_ok() {}
+
+        let elsewhere = tempfile::tempdir()?;
+        std::fs::copy(
+            dir.path().join(".git/index"),
+            elsewhere.path().join("index"),
+        )?;
+
+        let event = tokio::time::timeout(quiet, events.recv()).await;
+        assert!(event.is_err(), "{event:?}");
         Ok(())
     }
 

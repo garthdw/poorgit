@@ -1,10 +1,10 @@
 //! Watching a repository for changes made outside poorgit.
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
-use gix::notify::{AsyncRepositoryMonitor, CoverageStatus, Options};
+use gix::notify::{AsyncRepositoryMonitor, Changes, CoverageStatus, Options, Outcome};
 
 use crate::Repo;
 use crate::command_log::{self, Logged};
@@ -19,7 +19,12 @@ pub struct Watch {
     monitor: AsyncRepositoryMonitor<PathBuf>,
     /// Whether a failure is logged already, as each retry of a watch fails again.
     has_failed: bool,
+    /// The index as `changed` last told of it.
+    index: Option<Stamp>,
 }
+
+/// When a file was written, and its length.
+type Stamp = (SystemTime, u64);
 
 impl Repo {
     /// Watches the repository from the first call to `Watch::changed` on. Needs a tokio runtime.
@@ -31,6 +36,7 @@ impl Repo {
         Ok(Watch {
             monitor: monitor.into_async(self.workdir.clone()),
             has_failed: false,
+            index: None,
         })
     }
 }
@@ -57,10 +63,24 @@ impl Watch {
             if outcome.coverage == CoverageStatus::Healthy {
                 self.has_failed = false;
             }
-            if outcome.has_invalidations() {
+            let index = stamp(&self.monitor.monitor().layout().index);
+            if outcome.has_invalidations() && !(is_only_of_index(&outcome) && index == self.index) {
+                self.index = index;
                 return Ok(self);
             }
             self.monitor.monitor().ready_async().await;
         }
     }
+}
+
+/// Whether nothing but the index is said to have changed. macOS says so when it is only copied, as
+/// it is for each diff with untracked files.
+fn is_only_of_index(outcome: &Outcome) -> bool {
+    outcome.changes == Changes::index() && outcome.primary.is_none()
+}
+
+/// None without a file at `path`, or if it can't be read, which a refresh says.
+fn stamp(path: &Path) -> Option<Stamp> {
+    let metadata = path.metadata().ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
 }

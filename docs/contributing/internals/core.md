@@ -180,6 +180,8 @@ Dropping a session stops its timers and renders, even one waiting to read more r
 
 The watch starts after the first refresh, so as not to slow it, and has one more follow for what changed in between. poorgit's own commands are heard of too, for one more refresh after theirs.
 
+Nothing that a refresh leads to, such as drawing the diff again, may change what is watched: each refresh would bring on another. A diff with untracked files copies the index, which macOS reports as a change to it, so `Watch` ignores one that leaves the index's time and size as they were.
+
 ## What can't be done
 
 `rules` says why something can't be done to a commit or a branch, such as squashing a merge, moving a custom patch into one or fast-forwarding a branch with no upstream. A frontend asks to leave the action out, or to say why. The functions only look at what a `Snapshot` has, so they can be asked for every frame. `CommitRules` also gives the `RebaseOp` that edits or moves the commits selected (`edit_op`, `move_op`), which is a change to their todos while a rebase is under way. What depends on a frontend's own selection, focus or open tab stays with it (`App::refusal` in the TUI).
