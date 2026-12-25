@@ -686,13 +686,8 @@ impl File {
 
 impl Repo {
     pub fn open(path: &Path) -> Result<Self> {
-        // These options leave out `GIT_INDEX_FILE` and the like, which name the repository that git
-        // may have started poorgit for. The trust is still what gix found, as none is set.
-        let options = |options: gix::open::Options, _| options.clone_without_trust();
-        let repo: gix::Repository =
-            gix::ThreadSafeRepository::discover_opts(path, Default::default(), options)
-                .with_context(|| format!("{} is not in a git repository", path.display()))?
-                .into();
+        let repo = discover(path)
+            .with_context(|| format!("{} is not in a git repository", path.display()))?;
         let Some(workdir) = repo.workdir() else {
             bail!(
                 "{} is a bare repository, which has no files to show",
@@ -1719,6 +1714,13 @@ impl Repo {
         self.writing(args).stdout()?;
         Ok(())
     }
+}
+
+fn discover(path: &Path) -> gix::Result<gix::Repository> {
+    // These options leave out `GIT_INDEX_FILE` and the like, which name the repository that git
+    // may have started poorgit for. The trust is still what gix found, as none is set.
+    let options = |options: gix::open::Options, _| options.clone_without_trust();
+    Ok(gix::ThreadSafeRepository::discover_opts(path, Default::default(), options)?.into())
 }
 
 /// Whether gix would keep everything git put in `index` when writing it. It writes no version 4,
