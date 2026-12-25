@@ -48,7 +48,7 @@ It serves the first folder of a workspace, and does nothing in one that isn't tr
 
 `reviews.ts` turns the events into promises for what is loaded, and `extension.ts` draws it. Diffs are rendered one at a time, as opening many ptys at once can fail on macOS. The renderer is the first in `config.yml`, or git's own diff without one. Each document has a slot of its own for its diff until it is closed.
 
-A refresh starts `poorgit-json` again. The new process waits for the old one to stop, or it would read the viewed files before the last marks on them are sent.
+A refresh starts `poorgit-json` again. The new process waits for the old one to stop, or it would read the viewed files before the last marks on them are sent. One that hasn't stopped after 15 seconds is killed.
 
 If `poorgit-json` stops by itself, the extension refreshes, which loses only the marks that weren't sent. If it stops again within a minute, an error offers to restart it instead. One that can't start says so in the list, and starts on the next refresh.
 
