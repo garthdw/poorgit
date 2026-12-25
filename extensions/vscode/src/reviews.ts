@@ -38,6 +38,10 @@ interface Opening {
   ordered: PromiseWithResolvers<void>;
 }
 
+export interface Offers extends Pick<Offered, "title" | "offers"> {
+  make: (index: number, message: string | null) => Promise<string | null>;
+}
+
 export interface Diff {
   /** What `onOrderReady` names it by. */
   id: number;
@@ -82,7 +86,7 @@ export class Reviews implements vscode.Disposable {
   /** What can be done with each pull request that this is being asked of, by its ID. */
   private readonly offering = new Map<string, PromiseWithResolvers<Offered>>();
   /** The change being made. */
-  private change: PromiseWithResolvers<string | null> | undefined;
+  private changing: PromiseWithResolvers<string | null> | undefined;
   /** Settled once the changes asked for are made. Each waits for the last, as no answer names its own. */
   private lastChanged: Promise<unknown> = Promise.resolve();
   /** The pull requests whose marks on viewed files are being sent, by ID. */
@@ -275,8 +279,8 @@ export class Reviews implements vscode.Disposable {
     return promise;
   }
 
-  /** How a pull request can be put in a stack. */
-  async offers(number: number, method: "loadStackLink"): Promise<Offered> {
+  /** How a pull request can be put in a stack, or merged. `make` makes one of the changes offered, and says what it did. */
+  async offers(number: number, method: "loadStackLink" | "loadMerges"): Promise<Offers> {
     const pullRequest = await this.find(number);
     if (!pullRequest) {
       throw new Error(`Pull request #${number} is no longer open`);
@@ -286,22 +290,24 @@ export class Reviews implements vscode.Disposable {
     this.offering.get(id)?.reject(new Error("It was asked for again"));
     this.offering.set(id, offered);
     this.send({ method, params: { id } });
-    return offered.promise;
-  }
-
-  /** Makes one of the changes offered, and gives what to tell the user. */
-  makeChange(offered: number, index: number): Promise<string | null> {
-    return this.changeReview({ method: "makeChange", params: { offered, index } });
-  }
-
-  private changeReview(command: Command): Promise<string | null> {
     const { client } = this;
+    const { id: offeredAs, title, offers } = await offered.promise;
+    return {
+      title,
+      offers,
+      make: (index, message) =>
+        this.change({ method: "makeChange", params: { offered: offeredAs, index, message } }, client),
+    };
+  }
+
+  /** Has `client` change a pull request, and gives what to tell the user. */
+  private change(command: Command, client: Client | undefined): Promise<string | null> {
     const changed = this.lastChanged.then(() => {
       if (!client || client !== this.client) {
-        throw new Error(REFRESHED);
+        throw new Error("poorgit was refreshed since, so start this again");
       }
-      this.change = pending();
-      const { promise } = this.change;
+      this.changing = pending();
+      const { promise } = this.changing;
       this.send(command);
       return promise;
     });
@@ -366,8 +372,8 @@ export class Reviews implements vscode.Disposable {
       offered.reject(failure);
     }
     this.offering.clear();
-    this.change?.reject(failure);
-    this.change = undefined;
+    this.changing?.reject(failure);
+    this.changing = undefined;
   }
 
   private send(command: Command): void {
@@ -556,12 +562,12 @@ export class Reviews implements vscode.Disposable {
       }
       case "reviewChanged": {
         const { done, failure } = event.params;
-        const { change } = this;
-        this.change = undefined;
+        const { changing } = this;
+        this.changing = undefined;
         if (failure === null) {
-          change?.resolve(done);
+          changing?.resolve(done);
         } else {
-          change?.reject(new Error(failure));
+          changing?.reject(new Error(failure));
         }
         return;
       }

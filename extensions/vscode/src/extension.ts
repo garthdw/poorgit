@@ -1,8 +1,9 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { ChangedFile, ChangesChoice, Comment, CredentialKind, ListPlace, PullRequest, Thread } from "./client";
+import type { ChangedFile, ChangesChoice, Comment, CredentialKind, ListPlace, PullRequest, Question, Thread } from "./client";
 import { Decorations } from "./decorations";
+import { Messages } from "./messages";
 import { type Diff, Reviews } from "./reviews";
 
 const DIFF = "poorgit-diff";
@@ -60,6 +61,7 @@ export function activate(context: vscode.ExtensionContext): void {
     showOrder();
   };
   const diffs = new DiffDocuments(reviews);
+  const messages = new Messages();
   const orderFiles = (byDependency: boolean) => {
     reviews.byDependency = byDependency;
     showOrder();
@@ -136,30 +138,32 @@ export function activate(context: vscode.ExtensionContext): void {
     return uri?.scheme === DIFF ? shownBy(uri).number : undefined;
   };
   /** Has the user choose one of the changes that `method` offers for a pull request, and makes it once they confirm. */
-  const offer = async (node: Node | undefined, method: "loadStackLink") => {
+  const offer = async (node: Node | undefined, method: "loadStackLink" | "loadMerges") => {
     const number = numberOf(node);
     if (number === undefined) {
       return;
     }
     try {
-      const { id, title, offers } = await inProgress("Asking GitHub", () => reviews.offers(number, method));
+      const { title, offers, make } = await inProgress("Asking GitHub", () => reviews.offers(number, method));
       const items = offers.map(({ label, question }, index) => ({ label, question, index }));
       const chosen = items.length > 1 ? await vscode.window.showQuickPick(items, { title }) : items[0];
       if (!chosen) {
         return;
       }
       const { index, question } = chosen;
-      const verb = question.verb.charAt(0).toUpperCase() + question.verb.slice(1);
-      const options = { modal: true, detail: question.detail };
-      if ((await vscode.window.showInformationMessage(question.title, options, verb)) !== verb) {
-        return;
-      }
-      const done = await inProgress("Sending to GitHub", () => reviews.makeChange(id, index));
-      if (done !== null) {
-        vscode.window.showInformationMessage(done);
+      const send = async (message: string | null) => {
+        const done = await inProgress("Sending to GitHub", () => make(index, message));
+        if (done !== null) {
+          vscode.window.showInformationMessage(done);
+        }
+      };
+      if (question?.message != null) {
+        await messages.write({ ...question, text: question.message, send });
+      } else if (!question || (await confirms(question))) {
+        await send(null);
       }
     } catch (error) {
-      vscode.window.showErrorMessage(messageOf(error));
+      showError(error);
     }
   };
   /** Asks which changes to show of a pull request. */
@@ -216,6 +220,7 @@ export function activate(context: vscode.ExtensionContext): void {
     reviews,
     view,
     diffs,
+    messages,
     ...Object.entries(providers).map(([scheme, provider]) =>
       vscode.workspace.registerTextDocumentContentProvider(scheme, provider),
     ),
@@ -229,6 +234,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("poorgit.showDiff", openDiff),
     vscode.commands.registerCommand("poorgit.showChangesSince", showChangesSince),
+    vscode.commands.registerCommand("poorgit.merge", (node?: Node) => offer(node, "loadMerges")),
+    vscode.commands.registerCommand("poorgit.sendMessage", () => messages.send().catch(showError)),
     vscode.commands.registerCommand("poorgit.stack", (node?: Node) => offer(node, "loadStackLink")),
     vscode.commands.registerCommand("poorgit.toggleViewed", () => goOn(true)),
     vscode.commands.registerCommand("poorgit.nextToView", () => goOn(false)),
@@ -412,6 +419,17 @@ function choiceLabel(choice: ChangesChoice): string {
 /** Says `title` in the status bar until `task` is done. */
 function inProgress<T>(title: string, task: () => Promise<T>): Thenable<T> {
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title }, task);
+}
+
+async function confirms({ title, detail, verb }: Question): Promise<boolean> {
+  const button = verb.charAt(0).toUpperCase() + verb.slice(1);
+  return (await vscode.window.showInformationMessage(title, { modal: true, detail }, button)) === button;
+}
+
+/** Says why something failed: in a dialog where that has several lines, which a notification would join. */
+function showError(error: unknown): void {
+  const [message = "", ...detail] = messageOf(error).split("\n");
+  vscode.window.showErrorMessage(message, detail.length > 0 ? { modal: true, detail: detail.join("\n").trim() } : {});
 }
 
 function messageOf(error: unknown): string {
