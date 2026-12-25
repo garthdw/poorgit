@@ -3,6 +3,7 @@ members = [
     "apps/poorgit",
     "apps/poorgit-json",
     "crates/poorgit-agents",
+    "crates/poorgit-bridge",
     "crates/poorgit-claude",
     "crates/poorgit-config",
     "crates/poorgit-core",
@@ -46,6 +47,7 @@ md-5 = "0.11.0"
 minijinja = "3.1.0"
 osc1717e = { git = "https://github.com/garthdw/osc1717e", tag = "v0.2.0" }
 poorgit-agents = { path = "crates/poorgit-agents" }
+poorgit-bridge = { path = "crates/poorgit-bridge" }
 poorgit-claude = { path = "crates/poorgit-claude" }
 poorgit-config = { path = "crates/poorgit-config" }
 poorgit-core = { path = "crates/poorgit-core" }

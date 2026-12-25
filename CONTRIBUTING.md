@@ -34,7 +34,7 @@ The first build of each checkout or worktree also builds the terminal with Zig, 
 | `extensions/` | What plugs into another program |
 | `crates/poorgit-core` | The core that every UI is built on |
 | `crates/poorgit-ui`, `apps/poorgit` | The terminal app, and its command line |
-| `apps/mac`, `crates/poorgit-ffi` | The macOS app, and its bridge to the core |
+| `apps/mac`, `crates/poorgit-ffi`, `crates/poorgit-bridge` | The macOS app, its bindings, and the bridge from them to the core |
 | `docs/` | The docs, which `docs-site/` builds into a site |
 | `scripts/` | Tools for benchmarks, screenshots, recorded output and the docs |
 

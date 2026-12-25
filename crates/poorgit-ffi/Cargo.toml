@@ -21,20 +21,15 @@ required-features = ["bindgen"]
 
 [dependencies]
 anyhow.workspace = true
-libghostty-vt.workspace = true
-poorgit-agents.workspace = true
-poorgit-config.workspace = true
-poorgit-core = { workspace = true, default-features = false, features = ["agents", "reviews"] }
-poorgit-diff.workspace = true
+poorgit-bridge.workspace = true
+poorgit-core = { workspace = true, default-features = false }
 poorgit-filetree.workspace = true
 poorgit-git.workspace = true
 poorgit-graph.workspace = true
 poorgit-hosting.workspace = true
-poorgit-renderer.workspace = true
-poorgit-term.workspace = true
-tokio.workspace = true
 uniffi.workspace = true
 
 [dev-dependencies]
 poorgit-git = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+tokio.workspace = true

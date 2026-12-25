@@ -1,19 +1,20 @@
 ---
 title: The desktop app
-description: How the SwiftUI app reaches the core through poorgit-ffi, and what it can't do yet.
+description: How the SwiftUI app reaches the core through poorgit-ffi and poorgit-bridge, and what it can't do yet.
 page_type: concept
 weight: 7
 ---
 
 # The desktop app
 
-The macOS app in `apps/mac` is a SwiftUI frontend of [the core](core.md). `poorgit-ffi` is the bridge between them, with bindings that [UniFFI](https://mozilla.github.io/uniffi-rs/) generates. The app isn't released: `just run mac <repository>` builds and runs it. [#86](https://github.com/garthdw/poorgit/issues/86) tracks its decisions and what is left.
+The macOS app in `apps/mac` is a SwiftUI frontend of [the core](core.md). `poorgit-bridge` is between them, and `poorgit-ffi` is its bindings, which [UniFFI](https://mozilla.github.io/uniffi-rs/) generates. The app isn't released: `just run mac <repository>` builds and runs it. [#86](https://github.com/garthdw/poorgit/issues/86) tracks its decisions and what is left.
 
 ## The parts
 
 | Part | Holds |
 | --- | --- |
-| `crates/poorgit-ffi` | `CoreSession`, which opens a repository and takes each `FfiCommand`. It answers through a `SessionListener` with an `FfiEvent`. |
+| `crates/poorgit-bridge` | `Bridge`, which opens a repository and takes each `BridgeCommand`. It answers through a callback with a `BridgeEvent`. |
+| `crates/poorgit-ffi` | `CoreSession`, `FfiCommand`, `FfiEvent` and the rest of the bridge's types under the names that Swift has for them. |
 | `apps/mac/Sources/PoorgitBindings`, `apps/mac/Sources/PoorgitFFI` | The generated bindings, which aren't checked in. `apps/mac/build.sh` writes them. |
 | `apps/mac/Sources/PoorgitApp` | The views, and `PoorgitModel`, the state of one repository. Opening another makes a new model. |
 
@@ -23,7 +24,7 @@ The macOS app in `apps/mac` is a SwiftUI frontend of [the core](core.md). `poorg
 
 The bridge owns the tokio runtime that the session runs on. `BridgeState` keeps what the core leaves to a frontend: the latest `Snapshot`, the trees of files, the open `Review` and the diff shown. It gives the app rows that are ready to draw, so that Swift decides nothing about git.
 
-- **Types.** A core type that crosses as it is, such as `BranchOp`, is restated for UniFFI. UniFFI takes the real type apart with the restatement, so one that drifts from the core doesn't compile.
+- **Types.** `poorgit-ffi` restates each type that crosses for UniFFI, one of the bridge's own, such as `BridgeCommand`, or of the core's, such as `BranchOp`. UniFFI takes the real type apart with the restatement, so one that drifts from it doesn't compile. What a type is for is documented where it is defined.
 - **Paths.** Git's paths cross as bytes, with a `String` beside them to show. A commit can hold a path that isn't UTF-8. Swift also compares strings by canonical equivalence, so it would take two paths that git keeps apart for one.
 - **Refreshes.** Most refreshes find nothing new. `RefreshedUnchanged` then stands in for a whole snapshot, and only the diff may need drawing again.
 - **Diffs.** There is one at a time. Each has an ID, which its updates carry, so that the app can drop what is left of an earlier one.
