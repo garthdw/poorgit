@@ -826,7 +826,7 @@ fn remove_empty_parents(path: &Path, within: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::git;
+    use crate::test_support::{check_each, git, more_paths_than_one_command_takes};
     use pretty_assertions::assert_eq;
 
     /// A repository with `kept`, `changed` and `staged` committed, then `changed` changed,
@@ -878,11 +878,12 @@ mod tests {
 
     #[test]
     fn discards_more_files_than_one_command_takes() -> Result<()> {
-        let (dir, repo) = repo_after("mkdir many")?;
-        // For their names, more than macOS takes.
-        let files: Vec<PathBuf> = (0..4500)
-            .map(|n| dir.path().join(format!("many/{n:0>240}")))
+        let (dir, repo) = repo_after("true")?;
+        let files: Vec<PathBuf> = more_paths_than_one_command_takes()
+            .iter()
+            .map(|file| dir.path().join(file))
             .collect();
+        std::fs::create_dir_all(files[0].parent().context("no directory")?)?;
         let write = |content: &str| {
             files
                 .iter()
@@ -927,7 +928,7 @@ mod tests {
         let path = dir.path();
         let ref_format = format!("--ref-format={ref_format}");
         git(path, &["init", "-q", "-b", "main", &ref_format])?;
-        for name in ["old", "x", "y", "[id].ts", "i.ts"] {
+        for name in FILES {
             std::fs::write(path.join(name), format!("{name}\none\ntwo\nthree\n"))?;
         }
         git(path, &["add", "."])?;
@@ -948,14 +949,17 @@ mod tests {
         directories: &[&str],
     ) -> Result<()> {
         let directories: Vec<BString> = directories.iter().map(|path| (*path).into()).collect();
+        let plan = repo.plan_discard(discards, files, &directories)?;
+        repo.carry_out(&plan)
+    }
+
+    /// Why discarding `files` is refused, having checked that it leaves everything as it was.
+    fn refusal(repo: &Repo, discards: Discards, files: &[File]) -> Result<String> {
         let before = contents(repo)?;
-        let discarded = repo
-            .plan_discard(discards, files, &directories)
-            .and_then(|plan| repo.carry_out(&plan));
-        if let Err(error) = &discarded {
-            assert_eq!(contents(repo)?, before, "{error:#}");
-        }
-        discarded
+        let refused = discard(repo, discards, files, &[]);
+        assert_eq!(contents(repo)?, before, "{refused:?}");
+        let error = refused.err().context("it was discarded")?;
+        Ok(format!("{error:#}"))
     }
 
     /// The index, and a sum of the whole working tree.
@@ -1047,7 +1051,7 @@ mod tests {
             files.retain(|file| !file.is_untracked() || file.path == "new");
             assert_eq!(files.len(), 3, "{before:?}");
             for discards in [Discards::All, Discards::Unstaged] {
-                assert!(discard(&repo, discards, &files, &[]).is_err(), "{script}");
+                refusal(&repo, discards, &files).context(script)?;
                 assert_eq!(statuses(&repo)?, before, "nothing is discarded");
                 assert!(dir.path().join(kept).exists());
             }
@@ -1072,7 +1076,7 @@ mod tests {
             let before = statuses(&repo)?;
             let files = files_at(&repo, &[chosen])?;
             assert_eq!(files.len(), 1, "{before:?}");
-            assert!(discard(&repo, Discards::All, &files, &[]).is_err());
+            refusal(&repo, Discards::All, &files)?;
             assert_eq!(statuses(&repo)?, before);
             discard(&repo, Discards::All, &repo.status(50)?, &[])?;
             assert_eq!(statuses(&repo)?, Vec::<String>::new());
@@ -1183,25 +1187,99 @@ mod tests {
             "git mv old m; mv m n; git add -N n",
             &["R  m"],
         ),
-        // And a copy in this, which is an added file.
-        (
-            &["A  n", "M  x"],
-            "git config status.renames copies; cp x n; echo 2 >> x; git add .",
-            &["A  n", "M  x"],
-        ),
     ];
 
-    fn discard_every_kind_of_change(ref_format: &str) -> Result<()> {
-        for (before, script, left) in STATUSES {
-            let (_dir, repo) = repo_stored_in(ref_format, script)?;
-            let files = repo.status(50)?;
-            assert_eq!(statuses(&repo)?, *before);
-            discard(&repo, Discards::Unstaged, &files, &[])?;
-            assert_eq!(statuses(&repo)?, *left, "{before:?}, unstaged");
+    /// As `STATUSES`, but with a copy, which is an added file.
+    const COPIED: &[(&[&str], &str, &[&str])] = &[(
+        &["A  n", "M  x"],
+        "git config status.renames copies; cp x n; echo 2 >> x; git add .",
+        &["A  n", "M  x"],
+    )];
 
-            let (_dir, repo) = repo_stored_in(ref_format, script)?;
-            discard(&repo, Discards::All, &repo.status(50)?, &[])?;
-            assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{before:?}, all");
+    /// The files that `repo_stored_in` commits.
+    const FILES: [&str; 5] = ["old", "x", "y", "[id].ts", "i.ts"];
+
+    /// A repository with a directory for each of `scripts`, where it has run beside `FILES` and
+    /// what `before` makes, both committed. For cases that leave each other alone, as making a
+    /// repository for each takes longer than all else.
+    fn repo_with_each(
+        ref_format: &str,
+        before: &str,
+        scripts: &[&str],
+    ) -> Result<(tempfile::TempDir, Repo)> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let ref_format = format!("--ref-format={ref_format}");
+        git(path, &["init", "-q", "-b", "main", &ref_format])?;
+        let in_each = |script: &dyn Fn(usize) -> String| -> Result<()> {
+            let scripts: Vec<String> = (0..scripts.len())
+                .map(|index| format!("(cd {index}; {})", script(index)))
+                .collect();
+            std::process::Command::new("sh")
+                .args(["-c", &scripts.join("\n")])
+                .current_dir(path)
+                .envs(crate::test_support::ISOLATED)
+                .output()?;
+            Ok(())
+        };
+        for index in 0..scripts.len() {
+            std::fs::create_dir(path.join(index.to_string()))?;
+            for name in FILES {
+                // Unlike those of the other directories, or git would find renames between them.
+                let content = format!("{index} {name}\n").repeat(4);
+                std::fs::write(path.join(format!("{index}/{name}")), content)?;
+            }
+        }
+        in_each(&|_| before.to_owned())?;
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-q", "-m", "base"])?;
+        in_each(&|index| scripts[index].to_owned())?;
+        let repo = Repo::open(path)?;
+        Ok((dir, repo))
+    }
+
+    /// The `statuses` in each directory of a `repo_with_each`, without its name.
+    fn statuses_in_each(repo: &Repo, directories: usize) -> Result<Vec<Vec<String>>> {
+        let mut each = vec![Vec::new(); directories];
+        for file in repo.status(50)? {
+            let path = file.path.to_str_lossy();
+            let (directory, path) = path.split_once('/').context("outside the directories")?;
+            each.get_mut(directory.parse::<usize>()?)
+                .context("no such directory")?
+                .push(format!("{} {path}", file.short_status.to_str_lossy()));
+        }
+        Ok(each)
+    }
+
+    fn files_in_each(repo: &Repo, directories: usize) -> Result<Vec<Vec<File>>> {
+        let files = repo.status(50)?;
+        Ok((0..directories)
+            .map(|directory| {
+                let prefix = format!("{directory}/");
+                let within = files
+                    .iter()
+                    .filter(|file| file.path.starts_with_str(&prefix));
+                within.cloned().collect()
+            })
+            .collect())
+    }
+
+    fn discard_every_kind_of_change(ref_format: &str) -> Result<()> {
+        for cases in [STATUSES, COPIED] {
+            let scripts: Vec<&str> = cases.iter().map(|(_, script, _)| *script).collect();
+            let before: Vec<&[&str]> = cases.iter().map(|(before, _, _)| *before).collect();
+            let left: Vec<&[&str]> = cases.iter().map(|(_, _, left)| *left).collect();
+            for (discards, left) in [
+                (Discards::Unstaged, left),
+                (Discards::All, vec![&[][..]; cases.len()]),
+            ] {
+                let (_dir, repo) = repo_with_each(ref_format, "true", &scripts)?;
+                assert_eq!(statuses_in_each(&repo, cases.len())?, before);
+                for (files, script) in files_in_each(&repo, cases.len())?.iter().zip(&scripts) {
+                    discard(&repo, discards, files, &[]).context(script.to_string())?;
+                }
+                assert_eq!(statuses_in_each(&repo, cases.len())?, left, "{discards:?}");
+            }
         }
 
         for hide in ["skip-worktree", "assume-unchanged"] {
@@ -1211,8 +1289,7 @@ mod tests {
             let (dir, repo) = repo_stored_in(ref_format, &hidden)?;
             let files = repo.status(50)?;
             assert_eq!(statuses(&repo)?, ["M  x", " M y"], "{hide}");
-            let refused = discard(&repo, Discards::All, &files, &[]);
-            assert!(refused.is_err_and(|error| error.to_string().contains(hide)));
+            assert!(refusal(&repo, Discards::All, &files)?.contains(hide));
             assert_eq!(statuses(&repo)?, ["M  x", " M y"], "{hide}");
             assert!(read(&dir, "x")?.ends_with("2\n3\n"), "{hide}");
         }
@@ -1255,18 +1332,19 @@ mod tests {
             "DU x",
             "UD y",
         ];
-        for script in [
+        let scripts = [
             format!("{THEIRS}{COMMITTED}git merge theirs"),
             format!("{THEIRS}{COMMITTED}git cherry-pick -n theirs"),
             format!("{THEIRS}{STAGED}git cherry-pick -n theirs"),
             format!("{THEIRS}{STASH}{COMMITTED}git stash pop"),
             format!("{THEIRS}{STASH}{STAGED}git stash pop"),
-        ] {
+        ];
+        check_each(scripts, |script| {
             let (_dir, repo) = repo_stored_in(ref_format, &format!("{script}; echo new > new"))?;
             let mut left = statuses(&repo)?;
             assert_eq!(left, [&conflicts[..], &["?? new"]].concat(), "{script}");
             let files = repo.status(50)?;
-            assert!(discard(&repo, Discards::Unstaged, &files, &[]).is_err());
+            refusal(&repo, Discards::Unstaged, &files)?;
             for conflict in conflicts {
                 let (_, path) = conflict.split_at(3);
                 std::fs::write(repo.workdir.join(path), "edited\n")?;
@@ -1278,8 +1356,8 @@ mod tests {
             let (_dir, repo) = repo_stored_in(ref_format, &script)?;
             discard(&repo, Discards::All, &repo.status(50)?, &[])?;
             assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[test]
@@ -1308,7 +1386,7 @@ mod tests {
         let conflict = "git checkout -qb theirs; echo 1 >> $N; git commit -qam 1; \
                         git checkout -q main; echo 2 >> $N; git commit -qam 2; git merge theirs";
         // With what is left where only the unstaged changes are discarded, unless that is refused.
-        for (changed, left) in [
+        let cases = [
             ("echo 1 >> $N", Some("")),
             ("rm $N", Some("")),
             ("echo 1 >> $N; raw add -u", Some("M  e\u{301}")),
@@ -1317,21 +1395,23 @@ mod tests {
             ("raw mv $N z", Some("R  z")),
             ("raw mv x a$N; raw add .", Some("R  ae\u{301}")),
             (conflict, None),
-        ] {
+        ];
+        check_each(cases, |(changed, left)| {
             for ref_format in ["files", "reftable"] {
                 let script = format!("{DECOMPOSED}{changed}; echo 2 >> y");
                 let (_dir, repo) = repo_stored_in(ref_format, &script)?;
                 let files = repo.status(50)?;
-                let unstaged = discard(&repo, Discards::Unstaged, &files, &[]);
-                assert_eq!(unstaged.is_ok(), left.is_some(), "{unstaged:?}, {script}");
                 if let Some(left) = left {
+                    discard(&repo, Discards::Unstaged, &files, &[])?;
                     assert_eq!(statuses(&repo)?.join(""), left, "{script}");
+                } else {
+                    refusal(&repo, Discards::Unstaged, &files).context(script.clone())?;
                 }
                 discard(&repo, Discards::All, &repo.status(50)?, &[])?;
                 assert_eq!(statuses(&repo)?, [""; 0], "{script}");
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[test]
@@ -1348,9 +1428,11 @@ mod tests {
                 let (untracked, tracked): (Vec<File>, Vec<File>) =
                     repo.status(50)?.into_iter().partition(File::is_untracked);
                 assert_eq!(untracked.len(), 1, "{script}");
-                let discarded = discard(&repo, Discards::All, &untracked, &[]);
-                let is_directory = untracked[0].path == "\u{e9}";
-                assert_eq!(discarded.is_err(), is_directory, "{discarded:?}, {script}");
+                if untracked[0].path == "\u{e9}" {
+                    refusal(&repo, Discards::All, &untracked).context(script.clone())?;
+                } else {
+                    discard(&repo, Discards::All, &untracked, &[])?;
+                }
                 assert!(dir.path().join("e\u{301}/f").exists(), "{script}");
                 discard(&repo, Discards::All, &tracked, &[])?;
                 assert!(repo.status(50)?.iter().all(File::is_untracked), "{script}");
@@ -1402,7 +1484,7 @@ mod tests {
     fn discards_outside_a_sparse_checkout() -> Result<()> {
         let sparse = "mkdir in out; seq 3 > in/a; seq 3 > out/b; seq 3 > out/c; git add .; \
                       git commit -qm sparse; git sparse-checkout set in; mkdir -p out; ";
-        for (changed, left) in [
+        let cases = [
             ("echo 1 > out/n; git add --sparse out/n", "A  out/n"),
             (
                 "echo 1 > out/n; git add --sparse out/n; rm out/n",
@@ -1415,7 +1497,8 @@ mod tests {
                 "echo 1 > out/c; git update-index --no-skip-worktree out/c",
                 "",
             ),
-        ] {
+        ];
+        check_each(cases, |(changed, left)| {
             for ref_format in ["files", "reftable"] {
                 let script = format!("{sparse}{changed}; echo 2 >> x");
                 let (dir, repo) = repo_stored_in(ref_format, &script)?;
@@ -1427,8 +1510,8 @@ mod tests {
                 assert_eq!(skipped.as_bstr(), "S out/b\n", "{script}");
                 assert!(!dir.path().join("out/b").exists(), "{script}");
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[test]
@@ -1445,27 +1528,24 @@ mod tests {
 
     #[test]
     fn discards_only_the_file_that_replaced_a_directory() -> Result<()> {
-        let replaced = "git rm -qr d; echo 1 > d; git add d";
-        for (script, left) in [
-            (replaced.to_owned(), vec!["D  d/f", "D  d/g"]),
-            (format!("{replaced}; echo 2 >> d"), vec!["D  d/f", "D  d/g"]),
-            (format!("{replaced}; rm d"), vec!["D  d/f", "D  d/g"]),
-            (
-                "git rm -qr d; git mv x d".to_owned(),
-                vec!["D  d/f", "D  d/g"],
-            ),
-        ] {
-            let script = format!(
-                "mkdir d; echo f > d/f; echo g > d/g; git add d; git commit -qm d; {script}"
-            );
-            for ref_format in ["files", "reftable"] {
-                let (_dir, repo) = repo_stored_in(ref_format, &script)?;
-                discard(&repo, Discards::All, &files_at(&repo, &["d"])?, &[])?;
-                assert_eq!(statuses(&repo)?, left, "{script}");
-
-                let (_dir, repo) = repo_stored_in(ref_format, &script)?;
-                discard(&repo, Discards::All, &repo.status(50)?, &[])?;
-                assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
+        let scripts = [
+            "git rm -qr d; echo 1 > d; git add d",
+            "git rm -qr d; echo 1 > d; git add d; echo 2 >> d",
+            "git rm -qr d; echo 1 > d; git add d; rm d",
+            "git rm -qr d; git mv x d",
+        ];
+        for ref_format in ["files", "reftable"] {
+            for (name, left) in [(Some("d"), &["D  d/f", "D  d/g"][..]), (None, &[])] {
+                let before = "mkdir d; echo f > d/f; echo g > d/g";
+                let (_dir, repo) = repo_with_each(ref_format, before, &scripts)?;
+                for (directory, files) in files_in_each(&repo, scripts.len())?.iter().enumerate() {
+                    let mut files = files.clone();
+                    if let Some(name) = name {
+                        files.retain(|file| file.path == format!("{directory}/{name}"));
+                    }
+                    discard(&repo, Discards::All, &files, &[])?;
+                }
+                assert_eq!(statuses_in_each(&repo, scripts.len())?, [left; 4]);
             }
         }
         Ok(())
@@ -1483,7 +1563,7 @@ mod tests {
             for discards in [Discards::All, Discards::Unstaged] {
                 let files = files_at(&repo, &["d/f"])?;
                 assert_eq!(files.len(), 1);
-                assert!(discard(&repo, discards, &files, &[]).is_err());
+                refusal(&repo, discards, &files)?;
             }
             discard(&repo, Discards::All, &repo.status(50)?, &[])?;
             assert_eq!(statuses(&repo)?, Vec::<String>::new());
@@ -1634,7 +1714,7 @@ mod tests {
     #[test]
     fn finds_what_is_lost_of_a_worktree_with_its_git_dir_elsewhere() -> Result<()> {
         let foreign = || "foreign".to_owned();
-        for (script, lost) in [
+        let cases = [
             ("", vec![]),
             (
                 "git -C foreign checkout -q --orphan empty",
@@ -1661,14 +1741,15 @@ mod tests {
                  git -C foreign checkout -q -b topic; git -C foreign commit -qm lib",
                 vec![DiscardLoss::Submodules(foreign())],
             ),
-        ] {
+        ];
+        check_each(cases, |(script, lost)| {
             assert_eq!(
                 losses_after(&format!("{FOREIGN}{script}"))?,
                 lost,
                 "{script}"
             );
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[test]

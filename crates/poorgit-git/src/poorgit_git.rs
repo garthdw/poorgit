@@ -39,7 +39,7 @@ pub mod test_support {
     use std::io::Write as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
-    use std::sync::Once;
+    use std::sync::{Mutex, Once, PoisonError};
 
     use anyhow::{Context as _, Result, ensure};
     use poorgit_platform::command;
@@ -47,7 +47,10 @@ pub mod test_support {
     use crate::{Branch, Commit, CommitStatus, git_program};
 
     pub const ISOLATED: [(&str, &str); 6] = [
-        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        (
+            "GIT_CONFIG_GLOBAL",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/src/test_support.gitconfig"),
+        ),
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_AUTHOR_NAME", "poorgit"),
         ("GIT_AUTHOR_EMAIL", "poorgit@example.com"),
@@ -152,6 +155,35 @@ pub mod test_support {
         ensure!(import.wait()?.success(), "fast-import failed");
         git(dir.path(), &["reset", "-q", "--hard"])?;
         Ok(dir)
+    }
+
+    /// Runs `check` on several of `cases` at once, for a test that would otherwise take longer than
+    /// all the others together. Each case needs a repository of its own.
+    pub fn check_each<Case: Send>(
+        cases: impl IntoIterator<Item = Case>,
+        check: impl Fn(Case) -> Result<()> + Sync,
+    ) -> Result<()> {
+        let cases = Mutex::new(cases.into_iter().collect::<Vec<_>>());
+        let next = || cases.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| std::iter::from_fn(next).try_for_each(&check)))
+                .collect();
+            workers.into_iter().try_for_each(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+        })
+    }
+
+    /// Paths in the directory `many`, together longer than macOS takes as the arguments of a
+    /// command. Each is long, as creating the files is what takes a test its time.
+    pub fn more_paths_than_one_command_takes() -> Vec<String> {
+        let directory = ["d".repeat(200), "d".repeat(200), "d".repeat(200)].join("/");
+        (0..1400)
+            .map(|n| format!("many/{directory}/{n:0>200}"))
+            .collect()
     }
 
     /// Writes `contents` to `path` as an executable, from a child process: a test thread that

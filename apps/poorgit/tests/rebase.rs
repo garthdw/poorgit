@@ -9,7 +9,9 @@ use poorgit_git::{
     AuthorChange, CommitStatus, DiscardLoss, GitCommand, Operation, OperationStep, PatchOp,
     PatchStep, PatchText, Ran, RebaseOnto, RebaseStop, Repo, TodoChange, TodoCommand, TodoEdit,
     amended_versions, stopped_for_conflicts,
-    test_support::{ISOLATED, git, isolate, write_executable},
+    test_support::{
+        ISOLATED, check_each, git, isolate, more_paths_than_one_command_takes, write_executable,
+    },
     undo,
 };
 use pretty_assertions::assert_eq;
@@ -1281,31 +1283,40 @@ fn losses_after(script: &str) -> Result<Vec<DiscardLoss>> {
     )
 }
 
+/// Writes `content` and its own path to each of `files`, all in one directory, which it makes.
+fn write_many(dir: &Path, files: &[String], content: &str) -> Result<()> {
+    let first = dir.join(files.first().context("no files")?);
+    std::fs::create_dir_all(first.parent().context("no directory")?)?;
+    for file in files {
+        std::fs::write(dir.join(file), format!("{content} {file}"))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn discards_more_files_than_one_command_takes() -> Result<()> {
     let (dir, repo, _) = changed_in_every_way()?;
-    // For their names, more than macOS takes.
-    let files: Vec<String> = (0..4500).map(|n| format!("many/{n:0>240}")).collect();
-    std::fs::create_dir(dir.path().join("many"))?;
-    for (n, file) in files.iter().enumerate() {
-        std::fs::write(dir.path().join(file), n.to_string())?;
-    }
+    let files = more_paths_than_one_command_takes();
+    write_many(dir.path(), &files, "added")?;
     let added = commit_all(dir.path(), "many")?;
-    for file in &files {
-        std::fs::write(dir.path().join(file), "changed")?;
-    }
+    write_many(dir.path(), &files, "changed")?;
     let changed = commit_all(dir.path(), "changed")?;
     let paths: Vec<&str> = files.iter().map(String::as_str).collect();
     assert_eq!(discard_at(&repo, &changed, &stop_at(&changed), &paths)?, []);
     let emptied = git(dir.path(), &["diff", "--name-only", &added, "HEAD"])?;
     assert_eq!(emptied, "", "each as it was");
+    Ok(())
+}
 
+#[test]
+fn finds_more_ignored_files_than_one_command_takes() -> Result<()> {
+    let (dir, repo, _) = changed_in_every_way()?;
+    let files = more_paths_than_one_command_takes();
+    write_many(dir.path(), &files, "added")?;
+    commit_all(dir.path(), "many")?;
     git(dir.path(), &["rm", "-r", "-q", "many"])?;
     let deleted = commit_all(dir.path(), "deleted")?;
-    std::fs::create_dir(dir.path().join("many"))?;
-    for file in &files {
-        std::fs::write(dir.path().join(file), "ignored")?;
-    }
+    write_many(dir.path(), &files, "ignored")?;
     write(dir.path(), &[(".git/info/exclude", "many")])?;
     let losses = repo.rebase_losses(&deleted, Some(&format!("{deleted}^")), &["i".into()])?;
     assert_eq!(losses, [DiscardLoss::Ignored(files)]);
@@ -1351,13 +1362,14 @@ fn finds_all_that_a_rebase_would_overwrite() -> Result<()> {
             &[DiscardLoss::Staged(vec!["kept".into()])],
         ),
     ];
-    for (script, losses) in cases {
+    check_each(cases, |(script, losses)| {
         assert_eq!(
             losses_after(&format!("{ignore_all} {script}"))?,
             *losses,
             "{script}"
         );
-    }
+        Ok(())
+    })?;
     if poorgit_platform::git::CAN_COMPOSE_ACCENTS {
         let decomposed =
             format!("{ignore_all} git config core.precomposeUnicode true; echo > cafe\u{301}");
@@ -1478,7 +1490,7 @@ fn rebases_the_checked_out_branch_onto_another() -> Result<()> {
             "fixup! one\nthree\ntwo\none\nnew\nbase\n",
         ),
     ];
-    for (script, expected) in cases {
+    check_each(cases, |(script, expected)| {
         let (dir, repo) = beside_main(script)?;
         let before = git(dir.path(), &["status", "--porcelain"])?;
         assert_eq!(rebase_onto(&repo, &onto_main())?, Ran::Done, "{script}");
@@ -1489,8 +1501,8 @@ fn rebases_the_checked_out_branch_onto_another() -> Result<()> {
             "{script}"
         );
         assert_eq!(repo.operation(), None, "{script}");
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[test]
@@ -1643,10 +1655,11 @@ fn finds_what_a_rebase_onto_a_branch_would_lose() -> Result<()> {
         ("echo staged > one; git add one; echo other > two", vec![]),
         ("git rm -q --cached one", vec![]),
     ];
-    for (script, losses) in cases {
+    check_each(cases, |(script, losses)| {
         let (_dir, repo) = beside_main(script)?;
         assert_eq!(repo.rebase_onto_losses(&onto_main())?, losses, "{script}");
-    }
+        Ok(())
+    })?;
     let (_dir, repo) = beside_main("echo mine > new")?;
     assert!(repo.rebase_onto_losses(&onto_main()).is_err(), "untracked");
     Ok(())
