@@ -24,7 +24,7 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 | `loadPullRequests` | `pullRequestsLoaded`, or `baseRemoteNeeded` if it isn't known which remote they go into |
 | `setBaseRemote`, one of those that `baseRemoteNeeded` gave | `pullRequestsLoaded` |
 | `answerCredential`, once `credentialRequested` asks | None |
-| `openPullRequest` | `pullRequestReady` with the commits its diff is between, `commitFilesLoaded` and `threadsLoaded`, in any order |
+| `openPullRequest` | `pullRequestReady` with the commits its diff is between, `commitFilesLoaded` and `threadsLoaded`, in any order, and if it conflicts, `commitFilesLoaded` again with the files that do |
 | `loadPullRequestLineCounts`, after `pullRequestReady` | `commitFilesLoaded` again, with how many lines each file adds and deletes |
 | `layOutCommitFiles`, `flat` or `ordered` | `commitFilesLoaded` for each pull request open, and again once a renderer gave the order |
 | `diffCommit` for a whole diff, `diffCommitFile` for a file's | `rendered`, with some of the rows each time, until `done` |
@@ -35,6 +35,7 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 
 - `failed` says what couldn't be loaded or done: a pull request, a diff, or choosing changes, marking a file and finding the next. It has no `of` for what the frontend doesn't wait for. A mark that GitHub refuses later is a `failure` in `viewedMarksChanged` instead.
 - `pullRequestReady` has the `choices` that `showChangesSince` takes: all changes, those since the user's last review, and those of the last commits. If it can't be found [where the ones chosen start](pull-requests.md#changes-since), `failed` says why and all changes are shown.
+- `pullRequestsLoaded` comes again by itself, a few times at most, while GitHub hasn't said which pull requests conflict. If the commits of one that is open changed, all that `openPullRequest` tells of comes again too.
 - A row of a diff has `path` where it isn't of the same file as the row before it in the message.
 - A whole diff is in the order that the files are laid out in. If that order takes long, it goes by path, and `diffOrderReady` says when to ask for it again.
 - A path that isn't UTF-8 is an array of its bytes. Send `path` back as it came, and show `displayPath`.
@@ -45,6 +46,8 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 ## The extension
 
 `extensions/vscode` lists the pull requests in a view of its own, under a pull request icon in the activity bar. Its files are in a section that collapses, in dependency order where a renderer gives one, as in the TUI, and by path until it is known. A button switches between the two. A file opens its diff, and the section itself the whole diff, in the same order as the list. Either is a read-only document of its rows, with their colours as decorations and the threads as VS Code's comments. Diffs have a language of their own, `poorgit-diff`, so that VS Code doesn't mark brackets, indentation and whitespace in them. A pull request opens its description, laid out as in the TUI, and **Comments** its remarks and every thread, those no longer on the diff included. Both are Markdown documents in VS Code's own preview, which loads images from where they are, not through GitHub as the TUI does, and doesn't break lines where the source does.
+
+The list marks each pull request with the state of its checks, and says if it conflicts, or if auto-merge is on. The description names the files that conflict, and the list of files marks them. All of it follows what the CLI finds out later, and a diff that is open is read again once its pull request has new commits.
 
 A file's checkbox marks it as viewed. In a diff, `<space>` and `u` do as in the TUI, and so do the buttons in the editor's title: in the whole diff they are for the file that the cursor is in, and go to the next one there. The files are a list without directories, so there are no marks for those.
 

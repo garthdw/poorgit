@@ -112,6 +112,8 @@ export interface ChangedFiles {
   files: ChangedFile[];
   /** Whether they are in the order asked for with `ordered`, and not by path until it is known. */
   isOrdered: boolean;
+  /** The `displayPath` of each file of the pull request that conflicts, once they are found. */
+  conflictingPaths: string[];
 }
 
 export interface ChangedFile {
