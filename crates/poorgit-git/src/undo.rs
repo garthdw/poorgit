@@ -257,17 +257,16 @@ fn find_action(reflog: &[ReflogEntry], wanted: impl Fn(i64) -> Option<bool>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ISOLATED, git};
+    use crate::test_support::{ISOLATED, git, isolate};
     use anyhow::Context as _;
     use pretty_assertions::assert_eq;
 
     /// A repository with `file` committed, then changed, after its changes were stashed once.
     fn with_a_stash() -> Result<(tempfile::TempDir, Repo)> {
+        isolate();
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         git(path, &["init", "-q", "-b", "main"])?;
-        git(path, &["config", "user.name", "poorgit"])?;
-        git(path, &["config", "user.email", "poorgit@example.com"])?;
         std::fs::write(path.join("file"), "one\n")?;
         git(path, &["add", "."])?;
         git(path, &["commit", "-q", "-m", "one"])?;

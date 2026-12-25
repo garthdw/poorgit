@@ -863,7 +863,7 @@ fn stopped_for_conflicts(repo: &Repo, left: Vec<PatchStep>) -> RebaseFailure {
 #[cfg(test)]
 mod tests {
     use poorgit_git::PatchText;
-    use poorgit_git::test_support::{git, repo_with};
+    use poorgit_git::test_support::{git, isolate, repo_with};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -895,9 +895,8 @@ mod tests {
 
     impl Conflicting {
         fn new() -> Result<Self> {
+            isolate();
             let (dir, _) = repo_with("base\n", "base\n")?;
-            git(dir.path(), &["config", "user.name", "poorgit"])?;
-            git(dir.path(), &["config", "user.email", "poorgit@example.com"])?;
             let repo = Repo::open(dir.path())?;
             Ok(Self { dir, repo })
         }
@@ -931,7 +930,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = Conflicting::new()?;
-        dir.git(&["config", "commit.gpgSign", "false"])?;
         for name in ["older", "newer"] {
             dir.git(&["commit", "-q", "--allow-empty", "-m", name])?;
         }
@@ -1299,8 +1297,8 @@ mod tests {
 
     #[test]
     fn starts_discarding_from_a_commit_once_it_loses_only_what_is_accepted() -> Result<()> {
+        isolate();
         let (dir, repo) = repo_with("one\n", "two\n")?;
-        git(dir.path(), &["config", "commit.gpgSign", "false"])?;
         git(dir.path(), &["commit", "-q", "-am", "two"])?;
         std::fs::write(dir.path().join("ignored"), "")?;
         git(dir.path(), &["add", "ignored"])?;
@@ -1438,12 +1436,10 @@ mod tests {
 
     #[test]
     fn keeps_staged_changes_around_a_paste_or_revert() -> Result<()> {
+        isolate();
         for reverts in [false, true] {
             let (dir, repo) = repo_with("one\n", "one\n")?;
             let path = dir.path();
-            git(path, &["config", "user.name", "poorgit"])?;
-            git(path, &["config", "user.email", "poorgit@example.com"])?;
-            git(path, &["config", "commit.gpgSign", "false"])?;
             std::fs::write(path.join("file2"), "two\n")?;
             git(path, &["add", "."])?;
             git(path, &["commit", "-q", "-m", "two"])?;
@@ -1470,12 +1466,10 @@ mod tests {
 
     #[test]
     fn pastes_or_reverts_in_a_clean_tree_leaving_the_stash() -> Result<()> {
+        isolate();
         for reverts in [false, true] {
             let (dir, repo) = repo_with("one\n", "stashed earlier\n")?;
             let path = dir.path();
-            git(path, &["config", "user.name", "poorgit"])?;
-            git(path, &["config", "user.email", "poorgit@example.com"])?;
-            git(path, &["config", "commit.gpgSign", "false"])?;
             git(path, &["stash", "push", "-q", "-m", "earlier"])?;
             std::fs::write(path.join("file2"), "two\n")?;
             git(path, &["add", "."])?;
@@ -1499,10 +1493,9 @@ mod tests {
 
     #[test]
     fn puts_changes_back_where_a_paste_cannot_start() -> Result<()> {
+        isolate();
         let (dir, repo) = repo_with("one\n", "one\n")?;
         let path = dir.path();
-        git(path, &["config", "user.name", "poorgit"])?;
-        git(path, &["config", "user.email", "poorgit@example.com"])?;
         std::fs::write(path.join("file2"), "two\n")?;
         git(path, &["add", "."])?;
         git(path, &["commit", "-q", "-m", "two"])?;
@@ -1526,10 +1519,9 @@ mod tests {
     /// A repository on `topic`, two commits ahead of its upstream, which has one of its own over
     /// `main`, with `file1` changed and staged.
     fn repo_with_unpushed() -> Result<(tempfile::TempDir, Repo)> {
+        isolate();
         let (dir, _) = repo_with("one\n", "one\n")?;
         let path = dir.path();
-        git(path, &["config", "user.name", "poorgit"])?;
-        git(path, &["config", "user.email", "poorgit@example.com"])?;
         git(path, &["switch", "-q", "-c", "topic"])?;
         for name in ["pushed", "two", "three"] {
             std::fs::write(path.join(name), name)?;
@@ -1662,9 +1654,7 @@ mod tests {
                 |first: &str, third: &str| format!("{first}\n2\n{third}\n4\n5\n6\n7\n8\n9\n");
             let (dir, repo) = repo_with(&lines("1", "3"), &lines("1", "3"))?;
             let path = dir.path();
-            git(path, &["config", "user.name", "poorgit"])?;
-            git(path, &["config", "user.email", "poorgit@example.com"])?;
-            git(path, &["config", "commit.gpgSign", "false"])?;
+            isolate();
             std::fs::write(path.join("file1"), lines("pasted", "3"))?;
             git(path, &["commit", "-q", "-a", "-m", "two"])?;
             let hashes = vec![repo.head_hash()?];

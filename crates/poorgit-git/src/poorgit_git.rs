@@ -43,10 +43,11 @@ mod worktrees;
 pub mod test_support {
     //! git for tests, with none of the user's config and a fixed author.
 
+    use std::collections::HashMap;
     use std::io::Write as _;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::sync::{Mutex, Once, PoisonError};
+    use std::sync::{Arc, Mutex, Once, PoisonError};
 
     use anyhow::{Context as _, Result, ensure};
     use poorgit_platform::command;
@@ -125,13 +126,69 @@ pub mod test_support {
         Ok(String::from_utf8(output.stdout)?)
     }
 
+    fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let to = dst.join(entry.file_name());
+            if file_type.is_dir() {
+                copy_dir(&entry.path(), &to)?;
+            } else if file_type.is_symlink() {
+                let target = std::fs::read_link(entry.path())?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(target, to)?;
+                #[cfg(not(unix))]
+                anyhow::bail!("symlinks are not supported in seed_repo on this platform");
+            } else {
+                std::fs::copy(entry.path(), to)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A fresh repository copied from one built once with `build` under `key`.
+    pub fn seed_repo(
+        key: &str,
+        build: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<tempfile::TempDir> {
+        type SeedSlot = Arc<Mutex<Option<PathBuf>>>;
+        static SEEDS: Mutex<Option<HashMap<String, SeedSlot>>> = Mutex::new(None);
+        let entry = {
+            let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);
+            seeds
+                .get_or_insert_with(HashMap::new)
+                .entry(key.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(None)))
+                .clone()
+        };
+        let seed_path = {
+            let mut slot = entry.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = slot.as_ref() {
+                existing.clone()
+            } else {
+                let created = tempfile::tempdir()?;
+                build(created.path())?;
+                let kept = created.keep();
+                *slot = Some(kept.clone());
+                kept
+            }
+        };
+        let copy = tempfile::tempdir()?;
+        copy_dir(&seed_path, copy.path())?;
+        Ok(copy)
+    }
+
     /// A repository with `file1` committed as `before`, then changed to `after`.
     pub fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, crate::Repo)> {
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
-        std::fs::write(dir.path().join("file1"), before)?;
-        git(dir.path(), &["add", "file1"])?;
-        git(dir.path(), &["commit", "-q", "-m", "one"])?;
+        let key = format!("repo_with:{before}");
+        let dir = seed_repo(&key, |path| {
+            git(path, &["init", "-q", "-b", "main"])?;
+            std::fs::write(path.join("file1"), before)?;
+            git(path, &["add", "file1"])?;
+            git(path, &["commit", "-q", "-m", "one"])?;
+            Ok(())
+        })?;
         std::fs::write(dir.path().join("file1"), after)?;
         let repo = crate::Repo::open(dir.path())?;
         Ok((dir, repo))
@@ -139,27 +196,29 @@ pub mod test_support {
 
     /// A repository on `main` with `commits` commits.
     pub fn repo_with_commits(commits: usize) -> Result<tempfile::TempDir> {
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
-        let mut import = git_command(dir.path())
-            .args(["fast-import", "--quiet"])
-            .stdin(Stdio::piped())
-            .spawn()?;
-        let mut stream = String::new();
-        for commit in 1..=commits {
-            stream.push_str(&format!(
-                "commit refs/heads/main\ncommitter poorgit <poorgit@example.com> {commit} +0000\n\
-                 data <<END\n{commit}\nEND\n\n"
-            ));
-        }
-        import
-            .stdin
-            .take()
-            .context("no stdin for fast-import")?
-            .write_all(stream.as_bytes())?;
-        ensure!(import.wait()?.success(), "fast-import failed");
-        git(dir.path(), &["reset", "-q", "--hard"])?;
-        Ok(dir)
+        let key = format!("repo_with_commits:{commits}");
+        seed_repo(&key, |path| {
+            git(path, &["init", "-q", "-b", "main"])?;
+            let mut import = git_command(path)
+                .args(["fast-import", "--quiet"])
+                .stdin(Stdio::piped())
+                .spawn()?;
+            let mut stream = String::new();
+            for commit in 1..=commits {
+                stream.push_str(&format!(
+                    "commit refs/heads/main\ncommitter poorgit <poorgit@example.com> {commit} +0000\n\
+                     data <<END\n{commit}\nEND\n\n"
+                ));
+            }
+            import
+                .stdin
+                .take()
+                .context("no stdin for fast-import")?
+                .write_all(stream.as_bytes())?;
+            ensure!(import.wait()?.success(), "fast-import failed");
+            git(path, &["reset", "-q", "--hard"])?;
+            Ok(())
+        })
     }
 
     /// Runs `check` on several of `cases` at once, for a test that would otherwise take longer than
@@ -2475,11 +2534,13 @@ mod tests {
 
     impl Scratch {
         fn new(init_args: &[&str]) -> Result<Self> {
-            let scratch = Self {
-                dir: tempfile::tempdir()?,
-            };
-            scratch.git(&[&["init", "-q", "-b", "main"], init_args].concat())?;
-            Ok(scratch)
+            test_support::isolate();
+            let key = format!("scratch:{}", init_args.join(" "));
+            let dir = test_support::seed_repo(&key, |path| {
+                git(path, &[&["init", "-q", "-b", "main"], init_args].concat())?;
+                Ok(())
+            })?;
+            Ok(Self { dir })
         }
 
         fn path(&self) -> &Path {
@@ -3662,13 +3723,9 @@ mod tests {
         Ok(output.stdout.to_str_lossy().into_owned())
     }
 
-    /// Runs `command`, which reads the user's own git config, with the scratch repository
-    /// naming the committer and leaving commits unsigned.
+    /// Runs `command` with the test git config so commits have an author and stay unsigned.
     fn run_as_poorgit(command: &GitCommand) -> Result<()> {
-        let repo = &command.workdir;
-        git(repo, &["config", "user.name", "poorgit"])?;
-        git(repo, &["config", "user.email", "poorgit@example.com"])?;
-        git(repo, &["config", "commit.gpgSign", "false"])?;
+        test_support::isolate();
         command.run()
     }
 
@@ -5267,8 +5324,6 @@ mod tests {
     fn stashes_lists_renames_applies_pops_and_drops() -> Result<()> {
         for init_args in [&[][..], &["--ref-format=reftable"]] {
             let scratch = Scratch::new(init_args)?;
-            scratch.git(&["config", "user.name", "poorgit"])?;
-            scratch.git(&["config", "user.email", "poorgit@example.com"])?;
             scratch.write("a", "one\n")?;
             scratch.commit_all("one")?;
             let repo = Repo::open(scratch.path())?;
@@ -5334,8 +5389,6 @@ mod tests {
             (StashKind::IncludeUntracked, ""),
         ] {
             let scratch = Scratch::new(&[])?;
-            scratch.git(&["config", "user.name", "poorgit"])?;
-            scratch.git(&["config", "user.email", "poorgit@example.com"])?;
             scratch.write("staged", "one\n")?;
             scratch.write("unstaged", "one\n")?;
             scratch.commit_all("one")?;
@@ -5364,8 +5417,6 @@ mod tests {
     /// lines, giving the repository and its state before.
     fn stashed_after(changes: &str, kind: StashKind) -> Result<(Scratch, String, Result<()>)> {
         let scratch = Scratch::new(&[])?;
-        scratch.git(&["config", "user.name", "poorgit"])?;
-        scratch.git(&["config", "user.email", "poorgit@example.com"])?;
         for name in ["a", "b"] {
             scratch.write(name, "1\n2\n3\n4\n5\n6\n7\n8\n9\n")?;
         }
@@ -5549,8 +5600,6 @@ mod tests {
             ),
         ] {
             let scratch = Scratch::new(&[])?;
-            scratch.git(&["config", "user.name", "poorgit"])?;
-            scratch.git(&["config", "user.email", "poorgit@example.com"])?;
             scratch.write("staged", "1\n")?;
             scratch.write("gone", "1\n")?;
             scratch.write(".gitignore", "*.log\n")?;
@@ -5586,8 +5635,6 @@ mod tests {
     fn creates_lists_pushes_and_deletes_tags() -> Result<()> {
         for init_args in [&[][..], &["--ref-format=reftable"]] {
             let (upstream, clone) = cloned_with_a_feature_branch(init_args)?;
-            clone.git(&["config", "user.name", "poorgit"])?;
-            clone.git(&["config", "user.email", "poorgit@example.com"])?;
             clone.git(&["config", "tag.gpgSign", "true"])?;
             let repo = Repo::open(clone.path())?;
             repo.create_tag_command("light", Some("main"), "").run()?;
@@ -5882,8 +5929,6 @@ mod tests {
     #[test]
     fn resets_and_checks_out_marked_in_the_reflog_keeping_changes() -> Result<()> {
         let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
-        clone.git(&["config", "user.name", "poorgit"])?;
-        clone.git(&["config", "user.email", "poorgit@example.com"])?;
         let repo = Repo::open(clone.path())?;
         assert_eq!(repo.operation(), None);
         let commits = repo.commits(&repo.refs()?, 3, &[])?;

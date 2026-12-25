@@ -81,7 +81,6 @@ async fn changes_nothing_planned_on_a_head_that_moved() -> Result<()> {
 async fn amends_the_head_it_was_chosen_for_and_no_other() -> Result<()> {
     let dir = repo_with_commits(2)?;
     let path = dir.path();
-    git(path, &["config", "commit.gpgSign", "false"])?;
     let hook = path.join(".git/hooks/pre-commit");
     poorgit_git::test_support::write_executable(&hook, "#!/bin/sh\nexit 0\n")?;
     let rev = |name: &str| git(path, &["rev-parse", name]);

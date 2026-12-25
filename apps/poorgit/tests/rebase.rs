@@ -10,7 +10,8 @@ use poorgit_git::{
     PatchStep, PatchText, Ran, RebaseOnto, RebaseStop, Repo, TodoChange, TodoCommand, TodoEdit,
     amended_versions, stopped_for_conflicts,
     test_support::{
-        ISOLATED, check_each, git, isolate, more_paths_than_one_command_takes, write_executable,
+        ISOLATED, check_each, git, isolate, more_paths_than_one_command_takes, seed_repo,
+        write_executable,
     },
     undo,
 };
@@ -27,16 +28,18 @@ fn run(mut command: GitCommand) -> Result<()> {
 
 /// A repository whose `file` gains a line per commit, `one` to `four`, oldest first.
 fn four_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
-    let dir = tempfile::tempdir()?;
-    git(dir.path(), &["init", "-q", "-b", "main"])?;
-    let mut content = String::new();
-    for line in ["one", "two", "three", "four"] {
-        content.push_str(line);
-        content.push('\n');
-        std::fs::write(dir.path().join("file"), &content)?;
-        git(dir.path(), &["add", "file"])?;
-        git(dir.path(), &["commit", "-q", "-m", line])?;
-    }
+    let dir = seed_repo("rebase:four_commits", |path| {
+        git(path, &["init", "-q", "-b", "main"])?;
+        let mut content = String::new();
+        for line in ["one", "two", "three", "four"] {
+            content.push_str(line);
+            content.push('\n');
+            std::fs::write(path.join("file"), &content)?;
+            git(path, &["add", "file"])?;
+            git(path, &["commit", "-q", "-m", line])?;
+        }
+        Ok(())
+    })?;
     let repo = Repo::open(dir.path())?;
     let hashes = repo
         .commits(&repo.refs()?, 10, &[])?
