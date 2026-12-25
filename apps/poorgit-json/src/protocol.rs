@@ -86,6 +86,13 @@ pub enum Command {
         pull_request: String,
         after: Option<Path>,
     },
+    LoadStackLink {
+        id: String,
+    },
+    MakeChange {
+        offered: u32,
+        index: u32,
+    },
 }
 
 impl From<Command> for BridgeCommand {
@@ -150,6 +157,8 @@ impl From<Command> for BridgeCommand {
                 pull_request,
                 after: after.map(Into::into),
             },
+            Command::LoadStackLink { id } => Self::LoadStackLink { id },
+            Command::MakeChange { offered, index } => Self::MakeChange { offered, index },
         }
     }
 }
@@ -304,6 +313,16 @@ pub enum Event {
         /// As `ChangedFile::display_path` has it, or `None` once all are viewed.
         path: Option<String>,
     },
+    ChangesOffered {
+        id: u32,
+        pull_request: String,
+        title: String,
+        offers: Vec<Offer>,
+    },
+    ReviewChanged {
+        done: Option<String>,
+        failure: Option<String>,
+    },
     RenderNotice {
         message: String,
     },
@@ -386,6 +405,18 @@ impl Event {
                 pull_request,
                 path: path.map(|path| path.to_str_lossy().into_owned()),
             },
+            BridgeEvent::ChangesOffered {
+                id,
+                pull_request,
+                title,
+                offers,
+            } => Self::ChangesOffered {
+                id,
+                pull_request,
+                title,
+                offers: offers.into_iter().map(Into::into).collect(),
+            },
+            BridgeEvent::ReviewChanged { done, failure } => Self::ReviewChanged { done, failure },
             BridgeEvent::RenderNotice { message } => Self::RenderNotice { message },
             BridgeEvent::Failed { of, message } => Self::Failed {
                 of: of.map(Into::into),
@@ -393,6 +424,36 @@ impl Event {
             },
             _ => return None,
         })
+    }
+}
+
+/// A change to a pull request that the user can have made with `MakeChange`.
+#[derive(Debug, Serialize)]
+pub struct Offer {
+    pub label: String,
+    pub question: Question,
+}
+
+/// What to ask the user before making a change.
+#[derive(Debug, Serialize)]
+pub struct Question {
+    pub title: String,
+    pub detail: String,
+    /// What the button that makes it says, in lower case.
+    pub verb: String,
+}
+
+impl From<poorgit_bridge::Offer> for Offer {
+    fn from(offer: poorgit_bridge::Offer) -> Self {
+        let question = offer.question;
+        Self {
+            label: offer.label,
+            question: Question {
+                title: question.title,
+                detail: question.detail,
+                verb: question.verb,
+            },
+        }
     }
 }
 
@@ -441,6 +502,11 @@ pub enum FailureOf {
     },
     /// `ShowChangesSince`, `MarkViewed` or `FindNextToView`, which the user asked for.
     Viewing,
+    /// What can be offered for this pull request, such as `LoadStackLink`.
+    #[serde(rename_all = "camelCase")]
+    Offering {
+        pull_request: String,
+    },
 }
 
 impl From<poorgit_bridge::FailureOf> for FailureOf {
@@ -449,6 +515,7 @@ impl From<poorgit_bridge::FailureOf> for FailureOf {
             poorgit_bridge::FailureOf::Changes { of } => Self::Changes { of: of.into() },
             poorgit_bridge::FailureOf::Diff { id } => Self::Diff { id },
             poorgit_bridge::FailureOf::Viewing => Self::Viewing,
+            poorgit_bridge::FailureOf::Offering { pull_request } => Self::Offering { pull_request },
         }
     }
 }

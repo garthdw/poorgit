@@ -72,6 +72,23 @@ pub struct FfiPullRequest {
     pub pending: u32,
 }
 
+pub type FfiOffer = poorgit_bridge::Offer;
+
+#[uniffi::remote(Record)]
+pub struct FfiOffer {
+    pub label: String,
+    pub question: FfiQuestion,
+}
+
+pub type FfiQuestion = poorgit_bridge::Question;
+
+#[uniffi::remote(Record)]
+pub struct FfiQuestion {
+    pub title: String,
+    pub detail: String,
+    pub verb: String,
+}
+
 pub type FfiChangesChoice = poorgit_bridge::ChangesChoice;
 
 #[uniffi::remote(Record)]

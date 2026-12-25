@@ -3,6 +3,7 @@
 //! Owns the Tokio runtime and a core-side projection of `Snapshot` + `FileTree`
 //! so the frontend stays a thin view over ready-to-render rows.
 
+mod offers;
 mod review;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +19,7 @@ use poorgit_core::{
     AgentCommand, AgentEvent, BranchFailure, BranchOp, Change, Command, CommitLayout, CommitOp,
     CountedDiff, CountedLines, DiffRange, DiffRequest, DiffSettings, Event, FetchTimes,
     FetchedCommits, FileLineCounts, Review, ReviewCommand, ReviewEvent, Session, Settings,
-    ShownDiff, Snapshot, Source, WantedOrder, WorkingTreeFiles, todo_count,
+    ShownDiff, Snapshot, Source, WantedOrder, WorkingTreeFiles, merging, todo_count,
 };
 use poorgit_filetree::{FileTree, Layout, Options as TreeOptions, StatusFilter};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
@@ -28,10 +29,14 @@ use poorgit_git::{
 };
 use poorgit_graph::{Pipe, PipeKind, commit_cell};
 use poorgit_hosting::forge::{Fetched, Forges};
-use poorgit_hosting::pull_request::{Reviewable, Verdict, ViewedState};
+use poorgit_hosting::pull_request::{
+    ReviewChange, ReviewRequest, Reviewable, Verdict, ViewedState,
+};
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
 
+use offers::Offered;
+pub use offers::{Offer, Question};
 pub use review::{
     AgentRow, AgentRows, ChangesChoice, ChangesKind, CommentTarget, ListPlace, PullRequestRow,
     ReviewComment, ReviewRemark, ReviewThread, RowKind, RowPlace, StackPlace, ThreadRows,
@@ -265,6 +270,10 @@ pub enum FailureOf {
     },
     /// `ShowChangesSince`, `MarkViewed` or `FindNextToView`, which the user asked for.
     Viewing,
+    /// What can be offered for this pull request, such as `LoadStackLink`.
+    Offering {
+        pull_request: String,
+    },
 }
 
 /// How a diff is to be drawn.
@@ -456,6 +465,17 @@ pub enum BridgeCommand {
         verdict: Verdict,
         summary: String,
     },
+    /// Finds how to put a pull request listed in a stack with those that it builds on, answered by
+    /// `ChangesOffered`, or `Failed` with why it can't be.
+    LoadStackLink {
+        id: String,
+    },
+    /// Makes one of the changes that `ChangesOffered` gave with this ID, by its index there,
+    /// answered by `ReviewChanged`.
+    MakeChange {
+        offered: u32,
+        index: u32,
+    },
     FindAgents,
     /// Gives a comment on the diff in `slot` to the agent that `AgentsFound` listed by this id.
     SendToAgent {
@@ -581,9 +601,20 @@ pub enum BridgeEvent {
         pull_request: String,
         path: Option<BString>,
     },
-    /// The pending review of a pull request was changed or submitted.
+    /// The pending review of a pull request was changed or submitted, or `MakeChange` was done.
     ReviewChanged {
+        /// What was done, to tell the user, but for deleting a comment.
+        done: Option<String>,
         failure: Option<String>,
+    },
+    /// What can be done with a pull request, for the user to choose from and confirm.
+    ChangesOffered {
+        /// What to give `MakeChange` to make one of them.
+        id: u32,
+        pull_request: String,
+        /// What to have the user choose one with, if there are several.
+        title: String,
+        offers: Vec<Offer>,
     },
     AgentsFound {
         agents: AgentRows,
@@ -628,6 +659,8 @@ struct BridgeState {
     pull_requests: Vec<Reviewable>,
     pull_requests_remote: String,
     rechecks: Rechecks,
+    /// All that `BridgeEvent::ChangesOffered` gave, by its ID, as the user may take long to choose.
+    offered: Vec<Offered>,
     agents: Agents,
     /// Who the comment being written is for.
     writing_to: Option<Agent>,
@@ -659,6 +692,7 @@ impl BridgeState {
             pull_requests: Vec::new(),
             pull_requests_remote: String::new(),
             rechecks: Rechecks::default(),
+            offered: Vec::new(),
             agents: Agents::default(),
             writing_to: None,
         }
@@ -696,10 +730,7 @@ impl BridgeState {
     }
 
     fn open_pull_request(&mut self, id: String) -> Result<Vec<Command>, String> {
-        let pull_request = self.pull_requests.iter().find(|it| it.id == id);
-        let pull_request = pull_request
-            .ok_or("The pull request is no longer among the open ones")?
-            .clone();
+        let pull_request = self.listed(&id)?.clone();
         let remote = self.pull_requests_remote.clone();
         let of = ChangesOf::PullRequest { id: id.clone() };
         let open = self.open.entry(of).or_default();
@@ -727,6 +758,46 @@ impl BridgeState {
         load.into_iter().chain(review.load_viewed()).collect()
     }
 
+    fn listed(&self, id: &str) -> Result<&Reviewable, String> {
+        (self.pull_requests.iter())
+            .find(|it| it.id == id)
+            .ok_or_else(|| "The pull request is no longer among the open ones".into())
+    }
+
+    /// Offers the user to change `pull_request`, by one of `offers`.
+    fn offer(
+        &mut self,
+        pull_request: Reviewable,
+        title: String,
+        offers: Vec<(Offer, ReviewChange)>,
+    ) -> BridgeEvent {
+        let (offers, changes) = offers.into_iter().unzip();
+        let event = BridgeEvent::ChangesOffered {
+            id: self.offered.len() as u32,
+            pull_request: pull_request.id.clone(),
+            title,
+            offers,
+        };
+        self.offered.push(Offered {
+            pull_request,
+            changes,
+        });
+        event
+    }
+
+    fn make_change(&self, offered: u32, index: u32) -> Result<Command, String> {
+        let offered = self.offered.get(offered as usize);
+        let (pull_request, change) = offered
+            .and_then(|it| Some((&it.pull_request, it.changes.get(index as usize)?)))
+            .ok_or("That wasn't offered")?;
+        Ok(Command::Review(ReviewCommand::Submit(Box::new(
+            ReviewRequest {
+                pull_request: pull_request.clone(),
+                change: change.clone(),
+            },
+        ))))
+    }
+
     fn review(&self, id: String) -> Result<&Review, String> {
         self.open
             .get(&ChangesOf::PullRequest { id })
@@ -743,25 +814,28 @@ impl BridgeState {
         self.open.get(shown.of.as_ref()?)?.review.as_ref()
     }
 
-    /// Tells of a change to the review of pull request `id`, and loads its threads again if it may
-    /// have changed.
+    /// Tells of a change to pull request `id` or to the review of it, and loads what it may have
+    /// changed.
     fn review_changed(
-        &self,
+        &mut self,
         id: String,
+        done: Option<String>,
         failure: Option<String>,
         may_have_changed: bool,
     ) -> Answer {
-        // The list says how many comments are pending.
-        let commands = match self.review(id) {
-            Ok(review) if may_have_changed => vec![
-                Command::Review(ReviewCommand::LoadReviewThreads(Box::new(
-                    review.pull_request.clone(),
-                ))),
-                Command::Review(ReviewCommand::LoadReviews),
-            ],
-            _ => Vec::new(),
-        };
-        Answer::new([BridgeEvent::ReviewChanged { failure }], commands)
+        let mut answer = Answer::from(BridgeEvent::ReviewChanged { done, failure });
+        if may_have_changed {
+            let review = self.review(id).ok();
+            let threads = review.map(|review| {
+                let pull_request = Box::new(review.pull_request.clone());
+                Command::Review(ReviewCommand::LoadReviewThreads(pull_request))
+            });
+            answer.commands.extend(threads);
+            self.rechecks.renew();
+            // The list says how many comments are pending.
+            (answer.commands).push(Command::Review(ReviewCommand::LoadReviews));
+        }
+        answer
     }
 
     fn mark_viewed(
@@ -1273,11 +1347,13 @@ impl Bridge {
                 | BridgeCommand::ReplyToThread { .. }
                 | BridgeCommand::DeleteReviewComment { .. }
                 | BridgeCommand::SubmitReview { .. }
+                | BridgeCommand::MakeChange { .. }
         );
         let of = waited_for(&command);
         if let Err(message) = self.dispatch(command) {
             (self.listener)(if changes_review {
                 BridgeEvent::ReviewChanged {
+                    done: None,
                     failure: Some(message),
                 }
             } else {
@@ -1576,6 +1652,17 @@ impl Bridge {
                     .submit(verdict, summary);
                 self.session.send(submit);
             }
+            BridgeCommand::LoadStackLink { id } => {
+                let pull_request = lock(&self.state).listed(&id)?.clone();
+                self.session
+                    .send(Command::Review(ReviewCommand::LoadStackLink(Box::new(
+                        pull_request,
+                    ))));
+            }
+            BridgeCommand::MakeChange { offered, index } => {
+                let change = lock(&self.state).make_change(offered, index)?;
+                self.session.send(change);
+            }
             BridgeCommand::FindAgents => {
                 self.session.send(Command::Agent(AgentCommand::FindAgents))
             }
@@ -1746,6 +1833,9 @@ fn waited_for(command: &BridgeCommand) -> Option<FailureOf> {
         BridgeCommand::ShowChangesSince { .. }
         | BridgeCommand::MarkViewed { .. }
         | BridgeCommand::FindNextToView { .. } => Some(FailureOf::Viewing),
+        BridgeCommand::LoadStackLink { id } => Some(FailureOf::Offering {
+            pull_request: id.clone(),
+        }),
         _ => None,
     }
 }
@@ -1956,12 +2046,29 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         }
         // It may be gone already, or submitted.
         Event::Review(ReviewEvent::CommentDeleted { id, result }) => {
-            guard.review_changed(id, result.err(), true)
+            guard.review_changed(id, None, result.err(), true)
         }
         Event::Review(ReviewEvent::Reviewed { request, result }) => {
-            let has_changed = result.is_ok();
-            guard.review_changed(request.pull_request.id, result.err(), has_changed)
+            let done = result.is_ok().then(|| merging::done(&request));
+            let has_changed = done.is_some();
+            guard.review_changed(request.pull_request.id, done, result.err(), has_changed)
         }
+        Event::Review(ReviewEvent::StackLinkLoaded { pull_request, link }) => match link {
+            Ok(link) => {
+                let (offer, change) = offers::stacking(link);
+                let title = offer.label.clone();
+                guard
+                    .offer(*pull_request, title, vec![(offer, change)])
+                    .into()
+            }
+            Err(message) => BridgeEvent::Failed {
+                of: Some(FailureOf::Offering {
+                    pull_request: pull_request.id,
+                }),
+                message,
+            }
+            .into(),
+        },
         Event::Agent(AgentEvent::AgentsFound(found)) => {
             let agents = project_agents(&found);
             guard.agents = found;
@@ -2795,7 +2902,7 @@ mod tests {
         ] {
             session.send(command);
             let failure = wait_for(&events, |event| match event {
-                BridgeEvent::ReviewChanged { failure } => Some(failure),
+                BridgeEvent::ReviewChanged { failure, .. } => Some(failure),
                 _ => None,
             })?;
             assert_eq!(failure.as_deref(), Some(refusal));
