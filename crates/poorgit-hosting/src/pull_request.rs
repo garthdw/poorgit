@@ -312,6 +312,17 @@ pub struct StackMember {
     pub title: String,
 }
 
+/// A pull request, and what it builds on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildsOn {
+    /// It as it is now.
+    pub pull_request: Reviewable,
+    /// The open ones whose branch it goes into. Several can be of one branch, into different ones.
+    pub open: Vec<Reviewable>,
+    /// The merged one whose branch it goes into, if the branch is as it was then.
+    pub merged: Option<MergedBase>,
+}
+
 /// Pull requests to keep in a stack from now on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackLink {

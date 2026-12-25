@@ -700,6 +700,7 @@ const FETCHING: &str = "Fetching";
 const LOADING_REVIEWS: &str = "Loading pull requests";
 
 const LOADING_MERGES: &str = "Checking whether it can be merged";
+const LOADING_STACK_LINK: &str = "Checking what it builds on";
 
 const SENDING: &str = "Sending to GitHub";
 
@@ -958,6 +959,7 @@ impl Effect {
                         | Command::Change(Change::StageAll)
                         | Command::FindConsumers(_)
                         | Command::LoadMerges(_)
+                        | Command::LoadStackLink(_)
                         | Command::LoadCommitMessage { .. }
                 )
         )
@@ -1460,6 +1462,9 @@ impl App {
                 pull_request,
                 merges,
             }) => return self.merges_loaded(*pull_request, merges),
+            Message::Core(Event::StackLinkLoaded { pull_request, link }) => {
+                self.stack_link_loaded(*pull_request, link);
+            }
             Message::Core(Event::ReviewFilesLoaded { commits, files }) => {
                 return self.review_files_loaded(commits, files);
             }
@@ -1829,7 +1834,7 @@ impl App {
             Action::DeleteComment => self.delete_selected_comment(),
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::MergePullRequest => return self.load_merges(),
-            Action::StackPullRequest => return self.ask_to_stack(),
+            Action::StackPullRequest => return self.load_stack_link(),
             Action::PrevItem | Action::NextItem => {
                 return self.step_in_panel(action == Action::NextItem);
             }

@@ -32,6 +32,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `LoadReviewThreads` | `ReviewThreadsLoaded`, reading the threads and remarks on a pull request |
 | `DeleteComment` | `CommentDeleted`, deleting a pending review comment one at a time |
 | `LoadMerges` | `MergesLoaded`, reading the ways to merge a pull request now or once it is ready, its auto-merge to turn off, or why it can't be merged |
+| `LoadStackLink` | `StackLinkLoaded`, reading how to put a pull request in a stack with those that it builds on, or why it can't be in one |
 | `Review` | `Reviewed`, sending a comment, reply, review or merge, or turning off auto-merge, one at a time |
 | `LoadImage` | `ImageLoaded`, loading an image in the text of a pull request |
 | `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base |

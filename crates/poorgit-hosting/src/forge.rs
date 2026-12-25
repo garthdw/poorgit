@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 
 use crate::pull_request::{
-    DiffLine, MergeOffer, PullRequest, ReviewRequest, Reviewable, Threads, ViewedState,
+    BuildsOn, DiffLine, MergeOffer, PullRequest, ReviewRequest, Reviewable, Threads, ViewedState,
 };
 use crate::{HostedRepo, Provider};
 
@@ -59,6 +59,9 @@ pub trait Forge: Send + Sync {
     /// the message suggested for it, or turning off its auto-merge. Fails with why it can't be
     /// merged as it is, if so.
     fn merges(&self, pull_request: &Reviewable) -> Result<MergeOffer>;
+
+    /// What `pull_request` builds on now. Fails if it isn't open.
+    fn builds_on(&self, pull_request: &Reviewable) -> Result<BuildsOn>;
 
     /// Which files of `pull_request` the user has viewed, by path.
     fn viewed_files(&self, pull_request: &Reviewable) -> Result<BTreeMap<String, ViewedState>>;
