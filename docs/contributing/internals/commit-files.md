@@ -17,7 +17,7 @@ The files of a commit or a pull request have a third layout, `Layout::Ordered`, 
 
 `OrderFiles` asks for the order only once it is to be shown, as it can take far longer than listing the files. Until `FilesOrdered` answers, the files are in path order and the title doesn't say "by dependency". `CommitLayout` keeps each order by the hashes it is between, which fix it. The selected path stays selected, but a selection still on the first row stays there, so that reading starts from the first file. If the command fails, its error shows and the files stay in path order.
 
-The desktop app also has this layout for uncommitted changes. No hashes fix their order, so `WorkingTreeFiles` in the core has it asked for on every refresh, and once more if a refresh comes while it waits. The TUI leaves it out, as rows would move while files are edited.
+Uncommitted changes have this layout too, but only once it is chosen, as their rows move while files are edited. No hashes fix their order, so `WorkingTreeFiles` in the core has it asked for on every refresh, and once more if a refresh comes while it waits. It reports the same failure only once, rather than on every refresh. In the TUI the selected path stays selected even on the first row, unlike in a commit: the order may come just before a key that stages or discards what is selected.
 
 ### The diff of every file
 

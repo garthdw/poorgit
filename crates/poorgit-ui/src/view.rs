@@ -723,7 +723,10 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
     let tabs: Vec<(String, bool)> = match (untabbed, panel) {
         (Some(title), _) => vec![(title, false)],
         (None, Panel::Files) => vec![
-            ("Files".into(), app.files_tab == FilesTab::Files),
+            (
+                format!("Files{}", by_dependency(Some(&app.files.tree))),
+                app.files_tab == FilesTab::Files,
+            ),
             ("Worktrees".into(), app.files_tab == FilesTab::Worktrees),
             ("Submodules".into(), app.files_tab == FilesTab::Submodules),
         ],
@@ -4240,6 +4243,20 @@ mod tests {
             rows[commits]
         );
         Ok(())
+    }
+
+    #[test]
+    fn titles_the_files_tab_by_their_order() {
+        let mut app = app_with_file(*b" M", 120, 40);
+        app.files.lay_out(poorgit_filetree::Layout::Ordered);
+        let title = |app: &App| screen(app)[usize::from(app.areas().panel(Panel::Files).y)].clone();
+        assert!(title(&app).starts_with("╭─[2]─Files - "), "{}", title(&app));
+        app.files.tree.set_order(vec!["a".into()]);
+        assert!(
+            title(&app).starts_with("╭─[2]─Files by dependency"),
+            "{}",
+            title(&app)
+        );
     }
 
     #[test]

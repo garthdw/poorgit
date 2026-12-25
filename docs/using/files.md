@@ -57,7 +57,7 @@ If that would lose something you didn't select, such as an ignored file in a new
 
 ## Change the list
 
-- Press `` ` `` to switch between a tree and a flat list.
+- Press `` ` `` to switch between a tree, a flat list and, with [semdiff](../semdiff.md) and its `fileOrderCommand`, dependency order: the code that the other changes use first, and tests last. Files move in this list as you edit, but the selected file stays selected. New files that git doesn't track yet are at the end.
 - Press `-` to collapse every folder, and `=` to expand them.
 - Press `/` to [filter by path](search.md).
 - Press `<ctrl+b>` to show only the files that are staged, unstaged, tracked or untracked. Press `r` in the menu to show all of them again.

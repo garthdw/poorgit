@@ -17,7 +17,7 @@ use super::committing::{is_conflicts_menu, menu_key};
 use super::keys::ViewKey;
 use super::{Action, App, Effect, MergeKey, View, tree_options};
 use crate::layout::Panel;
-use crate::list::{ListState, StashEntry, rebuild_tree_in_view};
+use crate::list::{ListState, StashEntry, rebuild_tree, rebuild_tree_in_view};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, Prompted, radio_label};
@@ -549,7 +549,7 @@ impl App {
     pub(super) fn next_layout(&self) -> Option<Layout> {
         let view = self.view(self.focused);
         let (tree, _) = self.tree(view)?;
-        let can_order = view != View::Files && self.config.git.file_orderer().is_some();
+        let can_order = self.config.git.file_orderer().is_some();
         Some(match tree.layout() {
             Layout::Flat if can_order => Layout::Ordered,
             layout => layout.toggled(),
@@ -561,13 +561,45 @@ impl App {
             return vec![];
         };
         let view = self.view(self.focused);
-        let effects = self.change_tree(|tree| tree.set_layout(layout));
         if view == View::Files {
-            return effects;
+            return self.lay_out_files(layout);
         }
+        let effects = self.change_tree(|tree| tree.set_layout(layout));
         self.commit_layout.choose(layout);
         let ordering = self.show_in_order(view);
         effects.into_iter().chain(ordering).collect()
+    }
+
+    fn lay_out_files(&mut self, layout: Layout) -> Vec<Effect> {
+        let height = self.panel_height(Panel::Files);
+        let ordering =
+            rebuild_tree_in_view(&mut self.files, &mut self.files_list, height, |files| {
+                files.lay_out(layout)
+            });
+        let shown = self.show_selected_diff();
+        let ordering = ordering.map(Effect::Core);
+        shown.into_iter().chain(ordering).collect()
+    }
+
+    /// Unlike a commit's files, the selected path stays selected even on the first row: the order
+    /// may come while the user is about to stage it.
+    pub(super) fn uncommitted_files_ordered(
+        &mut self,
+        paths: Result<Vec<String>, String>,
+    ) -> Vec<Effect> {
+        let (changed, again) = rebuild_tree(&mut self.files, &mut self.files_list, |files| {
+            files.ordered(paths)
+        });
+        match changed {
+            Ok(true) => {
+                let height = self.panel_height(Panel::Files);
+                let rows = self.files.tree.rows().len();
+                self.files_list.scroll_to_selection(rows, height);
+            }
+            Ok(false) => {}
+            Err(error) => self.notice = Some(error),
+        }
+        again.map(Effect::Core).into_iter().collect()
     }
 
     /// The commits that the files `view` shows change between.
@@ -1073,8 +1105,9 @@ mod tests {
         app_with_branches, app_with_reflog_and_tags, app_with_stash, app_with_worktrees, changes,
         commit_files_app, commits_panel, confirm_title, diff_request, discard, empty_app,
         empty_snapshot, file, files_read, files_row, git_commit, into_commit_file, key,
-        key_at_once, labels_shown, menu_labels, merging_app, mouse, rebase_effect, refresh_during,
-        render_request, rendered, renders, rows, shown_status, stash_effect, tracking, type_text,
+        key_at_once, labels_shown, listed_paths, menu_labels, merging_app, mouse, order_files,
+        rebase_effect, refresh_during, render_request, rendered, renders, rows, shown_status,
+        stash_effect, tracking, type_text,
     };
     use crate::app::{Message, Mouse};
 
@@ -1115,6 +1148,42 @@ mod tests {
             app.selected_node().map(|node| node.path().to_string()),
             Some("dir/b".into())
         );
+    }
+
+    #[test]
+    fn orders_the_files_again_on_every_refresh_and_keeps_the_selected_path() {
+        let changed = || ["a", "b", "c"].map(|path| file(b" M", path)).to_vec();
+        let asks = Effect::Core(Command::OrderUncommittedFiles);
+        let ordered = |app: &mut App, paths: Result<[&str; 3], &str>| {
+            app.update(Message::Core(Event::UncommittedFilesOrdered(
+                paths
+                    .map(|paths| paths.map(String::from).to_vec())
+                    .map_err(str::to_owned),
+            )))
+        };
+        let by_path = ["a", "b", "c"].map(String::from).to_vec();
+        let (mut app, effects) = app_with(changed());
+        order_files(&mut app);
+        assert!(!effects.contains(&asks), "it opens as a tree");
+
+        assert!(!key(&mut app, "`").contains(&asks), "a flat list");
+        assert!(key(&mut app, "`").contains(&asks));
+        assert_eq!(listed_paths(&app), (by_path.clone(), 0));
+        assert_eq!(ordered(&mut app, Ok(["c", "b", "a"])), []);
+        let by_order = ["c", "b", "a"].map(String::from).to_vec();
+        assert_eq!(listed_paths(&app), (by_order.clone(), 2), "stays on a");
+
+        assert!(refresh_during(&mut app, changed(), None).contains(&asks));
+        assert!(!refresh_during(&mut app, changed(), None).contains(&asks));
+        assert_eq!(ordered(&mut app, Err("no order")), [asks], "outdated");
+        assert_eq!(app.notice.take().as_deref(), Some("no order"));
+        assert_eq!(listed_paths(&app), (by_order, 2), "as it last was");
+        ordered(&mut app, Ok(["b", "a", "c"]));
+        let by_order = ["b", "a", "c"].map(String::from).to_vec();
+        assert_eq!(listed_paths(&app), (by_order, 1));
+
+        key(&mut app, "`");
+        assert_eq!(app.files.tree.layout(), Layout::Tree);
     }
 
     #[test]

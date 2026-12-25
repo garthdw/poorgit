@@ -1640,13 +1640,12 @@ impl App {
                 | Event::RenderNotice(_)
                 | Event::OrderReady { .. },
             ) => {}
-            // It shows a branch's log rather than its changes, its commit files no line counts and
-            // uncommitted changes by path, so it never asks for any of them.
-            Message::Core(
-                Event::CommitLineCountsLoaded { .. }
-                | Event::BranchCompared { .. }
-                | Event::UncommittedFilesOrdered(_),
-            ) => {}
+            Message::Core(Event::UncommittedFilesOrdered(paths)) => {
+                return self.uncommitted_files_ordered(paths);
+            }
+            // It shows a branch's log rather than its changes, and its commit files no line counts,
+            // so it never asks for either.
+            Message::Core(Event::CommitLineCountsLoaded { .. } | Event::BranchCompared { .. }) => {}
             Message::Core(Event::FixupBaseFound(found)) => return self.fixup_base_found(found),
             Message::Core(Event::Committed { op, result }) => self.committed(&op, result),
         }
@@ -1725,11 +1724,12 @@ impl App {
         }
         // A refresh leaves the view where it is, even when the wheel has taken it away
         // from the selection.
-        rebuild_tree(&mut self.files.tree, &mut self.files_list, |files| {
-            files.refresh(snapshot.files);
+        let ordering = rebuild_tree(&mut self.files, &mut self.files_list, |files| {
+            files.refresh(snapshot.files)
         });
         self.bisect_refreshed(snapshot.bisect);
         let mut effects = self.show_selected_diff();
+        effects.extend(ordering.map(Effect::Core));
         let height = self.panel_height(Panel::Files);
         self.files_list.clamp(self.files.tree.rows().len(), height);
         let compared = self.comparison.as_ref().filter(|it| it.can_move());

@@ -633,6 +633,21 @@ pub(super) fn diff_renderer(name: &str, kind: DiffRendererKind, command: &str) -
     }
 }
 
+/// Has a renderer that orders files.
+pub(super) fn order_files(app: &mut App) {
+    app.config.git.diff_renderers = vec![DiffRenderer {
+        file_order_command: "order".into(),
+        ..diff_renderer("", DiffRendererKind::StdinFilter, "cat")
+    }];
+}
+
+/// The files of the focused panel in the order of their rows, and which is selected.
+pub(super) fn listed_paths(app: &App) -> (Vec<String>, usize) {
+    let (tree, list) = app.tree(app.view(app.focused)).unwrap();
+    let files = tree.root().files().map(|file| file.path.to_string());
+    (files.collect(), list.selected)
+}
+
 /// An app whose renderers' probes have answered `speaks`, with a modified file selected.
 pub(super) fn app_with_renderers(
     renderers: Vec<DiffRenderer>,

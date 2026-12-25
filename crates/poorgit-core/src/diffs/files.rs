@@ -83,6 +83,8 @@ impl CommitLayout {
 pub struct WorkingTreeFiles {
     pub tree: FileTree,
     ordering: Ordering,
+    /// Why the last ask failed, which every refresh would otherwise report again.
+    failure: Option<String>,
 }
 
 /// Whether the order is asked for. Only one ask runs at a time, as an older answer could come after
@@ -112,6 +114,7 @@ impl WorkingTreeFiles {
         Self {
             tree: FileTree::new(options),
             ordering: Ordering::Idle,
+            failure: None,
         }
     }
 
@@ -125,6 +128,7 @@ impl WorkingTreeFiles {
     /// Gives the command for their order, if they are laid out by it.
     pub fn lay_out(&mut self, layout: Layout) -> Option<Command> {
         self.tree.set_layout(layout);
+        self.failure = None;
         self.want_order()
     }
 
@@ -141,7 +145,8 @@ impl WorkingTreeFiles {
     }
 
     /// Takes the answer of `Event::UncommittedFilesOrdered`. Gives whether it changes the rows, and
-    /// the command to ask again if the files may have changed meanwhile.
+    /// the command to ask again if the files may have changed meanwhile. A failure is given once,
+    /// until another follows it or the files are laid out again.
     pub fn ordered(
         &mut self,
         paths: Result<Vec<String>, String>,
@@ -154,11 +159,13 @@ impl WorkingTreeFiles {
             let paths = paths.into_iter().map(BString::from).collect();
             self.tree.set_order(paths)
         });
-        if self.tree.layout() == Layout::Ordered {
-            (changed, again)
-        } else {
-            (Ok(false), again)
+        if self.tree.layout() != Layout::Ordered {
+            return (Ok(false), again);
         }
+        let failure = changed.as_ref().err().cloned();
+        let is_known = failure.is_some() && failure == self.failure;
+        self.failure = failure;
+        (if is_known { Ok(false) } else { changed }, again)
     }
 }
 
@@ -239,5 +246,23 @@ mod tests {
         let (is_new, again) = files.ordered(order(["a", "b"]));
         assert_eq!(is_new, Ok(false), "no longer shown");
         assert!(!asks(&again));
+    }
+
+    #[test]
+    fn says_why_the_working_trees_files_have_no_order_once() {
+        let mut files = WorkingTreeFiles::new(Options::default());
+        files.lay_out(Layout::Ordered);
+        let mut answer = |paths: Result<Vec<String>, &str>| {
+            let (is_new, _) = files.ordered(paths.map_err(str::to_owned));
+            is_new
+        };
+        assert_eq!(answer(Err("no order")), Err("no order".into()));
+        assert_eq!(answer(Err("no order")), Ok(false), "on the next refresh");
+        assert_eq!(answer(Err("another")), Err("another".into()));
+        assert_eq!(answer(Ok(vec!["a".into()])), Ok(true));
+        assert_eq!(answer(Err("another")), Err("another".into()));
+        files.lay_out(Layout::Ordered);
+        let (is_new, _) = files.ordered(Err("another".into()));
+        assert_eq!(is_new, Err("another".into()), "asked for by the user");
     }
 }
