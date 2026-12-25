@@ -9,6 +9,7 @@ import {
   type Command,
   type Commits,
   type Conversation,
+  type CredentialKind,
   type DiffView,
   type Event,
   type Initialized,
@@ -84,6 +85,11 @@ export class Reviews implements vscode.Disposable {
   onFilesChanged: (number: number) => void = () => {};
   /** Told of a diff that was rendered by path, as the order of its files took long. */
   onOrderReady: (diff: number) => void = () => {};
+  /** Asks which of these remotes pull requests go into. */
+  askForRemote: (remotes: string[]) => Promise<string | undefined> = async () => undefined;
+  /** Asks for what git needs to fetch. */
+  askForCredential: (credential: CredentialKind, isSecret: boolean) => Promise<string | undefined> = async () =>
+    undefined;
   /** Told why `poorgit-json` stopped by itself, once it had started. All fails until `reset`. */
   onStopped: (failure: Error) => void = () => {};
   /** Told whether marks on viewed files are being sent. */
@@ -378,10 +384,28 @@ export class Reviews implements vscode.Disposable {
         return;
       }
       case "baseRemoteNeeded": {
-        const names = event.params.remotes.join(", ");
-        this.listed?.reject(
-          new Error(`Pull requests could go into any of ${names}. Choose one with \`gh repo set-default\``),
-        );
+        const { client, listed } = this;
+        this.askForRemote(event.params.remotes).then((name) => {
+          if (this.client !== client) {
+            return;
+          }
+          if (name === undefined) {
+            listed?.reject(new Error("Refresh to choose the remote that pull requests go into"));
+          } else {
+            this.send({ method: "setBaseRemote", params: { name } });
+          }
+        });
+        return;
+      }
+      case "credentialRequested": {
+        const { client } = this;
+        const { credential, isSecret } = event.params;
+        this.askForCredential(credential, isSecret).then((answer = "") => {
+          // Another one didn't ask.
+          if (this.client === client) {
+            this.send({ method: "answerCredential", params: { answer } });
+          }
+        });
         return;
       }
       case "pullRequestReady": {

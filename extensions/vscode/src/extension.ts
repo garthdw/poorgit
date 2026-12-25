@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { ChangedFile, ChangesChoice, Comment, PullRequest, Thread } from "./client";
+import type { ChangedFile, ChangesChoice, Comment, CredentialKind, PullRequest, Thread } from "./client";
 import { Decorations } from "./decorations";
 import { type Diff, Reviews } from "./reviews";
 
@@ -14,6 +14,14 @@ const FILE_ORDER = "poorgit.fileOrder";
 
 /** `poorgit-json` restarts by itself no sooner than this, as what stopped it may stop it again. */
 const RESTART_AGAIN_MS = 60_000;
+
+const CREDENTIALS: Record<CredentialKind, string> = {
+  username: "Username, to fetch the pull request",
+  password: "Password, to fetch the pull request",
+  passphrase: "Passphrase of the SSH key, to fetch the pull request",
+  pin: "PIN of the SSH key, to fetch the pull request",
+  token: "Two-factor token, to fetch the pull request",
+};
 
 type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
 
@@ -36,7 +44,12 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   tree.onProblem = (problem) => {
     view.message = problem;
+    vscode.commands.executeCommand("setContext", "poorgit.hasProblem", problem !== undefined);
   };
+  reviews.askForRemote = async (remotes) =>
+    vscode.window.showQuickPick(remotes, { title: "Which remote do pull requests go into?", ignoreFocusOut: true });
+  reviews.askForCredential = async (credential, isSecret) =>
+    vscode.window.showInputBox({ title: CREDENTIALS[credential], password: isSecret, ignoreFocusOut: true });
   let canOrder = false;
   const showOrder = () => {
     const order = canOrder ? (reviews.byDependency ? "dependency" : "path") : undefined;
