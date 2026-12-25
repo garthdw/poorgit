@@ -193,7 +193,7 @@ fn panel_matches(app: &App, panel: Panel, lines: &[Line]) -> Vec<Vec<(Range<usiz
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     // As lazygit's information view: the mode under way, else the version.
     let information_line =
-        mode_status(app).unwrap_or_else(|| Line::styled(crate::VERSION, app.theme.default_text));
+        mode_status(app).unwrap_or_else(|| Line::styled(app.version, app.theme.default_text));
     let version_width = u16::try_from(information_line.width()).unwrap_or_default();
     let [options, information] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(version_width)])
@@ -2141,8 +2141,11 @@ mod tests {
         Ok(())
     }
 
+    const VERSION: &str = "dev-1a2b3c4";
+
     fn footer_text(width: u16, keys: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b" M", width, 40);
+        app.version = VERSION;
         for key in keys {
             app.update(Message::Key(Key::parse(key).ok_or("a key")?));
         }
@@ -4378,13 +4381,13 @@ mod tests {
     #[test]
     fn cuts_the_hints_after_the_last_that_fits_and_shows_the_version()
     -> Result<(), Box<dyn std::error::Error>> {
-        let width = 57 + u16::try_from(crate::VERSION.len())?;
+        let width = 57 + u16::try_from(VERSION.len())?;
         let text = footer_text(width, &[])?;
         assert!(
             text.starts_with("Stage: <space> | Commit: c | Edit: e | Stash: s | … "),
             "{text}"
         );
-        assert!(text.ends_with(&format!(" {}", crate::VERSION)), "{text}");
+        assert!(text.ends_with(&format!(" {VERSION}")), "{text}");
         Ok(())
     }
 

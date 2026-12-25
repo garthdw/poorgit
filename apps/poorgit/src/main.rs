@@ -5,6 +5,10 @@ use anyhow::{Result, bail};
 use poorgit_config::ScreenMode;
 use poorgit_git::Repo;
 
+/// The release's version, or the commit that any other build is from, as `build.rs` finds it. Kept
+/// out of the libraries, which every commit would otherwise build again.
+const VERSION: &str = env!("POORGIT_VERSION");
+
 const USAGE: &str = "usage: poorgit [--version | [--use-config-dir <dir>] \
                      [--screen-mode normal|half|full] [path]]";
 
@@ -70,7 +74,7 @@ fn main() -> Result<()> {
         return poorgit_git::edit_todo_file(todo_file.as_ref());
     }
     if first.as_deref() == Some("--version".as_ref()) {
-        println!("poorgit {}", poorgit_ui::VERSION);
+        println!("poorgit {VERSION}");
         return Ok(());
     }
     let Args {
@@ -87,7 +91,7 @@ fn main() -> Result<()> {
 
 #[tokio::main]
 async fn run(repo: Repo, config: poorgit_ui::Loaded, config_dir: Option<&Path>) -> Result<()> {
-    poorgit_ui::run(repo, config, config_dir).await
+    poorgit_ui::run(repo, config, config_dir, VERSION).await
 }
 
 #[cfg(test)]

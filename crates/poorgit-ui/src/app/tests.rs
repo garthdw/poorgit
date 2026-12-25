@@ -1916,6 +1916,13 @@ fn runs_a_shell_command_and_recalls_the_ones_before() {
 }
 
 #[test]
+fn keeps_the_version_in_another_repository() {
+    let mut app = app_with_worktrees();
+    app.version = "dev-1a2b3c4";
+    assert_eq!(app.switched_to("lib".into()).version, "dev-1a2b3c4");
+}
+
+#[test]
 fn keeps_the_command_log_in_another_repository() {
     let mut app = app_with_worktrees();
     app.command_log.action("Commit");

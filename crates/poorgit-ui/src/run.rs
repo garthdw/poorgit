@@ -39,8 +39,13 @@ use crate::task::{EndIn, Going, Opening};
 use crate::view;
 
 /// Runs poorgit on `repo`, with `loaded` from `config_dir`, or without one from the default
-/// directory.
-pub async fn run(repo: Repo, loaded: Loaded, config_dir: Option<&Path>) -> Result<()> {
+/// directory. `version` is the one to show.
+pub async fn run(
+    repo: Repo,
+    loaded: Loaded,
+    config_dir: Option<&Path>,
+    version: &'static str,
+) -> Result<()> {
     let files = Files {
         config: config::config_path(config_dir),
         state: AppState::path(config_dir),
@@ -49,6 +54,7 @@ pub async fn run(repo: Repo, loaded: Loaded, config_dir: Option<&Path>) -> Resul
     // Asked before the UI starts reading stdin, or the two race for the terminal's answer.
     let background = crate::theme::detect_background();
     let mut app = App::new(repo_name, loaded.config, background);
+    app.version = version;
     let mut notices = Vec::new();
     if !loaded.unknown_keys.is_empty() {
         notices.push(format!(

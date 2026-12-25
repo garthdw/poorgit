@@ -37,6 +37,3 @@ pub use run::run;
 /// poorgit's settings, with the TUI's keys.
 pub type Config = poorgit_config::Config<Keybindings>;
 pub type Loaded = poorgit_config::Loaded<Keybindings>;
-
-/// The release's version, or the commit that any other build is from, as `build.rs` finds it.
-pub const VERSION: &str = env!("POORGIT_VERSION");
