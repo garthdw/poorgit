@@ -405,7 +405,8 @@ mod tests {
     use poorgit_git::bstr::BString;
     use poorgit_hosting::forge::{Fetched, Forges};
     use poorgit_hosting::pull_request::{
-        self, Comment, Place, PullRequest, ReviewChange, Reviewable, StackLink, StackMember,
+        self, AutoMerge, Comment, Merge, MergeMessage, MergeMethod, MergeOffer, MergedBase, Place,
+        PullRequest, ReviewChange, ReviewRequest, Reviewable, Stack, StackLink, StackMember,
         StackTop, Thread, ViewedState,
     };
     use poorgit_hosting::{HostedRepo, Provider};
@@ -1021,17 +1022,19 @@ mod tests {
         };
         assert_eq!(
             offers[0].question,
-            Question {
+            Some(Question {
                 title: "Add 2 pull requests to the stack of #5 into main".into(),
                 detail: "3. #6 Part 6\n4. #7 Part 7  ← selected\n\n\
                          Merging one will also merge those that it builds on."
                     .into(),
                 verb: "stack".into(),
-            }
+                message: None,
+            })
         );
-        assert!(lock(&state).make_change(0, 1).is_err());
-        assert!(lock(&state).make_change(1, 0).is_err());
-        let Command::Review(ReviewCommand::Submit(request)) = lock(&state).make_change(0, 0)?
+        assert!(lock(&state).make_change(0, 1, None).is_err());
+        assert!(lock(&state).make_change(1, 0, None).is_err());
+        let Command::Review(ReviewCommand::Submit(request)) =
+            lock(&state).make_change(0, 0, None)?
         else {
             return Err("not sent".into());
         };
@@ -1063,6 +1066,164 @@ mod tests {
                 if pull_request == "PR" && message == "It is alone"
         ));
         Ok(())
+    }
+
+    fn merge(method: MergeMethod) -> Merge {
+        Merge {
+            method,
+            base: "main".into(),
+            base_merged: None,
+            message: None,
+            stack: None,
+            when_ready: false,
+        }
+    }
+
+    fn merges_loaded(merges: Result<MergeOffer, String>) -> Event {
+        Event::Review(ReviewEvent::MergesLoaded {
+            pull_request: Box::new(review().pull_request),
+            merges,
+        })
+    }
+
+    #[test]
+    fn offers_the_ways_to_merge_with_the_message_to_edit() -> Result<(), String> {
+        let state = state_reviewing();
+        answer_event(listed(Some(false), "head"), &state);
+        let into_merged = |method| Merge {
+            base_merged: Some(MergedBase {
+                number: 6,
+                into: "release".into(),
+            }),
+            ..merge(method)
+        };
+        let ways = vec![
+            Merge {
+                message: Some(MergeMessage {
+                    headline: "Topic (#7)".into(),
+                    body: "- one\n- two".into(),
+                }),
+                ..into_merged(MergeMethod::Squash)
+            },
+            into_merged(MergeMethod::Rebase),
+        ];
+        let answer = answer_event(merges_loaded(Ok(MergeOffer::Ways(ways))), &state);
+        let [BridgeEvent::ChangesOffered { title, offers, .. }] = &answer.events[..] else {
+            return Err(format!("not offered: {:?}", answer.events));
+        };
+        assert_eq!(
+            title,
+            "Merge #7 into main (the branch of #6, already merged)"
+        );
+        let labels: Vec<_> = offers.iter().map(|offer| offer.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Change its base to release",
+                "Squash and merge",
+                "Rebase and merge"
+            ]
+        );
+        assert_eq!(offers[0].question, None);
+        let squash = offers[1].question.as_ref().ok_or("nothing to ask")?;
+        assert_eq!(
+            squash.message.as_deref(),
+            Some("Topic (#7)\n\n- one\n- two")
+        );
+        assert_eq!(squash.detail, "", "the message says enough");
+        let make = |index, message: Option<&str>| {
+            let change = lock(&state).make_change(0, index, message.map(str::to_owned))?;
+            match change {
+                Command::Review(ReviewCommand::Submit(request)) => Ok(request.change),
+                _ => Err("not sent".to_owned()),
+            }
+        };
+        assert_eq!(make(0, None)?, ReviewChange::ChangeBase("release".into()));
+        assert_eq!(
+            make(1, Some(" \n")).err().as_deref(),
+            Some("The commit needs a message")
+        );
+        let ReviewChange::Merge(merge) = make(1, Some("Mine\n\nWhy\n"))? else {
+            return Err("not merged".into());
+        };
+        assert_eq!(
+            merge.message,
+            Some(MergeMessage {
+                headline: "Mine".into(),
+                body: "Why".into(),
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn says_what_merges_with_a_pull_request_and_what_stays_open() -> Result<(), String> {
+        let state = state_reviewing();
+        let member = |number| StackMember {
+            number,
+            title: format!("Part {number}"),
+        };
+        let stacked = Merge {
+            stack: Some(Stack {
+                below: vec![member(5), member(6)],
+                above: vec![member(8)],
+            }),
+            when_ready: true,
+            ..merge(MergeMethod::Squash)
+        };
+        let question = |merges| match &answer_event(merges_loaded(Ok(merges)), &state).events[..] {
+            [BridgeEvent::ChangesOffered { offers, .. }] => {
+                offers[0].question.clone().ok_or("nothing to ask")
+            }
+            _ => Err("not offered"),
+        };
+        let asked = question(MergeOffer::Ways(vec![stacked]))?;
+        assert_eq!(asked.title, "Squash 3 pull requests into main when ready");
+        assert_eq!(
+            asked.detail,
+            "1. #5 Part 5\n2. #6 Part 6\n3. #7 Topic  ← selected\n\n\
+             Stays open: #8 Part 8\n\n\
+             Each merges by a commit of its own. This waits until they all have the checks and \
+             reviews that main requires."
+        );
+        let asked = question(MergeOffer::TurnOffAutoMerge(AutoMerge {
+            covers: vec![6, 7],
+            is_stack: true,
+        }))?;
+        assert_eq!(asked.title, "Turn off auto-merge of #6 and #7");
+        Ok(())
+    }
+
+    #[test]
+    fn waits_for_what_went_into_a_merged_branch_to_go_into_another() {
+        let state = state_reviewing();
+        let above = |base: &str| {
+            let mut pull_request = review().pull_request;
+            pull_request.id = "above".into();
+            pull_request.summary.number = 8;
+            pull_request.base_ref_name = base.into();
+            pull_request.based_on = (base == "topic").then_some(7);
+            pull_request
+        };
+        let rechecks = |pull_requests| {
+            let loaded = Loaded {
+                remote: "origin".into(),
+                pull_requests,
+            };
+            let event = ReviewEvent::ReviewsLoaded(Ok(Fetched::Found(loaded)));
+            answer_event(Event::Review(event), &state).rechecks
+        };
+        rechecks(vec![review().pull_request, above("topic")]);
+        let merged = ReviewEvent::Reviewed {
+            request: Box::new(ReviewRequest {
+                pull_request: review().pull_request,
+                change: ReviewChange::Merge(merge(MergeMethod::Merge)),
+            }),
+            result: Ok(()),
+        };
+        answer_event(Event::Review(merged), &state);
+        assert!(rechecks(vec![above("topic")]));
+        assert!(!rechecks(vec![above("main")]));
     }
 
     #[test]

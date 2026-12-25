@@ -596,9 +596,13 @@ pub enum FfiCommand {
     LoadStackLink {
         id: String,
     },
+    LoadMerges {
+        id: String,
+    },
     MakeChange {
         offered: u32,
         index: u32,
+        message: Option<String>,
     },
     FindAgents,
     SendToAgent {
