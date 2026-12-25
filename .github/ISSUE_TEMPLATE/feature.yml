@@ -1,6 +1,6 @@
 name: Feature
 description: Something poorgit should do
-labels: [enhancement]
+labels: [feature]
 body:
   - type: textarea
     id: problem
